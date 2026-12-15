@@ -368,10 +368,12 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.ok(draws[draws.length - 1]!.instanceCount > 0, 'unknown highlight id must not blank native stage');
     host.send({ kind: 'setHighlight', entityIds: null });
 
-    // P0-1 proof: role override triggers clean JS fallback compile (not a blank uncompiled stage)
+    // Stage E2 proof: role override executes natively on `rust-wasm-gpu` (ZERO JS fallback!)
+    const drawsBeforeRole = draws.length;
     host.send({ kind: 'applyControl', control: { kind: 'role', role: 'accent', colour: '#ff00aa' } });
     await flushMicrotasks();
-    assert.equal(authoring.getActiveEngineMode?.(), 'js-fallback', 'role override must cleanly switch to js-fallback');
+    assert.equal(authoring.getActiveEngineMode?.(), 'rust-wasm-gpu', 'role override must stay on native rust-wasm-gpu');
+    assert.ok(draws.length > drawsBeforeRole, 'role override must re-render native PortableGpu frame');
 
     // Switch to a gapped JS-only book -> stays in js-fallback with exact native_gaps()!
     host.send({ kind: 'applyPayload', payload: gappedBook() });
@@ -677,8 +679,12 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     const sbCap = await host.captureFrame?.({ format: 'png' });
     assert.ok(sbCap && sbCap.dataUrl.startsWith('data:image/png'));
 
-    // 4. `cloud` + `star` procedural aliases fall back to JS cleanly with ZERO `loadFailed`!
+    // 4. `role.*` executes natively on `rust-wasm-gpu` without falling back to JS, and JS-only
+    //    transition fallback (`burst`) on `cloud`/`star` procedural aliases succeeds with ZERO `loadFailed`!
+    drawTimes.length = 0;
     host.send({ kind: 'applyControl', control: { kind: 'role', role: 'puff', colour: '#ff0000' } });
+    assert.ok(drawTimes.length > 0, 'role control must render natively on rust-wasm-gpu');
+    host.authoring?.setControl?.('particle.transition.kind', 'burst');
     await flushMicrotasks();
     assert.equal(
       facts.filter((f) => f.kind === 'loadFailed').length,
@@ -686,11 +692,11 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       'JS fallback on cloud/star aliases must succeed without loadFailed',
     );
 
-    // 5. `setBook` clears `roleOverrides` and returns cleanly to `rust-wasm-gpu`!
+    // 5. `setDocument` clears `roleOverrides` & transition fallback and returns cleanly to `rust-wasm-gpu`!
     drawTimes.length = 0;
     host.send({ kind: 'setDocument', document: aliasBook, sceneIndex: 0 });
     await flushMicrotasks();
-    assert.ok(drawTimes.length > 0, 'setBook must clear roleOverrides and resume native GPU rendering');
+    assert.ok(drawTimes.length > 0, 'setDocument must clear overrides and resume native GPU rendering');
 
     // 6. Failed JS fallback compile on empty-scenes book MUST NOT livelock!
     const brokenBook = { name: 'Broken', entities: {}, scenes: [] } as unknown as BookDocument;
@@ -902,23 +908,17 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       assert.ok(capAfterRestore?.dataUrl.startsWith('data:image/png'));
       assert.equal(drawnCounts[0], 32, 'post-restore captureFrame({time:2}) must render settled S1 (32 dots), not stale S2->S1');
 
-      //    (b) `setControl('role.a', '#00ff00')` installs a durable role override; a temporary
-      //        `previewControl('role.a', '#ff0000')` -> `clearPreviewControl()` MUST preserve `#00ff00`
-      //        without snapping back to native GPU, and `previewControl('style.grain', 0.99)` active
-      //        during `setBook`/`applyPayload` MUST NOT survive into the reloaded book!
+      //    (b) `setControl('role.a', '#00ff00')` installs a durable native role override (stays on
+      //        `rust-wasm-gpu`!); a temporary `previewControl('role.a', '#ff0000')` ->
+      //        `clearPreviewControl()` MUST preserve `#00ff00` natively, and `previewControl('style.grain', 0.99)`
+      //        active during `setDocument` MUST NOT survive into the reloaded book!
+      const drawsBeforeRole = drawnCounts.length;
       host.authoring?.setControl?.('role.a', '#00ff00');
-      await flushMicrotasks();
+      assert.ok(drawnCounts.length > drawsBeforeRole, 'role override must render natively on rust-wasm-gpu');
       assert.equal(host.authoring?.previewControl?.('role.a', '#ff0000'), true);
       host.authoring?.clearPreviewControl?.();
-      // Durable `#00ff00` role override is STILL active (native GPU must NOT have stolen it away)
-      const drawsWhileDurableRoleActive = drawnCounts.length;
-      await flushMicrotasks();
-      assert.equal(
-        drawnCounts.length,
-        drawsWhileDurableRoleActive,
-        'clearing temporary previewRoleOverrides must preserve pre-existing durable roleOverrides',
-      );
-      // Style preview active during `setBook` reload MUST be recomposed and never leak into native look!
+      assert.ok(drawnCounts.length > drawsBeforeRole + 1, 'clearing preview role must stay on native rust-wasm-gpu');
+      // Style preview active during `setDocument` reload MUST be recomposed and never leak into native look!
       assert.equal(host.authoring?.previewControl?.('style.grain', 0.99), true);
       host.send({ kind: 'setDocument', document: twoSceneBook, sceneIndex: 0 });
       await flushMicrotasks();
@@ -926,15 +926,14 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       assert.ok(afterReload && afterReload.kind === 'inspectorUpdated');
       const reloadGrain = afterReload.sections.flatMap((s) => s.controls).find((c) => c.id === 'style.grain');
       assert.ok(reloadGrain && 'value' in reloadGrain);
-      assert.notEqual(reloadGrain.value, 0.99, 'active JS style preview must NEVER leak across setBook reload');
+      assert.notEqual(reloadGrain.value, 0.99, 'active style preview must NEVER leak across setDocument reload');
 
-      //    (c) Role-triggered fallback captureFrame actually WAITS while `fallbackInFlight` is pending
-      //        (does NOT settle immediately!), AND unchanged-signature `applyPayload` while BOTH a
-      //        style preview AND a role preview are active restores style, clears role remaps, AND
-      //        recovers native GPU automatically!
-      assert.equal(host.authoring?.previewControl?.('role.a', '#ff0000'), true);
+      //    (c) JS-only transition fallback (`burst`) captureFrame actually WAITS while `fallbackInFlight`
+      //        is pending (does NOT settle immediately!), AND unchanged-signature `applyPayload` while a
+      //        style preview is active restores style AND recovers native GPU automatically!
+      host.authoring?.setControl?.('particle.transition.kind', 'burst');
       let capSettledImmediately = false;
-      const roleCapPromise = host.captureFrame?.({ format: 'png' }).then((res) => {
+      const fallbackCapPromise = host.captureFrame?.({ format: 'png' }).then((res) => {
         capSettledImmediately = true;
         return res;
       });
@@ -942,11 +941,11 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       // on `fallbackInFlight` rather than settling early with an unready canvas!
       await Promise.resolve();
       assert.equal(capSettledImmediately, false, 'captureFrame must await fallbackInFlight instead of settling early');
-      const roleCap = await roleCapPromise;
+      const fallbackCap = await fallbackCapPromise;
       assert.equal(capSettledImmediately, true);
-      assert.ok(roleCap === null || Boolean(roleCap?.dataUrl.startsWith('data:image/png')));
+      assert.ok(fallbackCap === null || Boolean(fallbackCap?.dataUrl.startsWith('data:image/png')));
 
-      // Now also activate a JS style preview while still in role fallback, then send an UNCHANGED-SIGNATURE
+      // Now also activate a JS style preview while still in transition fallback, then send an UNCHANGED-SIGNATURE
       // `applyPayload` with the exact same `twoSceneBook`: MUST restore style, emit a NEW canonical
       // `inspectorUpdated` fact, AND recover native GPU!
       assert.equal(host.authoring?.previewControl?.('style.grain', 0.99), true);
@@ -1126,6 +1125,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
 
   it('recomputes canonical edits across multi-board surfaces, preserves variant identity on duplicate/spawn, persists applyCandidate on variants/combos, resets variants on setBook, reconciles goToScene/applyControl, and observes real Rust GPU uniforms & JS frames across preview/fallback/recovery/partial-clear', async () => {
     const drawnNativeParams: Float32Array[] = [];
+    const drawnNativeFirstRgb: Array<[number, number, number]> = [];
     registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
       const canvas = createFreshCanvas();
       return {
@@ -1136,6 +1136,14 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
           drawnNativeParams.push(
             new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)),
           );
+          if (frame.instanceCount > 0 && frame.instanceBytes.byteLength >= 28) {
+            // 48-byte stroke instance layout: bytes [24..27] = remapped RGB.
+            drawnNativeFirstRgb.push([
+              frame.instanceBytes[24]!,
+              frame.instanceBytes[25]!,
+              frame.instanceBytes[26]!,
+            ]);
+          }
         },
         dispose() {},
       };
@@ -1144,6 +1152,10 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       assert.ok(drawnNativeParams.length > 0, 'expected native GPU draw calls');
       // Brushwork 24-float uniform layout: [0..3]=ground_rgb, [3..7]=depth, [7]=glow, [8]=relief, [9]=grain.
       return drawnNativeParams[drawnNativeParams.length - 1]![9]!;
+    };
+    const lastNativeRgb = () => {
+      assert.ok(drawnNativeFirstRgb.length > 0, 'expected native GPU stroke instances');
+      return drawnNativeFirstRgb[drawnNativeFirstRgb.length - 1]!;
     };
 
     const bookMulti = {
@@ -1213,18 +1225,58 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     host.authoring?.clearPreviewControl?.();
     assert.ok(Math.abs(lastNativeGrain() - baselineNativeGrain) < 1e-4);
 
-    // 1. Native `style.*` + `entity.*` preview BEFORE `role.*` preview (exact WS capture order!):
-    //    must survive native -> JS fallback AND survive JS -> native recovery with real Rust GPU uniforms!
+    // 1. Native `role.*` color remapping executes 100% natively on `rust-wasm-gpu` (ZERO JS fallback!)
+    //    and mutates real Rust WASM stroke instance RGB bytes directly, preserving durable roles across preview clears!
     assert.equal(
       (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
       'rust-wasm-gpu',
     );
+    const baselineRgb = lastNativeRgb();
+    assert.ok(baselineRgb[0] > 180 && baselineRgb[2] < 40, `expected warm amber baseline, got ${baselineRgb}`);
+
+    // Durable role override stays on rust-wasm-gpu and remaps real Rust instance RGB to emerald green:
+    host.authoring?.setControl?.('role.accent', '#00dd66');
+    assert.equal(
+      (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
+      'rust-wasm-gpu',
+      'durable role.* override must stay on native rust-wasm-gpu',
+    );
+    const durableGreenRgb = lastNativeRgb();
+    assert.ok(
+      durableGreenRgb[1] > durableGreenRgb[0] + 60,
+      `durable role.accent=#00dd66 must remap native Rust stroke RGB to green, got ${durableGreenRgb}`,
+    );
+
+    // Live preview role override overlays durable role natively, and clearPreviewControl restores durable green:
+    assert.equal(host.authoring?.previewControl?.('role.accent', '#cc22ff'), true);
+    assert.equal(
+      (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
+      'rust-wasm-gpu',
+      'preview role.* override must stay on native rust-wasm-gpu',
+    );
+    const previewPurpleRgb = lastNativeRgb();
+    assert.ok(
+      previewPurpleRgb[2] > previewPurpleRgb[1] + 60,
+      `preview role.accent=#cc22ff must remap native Rust stroke RGB to purple, got ${previewPurpleRgb}`,
+    );
+    host.authoring?.clearPreviewControl?.('role.accent');
+    assert.deepEqual(
+      lastNativeRgb(),
+      durableGreenRgb,
+      'clearing preview role must restore durable role remap natively on rust-wasm-gpu',
+    );
+    // Clear durable role override -> restores exact authored warm amber:
+    host.authoring?.setControl?.('role.accent', '');
+    assert.deepEqual(lastNativeRgb(), baselineRgb, 'clearing durable role must restore exact authored stroke RGB');
+
+    // 1b. Native `style.*` + `entity.*` preview BEFORE JS-only transition fallback (`burst`):
+    //     must survive native -> JS fallback AND survive JS -> native recovery with real Rust GPU uniforms!
     const baselineCenter = rectCenter(readOrbRect());
     assert.equal(host.authoring?.previewControl?.('style.grain', 0.91), true);
     assert.ok(Math.abs(lastNativeGrain() - 0.91) < 1e-3, 'native Rust GPU uniform must observe grain=0.91');
     assert.equal(host.authoring?.previewControl?.('entity.x', 0.35, 'orb'), true);
     assert.equal(host.authoring?.previewControl?.('entity.y', 0.25, 'orb'), true);
-    assert.equal(host.authoring?.previewControl?.('role.accent', '#00ff88'), true);
+    host.authoring?.setControl?.('particle.transition.kind', 'burst');
     await flushMicrotasks();
     await flushMicrotasks();
     assert.equal(
@@ -1233,7 +1285,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     );
     // JS fallback MUST retain grain=0.91 AND both entity.x and entity.y!
     host.authoring?.toggleParamLock?.('style.relief', false);
-    assert.equal(readControl('style.grain'), 0.91, 'style preview applied before role preview must survive native -> JS fallback');
+    assert.equal(readControl('style.grain'), 0.91, 'style preview applied before fallback must survive native -> JS fallback');
     const jsBothMoved = rectCenter(readOrbRect());
     assert.ok(Math.abs(jsBothMoved.cx - baselineCenter.cx) > 0.15, 'entity.x preview must survive native -> JS fallback');
     assert.ok(Math.abs(jsBothMoved.cy - baselineCenter.cy) > 0.15, 'entity.y preview must survive native -> JS fallback');
@@ -1253,16 +1305,16 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       'scene navigation must restore compiled baseline frames so returning to S1 shows no stale entity transform',
     );
 
-    // Re-apply style.grain=0.91 preview on JS fallback, then clear ONLY role.accent -> recovers native GPU
-    // AND real Rust GPU uniform MUST still observe grain=0.91!
+    // Re-apply style.grain=0.91 preview on JS fallback, then switch transition back to native `wind` ->
+    // recovers native GPU AND real Rust GPU uniform MUST still observe grain=0.91!
     assert.equal(host.authoring?.previewControl?.('style.grain', 0.91), true);
     drawnNativeParams.length = 0;
-    host.authoring?.clearPreviewControl?.('role.accent');
+    host.authoring?.setControl?.('particle.transition.kind', 'wind');
     await flushMicrotasks();
     assert.equal(
       (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
       'rust-wasm-gpu',
-      'clearing role preview should recover native GPU',
+      'switching back to native wind transition should recover native GPU',
     );
     assert.ok(
       Math.abs(lastNativeGrain() - 0.91) < 1e-3,

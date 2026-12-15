@@ -15,6 +15,9 @@ struct DotworkBrushworkWebTests {
 
         let cue = DotworkBrushworkBridgeCommand.fireCue(id: "open_door")
         #expect(cue.toJSONString() == #"{"cueId":"open_door","kind":"fireCue"}"#)
+
+        let style = DotworkBrushworkBridgeCommand.setStyleOverrides(["grain": .number(0.75)])
+        #expect(style.toJSONString() == #"{"kind":"setStyleOverrides","overrides":{"grain":0.75}}"#)
     }
 
     @Test("Resolves Brushwork runtime JS without global mutable singleton")

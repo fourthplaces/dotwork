@@ -1,211 +1,222 @@
-//! Single-source typed `serde` schemas for Brushwork `BookDocument` JSON decoding and validation.
+//! Zero-copy single-source schemas for Brushwork `BookDocument` JSON decoding and validation.
 //!
-//! Both [`super::loader`] (runtime book loading) and [`super::looks::native_gaps`] (closed-world
-//! native capability checking) deserialize through these structs so decoder keys and validator
-//! allowlists can **never** drift apart. Any key outside the declared struct fields lands in
-//! `extra` and is reported as a structured [`super::NativeGap`].
+//! Both [`super::loader`] (plus its sub-decoders in `bones.rs`, `fields.rs`, `path.rs`, and
+//! `stream.rs`) and [`super::looks::native_gaps`] borrow fields directly from
+//! `serde_json::Map<String, Value>` through these generated structs so decoder keys and
+//! closed-world validator allowlists can **never** drift apart — with zero `serde` flat-map
+//! binary overhead and zero load-time `Value::clone()`.
 
-use std::collections::BTreeMap;
-
-use serde::Deserialize;
 use serde_json::{Map, Value};
 
-/// Returns all non-null unknown keys captured by `#[serde(flatten)] extra`.
-pub(super) fn unknown_non_null_keys(extra: &BTreeMap<String, Value>) -> impl Iterator<Item = &str> {
-    extra
-        .iter()
-        .filter(|(_, v)| !v.is_null())
-        .map(|(k, _)| k.as_str())
+macro_rules! json_schema {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            $( $field:ident => $json_key:literal ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Default)]
+        $vis struct $name<'a> {
+            $( pub $field: Option<&'a Value>, )*
+            pub extra: Vec<(&'a str, &'a Value)>,
+        }
+
+        impl<'a> $name<'a> {
+            pub fn from_map(map: &'a Map<String, Value>) -> Self {
+                let mut out = Self::default();
+                for (k, v) in map {
+                    match k.as_str() {
+                        $( $json_key => out.$field = Some(v), )*
+                        _ => out.extra.push((k.as_str(), v)),
+                    }
+                }
+                out
+            }
+
+            pub fn unknown_non_null_keys(&self) -> impl Iterator<Item = &'a str> + '_ {
+                self.extra
+                    .iter()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|&(k, _)| k)
+            }
+        }
+    };
 }
 
-/// Deserializes a JSON object map into a typed schema struct.
-pub(super) fn from_map<T: for<'de> Deserialize<'de>>(map: &Map<String, Value>) -> Option<T> {
-    serde_json::from_value(Value::Object(map.clone())).ok()
+json_schema! {
+    /// Canonical root `BookDocument` JSON schema shared by `loader.rs` and `looks.rs`.
+    pub(super) struct RawBook {
+        name => "name",
+        title => "title",
+        id => "id",
+        version => "version",
+        format => "format",
+        description => "description",
+        author => "author",
+        palette => "palette",
+        ground => "ground",
+        bg => "bg",
+        transparent => "transparent",
+        look => "look",
+        style => "style",
+        interface => "interface",
+        role_defaults => "roleDefaults",
+        token_bindings => "tokenBindings",
+        paintings => "paintings",
+        entities => "entities",
+        scenes => "scenes",
+        backplates => "backplates",
+        changes => "changes",
+        change => "change",
+        layered_manifest => "layeredManifest",
+        cast => "cast",
+    }
 }
 
-/// Canonical root `BookDocument` JSON schema shared by `loader.rs` and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawBook {
-    pub name: Option<Value>,
-    pub title: Option<Value>,
-    pub id: Option<Value>,
-    pub version: Option<Value>,
-    pub format: Option<Value>,
-    pub description: Option<Value>,
-    pub author: Option<Value>,
-    pub palette: Option<Value>,
-    pub ground: Option<Value>,
-    pub bg: Option<Value>,
-    pub transparent: Option<Value>,
-    pub look: Option<Value>,
-    pub style: Option<Value>,
-    pub interface: Option<Value>,
-    pub role_defaults: Option<Value>,
-    pub token_bindings: Option<Value>,
-    pub paintings: Option<Value>,
-    pub entities: Option<Value>,
-    pub scenes: Option<Value>,
-    pub backplates: Option<Value>,
-    pub changes: Option<Value>,
-    pub change: Option<Value>,
-    pub layered_manifest: Option<Value>,
-    pub cast: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `BookScene` JSON schema shared by `loader.rs` and `looks.rs`.
+    pub(super) struct RawScene {
+        name => "name",
+        id => "id",
+        label => "label",
+        ground => "ground",
+        bg => "bg",
+        holds => "holds",
+        change => "change",
+    }
 }
 
-/// Canonical `BookScene` JSON schema shared by `loader.rs` and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawScene {
-    pub name: Option<Value>,
-    pub id: Option<Value>,
-    pub label: Option<Value>,
-    pub ground: Option<Value>,
-    pub bg: Option<Value>,
-    pub holds: Option<Value>,
-    pub change: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `BookHold` JSON schema shared by `loader.rs` and `looks.rs`.
+    pub(super) struct RawHold {
+        of => "of",
+        as_form => "as",
+        at => "at",
+        size => "size",
+        depth => "depth",
+        order => "order",
+        alpha => "alpha",
+        visible => "visible",
+        dots => "dots",
+        brush => "brush",
+        palette => "palette",
+        turn => "turn",
+        effects => "effects",
+        follows => "follows",
+        children => "children",
+        transition => "transition",
+        id => "id",
+        name => "name",
+        label => "label",
+    }
 }
 
-/// Canonical `BookHold` JSON schema shared by `loader.rs` and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawHold {
-    pub of: Option<Value>,
-    #[serde(rename = "as")]
-    pub as_form: Option<Value>,
-    pub at: Option<Value>,
-    pub size: Option<Value>,
-    pub depth: Option<Value>,
-    pub order: Option<Value>,
-    pub alpha: Option<Value>,
-    pub visible: Option<Value>,
-    pub dots: Option<Value>,
-    pub brush: Option<Value>,
-    pub palette: Option<Value>,
-    pub turn: Option<Value>,
-    pub effects: Option<Value>,
-    pub follows: Option<Value>,
-    pub children: Option<Value>,
-    pub transition: Option<Value>,
-    pub id: Option<Value>,
-    pub name: Option<Value>,
-    pub label: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `BookEntity` JSON schema shared by `loader.rs`, `fields.rs`, and `looks.rs`.
+    pub(super) struct RawEntity {
+        forms => "forms",
+        brush => "brush",
+        dots => "dots",
+        palette => "palette",
+        flows => "flows",
+        material => "material",
+        solid => "solid",
+        pin_bottom => "pinBottom",
+        transition => "transition",
+        id => "id",
+        name => "name",
+        label => "label",
+        kind => "kind",
+        say => "say",
+        role => "role",
+    }
 }
 
-/// Canonical `BookEntity` JSON schema shared by `loader.rs`, `fields.rs`, and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawEntity {
-    pub forms: Option<Value>,
-    pub brush: Option<Value>,
-    pub dots: Option<Value>,
-    pub palette: Option<Value>,
-    pub flows: Option<Value>,
-    pub material: Option<Value>,
-    pub solid: Option<Value>,
-    pub pin_bottom: Option<Value>,
-    pub transition: Option<Value>,
-    pub id: Option<Value>,
-    pub name: Option<Value>,
-    pub label: Option<Value>,
-    pub kind: Option<Value>,
-    pub say: Option<Value>,
-    pub role: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `BookForm` JSON schema shared by `loader.rs`, `fields.rs`, and `looks.rs`.
+    pub(super) struct RawForm {
+        painting => "painting",
+        thread => "thread",
+        swing => "swing",
+        runs => "runs",
+        arrows => "arrows",
+        flows => "flows",
+        palette => "palette",
+        material => "material",
+        solid => "solid",
+        pin_bottom => "pinBottom",
+        name => "name",
+        label => "label",
+    }
 }
 
-/// Canonical `BookForm` JSON schema shared by `loader.rs`, `fields.rs`, and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawForm {
-    pub painting: Option<Value>,
-    pub thread: Option<Value>,
-    pub swing: Option<Value>,
-    pub runs: Option<Value>,
-    pub arrows: Option<Value>,
-    pub flows: Option<Value>,
-    pub palette: Option<Value>,
-    pub material: Option<Value>,
-    pub solid: Option<Value>,
-    pub pin_bottom: Option<Value>,
-    pub name: Option<Value>,
-    pub label: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `form.runs` JSON schema shared by `loader.rs` and `looks.rs`.
+    pub(super) struct RawRuns {
+        by => "by",
+        speed => "speed",
+        round => "round",
+    }
 }
 
-/// Canonical `form.runs` JSON schema shared by `loader.rs` and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawRuns {
-    pub by: Option<Value>,
-    pub speed: Option<Value>,
-    pub round: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `form.swing[]` JSON schema shared by `bones.rs` and `looks.rs`.
+    pub(super) struct RawSwing {
+        part => "part",
+        about => "about",
+        angle => "angle",
+        duration => "duration",
+        phase => "phase",
+        lag => "lag",
+        hinge => "hinge",
+        set => "set",
+        power => "power",
+        joints => "joints",
+    }
 }
 
-/// Canonical `form.swing[]` JSON schema shared by `bones.rs` and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawSwing {
-    pub part: Option<Value>,
-    pub about: Option<Value>,
-    pub angle: Option<Value>,
-    pub duration: Option<Value>,
-    pub phase: Option<Value>,
-    pub lag: Option<Value>,
-    pub hinge: Option<Value>,
-    pub set: Option<Value>,
-    pub power: Option<Value>,
-    pub joints: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `form.swing[].joints[]` JSON schema shared by `bones.rs` and `looks.rs`.
+    pub(super) struct RawBoneJoint {
+        about => "about",
+        angle => "angle",
+        set => "set",
+        late => "late",
+        soft => "soft",
+    }
 }
 
-/// Canonical `form.thread` JSON schema shared by `fields.rs` and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawThread {
-    pub speed: Option<Value>,
-    pub shimmer: Option<Value>,
-    pub width: Option<Value>,
-    pub sparks: Option<Value>,
-    pub color: Option<Value>,
-    pub colour: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `form.thread` JSON schema shared by `fields.rs` and `looks.rs`.
+    pub(super) struct RawThread {
+        speed => "speed",
+        shimmer => "shimmer",
+        width => "width",
+        sparks => "sparks",
+        color => "color",
+        colour => "colour",
+    }
 }
 
-/// Canonical `form.arrows[]` JSON schema shared by `path.rs`, `stream.rs`, and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawArrow {
-    pub path: Option<Value>,
-    pub speed: Option<Value>,
-    pub reach: Option<Value>,
-    pub returns: Option<Value>,
-    pub swirl: Option<Value>,
-    pub size: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `form.arrows[]` JSON schema shared by `path.rs`, `stream.rs`, and `looks.rs`.
+    pub(super) struct RawArrow {
+        path => "path",
+        speed => "speed",
+        reach => "reach",
+        returns => "returns",
+        swirl => "swirl",
+        size => "size",
+    }
 }
 
-/// Canonical `form.arrows[].swirl` JSON schema shared by `stream.rs` and `looks.rs`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct RawSwirl {
-    pub at: Option<Value>,
-    pub size: Option<Value>,
-    pub turns: Option<Value>,
-    pub inward: Option<Value>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+json_schema! {
+    /// Canonical `form.arrows[].swirl` JSON schema shared by `stream.rs` and `looks.rs`.
+    pub(super) struct RawSwirl {
+        at => "at",
+        size => "size",
+        turns => "turns",
+        inward => "inward",
+    }
 }

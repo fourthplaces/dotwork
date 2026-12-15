@@ -1,10 +1,11 @@
 //! Brushwork stroke-accurate hit-testing (`pick_entity`), live overrides, pointer wake, and transition controls.
 
+use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
 use serde_json::Value;
 
-use super::looks::{resolve_preview_look_overlay, BaseBookLook};
+use super::looks::{parse_color_value, resolve_preview_look_overlay, BaseBookLook};
 use super::passage::Choice;
 use super::transition::TransitionSettings;
 use super::{
@@ -328,14 +329,66 @@ impl BrushworkEngine {
         );
     }
 
+    /// Rebuilds the precomputed fixed-capacity zero-alloc role remap table from durable + preview
+    /// role overrides matched against authored `book.roleDefaults` (or `book.palette` fallback).
+    fn rebuild_role_remap_table(&mut self) {
+        self.role_remaps.clear();
+        if self.role_defaults.is_empty()
+            || (self.durable_role_overrides.is_empty() && self.preview_role_overrides.is_empty())
+        {
+            return;
+        }
+        for (role, from_rgb) in &self.role_defaults {
+            let target = match self.preview_role_overrides.get(role) {
+                Some(Some(rgb)) => Some(*rgb),
+                Some(None) => None,
+                None => self.durable_role_overrides.get(role).copied(),
+            };
+            if let Some(to_rgb) = target {
+                self.role_remaps.push(*from_rgb, to_rgb);
+            }
+        }
+    }
+
+    /// Installs or clears a durable runtime theme role colour override (`hex: None` or empty
+    /// clears that role). Durable overrides survive [`Self::clear_preview_patch`].
+    pub fn set_role_override(&mut self, role: &str, hex: Option<&str>) -> Result<(), String> {
+        let key = role.trim();
+        if key.is_empty() {
+            return Err("role name must not be empty".to_string());
+        }
+        let cleaned = hex.map(str::trim).filter(|s| !s.is_empty());
+        match cleaned {
+            None => {
+                self.durable_role_overrides.remove(key);
+            }
+            Some(s) => {
+                let rgb = parse_color_value(&Value::String(s.to_string())).ok_or_else(|| {
+                    format!("role override \"{key}\" must be a valid hex color string")
+                })?;
+                self.durable_role_overrides.insert(key.to_string(), rgb);
+            }
+        }
+        self.rebuild_role_remap_table();
+        Ok(())
+    }
+
+    /// Clears all durable runtime theme role colour overrides.
+    pub fn clear_role_overrides(&mut self) {
+        self.durable_role_overrides.clear();
+        self.rebuild_role_remap_table();
+    }
+
     /// Transactionally applies a live Studio preview patch (entity placement/visibility/brush/dots
-    /// overrides + live paint-surface look knobs) with **all-or-nothing** validation and zero
-    /// engine rebuilds.
+    /// overrides + live paint-surface look knobs + live theme role colour remaps) with
+    /// **all-or-nothing** validation and zero engine rebuilds.
     ///
     /// Supported patch shape:
-    /// - `replace`: optional bool (default `true` — clears unmentioned entity overrides)
+    /// - `replace`: optional bool (default `true` — clears unmentioned entity/role overrides)
     /// - `look`: optional object of concrete native surface knobs (overlaid onto authored look),
     ///   or `null` to restore authored look
+    /// - `roles`: optional map `{ "<role>": "#rrggbb" | [r, g, b] | null }`, or `null` to clear
+    ///   preview role overrides
     /// - `entities`: optional map `{ "<entityId>": { offsetX, offsetY, scaleMul, alphaMul,
     ///   rotationRad, depthOffset, visible, brush, dots } }`
     ///
@@ -346,7 +399,7 @@ impl BrushworkEngine {
             return Err("preview patch must be a JSON object".to_string());
         };
         for k in obj.keys() {
-            if !matches!(k.as_str(), "look" | "entities" | "replace") {
+            if !matches!(k.as_str(), "look" | "entities" | "roles" | "replace") {
                 return Err(format!("unknown preview patch key \"{k}\""));
             }
         }
@@ -368,6 +421,32 @@ impl BrushworkEngine {
             )?),
             Some(_) => {
                 return Err("preview patch \"look\" must be an object or null".to_string());
+            }
+        };
+
+        // 1b. Validate `roles` overlay completely before mutating state.
+        let next_roles: Option<BTreeMap<String, Option<[f32; 3]>>> = match obj.get("roles") {
+            None => None,
+            Some(Value::Null) => Some(BTreeMap::new()),
+            Some(Value::Object(roles_map)) => {
+                let mut parsed = BTreeMap::new();
+                for (rk, rv) in roles_map {
+                    if rv.is_null()
+                        || rv.as_str().is_some_and(|s| s.trim().is_empty())
+                    {
+                        parsed.insert(rk.clone(), None);
+                    } else if let Some(rgb) = parse_color_value(rv) {
+                        parsed.insert(rk.clone(), Some(rgb));
+                    } else {
+                        return Err(format!(
+                            "preview role \"{rk}\" must be a valid hex color string, [r, g, b] array, or null"
+                        ));
+                    }
+                }
+                Some(parsed)
+            }
+            Some(_) => {
+                return Err("preview patch \"roles\" must be an object or null".to_string());
             }
         };
 
@@ -470,6 +549,16 @@ impl BrushworkEngine {
         if let Some(look) = next_look {
             self.apply_base_look(look);
         }
+        if let Some(roles_patch) = next_roles {
+            if replace || obj.get("roles").is_some_and(Value::is_null) {
+                self.preview_role_overrides = roles_patch;
+            } else {
+                for (rk, rv) in roles_patch {
+                    self.preview_role_overrides.insert(rk, rv);
+                }
+            }
+            self.rebuild_role_remap_table();
+        }
         if obj.contains_key("entities") {
             let mut next_table = if replace {
                 vec![BrushworkEntityOverride::default(); self.entity_overrides.len()]
@@ -493,10 +582,13 @@ impl BrushworkEngine {
         Ok(())
     }
 
-    /// Atomically clears all live preview look & entity overrides, restoring exact authored
-    /// parameters and placement overrides and resetting trails on affected entity subtrees.
+    /// Atomically clears all live preview look, role & entity overrides, restoring exact authored
+    /// parameters, durable role overrides, and placement overrides and resetting trails on
+    /// affected entity subtrees.
     pub fn clear_preview_patch(&mut self) {
         self.apply_base_look(self.authored_look);
+        self.preview_role_overrides.clear();
+        self.rebuild_role_remap_table();
         let changed: Vec<usize> = self
             .entity_overrides
             .iter()

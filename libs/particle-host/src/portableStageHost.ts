@@ -241,12 +241,26 @@ export function buildPreviewPatchForControl(
   targetEntityId?: string,
   currentLookPreview?: Record<string, unknown>,
   currentEntityPreviews?: Record<string, BrushworkEntityPreviewPatch>,
+  currentRolePreviews?: Record<string, string>,
 ): BrushworkPreviewPatch | null {
   if (controlId.startsWith('style.')) {
     const key = controlId.slice('style.'.length);
     if (!NATIVE_PREVIEW_STYLE_KNOBS.has(key)) return null;
     const nextLook = { ...(currentLookPreview ?? {}), [key]: value };
     return { look: nextLook, replace: false };
+  }
+
+  if (controlId.startsWith('role.')) {
+    const role = controlId.slice('role.'.length).trim();
+    if (!role) return null;
+    const hex = typeof value === 'string' ? value.trim() : '';
+    const nextRoles: Record<string, string | null> = { ...(currentRolePreviews ?? {}) };
+    if (!hex) {
+      delete nextRoles[role];
+    } else {
+      nextRoles[role] = hex;
+    }
+    return { roles: nextRoles, replace: false };
   }
 
   if (controlId.startsWith('entity.') && targetEntityId) {
@@ -329,6 +343,7 @@ export interface PortableBrushworkRenderer {
   readNormRects(): Record<string, Box>;
   pickEntity(xCss: number, yCss: number, dpr: number): string | null;
   setBaseLookOverrides(look: Record<string, unknown> | null): void;
+  setBaseRoleOverrides(roles: Record<string, string> | null): void;
   setHighlight(entityIds: readonly string[] | null, mode?: 'dim' | 'isolate'): void;
   setTransition(mode: string, strength: number, fade: number, seed: number): boolean;
   previewControl(book: BookDocument, sceneIndex: number, controlId: string, value: unknown, targetEntityId?: string): boolean;
@@ -367,6 +382,8 @@ export function createPortableBrushworkRenderer(
 
   let baseLookOverrides: Record<string, unknown> = {};
   let previewLook: Record<string, unknown> = {};
+  let baseRoleOverrides: Record<string, string> = {};
+  let previewRoles: Record<string, string> = {};
   let previewEntities: Record<string, BrushworkEntityPreviewPatch> = {};
   let highlightIds: readonly string[] | null = null;
   let highlightMode: 'dim' | 'isolate' = 'dim';
@@ -444,15 +461,25 @@ export function createPortableBrushworkRenderer(
       }
     }
 
+    const mergedRoles: Record<string, string> = {};
+    for (const [k, v] of Object.entries(baseRoleOverrides)) {
+      if (typeof v === 'string' && v.trim()) mergedRoles[k] = v.trim();
+    }
+    for (const [k, v] of Object.entries(previewRoles)) {
+      if (typeof v === 'string' && v.trim()) mergedRoles[k] = v.trim();
+    }
+
     const hasLook = Object.keys(mergedLook).length > 0;
+    const hasRoles = Object.keys(mergedRoles).length > 0;
     const hasEntities = Object.keys(mergedEntities).length > 0;
-    if (!hasLook && !hasEntities) {
+    if (!hasLook && !hasRoles && !hasEntities) {
       clearBrushworkPreviewPatch(engine);
       return true;
     }
     try {
       applyBrushworkPreviewPatch(engine, {
         look: hasLook ? mergedLook : null,
+        roles: hasRoles ? mergedRoles : null,
         entities: mergedEntities,
         replace: true,
       });
@@ -589,6 +616,7 @@ export function createPortableBrushworkRenderer(
         engine = nextEngine;
         entityIds = JSON.parse(engine.entityIdsJson()) as string[];
         previewLook = {};
+        previewRoles = {};
         previewEntities = {};
         lastSceneIndex = Math.max(0, sceneIndex);
         // Settle immediately onto `sceneIndex` so rebuilds in scene > 0 NEVER flash scene 0!
@@ -644,6 +672,10 @@ export function createPortableBrushworkRenderer(
       baseLookOverrides = look ? { ...look } : {};
       syncCompositePatch();
     },
+    setBaseRoleOverrides(roles) {
+      baseRoleOverrides = roles ? { ...roles } : {};
+      syncCompositePatch();
+    },
     setHighlight(ids, mode = 'dim') {
       highlightIds = ids && ids.length > 0 ? [...ids] : null;
       highlightMode = mode;
@@ -669,10 +701,18 @@ export function createPortableBrushworkRenderer(
         targetEntityId,
         previewLook,
         previewEntities,
+        previewRoles,
       );
       if (!patch) return false;
       if (patch.look && typeof patch.look === 'object') {
         previewLook = { ...patch.look };
+      }
+      if (patch.roles && typeof patch.roles === 'object') {
+        const next: Record<string, string> = {};
+        for (const [k, v] of Object.entries(patch.roles)) {
+          if (typeof v === 'string' && v.trim()) next[k] = v.trim();
+        }
+        previewRoles = next;
       }
       if (patch.entities && typeof patch.entities === 'object') {
         previewEntities = { ...(patch.entities as Record<string, BrushworkEntityPreviewPatch>) };
@@ -683,12 +723,15 @@ export function createPortableBrushworkRenderer(
       if (!engine) return;
       if (!controlId) {
         previewLook = {};
+        previewRoles = {};
         previewEntities = {};
         syncCompositePatch();
         return;
       }
       if (controlId.startsWith('style.')) {
         delete previewLook[controlId.slice('style.'.length)];
+      } else if (controlId.startsWith('role.')) {
+        delete previewRoles[controlId.slice('role.'.length)];
       } else if (controlId.startsWith('entity.') && targetEntityId) {
         const field = controlId.slice('entity.'.length);
         const cur = { ...(previewEntities[targetEntityId] ?? {}) };
@@ -715,6 +758,7 @@ export function createPortableBrushworkRenderer(
     },
     clearAllPreviews() {
       previewLook = {};
+      previewRoles = {};
       previewEntities = {};
       syncCompositePatch();
     },

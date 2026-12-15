@@ -302,6 +302,120 @@ impl PrevPositionSlot {
     }
 }
 
+/// Maximum number of concurrent theme role colour remaps (matches web `painter.js` `roleFrom[8]`).
+pub(super) const MAX_ROLE_REMAPS: usize = 8;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RoleRemapEntry {
+    from: [f32; 3],
+    from_l: f32,
+    from_sat: f32,
+    from_chrom: [f32; 3],
+    src_l: f32,
+    to: [f32; 3],
+}
+
+/// Precomputed fixed-capacity zero-alloc role colour remap table applied per stroke in `step()`.
+/// Reproduces the exact chromaticity + luminance-preserving remap from web `painter.js`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RoleRemapTable {
+    entries: [RoleRemapEntry; MAX_ROLE_REMAPS],
+    len: usize,
+}
+
+impl RoleRemapTable {
+    pub(super) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub(super) fn push(&mut self, from: [f32; 3], to: [f32; 3]) {
+        if self.len >= MAX_ROLE_REMAPS {
+            return;
+        }
+        let from_l = from[0] * 0.299 + from[1] * 0.587 + from[2] * 0.114;
+        let from_max = from[0].max(from[1]).max(from[2]);
+        let from_min = from[0].min(from[1]).min(from[2]);
+        let from_sat = if from_max > 0.001 {
+            (from_max - from_min) / from_max
+        } else {
+            0.0
+        };
+        let denom = from_l.max(0.12);
+        self.entries[self.len] = RoleRemapEntry {
+            from,
+            from_l,
+            from_sat,
+            from_chrom: [from[0] / denom, from[1] / denom, from[2] / denom],
+            src_l: from_l.max(0.05),
+            to,
+        };
+        self.len += 1;
+    }
+
+    #[inline]
+    pub(super) fn remap_rgb(&self, rgb: [u8; 3]) -> [u8; 3] {
+        if self.len == 0 {
+            return rgb;
+        }
+        let c = [
+            f32::from(rgb[0]) / 255.0,
+            f32::from(rgb[1]) / 255.0,
+            f32::from(rgb[2]) / 255.0,
+        ];
+        let cur_l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+        let cur_max = c[0].max(c[1]).max(c[2]);
+        let cur_min = c[0].min(c[1]).min(c[2]);
+        let cur_sat = if cur_max > 0.001 {
+            (cur_max - cur_min) / cur_max
+        } else {
+            0.0
+        };
+        let c_denom = cur_l.max(0.12);
+        let c_chrom = [c[0] / c_denom, c[1] / c_denom, c[2] / c_denom];
+
+        let mut best_dist = 10.0_f32;
+        let mut best_idx: Option<usize> = None;
+        for i in 0..self.len {
+            let e = &self.entries[i];
+            let dr = c[0] - e.from[0];
+            let dg = c[1] - e.from[1];
+            let db = c[2] - e.from[2];
+            let rgb_dist = (dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114).sqrt();
+            let mut dist = rgb_dist;
+            if e.from_sat > 0.12 && cur_sat > 0.10 {
+                let cr = c_chrom[0] - e.from_chrom[0];
+                let cg = c_chrom[1] - e.from_chrom[1];
+                let cb = c_chrom[2] - e.from_chrom[2];
+                let ch_dist = (cr * cr + cg * cg + cb * cb).sqrt() * 0.34
+                    + (cur_l - e.from_l).abs() * 0.18;
+                dist = rgb_dist.min(ch_dist);
+            }
+            if dist < best_dist {
+                best_dist = dist;
+                best_idx = Some(i);
+            }
+        }
+        let Some(idx) = best_idx else {
+            return rgb;
+        };
+        if best_dist >= 0.42 {
+            return rgb;
+        }
+        let t = ((0.42 - best_dist) / (0.42 - 0.06)).clamp(0.0, 1.0);
+        let w = t * t * (3.0 - 2.0 * t);
+        let e = &self.entries[idx];
+        let shade = (cur_l / e.src_l).clamp(0.35, 1.55);
+        let out_r = c[0] + ((e.to[0] * shade).clamp(0.0, 1.0) - c[0]) * w;
+        let out_g = c[1] + ((e.to[1] * shade).clamp(0.0, 1.0) - c[1]) * w;
+        let out_b = c[2] + ((e.to[2] * shade).clamp(0.0, 1.0) - c[2]) * w;
+        [
+            (out_r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (out_g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (out_b * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    }
+}
+
 /// Summary metadata from the most recent [`BrushworkEngine::step`] evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BrushworkStepSummary {
@@ -354,8 +468,16 @@ pub struct BrushworkEngine {
     look_wide_by: f32,
     /// Resolved `strength` global alpha multiplier from canonical `looks.json` (default `1.0`).
     look_strength: f32,
-    /// Resolved `vary` deterministic per-dot size variance from canonical `looks.json` (default `0.0`).
+    /// Resolved `vary` deterministic per-dot size variance from canonical look (default `0.0`).
     look_vary: f32,
+    /// Authored role anchor defaults from `book.roleDefaults` (or `book.palette` fallback).
+    role_defaults: Vec<(String, [f32; 3])>,
+    /// Durable runtime role overrides set via `set_role_override` (survives `clear_preview_patch`).
+    durable_role_overrides: std::collections::BTreeMap<String, [f32; 3]>,
+    /// Live preview role overrides set via `apply_preview_patch({ roles })` (cleared by `clear_preview_patch`).
+    preview_role_overrides: std::collections::BTreeMap<String, Option<[f32; 3]>>,
+    /// Precomputed zero-alloc role remap table evaluated per stroke on `step()`.
+    role_remaps: RoleRemapTable,
 
     current_scene_pos: f32,
     target_scene_index: usize,
@@ -1320,7 +1442,8 @@ impl BrushworkEngine {
                             self.instance_bytes.extend_from_slice(&py.to_le_bytes());
                             self.instance_bytes.extend_from_slice(&dot_r.to_le_bytes());
                             self.instance_bytes.extend_from_slice(&pos[2].to_le_bytes());
-                            self.instance_bytes.extend_from_slice(&th.color);
+                            let th_rgb = self.role_remaps.remap_rgb(th.color);
+                            self.instance_bytes.extend_from_slice(&th_rgb);
                             self.instance_bytes.push(alpha_byte);
                             self.instance_bytes.push(190);
                             self.instance_bytes.push(ang_byte);
@@ -1833,6 +1956,7 @@ impl BrushworkEngine {
                     dot_depth += m.depth;
                     rgb = m.rgb;
                 }
+                rgb = self.role_remaps.remap_rgb(rgb);
                 self.instance_bytes.extend_from_slice(&dot_depth.to_le_bytes());
                 self.instance_bytes.extend_from_slice(&rgb);
                 self.instance_bytes.push(alpha_byte);

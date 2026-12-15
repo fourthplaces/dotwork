@@ -439,6 +439,9 @@ export function createMainStageHost(
     for (const [cid, val] of previewStyleControls.entries()) {
       nativeRenderer.previewControl(targetBook, sceneIdx, cid, val);
     }
+    for (const [role, hex] of previewRoleOverrides.entries()) {
+      nativeRenderer.previewControl(targetBook, sceneIdx, `role.${role}`, hex);
+    }
     for (const [bpId, size] of previewBackplateSizes.entries()) {
       nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.size', size, bpId);
     }
@@ -453,11 +456,14 @@ export function createMainStageHost(
   function syncNativeLookAndHighlight() {
     if (!nativeRenderer?.isReady()) return;
     nativeRenderer.setBaseLookOverrides(composeNativeLookForSlot(getActiveSurface()));
+    nativeRenderer.setBaseRoleOverrides(
+      roleOverrides.size > 0 ? Object.fromEntries(roleOverrides) : null,
+    );
     nativeRenderer.setHighlight(highlightIds, highlightMode);
   }
 
   let userEditedTransition = false;
-  let nativeFallbackReason: 'none' | 'transition' | 'role' | 'other' = 'none';
+  let nativeFallbackReason: 'none' | 'transition' | 'other' = 'none';
   let fallbackInFlight: Promise<boolean> | null = null;
   let fallbackQueue: Array<() => void> = [];
   let nativeTransitionWindow: {
@@ -582,7 +588,7 @@ export function createMainStageHost(
   function fallBackToJs(permanent = false, afterFallback?: () => void) {
     if (permanent) gpuPermanentlyUnavailable = true;
     else nativeForceJsForCurrentSession = true;
-    if (nativeFallbackReason !== 'transition' && nativeFallbackReason !== 'role') {
+    if (nativeFallbackReason !== 'transition') {
       nativeFallbackReason = 'other';
     }
     stopNativeTransitionPreview();
@@ -652,9 +658,7 @@ export function createMainStageHost(
         eligibility.eligible &&
         passes &&
         runnerFactory &&
-        options.createFreshCanvas &&
-        roleOverrides.size === 0 &&
-        previewRoleOverrides.size === 0,
+        options.createFreshCanvas,
     );
     if (!canUseNative || !targetBook) {
       if (nativeRenderer) teardownNativeRenderer();
@@ -1226,6 +1230,11 @@ export function createMainStageHost(
   }
 
   function syncRoleRemapsToSurfaces() {
+    if (nativeRenderer?.isReady()) {
+      nativeRenderer.setBaseRoleOverrides(
+        roleOverrides.size > 0 ? Object.fromEntries(roleOverrides) : null,
+      );
+    }
     const pairs = computeRoleRemapPairs();
     for (const s of surfaces.values()) {
       s.painter?.setRoleRemaps?.(pairs);
@@ -1960,6 +1969,13 @@ export function createMainStageHost(
       activeBefore &&
       activeBefore.sceneIndex === (multiScene ? clampedScene : 0)
     ) {
+      if (activeEngineMode !== 'rust-wasm-gpu' && !nativeForceJsForCurrentSession) {
+        if (syncNativeBackend(nextBook, activeBefore.sceneIndex)) {
+          paintSurface(activeBefore);
+          emitFreshActiveRects(activeBefore);
+          emitActiveState();
+        }
+      }
       if (nextStyle) {
         canonicalStyle = cloneJson(nextStyle);
         ephemeralPreviewBaseline = null;
@@ -1974,7 +1990,7 @@ export function createMainStageHost(
       return true;
     }
 
-    if (nextBook !== prevBook && roleOverrides.size === 0 && previewRoleOverrides.size === 0 && surfaces.size <= 1) {
+    if (nextBook !== prevBook && surfaces.size <= 1) {
       nativeForceJsForCurrentSession = false;
     }
     // Fast path: 0-gap native Brushwork books execute directly on Rust WASM + PortableGpu with
@@ -2743,31 +2759,16 @@ export function createMainStageHost(
         const hex = typeof value === 'string' ? value.trim() : '';
         if (!hex) {
           roleOverrides.delete(role);
-          if (
-            roleOverrides.size === 0 &&
-            previewRoleOverrides.size === 0 &&
-            activeEngineMode !== 'rust-wasm-gpu' &&
-            nativeFallbackReason === 'role' &&
-            !gpuPermanentlyUnavailable &&
-            book
-          ) {
-            nativeForceJsForCurrentSession = false;
-            nativeFallbackReason = 'none';
-            const activeSlot = getActiveSurface();
-            syncNativeBackend(book, activeSlot ? activeSlot.sceneIndex : 0);
-            return;
-          }
         } else {
+          if (!hexToRgbUnit(hex)) return;
           roleOverrides.set(role, hex);
-          if (activeEngineMode === 'rust-wasm-gpu') {
-            nativeFallbackReason = 'role';
-            fallBackToJs(false);
-            return;
-          }
         }
         syncRoleRemapsToSurfaces();
         const activeSlot = getActiveSurface();
-        if (activeSlot) paintSurface(activeSlot);
+        if (activeSlot) {
+          if (activeEngineMode === 'rust-wasm-gpu') nativeSnapNextFrame = !playing || calm;
+          paintSurface(activeSlot);
+        }
         return;
       }
       if (applyTransitionControl(controlId, value, targetEntityId)) return;
@@ -2785,15 +2786,24 @@ export function createMainStageHost(
         const role = controlId.slice('role.'.length);
         if (!role) return false;
         const hex = typeof value === 'string' ? value.trim() : '';
+        if (hex && !hexToRgbUnit(hex)) return false;
+        const prev = previewRoleOverrides.get(role);
         if (!hex) {
           previewRoleOverrides.delete(role);
         } else {
           previewRoleOverrides.set(role, hex);
-          if (activeEngineMode === 'rust-wasm-gpu') {
-            nativeFallbackReason = 'role';
-            fallBackToJs(false);
-            return true;
+        }
+        if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+          if (!hex) {
+            nativeRenderer.clearPreviewControl(controlId);
+          } else if (!nativeRenderer.previewControl(book, slot.sceneIndex, controlId, hex)) {
+            if (prev === undefined) previewRoleOverrides.delete(role);
+            else previewRoleOverrides.set(role, prev);
+            return false;
           }
+          nativeSnapNextFrame = !playing || calm;
+          paintSurface(slot);
+          return true;
         }
         syncRoleRemapsToSurfaces();
         paintSurface(slot);
@@ -2967,22 +2977,6 @@ export function createMainStageHost(
       restoreBaselineHoldFrames();
       if (previewHoldTransforms.size > 0 && slot && activeEngineMode !== 'rust-wasm-gpu') {
         applyPreviewHoldTransformsToCompiled(slot);
-      }
-      if (
-        hadPreviewRoles &&
-        roleOverrides.size === 0 &&
-        previewRoleOverrides.size === 0 &&
-        activeEngineMode !== 'rust-wasm-gpu' &&
-        nativeFallbackReason === 'role' &&
-        !gpuPermanentlyUnavailable &&
-        book
-      ) {
-        nativeForceJsForCurrentSession = false;
-        nativeFallbackReason = 'none';
-        if (syncNativeBackend(book, slot ? slot.sceneIndex : 0)) {
-          if (slot) emitActiveState();
-          return;
-        }
       }
       if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
         nativeRenderer.clearPreviewControl(controlId ?? undefined, targetEntityId ?? undefined);
@@ -3368,6 +3362,10 @@ export function createMainStageHost(
         authoring.clearPreviewControl?.();
         clearLivePreviewState();
         userEditedTransition = false;
+        if (nativeFallbackReason === 'transition') {
+          nativeForceJsForCurrentSession = false;
+          nativeFallbackReason = 'none';
+        }
         stopNativeTransitionPreview();
         nativeTransitionWindow = null;
         const nextBook = cmd.payload as BookDocument | null | undefined;

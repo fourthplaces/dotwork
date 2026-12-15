@@ -192,6 +192,7 @@ export interface BrushworkEntityPreviewPatch {
 export interface BrushworkPreviewPatch {
   replace?: boolean;
   look?: Record<string, unknown> | null;
+  roles?: Record<string, string | null> | null;
   entities?: Record<string, BrushworkEntityPreviewPatch | null> | null;
 }
 

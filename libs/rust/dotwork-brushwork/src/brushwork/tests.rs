@@ -1784,3 +1784,63 @@ fn arrow_size_validation_matches_stream_decoder_and_orthogonal_highlight_flags()
     assert_eq!(bound(&eng, "lvl3").visible, 1);
     assert!((bound(&eng, "lvl3").presence - 1.0).abs() < 1e-3);
 }
+
+#[test]
+fn native_role_color_remapping_preserves_shading_and_preview_orthogonality() {
+    let book = serde_json::json!({
+        "name": "RoleRemapBook",
+        "roleDefaults": { "accent": "#ffaa00", "sky": "#1040a0" },
+        "paintings": {
+            "p": {
+                "width": 100, "height": 100,
+                "palette": ["#ffaa00", "#805500", "#1040a0", "#ffffff"],
+                "x": [20, 40, 60, 80],
+                "y": [50, 50, 50, 50],
+                "c": [0, 1, 2, 3]
+            }
+        },
+        "entities": {
+            "orb": { "forms": { "main": { "painting": "p" } } }
+        },
+        "scenes": [{ "name": "S0", "holds": { "orb": { "at": [0.0, 0.0], "size": 0.5 } } }]
+    });
+    let mut eng = BrushworkEngine::from_book_value(&book, 1024).unwrap();
+    let sample_rgbs = |e: &mut BrushworkEngine| -> Vec<[u8; 3]> {
+        let sum = e.step(0.0, 0.0, 400.0, 400.0, Some("S0"), None, true);
+        let bytes = e.instance_bytes();
+        (0..sum.instance_count)
+            .map(|i| {
+                let off = i * BRUSHWORK_INSTANCE_STRIDE_BYTES + 24;
+                [bytes[off], bytes[off + 1], bytes[off + 2]]
+            })
+            .collect()
+    };
+
+    // Baseline authored colors
+    let base = sample_rgbs(&mut eng);
+    assert_eq!(base, vec![[255, 170, 0], [128, 85, 0], [16, 64, 160], [255, 255, 255]]);
+
+    // Durable role override: remaps both exact `#ffaa00` AND shaded `#805500`, leaves sky & white untouched!
+    eng.set_role_override("accent", Some("#00dd66")).unwrap();
+    let durable = sample_rgbs(&mut eng);
+    assert!(durable[0][1] > 200 && durable[0][0] < 10, "exact accent dot must remap to green, got {:?}", durable[0]);
+    assert!(durable[1][1] > 90 && durable[1][1] < durable[0][1], "shaded accent dot must remap with preserved shading, got {:?}", durable[1]);
+    assert_eq!(durable[2], [16, 64, 160], "unrelated sky role must stay untouched");
+    assert_eq!(durable[3], [255, 255, 255], "near-white highlight must stay untouched");
+
+    // Transactional preview role override overlays durable override cleanly, rejects bad hex atomically!
+    assert!(eng.apply_preview_patch(&serde_json::json!({ "roles": { "accent": "not-a-color" } })).is_err());
+    assert_eq!(sample_rgbs(&mut eng), durable, "failed preview patch must leave durable role remap untouched");
+
+    eng.apply_preview_patch(&serde_json::json!({ "roles": { "accent": "#cc22ff" }, "replace": true })).unwrap();
+    let previewed = sample_rgbs(&mut eng);
+    assert!(previewed[0][0] > 180 && previewed[0][2] > 220 && previewed[0][1] < 60, "preview must override durable role, got {:?}", previewed[0]);
+
+    // Clearing preview patch restores durable role override (NOT raw authored colors)!
+    eng.clear_preview_patch();
+    assert_eq!(sample_rgbs(&mut eng), durable, "clear_preview_patch must preserve durable role overrides");
+
+    // Clearing durable role overrides restores exact authored colors!
+    eng.clear_role_overrides();
+    assert_eq!(sample_rgbs(&mut eng), base, "clear_role_overrides must restore exact authored colors");
+}

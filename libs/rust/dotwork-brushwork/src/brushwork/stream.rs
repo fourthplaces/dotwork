@@ -256,12 +256,13 @@ fn finite(v: Option<&Value>) -> Option<f32> {
 
 /// The web `spiral()` points (round, in painting widths).
 fn spiral_points(sw: &Map<String, Value>) -> Option<(Vec<[f32; 2]>, [f32; 2], f32, bool)> {
-    let at = sw.get("at").and_then(Value::as_array);
+    let raw = super::schema::RawSwirl::from_map(sw);
+    let at = raw.at.and_then(Value::as_array);
     let ax = at.and_then(|a| finite(a.first())).unwrap_or(0.0);
     let ay = at.and_then(|a| finite(a.get(1))).unwrap_or(0.0);
-    let size = sw.get("size").map_or(Some(0.16), |v| finite(Some(v)))?;
-    let turns = sw.get("turns").map_or(Some(1.75), |v| finite(Some(v)))?;
-    let inward = sw.get("inward").map_or(Some(true), Value::as_bool)?;
+    let size = raw.size.map_or(Some(0.16), |v| finite(Some(v)))?;
+    let turns = raw.turns.map_or(Some(1.75), |v| finite(Some(v)))?;
+    let inward = raw.inward.map_or(Some(true), Value::as_bool)?;
     if !(size > 0.0 && turns > 0.0 && turns <= 64.0) {
         return None;
     }
@@ -300,16 +301,17 @@ impl Streams {
         let mut guides = Vec::new();
         let mut reaches = Vec::new();
         for (arrow_index, ar) in objs() {
+            let raw = super::schema::RawArrow::from_map(ar);
             // A said but invalid reach is no guide (never unlimited).
-            let reach = match ar.get("reach") {
+            let reach = match raw.reach {
                 None => None,
                 Some(v) => match finite(Some(v)).filter(|r| *r >= 0.0) {
                     Some(r) => Some(r),
                     None => continue,
                 },
             };
-            let swirl = ar.get("swirl").and_then(Value::as_object);
-            let speed = match ar.get("speed") {
+            let swirl = raw.swirl.and_then(Value::as_object);
+            let speed = match raw.speed {
                 None => 0.02,
                 Some(v) => match finite(Some(v)) {
                     Some(s) => s,
@@ -318,7 +320,7 @@ impl Streams {
                     None => 0.02,
                 },
             };
-            if swirl.is_none() && ar.get("returns").and_then(Value::as_bool) == Some(true) {
+            if swirl.is_none() && raw.returns.and_then(Value::as_bool) == Some(true) {
                 continue;
             }
             let line = match swirl {
@@ -326,10 +328,10 @@ impl Streams {
                     Line::smooth(&pts, Some((c, eye_r)), inward)
                 }),
                 // Only a limited-reach path is a local stream (a full-width one is a `FlowPath`).
-                None if reach.is_some() => ar
-                    .get("path")
+                None if reach.is_some() => raw
+                    .path
                     .and_then(Value::as_array)
-                    .and_then(|raw| path_points(raw))
+                    .and_then(|raw_pts| path_points(raw_pts))
                     .and_then(|pts| Line::smooth(&pts, None, false)),
                 None => None,
             };
@@ -342,7 +344,7 @@ impl Streams {
                 arrow_index,
                 speed,
                 phase: 0.0,
-                width: if swirl.is_some() { width_of(ar.get("size")) } else { None },
+                width: if swirl.is_some() { width_of(raw.size) } else { None },
                 swirl: swirl.is_some(),
             });
             reaches.push(reach);

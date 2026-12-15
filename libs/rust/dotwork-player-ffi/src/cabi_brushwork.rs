@@ -517,3 +517,43 @@ pub unsafe extern "C" fn dotwork_brushwork_clear_all_entity_overrides(
         }
     }));
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_set_role_override(
+    handle: *mut DotworkBrushworkHandle,
+    role: *const c_char,
+    hex: *const c_char,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_mut() else {
+            return false;
+        };
+        if role.is_null() {
+            return false;
+        }
+        let Ok(role_str) = CStr::from_ptr(role).to_str() else {
+            return false;
+        };
+        let hex_opt = if hex.is_null() {
+            None
+        } else {
+            match CStr::from_ptr(hex).to_str() {
+                Ok(s) => Some(s),
+                Err(_) => return false,
+            }
+        };
+        h.engine.set_role_override(role_str, hex_opt).is_ok()
+    }))
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_clear_role_overrides(
+    handle: *mut DotworkBrushworkHandle,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(h) = handle.as_mut() {
+            h.engine.clear_role_overrides();
+        }
+    }));
+}

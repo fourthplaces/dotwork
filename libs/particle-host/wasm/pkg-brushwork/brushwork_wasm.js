@@ -41,7 +41,7 @@ export class WasmBrushworkEngine {
     }
     /**
      * Transactionally applies a live preview patch (entity placement/visibility/brush/dots +
-     * concrete surface look knobs) without rebuilding the engine.
+     * concrete surface look knobs + theme role colour remaps) without rebuilding the engine.
      * @param {string} patch_json
      */
     applyPreviewPatchJson(patch_json) {
@@ -70,6 +70,12 @@ export class WasmBrushworkEngine {
      */
     clearPreviewPatch() {
         wasm.wasmbrushworkengine_clearPreviewPatch(this.__wbg_ptr);
+    }
+    /**
+     * Clears all durable runtime theme role colour overrides.
+     */
+    clearRoleOverrides() {
+        wasm.wasmbrushworkengine_clearRoleOverrides(this.__wbg_ptr);
     }
     /**
      * @returns {string}
@@ -368,6 +374,28 @@ export class WasmBrushworkEngine {
      */
     setPointer(x_norm, y_norm, active, down) {
         wasm.wasmbrushworkengine_setPointer(this.__wbg_ptr, x_norm, y_norm, active, down);
+    }
+    /**
+     * Installs or clears a durable runtime theme role colour override (`hex: undefined` clears).
+     * @param {string} role
+     * @param {string | null} [hex]
+     */
+    setRoleOverride(role, hex) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(role, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(hex) ? 0 : passStringToWasm0(hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmbrushworkengine_setRoleOverride(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * @param {number} life

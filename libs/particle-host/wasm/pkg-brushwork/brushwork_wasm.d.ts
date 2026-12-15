@@ -8,7 +8,7 @@ export class WasmBrushworkEngine {
     activeSceneName(): string;
     /**
      * Transactionally applies a live preview patch (entity placement/visibility/brush/dots +
-     * concrete surface look knobs) without rebuilding the engine.
+     * concrete surface look knobs + theme role colour remaps) without rebuilding the engine.
      */
     applyPreviewPatchJson(patch_json: string): void;
     clearAllEntityOverrides(): void;
@@ -17,6 +17,10 @@ export class WasmBrushworkEngine {
      * Atomically restores authored `.pc` look & entity placements, clearing all live preview overrides.
      */
     clearPreviewPatch(): void;
+    /**
+     * Clears all durable runtime theme role colour overrides.
+     */
+    clearRoleOverrides(): void;
     entityBoundsJson(): string;
     entityIdsJson(): string;
     /**
@@ -63,6 +67,10 @@ export class WasmBrushworkEngine {
     sceneNamesJson(): string;
     setEntityOverride(id: string, scale: number, alpha: number, dx: number, dy: number): boolean;
     setPointer(x_norm: number, y_norm: number, active: boolean, down: boolean): void;
+    /**
+     * Installs or clears a durable runtime theme role colour override (`hex: undefined` clears).
+     */
+    setRoleOverride(role: string, hex?: string | null): void;
     setStrokeControls(life: number, length: number, size: number): void;
     setStrokePose(painting: string, rows: Float32Array | number[]): void;
     setSwirl(scene: number, id: string, arrow_index: number, speed: number, width: number, time: number): boolean;
@@ -84,6 +92,7 @@ export interface InitOutput {
     readonly wasmbrushworkengine_clearAllEntityOverrides: (a: number) => void;
     readonly wasmbrushworkengine_clearEntityOverride: (a: number, b: number, c: number) => number;
     readonly wasmbrushworkengine_clearPreviewPatch: (a: number) => void;
+    readonly wasmbrushworkengine_clearRoleOverrides: (a: number) => void;
     readonly wasmbrushworkengine_entityBoundsJson: (a: number) => [number, number];
     readonly wasmbrushworkengine_entityIdsJson: (a: number) => [number, number];
     readonly wasmbrushworkengine_entityRangesJson: (a: number) => [number, number];
@@ -103,6 +112,7 @@ export interface InitOutput {
     readonly wasmbrushworkengine_sceneNamesJson: (a: number) => [number, number];
     readonly wasmbrushworkengine_setEntityOverride: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly wasmbrushworkengine_setPointer: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasmbrushworkengine_setRoleOverride: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasmbrushworkengine_setStrokeControls: (a: number, b: number, c: number, d: number) => void;
     readonly wasmbrushworkengine_setStrokePose: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasmbrushworkengine_setSwirl: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;

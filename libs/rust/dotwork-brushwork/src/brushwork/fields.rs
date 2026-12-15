@@ -372,10 +372,13 @@ impl MaterialProfile {
         }
     }
 
-    pub(super) fn decode(entity_obj: &Map<String, Value>, form_obj: &Map<String, Value>) -> Self {
-        let name = form_obj
-            .get("material")
-            .or_else(|| entity_obj.get("material"))
+    pub(super) fn decode(
+        raw_ent: &super::schema::RawEntity<'_>,
+        raw_form: &super::schema::RawForm<'_>,
+    ) -> Self {
+        let name = raw_form
+            .material
+            .or(raw_ent.material)
             .and_then(Value::as_str);
         let mut profile = match name {
             Some("solid") => Self::from_kind(MaterialKind::Solid),
@@ -386,8 +389,8 @@ impl MaterialProfile {
                 Self::from_kind(MaterialKind::SoftCluster)
             }
             _ => {
-                if form_obj.get("solid").and_then(Value::as_bool) == Some(true)
-                    || entity_obj.get("solid").and_then(Value::as_bool) == Some(true)
+                if raw_form.solid.and_then(Value::as_bool) == Some(true)
+                    || raw_ent.solid.and_then(Value::as_bool) == Some(true)
                 {
                     Self::from_kind(MaterialKind::Solid)
                 } else {
@@ -405,9 +408,9 @@ impl MaterialProfile {
                 }
             }
         };
-        if let Some(pin) = form_obj
-            .get("pinBottom")
-            .or_else(|| entity_obj.get("pinBottom"))
+        if let Some(pin) = raw_form
+            .pin_bottom
+            .or(raw_ent.pin_bottom)
             .and_then(Value::as_bool)
         {
             profile.pin_bottom = pin;
@@ -447,42 +450,25 @@ pub(super) struct ThreadSpec {
 
 impl ThreadSpec {
     pub(super) fn decode(
-        entity_obj: &Map<String, Value>,
-        form_obj: &Map<String, Value>,
+        raw_ent: &super::schema::RawEntity<'_>,
+        raw_form: &super::schema::RawForm<'_>,
         parse_hex: fn(&str) -> [f32; 3],
     ) -> Option<Self> {
-        let tobj = form_obj.get("thread")?.as_object()?;
-        let raw_th = super::schema::from_map::<super::schema::RawThread>(tobj)?;
-        let dots = entity_obj
-            .get("dots")
+        let tobj = raw_form.thread?.as_object()?;
+        let raw_th = super::schema::RawThread::from_map(tobj);
+        let dots = raw_ent
+            .dots
             .and_then(Value::as_u64)
             .map(|d| d as usize)
             .unwrap_or(240)
             .clamp(24, 4096);
-        let speed = raw_th
-            .speed
-            .as_ref()
-            .and_then(Value::as_f64)
-            .unwrap_or(0.05) as f32;
-        let shimmer = raw_th
-            .shimmer
-            .as_ref()
-            .and_then(Value::as_f64)
-            .unwrap_or(0.5) as f32;
-        let width = raw_th
-            .width
-            .as_ref()
-            .and_then(Value::as_f64)
-            .unwrap_or(0.004) as f32;
-        let sparks = raw_th
-            .sparks
-            .as_ref()
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let speed = raw_th.speed.and_then(Value::as_f64).unwrap_or(0.05) as f32;
+        let shimmer = raw_th.shimmer.and_then(Value::as_f64).unwrap_or(0.5) as f32;
+        let width = raw_th.width.and_then(Value::as_f64).unwrap_or(0.004) as f32;
+        let sparks = raw_th.sparks.and_then(Value::as_bool).unwrap_or(false);
         let rgb = raw_th
             .color
-            .as_ref()
-            .or(raw_th.colour.as_ref())
+            .or(raw_th.colour)
             .and_then(Value::as_str)
             .map(parse_hex)
             .unwrap_or([0.96, 0.84, 0.52]);

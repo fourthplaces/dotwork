@@ -2,13 +2,13 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 
 use dotwork_player_ffi::cabi::{
-    dotwork_brushwork_create_from_json, dotwork_brushwork_destroy,
-    dotwork_brushwork_instance_stride_bytes, dotwork_brushwork_instances_ptr,
-    dotwork_brushwork_params_f32_count, dotwork_brushwork_params_ptr,
-    dotwork_brushwork_pick_entity, dotwork_brushwork_scenes_json,
-    dotwork_brushwork_set_pointer, dotwork_brushwork_set_transition, dotwork_brushwork_step,
-    dotwork_brushwork_step_between, dotwork_brushwork_total_dots,
-    dotwork_brushwork_transition_duration, dotwork_player_string_free,
+    dotwork_brushwork_clear_role_overrides, dotwork_brushwork_create_from_json,
+    dotwork_brushwork_destroy, dotwork_brushwork_instance_stride_bytes,
+    dotwork_brushwork_instances_ptr, dotwork_brushwork_params_f32_count,
+    dotwork_brushwork_params_ptr, dotwork_brushwork_pick_entity, dotwork_brushwork_scenes_json,
+    dotwork_brushwork_set_pointer, dotwork_brushwork_set_role_override,
+    dotwork_brushwork_set_transition, dotwork_brushwork_step, dotwork_brushwork_step_between,
+    dotwork_brushwork_total_dots, dotwork_brushwork_transition_duration, dotwork_player_string_free,
 };
 
 #[test]
@@ -125,9 +125,18 @@ fn brushwork_cabi_roundtrips_instances_and_params_from_single_source_rust_engine
         let hit_idx = dotwork_brushwork_pick_entity(handle, 640.0, 400.0, 200.0);
         assert!(hit_idx >= -1);
 
-        // Exercise interactive pointer wake hook via C ABI (including null safety).
+        // Exercise interactive pointer wake & role colour override hooks via C ABI (including null safety).
         dotwork_brushwork_set_pointer(handle, 0.5, 0.5, true, true);
         dotwork_brushwork_set_pointer(ptr::null_mut(), 0.5, 0.5, false, false);
+        let role_c = CString::new("ground").unwrap();
+        let hex_c = CString::new("#22cc88").unwrap();
+        let bad_hex_c = CString::new("not-a-hex").unwrap();
+        assert!(dotwork_brushwork_set_role_override(handle, role_c.as_ptr(), hex_c.as_ptr()));
+        assert!(!dotwork_brushwork_set_role_override(handle, role_c.as_ptr(), bad_hex_c.as_ptr()));
+        assert!(dotwork_brushwork_set_role_override(handle, role_c.as_ptr(), ptr::null()));
+        assert!(!dotwork_brushwork_set_role_override(ptr::null_mut(), role_c.as_ptr(), hex_c.as_ptr()));
+        dotwork_brushwork_clear_role_overrides(handle);
+        dotwork_brushwork_clear_role_overrides(ptr::null_mut());
 
         // Verify null-handle safety.
         assert_eq!(dotwork_brushwork_total_dots(ptr::null()), 0);

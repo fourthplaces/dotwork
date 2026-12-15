@@ -335,8 +335,22 @@ impl WasmBrushworkEngine {
         self.inner.clear_all_entity_overrides();
     }
 
+    /// Installs or clears a durable runtime theme role colour override (`hex: undefined` clears).
+    #[wasm_bindgen(js_name = setRoleOverride)]
+    pub fn set_role_override(&mut self, role: &str, hex: Option<String>) -> Result<(), JsError> {
+        self.inner
+            .set_role_override(role, hex.as_deref())
+            .map_err(js_error)
+    }
+
+    /// Clears all durable runtime theme role colour overrides.
+    #[wasm_bindgen(js_name = clearRoleOverrides)]
+    pub fn clear_role_overrides(&mut self) {
+        self.inner.clear_role_overrides();
+    }
+
     /// Transactionally applies a live preview patch (entity placement/visibility/brush/dots +
-    /// concrete surface look knobs) without rebuilding the engine.
+    /// concrete surface look knobs + theme role colour remaps) without rebuilding the engine.
     #[wasm_bindgen(js_name = applyPreviewPatchJson)]
     pub fn apply_preview_patch_json(&mut self, patch_json: &str) -> Result<(), JsError> {
         let patch: serde_json::Value = serde_json::from_str(patch_json)

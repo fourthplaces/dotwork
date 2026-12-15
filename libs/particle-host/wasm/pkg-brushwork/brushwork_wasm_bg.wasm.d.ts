@@ -8,6 +8,7 @@ export const wasmbrushworkengine_applyPreviewPatchJson: (a: number, b: number, c
 export const wasmbrushworkengine_clearAllEntityOverrides: (a: number) => void;
 export const wasmbrushworkengine_clearEntityOverride: (a: number, b: number, c: number) => number;
 export const wasmbrushworkengine_clearPreviewPatch: (a: number) => void;
+export const wasmbrushworkengine_clearRoleOverrides: (a: number) => void;
 export const wasmbrushworkengine_entityBoundsJson: (a: number) => [number, number];
 export const wasmbrushworkengine_entityIdsJson: (a: number) => [number, number];
 export const wasmbrushworkengine_entityRangesJson: (a: number) => [number, number];
@@ -27,6 +28,7 @@ export const wasmbrushworkengine_pickEntity: (a: number, b: number, c: number, d
 export const wasmbrushworkengine_sceneNamesJson: (a: number) => [number, number];
 export const wasmbrushworkengine_setEntityOverride: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
 export const wasmbrushworkengine_setPointer: (a: number, b: number, c: number, d: number, e: number) => void;
+export const wasmbrushworkengine_setRoleOverride: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const wasmbrushworkengine_setStrokeControls: (a: number, b: number, c: number, d: number) => void;
 export const wasmbrushworkengine_setStrokePose: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const wasmbrushworkengine_setSwirl: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
