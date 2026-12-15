@@ -678,6 +678,7 @@ pub struct SessionStore {
     mcp_channel_sessions: Mutex<HashMap<(String, String), String>>,
     surface_host_bindings: Mutex<HashMap<String, String>>,
     managed_web_stages: Mutex<HashMap<PathBuf, std::sync::Weak<dotwork_paperclip::env::ManagedWebStage>>>,
+    spawning_web_stages: Mutex<std::collections::HashSet<PathBuf>>,
     avatars: Arc<AvatarStore>,
     blobs: Arc<BlobStore>,
     grants: Arc<ChannelGrantRegistry>,
@@ -739,6 +740,7 @@ impl SessionStore {
             mcp_channel_sessions: Mutex::new(HashMap::new()),
             surface_host_bindings: Mutex::new(HashMap::new()),
             managed_web_stages: Mutex::new(HashMap::new()),
+            spawning_web_stages: Mutex::new(std::collections::HashSet::new()),
             avatars: Arc::new(AvatarStore::new()),
             blobs: Arc::new(BlobStore::new()),
             grants: Arc::new(ChannelGrantRegistry::new()),
@@ -1876,23 +1878,43 @@ impl SessionStore {
             if let Some(stage) = existing {
                 Some(stage)
             } else {
-                let prep_opts = dotwork_paperclip::env::PrepareOptions::from_cli(
-                    self.auto_trust.load(Ordering::Relaxed),
-                    false,
-                );
-                let http_base = self.http_base.read().clone();
-                if let Some(stage) = dotwork_paperclip::env::spawn_managed_web_stage(
-                    &canon_root,
-                    &prep_opts,
-                    http_base.as_deref(),
-                )? {
-                    let arc = Arc::new(stage);
-                    self.managed_web_stages
-                        .lock()
-                        .insert(canon_root, Arc::downgrade(&arc));
-                    Some(arc)
-                } else {
+                // Re-entrancy guard: Vite's own `configureServer` calls `POST /api/dotwork/sessions`
+                // while we are waiting for Vite to bind its port. Never recursively spawn a second Vite!
+                let should_spawn = self.spawning_web_stages.lock().insert(canon_root.clone());
+                if !should_spawn {
                     None
+                } else {
+                    struct SpawnGuard<'a> {
+                        set: &'a Mutex<std::collections::HashSet<PathBuf>>,
+                        key: PathBuf,
+                    }
+                    impl Drop for SpawnGuard<'_> {
+                        fn drop(&mut self) {
+                            self.set.lock().remove(&self.key);
+                        }
+                    }
+                    let _guard = SpawnGuard {
+                        set: &self.spawning_web_stages,
+                        key: canon_root.clone(),
+                    };
+                    let prep_opts = dotwork_paperclip::env::PrepareOptions::from_cli(
+                        self.auto_trust.load(Ordering::Relaxed),
+                        false,
+                    );
+                    let http_base = self.http_base.read().clone();
+                    if let Some(stage) = dotwork_paperclip::env::spawn_managed_web_stage(
+                        &canon_root,
+                        &prep_opts,
+                        http_base.as_deref(),
+                    )? {
+                        let arc = Arc::new(stage);
+                        self.managed_web_stages
+                            .lock()
+                            .insert(canon_root, Arc::downgrade(&arc));
+                        Some(arc)
+                    } else {
+                        None
+                    }
                 }
             }
         } else {

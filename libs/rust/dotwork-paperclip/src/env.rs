@@ -180,11 +180,8 @@ impl EcosystemDriver for NodeDriver {
     }
 
     fn install_env(&self, _project_root: &Path, _unit_id: &str, _unit_dir: &Path) -> Vec<(String, String)> {
-        // Prevent parent monorepo npm/pnpm workspaces from hijacking encapsulated installs.
-        vec![
-            ("npm_config_workspace".to_string(), "false".to_string()),
-            ("npm_config_workspaces".to_string(), "false".to_string()),
-        ]
+        // Prevent parent monorepo npm workspaces from hijacking encapsulated installs.
+        vec![("npm_config_workspaces".to_string(), "false".to_string())]
     }
 }
 
@@ -923,6 +920,14 @@ pub fn prepare_project_env(project_root: &Path, opts: &PrepareOptions) -> Result
             ));
         }
 
+        // Re-detect after install so first-time installs that generate a lockfile
+        // (e.g. `npm install` creating `package-lock.json`) stamp the exact post-install fingerprint.
+        let post_unit = discover_env_units(&report.project_root)
+            .into_iter()
+            .find(|cand| cand.id == u.unit.id)
+            .unwrap_or_else(|| u.unit.clone());
+        let post_fp = compute_unit_fingerprint(&post_unit, toolchain);
+
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -930,9 +935,9 @@ pub fn prepare_project_env(project_root: &Path, opts: &PrepareOptions) -> Result
         write_ready_stamp_atomic(
             &report.project_root,
             &ReadyStamp {
-                unit_id: u.unit.id.clone(),
-                driver_id: u.unit.detected.driver_id.clone(),
-                fingerprint: u.fingerprint.clone(),
+                unit_id: post_unit.id.clone(),
+                driver_id: post_unit.detected.driver_id.clone(),
+                fingerprint: post_fp,
                 toolchain: toolchain.clone(),
                 installed_at_ms: now_ms,
             },
@@ -1077,7 +1082,6 @@ pub fn spawn_managed_web_stage(
         .current_dir(&web_unit.unit.abs_dir)
         .env("PORT", &port_str)
         .env("DOTWORK_MANAGED_STAGE", "1")
-        .env("npm_config_workspace", "false")
         .env("npm_config_workspaces", "false")
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())

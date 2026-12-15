@@ -200,7 +200,10 @@ export interface DotworkVitePlugin {
   enforce?: 'pre' | 'post';
   configResolved?(config: { root: string }): void;
   configureServer?(server: ViteDevServerLike): Promise<void> | void;
-  resolveId?(source: string, importer?: string): string | null;
+  resolveId?(
+    source: string,
+    importer?: string,
+  ): Promise<string | { id: string } | null> | string | null;
   load?(id: string): Promise<string | null> | string | null;
   transform?(code: string, id: string): { code: string; map: null } | null;
   transformIndexHtml?(
@@ -796,7 +799,8 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         }
       }
       if (importer) {
-        const importerDir = path.dirname(importer.split('?')[0]!);
+        const importerClean = importer.split('?')[0]!;
+        const importerDir = path.dirname(importerClean);
         if (source.endsWith('.pc.css')) {
           const absCss = path.resolve(importerDir, source);
           const absPc = absCss.slice(0, -'.css'.length);
@@ -810,6 +814,28 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           if (!fs.existsSync(absTsx) && fs.existsSync(absPc)) {
             return absPc;
           }
+        }
+        // Encapsulated surface isolation: when a `.pc` file lives outside Vite's `rootDir`
+        // (e.g. `../../pc/Broadsheet.pc` imported by `surfaces/web/`), resolve bare package imports
+        // (like `@fourthplaces/prism-ui` or `react`) from the surface's own `rootDir` so Vite finds
+        // `surfaces/web/node_modules/` and never leaks upward into a parent monorepo's `node_modules/`.
+        const ctx = this as {
+          resolve?: (
+            s: string,
+            imp?: string,
+            opts?: { skipSelf?: boolean },
+          ) => Promise<{ id: string } | null>;
+        };
+        if (
+          importerClean.endsWith('.pc') &&
+          !source.startsWith('.') &&
+          !source.startsWith('/') &&
+          !source.startsWith('\0') &&
+          typeof ctx?.resolve === 'function'
+        ) {
+          return ctx.resolve(source, path.join(rootDir, '__dotwork_surface_root__.ts'), {
+            skipSelf: true,
+          });
         }
       }
       return null;
