@@ -13,7 +13,13 @@ import javax.microedition.khronos.opengles.GL10
  */
 class DotworkBrushworkGlesRenderer(
     private val bundle: DotworkBundle,
+    private val onError: ((String) -> Unit)? = null,
 ) : GLSurfaceView.Renderer {
+    init {
+        require(!bundle.requiresBrushworkJs) {
+            "Brushwork bundle \"${bundle.title}\" requires brushwork-js and cannot run on native GLES3."
+        }
+    }
 
     @Volatile var sceneId: String? = null
     @Volatile var storyboard: Float? = null
@@ -48,7 +54,7 @@ class DotworkBrushworkGlesRenderer(
             }
             engine = DotworkNativeBrushwork(bookJson, spec.maxInstances, assets)
         }
-        val renderer = gpuRenderer ?: DotworkPortableGpuGlesRenderer(spec) { widthPx, heightPx, timeSecs, dtSecs ->
+        val renderer = gpuRenderer ?: DotworkPortableGpuGlesRenderer(spec, onError = onError) { widthPx, heightPx, timeSecs, dtSecs ->
             val eng = engine ?: return@DotworkPortableGpuGlesRenderer null
             eng.setPointer(pointerX, pointerY, pointerActive, pointerDown)
             val ok = eng.step(

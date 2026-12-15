@@ -856,6 +856,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           for (const cb of [...hostWaitersRef.current]) cb(nextHost);
         },
         getSurfaceElement: () => surfaceRef.current,
+        getBoardElements: () => boardElsRef.current,
         findActiveCanvas: () => resolveSurfaceCanvas(machine.getState().stage.activeCanvasId),
         engineRegistry,
         signalBus,

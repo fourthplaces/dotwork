@@ -584,4 +584,17 @@ struct DotworkBrushworkBundleTests {
             _ = try DotworkBundle(data: badCrcZip)
         }
     }
+
+    @Test("Engine refuses brushwork-js bundles without brushwork-gpu at the Metal engine boundary")
+    func brushworkJsCapabilityRefusedByMetalEngine() throws {
+        let jsOnlyManifest = Data("""
+        {"format":"dotwork.bundle","version":1,"runtimeClass":"brushwork","capabilities":["brushwork-js"],"id":"js-only-plane","skin":{"book":{"scenes":[{"name":"S1","holds":{}}]}}}
+        """.utf8)
+        let bundle = try DotworkBundle(data: jsOnlyManifest)
+        #expect(bundle.kind == .brushwork)
+        #expect(bundle.requiresBrushworkJs == true)
+        #expect(throws: DotworkError.self) {
+            _ = try DotworkBrushworkMetalEngine(bundle: bundle)
+        }
+    }
 }

@@ -40,6 +40,7 @@ fun interface DotworkPortableGpuFrameProvider {
 class DotworkPortableGpuGlesRenderer(
     private val spec: DotworkPortableGpuSpec,
     private val frameProvider: DotworkPortableGpuFrameProvider? = null,
+    private val onError: ((String) -> Unit)? = null,
 ) : GLSurfaceView.Renderer {
 
     private class CompiledPass(
@@ -64,6 +65,7 @@ class DotworkPortableGpuGlesRenderer(
 
     private val compiledPasses = ArrayList<CompiledPass>()
     private val offscreenTargets = HashMap<String, OffscreenTarget>()
+    private val failedOffscreenSizes = HashMap<String, Pair<Int, Int>>()
 
     private var frameUbo: Int = 0
     private var paramsUbo: Int = 0
@@ -298,6 +300,7 @@ class DotworkPortableGpuGlesRenderer(
             GLES30.glDeleteFramebuffers(off.fbos.size, off.fbos, 0)
         }
         offscreenTargets.clear()
+        failedOffscreenSizes.clear()
         if (frameUbo != 0) { GLES30.glDeleteBuffers(1, intArrayOf(frameUbo), 0); frameUbo = 0 }
         if (paramsUbo != 0) { GLES30.glDeleteBuffers(1, intArrayOf(paramsUbo), 0); paramsUbo = 0 }
         if (clearTex != 0) { GLES30.glDeleteTextures(1, intArrayOf(clearTex), 0); clearTex = 0 }
@@ -308,7 +311,13 @@ class DotworkPortableGpuGlesRenderer(
         if (existing != null && existing.width == width && existing.height == height) {
             return existing
         }
+        val sizeKey = width to height
+        if (failedOffscreenSizes[passId] == sizeKey) {
+            return null
+        }
         if (existing != null) {
+            // Remove before deleting GL handles so a failed reallocation never leaves stale/recycled names in the map.
+            offscreenTargets.remove(passId)
             GLES30.glDeleteTextures(existing.textures.size, existing.textures, 0)
             GLES30.glDeleteFramebuffers(existing.fbos.size, existing.fbos, 0)
         }
@@ -349,6 +358,8 @@ class DotworkPortableGpuGlesRenderer(
                     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
                     GLES30.glDeleteTextures(textures.size, textures, 0)
                     GLES30.glDeleteFramebuffers(fbos.size, fbos, 0)
+                    failedOffscreenSizes[passId] = sizeKey
+                    onError?.invoke("offscreen_fbo_incomplete:$passId:$fallbackStatus")
                     return null
                 }
             }
@@ -359,6 +370,7 @@ class DotworkPortableGpuGlesRenderer(
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
 
+        failedOffscreenSizes.remove(passId)
         val created = OffscreenTarget(
             textures = textures,
             fbos = fbos,

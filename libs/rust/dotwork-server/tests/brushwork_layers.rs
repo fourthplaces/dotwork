@@ -49,6 +49,10 @@ fn seeded_book() -> Value {
 }
 
 fn open() -> (std::sync::Arc<SessionStore>, String) {
+    open_with_pc(STUDY)
+}
+
+fn open_with_pc(pc: &str) -> (std::sync::Arc<SessionStore>, String) {
     let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::disabled(), true);
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
@@ -65,7 +69,7 @@ fn open() -> (std::sync::Arc<SessionStore>, String) {
         retention: None,
     }];
     store.apply_workspace_transaction(&sid, seed).expect("seed book.json");
-    let written = store.write_pc_file(&sid, "brushwork.pc", STUDY, "designer").expect("write");
+    let written = store.write_pc_file(&sid, "brushwork.pc", pc, "designer").expect("write");
     assert!(written.hot_reloaded, "BrushworkReactor should lower assets/book.json");
     (store, sid)
 }
@@ -374,6 +378,30 @@ fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_p
     let unique_names: std::collections::HashSet<&str> = names.iter().copied().collect();
     assert_eq!(names.len(), unique_names.len(), "scene names must stay unique: {names:?}");
 
+    // Renaming a scene onto an existing scene's name deduplicates instead of colliding.
+    transform(
+        &store,
+        &sid,
+        json!({ "sceneOp": { "kind": "rename", "sceneIndex": 0, "label": "Gale" } }),
+    )
+    .expect("rename scene onto existing name");
+    let b = book(&store, &sid);
+    let renamed: Vec<&str> = b["scenes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    let unique_renamed: std::collections::HashSet<&str> = renamed.iter().copied().collect();
+    assert_eq!(renamed.len(), unique_renamed.len(), "renamed scene names must stay unique: {renamed:?}");
+
+    // Every AST node ID in the resulting .pc document must be unique across elements, styles, etc.
+    let pc_src = store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap();
+    let parsed = paperclip::parser::parse_document(&pc_src, "brushwork.pc").expect("parse brushwork.pc");
+    let doc_ids = paperclip::collect_document_ids(&parsed);
+    assert!(doc_ids.len() >= 10, "expected parsed document to carry AST IDs");
+
+    // Strict allowlist + mutual-exclusion target checks.
     let stray_err = transform(
         &store,
         &sid,
@@ -381,4 +409,94 @@ fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_p
     )
     .expect_err("backplateId must reject hold-only dots field");
     assert!(stray_err.contains("dots"), "unexpected err: {stray_err}");
+
+    let unknown_err = transform(
+        &store,
+        &sid,
+        json!({ "backplateId": "hills", "size": 1.2, "unknownKnob": 42 }),
+    )
+    .expect_err("backplateId must reject unknown fields via strict allowlist");
+    assert!(unknown_err.contains("unknownKnob"), "unexpected err: {unknown_err}");
+
+    let mixed_err = transform(
+        &store,
+        &sid,
+        json!({ "backplateId": "hills", "bookLook": "ink" }),
+    )
+    .expect_err("combining backplateId and bookLook must fail closed");
+    assert!(mixed_err.contains("cannot combine"), "unexpected err: {mixed_err}");
+}
+
+#[test]
+fn scene_extends_inherited_hold_edits_materialize_overrides_and_honor_visible_precedence() {
+    let pc = r#"
+target dotwork/brushwork
+
+public component Lantern {
+  render Entity {
+    style {
+      kind: "sphere"
+      count: 120
+    }
+  }
+}
+
+public component Story {
+  render Book(name: "Extends") {
+    Scene dawn(name: "Dawn") {
+      Lantern lantern(at: [0.3, 0.5], size: 0.14)
+      Lantern ghost(at: [0.7, 0.5], size: 0.12, visible: false)
+    }
+    Scene dusk extends dawn(name: "Dusk") {
+      Lantern ghost(alpha: 0.6)
+    }
+  }
+}
+"#;
+    let (store, sid) = open_with_pc(pc);
+
+    // 1. Inherited `ghost(visible: false)` + derived `alpha: 0.6` MUST stay hidden (`alpha == 0.0`).
+    let b0 = book(&store, &sid);
+    assert_eq!(b0["scenes"][1]["holds"]["ghost"]["visible"], json!(false));
+    assert_eq!(b0["scenes"][1]["holds"]["ghost"]["alpha"], json!(0.0));
+
+    // 2. Explicitly setting `visible: true` on `dusk/ghost` unhides it cleanly.
+    transform(
+        &store,
+        &sid,
+        json!({ "scene": "Dusk", "holdId": "ghost", "visible": true }),
+    )
+    .expect("unhide inherited ghost in Dusk");
+    let b1 = book(&store, &sid);
+    assert_eq!(b1["scenes"][0]["holds"]["ghost"]["visible"], json!(false), "Dawn stays hidden");
+    assert_eq!(b1["scenes"][1]["holds"]["ghost"]["visible"], json!(true), "Dusk ghost is visible");
+    assert_eq!(b1["scenes"][1]["holds"]["ghost"]["alpha"], json!(0.6), "Dusk explicit alpha survives");
+
+    // 3. Editing inherited `lantern` in `Dusk` materializes a derived override without touching `Dawn`.
+    transform(
+        &store,
+        &sid,
+        json!({ "scene": "Dusk", "holdId": "lantern", "at": [0.8, 0.25], "size": 0.2 }),
+    )
+    .expect("transform inherited lantern in Dusk");
+    let b2 = book(&store, &sid);
+    assert_eq!(b2["scenes"][0]["holds"]["lantern"]["at"], json!([0.3, 0.5]), "Dawn lantern untouched");
+    assert_eq!(b2["scenes"][1]["holds"]["lantern"]["at"], json!([0.8, 0.25]), "Dusk lantern moved");
+    assert_eq!(b2["scenes"][1]["holds"]["lantern"]["size"], json!(0.2), "Dusk lantern resized");
+
+    // 4. Undo reverts the materialized override cleanly.
+    assert!(store.undo(&sid).expect("undo Dusk lantern override").0.is_some());
+    let b3 = book(&store, &sid);
+    assert_eq!(b3["scenes"][1]["holds"]["lantern"]["at"], json!([0.3, 0.5]), "undo restores inheritance");
+
+    // 5. Deleting an inherited hold in `Dusk` inserts `<Remove id: "lantern" />` leaving `Dawn` intact.
+    transform(
+        &store,
+        &sid,
+        json!({ "scene": "Dusk", "holdId": "lantern", "delete": true }),
+    )
+    .expect("delete inherited lantern in Dusk");
+    let b4 = book(&store, &sid);
+    assert!(b4["scenes"][0]["holds"].get("lantern").is_some(), "Dawn still has lantern");
+    assert!(b4["scenes"][1]["holds"].get("lantern").is_none(), "Dusk removed lantern");
 }

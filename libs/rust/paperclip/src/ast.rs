@@ -1468,3 +1468,351 @@ pub fn expr_to_seconds(expr: &Expr) -> Option<f64> {
         _ => None,
     }
 }
+
+fn collect_style_block_ids(sb: &StyleBlock, out: &mut std::collections::HashSet<String>) {
+    if !sb.id.is_empty() {
+        out.insert(sb.id.clone());
+    }
+    for decl in &sb.declarations {
+        if !decl.id.is_empty() {
+            out.insert(decl.id.clone());
+        }
+    }
+    for nested in &sb.nested_styles {
+        collect_style_block_ids(nested, out);
+    }
+}
+
+fn collect_override_ids(ov: &OverrideNode, out: &mut std::collections::HashSet<String>) {
+    if !ov.id.is_empty() {
+        out.insert(ov.id.clone());
+    }
+    for sb in &ov.styles {
+        collect_style_block_ids(sb, out);
+    }
+}
+
+fn collect_child_ids(child: &ChildNode, out: &mut std::collections::HashSet<String>) {
+    match child {
+        ChildNode::Element(el) => collect_element_ids(el, out),
+        ChildNode::Text { id, styles, .. } => {
+            if !id.is_empty() {
+                out.insert(id.clone());
+            }
+            for sb in styles {
+                collect_style_block_ids(sb, out);
+            }
+        }
+        ChildNode::Slot {
+            id,
+            styles,
+            children,
+            ..
+        } => {
+            if !id.is_empty() {
+                out.insert(id.clone());
+            }
+            for sb in styles {
+                collect_style_block_ids(sb, out);
+            }
+            for ch in children {
+                collect_child_ids(ch, out);
+            }
+        }
+        ChildNode::Insert { id, children, .. } => {
+            if !id.is_empty() {
+                out.insert(id.clone());
+            }
+            for ch in children {
+                collect_child_ids(ch, out);
+            }
+        }
+    }
+}
+
+/// Collect every AST node ID inside an [`ElementNode`] subtree (elements, text, slots, inserts,
+/// overrides, style blocks, nested styles, and style declarations).
+pub fn collect_element_ids(el: &ElementNode, out: &mut std::collections::HashSet<String>) {
+    if !el.id.is_empty() {
+        out.insert(el.id.clone());
+    }
+    for sb in &el.styles {
+        collect_style_block_ids(sb, out);
+    }
+    for ov in &el.overrides {
+        collect_override_ids(ov, out);
+    }
+    for ch in &el.children {
+        collect_child_ids(ch, out);
+    }
+}
+
+fn collect_namespace_ids(ns: &NamespaceDecl, out: &mut std::collections::HashSet<String>) {
+    if !ns.id.is_empty() {
+        out.insert(ns.id.clone());
+    }
+    for t in &ns.tokens {
+        out.insert(t.id.clone());
+    }
+    for f in &ns.fonts {
+        out.insert(f.id.clone());
+    }
+    for v in &ns.variants {
+        out.insert(v.id.clone());
+    }
+    for tv in &ns.token_variants {
+        out.insert(tv.id.clone());
+        for ov in &tv.overrides {
+            out.insert(ov.id.clone());
+        }
+    }
+    for sb in &ns.styles {
+        collect_style_block_ids(sb, out);
+    }
+    for tr in &ns.triggers {
+        out.insert(tr.id.clone());
+    }
+    for tr in &ns.transitions {
+        out.insert(tr.id.clone());
+    }
+    for sub in &ns.namespaces {
+        collect_namespace_ids(sub, out);
+    }
+}
+
+/// Collect every AST node ID across an entire [`Document`] so cloning or inserting new nodes can
+/// guarantee globally unique IDs across all node kinds.
+pub fn collect_document_ids(doc: &Document) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    if !doc.id.is_empty() {
+        out.insert(doc.id.clone());
+    }
+    for imp in &doc.imports {
+        out.insert(imp.id.clone());
+    }
+    for ns in &doc.namespaces {
+        collect_namespace_ids(ns, &mut out);
+    }
+    for ty in &doc.types {
+        out.insert(ty.id.clone());
+    }
+    for tok in &doc.tokens {
+        out.insert(tok.id.clone());
+    }
+    for f in &doc.fonts {
+        out.insert(f.id.clone());
+    }
+    for v in &doc.variants {
+        out.insert(v.id.clone());
+    }
+    for tv in &doc.token_variants {
+        out.insert(tv.id.clone());
+        for ov in &tv.overrides {
+            out.insert(ov.id.clone());
+        }
+    }
+    for sb in &doc.styles {
+        collect_style_block_ids(sb, &mut out);
+    }
+    for tr in &doc.triggers {
+        out.insert(tr.id.clone());
+    }
+    for tr in &doc.transitions {
+        out.insert(tr.id.clone());
+    }
+    for comp in &doc.components {
+        out.insert(comp.id.clone());
+        for sc in &comp.scripts {
+            out.insert(sc.id.clone());
+        }
+        for p in &comp.props {
+            out.insert(p.id.clone());
+        }
+        for pns in &comp.namespaces {
+            out.insert(pns.id.clone());
+            for p in &pns.props {
+                out.insert(p.id.clone());
+            }
+        }
+        for v in &comp.variants {
+            out.insert(v.id.clone());
+        }
+        for tr in &comp.transitions {
+            out.insert(tr.id.clone());
+        }
+        for bl in &comp.blends {
+            out.insert(bl.id.clone());
+            for decl in &bl.props {
+                out.insert(decl.id.clone());
+            }
+        }
+        if let Some(ref render) = comp.render {
+            collect_element_ids(render, &mut out);
+        }
+    }
+    for frame in &doc.frames {
+        collect_element_ids(frame, &mut out);
+    }
+    out
+}
+
+fn fresh_ast_id(
+    base: &str,
+    suffix: &str,
+    used: &mut std::collections::HashSet<String>,
+    counter: &mut usize,
+) -> String {
+    let stem = if base.is_empty() { "node" } else { base };
+    loop {
+        *counter += 1;
+        let cand = format!("{stem}_{suffix}_{}", *counter);
+        if used.insert(cand.clone()) {
+            return cand;
+        }
+    }
+}
+
+fn reid_style_block(
+    sb: &mut StyleBlock,
+    suffix: &str,
+    used: &mut std::collections::HashSet<String>,
+    counter: &mut usize,
+) {
+    sb.id = fresh_ast_id(&sb.id, suffix, used, counter);
+    for decl in &mut sb.declarations {
+        decl.id = fresh_ast_id(&decl.id, suffix, used, counter);
+    }
+    for nested in &mut sb.nested_styles {
+        reid_style_block(nested, suffix, used, counter);
+    }
+}
+
+fn reid_override(
+    ov: &mut OverrideNode,
+    suffix: &str,
+    used: &mut std::collections::HashSet<String>,
+    counter: &mut usize,
+) {
+    ov.id = fresh_ast_id(&ov.id, suffix, used, counter);
+    for sb in &mut ov.styles {
+        reid_style_block(sb, suffix, used, counter);
+    }
+}
+
+fn reid_child(
+    child: &mut ChildNode,
+    suffix: &str,
+    used: &mut std::collections::HashSet<String>,
+    counter: &mut usize,
+) {
+    match child {
+        ChildNode::Element(el) => reid_element_rec(el, suffix, used, counter),
+        ChildNode::Text { id, styles, .. } => {
+            *id = fresh_ast_id(id, suffix, used, counter);
+            for sb in styles {
+                reid_style_block(sb, suffix, used, counter);
+            }
+        }
+        ChildNode::Slot {
+            id,
+            styles,
+            children,
+            ..
+        } => {
+            *id = fresh_ast_id(id, suffix, used, counter);
+            for sb in styles {
+                reid_style_block(sb, suffix, used, counter);
+            }
+            for ch in children {
+                reid_child(ch, suffix, used, counter);
+            }
+        }
+        ChildNode::Insert { id, children, .. } => {
+            *id = fresh_ast_id(id, suffix, used, counter);
+            for ch in children {
+                reid_child(ch, suffix, used, counter);
+            }
+        }
+    }
+}
+
+fn reid_element_rec(
+    el: &mut ElementNode,
+    suffix: &str,
+    used: &mut std::collections::HashSet<String>,
+    counter: &mut usize,
+) {
+    el.id = fresh_ast_id(&el.id, suffix, used, counter);
+    for sb in &mut el.styles {
+        reid_style_block(sb, suffix, used, counter);
+    }
+    for ov in &mut el.overrides {
+        reid_override(ov, suffix, used, counter);
+    }
+    for ch in &mut el.children {
+        reid_child(ch, suffix, used, counter);
+    }
+}
+
+/// Assign guaranteed-unique AST IDs to every ID-bearing node in a cloned [`ElementNode`] subtree
+/// (elements, text, slots, inserts, overrides, style blocks, nested styles, and declarations)
+/// against `used`, registering each newly allocated ID into `used`.
+pub fn reid_element_subtree(
+    el: &mut ElementNode,
+    suffix: &str,
+    used: &mut std::collections::HashSet<String>,
+) {
+    let mut counter = 0usize;
+    reid_element_rec(el, suffix, used, &mut counter);
+}
+
+#[cfg(test)]
+mod ast_id_tests {
+    use super::*;
+    use crate::parser::parse_document;
+
+    #[test]
+    fn reid_element_subtree_allocates_disjoint_ids_across_all_node_kinds() {
+        let src = r#"
+public component Card {
+  render div root {
+    style {
+      padding: 8px
+    }
+    override title {
+      style {
+        color: #112233
+      }
+    }
+    text "Hello" {
+      style {
+        font-size: 14px
+      }
+    }
+    slot body {
+      style {
+        gap: 4px
+      }
+      div fallback
+    }
+    insert footer {
+      text "Bye"
+    }
+  }
+}
+"#;
+        let doc = parse_document(src, "card.pc").expect("parse card.pc");
+        let orig_ids = collect_document_ids(&doc);
+        let mut used = orig_ids.clone();
+        let mut cloned = doc.components[0].render.clone().expect("render root");
+        reid_element_subtree(&mut cloned, "copy", &mut used);
+
+        let mut cloned_ids = std::collections::HashSet::new();
+        collect_element_ids(&cloned, &mut cloned_ids);
+        assert!(cloned_ids.len() >= 10, "expected all nested AST nodes to carry IDs");
+        assert!(
+            orig_ids.is_disjoint(&cloned_ids),
+            "cloned subtree must share zero AST IDs with the original document"
+        );
+    }
+}

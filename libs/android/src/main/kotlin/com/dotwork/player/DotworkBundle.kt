@@ -66,6 +66,7 @@ class DotworkBundle private constructor(
     val bundleJsonBytes: ByteArray,
     val brushworkBookJson: ByteArray?,
     val portableGpuSpec: DotworkPortableGpuSpec?,
+    val posterBytes: ByteArray?,
     private val entries: Map<String, ByteArray>,
     private val assetChunks: Map<String, String>,
 ) {
@@ -151,6 +152,14 @@ class DotworkBundle private constructor(
                 }
             }
 
+            val bakedPosterChunk = root.optJSONObject("baked")?.optString("poster", "") ?: ""
+            val posterBytes: ByteArray? = when {
+                bakedPosterChunk.isNotEmpty() ->
+                    entries[bakedPosterChunk] ?: entries["assets/$bakedPosterChunk"]
+                else ->
+                    entries["poster.webp"] ?: entries["poster.png"] ?: entries["poster.jpg"]
+            }
+
             val title = root.optString("title", "").ifEmpty { root.optString("id", "Dotwork") }
             return DotworkBundle(
                 kind = kind,
@@ -159,6 +168,7 @@ class DotworkBundle private constructor(
                 bundleJsonBytes = manifestBytes,
                 brushworkBookJson = bookBytes,
                 portableGpuSpec = portableSpec,
+                posterBytes = posterBytes,
                 entries = entries,
                 assetChunks = assetChunks,
             )

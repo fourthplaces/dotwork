@@ -61,8 +61,9 @@ pub use assets::{
     ResolvedAsset,
 };
 pub use ast::{
-    expr_to_json_value, expr_to_seconds, is_lifecycle_variant_name, is_portable_trigger_name,
-    is_universal_query_atom, is_universal_trigger_combos, parse_universal_query_atom,
+    collect_document_ids, collect_element_ids, expr_to_json_value, expr_to_seconds,
+    is_lifecycle_variant_name, is_portable_trigger_name, is_universal_query_atom,
+    is_universal_trigger_combos, parse_universal_query_atom, reid_element_subtree,
     validate_global_style_target, validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
     ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment, DocVariantDecl, Document,
     ElementNode, Expr, FontDecl, ImportDecl, LintAllowDirective, NamespaceDecl, OverrideNode,

@@ -1,9 +1,12 @@
 package com.dotwork.player
 
+import android.graphics.BitmapFactory
 import android.opengl.GLSurfaceView
 import android.view.MotionEvent
+import android.widget.ImageView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +36,7 @@ fun DotworkView(
     playing: Boolean = true,
     calm: Boolean = false,
     portableGpuFrameProvider: DotworkPortableGpuFrameProvider? = null,
+    onError: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -50,6 +54,7 @@ fun DotworkView(
         playing = playing,
         calm = calm,
         portableGpuFrameProvider = portableGpuFrameProvider,
+        onError = onError,
         modifier = modifier,
     )
 }
@@ -66,6 +71,7 @@ fun DotworkView(
     playing: Boolean = true,
     calm: Boolean = false,
     portableGpuFrameProvider: DotworkPortableGpuFrameProvider? = null,
+    onError: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     when (bundle.kind) {
@@ -83,7 +89,12 @@ fun DotworkView(
             )
         }
         DotworkBundleKind.BRUSHWORK -> {
-            if (!bundle.requiresBrushworkJs) {
+            if (bundle.requiresBrushworkJs) {
+                LaunchedEffect(bundle) {
+                    onError?.invoke("brushwork_requires_js")
+                }
+                DotworkPosterFallbackView(posterBytes = bundle.posterBytes, modifier = modifier)
+            } else {
                 DotworkBrushworkView(
                     bundle = bundle,
                     params = params,
@@ -91,6 +102,7 @@ fun DotworkView(
                     storyboard = storyboard,
                     playing = playing,
                     calm = calm,
+                    onError = onError,
                     modifier = modifier,
                 )
             }
@@ -102,10 +114,35 @@ fun DotworkView(
                     spec = spec,
                     playing = playing,
                     frameProvider = portableGpuFrameProvider,
+                    onError = onError,
                     modifier = modifier,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun DotworkPosterFallbackView(
+    posterBytes: ByteArray?,
+    modifier: Modifier,
+) {
+    val bitmap = remember(posterBytes) {
+        posterBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    }
+    if (bitmap != null) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                ImageView(ctx).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setImageBitmap(bitmap)
+                }
+            },
+            update = { view ->
+                view.setImageBitmap(bitmap)
+            },
+        )
     }
 }
 
@@ -175,9 +212,10 @@ private fun DotworkBrushworkView(
     storyboard: Float?,
     playing: Boolean,
     calm: Boolean,
+    onError: ((String) -> Unit)?,
     modifier: Modifier,
 ) {
-    val renderer = remember(bundle) { DotworkBrushworkGlesRenderer(bundle) }
+    val renderer = remember(bundle, onError) { DotworkBrushworkGlesRenderer(bundle, onError = onError) }
 
     val resolvedSceneId = sceneId ?: (params["scene"] as? String) ?: (params["sceneId"] as? String)
     val resolvedStoryboard = storyboard ?: (params["storyboard"] as? Number)?.toFloat()
@@ -245,10 +283,11 @@ private fun DotworkPortableGpuView(
     spec: DotworkPortableGpuSpec,
     playing: Boolean,
     frameProvider: DotworkPortableGpuFrameProvider?,
+    onError: ((String) -> Unit)?,
     modifier: Modifier,
 ) {
-    val renderer = remember(spec, frameProvider) {
-        DotworkPortableGpuGlesRenderer(spec, frameProvider = frameProvider)
+    val renderer = remember(spec, frameProvider, onError) {
+        DotworkPortableGpuGlesRenderer(spec, frameProvider = frameProvider, onError = onError)
     }
 
     DisposableEffect(renderer) {

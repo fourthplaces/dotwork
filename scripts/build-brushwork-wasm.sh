@@ -91,4 +91,5 @@ if ! mv "$STAGE/next-pkg-brushwork" "$WASM_DIR/pkg-brushwork"; then
   [ -e "$STAGE/old-pkg-brushwork" ] && mv "$STAGE/old-pkg-brushwork" "$WASM_DIR/pkg-brushwork"
   die "couldn't move pkg-brushwork into place; the previous package is back."
 fi
+node "$ROOT/scripts/check-brushwork-wasm.mjs" --write
 echo "build-brushwork-wasm: wrote libs/particle-host/wasm/pkg-brushwork (${raw_bytes} bytes raw / ${gzip_bytes} bytes gzip)"

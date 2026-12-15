@@ -1431,6 +1431,10 @@ fn pose_name(v: &Expr, inst: &ElementNode, ctx: &LowerSceneCtx<'_>) -> Result<St
 }
 
 fn merge_hold(dst: &mut BookHold, src: BookHold, removed_children: &[String]) {
+    let dst_was_hidden = dst.unknown.get("visible") == Some(&Value::Bool(false));
+    let src_visible = src.unknown.get("visible").and_then(Value::as_bool);
+    let src_had_alpha = src.alpha.is_some();
+
     if src.at.is_some() {
         dst.at = src.at;
     }
@@ -1499,6 +1503,19 @@ fn merge_hold(dst: &mut BookHold, src: BookHold, removed_children: &[String]) {
     }
     for (k, v) in src.unknown {
         dst.unknown.insert(k, v);
+    }
+    // Enforce `visible` precedence after inheritance merge:
+    // - An effective `visible: false` always keeps `alpha = 0.0` even if an override only set `alpha`.
+    // - Explicitly overriding `visible: true` on a base-hidden hold clears the synthetic `alpha = 0.0`
+    //   when the override did not specify its own `alpha`.
+    match dst.unknown.get("visible").and_then(Value::as_bool) {
+        Some(false) => {
+            dst.alpha = Some(0.0);
+        }
+        Some(true) if dst_was_hidden && src_visible == Some(true) && !src_had_alpha => {
+            dst.alpha = None;
+        }
+        _ => {}
     }
 }
 

@@ -180,6 +180,11 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
     /// its portable-GPU `maxInstances`. Use this everywhere a `DotworkBundle` is at hand so asset-backed
     /// paintings (`… references DWPT asset`) never fail for want of the archive's chunks.
     public convenience init(bundle: DotworkBundle, maxInstances: Int? = nil) throws {
+        if bundle.requiresBrushworkJs {
+            throw DotworkError.invalidBundle(
+                "Brushwork bundle requires brushwork-js (uncovered image-only planes) and cannot run on native Metal."
+            )
+        }
         guard let bookData = bundle.brushworkBookJSON else {
             throw DotworkError.invalidBundle("Brushwork bundle has no book.json.")
         }

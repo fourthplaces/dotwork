@@ -288,8 +288,10 @@ fn seeded_book() -> Value {
 }
 
 fn assert_linked_assets(book: &Value, what: &str) {
-    assert_eq!(book["look"]["preset"], json!("gouache"), "{what}: look: {book}");
-    assert_eq!(book["changes"]["wind"]["river"], json!("chance"), "{what}: changes");
+    // `.pc` is authoritative: stale `look` and `changes` from legacy `assets/book.json` must NOT
+    // resurrect onto a lowered `.pc` Book that did not author them.
+    assert!(book.get("look").is_none(), "{what}: stale book.json look must not resurrect: {book}");
+    assert!(book.get("changes").is_none(), "{what}: stale book.json changes must not resurrect: {book}");
     assert_eq!(book["backplates"][0]["id"], json!("sky"), "{what}: backplates: {book}");
     assert_eq!(
         book["backplates"][0]["imageUrl"],

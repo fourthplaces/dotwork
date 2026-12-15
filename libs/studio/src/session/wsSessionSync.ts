@@ -58,6 +58,7 @@ export interface StudioSessionWsDeps {
   getHost: () => StageHost | null;
   setHost: (host: StageHost) => void;
   getSurfaceElement: () => HTMLElement | null;
+  getBoardElements?: () => ReadonlyMap<string, HTMLElement>;
   findActiveCanvas: () => HTMLCanvasElement | null;
   engineRegistry: RenderEngineRegistry;
   signalBus: SignalBus;
@@ -561,6 +562,12 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                 if (nextHost) {
                   deps.setHost(nextHost);
                   nextHost.authoring?.attachSurfaceElement?.('main', surfaceEl);
+                  const boardEls = deps.getBoardElements?.();
+                  if (boardEls) {
+                    for (const [boardId, boardEl] of boardEls.entries()) {
+                      nextHost.authoring?.attachSurfaceElement?.(boardId, boardEl);
+                    }
+                  }
                   nextHost.send({
                     kind: 'setMode',
                     mode: deps.getState().workspace.previewMode ? 'preview' : 'design',
