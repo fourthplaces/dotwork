@@ -505,6 +505,7 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
     mode = nextMode;
     if (typeof document !== 'undefined' && document.body) {
       document.body.setAttribute('data-dw-stage-mode', mode);
+      document.body.inert = mode === 'design';
       syncDesignShieldStyle(document, mode === 'design');
       if (mode === 'design') {
         const active = document.activeElement as { blur?: () => void } | null;
@@ -641,6 +642,7 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
 
     if (document.body) {
       document.body.setAttribute('data-dw-stage-mode', mode);
+      document.body.inert = mode === 'design';
       syncDesignShieldStyle(document, mode === 'design');
 
       if (typeof ResizeObserver === 'function') {
@@ -708,6 +710,7 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
         document.removeEventListener('submit', blockDesignInteraction, captureOpts);
         document.removeEventListener('focusin', blockDesignFocus, captureOpts);
         document.removeEventListener('keydown', onKeyDown, captureOpts);
+        if (document.body) document.body.inert = false;
         syncDesignShieldStyle(document, false);
       }
     },
