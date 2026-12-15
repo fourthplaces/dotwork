@@ -5,7 +5,9 @@ use std::f32::consts::PI;
 
 use serde_json::Value;
 
-use super::looks::{parse_color_value, resolve_preview_look_overlay, BaseBookLook};
+use super::looks::{
+    parse_color_value, parse_hex_color_strict, resolve_preview_look_overlay, BaseBookLook,
+};
 use super::passage::Choice;
 use super::transition::TransitionSettings;
 use super::{
@@ -363,7 +365,7 @@ impl BrushworkEngine {
                 self.durable_role_overrides.remove(key);
             }
             Some(s) => {
-                let rgb = parse_color_value(&Value::String(s.to_string())).ok_or_else(|| {
+                let rgb = parse_hex_color_strict(s).ok_or_else(|| {
                     format!("role override \"{key}\" must be a valid hex color string")
                 })?;
                 self.durable_role_overrides.insert(key.to_string(), rgb);

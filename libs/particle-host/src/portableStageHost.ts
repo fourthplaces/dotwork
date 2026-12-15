@@ -669,12 +669,18 @@ export function createPortableBrushworkRenderer(
       return engine.pickEntity(xCss * dpr, yCss * dpr, 6 * dpr) ?? null;
     },
     setBaseLookOverrides(look) {
+      const prev = baseLookOverrides;
       baseLookOverrides = look ? { ...look } : {};
-      syncCompositePatch();
+      if (!syncCompositePatch()) {
+        baseLookOverrides = prev;
+      }
     },
     setBaseRoleOverrides(roles) {
+      const prev = baseRoleOverrides;
       baseRoleOverrides = roles ? { ...roles } : {};
-      syncCompositePatch();
+      if (!syncCompositePatch()) {
+        baseRoleOverrides = prev;
+      }
     },
     setHighlight(ids, mode = 'dim') {
       highlightIds = ids && ids.length > 0 ? [...ids] : null;
@@ -704,6 +710,9 @@ export function createPortableBrushworkRenderer(
         previewRoles,
       );
       if (!patch) return false;
+      const prevLook = previewLook;
+      const prevRoles = previewRoles;
+      const prevEntities = previewEntities;
       if (patch.look && typeof patch.look === 'object') {
         previewLook = { ...patch.look };
       }
@@ -717,7 +726,13 @@ export function createPortableBrushworkRenderer(
       if (patch.entities && typeof patch.entities === 'object') {
         previewEntities = { ...(patch.entities as Record<string, BrushworkEntityPreviewPatch>) };
       }
-      return syncCompositePatch();
+      if (!syncCompositePatch()) {
+        previewLook = prevLook;
+        previewRoles = prevRoles;
+        previewEntities = prevEntities;
+        return false;
+      }
+      return true;
     },
     clearPreviewControl(controlId, targetEntityId) {
       if (!engine) return;

@@ -1203,6 +1203,23 @@ export function createMainStageHost(
     });
   }
 
+  function colorValueToRgbUnit(val: unknown): [number, number, number] | null {
+    if (typeof val === 'string') return hexToRgbUnit(val);
+    if (Array.isArray(val) && val.length >= 3) {
+      const r = Number(val[0]);
+      const g = Number(val[1]);
+      const b = Number(val[2]);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return [
+          Math.max(0, Math.min(1, r / 255)),
+          Math.max(0, Math.min(1, g / 255)),
+          Math.max(0, Math.min(1, b / 255)),
+        ];
+      }
+    }
+    return null;
+  }
+
   function computeRoleRemapPairs(): Array<[[number, number, number], [number, number, number]]> {
     if ((roleOverrides.size === 0 && previewRoleOverrides.size === 0) || !book) return [];
     const raw = book as Record<string, unknown>;
@@ -1218,11 +1235,15 @@ export function createMainStageHost(
     for (const [role, hex] of previewRoleOverrides.entries()) {
       merged.set(role, hex);
     }
+    // Iterate in lexicographic key order matching Rust `serde_json::Map` / `BTreeMap` so the
+    // 8-role cap always selects the exact same remaps in both Rust WASM and JS fallback.
+    const sortedKeys = Object.keys(roleDefaults).sort();
     const pairs: Array<[[number, number, number], [number, number, number]]> = [];
-    for (const [role, targetHex] of merged.entries()) {
-      const baseHex = roleDefaults[role];
-      if (typeof baseHex !== 'string') continue;
-      const fromRgb = hexToRgbUnit(baseHex);
+    for (const role of sortedKeys) {
+      if (pairs.length >= 8) break;
+      const targetHex = merged.get(role);
+      if (targetHex === undefined) continue;
+      const fromRgb = colorValueToRgbUnit(roleDefaults[role]);
       const toRgb = hexToRgbUnit(targetHex);
       if (fromRgb && toRgb) pairs.push([fromRgb, toRgb]);
     }
@@ -1956,9 +1977,14 @@ export function createMainStageHost(
     delete compileBook.height;
 
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
+    const rawNext = nextBook as Record<string, unknown>;
     const nextCompileSig = JSON.stringify({
       compileBook,
-      look: (nextBook as { look?: unknown }).look ?? null,
+      look: rawNext.look ?? null,
+      paintings: rawNext.paintings ?? null,
+      palette: rawNext.palette ?? null,
+      roleDefaults: rawNext.roleDefaults ?? null,
+      transparent: rawNext.transparent ?? null,
       backplates: rawBackplates.map(({ pixels: _p, ...rest }) => rest),
     });
     const activeBefore = getActiveSurface();

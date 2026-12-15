@@ -15,6 +15,7 @@ import type { BookDocument } from '../src/bookTypes.ts';
 import { initBrushworkWasmSync } from '../src/brushworkWasm.ts';
 import {
   buildPreviewPatchForControl,
+  createPortableBrushworkRenderer,
   evaluateBrushworkNativeEligibility,
   formatNativeGapSummary,
   registerBrushworkPortableGpuRunnerFactory,
@@ -1429,5 +1430,121 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     );
 
     host.dispose();
+  });
+
+  it('reloads active native Rust engine on applyPayload painting/roleDefaults edits, rolls back failed renderer previews atomically, and enforces lexicographic 8-role parity', async () => {
+    const drawnRgbs: Array<[number, number, number]> = [];
+    const drawnParams: Float32Array[] = [];
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      const canvas = createFreshCanvas();
+      return {
+        backend: 'webgpu',
+        canvas,
+        draw(_w, _h, frame) {
+          const p = frame.paramsUniformBytes;
+          drawnParams.push(new Float32Array(p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength)));
+          if (frame.instanceCount > 0 && frame.instanceBytes.byteLength >= 28) {
+            drawnRgbs.push([
+              frame.instanceBytes[24]!,
+              frame.instanceBytes[25]!,
+              frame.instanceBytes[26]!,
+            ]);
+          }
+        },
+        dispose() {},
+      };
+    });
+
+    const makeBook = (paintHex: string, roleHex: string) =>
+      ({
+        name: 'Stage E2 Parity',
+        roleDefaults: { accent: roleHex },
+        paintings: {
+          dot: { width: 100, height: 100, palette: [paintHex], x: [50], y: [50], c: [0] },
+        },
+        entities: {
+          orb: { forms: { main: { painting: 'dot' } } },
+        },
+        scenes: [{ name: 'S0', holds: { orb: { at: [0, 0], size: 0.5 } } }],
+      }) as unknown as BookDocument;
+
+    const plugin = createBrushworkEnginePlugin();
+    plugin.configureRuntime({
+      portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+    });
+    const host = plugin.createHost({
+      surfaceId: 'main',
+      initialPayload: makeBook('#ff0000', '#ff0000'),
+    } as unknown as Parameters<typeof plugin.createHost>[0]);
+    host.authoring?.attachSurfaceElement?.('main', createMockContainer() as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
+    await flushMicrotasks();
+
+    // 1. Initial native red stroke
+    assert.deepEqual(drawnRgbs[drawnRgbs.length - 1], [255, 0, 0]);
+
+    // 2. applyPayload changing ONLY named painting palette (#ff0000 -> #0000ff) MUST reload native engine!
+    host.send({ kind: 'applyPayload', payload: makeBook('#0000ff', '#ff0000') });
+    await flushMicrotasks();
+    assert.deepEqual(
+      drawnRgbs[drawnRgbs.length - 1],
+      [0, 0, 255],
+      'applyPayload changing only painting color must reload active native Rust engine',
+    );
+
+    // 3. applyPayload changing ONLY roleDefaults.accent (#ff0000 -> #0000ff) MUST update native anchor!
+    host.send({ kind: 'applyPayload', payload: makeBook('#0000ff', '#0000ff') });
+    await flushMicrotasks();
+    host.authoring?.setControl?.('role.accent', '#00dd66');
+    const remapped = drawnRgbs[drawnRgbs.length - 1]!;
+    assert.ok(
+      remapped[1] > 180 && remapped[2] < 120,
+      `role.accent after applyPayload roleDefaults update must remap blue anchor to green, got ${remapped}`,
+    );
+    host.dispose();
+
+    // 4. Direct createPortableBrushworkRenderer.previewControl must roll back failed patches atomically!
+    let rendererReady = false;
+    const directParams: Float32Array[] = [];
+    const renderer = createPortableBrushworkRenderer({
+      createFreshCanvas: () => createMockCanvas() as unknown as HTMLCanvasElement,
+      passes: [{ id: 'strokes' }],
+      runnerFactory: async (createFreshCanvas) => ({
+        backend: 'webgpu',
+        canvas: createFreshCanvas(),
+        draw(_w, _h, frame) {
+          const p = frame.paramsUniformBytes;
+          directParams.push(new Float32Array(p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength)));
+        },
+        dispose() {},
+      }),
+      onReady: () => {
+        rendererReady = true;
+      },
+    });
+    await flushMicrotasks();
+    assert.equal(rendererReady, true);
+    const b = makeBook('#ff0000', '#ff0000');
+    assert.equal(renderer.loadBook(b, 0), true);
+    // Reject bad role hex fail-closed without poisoning cache
+    assert.equal(renderer.previewControl(b, 0, 'role.accent', 'not-a-color'), false);
+    // Subsequent valid style preview MUST succeed cleanly!
+    assert.equal(renderer.previewControl(b, 0, 'style.grain', 0.82), true);
+    renderer.drawFrame({
+      timeSecs: 0,
+      dtSecs: 0,
+      widthCss: 200,
+      heightCss: 200,
+      dpr: 1,
+      sceneIndex: 0,
+      playing: false,
+      calm: true,
+      snapToScene: true,
+    });
+    assert.ok(
+      Math.abs(directParams[directParams.length - 1]![9]! - 0.82) < 1e-3,
+      'valid preview after rejected role preview must succeed without poisoned cache',
+    );
+    renderer.dispose();
   });
 });

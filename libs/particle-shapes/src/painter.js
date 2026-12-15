@@ -270,7 +270,7 @@ const RIBBON = `
         }
       }
       if (bestIdx >= 0 && bestDist < 0.42) {
-        float w = smoothstep(0.42, 0.06, bestDist);
+        float w = 1.0 - smoothstep(0.06, 0.42, bestDist);
         float srcL = max(0.05, dot(roleFrom[bestIdx], vec3(0.299, 0.587, 0.114)));
         float shade = clamp(curL / srcL, 0.35, 1.55);
         c = mix(c, clamp(roleTo[bestIdx] * shade, 0.0, 1.0), w);

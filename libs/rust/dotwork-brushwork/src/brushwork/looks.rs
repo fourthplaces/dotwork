@@ -387,14 +387,20 @@ pub(super) struct ResolvedBookLook {
     pub(super) gaps: Vec<NativeGap>,
 }
 
+/// Strictly parses a `#rgb` or `#rrggbb` hex color string with zero heap allocation.
+pub(super) fn parse_hex_color_strict(hex: &str) -> Option<[f32; 3]> {
+    let clean = hex.trim().trim_start_matches('#');
+    if (clean.len() == 3 || clean.len() == 6) && clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(parse_hex_color(hex))
+    } else {
+        None
+    }
+}
+
 /// Parses a `#rgb`, `#rrggbb`, or `[r, g, b]` (`0..=255`) color value without ambiguous `<= 1.0` heuristics.
 pub(super) fn parse_color_value(val: &Value) -> Option<[f32; 3]> {
     if let Some(hex) = val.as_str() {
-        let clean = hex.trim().trim_start_matches('#');
-        if (clean.len() == 3 || clean.len() == 6) && clean.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some(parse_hex_color(hex));
-        }
-        return None;
+        return parse_hex_color_strict(hex);
     }
     if let Some(arr) = val.as_array() {
         if arr.len() >= 3 {
