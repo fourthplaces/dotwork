@@ -46,19 +46,26 @@ impl FlowOp {
             "curl" => FlowKind::Curl,
             _ => return None,
         };
-        let duration = obj
-            .get("duration")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(4.0);
-        let reverse = obj.get("reverse").and_then(Value::as_bool).unwrap_or(false);
+        let duration = match obj.get("duration") {
+            None | Some(Value::Null) => 4.0,
+            Some(v) => v.as_f64().filter(|n| n.is_finite() && *n > 0.0)?,
+        };
+        let reverse = match obj.get("reverse") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => {
+                if !matches!(kind, FlowKind::Orbit | FlowKind::Torus) {
+                    return None;
+                }
+                *b
+            }
+            Some(_) => return None,
+        };
         let rate = ((if reverse { -1.0 } else { 1.0 }) / duration) as f32;
-        let num = |k: &str, def: f32| -> f32 {
-            obj.get(k)
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-                .map(|v| v as f32)
-                .unwrap_or(def)
+        let num = |k: &str, def: f32| -> Option<f32> {
+            match obj.get(k) {
+                None | Some(Value::Null) => Some(def),
+                Some(v) => v.as_f64().filter(|n| n.is_finite()).map(|n| n as f32),
+            }
         };
         let default_axis = match kind {
             FlowKind::Torus => [0.0, 0.0, 1.0],
@@ -70,53 +77,61 @@ impl FlowOp {
         } else {
             obj.get("axis")
         };
-        let axis = axis_val.and_then(parse_way).unwrap_or(default_axis);
+        let axis = match axis_val {
+            None | Some(Value::Null) => default_axis,
+            Some(v) => parse_way(v)?,
+        };
         let by = match kind {
-            FlowKind::Orbit => [rate, num("inner", 1.0), num("foot", 1.0), 0.0],
+            FlowKind::Orbit => [rate, num("inner", 1.0)?, num("foot", 1.0)?, 0.0],
             FlowKind::Torus => [
                 rate,
-                num("ring", 0.25),
-                num("winds", 1.0),
-                num("loops", 1.0),
+                num("ring", 0.25)?,
+                num("winds", 1.0)?,
+                num("loops", 1.0)?,
             ],
             FlowKind::Wander => [
-                num("far", 0.05),
+                num("far", 0.05)?,
                 rate,
-                num("grain", 1.0),
-                num("loose", 0.0),
+                num("grain", 1.0)?,
+                num("loose", 0.0)?,
             ],
             FlowKind::Wave => {
-                let along = match obj.get("along").and_then(Value::as_str) {
-                    Some("upright") => 1.0,
-                    Some("depth") => 2.0,
-                    _ => 0.0,
+                let along = match obj.get("along") {
+                    None | Some(Value::Null) => 0.0,
+                    Some(Value::String(s)) => match s.as_str() {
+                        "across" => 0.0,
+                        "upright" => 1.0,
+                        "depth" => 2.0,
+                        _ => return None,
+                    },
+                    Some(_) => return None,
                 };
-                [num("far", 0.05), rate, num("waves", 1.0), along]
+                [num("far", 0.05)?, rate, num("waves", 1.0)?, along]
             }
-            FlowKind::Twist => [num("angle", 0.4), rate, num("waves", 1.0), 0.0],
-            FlowKind::Pulse => [num("far", 0.06), rate, num("waves", 1.0), 0.0],
-            FlowKind::Swell => [num("far", 0.05), rate, num("waves", 1.0), 0.0],
+            FlowKind::Twist => [num("angle", 0.4)?, rate, num("waves", 1.0)?, 0.0],
+            FlowKind::Pulse => [num("far", 0.06)?, rate, num("waves", 1.0)?, 0.0],
+            FlowKind::Swell => [num("far", 0.05)?, rate, num("waves", 1.0)?, 0.0],
             FlowKind::Curl => [
-                num("far", 0.05),
+                num("far", 0.05)?,
                 rate,
-                num("grain", 1.0),
-                num("gust", 0.0),
+                num("grain", 1.0)?,
+                num("gust", 0.0)?,
             ],
         };
         Some(Self { kind, axis, by })
     }
 
-    /// Exact closed-world set of keys decoded by [`FlowOp::decode`] for `kind`.
+    /// Exact closed-world set of keys decoded by [`FlowOp::decode`] for `kind` (matching JS `flows.js`).
     pub(super) fn allowed_keys(kind: FlowKind) -> &'static [&'static str] {
         match kind {
             FlowKind::Orbit => &["kind", "duration", "reverse", "axis", "inner", "foot"],
             FlowKind::Torus => &["kind", "duration", "reverse", "axis", "ring", "winds", "loops"],
-            FlowKind::Wander => &["kind", "duration", "reverse", "axis", "far", "grain", "loose"],
-            FlowKind::Wave => &["kind", "duration", "reverse", "moves", "along", "far", "waves"],
-            FlowKind::Twist => &["kind", "duration", "reverse", "axis", "angle", "waves"],
-            FlowKind::Pulse => &["kind", "duration", "reverse", "axis", "far", "waves"],
-            FlowKind::Swell => &["kind", "duration", "reverse", "axis", "far", "waves"],
-            FlowKind::Curl => &["kind", "duration", "reverse", "axis", "far", "grain", "gust"],
+            FlowKind::Wander => &["kind", "duration", "axis", "far", "grain", "loose"],
+            FlowKind::Wave => &["kind", "duration", "moves", "along", "far", "waves"],
+            FlowKind::Twist => &["kind", "duration", "axis", "angle", "waves"],
+            FlowKind::Pulse => &["kind", "duration", "axis", "far", "waves"],
+            FlowKind::Swell => &["kind", "duration", "axis", "far", "waves"],
+            FlowKind::Curl => &["kind", "duration", "axis", "far", "grain", "gust"],
         }
     }
 }
@@ -568,7 +583,7 @@ pub fn canonical_procedural_shape(raw: &str) -> Option<&'static str> {
 /// lowering (union of native Rust `synthesize_procedural_cloud` + JS `described.js` params).
 pub const ALL_PROCEDURAL_PARAM_KEYS: &[&str] = &[
     "size", "thick", "winds", "loops", "turns", "radius", "height", "arms", "twist", "r", "inner",
-    "outer", "seed", "spread", "bend",
+    "outer", "seed", "spread", "bend", "tall", "cord", "rungs", "wound", "petals",
 ];
 
 /// Exact per-shape numeric parameters actually consumed by [`synthesize_procedural_cloud`].

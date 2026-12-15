@@ -34,9 +34,15 @@ export class WasmBrushworkEngine {
     static memory(): any;
     /**
      * Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
-     * string and list of available `.dwpt` asset keys (same single-source check used at export).
+     * string with no external `.dwpt` binary assets.
      */
-    static nativeGapsJson(book_json: string, asset_keys: string[]): string;
+    static nativeGapsJson(book_json: string): string;
+    /**
+     * Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+     * string and packed binary `.dwpt` v1 assets (exact same single-source check used at export,
+     * decoding real DWPT headers/parts so WASM and export gap reports always agree 100%).
+     */
+    static nativeGapsWithAssetsJson(book_json: string, asset_keys: string[], asset_bytes: Uint8Array | number[], asset_offsets: Uint32Array | number[], asset_lengths: Uint32Array | number[]): string;
     constructor(book_json: string, max_instances: number);
     /**
      * Number of `f32` values in the `BrushworkParams` uniform block.
@@ -76,7 +82,8 @@ export interface InitOutput {
     readonly wasmbrushworkengine_instancePtr: (a: number) => number;
     readonly wasmbrushworkengine_instanceStrideBytes: () => number;
     readonly wasmbrushworkengine_memory: () => any;
-    readonly wasmbrushworkengine_nativeGapsJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasmbrushworkengine_nativeGapsJson: (a: number, b: number) => [number, number, number, number];
+    readonly wasmbrushworkengine_nativeGapsWithAssetsJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly wasmbrushworkengine_new: (a: number, b: number, c: number) => [number, number, number];
     readonly wasmbrushworkengine_paramsF32: (a: number) => [number, number];
     readonly wasmbrushworkengine_paramsF32Count: () => number;

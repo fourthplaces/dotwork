@@ -43,15 +43,47 @@ impl WasmBrushworkEngine {
     }
 
     /// Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
-    /// string and list of available `.dwpt` asset keys (same single-source check used at export).
-    #[wasm_bindgen(js_name = nativeGapsJson)]
-    pub fn native_gaps_json(book_json: &str, asset_keys: Vec<String>) -> Result<String, JsError> {
+    /// string and packed binary `.dwpt` v1 assets (exact same single-source check used at export,
+    /// decoding real DWPT headers/parts so WASM and export gap reports always agree 100%).
+    #[wasm_bindgen(js_name = nativeGapsWithAssetsJson)]
+    pub fn native_gaps_with_assets_json(
+        book_json: &str,
+        asset_keys: Vec<String>,
+        asset_bytes: &[u8],
+        asset_offsets: &[u32],
+        asset_lengths: &[u32],
+    ) -> Result<String, JsError> {
+        if asset_keys.len() != asset_offsets.len() || asset_keys.len() != asset_lengths.len() {
+            return Err(js_error(
+                "asset_keys, asset_offsets, and asset_lengths must have identical lengths."
+                    .to_string(),
+            ));
+        }
         let book: serde_json::Value =
             serde_json::from_str(book_json).map_err(|e| js_error(format!("Invalid book JSON: {e}")))?;
-        let key_set: std::collections::HashSet<&str> = asset_keys.iter().map(String::as_str).collect();
-        let gaps = dotwork_brushwork::native_gaps(&book, |k| {
-            key_set.contains(k).then_some(&[][..])
-        });
+        let mut table: HashMap<&str, &[u8]> = HashMap::with_capacity(asset_keys.len());
+        for i in 0..asset_keys.len() {
+            let start = asset_offsets[i] as usize;
+            let len = asset_lengths[i] as usize;
+            let end = start
+                .checked_add(len)
+                .ok_or_else(|| js_error("DWPT asset slice offset overflow.".to_string()))?;
+            let slice = asset_bytes
+                .get(start..end)
+                .ok_or_else(|| js_error(format!("DWPT asset `{}` slice out of bounds.", asset_keys[i])))?;
+            table.insert(asset_keys[i].as_str(), slice);
+        }
+        let gaps = dotwork_brushwork::native_gaps(&book, |key| table.get(key).copied());
+        serde_json::to_string(&gaps).map_err(|e| js_error(format!("Serialize native_gaps: {e}")))
+    }
+
+    /// Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+    /// string with no external `.dwpt` binary assets.
+    #[wasm_bindgen(js_name = nativeGapsJson)]
+    pub fn native_gaps_json(book_json: &str) -> Result<String, JsError> {
+        let book: serde_json::Value =
+            serde_json::from_str(book_json).map_err(|e| js_error(format!("Invalid book JSON: {e}")))?;
+        let gaps = dotwork_brushwork::native_gaps(&book, |_| None);
         serde_json::to_string(&gaps).map_err(|e| js_error(format!("Serialize native_gaps: {e}")))
     }
 

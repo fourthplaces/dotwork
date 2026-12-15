@@ -1255,12 +1255,20 @@ fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contr
                         "pinBottom": true
                     }
                 }
+            },
+            "orb2": {
+                "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } }
+            },
+            "ribbon": {
+                "forms": { "main": { "thread": { "speed": 0.1, "color": "#fff" } } }
             }
         },
         "scenes": [{
             "name": "s1",
             "holds": {
-                "knot": { "at": [0, 0], "size": 0.5, "turn": { "axis": "upright", "angle": 0.4 }, "follows": ["knot"] }
+                "knot": { "at": [0, 0], "size": 0.5, "turn": { "axis": "upright", "angle": 0.4 } },
+                "orb2": { "at": [0.5, 0], "size": 0.3 },
+                "ribbon": { "at": [0, 0], "size": 0.5, "follows": ["knot", "orb2"] }
             }
         }]
     });
@@ -1350,4 +1358,65 @@ fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contr
     assert!(crate::native_gaps(&empty_scenes, |_| None).is_empty());
     let empty_eng = BrushworkEngine::from_book_value(&empty_scenes, 1024).expect("empty scenes must load");
     assert_eq!(empty_eng.instance_count(), 0);
+
+    // 7. Stage A5 decoder & parity strictness:
+    //    - Corrupt DWPT asset reports MissingPainting.
+    //    - 5 effects (> MAX_HOLD_EFFECTS), object effects, `wave` with `reverse`, invalid flow duration,
+    //      thread with missing/self/unknown follows, non-thread follows, bad hex `"red"`, string size all gap.
+    //    - Top-level raw `bg: "#fff"` sets ground to white `[1, 1, 1]`.
+    let a5_bad = serde_json::json!({
+        "paintings": {
+            "bad_dwpt": { "format": "dwpt/v1", "asset": "assets/bad.dwpt" }
+        },
+        "entities": {
+            "p": { "forms": { "main": { "painting": "bad_dwpt" } } },
+            "bad_flow": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "size": "big", "colours": ["red"] },
+                        "flows": [{ "kind": "wave", "reverse": true, "duration": 2.0 }]
+                    }
+                }
+            },
+            "bad_thread": { "forms": { "main": { "thread": { "speed": 0.1 } } } }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "p": {
+                    "at": [0, 0],
+                    "size": 0.5,
+                    "follows": ["bad_flow"],
+                    "effects": [
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true },
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true },
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true },
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true },
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true }
+                    ]
+                },
+                "bad_flow": { "at": [0, 0], "size": 0.5, "effects": { "move": [0.1, 0], "duration": 1.0, "returns": true } },
+                "bad_thread": { "at": [0, 0], "size": 0.5, "follows": ["bad_thread", "ghost"] }
+            }
+        }]
+    });
+    let a5_gaps = crate::native_gaps(&a5_bad, |k| (k == "assets/bad.dwpt").then_some(&b"not-dwpt"[..]));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::MissingPainting { painting, .. } if painting.contains("corrupt dwpt"))));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "p" && feature == "effects")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "p" && feature == "follows")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "bad_flow" && feature == "effects")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "bad_thread" && feature == "follows")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFlowOp { entity, .. } if entity == "bad_flow")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "painting.size")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "painting.colours")));
+
+    let raw_bg_book = serde_json::json!({
+        "bg": "#fff",
+        "entities": { "b": { "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } } } },
+        "scenes": [{ "name": "s1", "holds": { "b": { "at": [0, 0], "size": 0.5 } } }]
+    });
+    assert!(crate::native_gaps(&raw_bg_book, |_| None).is_empty());
+    let mut raw_bg_eng = BrushworkEngine::from_book_value(&raw_bg_book, 1024).unwrap();
+    raw_bg_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    assert!((raw_bg_eng.params_f32()[0] - 1.0).abs() < 1e-4);
 }

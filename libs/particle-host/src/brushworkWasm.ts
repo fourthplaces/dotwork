@@ -134,14 +134,39 @@ export interface BrushworkNativeGap {
 
 /**
  * Queries the single-source Rust `dotwork_brushwork::native_gaps` check directly via WASM so
- * Studio and Web players share the exact same gap report as `dotwork-compiler` export.
+ * Studio and Web players share the exact same gap report (including real `.dwpt` content and
+ * part tables) as `dotwork-compiler` export.
  */
 export function nativeBrushworkGaps(
   book: string | Record<string, unknown>,
-  assetKeys: readonly string[] = [],
+  assets?: ReadonlyMap<string, Uint8Array> | Record<string, Uint8Array>,
 ): BrushworkNativeGap[] {
   const bookJson = typeof book === 'string' ? book : JSON.stringify(book);
-  return JSON.parse(WasmBrushworkEngine.nativeGapsJson(bookJson, [...assetKeys])) as BrushworkNativeGap[];
+  const entries = assets
+    ? assets instanceof Map
+      ? Array.from(assets.entries())
+      : Object.entries(assets)
+    : [];
+  if (entries.length === 0) {
+    return JSON.parse(WasmBrushworkEngine.nativeGapsJson(bookJson)) as BrushworkNativeGap[];
+  }
+  const keys: string[] = [];
+  const offsets = new Uint32Array(entries.length);
+  const lengths = new Uint32Array(entries.length);
+  let total = 0;
+  for (let i = 0; i < entries.length; i++) {
+    keys.push(entries[i]![0]);
+    offsets[i] = total;
+    lengths[i] = entries[i]![1].byteLength;
+    total += entries[i]![1].byteLength;
+  }
+  const packed = new Uint8Array(total);
+  for (let i = 0; i < entries.length; i++) {
+    packed.set(entries[i]![1], offsets[i]!);
+  }
+  return JSON.parse(
+    WasmBrushworkEngine.nativeGapsWithAssetsJson(bookJson, keys, packed, offsets, lengths),
+  ) as BrushworkNativeGap[];
 }
 
 /**

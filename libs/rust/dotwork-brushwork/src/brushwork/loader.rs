@@ -66,6 +66,7 @@ impl BrushworkEngine {
             .and_then(|p| p.get("ground"))
             .and_then(Value::as_str)
             .or_else(|| obj.get("ground").and_then(Value::as_str))
+            .or_else(|| obj.get("bg").and_then(Value::as_str))
         {
             ground = parse_hex_color(hex);
         }

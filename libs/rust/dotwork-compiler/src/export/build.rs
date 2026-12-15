@@ -669,6 +669,19 @@ pub fn bundle_for_book(
                 "Unsupported procedural Brushwork shape `{shape}` (not supported by native Rust or JS runtime)."
             )));
         }
+        if let Some(dotwork_brushwork::NativeGap::MissingPainting { painting, .. }) =
+            gaps.iter().find(|g| {
+                matches!(
+                    g,
+                    dotwork_brushwork::NativeGap::MissingPainting { painting, .. }
+                        if painting.contains("corrupt dwpt") || painting.contains("empty or mismatched dwpt")
+                )
+            })
+        {
+            return Err(ExportError::Refused(format!(
+                "Brushwork bundle contains invalid DWPT painting `{painting}`."
+            )));
+        }
         let has_js_only_shape = gaps.iter().any(|g| g.is_js_only_shape());
         if !has_js_only_shape {
             dotwork_brushwork::BrushworkEngine::from_book_with_assets(

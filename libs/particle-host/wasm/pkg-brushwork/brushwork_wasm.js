@@ -180,38 +180,77 @@ export class WasmBrushworkEngine {
     }
     /**
      * Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
-     * string and list of available `.dwpt` asset keys (same single-source check used at export).
+     * string with no external `.dwpt` binary assets.
      * @param {string} book_json
-     * @param {string[]} asset_keys
      * @returns {string}
      */
-    static nativeGapsJson(book_json, asset_keys) {
-        let deferred4_0;
-        let deferred4_1;
+    static nativeGapsJson(book_json) {
+        let deferred3_0;
+        let deferred3_1;
         try {
-            let ptr0, len0, ptr1, len1;
+            const ptr0 = passStringToWasm0(book_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.wasmbrushworkengine_nativeGapsJson(ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+     * string and packed binary `.dwpt` v1 assets (exact same single-source check used at export,
+     * decoding real DWPT headers/parts so WASM and export gap reports always agree 100%).
+     * @param {string} book_json
+     * @param {string[]} asset_keys
+     * @param {Uint8Array | number[]} asset_bytes
+     * @param {Uint32Array | number[]} asset_offsets
+     * @param {Uint32Array | number[]} asset_lengths
+     * @returns {string}
+     */
+    static nativeGapsWithAssetsJson(book_json, asset_keys, asset_bytes, asset_offsets, asset_lengths) {
+        let deferred7_0;
+        let deferred7_1;
+        try {
+            let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
             try {
                 ptr0 = passStringToWasm0(book_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
                 len0 = WASM_VECTOR_LEN;
                 ptr1 = passArrayJsValueToWasm0(asset_keys, wasm.__wbindgen_malloc);
                 len1 = WASM_VECTOR_LEN;
+                ptr2 = passArray8ToWasm0(asset_bytes, wasm.__wbindgen_malloc);
+                len2 = WASM_VECTOR_LEN;
+                ptr3 = passArray32ToWasm0(asset_offsets, wasm.__wbindgen_malloc);
+                len3 = WASM_VECTOR_LEN;
+                ptr4 = passArray32ToWasm0(asset_lengths, wasm.__wbindgen_malloc);
+                len4 = WASM_VECTOR_LEN;
             } catch (e) {
+                if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 4, 4); }
+                if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
                 if (ptr1) { wasm.__externref_drop_slice(ptr1, len1); wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
                 if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
                 throw e;
             }
-            const ret = wasm.wasmbrushworkengine_nativeGapsJson(ptr0, len0, ptr1, len1);
-            var ptr3 = ret[0];
-            var len3 = ret[1];
+            const ret = wasm.wasmbrushworkengine_nativeGapsWithAssetsJson(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+            var ptr6 = ret[0];
+            var len6 = ret[1];
             if (ret[3]) {
-                ptr3 = 0; len3 = 0;
+                ptr6 = 0; len6 = 0;
                 throw takeFromExternrefTable0(ret[2]);
             }
-            deferred4_0 = ptr3;
-            deferred4_1 = len3;
-            return getStringFromWasm0(ptr3, len3);
+            deferred7_0 = ptr6;
+            deferred7_1 = len6;
+            return getStringFromWasm0(ptr6, len6);
         } finally {
-            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+            wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
         }
     }
     /**

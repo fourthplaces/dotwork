@@ -47,6 +47,35 @@ pub(super) fn is_thread_prop_key(k: &str) -> bool {
     )
 }
 
+/// Expands 3-digit `#rgb` hex color strings to canonical 6-digit `#rrggbb` so BOTH native Rust
+/// and JS `particle-shapes` (which rejects 3-digit hex) accept authored Paperclip colors cleanly.
+pub(super) fn normalize_hex_str(s: &str) -> String {
+    let trimmed = s.trim();
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let b = hex.as_bytes();
+            return format!(
+                "#{}{}{}{}{}{}",
+                b[0] as char,
+                b[0] as char,
+                b[1] as char,
+                b[1] as char,
+                b[2] as char,
+                b[2] as char
+            );
+        }
+    }
+    trimmed.to_string()
+}
+
+pub(super) fn normalize_hex_value(val: Value) -> Value {
+    match val {
+        Value::String(s) => Value::String(normalize_hex_str(&s)),
+        Value::Array(arr) => Value::Array(arr.into_iter().map(normalize_hex_value).collect()),
+        other => other,
+    }
+}
+
 /// Normalizes Paperclip `spin: { speed, axis }` shorthand into `{ duration, axis }` matching
 /// JS `particle-shapes` (`transitions.ts:964-977`) so `spin.speed` never throws in Studio preview.
 pub(super) fn normalize_spin_value(val: Value) -> Value {
@@ -135,12 +164,12 @@ pub(super) fn synthesize_shorthand_painting(
         .or_else(|| get_key("palette"))
         .cloned()
     {
-        painting_spec.insert("colours".to_string(), cols);
+        painting_spec.insert("colours".to_string(), normalize_hex_value(cols));
     } else {
         let mut colours: Vec<Value> = Vec::new();
         for ck in ["color", "ink", "core"] {
             if let Some(s) = get_key(ck).and_then(Value::as_str) {
-                let sv = Value::String(s.to_string());
+                let sv = Value::String(normalize_hex_str(s));
                 if !colours.contains(&sv) {
                     colours.push(sv);
                 }
@@ -373,6 +402,8 @@ pub(super) fn lower_entity_component_with_props(
                                             resolve_painting_expr(&v)
                                         } else if k == "palette" || k == "tint" {
                                             expand_palette_value(expr_to_json_value(&v))
+                                        } else if k == "spin" {
+                                            normalize_spin_value(expr_to_json_value(&v))
                                         } else {
                                             expr_to_json_value(&v)
                                         };
@@ -423,6 +454,8 @@ pub(super) fn lower_entity_component_with_props(
                                         resolve_painting_expr(&v)
                                     } else if k == "palette" || k == "tint" {
                                         expand_palette_value(expr_to_json_value(&v))
+                                    } else if k == "spin" {
+                                        normalize_spin_value(expr_to_json_value(&v))
                                     } else {
                                         expr_to_json_value(&v)
                                     };

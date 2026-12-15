@@ -22,7 +22,10 @@ use super::fields::{
 use super::loader::{
     decode_hold_effects, decode_hold_turn, parse_hex_color, uncovered_image_backplates,
 };
-use super::{default_depth_params, default_paint_style_params, DEFAULT_GLOW};
+use super::{
+    default_depth_params, default_paint_style_params, DEFAULT_GLOW, MAX_HOLD_EFFECTS,
+    MAX_THREAD_FOLLOWS,
+};
 
 /// Canonical native `Book { style { ... } }` surface property allowlist.
 pub const NATIVE_BOOK_STYLE_KEYS: &[&str] = &[
@@ -594,17 +597,29 @@ pub(super) fn reachable_entity_forms(book: &Value) -> ReachableForms {
     ReachableForms::Scoped(out)
 }
 
+fn is_valid_hex_str(s: &str) -> bool {
+    let clean = s.trim();
+    if let Some(hex) = clean.strip_prefix('#') {
+        (hex.len() == 3 || hex.len() == 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    } else {
+        false
+    }
+}
+
 /// Validates that a named painting entry in `book.paintings` will actually decode >= 1 dot in `loader.rs`.
 fn painting_entry_is_natively_decodable<'a>(
     p_val: &Value,
     resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
 ) -> Result<(), &'static str> {
     if let Some(asset_key) = crate::dwpt::dwpt_ref_asset(p_val) {
-        return if resolve_asset(asset_key).is_some() {
-            Ok(())
-        } else {
-            Err("missing dwpt asset")
+        let Some(bytes) = resolve_asset(asset_key) else {
+            return Err("missing dwpt asset");
         };
+        let decoded = crate::dwpt::decode_dwpt(bytes).map_err(|_| "corrupt dwpt asset")?;
+        if decoded.x.is_empty() || decoded.x.len() != decoded.y.len() {
+            return Err("empty or mismatched dwpt asset");
+        }
+        return Ok(());
     }
     let Some(p_obj) = p_val.as_object() else {
         return Err("non-object painting");
@@ -739,15 +754,18 @@ fn validate_hold_turn_value(val: &Value) -> bool {
     }
 }
 
-/// Validates that `effects` decodes cleanly via `decode_hold_effects` for every entry (requires `returns: true`, finite `move`, `duration > 0`).
+/// Validates that `effects` is an array within `MAX_HOLD_EFFECTS` and every entry decodes cleanly
+/// via `decode_hold_effects` (requires `returns: true`, finite `move`, `duration > 0`).
+/// Object-typed `effects` is rejected to match JS `said.js:863`.
 fn validate_hold_effects_value(val: &Value) -> bool {
-    match val {
-        Value::Object(_) => decode_hold_effects(Some(val)).1 == 1,
-        Value::Array(list) => list
-            .iter()
-            .all(|one| decode_hold_effects(Some(one)).1 == 1),
-        _ => false,
+    let Some(list) = val.as_array() else {
+        return false;
+    };
+    if list.len() > MAX_HOLD_EFFECTS {
+        return false;
     }
+    list.iter()
+        .all(|one| decode_hold_effects(Some(one)).1 == 1)
 }
 
 /// Resolves the `parts` table for a named painting (inline JSON or `.dwpt` binary) so `decode_swing`
@@ -779,17 +797,8 @@ pub fn native_gaps<'a>(
     let mut gaps = Vec::new();
 
     if let Some(book_obj) = book.as_object() {
-        let look_obj = book_obj
-            .get("look")
-            .or_else(|| book_obj.get("style"))
-            .and_then(Value::as_object);
         for (k, v) in book_obj {
             if v.is_null() || NATIVE_BOOK_ROOT_KEYS.contains(&k.as_str()) {
-                continue;
-            }
-            // Paperclip lowering mirrors `Book { style { ... } }` keys into `book.look` as well
-            // as root; if the key is present in `book.look`, `resolve_book_look` validates it.
-            if look_obj.is_some_and(|m| m.contains_key(k)) {
                 continue;
             }
             gaps.push(NativeGap::UnsupportedLookFeature {
@@ -808,10 +817,26 @@ pub fn native_gaps<'a>(
     let mut validated_forms: BTreeSet<(String, String)> = BTreeSet::new();
     let mut validated_entities: BTreeSet<String> = BTreeSet::new();
 
+    fn collect_scene_hold_ids(holds: &Map<String, Value>, out: &mut BTreeSet<String>) {
+        for (hid, hval) in holds {
+            let Some(h_obj) = hval.as_object() else { continue };
+            let is_hidden = h_obj.get("visible").and_then(Value::as_bool) == Some(false)
+                || h_obj.get("alpha").and_then(Value::as_f64).is_some_and(|a| a <= 0.0);
+            if is_hidden {
+                continue;
+            }
+            out.insert(hid.clone());
+            if let Some(children) = h_obj.get("children").and_then(Value::as_object) {
+                collect_scene_hold_ids(children, out);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn scan_holds<'a>(
         scene_name: &str,
         holds: &Map<String, Value>,
+        scene_hold_ids: &BTreeSet<String>,
         entities: Option<&Map<String, Value>>,
         paintings: Option<&Map<String, Value>>,
         resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
@@ -835,19 +860,6 @@ pub fn native_gaps<'a>(
                     });
                 }
             }
-            // Value-domain checks matching `loader.rs` decoders:
-            if let Some(follows) = h_obj.get("follows").filter(|v| !v.is_null()) {
-                let valid = follows
-                    .as_array()
-                    .is_some_and(|arr| arr.iter().all(Value::is_string));
-                if !valid {
-                    gaps.push(NativeGap::UnsupportedHoldFeature {
-                        scene: scene_name.to_string(),
-                        hold: hid.clone(),
-                        feature: "follows".to_string(),
-                    });
-                }
-            }
             if let Some(turn) = h_obj.get("turn").filter(|v| !v.is_null()) {
                 if !validate_hold_turn_value(turn) {
                     gaps.push(NativeGap::UnsupportedHoldFeature {
@@ -866,6 +878,7 @@ pub fn native_gaps<'a>(
                     });
                 }
             }
+            let mut selected_form_is_thread = false;
             if h_obj.get("is").map_or(true, Value::is_null) {
                 let target_ent = h_obj.get("of").and_then(Value::as_str).unwrap_or(hid.as_str());
                 let Some(e_obj) = entities
@@ -880,6 +893,7 @@ pub fn native_gaps<'a>(
                         scan_holds(
                             scene_name,
                             children,
+                            scene_hold_ids,
                             entities,
                             paintings,
                             resolve_asset,
@@ -919,6 +933,11 @@ pub fn native_gaps<'a>(
                         .and_then(Value::as_str)
                         .or_else(|| default_form_name(forms_map))
                         .unwrap_or("main");
+                    selected_form_is_thread = forms_map
+                        .get(form_name)
+                        .and_then(Value::as_object)
+                        .and_then(|f| f.get("thread"))
+                        .is_some_and(|v| !v.is_null());
                     if validated_forms.insert((target_ent.to_string(), form_name.to_string())) {
                         validate_entity_form(
                             target_ent,
@@ -932,10 +951,41 @@ pub fn native_gaps<'a>(
                     }
                 }
             }
+            // Thread `follows` parity check (matches JS `said.js:794-836` + Rust `loader.rs:737-756`):
+            // - A thread hold MUST declare >= 2 (and <= MAX_THREAD_FOLLOWS) string targets held in this scene, non-self.
+            // - A non-thread hold MUST NOT declare `follows`.
+            let follows_val = h_obj.get("follows").filter(|v| !v.is_null());
+            if selected_form_is_thread {
+                let valid = follows_val
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.len() >= 2
+                            && arr.len() <= MAX_THREAD_FOLLOWS
+                            && arr.iter().all(|item| {
+                                item.as_str().is_some_and(|t| {
+                                    t != hid.as_str() && scene_hold_ids.contains(t)
+                                })
+                            })
+                    });
+                if !valid {
+                    gaps.push(NativeGap::UnsupportedHoldFeature {
+                        scene: scene_name.to_string(),
+                        hold: hid.clone(),
+                        feature: "follows".to_string(),
+                    });
+                }
+            } else if follows_val.is_some() {
+                gaps.push(NativeGap::UnsupportedHoldFeature {
+                    scene: scene_name.to_string(),
+                    hold: hid.clone(),
+                    feature: "follows".to_string(),
+                });
+            }
             if let Some(children) = h_obj.get("children").and_then(Value::as_object) {
                 scan_holds(
                     scene_name,
                     children,
+                    scene_hold_ids,
                     entities,
                     paintings,
                     resolve_asset,
@@ -964,9 +1014,12 @@ pub fn native_gaps<'a>(
                 }
             }
             if let Some(holds) = sc_obj.get("holds").and_then(Value::as_object) {
+                let mut scene_hold_ids = BTreeSet::new();
+                collect_scene_hold_ids(holds, &mut scene_hold_ids);
                 scan_holds(
                     &sc_name,
                     holds,
+                    &scene_hold_ids,
                     entities,
                     paintings,
                     &resolve_asset,
@@ -1169,12 +1222,29 @@ fn validate_entity_form<'a>(
         }
     }
 
-    // Strict closed-world thread validation calling `ThreadSpec::decode`.
+    // Strict closed-world thread validation calling `ThreadSpec::decode` + value-type checks.
     let has_valid_thread = ThreadSpec::decode(e_obj, f_obj, parse_hex_color).is_some();
     if let Some(thread_val) = f_obj.get("thread").filter(|v| !v.is_null()) {
         if let Some(tobj) = thread_val.as_object() {
             for (k, v) in tobj {
-                if !v.is_null() && !NATIVE_THREAD_KEYS.contains(&k.as_str()) {
+                if v.is_null() {
+                    continue;
+                }
+                if !NATIVE_THREAD_KEYS.contains(&k.as_str()) {
+                    gaps.push(NativeGap::UnsupportedFormFeature {
+                        entity: eid.to_string(),
+                        form: fid.to_string(),
+                        feature: format!("thread.{k}"),
+                    });
+                    continue;
+                }
+                let val_ok = match k.as_str() {
+                    "speed" | "shimmer" | "width" => v.as_f64().is_some_and(f64::is_finite),
+                    "sparks" => v.is_boolean(),
+                    "color" | "colour" => v.as_str().is_some_and(is_valid_hex_str),
+                    _ => true,
+                };
+                if !val_ok {
                     gaps.push(NativeGap::UnsupportedFormFeature {
                         entity: eid.to_string(),
                         form: fid.to_string(),
@@ -1194,6 +1264,20 @@ fn validate_entity_form<'a>(
                 entity: eid.to_string(),
                 form: fid.to_string(),
                 feature: "thread".to_string(),
+            });
+        }
+    }
+
+    // Strict `arrows` shape validation (must be an array of arrow objects).
+    if let Some(arrows_val) = f_obj.get("arrows").filter(|v| !v.is_null()) {
+        let valid = arrows_val
+            .as_array()
+            .is_some_and(|arr| arr.iter().all(Value::is_object));
+        if !valid {
+            gaps.push(NativeGap::UnsupportedFormFeature {
+                entity: eid.to_string(),
+                form: fid.to_string(),
+                feature: "arrows".to_string(),
             });
         }
     }
@@ -1232,16 +1316,48 @@ fn validate_entity_form<'a>(
                         if pv.is_null() {
                             continue;
                         }
-                        let is_common = matches!(
-                            pk.as_str(),
-                            "shape" | "dots" | "colours" | "colors" | "palette"
-                        );
-                        if !is_common && !allowed_params.contains(&pk.as_str()) {
-                            gaps.push(NativeGap::UnsupportedFormFeature {
-                                entity: eid.to_string(),
-                                form: fid.to_string(),
-                                feature: format!("painting.{pk}"),
-                            });
+                        match pk.as_str() {
+                            "shape" => {}
+                            "dots" => {
+                                if !pv.as_f64().is_some_and(|n| n.is_finite() && n >= 1.0) {
+                                    gaps.push(NativeGap::UnsupportedFormFeature {
+                                        entity: eid.to_string(),
+                                        form: fid.to_string(),
+                                        feature: "painting.dots".to_string(),
+                                    });
+                                }
+                            }
+                            "colours" | "colors" | "palette" => {
+                                let ok = pv.as_array().is_some_and(|arr| {
+                                    !arr.is_empty()
+                                        && arr
+                                            .iter()
+                                            .all(|c| c.as_str().is_some_and(is_valid_hex_str))
+                                });
+                                if !ok {
+                                    gaps.push(NativeGap::UnsupportedFormFeature {
+                                        entity: eid.to_string(),
+                                        form: fid.to_string(),
+                                        feature: format!("painting.{pk}"),
+                                    });
+                                }
+                            }
+                            other if allowed_params.contains(&other) => {
+                                if !pv.as_f64().is_some_and(f64::is_finite) {
+                                    gaps.push(NativeGap::UnsupportedFormFeature {
+                                        entity: eid.to_string(),
+                                        form: fid.to_string(),
+                                        feature: format!("painting.{pk}"),
+                                    });
+                                }
+                            }
+                            _ => {
+                                gaps.push(NativeGap::UnsupportedFormFeature {
+                                    entity: eid.to_string(),
+                                    form: fid.to_string(),
+                                    feature: format!("painting.{pk}"),
+                                });
+                            }
                         }
                     }
                 }

@@ -13,7 +13,7 @@ import {
   viewBrushworkInstances,
   viewBrushworkParams,
 } from '../src/brushworkWasm.ts';
-import { sanitizeHoldsForCompile } from '../src/transitions.ts';
+import { sanitizeEntitiesForCompile, sanitizeHoldsForCompile } from '../src/transitions.ts';
 
 const wasmBytes = readFileSync(
   new URL('../wasm/pkg-brushwork/brushwork_wasm_bg.wasm', import.meta.url),
@@ -393,5 +393,63 @@ describe('Brushwork JS vs Rust WASM parity', () => {
         `${unsupported} must fail closed until baked to .dwpt`,
       );
     }
+
+    // 4. WASM `nativeBrushworkGaps` decodes real `.dwpt` bytes (same as export) and catches corrupt bytes.
+    const dwptBook = {
+      name: 'Corrupt DWPT',
+      paintings: { p: { format: 'dwpt/v1', asset: 'assets/p.dwpt' } },
+      entities: { e: { forms: { main: { painting: 'p' } } } },
+      scenes: [{ name: 'S', holds: { e: { at: [0, 0], size: 0.5 } } }],
+    };
+    const corruptGaps = nativeBrushworkGaps(dwptBook, {
+      'assets/p.dwpt': new Uint8Array([1, 2, 3, 4]),
+    });
+    assert.ok(
+      corruptGaps.some((g) => g.kind === 'missingPainting' && g.painting?.includes('corrupt dwpt')),
+      `WASM nativeBrushworkGaps must reject corrupt DWPT bytes: ${JSON.stringify(corruptGaps)}`,
+    );
+
+    // 5. Lowered Book style (`book.look` only, zero root keys) + normalized `spin.duration` +
+    //    expanded `#ffffff` + entity-root `material`/`pinBottom` loads cleanly through Studio's
+    //    real `sanitizeEntitiesForCompile` -> `bookOf()` pipeline (P0-1 regression guard).
+    const cleanLoweredBook = {
+      title: 'A5 BookOf Parity',
+      look: { ground: [255, 255, 255], paper: 0.4, glow: 0.2 },
+      entities: {
+        orb: {
+          material: 'solid',
+          pinBottom: true,
+          forms: {
+            main: {
+              painting: { shape: 'ball', colours: ['#ffffff'], dots: 64 },
+              spin: { duration: 18, axis: [0.15, 1, 0.05] },
+            },
+          },
+        },
+        her: {
+          kind: 'character',
+          say: 'a quiet traveler',
+          posture: 'seated',
+          forms: {
+            standing: { posture: 'upright', swing: { speed: 0.9, angle: 0.06 } },
+            walking: { posture: 'striding', swing: { speed: 1.8, angle: 0.14 } },
+          },
+        },
+      },
+      scenes: [{ name: 'Main', holds: { orb: { at: [0, 0], size: 0.4 }, her: { at: [0.3, 0.5], size: 0.25 } } }],
+    };
+    const { look: _strippedLook, ...restForBookOf } = cleanLoweredBook;
+    assert.doesNotThrow(() =>
+      bookOf(
+        {
+          book: {
+            ...restForBookOf,
+            entities: sanitizeEntitiesForCompile(cleanLoweredBook.entities),
+          },
+          paintingNamed: () => undefined,
+        },
+        { rate: 60, budget: 2048 },
+      ),
+    );
   });
 });

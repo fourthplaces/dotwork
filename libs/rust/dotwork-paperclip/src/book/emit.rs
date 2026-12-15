@@ -1007,8 +1007,19 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
     }
 
     let mut book_style_decls: Vec<Decl> = Vec::new();
+    if let Some(look_obj) = book.unknown.get("look").and_then(Value::as_object) {
+        for (lk, lv) in look_obj {
+            seq += 1;
+            book_style_decls.push(Decl {
+                id: format!("bkd-{seq}"),
+                name: lk.clone(),
+                value: crate::skin::json_value_to_expr(lv),
+                span: Span::default(),
+            });
+        }
+    }
     for (bk, bv) in &book.unknown {
-        if matches!(bk.as_str(), "title" | "changes" | "change" | "paintings" | "cast") {
+        if matches!(bk.as_str(), "title" | "changes" | "change" | "paintings" | "cast" | "look") {
             continue;
         }
         seq += 1;

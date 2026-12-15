@@ -161,4 +161,84 @@ public component NativeBook {
     let nval = serde_json::to_value(&nbook).expect("book value");
     let gaps = dotwork_brushwork::native_gaps(&nval, |_| None);
     assert!(gaps.is_empty(), "expected 0 native_gaps, got: {gaps:?}");
+
+    // 6. Stage A5 regressions:
+    //    - `Book { style { ground: #fff, paper: 0.4, glow: 0.2 } }` writes ONLY to `book.look` (zero root keys!).
+    //    - Inline `Entity { style { at, size, depth, shape, color: #fff, material, pinBottom } }` keeps
+    //      placement off `Entity`/`painting` (zero double-size), expands `#fff` -> `#ffffff`, keeps
+    //      `material`/`pinBottom` at entity root.
+    //    - `Scene` declared BEFORE `Entity` works via two-pass lowering; `Scene extends` preserves `dots`/`brush`.
+    let a5_src = r##"
+target dotwork/brushwork
+public component A5Book {
+  render Book(title: "A5") {
+    style {
+      ground: #fff
+      paper: 0.4
+      glow: 0.2
+    }
+    Scene s1(name: "One") {
+      Hold late_orb(at: [0.3, 0.4], size: 0.25)
+      Entity actor {
+        style {
+          shape: "sphere"
+          color: #fff
+          material: "solid"
+          pinBottom: true
+          at: [0.5, 0.5]
+          size: 0.4
+          depth: 0.2
+        }
+      }
+    }
+    Scene s2 extends s1(name: "Two") {
+      Entity actor(dots: 300, brush: 0.9)
+    }
+    Entity late_orb(shape: "sphere", color: #0f8)
+  }
+}
+"##;
+    let a5_loader = MemoryFileLoader::default().with_file("a5.pc", a5_src);
+    let a5_graph = PcGraph::load("a5.pc", &a5_loader).expect("parse a5 pc");
+    let a5_book = lower_book(&a5_graph, None).expect("compile a5 book");
+    assert!(a5_book.unknown.get("ground").is_none(), "Book style must NOT mirror onto book root");
+    assert!(a5_book.unknown.get("paper").is_none(), "Book style must NOT mirror onto book root");
+    assert!(a5_book.unknown.get("glow").is_none(), "Book style must NOT mirror onto book root");
+    assert_eq!(a5_book.unknown["look"]["ground"], serde_json::json!([255, 255, 255]));
+    assert_eq!(a5_book.unknown["look"]["paper"], serde_json::json!(0.4));
+
+    let actor = a5_book.entities.get("actor").expect("actor");
+    assert!(actor.unknown.get("at").is_none(), "style at must not leak onto entity");
+    assert!(actor.unknown.get("depth").is_none(), "style depth must not leak onto entity");
+    assert_eq!(actor.unknown.get("material"), Some(&serde_json::json!("solid")));
+    assert_eq!(actor.unknown.get("pinBottom"), Some(&serde_json::json!(true)));
+    let actor_main = actor.unknown["forms"]["main"].as_object().expect("actor main form");
+    assert!(actor_main.get("material").is_none(), "material stays at entity root for JS bookOf");
+    assert!(actor_main.get("pinBottom").is_none(), "pinBottom stays at entity root for JS bookOf");
+    assert!(actor_main["painting"].get("size").is_none(), "hold style size must not double-apply to painting");
+    assert_eq!(actor_main["painting"]["colours"], serde_json::json!(["#ffffff"]));
+
+    let s1_actor = a5_book.scenes[0].hold("actor").expect("s1 actor hold");
+    assert_eq!(s1_actor.size, Some(0.4));
+    assert_eq!(s1_actor.depth, Some(0.2));
+    let s2_actor = a5_book.scenes[1].hold("actor").expect("s2 actor hold");
+    assert_eq!(s2_actor.unknown.get("dots"), Some(&serde_json::json!(300)));
+    assert_eq!(s2_actor.unknown.get("brush"), Some(&serde_json::json!(0.9)));
+
+    let a5_val = serde_json::to_value(&a5_book).expect("a5 value");
+    let a5_gaps = dotwork_brushwork::native_gaps(&a5_val, |_| None);
+    assert!(a5_gaps.is_empty(), "A5 native book must have 0 gaps, got: {a5_gaps:?}");
+
+    // Unknown `Hold` target must fail closed instead of minting a phantom entity.
+    let bad_hold_src = r##"
+target dotwork/brushwork
+public component BadHold {
+  render Book(title: "Bad") {
+    Scene s1 { Hold nonexistent(at: [0.5, 0.5], size: 0.3) }
+  }
+}
+"##;
+    let bh_loader = MemoryFileLoader::default().with_file("bad.pc", bad_hold_src);
+    let bh_graph = PcGraph::load("bad.pc", &bh_loader).expect("parse bad hold");
+    assert!(lower_book(&bh_graph, None).is_err(), "unknown Hold must fail lowering");
 }
