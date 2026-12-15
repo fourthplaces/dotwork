@@ -112,6 +112,8 @@ export interface BrushworkNativeGap {
     | 'unsupportedEntity'
     | 'missingPainting'
     | 'unsupportedFlowOp'
+    | 'unsupportedFormFeature'
+    | 'unsupportedSceneFeature'
     | 'unsupportedHoldFeature'
     | 'unsupportedLookPreset'
     | 'unsupportedLookFeature';

@@ -23,7 +23,7 @@ mod tests;
 mod transitions;
 
 pub use emit::{book_theme_to_pc, book_to_pc};
-use entity::lower_entity_component_with_props;
+use entity::{canonical_procedural_shape, lower_entity_component_with_props};
 use transitions::{
     build_node_transition_config, hold_transition_json, lower_named_transition,
     resolve_transition_arg, timed_prop_json, transition_canonical_key,
@@ -812,9 +812,12 @@ fn lower_scene_instance(
             }
         } else if inst.tag == "Entity"
             && inherited_hold.is_some()
-            && !inst.args.iter().any(|(k, _)| k == "kind")
+            && !inst
+                .args
+                .iter()
+                .any(|(k, _)| matches!(k.as_str(), "kind" | "shape" | "painting"))
             && !inst.children.iter().any(|ch| {
-                matches!(ch, ChildNode::Element(cel) if cel.tag == "Arrow")
+                matches!(ch, ChildNode::Element(cel) if matches!(cel.tag.as_str(), "Arrow" | "Flow"))
             })
             && !inst.styles.iter().any(|sb| {
                 sb.variant_combos.is_empty()
@@ -826,6 +829,9 @@ fn lower_scene_instance(
                                 | "painting"
                                 | "colours"
                                 | "colors"
+                                | "color"
+                                | "ink"
+                                | "core"
                                 | "arrows"
                                 | "flows"
                                 | "swing"
@@ -871,7 +877,9 @@ fn lower_scene_instance(
                 )
             } else {
                 let mut ent = BookEntity::default();
-                let mut kind = inst.tag.clone();
+                let mut explicit_kind: Option<String> = None;
+                let mut explicit_shape: Option<String> = None;
+                let mut explicit_painting: Option<Value> = None;
                 if inst.tag == "Entity" {
                     ctx.entity_source_ids.insert(ent_id.clone(), inst.id.clone());
                     for (k, v) in &inst.args {
@@ -879,17 +887,25 @@ fn lower_scene_instance(
                         match k.as_str() {
                             "kind" => {
                                 if let Some(s) = ev.as_str_like() {
-                                    kind = s.to_string();
+                                    explicit_kind = Some(s.to_string());
                                 }
+                            }
+                            "shape" => {
+                                if let Some(s) = ev.as_str_like() {
+                                    explicit_shape = Some(s.to_string());
+                                }
+                            }
+                            "painting" => {
+                                explicit_painting = Some(expr_to_json_value(&ev));
                             }
                             "label" => {
                                 if let Some(s) = ev.as_str_like() {
                                     ent.unknown.insert("label".to_string(), Value::String(s.to_string()));
                                 }
                             }
-                            "dots" => {
-                                if let Some(n) = ev.as_f64() {
-                                    ent.unknown.insert("dots".to_string(), Value::from(n));
+                            "dots" | "count" => {
+                                if let Some(n) = ev.as_f64().filter(|f| f.is_finite() && *f >= 1.0) {
+                                    ent.unknown.insert("dots".to_string(), Value::from(n.round() as u64));
                                 }
                             }
                             _ => {}
@@ -898,12 +914,19 @@ fn lower_scene_instance(
                     for style in &inst.styles {
                         if style.variant_combos.is_empty() {
                             for (k, v) in graph.flatten_style_block(file, style) {
+                                if k == "dots" || k == "count" {
+                                    if let Some(n) = v.as_f64().filter(|f| f.is_finite() && *f >= 1.0) {
+                                        ent.unknown.insert("dots".to_string(), Value::from(n.round() as u64));
+                                        continue;
+                                    }
+                                }
                                 let json_v = expand_palette_value(expr_to_json_value(&v));
                                 ent.unknown.insert(k, json_v);
                             }
                         }
                     }
                     let mut arrows: Vec<Value> = Vec::new();
+                    let mut flows: Vec<Value> = Vec::new();
                     for ch in &inst.children {
                         if let ChildNode::Element(cel) = ch {
                             if cel.tag == "Arrow" {
@@ -916,39 +939,70 @@ fn lower_scene_instance(
                                     arrow_obj.insert(ak.clone(), timed_prop_json(ak, &ev));
                                 }
                                 arrows.push(Value::Object(arrow_obj));
+                            } else if cel.tag == "Flow" {
+                                let mut fobj = Map::new();
+                                for (fk, fv) in &cel.args {
+                                    let ev = eval_expr_with_props(graph, file, fv, &empty_props);
+                                    fobj.insert(fk.clone(), timed_prop_json(fk, &ev));
+                                }
+                                flows.push(Value::Object(fobj));
                             }
                         }
                     }
                     if !arrows.is_empty() {
                         ent.unknown.insert("arrows".to_string(), Value::Array(arrows));
                     }
+                    if !flows.is_empty() {
+                        ent.unknown.insert("flows".to_string(), Value::Array(flows));
+                    }
                 }
-                ent.unknown.insert("kind".to_string(), Value::String(kind.clone()));
-                // Lower shorthand `Entity(kind: ...)` into canonical `forms.main` once so Rust
-                // `BrushworkEngine` and `native_gaps` see the exact same shape & motion as JS
-                // instead of dropping a formless shorthand entity as 0 dots.
-                let shape_name = ent
+                let style_kind = ent
                     .unknown
-                    .get("shape")
+                    .get("kind")
                     .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or(kind);
-                let mut painting_spec = Map::new();
-                painting_spec.insert("shape".to_string(), Value::String(shape_name));
-                if let Some(dots) = ent.unknown.get("dots").cloned() {
-                    painting_spec.insert("dots".to_string(), dots);
-                }
-                if let Some(cols) = ent
-                    .unknown
-                    .get("colours")
-                    .or_else(|| ent.unknown.get("colors"))
-                    .or_else(|| ent.unknown.get("palette"))
-                    .cloned()
-                {
-                    painting_spec.insert("colours".to_string(), cols);
-                }
+                    .map(str::to_string);
+                let kind = explicit_kind
+                    .or(style_kind)
+                    .unwrap_or_else(|| inst.tag.clone());
+                ent.unknown.insert("kind".to_string(), Value::String(kind.clone()));
+                // Lower shorthand `Entity` into canonical `forms.main` once so BOTH Rust
+                // `BrushworkEngine` and JS Studio see the exact same canonical shape, integer
+                // dots, colours, painting ref, and motion.
                 let mut main_form = Map::new();
-                main_form.insert("painting".to_string(), Value::Object(painting_spec));
+                if let Some(painting_val) = explicit_painting.or_else(|| ent.unknown.get("painting").cloned()) {
+                    main_form.insert("painting".to_string(), painting_val);
+                } else {
+                    let raw_shape = explicit_shape
+                        .or_else(|| ent.unknown.get("shape").and_then(Value::as_str).map(str::to_string))
+                        .unwrap_or(kind);
+                    let shape_name = canonical_procedural_shape(&raw_shape);
+                    let mut painting_spec = Map::new();
+                    painting_spec.insert("shape".to_string(), Value::String(shape_name));
+                    if let Some(dots) = ent.unknown.get("dots").cloned() {
+                        painting_spec.insert("dots".to_string(), dots);
+                    }
+                    if let Some(cols) = ent
+                        .unknown
+                        .get("colours")
+                        .or_else(|| ent.unknown.get("colors"))
+                        .or_else(|| ent.unknown.get("palette"))
+                        .cloned()
+                    {
+                        painting_spec.insert("colours".to_string(), cols);
+                    } else if let Some(single) = ent
+                        .unknown
+                        .get("color")
+                        .or_else(|| ent.unknown.get("ink"))
+                        .or_else(|| ent.unknown.get("core"))
+                        .and_then(Value::as_str)
+                    {
+                        painting_spec.insert(
+                            "colours".to_string(),
+                            Value::Array(vec![Value::String(single.to_string())]),
+                        );
+                    }
+                    main_form.insert("painting".to_string(), Value::Object(painting_spec));
+                }
                 for key in ["arrows", "flows", "swing", "runs", "spin", "brush", "palette"] {
                     if let Some(val) = ent.unknown.get(key).cloned() {
                         main_form.insert(key.to_string(), val);
@@ -1075,6 +1129,7 @@ fn lower_scene_instance(
         let resolved = eval_expr_with_props(graph, file, v, &empty_props);
         match k.as_str() {
             "id" => {}
+            "kind" | "shape" | "painting" | "label" if inst.tag == "Entity" => {}
             "as" => explicit_poses.push(("as".to_string(), pose_name(&resolved, inst, ctx)?)),
             "at" => hold.at = expr_to_pair(&resolved),
             "size" => hold.size = resolved.as_f64(),
@@ -1326,6 +1381,8 @@ fn lower_scene_instance(
                     }
                 }
                 effects.push(Value::Object(eobj));
+            } else if inst.tag == "Entity" && matches!(ch_el.tag.as_str(), "Arrow" | "Flow") {
+                // Already lowered into the inline `Entity`'s `forms.main`; never duplicate as a child hold.
             } else {
                 let inherited_children = inherited_hold
                     .and_then(|h| h.children.as_ref())

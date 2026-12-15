@@ -3221,7 +3221,7 @@ async fn audit3_interaction_mode_and_brushwork_look_filter_parity() {
     assert!(
         look_obj.get("paper").and_then(|v| v.as_f64()).is_some()
             && look_obj.get("relief").and_then(|v| v.as_f64()).is_some()
-            && look_obj.get("bristle").and_then(|v| v.as_f64()).is_some()
+            && look_obj.get("grain").and_then(|v| v.as_f64()).is_some()
             && look_obj.get("ground").is_some(),
         "book.look must carry concrete native surface knobs: {look_obj:?}"
     );

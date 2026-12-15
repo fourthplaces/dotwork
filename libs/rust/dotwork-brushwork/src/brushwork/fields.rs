@@ -579,7 +579,10 @@ pub(super) fn synthesize_procedural_cloud(
     }
     let n = spec
         .get("dots")
-        .and_then(Value::as_u64)
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 1.0).map(|f| f.round() as u64))
+        })
         .map(|d| d as usize)
         .unwrap_or(default_dots)
         .clamp(32, 8192);

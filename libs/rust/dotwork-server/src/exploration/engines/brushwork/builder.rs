@@ -873,15 +873,15 @@ pub(super) fn build_brushwork_book_and_bundle(
     );
     let safe_title = title.replace('"', "'");
     let paper_val = look_json.get("paper").and_then(Value::as_f64).unwrap_or(recipe.paper as f64);
-    let bristle_val = look_json.get("bristle").and_then(Value::as_f64).unwrap_or(recipe.bristle as f64);
+    let grain_val = look_json.get("grain").and_then(Value::as_f64).unwrap_or(recipe.bristle as f64);
     pc_files.insert(
         "brushwork.pc".to_string(),
         format!(
-            "target dotwork/brushwork\n\n{pc_component_defs}public component LivingStudy {{\n  render Book(name: \"{safe_title}\") {{\n    style {{\n      ground: {}\n      paper: {:.2}\n      relief: {:.2}\n      bristle: {:.2}\n      matte: {:.2}\n      glow: {:.2}\n      saturation: {:.2}\n    }}\n{pc_backplate_lines}    Scene living(name: \"living\") {{\n{pc_living_holds}    }}\n    Scene calm(name: \"calm\") {{\n{pc_calm_holds}    }}\n  }}\n}}\n",
+            "target dotwork/brushwork\n\n{pc_component_defs}public component LivingStudy {{\n  render Book(name: \"{safe_title}\") {{\n    style {{\n      ground: {}\n      paper: {:.2}\n      relief: {:.2}\n      grain: {:.2}\n      matte: {:.2}\n      glow: {:.2}\n      vivid: {:.2}\n    }}\n{pc_backplate_lines}    Scene living(name: \"living\") {{\n{pc_living_holds}    }}\n    Scene calm(name: \"calm\") {{\n{pc_calm_holds}    }}\n  }}\n}}\n",
             recipe.bg_hex,
             paper_val,
             recipe.relief,
-            bristle_val,
+            grain_val,
             recipe.matte,
             recipe.glow,
             recipe.saturation

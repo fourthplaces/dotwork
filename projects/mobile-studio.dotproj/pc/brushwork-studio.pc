@@ -331,11 +331,9 @@ public component Step02_LiveEngineGallery {
           style { position: absolute; inset: 0px }
           bw.DoodleBrushwork liveWc(
             scene: "doodle",
-            look: "watercolour",
             ground: #f4efe6,
-            painterly: 0.82,
-            brushScale: 2.1,
-            fat: 2.6,
+            grain: 0.35,
+            glow: 0.08,
             paper: 0.48,
             relief: 0.12
           ) {
@@ -384,11 +382,9 @@ public component Step02_LiveEngineGallery {
             style { position: absolute; inset: 0px }
             bw.DoodleBrushwork liveImp(
               scene: "doodle",
-              look: "impasto",
               ground: #171c28,
-              painterly: 0.94,
-              brushScale: 2.4,
-              fat: 3.1,
+              grain: 0.85,
+              glow: 0.25,
               paper: 0.22,
               relief: 0.65
             ) {

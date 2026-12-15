@@ -380,6 +380,7 @@ impl BrushworkEngine {
         let mut entity_form_maps: Vec<(Vec<&str>, usize)> = Vec::new();
         let mut def_palettes: Vec<Vec<Option<[u8; 3]>>> = Vec::new();
 
+        let reachable = super::looks::reachable_entity_forms(root);
         if let Some(raw_entities) = obj.get("entities").and_then(Value::as_object) {
             for (eid, val) in raw_entities {
                 let Some(e_obj) = val.as_object() else { continue };
@@ -391,15 +392,25 @@ impl BrushworkEngine {
                 if let Some(raw_forms) = e_obj.get("forms").and_then(Value::as_object) {
                     let entity_dots = e_obj
                         .get("dots")
-                        .and_then(Value::as_u64)
+                        .and_then(|v| {
+                            v.as_u64().or_else(|| {
+                                v.as_f64()
+                                    .filter(|f| f.is_finite() && *f >= 1.0)
+                                    .map(|f| f.round() as u64)
+                            })
+                        })
                         .map(|d| d as usize)
                         .unwrap_or(256);
                     for (fname, fval) in raw_forms {
                         let Some(f_obj) = fval.as_object() else { continue };
+                        let is_reachable =
+                            reachable.is_empty() || reachable.contains(&(eid.clone(), fname.clone()));
                         let painting_idx = if let Some(painting_key) =
                             f_obj.get("painting").and_then(Value::as_str)
                         {
                             painting_names.iter().position(|&k| k == painting_key)
+                        } else if !is_reachable {
+                            None
                         } else if let Some(proc_spec) =
                             f_obj.get("painting").and_then(Value::as_object)
                         {

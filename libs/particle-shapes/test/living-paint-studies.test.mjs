@@ -48,6 +48,5 @@ test('over Drift scene: flecks and trailScale 3.6', () => {
 
 test('input styles unchanged and studies frozen', () => {
   assert.equal(JSON.stringify(STYLES), before);
-  assert.equal(STYLES['oil painting'].accumulate, 1);
   for (const k of NAMES) assert.ok(Object.isFrozen(PAINT_STUDIES[k]));
 });

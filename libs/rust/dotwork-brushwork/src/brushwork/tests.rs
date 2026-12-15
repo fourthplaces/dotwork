@@ -1117,27 +1117,43 @@ fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contr
     hp_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
     assert_eq!(hp_eng.instance_count(), 0, "hidden parent must hide nested child holds");
 
-    // 3. Full-graph `native_gaps` catches legacy look presets, JS-only look flags (`framed`, `trail`),
-    //    JS-only & invalid shapes, inline `hold.is`, shorthand formless entities, dangling paintings,
-    //    and unknown `flows` ops — with ZERO `Approximate` loophole.
+    // 3. Closed-world, reachability-aware `native_gaps` catches:
+    //    - legacy presets, JS-only/unknown/mistyped look keys (`framed`, `trail`, `fat`, `glwo`, `mark: "stroke"`),
+    //    - reachable JS-only & invalid shapes, malformed forms (`main: null`), empty/malformed paintings,
+    //    - unknown `flows` ops, form `spin`, scene `after`/`wide`, inline `hold.is`, hold-level `runs`/`flows`,
+    //    - while ignoring unreachable/unheld entities (zero false positives!).
     let gapped = serde_json::json!({
-        "look": { "preset": "watercolour", "framed": 1, "trail": 0.5 },
+        "look": { "preset": "watercolour", "framed": 1, "trail": 0.5, "fat": 2.0, "glwo": 0.8, "mark": "stroke" },
+        "paintings": {
+            "empty_p": { "width": 100, "height": 100, "x": [], "y": [] }
+        },
         "entities": {
             "world": {
                 "forms": {
                     "main": {
                         "painting": { "shape": "earth", "dots": 32 },
-                        "flows": [{ "bogusOp": 1 }]
+                        "flows": [{ "bogusOp": 1 }],
+                        "spin": { "rate": 0.2 }
                     }
                 }
             },
             "typo": { "forms": { "main": { "painting": { "shape": "banana", "dots": 32 } } } },
             "dangling": { "forms": { "main": { "painting": "missing_paint" } } },
-            "shorthand": { "kind": "orb" }
+            "empty_paint_ent": { "forms": { "main": { "painting": "empty_p" } } },
+            "null_form": { "forms": { "main": null } },
+            "shorthand": { "kind": "orb" },
+            "unused_earth": { "forms": { "main": { "painting": { "shape": "earth", "dots": 32 } } } }
         },
         "scenes": [{
             "name": "s1",
+            "wide": 2.4,
             "holds": {
+                "world": { "at": [0.0, 0.0], "size": 0.5, "runs": { "by": [1, 0], "speed": 0.1 } },
+                "typo": { "at": [0.0, 0.0], "size": 0.5 },
+                "dangling": { "at": [0.0, 0.0], "size": 0.5 },
+                "empty_paint_ent": { "at": [0.0, 0.0], "size": 0.5 },
+                "null_form": { "at": [0.0, 0.0], "size": 0.5 },
+                "shorthand": { "at": [0.0, 0.0], "size": 0.5 },
                 "inline_actor": { "is": { "shape": "ball", "dots": 16 }, "at": [0.0, 0.0], "size": 0.3 }
             }
         }]
@@ -1146,10 +1162,20 @@ fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contr
     assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookPreset { preset } if preset == "watercolour")));
     assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "framed")));
     assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "trail")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "fat")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "glwo")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "mark")));
     assert!(gaps.iter().any(|g| g.is_js_only_shape()));
     assert!(gaps.iter().any(|g| g.is_invalid_shape()));
     assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFlowOp { .. })));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "spin")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedSceneFeature { feature, .. } if feature == "wide")));
     assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::MissingPainting { painting, .. } if painting == "missing_paint")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::MissingPainting { painting, .. } if painting.starts_with("empty_p"))));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, .. } if entity == "null_form")));
     assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, .. } if entity == "shorthand")));
     assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "inline_actor" && feature == "is")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "world" && feature == "runs")));
+    // Unreachable/unused entity must NOT cause a false positive!
+    assert!(!gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedShape { entity, .. } if entity == "unused_earth")));
 }

@@ -434,11 +434,17 @@ fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_p
     // Strict value & inner-key guards fail closed cleanly.
     for bad in [
         json!({ "bookLook": "watercolour" }),
+        json!({ "bookStyle": { "preset": "watercolour" } }),
+        json!({ "bookStyle": { "glwo": 0.8 } }),
+        json!({ "bookStyle": { "glow": "high" } }),
+        json!({ "backplateId": "hills", "depth": "far" }),
         json!({ "backplateId": "hills", "delete": true, "depth": 0.5 }),
         json!({ "scene": "Calm", "holdId": "house", "delete": true, "size": 0.5 }),
         json!({ "scene": "Calm", "holdId": "house", "size": -0.2 }),
         json!({ "scene": "Calm", "holdId": "house", "brush": 0.0 }),
         json!({ "scene": "Calm", "holdId": "house", "dots": 12.5 }),
+        json!({ "sceneOp": { "kind": "add", "fromSceneIndex": 99 } }),
+        json!({ "sceneOp": { "kind": "add", "label": "" } }),
         json!({ "sceneOp": { "kind": "rename", "sceneIndex": 0, "label": "X", "extra": 1 } }),
     ] {
         assert!(transform(&store, &sid, bad.clone()).is_err(), "must reject {bad}");
@@ -622,8 +628,10 @@ public component InlineStory {
     let ib = book(&istore, &isid);
     assert_eq!(ib["scenes"][1]["holds"]["orb"]["at"], json!([0.75, 0.4]));
     assert!(
-        ib["entities"].as_object().unwrap().len() == 1 && ib["entities"]["orb"]["forms"]["main"]["painting"]["shape"] == json!("ball"),
-        "inline Entity override must reuse base entity `orb` without minting a broken duplicate: {}",
+        ib["entities"].as_object().unwrap().len() == 1
+            && ib["entities"]["orb"]["forms"]["main"]["painting"]["shape"] == json!("ball")
+            && ib["entities"]["orb"]["forms"]["main"]["painting"]["dots"] == json!(48),
+        "inline Entity override must reuse base entity `orb` with integer dots=48: {}",
         ib["entities"]
     );
     assert!(

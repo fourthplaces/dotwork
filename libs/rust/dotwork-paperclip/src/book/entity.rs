@@ -47,6 +47,22 @@ pub(super) fn is_thread_prop_key(k: &str) -> bool {
     )
 }
 
+/// Canonicalizes Paperclip shorthand shape aliases into the shared JS+Rust procedural shape names
+/// (`ball`, `ring`, `torus`, `torus knot`, `double helix`, `galaxy`, `whirlwind`, `atom`, `flock`, `shell`)
+/// while leaving unknown/JS-only shape names intact so `native_gaps` and export fail-closed checks work.
+pub(super) fn canonical_procedural_shape(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" | "entity" | "sphere" | "orb" | "disc" | "circle" => "ball".to_string(),
+        "halo" => "ring".to_string(),
+        "helix" => "double helix".to_string(),
+        "torus_knot" => "torus knot".to_string(),
+        "star" | "spark" => "atom".to_string(),
+        "wave" | "ribbon" | "leaf" | "cloud" => "flock".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
 pub(super) fn lower_entity_component_with_props(
     graph: &PcGraph,
     file: &str,
@@ -522,17 +538,81 @@ pub(super) fn lower_entity_component_with_props(
         if is_legacy_kind {
             if !base_flows.is_empty() {
                 ent.unknown
-                    .insert("flows".to_string(), Value::Array(base_flows));
+                    .insert("flows".to_string(), Value::Array(base_flows.clone()));
             }
             if !base_arrows.is_empty() {
                 ent.unknown
-                    .insert("arrows".to_string(), Value::Array(base_arrows));
+                    .insert("arrows".to_string(), Value::Array(base_arrows.clone()));
             }
             if !base_swings.is_empty() {
                 ent.unknown
-                    .insert("swing".to_string(), Value::Array(base_swings));
+                    .insert("swing".to_string(), Value::Array(base_swings.clone()));
             }
             let mut forms_map = Map::new();
+            // Synthesize canonical `forms.main` for shorthand `kind:` component entities so Rust
+            // `BrushworkEngine` and JS Studio render the exact same shape without a second normalizer.
+            let mut main_form = Map::new();
+            if let Some(painting_val) = ent.unknown.get("painting").cloned() {
+                main_form.insert("painting".to_string(), painting_val);
+            } else if let Some(raw_shape) = ent
+                .unknown
+                .get("shape")
+                .or_else(|| ent.unknown.get("kind"))
+                .and_then(Value::as_str)
+            {
+                let mut painting_spec = Map::new();
+                painting_spec.insert(
+                    "shape".to_string(),
+                    Value::String(canonical_procedural_shape(raw_shape)),
+                );
+                if let Some(dots) = ent
+                    .unknown
+                    .get("dots")
+                    .or_else(|| ent.unknown.get("count"))
+                    .and_then(|v| {
+                        v.as_u64().or_else(|| {
+                            v.as_f64()
+                                .filter(|f| f.is_finite() && *f >= 1.0)
+                                .map(|f| f.round() as u64)
+                        })
+                    })
+                {
+                    painting_spec.insert("dots".to_string(), Value::from(dots));
+                }
+                if let Some(cols) = ent
+                    .unknown
+                    .get("colours")
+                    .or_else(|| ent.unknown.get("colors"))
+                    .or_else(|| ent.unknown.get("palette"))
+                    .cloned()
+                {
+                    painting_spec.insert("colours".to_string(), cols);
+                } else if let Some(single) = ent
+                    .unknown
+                    .get("color")
+                    .or_else(|| ent.unknown.get("ink"))
+                    .or_else(|| ent.unknown.get("core"))
+                    .and_then(Value::as_str)
+                {
+                    painting_spec.insert(
+                        "colours".to_string(),
+                        Value::Array(vec![Value::String(single.to_string())]),
+                    );
+                }
+                main_form.insert("painting".to_string(), Value::Object(painting_spec));
+            }
+            if !base_flows.is_empty() {
+                main_form.insert("flows".to_string(), Value::Array(base_flows.clone()));
+            }
+            if !base_arrows.is_empty() {
+                main_form.insert("arrows".to_string(), Value::Array(base_arrows.clone()));
+            }
+            if !base_swings.is_empty() {
+                main_form.insert("swing".to_string(), Value::Array(base_swings.clone()));
+            }
+            if !main_form.is_empty() {
+                forms_map.insert("main".to_string(), Value::Object(main_form));
+            }
             for vname in variant_order {
                 if let Some(mut fm) = variant_forms.remove(&vname) {
                     if let Some(fl) = var_flows.remove(&vname) {

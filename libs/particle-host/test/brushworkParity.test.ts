@@ -335,10 +335,11 @@ describe('Brushwork JS vs Rust WASM parity', () => {
     assert.equal(rHidden.count, 0, 'Rust hidden parent must hide child subtree');
     assert.equal(jHidden.count, 0, 'JS hidden parent must hide child subtree');
 
-    // 3. Full-graph `nativeBrushworkGaps` catches legacy presets, JS-only flags, shapes, inline `hold.is`,
-    //    formless entities, dangling paintings, and unknown `flows` ops with ZERO `Approximate` loophole.
+    // 3. Closed-world, reachability-aware `nativeBrushworkGaps` catches legacy presets, JS-only/typo
+    //    look keys, shapes, inline `hold.is`, hold-level `runs`, formless entities, dangling paintings,
+    //    and unknown `flows` ops — while ignoring unreachable/unheld entities.
     const gapped = nativeBrushworkGaps({
-      look: { preset: 'watercolour', framed: 1 },
+      look: { preset: 'watercolour', framed: 1, fat: 2.0, glwo: 0.5, mark: 'stroke' },
       entities: {
         c: {
           dots: 64,
@@ -351,12 +352,15 @@ describe('Brushwork JS vs Rust WASM parity', () => {
         },
         dangling: { forms: { main: { painting: 'missing_paint' } } },
         shorthand: { kind: 'orb' },
+        unheld_earth: { forms: { main: { painting: { shape: 'earth', dots: 64 } } } },
       },
       scenes: [
         {
           name: 'S',
           holds: {
-            c: { at: [0, 0], size: 0.5 },
+            c: { at: [0, 0], size: 0.5, runs: { by: [1, 0], speed: 0.1 } },
+            dangling: { at: [0, 0], size: 0.5 },
+            shorthand: { at: [0, 0], size: 0.5 },
             inline_actor: { is: { shape: 'ball', dots: 16 }, at: [0, 0], size: 0.3 },
           },
         },
@@ -364,11 +368,16 @@ describe('Brushwork JS vs Rust WASM parity', () => {
     });
     assert.ok(gapped.some((g) => g.kind === 'unsupportedLookPreset' && g.preset === 'watercolour'));
     assert.ok(gapped.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'framed'));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'fat'));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'glwo'));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'mark'));
     assert.ok(gapped.some((g) => g.kind === 'unsupportedShape' && g.shape === 'earth' && g.jsSupported === true));
     assert.ok(gapped.some((g) => g.kind === 'unsupportedFlowOp'));
     assert.ok(gapped.some((g) => g.kind === 'missingPainting' && g.painting === 'missing_paint'));
     assert.ok(gapped.some((g) => g.kind === 'unsupportedEntity' && g.entity === 'shorthand'));
     assert.ok(gapped.some((g) => g.kind === 'unsupportedHoldFeature' && g.hold === 'inline_actor' && g.feature === 'is'));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedHoldFeature' && g.hold === 'c' && g.feature === 'runs'));
+    assert.ok(!gapped.some((g) => g.kind === 'unsupportedShape' && g.entity === 'unheld_earth'));
 
     for (const unsupported of ['earth', 'maple', 'curve', 'surface']) {
       const unsupportedBook = {

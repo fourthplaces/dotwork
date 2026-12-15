@@ -33,7 +33,6 @@ pub fn hydrate<W: WorkspaceReader + ?Sized>(book: &mut Value, workspace: &W) {
 #[derive(Debug, Default)]
 pub(crate) struct Hydration {
     paintings: Map<String, Value>,
-    look: Option<Value>,
     layered_manifest: Option<Value>,
 }
 
@@ -47,9 +46,7 @@ impl Hydration {
             if let Some(Value::Object(map)) = prev.remove("paintings") {
                 out.paintings = map;
             }
-            // Calibrated look object is only used to expand a matching authored `.pc` `look: "<preset>"`.
-            out.look = prev.remove("look").filter(Value::is_object);
-            // `backplates` and `changes` are authored `.pc` structure: never resurrected from `assets/book.json`.
+            // `backplates`, `look`, and `changes` are authored `.pc` structure: never resurrected from `assets/book.json`.
             out.layered_manifest = prev.remove("layeredManifest").filter(Value::is_object);
         }
         // Standalone painting files win over the copy embedded in `book.json`.
@@ -80,26 +77,6 @@ impl Hydration {
                 for (k, v) in &self.paintings {
                     target.entry(k.clone()).or_insert_with(|| v.clone());
                 }
-            }
-        }
-        if let Some(Value::Object(cal_look)) = &self.look {
-            // Expand an explicitly authored `.pc` preset name (or fill missing calibrated keys
-            // under an authored `.pc` look object with matching `preset`); never resurrect a
-            // deleted `look` and never overwrite `.pc`-authored `style { ... }` overrides.
-            let cal_preset = cal_look.get("preset").and_then(Value::as_str);
-            match obj.get_mut("look") {
-                Some(Value::String(preset)) if cal_preset == Some(preset.as_str()) => {
-                    obj.insert("look".to_string(), Value::Object(cal_look.clone()));
-                }
-                Some(Value::Object(authored))
-                    if cal_preset.is_some()
-                        && authored.get("preset").and_then(Value::as_str) == cal_preset =>
-                {
-                    for (k, v) in cal_look {
-                        authored.entry(k.clone()).or_insert_with(|| v.clone());
-                    }
-                }
-                _ => {}
             }
         }
         if let Some(manifest) = &self.layered_manifest {

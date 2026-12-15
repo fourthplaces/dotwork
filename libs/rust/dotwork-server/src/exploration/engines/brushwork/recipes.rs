@@ -183,10 +183,10 @@ pub(super) fn build_book_look_json(
     obj.insert("ground".to_string(), Value::String(recipe.bg_hex.to_string()));
     obj.insert("paper".to_string(), json!(paper));
     obj.insert("relief".to_string(), json!(recipe.relief));
-    obj.insert("bristle".to_string(), json!(bristle));
+    obj.insert("grain".to_string(), json!(bristle));
     obj.insert("matte".to_string(), json!(recipe.matte));
     obj.insert("glow".to_string(), json!(recipe.glow));
-    obj.insert("saturation".to_string(), json!(recipe.saturation));
+    obj.insert("vivid".to_string(), json!(recipe.saturation));
     Value::Object(obj)
 }
 

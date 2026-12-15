@@ -170,21 +170,33 @@ fn plan_scene_op<W: WorkspaceReader + ?Sized>(
     let mut pc_ops = Vec::new();
     let label_target = match kind {
         "add" => {
-            let requested = sop
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .unwrap_or("Scene");
-            let from_idx = sop
-                .get("fromSceneIndex")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize)
-                .unwrap_or(0);
+            let requested = match sop.get("label") {
+                None => "Scene",
+                Some(v) => v
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("{CMD}: sceneOp add \"label\" must be a non-empty string."))?,
+            };
+            let from_idx = match sop.get("fromSceneIndex") {
+                None => 0usize,
+                Some(v) => {
+                    let idx = v
+                        .as_u64()
+                        .ok_or_else(|| {
+                            format!("{CMD}: sceneOp add \"fromSceneIndex\" must be a non-negative integer.")
+                        })? as usize;
+                    if idx >= lowered.scene_source_ids.len() {
+                        return Err(format!(
+                            "{CMD}: sceneOp add \"fromSceneIndex\" {idx} out of bounds in `{path}`."
+                        ));
+                    }
+                    idx
+                }
+            };
             let src_scene_id = lowered
                 .scene_source_ids
                 .get(from_idx)
-                .or_else(|| lowered.scene_source_ids.last())
                 .ok_or_else(|| format!("{CMD}: no scenes found in `{path}`."))?;
             let suffix = format!("s{}", lowered.scene_source_ids.len() + 1);
             let (cloned, unique_label) =
@@ -285,6 +297,8 @@ fn plan_book_edit<W: WorkspaceReader + ?Sized>(
     }
     if let Some(style_map) = book_style {
         for (k, v) in style_map {
+            dotwork_brushwork::validate_native_book_style_entry(k, v)
+                .map_err(|e| format!("{CMD}: {e}."))?;
             if v.is_null() {
                 pc_ops.push(paperclip::MutationOp::RemoveElementStyleDecl {
                     element_id: root_id.clone(),
@@ -292,7 +306,7 @@ fn plan_book_edit<W: WorkspaceReader + ?Sized>(
                     property: k.clone(),
                 });
             } else {
-                let expr = if k == "ground" {
+                let expr = if k == "ground" || k == "bg" {
                     if let Some(arr) = v.as_array().filter(|a| a.len() == 3) {
                         let r = arr[0].as_f64().unwrap_or(0.0).clamp(0.0, 255.0).round() as u8;
                         let g = arr[1].as_f64().unwrap_or(0.0).clamp(0.0, 255.0).round() as u8;
@@ -350,6 +364,14 @@ fn plan_backplate_edit<W: WorkspaceReader + ?Sized>(
             "{CMD}: cannot combine \"delete\" with \"size\", \"depth\", or \"visible\"."
         ));
     }
+    let depth_param = match params.get("depth") {
+        None => None,
+        Some(v) => Some(
+            v.as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| format!("{CMD}: backplate \"depth\" must be a finite number."))?,
+        ),
+    };
     let lowered = lower_source(workspace, path)?;
 
     let (element_id, authored_size) = if let Some(size_val) = params.get("size") {
@@ -358,7 +380,7 @@ fn plan_backplate_edit<W: WorkspaceReader + ?Sized>(
             .ok_or_else(|| format!("{CMD}: \"backplateId\" requires a numeric \"size\"."))?;
         let (src, authored) = backplate_resize(&lowered, path, bp_id, size)?;
         (src, Some(authored))
-    } else if params.get("depth").is_some() || visible_param.is_some() || delete_requested {
+    } else if depth_param.is_some() || visible_param.is_some() || delete_requested {
         let (_idx, src) = backplate_source_id(&lowered, path, bp_id)?;
         (src, None)
     } else {
@@ -381,7 +403,7 @@ fn plan_backplate_edit<W: WorkspaceReader + ?Sized>(
                 value: paperclip::Expr::Number(size),
             });
         }
-        if let Some(depth) = params.get("depth").and_then(Value::as_f64) {
+        if let Some(depth) = depth_param {
             pc_ops.push(paperclip::MutationOp::SetElementArg {
                 element_id: element_id.clone(),
                 arg: "depth".to_string(),
@@ -405,6 +427,11 @@ fn plan_backplate_edit<W: WorkspaceReader + ?Sized>(
                 });
             }
         }
+    }
+    if pc_ops.is_empty() {
+        return Err(format!(
+            "{CMD}: \"backplateId\" produced no valid mutation."
+        ));
     }
 
     let label = if delete_requested {
@@ -444,6 +471,27 @@ fn validate_hold_edit_values(params: &Value, delete_requested: bool) -> Result<(
             }
         }
         return Ok(());
+    }
+    if let Some(at_val) = params.get("at") {
+        let valid_at = at_val
+            .as_array()
+            .is_some_and(|a| a.len() == 2 && a.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)));
+        if !valid_at {
+            return Err(format!("{CMD}: hold \"at\" must be a [x, y] pair of finite numbers."));
+        }
+    }
+    if let Some(depth_val) = params.get("depth") {
+        depth_val
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("{CMD}: hold \"depth\" must be a finite number."))?;
+    }
+    if let Some(as_val) = params.get("as") {
+        as_val
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("{CMD}: hold \"as\" must be a non-empty string."))?;
     }
     if let Some(size_val) = params.get("size") {
         size_val
@@ -506,10 +554,27 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
         };
         if delete_requested {
             if let Some(lowered) = lowered_for_guard.as_ref() {
-                if lowered.scene_source_ids.len() <= 1
-                    && lowered.scene_source_ids.iter().any(|sid| sid == &element_id)
+                if let Some(scene_idx) = lowered
+                    .scene_source_ids
+                    .iter()
+                    .position(|sid| sid == &element_id)
                 {
-                    return Err(format!("{CMD}: cannot delete the last remaining Scene."));
+                    if lowered.scene_source_ids.len() <= 1 {
+                        return Err(format!("{CMD}: cannot delete the last remaining Scene."));
+                    }
+                    if let Some(target_alias) = lowered
+                        .scene_aliases
+                        .get(scene_idx)
+                        .and_then(Option::as_deref)
+                    {
+                        if let Some(child_scene) =
+                            scene_extended_by(workspace, path, &element_id, target_alias)?
+                        {
+                            return Err(format!(
+                                "{CMD}: cannot delete Scene `{target_alias}` because Scene `{child_scene}` extends it."
+                            ));
+                        }
+                    }
                 }
             }
         }

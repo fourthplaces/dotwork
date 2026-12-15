@@ -1,28 +1,90 @@
-//! Canonical Brushwork native `PaintStyle` resolution and complete `native_gaps` graph check.
+//! Canonical Brushwork native `PaintStyle` resolution and closed-world `native_gaps` check.
 //!
 //! Legacy 32-preset JS filter tables (`looks.json` / `STYLES`) have been retired from Dotwork.
 //! A Brushwork `Book` styles its paint surface directly via concrete native `PaintStyle` properties
-//! (`ground`, `relief`, `bristle`/`bristles`/`grain`, `paper`, `matte`, `glow`, `saturation`/`vivid`,
+//! (`ground`, `relief`, `grain`/`bristle`/`bristles`, `paper`, `matte`, `glow`, `vivid`/`saturation`,
 //! `contrast`, `lightX`/`lightY`/`lightHeight`, `darker`/`smaller`/`darkFrom`/`darkOver`, `wideBy`,
 //! `strength`, `vary`) overlaid onto ONE canonical default table.
 //!
-//! Any legacy preset string, JS-only filter knob, uncovered image backplate, inline `hold.is`,
-//! shorthand/missing entity, dangling painting, unknown flow op, or non-native procedural shape is
-//! reported honestly by [`native_gaps`] so exports never claim `brushwork-gpu` for blank or
-//! visually divergent books.
+//! Every reachable visible hold, selected form, painting, flow op, scene flag, and `book.look` key
+//! is validated closed-world against what `loader.rs` actually decodes so `native_gaps() == []`
+//! guarantees faithful native GPU rendering.
+
+use std::collections::BTreeSet;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::fields::{is_js_only_procedural_shape, is_native_procedural_shape, FlowOp};
+use super::fields::{is_js_only_procedural_shape, is_native_procedural_shape, FlowOp, ThreadSpec};
 use super::loader::{parse_hex_color, uncovered_image_backplates};
 use super::{default_depth_params, default_paint_style_params, DEFAULT_GLOW};
+
+/// Canonical native `Book { style { ... } }` surface property allowlist shared by the Rust
+/// runtime, `native_gaps()`, and server `brushwork.entity.transform` validation.
+pub const NATIVE_BOOK_STYLE_KEYS: &[&str] = &[
+    "ground",
+    "bg",
+    "relief",
+    "grain",
+    "bristle",
+    "bristles",
+    "paper",
+    "matte",
+    "glow",
+    "vivid",
+    "saturation",
+    "contrast",
+    "lightX",
+    "lightY",
+    "lightHeight",
+    "darker",
+    "smaller",
+    "darkFrom",
+    "darkOver",
+    "wideBy",
+    "strength",
+    "vary",
+];
+
+/// Returns `true` when `key` is a valid concrete native Brushwork surface style key.
+pub fn is_native_book_style_key(key: &str) -> bool {
+    NATIVE_BOOK_STYLE_KEYS.contains(&key)
+}
+
+/// Validates that `(key, val)` is a valid native Brushwork surface style key + value type.
+/// `null` is allowed for callers that interpret `null` as removing a declaration.
+pub fn validate_native_book_style_entry(key: &str, val: &Value) -> Result<(), String> {
+    if !is_native_book_style_key(key) {
+        return Err(format!(
+            "unsupported Brushwork book style key \"{key}\" (legacy presets and JS-only filter keys are not allowed)"
+        ));
+    }
+    if val.is_null() {
+        return Ok(());
+    }
+    match key {
+        "ground" | "bg" => {
+            if parse_color_value(val).is_none() {
+                return Err(format!(
+                    "book style \"{key}\" must be a hex color string or [r, g, b] array"
+                ));
+            }
+        }
+        _ => {
+            let valid_num = val.as_f64().is_some_and(|n| n.is_finite()) || val.is_boolean();
+            if !valid_num {
+                return Err(format!("book style \"{key}\" must be a finite number"));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// One structured capability gap between a `BookDocument` and the pure-Rust native GPU renderer.
 ///
 /// Every variant represents a genuine native capability gap (no `Approximate` loophole): when
-/// [`native_gaps`] returns empty, the native GPU engine renders the book faithfully; when non-empty,
-/// export must either refuse (invalid shape) or declare `brushwork-js`.
+/// [`native_gaps`] returns empty, the native GPU engine renders every reachable visible hold
+/// faithfully; when non-empty, export must either refuse (invalid shape) or declare `brushwork-js`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum NativeGap {
@@ -51,6 +113,15 @@ pub enum NativeGap {
         entity: String,
         form: String,
         op: String,
+    },
+    UnsupportedFormFeature {
+        entity: String,
+        form: String,
+        feature: String,
+    },
+    UnsupportedSceneFeature {
+        scene: String,
+        feature: String,
     },
     UnsupportedHoldFeature {
         scene: String,
@@ -93,45 +164,43 @@ pub(super) struct ResolvedBookLook {
 pub(super) fn parse_color_value(val: &Value) -> Option<[f32; 3]> {
     if let Some(hex) = val.as_str() {
         let clean = hex.trim().trim_start_matches('#');
-        if clean.len() == 3 {
-            let r = u8::from_str_radix(&clean[0..1], 16).ok()? * 17;
-            let g = u8::from_str_radix(&clean[1..2], 16).ok()? * 17;
-            let b = u8::from_str_radix(&clean[2..3], 16).ok()? * 17;
-            return Some([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0]);
-        }
-        if clean.len() == 6 && u32::from_str_radix(clean, 16).is_ok() {
+        if (clean.len() == 3 || clean.len() == 6) && clean.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(parse_hex_color(hex));
         }
         return None;
     }
-    if let Some(arr) = val.as_array().filter(|a| a.len() == 3) {
-        let r = arr[0].as_f64().filter(|v| v.is_finite())? as f32;
-        let g = arr[1].as_f64().filter(|v| v.is_finite())? as f32;
-        let b = arr[2].as_f64().filter(|v| v.is_finite())? as f32;
-        return Some([
-            (r / 255.0).clamp(0.0, 1.0),
-            (g / 255.0).clamp(0.0, 1.0),
-            (b / 255.0).clamp(0.0, 1.0),
-        ]);
+    if let Some(arr) = val.as_array() {
+        if arr.len() >= 3 {
+            let r = arr[0].as_f64()?;
+            let g = arr[1].as_f64()?;
+            let b = arr[2].as_f64()?;
+            if r.is_finite() && g.is_finite() && b.is_finite() {
+                return Some([
+                    (r / 255.0).clamp(0.0, 1.0) as f32,
+                    (g / 255.0).clamp(0.0, 1.0) as f32,
+                    (b / 255.0).clamp(0.0, 1.0) as f32,
+                ]);
+            }
+        }
     }
     None
 }
 
-fn num_val(v: &Value) -> Option<f32> {
-    if let Some(n) = v.as_f64().filter(|f| f.is_finite()) {
-        Some(n as f32)
-    } else {
-        v.as_bool().map(|b| if b { 1.0 } else { 0.0 })
+fn num_from(obj: &Map<String, Value>, key: &str) -> Option<f32> {
+    match obj.get(key)? {
+        Value::Number(n) => n.as_f64().filter(|v| v.is_finite()).map(|v| v as f32),
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
     }
 }
 
-fn num_from(map: &Map<String, Value>, key: &str) -> Option<f32> {
-    map.get(key).and_then(num_val)
-}
-
-/// Resolves concrete native `PaintStyle` properties from `book.look` (or `book.style`) onto ONE
-/// canonical defaults table — setting one knob never resets untouched native surface defaults.
-pub(super) fn resolve_book_look(look: Option<&Value>, transparent: bool) -> ResolvedBookLook {
+/// Resolves `book.look` / `book.style` strictly onto ONE native `PaintStyle` defaults table.
+///
+/// Closed-world validation: every key in `book.look` must be a supported native surface knob with
+/// a valid type (or `"mark": "brush"`, `"blend": "paint"`, `"preset": "painted"|"brushed"`).
+/// Any unimplemented JS-only knob, legacy preset string, unknown typo key, or wrong value type
+/// emits a [`NativeGap`] so exports never claim `brushwork-gpu` for visually divergent books.
+pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) -> ResolvedBookLook {
     let mut style16 = default_paint_style_params(transparent);
     let mut depth_params = default_depth_params();
     let mut glow = DEFAULT_GLOW;
@@ -141,7 +210,7 @@ pub(super) fn resolve_book_look(look: Option<&Value>, transparent: bool) -> Reso
     let mut vary = 0.0_f32;
     let mut gaps = Vec::new();
 
-    let Some(look_val) = look.filter(|v| !v.is_null()) else {
+    let Some(look_val) = book_look else {
         return ResolvedBookLook {
             paint_style_params: style16,
             depth_params,
@@ -154,129 +223,206 @@ pub(super) fn resolve_book_look(look: Option<&Value>, transparent: bool) -> Reso
         };
     };
 
-    // Legacy string preset names (`"watercolour"`, `"oil framed"`, etc.) are retired in core native
-    // Brushwork; only bare `"painted"` / `"brushed"` map directly to the native brushstroke shader.
-    let raw_preset = match look_val {
-        Value::String(s) => Some(s.as_str()),
-        Value::Object(m) => m
-            .get("preset")
-            .or_else(|| m.get("style"))
-            .and_then(Value::as_str),
-        _ => None,
-    };
-    if let Some(raw) = raw_preset.map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = raw.to_ascii_lowercase();
-        if !matches!(lower.as_str(), "painted" | "brushed") {
-            gaps.push(NativeGap::UnsupportedLookPreset {
-                preset: raw.to_string(),
-            });
-        }
+    if look_val.is_null() {
+        return ResolvedBookLook {
+            paint_style_params: style16,
+            depth_params,
+            glow,
+            ground_rgb,
+            wide_by,
+            strength,
+            vary,
+            gaps,
+        };
     }
 
-    if let Some(obj) = look_val.as_object() {
-        if let Some(bg) = obj.get("bg").or_else(|| obj.get("ground")) {
-            if let Some(rgb) = parse_color_value(bg) {
-                ground_rgb = Some(rgb);
-            }
+    // Legacy string presets: only `painted` / `brushed` remain minimal base names; every other
+    // preset string is reported honestly as `UnsupportedLookPreset`.
+    if let Some(raw) = look_val.as_str() {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && !matches!(trimmed.to_ascii_lowercase().as_str(), "painted" | "brushed")
+        {
+            gaps.push(NativeGap::UnsupportedLookPreset {
+                preset: trimmed.to_string(),
+            });
         }
-        if let Some(v) = num_from(obj, "relief") {
-            style16[0] = v.clamp(0.0, 2.0);
-        }
-        // Bristle intensity: explicit `bristle` wins; otherwise derive from `bristles`/`grain` only
-        // when at least one is explicitly specified so untouched defaults stay intact.
-        if let Some(v) = num_from(obj, "bristle") {
-            style16[1] = v.clamp(0.0, 1.5);
-        } else if obj.contains_key("bristles") || obj.contains_key("grain") {
-            let bristles = num_from(obj, "bristles").unwrap_or(6.0).clamp(0.0, 24.0);
-            let grain = num_from(obj, "grain").unwrap_or(1.0).clamp(0.0, 1.5);
-            style16[1] = ((bristles / 12.0).clamp(0.0, 1.5) * grain).clamp(0.0, 1.5);
-        }
-        if let Some(v) = num_from(obj, "paper") {
-            style16[2] = v.clamp(0.0, 2.0);
-        }
-        if let Some(v) = num_from(obj, "matte") {
-            style16[3] = v.clamp(0.0, 1.0);
-        }
-        if let Some(v) = num_from(obj, "saturation").or_else(|| num_from(obj, "vivid")) {
-            style16[6] = v.clamp(0.0, 2.0);
-        }
-        if let Some(v) = num_from(obj, "contrast") {
-            style16[7] = v.clamp(0.5, 2.0);
-        }
-        if let Some(lx) = num_from(obj, "lightX") {
-            style16[8] = lx.clamp(-3.0, 3.0);
-        }
-        if let Some(ly) = num_from(obj, "lightY") {
-            style16[9] = ly.clamp(-3.0, 3.0);
-        }
-        if let Some(lh) = num_from(obj, "lightHeight") {
-            style16[10] = lh.clamp(0.1, 3.0);
-        }
-        if let Some(v) = num_from(obj, "glow") {
-            glow = v.clamp(0.0, 1.5);
-        }
-        if let Some(v) = num_from(obj, "wideBy") {
-            wide_by = v.clamp(0.1, 8.0);
-        }
-        if let Some(v) = num_from(obj, "strength") {
-            strength = v.clamp(0.0, 2.0);
-        }
-        if let Some(v) = num_from(obj, "vary") {
-            vary = v.clamp(0.0, 2.0);
-        }
-        if let Some(v) = num_from(obj, "darker") {
-            depth_params[0] = v.clamp(0.0, 1.0);
-        }
-        if let Some(v) = num_from(obj, "smaller") {
-            depth_params[1] = v.clamp(0.0, 1.0);
-        }
-        if let Some(v) = num_from(obj, "darkFrom") {
-            depth_params[2] = v.clamp(-10.0, 10.0);
-        }
-        if let Some(v) = num_from(obj, "darkOver") {
-            depth_params[3] = v.clamp(0.05, 20.0);
-        }
+        return ResolvedBookLook {
+            paint_style_params: style16,
+            depth_params,
+            glow,
+            ground_rgb,
+            wide_by,
+            strength,
+            vary,
+            gaps,
+        };
+    }
 
-        // Report every legacy JS-only filter feature honestly (zero `Approximate` loopholes).
-        if let Some(mark) = obj.get("mark").and_then(Value::as_str) {
-            if !matches!(mark, "stroke" | "brush") {
-                gaps.push(NativeGap::UnsupportedLookFeature {
-                    feature: "mark".to_string(),
-                    detail: mark.to_string(),
-                });
-            }
+    let Some(obj) = look_val.as_object() else {
+        gaps.push(NativeGap::UnsupportedLookFeature {
+            feature: "look".to_string(),
+            detail: "expected object or string".to_string(),
+        });
+        return ResolvedBookLook {
+            paint_style_params: style16,
+            depth_params,
+            glow,
+            ground_rgb,
+            wide_by,
+            strength,
+            vary,
+            gaps,
+        };
+    };
+
+    // Closed-world key & value type validation for every field in `book.look`.
+    for (key, val) in obj {
+        if val.is_null() {
+            continue;
         }
-        if let Some(blend) = obj.get("blend").and_then(Value::as_str) {
-            if blend != "paint" {
-                gaps.push(NativeGap::UnsupportedLookFeature {
-                    feature: "blend".to_string(),
-                    detail: blend.to_string(),
-                });
-            }
-        }
-        for key in [
-            "tone",
-            "rainbow",
-            "twinkle",
-            "snap",
-            "outlines",
-            "trail",
-            "painterly",
-            "accumulate",
-            "framed",
-            "pigmentMix",
-            "depthBrush",
-            "flowOrient",
-        ] {
-            if let Some(v) = num_from(obj, key) {
-                if v > 0.0 {
+        match key.as_str() {
+            "preset" | "style" => {
+                if let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !matches!(raw.to_ascii_lowercase().as_str(), "painted" | "brushed") {
+                        gaps.push(NativeGap::UnsupportedLookPreset {
+                            preset: raw.to_string(),
+                        });
+                    }
+                } else {
                     gaps.push(NativeGap::UnsupportedLookFeature {
-                        feature: key.to_string(),
-                        detail: format!("{v:.2}"),
+                        feature: key.clone(),
+                        detail: "expected string preset".to_string(),
+                    });
+                }
+            }
+            "mark" => match val.as_str() {
+                Some("brush") => {}
+                Some(other) => gaps.push(NativeGap::UnsupportedLookFeature {
+                    feature: "mark".to_string(),
+                    detail: other.to_string(),
+                }),
+                None => gaps.push(NativeGap::UnsupportedLookFeature {
+                    feature: "mark".to_string(),
+                    detail: "expected string".to_string(),
+                }),
+            },
+            "blend" => match val.as_str() {
+                Some("paint") => {}
+                Some(other) => gaps.push(NativeGap::UnsupportedLookFeature {
+                    feature: "blend".to_string(),
+                    detail: other.to_string(),
+                }),
+                None => gaps.push(NativeGap::UnsupportedLookFeature {
+                    feature: "blend".to_string(),
+                    detail: "expected string".to_string(),
+                }),
+            },
+            "ground" | "bg" => {
+                if parse_color_value(val).is_none() {
+                    gaps.push(NativeGap::UnsupportedLookFeature {
+                        feature: key.clone(),
+                        detail: "invalid color value".to_string(),
+                    });
+                }
+            }
+            other if is_native_book_style_key(other) => {
+                let valid = val.as_f64().is_some_and(|n| n.is_finite()) || val.is_boolean();
+                if !valid {
+                    gaps.push(NativeGap::UnsupportedLookFeature {
+                        feature: key.clone(),
+                        detail: "expected finite number".to_string(),
+                    });
+                }
+            }
+            _ => {
+                // Any non-native key (`fat`, `dry`, `dab`, `big`, `longest`, `bend`, `brushScale`,
+                // `framed`, `trail`, `accumulate`, `painterly`, `pigmentMix`, `depthBrush`,
+                // `flowOrient`, `tone`, `rainbow`, `twinkle`, `snap`, `outlines`, `glowWide`,
+                // `low`, `high`, or typos) is gapped if active/non-zero or non-numeric.
+                let is_inactive_zero =
+                    val.as_f64().is_some_and(|n| n == 0.0) || val == &Value::Bool(false);
+                if !is_inactive_zero {
+                    gaps.push(NativeGap::UnsupportedLookFeature {
+                        feature: key.clone(),
+                        detail: match val {
+                            Value::Number(n) => n.to_string(),
+                            Value::String(s) => s.clone(),
+                            Value::Bool(b) => b.to_string(),
+                            _ => "unsupported value".to_string(),
+                        },
                     });
                 }
             }
         }
+    }
+
+    if let Some(bg) = obj.get("ground").or_else(|| obj.get("bg")) {
+        if let Some(rgb) = parse_color_value(bg) {
+            ground_rgb = Some(rgb);
+        }
+    }
+    if let Some(v) = num_from(obj, "relief") {
+        style16[0] = v.clamp(0.0, 2.0);
+    }
+    // Canonical precedence matching Studio `style.ts`: `grain` wins over legacy `bristle`.
+    if let Some(g) = num_from(obj, "grain") {
+        if let Some(bristles) = num_from(obj, "bristles") {
+            style16[1] = ((bristles.clamp(0.0, 24.0) / 12.0).clamp(0.0, 1.5) * g.clamp(0.0, 1.5))
+                .clamp(0.0, 1.5);
+        } else {
+            style16[1] = g.clamp(0.0, 1.5);
+        }
+    } else if let Some(v) = num_from(obj, "bristle") {
+        style16[1] = v.clamp(0.0, 1.5);
+    } else if let Some(bristles) = num_from(obj, "bristles") {
+        style16[1] = (bristles.clamp(0.0, 24.0) / 12.0).clamp(0.0, 1.5);
+    }
+    if let Some(v) = num_from(obj, "paper") {
+        style16[2] = v.clamp(0.0, 2.0);
+    }
+    if let Some(v) = num_from(obj, "matte") {
+        style16[3] = v.clamp(0.0, 1.0);
+    }
+    // Canonical precedence matching Studio `style.ts`: `vivid` wins over `saturation`.
+    if let Some(v) = num_from(obj, "vivid").or_else(|| num_from(obj, "saturation")) {
+        style16[6] = v.clamp(0.0, 2.0);
+    }
+    if let Some(v) = num_from(obj, "contrast") {
+        style16[7] = v.clamp(0.5, 2.0);
+    }
+    if let Some(lx) = num_from(obj, "lightX") {
+        style16[8] = lx.clamp(-3.0, 3.0);
+    }
+    if let Some(ly) = num_from(obj, "lightY") {
+        style16[9] = ly.clamp(-3.0, 3.0);
+    }
+    if let Some(lh) = num_from(obj, "lightHeight") {
+        style16[10] = lh.clamp(0.1, 3.0);
+    }
+    if let Some(v) = num_from(obj, "glow") {
+        glow = v.clamp(0.0, 1.5);
+    }
+    if let Some(v) = num_from(obj, "wideBy") {
+        wide_by = v.clamp(0.1, 8.0);
+    }
+    if let Some(v) = num_from(obj, "strength") {
+        strength = v.clamp(0.0, 2.0);
+    }
+    if let Some(v) = num_from(obj, "vary") {
+        vary = v.clamp(0.0, 2.0);
+    }
+    if let Some(v) = num_from(obj, "darker") {
+        depth_params[0] = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = num_from(obj, "smaller") {
+        depth_params[1] = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = num_from(obj, "darkFrom") {
+        depth_params[2] = v.clamp(-10.0, 10.0);
+    }
+    if let Some(v) = num_from(obj, "darkOver") {
+        depth_params[3] = v.clamp(0.05, 20.0);
     }
 
     ResolvedBookLook {
@@ -291,17 +437,118 @@ pub(super) fn resolve_book_look(look: Option<&Value>, transparent: bool) -> Reso
     }
 }
 
-/// Inspects a Brushwork `BookDocument` JSON value across its full graph and returns every native
-/// GPU capability gap:
-/// - visible image-only `Backplate`s lacking a painted hold in every scene;
-/// - shorthand entities without `forms` (which Rust would otherwise drop as 0 dots);
-/// - procedural shapes not implemented in native Rust (`earth`, `maple`, `curve`, `surface`, or invalid);
-/// - dangling painting references or missing `.dwpt` asset blobs;
-/// - unknown `flows` ops that `FlowOp::decode` would silently drop;
-/// - recursive scene holds using `hold.is`, referencing missing/formless entities, or authoring
-///   JS-only hold fields (`stretch`, `through`, `faces`, `paintFrom`);
-/// - legacy `book.look` preset strings or JS-only filter knobs (`mark`, `blend`, `framed`, `trail`,
-///   `accumulate`, `painterly`, `tone`, `rainbow`, `twinkle`, `snap`, `outlines`, etc.).
+/// Resolves the default form name for an entity object (`main` if present, otherwise first key).
+fn default_form_name(forms: &Map<String, Value>) -> Option<&str> {
+    if forms.contains_key("main") {
+        Some("main")
+    } else {
+        forms.keys().next().map(String::as_str)
+    }
+}
+
+/// Computes the exact set of `(entity_id, form_id)` pairs reachable from visible scene holds.
+///
+/// Shared by both [`native_gaps`] and [`super::loader`] so unreachable/hidden entities never cause
+/// false-positive capability downgrades or unnecessary procedural cloud synthesis failures.
+pub(super) fn reachable_entity_forms(book: &Value) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    let entities = book.get("entities").and_then(Value::as_object);
+    let Some(scenes) = book.get("scenes").and_then(Value::as_array) else {
+        return out;
+    };
+
+    fn collect_holds(
+        holds: &Map<String, Value>,
+        entities: Option<&Map<String, Value>>,
+        out: &mut BTreeSet<(String, String)>,
+    ) {
+        for (hid, hval) in holds {
+            let Some(h_obj) = hval.as_object() else { continue };
+            let is_hidden = h_obj.get("visible").and_then(Value::as_bool) == Some(false)
+                || h_obj.get("alpha").and_then(Value::as_f64).is_some_and(|a| a <= 0.0);
+            if is_hidden {
+                continue;
+            }
+            if h_obj.get("is").is_none() {
+                let target_ent = h_obj.get("of").and_then(Value::as_str).unwrap_or(hid.as_str());
+                let form_name = h_obj
+                    .get("as")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        entities
+                            .and_then(|m| m.get(target_ent))
+                            .and_then(Value::as_object)
+                            .and_then(|e| e.get("forms"))
+                            .and_then(Value::as_object)
+                            .and_then(default_form_name)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "main".to_string());
+                out.insert((target_ent.to_string(), form_name));
+            }
+            if let Some(children) = h_obj.get("children").and_then(Value::as_object) {
+                collect_holds(children, entities, out);
+            }
+        }
+    }
+
+    for sc in scenes {
+        if let Some(holds) = sc.get("holds").and_then(Value::as_object) {
+            collect_holds(holds, entities, &mut out);
+        }
+    }
+    out
+}
+
+/// Validates that a named painting entry in `book.paintings` will actually decode >= 1 dot in `loader.rs`.
+fn painting_entry_is_natively_decodable<'a>(
+    p_val: &Value,
+    resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
+) -> Result<(), &'static str> {
+    if let Some(asset_key) = crate::dwpt::dwpt_ref_asset(p_val) {
+        return if resolve_asset(asset_key).is_some() {
+            Ok(())
+        } else {
+            Err("missing dwpt asset")
+        };
+    }
+    let Some(p_obj) = p_val.as_object() else {
+        return Err("non-object painting");
+    };
+    let Some(xs) = p_obj.get("x").and_then(Value::as_array) else {
+        return Err("missing x/y arrays");
+    };
+    let Some(ys) = p_obj.get("y").and_then(Value::as_array) else {
+        return Err("missing x/y arrays");
+    };
+    if xs.is_empty() || xs.len() != ys.len() {
+        return Err("empty or mismatched x/y arrays");
+    }
+    Ok(())
+}
+
+/// Unsupported hold-level fields that JS `said.js` supports but native `loader.rs` does not decode.
+const UNSUPPORTED_HOLD_FEATURES: &[&str] = &[
+    "is",
+    "stretch",
+    "through",
+    "faces",
+    "paintFrom",
+    "flows",
+    "runs",
+    "spin",
+    "swing",
+    "arrows",
+    "still",
+    "stroke",
+    "body",
+    "density",
+    "solid",
+];
+
+/// Inspects a Brushwork `BookDocument` JSON value across its reachable visible graph and returns
+/// every native GPU capability gap (zero `Approximate` loopholes, closed-world look & hold checks).
 pub fn native_gaps<'a>(
     book: &Value,
     resolve_asset: impl Fn(&str) -> Option<&'a [u8]>,
@@ -314,108 +561,16 @@ pub fn native_gaps<'a>(
 
     let paintings = book.get("paintings").and_then(Value::as_object);
     let entities = book.get("entities").and_then(Value::as_object);
+    let mut validated_forms: BTreeSet<(String, String)> = BTreeSet::new();
 
-    if let Some(entities) = entities {
-        for (eid, ent) in entities {
-            let Some(e_obj) = ent.as_object() else { continue };
-            let forms = e_obj.get("forms").and_then(Value::as_object);
-            let is_thread = e_obj.get("thread").is_some();
-            if forms.map_or(true, |m| m.is_empty()) {
-                if let Some(shape) = e_obj
-                    .get("shape")
-                    .or_else(|| e_obj.get("kind"))
-                    .and_then(Value::as_str)
-                {
-                    if !is_native_procedural_shape(shape) {
-                        gaps.push(NativeGap::UnsupportedShape {
-                            entity: eid.clone(),
-                            form: "main".to_string(),
-                            shape: shape.to_string(),
-                            js_supported: is_js_only_procedural_shape(shape),
-                        });
-                    }
-                }
-                if !is_thread {
-                    gaps.push(NativeGap::UnsupportedEntity {
-                        entity: eid.clone(),
-                        reason: "shorthand entity without lowered `forms` map".to_string(),
-                    });
-                }
-                continue;
-            }
-            for (fid, form) in forms.unwrap() {
-                let Some(f_obj) = form.as_object() else { continue };
-                if let Some(painting) = f_obj.get("painting") {
-                    if let Some(p_name) = painting.as_str() {
-                        match paintings.and_then(|m| m.get(p_name)) {
-                            None => {
-                                gaps.push(NativeGap::MissingPainting {
-                                    entity: eid.clone(),
-                                    form: fid.clone(),
-                                    painting: p_name.to_string(),
-                                });
-                            }
-                            Some(p_val) => {
-                                if let Some(asset_key) = crate::dwpt::dwpt_ref_asset(p_val) {
-                                    if resolve_asset(asset_key).is_none() {
-                                        gaps.push(NativeGap::MissingPainting {
-                                            entity: eid.clone(),
-                                            form: fid.clone(),
-                                            painting: format!("{p_name} (asset {asset_key})"),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    } else if let Some(shape) = painting
-                        .as_object()
-                        .and_then(|p| p.get("shape"))
-                        .and_then(Value::as_str)
-                    {
-                        if !is_native_procedural_shape(shape) {
-                            gaps.push(NativeGap::UnsupportedShape {
-                                entity: eid.clone(),
-                                form: fid.clone(),
-                                shape: shape.to_string(),
-                                js_supported: is_js_only_procedural_shape(shape),
-                            });
-                        }
-                    }
-                }
-                // Check unknown flow ops so nothing is silently dropped by `FlowOp::decode`.
-                if let Some(flows) = f_obj
-                    .get("flows")
-                    .or_else(|| e_obj.get("flows"))
-                    .and_then(Value::as_array)
-                {
-                    for flow in flows {
-                        if let Some(fmap) = flow.as_object() {
-                            if FlowOp::decode(fmap).is_none() {
-                                let op = fmap
-                                    .get("kind")
-                                    .or_else(|| fmap.get("op"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("unknown")
-                                    .to_string();
-                                gaps.push(NativeGap::UnsupportedFlowOp {
-                                    entity: eid.clone(),
-                                    form: fid.clone(),
-                                    op,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Walk every scene's hold tree recursively to catch inline `hold.is`, missing entity refs, and
-    // unsupported JS-only hold fields.
-    fn scan_holds(
+    #[allow(clippy::too_many_arguments)]
+    fn scan_holds<'a>(
         scene_name: &str,
         holds: &Map<String, Value>,
         entities: Option<&Map<String, Value>>,
+        paintings: Option<&Map<String, Value>>,
+        resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
+        validated_forms: &mut BTreeSet<(String, String)>,
         gaps: &mut Vec<NativeGap>,
     ) {
         for (hid, hval) in holds {
@@ -425,36 +580,90 @@ pub fn native_gaps<'a>(
             if is_hidden {
                 continue;
             }
-            if h_obj.get("is").is_some_and(|v| !v.is_null()) {
-                gaps.push(NativeGap::UnsupportedHoldFeature {
-                    scene: scene_name.to_string(),
-                    hold: hid.clone(),
-                    feature: "is".to_string(),
-                });
-            } else {
+            for feat in UNSUPPORTED_HOLD_FEATURES {
+                if h_obj.get(*feat).is_some_and(|v| !v.is_null()) {
+                    gaps.push(NativeGap::UnsupportedHoldFeature {
+                        scene: scene_name.to_string(),
+                        hold: hid.clone(),
+                        feature: (*feat).to_string(),
+                    });
+                }
+            }
+            if h_obj.get("is").is_none() {
                 let target_ent = h_obj.get("of").and_then(Value::as_str).unwrap_or(hid.as_str());
-                let exists = entities
+                let Some(e_obj) = entities
                     .and_then(|m| m.get(target_ent))
                     .and_then(Value::as_object)
-                    .is_some();
-                if !exists {
+                else {
                     gaps.push(NativeGap::UnsupportedEntity {
                         entity: target_ent.to_string(),
                         reason: format!("hold `{hid}` in scene `{scene_name}` references missing entity"),
                     });
-                }
-            }
-            for feat in ["stretch", "through", "faces", "paintFrom"] {
-                if h_obj.get(feat).is_some_and(|v| !v.is_null()) {
-                    gaps.push(NativeGap::UnsupportedHoldFeature {
-                        scene: scene_name.to_string(),
-                        hold: hid.clone(),
-                        feature: feat.to_string(),
-                    });
+                    if let Some(children) = h_obj.get("children").and_then(Value::as_object) {
+                        scan_holds(
+                            scene_name,
+                            children,
+                            entities,
+                            paintings,
+                            resolve_asset,
+                            validated_forms,
+                            gaps,
+                        );
+                    }
+                    continue;
+                };
+                let forms = e_obj.get("forms").and_then(Value::as_object);
+                if forms.map_or(true, |m| m.is_empty()) {
+                    if validated_forms.insert((target_ent.to_string(), String::new())) {
+                        if let Some(shape) = e_obj
+                            .get("shape")
+                            .or_else(|| e_obj.get("kind"))
+                            .and_then(Value::as_str)
+                        {
+                            if !is_native_procedural_shape(shape) {
+                                gaps.push(NativeGap::UnsupportedShape {
+                                    entity: target_ent.to_string(),
+                                    form: "main".to_string(),
+                                    shape: shape.to_string(),
+                                    js_supported: is_js_only_procedural_shape(shape),
+                                });
+                            }
+                        }
+                        gaps.push(NativeGap::UnsupportedEntity {
+                            entity: target_ent.to_string(),
+                            reason: "entity has no lowered `forms` map".to_string(),
+                        });
+                    }
+                } else {
+                    let forms_map = forms.unwrap();
+                    let form_name = h_obj
+                        .get("as")
+                        .and_then(Value::as_str)
+                        .or_else(|| default_form_name(forms_map))
+                        .unwrap_or("main");
+                    if validated_forms.insert((target_ent.to_string(), form_name.to_string())) {
+                        validate_entity_form(
+                            target_ent,
+                            e_obj,
+                            form_name,
+                            forms_map.get(form_name),
+                            paintings,
+                            resolve_asset,
+                            gaps,
+                        );
+                    }
                 }
             }
             if let Some(children) = h_obj.get("children").and_then(Value::as_object) {
-                scan_holds(scene_name, children, entities, gaps);
+                scan_holds(
+                    scene_name,
+                    children,
+                    entities,
+                    paintings,
+                    resolve_asset,
+                    validated_forms,
+                    gaps,
+                );
             }
         }
     }
@@ -467,8 +676,24 @@ pub fn native_gaps<'a>(
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("scene-{idx}"));
+            for feat in ["after", "wide"] {
+                if sc_obj.get(feat).is_some_and(|v| !v.is_null()) {
+                    gaps.push(NativeGap::UnsupportedSceneFeature {
+                        scene: sc_name.clone(),
+                        feature: feat.to_string(),
+                    });
+                }
+            }
             if let Some(holds) = sc_obj.get("holds").and_then(Value::as_object) {
-                scan_holds(&sc_name, holds, entities, &mut gaps);
+                scan_holds(
+                    &sc_name,
+                    holds,
+                    entities,
+                    paintings,
+                    &resolve_asset,
+                    &mut validated_forms,
+                    &mut gaps,
+                );
             }
         }
     }
@@ -477,4 +702,111 @@ pub fn native_gaps<'a>(
     let resolved = resolve_book_look(book.get("look").or_else(|| book.get("style")), transparent);
     gaps.extend(resolved.gaps);
     gaps
+}
+
+fn validate_entity_form<'a>(
+    eid: &str,
+    e_obj: &Map<String, Value>,
+    fid: &str,
+    form_val: Option<&Value>,
+    paintings: Option<&Map<String, Value>>,
+    resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
+    gaps: &mut Vec<NativeGap>,
+) {
+    let Some(f_obj) = form_val.and_then(Value::as_object) else {
+        gaps.push(NativeGap::UnsupportedEntity {
+            entity: eid.to_string(),
+            reason: format!("selected form `{fid}` is missing or not an object"),
+        });
+        return;
+    };
+
+    if f_obj.get("spin").is_some_and(|v| !v.is_null()) {
+        gaps.push(NativeGap::UnsupportedFormFeature {
+            entity: eid.to_string(),
+            form: fid.to_string(),
+            feature: "spin".to_string(),
+        });
+    }
+
+    let has_valid_thread = ThreadSpec::decode(e_obj, f_obj, parse_hex_color).is_some();
+    match f_obj.get("painting") {
+        Some(Value::String(p_name)) => match paintings.and_then(|m| m.get(p_name)) {
+            None => {
+                gaps.push(NativeGap::MissingPainting {
+                    entity: eid.to_string(),
+                    form: fid.to_string(),
+                    painting: p_name.to_string(),
+                });
+            }
+            Some(p_val) => {
+                if let Err(why) = painting_entry_is_natively_decodable(p_val, resolve_asset) {
+                    gaps.push(NativeGap::MissingPainting {
+                        entity: eid.to_string(),
+                        form: fid.to_string(),
+                        painting: format!("{p_name} ({why})"),
+                    });
+                }
+            }
+        },
+        Some(Value::Object(proc_obj)) => {
+            if let Some(shape) = proc_obj.get("shape").and_then(Value::as_str) {
+                if !is_native_procedural_shape(shape) {
+                    gaps.push(NativeGap::UnsupportedShape {
+                        entity: eid.to_string(),
+                        form: fid.to_string(),
+                        shape: shape.to_string(),
+                        js_supported: is_js_only_procedural_shape(shape),
+                    });
+                }
+            } else {
+                gaps.push(NativeGap::MissingPainting {
+                    entity: eid.to_string(),
+                    form: fid.to_string(),
+                    painting: "inline painting object missing `shape`".to_string(),
+                });
+            }
+        }
+        Some(_) => {
+            gaps.push(NativeGap::MissingPainting {
+                entity: eid.to_string(),
+                form: fid.to_string(),
+                painting: "malformed painting value".to_string(),
+            });
+        }
+        None => {
+            if !has_valid_thread {
+                gaps.push(NativeGap::MissingPainting {
+                    entity: eid.to_string(),
+                    form: fid.to_string(),
+                    painting: "form has neither painting nor thread".to_string(),
+                });
+            }
+        }
+    }
+
+    // Check unknown flow ops so nothing is silently dropped by `FlowOp::decode`.
+    if let Some(flows) = f_obj
+        .get("flows")
+        .or_else(|| e_obj.get("flows"))
+        .and_then(Value::as_array)
+    {
+        for flow in flows {
+            if let Some(fmap) = flow.as_object() {
+                if FlowOp::decode(fmap).is_none() {
+                    let op = fmap
+                        .get("kind")
+                        .or_else(|| fmap.get("op"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    gaps.push(NativeGap::UnsupportedFlowOp {
+                        entity: eid.to_string(),
+                        form: fid.to_string(),
+                        op,
+                    });
+                }
+            }
+        }
+    }
 }

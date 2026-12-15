@@ -1105,14 +1105,7 @@ export function createMainStageHost(
     const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look).filter((s) =>
       groupId ? s.id === groupId : s.role === 'dials',
     );
-    const controls = sections.flatMap((s) => s.controls);
-    // Keep `style.look` stable unless full_range or explicitly targeting `scene-look`
-    return controls.filter((c) => {
-      if (c.id === 'style.look' && groupId !== 'scene-look' && rollMode !== 'full_range') {
-        return false;
-      }
-      return true;
-    });
+    return sections.flatMap((s) => s.controls);
   }
 
   function nextCanvasPosition(width: number, height: number): { x: number; y: number } {
@@ -2096,9 +2089,6 @@ export function createMainStageHost(
     setParam(paramId, value) {
       const cid = paramId.startsWith('style.') ? paramId : `style.${paramId}`;
       authoring.setControl?.(cid, value as InspectorControlValue);
-    },
-    applyPreset(presetId) {
-      authoring.setControl?.('style.look', presetId);
     },
     rollParams(mode, groupId) {
       const slot = getActiveSurface();

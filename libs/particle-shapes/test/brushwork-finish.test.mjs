@@ -179,11 +179,13 @@ test('every filter is a style, and on any ground keeps no history and leaves its
 
 test('on a ground, blend, glow and tone colours are made readable', () => {
   const dark = [10, 10, 10], pale = [240, 240, 240];
-  assert.equal(onStrokeGround(STYLES.ink, dark).blend, 'paint');
-  assert.equal(onStrokeGround(STYLES.ink, pale).blend, 'ink');
-  const lit = onStrokeGround(STYLES.luminous, pale);
+  const ink = { mark: 'brush', blend: 'ink' };
+  const luminous = { mark: 'stroke', blend: 'light', wideBy: 0.4, glow: 0.8 };
+  assert.equal(onStrokeGround(ink, dark).blend, 'paint');
+  assert.equal(onStrokeGround(ink, pale).blend, 'ink');
+  const lit = onStrokeGround(luminous, pale);
   assert.deepEqual([lit.blend, lit.wideBy, lit.strength, lit.glow], ['paint', 0.7, 1, 0]);
-  assert.equal(onStrokeGround(STYLES.luminous, dark).glow, STYLES.luminous.glow);
+  assert.equal(onStrokeGround(luminous, dark).glow, luminous.glow);
   assert.deepEqual(onStrokeGround({ tone: 1, low: [0, 0, 0] }, dark).low, [110, 110, 110]);
   assert.deepEqual(onStrokeGround({ tone: 1, high: [255, 255, 255] }, pale).high, [130, 130, 130]);
 });
