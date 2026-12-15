@@ -154,10 +154,21 @@ export function parseRevealAttribute(raw: string | null | undefined): [string, u
   }
 }
 
+function normalizeSelectedNodeId(raw: string): string {
+  let id = raw.trim();
+  const hashIdx = id.lastIndexOf('#');
+  if (hashIdx >= 0) id = id.slice(hashIdx + 1);
+  const colonIdx = id.lastIndexOf('::');
+  if (colonIdx >= 0) id = id.slice(colonIdx + 2);
+  return id;
+}
+
 /**
- * Given a selected node ID (either canonical `file#sourceId` or bare `sourceId`), find the
- * matching DOM element inside `root`, walk ancestors (including the node itself), and compute
- * transient `@reveal` prop overrides (e.g. `{ "screen.pc#dialog_1": { isOpen: true } }`).
+ * Given a selected node ID (either canonical `file#sourceId`, `Component::sourceId`, or bare `sourceId`),
+ * find the matching DOM element inside `root`, walk ancestors (including the node itself), AND check
+ * `data-pc-reveal-descendants` on closed overlays (such as closed Dialogs/Drawers whose children are not
+ * mounted in the DOM yet), returning transient `@reveal` prop overrides
+ * (e.g. `{ "screen.pc#dialog_1": { isOpen: true } }`).
  * Zero `.pc` mutation — clearing selection cleanly closes revealed overlays!
  */
 export function computeRevealOverrides(
@@ -165,6 +176,20 @@ export function computeRevealOverrides(
   selectedNodeId: string | null,
 ): Record<string, Record<string, unknown>> {
   if (!selectedNodeId) return {};
+  const bareSelected = normalizeSelectedNodeId(selectedNodeId);
+  const overrides: Record<string, Record<string, unknown>> = {};
+
+  const applyRevealFromElement = (el: Element) => {
+    const revealAttr = el.getAttribute('data-pc-reveal');
+    if (!revealAttr) return;
+    const ident = getPcElementIdentity(el);
+    const parsed = parseRevealAttribute(revealAttr);
+    if (ident && parsed) {
+      const [prop, val] = parsed;
+      overrides[ident.runtimeId] = { ...(overrides[ident.runtimeId] ?? {}), [prop]: val };
+    }
+  };
+
   const nodes = root.querySelectorAll(PC_NODE_SELECTOR);
   let matchedEl: Element | null = null;
   for (let i = 0; i < nodes.length; i += 1) {
@@ -172,28 +197,38 @@ export function computeRevealOverrides(
     if (!el) continue;
     const ident = getPcElementIdentity(el);
     if (!ident) continue;
-    if (ident.runtimeId === selectedNodeId || ident.sourceId === selectedNodeId) {
-      matchedEl = el;
-      break;
-    }
-  }
-  if (!matchedEl) return {};
 
-  const overrides: Record<string, Record<string, unknown>> = {};
-  let cur: Element | null = matchedEl;
-  while (cur) {
-    const revealAttr = cur.getAttribute('data-pc-reveal');
+    // 1) Check closed overlays that list unmounted descendant sourceIds in `data-pc-reveal-descendants`.
+    const revealAttr = el.getAttribute('data-pc-reveal');
     if (revealAttr) {
-      const ident = getPcElementIdentity(cur);
-      const parsed = parseRevealAttribute(revealAttr);
-      if (ident && parsed) {
-        const [prop, val] = parsed;
-        overrides[ident.runtimeId] = { ...(overrides[ident.runtimeId] ?? {}), [prop]: val };
+      const descAttr = el.getAttribute('data-pc-reveal-descendants');
+      if (descAttr) {
+        const ids = descAttr.split(',');
+        if (ids.includes(selectedNodeId) || ids.includes(bareSelected)) {
+          applyRevealFromElement(el);
+        }
       }
     }
-    if (cur === (root as unknown as Element)) break;
-    cur = cur.parentElement;
+
+    // 2) Locate mounted selected node for ancestor walk.
+    if (
+      !matchedEl &&
+      (ident.runtimeId === selectedNodeId ||
+        ident.sourceId === selectedNodeId ||
+        ident.sourceId === bareSelected)
+    ) {
+      matchedEl = el;
+    }
   }
+  if (matchedEl) {
+    let cur: Element | null = matchedEl;
+    while (cur) {
+      applyRevealFromElement(cur);
+      if (cur === (root as unknown as Element)) break;
+      cur = cur.parentElement;
+    }
+  }
+
   return overrides;
 }
 
@@ -272,7 +307,7 @@ export function hitTestPcDom(
                 surfaceId: opts.surfaceId,
                 mountPath: [],
                 runtimeId: ident.runtimeId,
-                virtId: ident.runtimeId,
+                virtId: ident.sourceId,
                 sourceId: ident.sourceId,
                 ...(ident.sourceFile ? { sourceFile: ident.sourceFile } : {}),
                 ...(ident.slotName ? { slotName: ident.slotName } : {}),

@@ -17,6 +17,7 @@ pub use paperclip_native;
 pub mod agent_context;
 pub mod book;
 pub mod engine;
+pub mod env;
 pub mod kit;
 pub mod lottie;
 pub mod portable_gpu;

@@ -1645,6 +1645,18 @@ fn extract_reveal_rule_from_doc(
                         .unwrap_or_else(|_| "true".to_string()),
                 });
             }
+            Some(shorthand_prop) if prop.is_none() => {
+                prop = Some(shorthand_prop.to_string());
+                val_json = Some(match &arg.value {
+                    Expr::Bool(b) => b.to_string(),
+                    Expr::Number(n) => n.to_string(),
+                    Expr::Str(s) | Expr::Keyword(s) => {
+                        serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
+                    }
+                    other => serde_json::to_string(&expr_to_plain_text(other))
+                        .unwrap_or_else(|_| "true".to_string()),
+                });
+            }
             _ => {}
         }
     }
@@ -8694,6 +8706,42 @@ fn react_part_override_to_ts(part: &ReactPartOverride) -> String {
     format!("{{ {} }}", entries.join(", "))
 }
 
+fn collect_descendant_source_ids(nodes: &[HtmlNode], out: &mut BTreeSet<String>) {
+    for node in nodes {
+        match node {
+            HtmlNode::Element {
+                source_id,
+                react_instance,
+                children,
+                ..
+            } => {
+                if !source_id.is_empty() {
+                    out.insert(source_id.clone());
+                }
+                if let Some(call) = react_instance {
+                    for slot_nodes in call.slots.values() {
+                        collect_descendant_source_ids(slot_nodes, out);
+                    }
+                }
+                collect_descendant_source_ids(children, out);
+            }
+            HtmlNode::Text { source_id, .. } => {
+                if !source_id.is_empty() {
+                    out.insert(source_id.clone());
+                }
+            }
+            HtmlNode::SlotStart { source_id, .. } => {
+                if let Some(id) = source_id {
+                    if !id.is_empty() {
+                        out.insert(id.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_jsx_node(
     out: &mut String,
@@ -8744,7 +8792,29 @@ fn write_jsx_node(
                     let reveal_attr = ext
                         .reveal_rule
                         .as_ref()
-                        .map(|(p, v)| format!(" data-pc-reveal=\"{}={}\"", escape_html(p), escape_html(v)))
+                        .map(|(p, v)| {
+                            let mut attr = format!(
+                                " data-pc-reveal=\"{}={}\"",
+                                escape_html(p),
+                                escape_html(v)
+                            );
+                            if dev_inst_id.is_some() {
+                                let mut desc_ids = BTreeSet::new();
+                                for slot_nodes in call.slots.values() {
+                                    collect_descendant_source_ids(slot_nodes, &mut desc_ids);
+                                }
+                                collect_descendant_source_ids(children, &mut desc_ids);
+                                if !desc_ids.is_empty() {
+                                    let joined: Vec<String> =
+                                        desc_ids.into_iter().map(|id| escape_html(&id)).collect();
+                                    attr.push_str(&format!(
+                                        " data-pc-reveal-descendants=\"{}\"",
+                                        joined.join(",")
+                                    ));
+                                }
+                            }
+                            attr
+                        })
                         .unwrap_or_default();
                     if use_prov_wrapper {
                         let inst_attr = dev_inst_id.as_deref().unwrap_or("");

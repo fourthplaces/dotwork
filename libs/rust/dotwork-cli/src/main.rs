@@ -43,6 +43,8 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
                                          Build all configured [[paperclip.targets]], consumer `--lib` (ESM+d.ts+atomic CSS + SwiftPM + A2UI), or `--a2ui` catalog.json
   dotwork dev [--target <name>] [--json] [<dir>]
                                          Incremental watch mode (`dotwork build --watch`)
+  dotwork prepare [<dir>] [--yes|-y] [--status] [--clean] [--json]
+                                         Inspect or install encapsulated surface/engine dependencies (`surfaces/*`, `engines/*`)
   dotwork init [<dir>] [--no-agent] [--no-hook] [--json]
                                          Initialize a new Dotwork project (auto-wires `.dotwork/AGENT.md`, IDE rules, `.mcp.json`, `.cursor/mcp.json`, and Claude hooks unless `--no-agent`)
   dotwork agent sync [<dir>] [--no-hook] [--json]
@@ -108,6 +110,7 @@ fn main() -> ExitCode {
     let code = match arguments.first().map(String::as_str) {
         Some("build") => build_cmd::run_build_cli(rest),
         Some("dev") => scaffold_cmd::run_dev_cli(rest),
+        Some("prepare") => run_prepare_cli(rest),
         Some("init") => scaffold_cmd::run_init_cli(rest),
         Some("agent") => agent_cmd::run_agent_cli(rest),
         Some("verify") => agent_cmd::run_verify_cli(rest),
@@ -192,6 +195,87 @@ pub(crate) fn discover_spices(input_dir: &Path, explicit: Option<&Path>) -> Opti
         cur = dir.parent();
     }
     None
+}
+
+fn run_prepare_cli(arguments: &[String]) -> u8 {
+    let mut dir: Option<PathBuf> = None;
+    let mut yes = false;
+    let mut status_only = false;
+    let mut clean = false;
+    let mut json_out = false;
+
+    for arg in arguments {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "Usage: dotwork prepare [<dir>] [--yes|-y] [--status] [--clean] [--json]\n\
+                     Inspect or install encapsulated project dependencies across surfaces/* and engines/*."
+                );
+                return exit::DONE;
+            }
+            "-y" | "--yes" => yes = true,
+            "--status" => status_only = true,
+            "--clean" => clean = true,
+            "--json" => json_out = true,
+            other if !other.starts_with('-') => dir = Some(PathBuf::from(other)),
+            other => {
+                eprintln!("Unknown flag for `dotwork prepare`: {other}");
+                return exit::USAGE;
+            }
+        }
+    }
+
+    let root = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let report = if status_only {
+        Ok(dotwork_paperclip::env::inspect_project_env(&root))
+    } else {
+        let opts = dotwork_paperclip::env::PrepareOptions::from_cli(yes, clean);
+        dotwork_paperclip::env::prepare_project_env(&root, &opts)
+    };
+
+    match report {
+        Ok(rep) => {
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+            } else if rep.units.is_empty() {
+                println!("dotwork prepare: no external surface or engine dependencies detected (ready).");
+            } else {
+                for u in &rep.units {
+                    let state = match &u.readiness {
+                        dotwork_paperclip::env::UnitReadiness::Ready { toolchain } => {
+                            format!("READY ({toolchain})")
+                        }
+                        dotwork_paperclip::env::UnitReadiness::NeedsSetup { reason, .. } => {
+                            format!("NEEDS SETUP ({reason})")
+                        }
+                        dotwork_paperclip::env::UnitReadiness::MissingToolchain { tool, hint } => {
+                            format!("MISSING `{tool}` — {hint}")
+                        }
+                        dotwork_paperclip::env::UnitReadiness::UnsupportedOs { reason } => {
+                            format!("UNSUPPORTED OS ({reason})")
+                        }
+                    };
+                    println!(
+                        "  {} [{}] -> {}",
+                        u.unit.rel_dir, u.unit.detected.display_name, state
+                    );
+                }
+            }
+            if status_only && !rep.all_ready() {
+                exit::COMMAND_ERROR
+            } else {
+                exit::DONE
+            }
+        }
+        Err(e) => {
+            if json_out {
+                println!("{}", json!({ "ok": false, "error": e }));
+            } else {
+                eprintln!("dotwork prepare: {e}");
+            }
+            exit::COMMAND_ERROR
+        }
+    }
 }
 
 fn show_config(arguments: &[String]) -> u8 {

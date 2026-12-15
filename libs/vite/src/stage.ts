@@ -196,19 +196,30 @@ class PcStageErrorBoundary extends Component<
   }
 }
 
+function isReactComponentExport(
+  val: unknown,
+): val is React.ComponentType<Record<string, unknown>> {
+  return (
+    typeof val === 'function' ||
+    (typeof val === 'object' &&
+      val !== null &&
+      typeof (val as Record<string, unknown>).$$typeof === 'symbol')
+  );
+}
+
 function resolveStageComponent(
   mod: Record<string, unknown>,
   requestedName: string | null,
 ): React.ComponentType<Record<string, unknown>> | null {
-  if (requestedName && typeof mod[requestedName] === 'function') {
-    return mod[requestedName] as React.ComponentType<Record<string, unknown>>;
+  if (requestedName && isReactComponentExport(mod[requestedName])) {
+    return mod[requestedName];
   }
-  if (typeof mod.default === 'function') {
-    return mod.default as React.ComponentType<Record<string, unknown>>;
+  if (isReactComponentExport(mod.default)) {
+    return mod.default;
   }
   for (const [key, val] of Object.entries(mod)) {
-    if (/^[A-Z]/.test(key) && typeof val === 'function') {
-      return val as React.ComponentType<Record<string, unknown>>;
+    if (/^[A-Z]/.test(key) && isReactComponentExport(val)) {
+      return val;
     }
   }
   return null;
@@ -270,7 +281,17 @@ function DotworkStageApp() {
       targetId: 'html',
       settleDebounceMs: 16,
       onModeChange: (nextMode) => setMode(nextMode),
-      onVariantsChange: (nextVariants) => setVariants({ ...nextVariants }),
+      onVariantsChange: (nextVariants) => {
+        const normalized: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(nextVariants)) {
+          normalized[k] = Boolean(v);
+          const bare = k.includes('::') ? k.slice(k.lastIndexOf('::') + 2) : k.includes('.') ? k.slice(k.lastIndexOf('.') + 1) : k;
+          if (bare && !(bare in normalized)) {
+            normalized[bare] = Boolean(v);
+          }
+        }
+        setVariants(normalized);
+      },
       onPatchNodeOverrides: (nodeId, overrides) => {
         setNodeOverrides((prev) => ({
           ...prev,

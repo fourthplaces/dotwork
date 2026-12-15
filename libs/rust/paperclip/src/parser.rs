@@ -3047,6 +3047,28 @@ fn is_decl_key_continue(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
+/// Find the byte offset of the first inline `@ident` doc annotation on `line`
+/// (at index 0 or preceded by ASCII whitespace, outside backtick spans, and
+/// followed by an ASCII alphabetic character so emails like `a@b.com` stay prose).
+fn find_docco_annotation_start(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut in_backticks = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'`' {
+            in_backticks = !in_backticks;
+            continue;
+        }
+        if !in_backticks && b == b'@' {
+            let boundary_before = i == 0 || bytes[i - 1].is_ascii_whitespace();
+            let alpha_after = bytes.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic());
+            if boundary_before && alpha_after {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
 /// Parse the body of a `/** ... */` doc comment into prose text + structured `@annotations`.
 fn parse_docco_body(raw: &str) -> Result<DocComment, ParseError> {
     let mut text_lines = Vec::new();
@@ -3060,9 +3082,13 @@ fn parse_docco_body(raw: &str) -> Result<DocComment, ParseError> {
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.starts_with('@') {
-            // Support one or more `@name(...)` annotations on the same line
-            let mut p = Parser::new(trimmed, "<docco>");
+        if let Some(ann_start) = find_docco_annotation_start(trimmed) {
+            let prose = trimmed[..ann_start].trim();
+            if !prose.is_empty() {
+                text_lines.push(prose.to_string());
+            }
+            // Support one or more `@name` / `@name(...)` annotations on the same line
+            let mut p = Parser::new(&trimmed[ann_start..], "<docco>");
             while !p.is_eof() {
                 p.skip_ws_and_comments();
                 if p.peek() != Some('@') {

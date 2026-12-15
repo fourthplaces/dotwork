@@ -503,6 +503,73 @@ public component BadPlacementScreen {
 }
 
 #[test]
+fn inline_single_line_docco_annotations_and_closed_dialog_reveal_descendants() {
+    let decls = r#"
+target html
+
+/** A labeled action @group("general") @trapsFocus @treeLabel(label) */
+public component Button {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Button")
+  /** Visible text @inline */
+  prop label: string
+}
+
+/** Modal dialog @reveal(isOpen: true) */
+public component Dialog {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Dialog", slotRenderParams: { footer: ["close"] })
+  prop isOpen?: boolean = false
+  prop children?: slot
+  prop footer?: slot
+}
+"#;
+    let screen = r#"
+target html
+import "./decls.pc" as ui
+
+public component ModalScreen {
+  render div root {
+    ui.Button primaryBtn(label: "Save")
+    ui.Dialog confirmDialog(isOpen: false) {
+      span bodyCopy { text "Confirm?" }
+      insert footer {
+        ui.Button confirmBtn(label: "Confirm")
+      }
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("decls.pc", decls)
+        .with_file("screen.pc", screen);
+    let graph = PcGraph::load("screen.pc", &loader).expect("load graph");
+    let bundle = lower_html_css(&graph).expect("compile");
+
+    let dev_tsx = emit_react_tsx_with_options(
+        &bundle,
+        "./screen.pc.css",
+        &ReactCodegenOptions {
+            dev_provenance_file: Some("screen.pc".to_string()),
+            ..ReactCodegenOptions::default()
+        },
+    );
+    assert!(
+        dev_tsx.contains("data-pc-traps-focus=\"true\""),
+        "inline single-line @trapsFocus must stamp data-pc-traps-focus=\"true\":\n{dev_tsx}"
+    );
+    assert!(
+        dev_tsx.contains("data-pc-reveal=\"isOpen=true\"")
+            && dev_tsx.contains("data-pc-reveal-descendants=\""),
+        "dev @reveal wrapper must stamp data-pc-reveal-descendants for closed Dialog children:\n{dev_tsx}"
+    );
+
+    let prod_tsx = emit_react_tsx_with_options(&bundle, "./screen.pc.css", &ReactCodegenOptions::default());
+    assert!(
+        !prod_tsx.contains("data-pc-reveal-descendants") && !prod_tsx.contains("data-pc-traps-focus"),
+        "production TSX must contain zero dev provenance/reveal-descendants attributes:\n{prod_tsx}"
+    );
+}
+
+#[test]
 fn validate_external_pc_catalog_from_env_if_provided() {
     let Ok(paths_raw) = std::env::var("DOTWORK_VALIDATE_EXTERNAL_PC") else {
         return;

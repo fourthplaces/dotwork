@@ -41,6 +41,7 @@ impl App {
             false,
         );
         sessions.set_allowed_roots(config.roots.clone());
+        sessions.set_auto_trust(config.auto_trust);
         sessions.set_server_mode("standalone");
         sessions.set_studio_ui_dir(config.resolved_ui_dir());
         if config.bind.port() != 0 {

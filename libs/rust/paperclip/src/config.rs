@@ -300,7 +300,19 @@ pub struct McpProjectConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebSurfaceConfig {
-    /// Host-app dev stage URL (e.g. `"http://localhost:5173/__dotwork/stage"`).
+    /// Optional encapsulated surface root directory relative to project root (e.g. `"surfaces/web"` or `"."`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Optional dependency install command override (auto-inferred from native lockfile when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
+    /// Optional managed stage dev command (supports `${PORT}` placeholder; auto-inferred from `package.json#scripts.stage` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<String>,
+    /// Optional declaration sync command (e.g. `"npm run sync:prism"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<String>,
+    /// Host-app dev stage URL (e.g. `"http://localhost:5173/__dotwork/stage"` or `"http://127.0.0.1:${PORT}/__dotwork/stage"`).
     #[serde(default, alias = "stage_url", skip_serializing_if = "Option::is_none")]
     pub stage_url: Option<String>,
     /// Optional iframe sandbox attribute override for the host stage.
@@ -841,6 +853,18 @@ impl DotworkProjectConfig {
                             }
                         }
                         ActiveTable::SurfaceWeb => match key {
+                            "root" => {
+                                self.surface.web.root = parse_opt_string(&val);
+                            }
+                            "install" => {
+                                self.surface.web.install = parse_opt_string(&val);
+                            }
+                            "dev" => {
+                                self.surface.web.dev = parse_opt_string(&val);
+                            }
+                            "sync" => {
+                                self.surface.web.sync = parse_opt_string(&val);
+                            }
                             "stage_url" | "stageUrl" => {
                                 self.surface.web.stage_url = parse_opt_string(&val);
                             }
@@ -936,6 +960,10 @@ impl DotworkProjectConfig {
             },
             "surface": {
                 "web": {
+                    "root": self.surface.web.root,
+                    "install": self.surface.web.install,
+                    "dev": self.surface.web.dev,
+                    "sync": self.surface.web.sync,
                     "stageUrl": self.surface.web.stage_url,
                     "sandbox": self.surface.web.sandbox,
                 },

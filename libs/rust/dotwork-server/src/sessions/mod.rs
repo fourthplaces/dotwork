@@ -293,6 +293,9 @@ pub struct Session {
     /// Baseline disk SHA-256 digests for non-`.pc` host files staged into a Live Design Bar draft
     /// (enforces optimistic concurrency on `live_draft_save` so concurrent IDE edits are never clobbered).
     pub draft_disk_baselines: BTreeMap<String, String>,
+    /// Managed web stage subprocess spawned for encapsulated `[surface.web]` projects
+    /// (automatically terminated when the session closes).
+    pub managed_web_stage: Option<Arc<dotwork_paperclip::env::ManagedWebStage>>,
     last_style_id: Option<String>,
 }
 
@@ -667,12 +670,14 @@ pub struct SessionStore {
     live_host: live_view::Host,
     grpc_enabled: bool,
     allowed_roots: RwLock<Option<Vec<PathBuf>>>,
+    auto_trust: std::sync::atomic::AtomicBool,
     http_base: RwLock<Option<String>>,
     server_mode: RwLock<String>,
     studio_ui_dir: RwLock<Option<PathBuf>>,
     mcp_clients: Mutex<HashMap<String, String>>,
     mcp_channel_sessions: Mutex<HashMap<(String, String), String>>,
     surface_host_bindings: Mutex<HashMap<String, String>>,
+    managed_web_stages: Mutex<HashMap<PathBuf, std::sync::Weak<dotwork_paperclip::env::ManagedWebStage>>>,
     avatars: Arc<AvatarStore>,
     blobs: Arc<BlobStore>,
     grants: Arc<ChannelGrantRegistry>,
@@ -726,12 +731,14 @@ impl SessionStore {
             live_host: crate::live_views::build_live_host(),
             grpc_enabled,
             allowed_roots: RwLock::new(None),
+            auto_trust: std::sync::atomic::AtomicBool::new(false),
             http_base: RwLock::new(None),
             server_mode: RwLock::new("standalone".to_string()),
             studio_ui_dir: RwLock::new(None),
             mcp_clients: Mutex::new(HashMap::new()),
             mcp_channel_sessions: Mutex::new(HashMap::new()),
             surface_host_bindings: Mutex::new(HashMap::new()),
+            managed_web_stages: Mutex::new(HashMap::new()),
             avatars: Arc::new(AvatarStore::new()),
             blobs: Arc::new(BlobStore::new()),
             grants: Arc::new(ChannelGrantRegistry::new()),
@@ -856,6 +863,11 @@ impl SessionStore {
     pub fn set_allowed_roots(&self, roots: Vec<PathBuf>) {
         let mut guard = self.allowed_roots.write();
         *guard = if roots.is_empty() { None } else { Some(roots) };
+    }
+
+    /// Configure non-interactive trust/install approval (`--yes` / `-y`) for managed surfaces.
+    pub fn set_auto_trust(&self, yes: bool) {
+        self.auto_trust.store(yes, Ordering::Relaxed);
     }
 
     /// Configured workspace access roots (empty if unrestricted, e.g. native desktop file picker).
@@ -1327,13 +1339,22 @@ impl SessionStore {
         let mut project_assets_policy: Option<paperclip::AssetPolicy> = None;
         let mut project_targets: Vec<paperclip::TargetEmitConfig> = Vec::new();
         let mut project_root: Option<PathBuf> = None;
-        let session_source_path = input.source_path.clone();
+        let normalized_source_path = input.source_path.clone().map(|p| {
+            if p.is_file()
+                && p.file_name().and_then(OsStr::to_str) == Some(paperclip::DOTWORK_CONFIG_FILENAME)
+            {
+                p.parent().map(Path::to_path_buf).unwrap_or(p)
+            } else {
+                p
+            }
+        });
+        let session_source_path = normalized_source_path.clone();
 
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
             input.dotproj_bytes.filter(|b| !b.is_empty())
         {
             Some(DotprojArchive::from_bytes(&proj_bytes)?)
-        } else if let Some(ref src_path) = input.source_path {
+        } else if let Some(ref src_path) = normalized_source_path {
             if src_path.is_dir() && src_path.join("project.json").is_file() {
                 Some(DotprojArchive::from_dir(src_path)?)
             } else if src_path.is_file()
@@ -1403,7 +1424,7 @@ impl SessionStore {
             }
             active_design_id = design.id.clone();
             designs.push(design);
-        } else if let Some(ref src_path) = input.source_path {
+        } else if let Some(ref src_path) = normalized_source_path {
             if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("pc") {
                 let src_canon = std::fs::canonicalize(src_path)
                     .unwrap_or_else(|_| src_path.to_path_buf());
@@ -1584,8 +1605,21 @@ impl SessionStore {
                 if engine.is_none() {
                     engine = Some("html".to_string());
                 }
+                let dw_dir_cfg = paperclip::DotworkProjectConfig::load(&canon_dir);
+                let configured_entries: Vec<String> = dw_dir_cfg
+                    .paperclip
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        e.trim()
+                            .trim_start_matches("./")
+                            .trim_start_matches("pc/")
+                            .to_string()
+                    })
+                    .collect();
                 let pc_sub = canon_dir.join("pc");
                 if pc_sub.is_dir() {
+                    let mut pc_paths_found: Vec<PathBuf> = Vec::new();
                     let mut stack = vec![pc_sub.clone()];
                     while let Some(dir) = stack.pop() {
                         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
@@ -1594,27 +1628,54 @@ impl SessionStore {
                             if p.is_dir() {
                                 stack.push(p);
                             } else if p.is_file() && p.extension().and_then(OsStr::to_str) == Some("pc") {
-                                if let (Ok(rel), Ok(text)) = (p.strip_prefix(&pc_sub), std::fs::read_to_string(&p)) {
-                                    let key = rel.to_string_lossy().replace('\\', "/");
-                                    let target = paperclip::parse_document(&text, &key)
-                                        .map(|d| d.effective_target().to_string())
-                                        .unwrap_or_else(|_| "html".to_string());
-                                    let stem = p
-                                        .file_stem()
-                                        .and_then(OsStr::to_str)
-                                        .unwrap_or("main")
-                                        .to_string();
-                                    pc_entries.push(PcEntrypoint {
-                                        id: stem.clone(),
-                                        label: stem,
-                                        path: key.clone(),
-                                        target,
-                                        active: pc_entries.is_empty(),
-                                    });
-                                    pc_files.insert(key, text);
-                                }
+                                pc_paths_found.push(p);
                             }
                         }
+                    }
+                    pc_paths_found.sort();
+                    for p in pc_paths_found {
+                        if let (Ok(rel), Ok(text)) = (p.strip_prefix(&pc_sub), std::fs::read_to_string(&p)) {
+                            let key = rel.to_string_lossy().replace('\\', "/");
+                            let parsed = paperclip::parse_document(&text, &key).ok();
+                            let target = parsed
+                                .as_ref()
+                                .map(|d| d.effective_target().to_string())
+                                .unwrap_or_else(|| "html".to_string());
+                            let stem = p
+                                .file_stem()
+                                .and_then(OsStr::to_str)
+                                .unwrap_or("main")
+                                .to_string();
+                            pc_entries.push(PcEntrypoint {
+                                id: stem.clone(),
+                                label: stem,
+                                path: key.clone(),
+                                target,
+                                active: false,
+                            });
+                            pc_files.insert(key, text);
+                        }
+                    }
+                    // Pick the active entry deterministically:
+                    // 1) First match in `dotwork.toml` `entries = [...]`
+                    // 2) Else first `.pc` file with at least one rendered component (`render ...`)
+                    // 3) Else first `.pc` file overall
+                    let chosen_idx = configured_entries
+                        .iter()
+                        .find_map(|want| pc_entries.iter().position(|e| e.path == *want))
+                        .or_else(|| {
+                            pc_entries.iter().position(|e| {
+                                pc_files
+                                    .get(&e.path)
+                                    .and_then(|src| paperclip::parse_document(src, &e.path).ok())
+                                    .is_some_and(|doc| {
+                                        doc.components.iter().any(|c| c.render.is_some())
+                                    })
+                            })
+                        })
+                        .or_else(|| (!pc_entries.is_empty()).then_some(0));
+                    if let Some(idx) = chosen_idx {
+                        pc_entries[idx].active = true;
                     }
                 }
             } else {
@@ -1805,6 +1866,39 @@ impl SessionStore {
             }
         }
 
+        let managed_web_stage = if let Some(ref root) = project_root {
+            let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            let existing = self
+                .managed_web_stages
+                .lock()
+                .get(&canon_root)
+                .and_then(|w| w.upgrade());
+            if let Some(stage) = existing {
+                Some(stage)
+            } else {
+                let prep_opts = dotwork_paperclip::env::PrepareOptions::from_cli(
+                    self.auto_trust.load(Ordering::Relaxed),
+                    false,
+                );
+                let http_base = self.http_base.read().clone();
+                if let Some(stage) = dotwork_paperclip::env::spawn_managed_web_stage(
+                    &canon_root,
+                    &prep_opts,
+                    http_base.as_deref(),
+                )? {
+                    let arc = Arc::new(stage);
+                    self.managed_web_stages
+                        .lock()
+                        .insert(canon_root, Arc::downgrade(&arc));
+                    Some(arc)
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let mut session = Session {
             id: id.clone(),
             title,
@@ -1843,6 +1937,7 @@ impl SessionStore {
             durable_log: std::collections::VecDeque::new(),
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),
+            managed_web_stage,
             last_style_id: None,
         };
         session.last_git_head = read_git_head_for_path(
@@ -2776,19 +2871,27 @@ impl Session {
             .as_deref()
             .and_then(|tid| crate::surface_runner::describe_runner(tid, active_pc_disk.as_deref()));
 
-        let surface_web = active_pc_disk
+        let dw_surface_cfg = active_pc_disk
             .as_deref()
             .or(self.project_root.as_deref())
             .or(self.source_path.as_deref())
-            .map(paperclip::DotworkProjectConfig::load)
-            .and_then(|cfg| {
+            .map(paperclip::DotworkProjectConfig::load);
+        let surface_web = if let Some(ref managed) = self.managed_web_stage {
+            Some(json!({
+                "stageUrl": managed.stage_url,
+                "sandbox": dw_surface_cfg.as_ref().and_then(|c| c.surface.web.sandbox.clone()),
+                "managed": true,
+            }))
+        } else {
+            dw_surface_cfg.and_then(|cfg| {
                 cfg.surface.web.stage_url.map(|stage_url| {
                     json!({
                         "stageUrl": stage_url,
                         "sandbox": cfg.surface.web.sandbox,
                     })
                 })
-            });
+            })
+        };
 
         json!({
             "sessionId": self.id,

@@ -167,6 +167,8 @@ test('hitTestPcDom walks ancestors through display: contents wrappers and honors
     doc: fakeDoc,
   });
   assert.equal(normalHit.target?.ref.runtimeId, 'screen.pc#select_1');
+  assert.equal(normalHit.target?.ref.virtId, 'select_1');
+  assert.equal(normalHit.target?.ref.sourceId, 'select_1');
   assert.equal(normalHit.target?.label, 'Select');
   assert.equal(normalHit.path.length, 2);
 
@@ -261,6 +263,26 @@ test('computeRevealOverrides opens ancestor @reveal overlays when selecting nest
   // Clearing selection closes revealed overlays cleanly
   const cleared = computeRevealOverrides(root as unknown as ParentNode, null);
   assert.deepEqual(cleared, {});
+
+  // Closed Dialog (unmounted children!) with data-pc-reveal-descendants reveals on Component::id selection
+  const closedRoot = new FakeElement('div', {}, { left: 0, top: 0, width: 800, height: 600 });
+  closedRoot.append(
+    new FakeElement(
+      'span',
+      {
+        'data-pc-inst': 'modal.pc#closed_dialog',
+        'data-pc-external': 'Dialog',
+        'data-pc-reveal': 'isOpen=true',
+        'data-pc-reveal-descendants': 'body_copy,confirm_btn',
+      },
+      { left: 0, top: 0, width: 0, height: 0 },
+      { display: 'contents' },
+    ),
+  );
+  assert.deepEqual(
+    computeRevealOverrides(closedRoot as unknown as ParentNode, 'SignalsWorkbench::confirm_btn'),
+    { 'modal.pc#closed_dialog': { isOpen: true } },
+  );
 });
 
 test('createWebSurfaceHost forwards inspectNodes -> selectNode and setControl -> patchNodeOverrides and replays on ready', () => {
@@ -314,9 +336,10 @@ test('createWebSurfaceHost forwards inspectNodes -> selectNode and setControl ->
     });
     host.authoring?.attachSurfaceElement?.('main', fakeContainer as unknown as HTMLElement);
 
-    // Queue selection + live override BEFORE iframe announces ready -> must replay on ready!
+    // Queue selection + live override + docVariants BEFORE iframe announces ready -> must replay on ready!
     host.send({ kind: 'inspectNodes', nodeIds: ['modal.pc#confirm_btn'] });
     host.send({ kind: 'setControl', controlId: 'modal.pc#confirm_btn::variant', value: 'primary' });
+    host.send({ kind: 'setControl', controlId: 'docVariants', value: 'dark page-sage' });
 
     for (const fn of winListeners.get('message') ?? []) {
       fn({
@@ -348,6 +371,11 @@ test('createWebSurfaceHost forwards inspectNodes -> selectNode and setControl ->
       (p) => (p.data as { message: { type: string } }).message.type === 'selectNode',
     )!.data as { message: { nodeId: string | null } };
     assert.equal(selectMsg.message.nodeId, 'modal.pc#confirm_btn');
+
+    const variantsMsg = posted.find(
+      (p) => (p.data as { message: { type: string } }).message.type === 'setVariants',
+    )!.data as { message: { variants: Record<string, boolean> } };
+    assert.deepEqual(variantsMsg.message.variants, { dark: true, 'page-sage': true });
 
     host.dispose();
   } finally {

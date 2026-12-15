@@ -511,6 +511,16 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
           break;
         }
         case 'setControl': {
+          if (command.controlId === 'docVariants') {
+            const raw = typeof command.value === 'string' ? command.value : '';
+            const nextVariants: Record<string, boolean> = {};
+            for (const token of raw.trim().split(/\s+/)) {
+              if (token) nextVariants[token] = true;
+            }
+            desiredVariants = nextVariants;
+            postToSurface({ type: 'setVariants', variants: nextVariants });
+            break;
+          }
           const sepIdx = command.controlId.indexOf('::');
           const targetNodeId =
             sepIdx > 0 ? command.controlId.slice(0, sepIdx) : desiredSelectedNodeId;

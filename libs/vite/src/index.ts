@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   connectOrSpawnDaemon,
@@ -36,6 +38,24 @@ export {
 };
 
 const execFileAsync = promisify(execFile);
+const pluginRequire = createRequire(import.meta.url);
+const pluginDir = path.dirname(fileURLToPath(import.meta.url));
+
+function resolveDotworkStagePackage(specifier: '@dotwork/code-runtime' | '@dotwork/stage-protocol'): string | null {
+  const bundledBridge = path.join(pluginDir, 'bridge.mjs');
+  if (specifier === '@dotwork/code-runtime' && fs.existsSync(bundledBridge)) {
+    return bundledBridge;
+  }
+  try {
+    if (specifier === '@dotwork/code-runtime') {
+      return pluginRequire.resolve('@dotwork/code-runtime');
+    }
+    const cr = pluginRequire.resolve('@dotwork/code-runtime');
+    return createRequire(cr).resolve('@dotwork/stage-protocol');
+  } catch {
+    return null;
+  }
+}
 
 export interface EditorHandoffOption {
   mode: 'tab' | 'deeplink' | 'event';
@@ -168,6 +188,7 @@ interface ViteDevServerLike {
   ws: {
     send(payload: Record<string, unknown>): void;
   };
+  transformIndexHtml?(url: string, html: string, originalUrl?: string): Promise<string>;
   httpServer?: {
     once(event: string, listener: () => void): void;
   } | null;
@@ -182,7 +203,10 @@ export interface DotworkVitePlugin {
   resolveId?(source: string, importer?: string): string | null;
   load?(id: string): Promise<string | null> | string | null;
   transform?(code: string, id: string): { code: string; map: null } | null;
-  transformIndexHtml?(): Array<{
+  transformIndexHtml?(
+    html?: string,
+    ctx?: { path?: string; originalUrl?: string },
+  ): Array<{
     tag: string;
     attrs?: Record<string, string | boolean>;
     children?: string;
@@ -399,7 +423,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         const projectRoot = resolveProjectRoot(rootDir, options.project);
         daemon = await connectOrSpawnDaemon({
           projectRoot,
-          endpoint: options.endpoint,
+          endpoint: options.endpoint ?? process.env.DOTWORK_SERVER_URL,
           binaryPath: options.binaryPath,
           token: options.token,
           importGitHistory: options.importGitHistory ?? false,
@@ -518,17 +542,29 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         ? stagePath.slice('/__dotwork'.length) || '/stage'
         : null;
 
+      const serveStageHtml = async (_req: IncomingMessage, res: ServerResponse, fullUrl: string) => {
+        const rawHtml = renderStageHtml();
+        const transformed = server.transformIndexHtml
+          ? await server.transformIndexHtml(fullUrl, rawHtml, fullUrl)
+          : rawHtml;
+        res.statusCode = 200;
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.setHeader('cache-control', 'no-store');
+        res.end(transformed);
+      };
+
       if (stageEnabled && !stageSubpath) {
-        server.middlewares.use(stagePath, (req, res, next) => {
+        server.middlewares.use(stagePath, async (req, res, next) => {
           const method = (req.method ?? 'GET').toUpperCase();
           if (method !== 'GET' && method !== 'HEAD') {
             next();
             return;
           }
-          res.statusCode = 200;
-          res.setHeader('content-type', 'text/html; charset=utf-8');
-          res.setHeader('cache-control', 'no-store');
-          res.end(renderStageHtml());
+          try {
+            await serveStageHtml(req, res, `${stagePath}${req.url && req.url !== '/' ? req.url : ''}`);
+          } catch (err) {
+            sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+          }
         });
       }
 
@@ -538,10 +574,11 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         const method = (req.method ?? 'GET').toUpperCase();
 
         if (stageEnabled && stageSubpath && pathname === stageSubpath && (method === 'GET' || method === 'HEAD')) {
-          res.statusCode = 200;
-          res.setHeader('content-type', 'text/html; charset=utf-8');
-          res.setHeader('cache-control', 'no-store');
-          res.end(renderStageHtml());
+          try {
+            await serveStageHtml(req, res, `/__dotwork${rawUrl}`);
+          } catch (err) {
+            sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+          }
           return;
         }
 
@@ -734,17 +771,32 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         if (source === VIRTUAL_STAGE_ENTRY_ID || source === VIRTUAL_STAGE_BRIDGE_ID) {
           return source;
         }
+        if (source === '@dotwork/code-runtime' || source === '@dotwork/stage-protocol') {
+          return resolveDotworkStagePackage(source);
+        }
       }
       if (source.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
         return source;
       }
-      if (importer) {
-        const importerDir = path.dirname(importer.split('?')[0]!);
-        const [sourceClean, sourceQuery = ''] = source.split('?');
-        if (sourceClean!.endsWith('.pc')) {
-          const resolved = path.resolve(importerDir, sourceClean!);
+      const [sourceClean, sourceQuery = ''] = source.split('?');
+      if (sourceClean!.endsWith('.pc')) {
+        let resolved: string | null = null;
+        if (sourceClean!.startsWith('/@fs/')) {
+          resolved = `/${sourceClean!.slice('/@fs/'.length)}`;
+        } else if (sourceClean!.startsWith('/')) {
+          resolved = fs.existsSync(sourceClean!)
+            ? sourceClean!
+            : path.resolve(rootDir, sourceClean!.slice(1));
+        } else if (importer) {
+          const importerDir = path.dirname(importer.split('?')[0]!);
+          resolved = path.resolve(importerDir, sourceClean!);
+        }
+        if (resolved) {
           return sourceQuery ? `${resolved}?${sourceQuery}` : resolved;
         }
+      }
+      if (importer) {
+        const importerDir = path.dirname(importer.split('?')[0]!);
         if (source.endsWith('.pc.css')) {
           const absCss = path.resolve(importerDir, source);
           const absPc = absCss.slice(0, -'.css'.length);
@@ -859,8 +911,14 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       return { code: stamped, map: null };
     },
 
-    transformIndexHtml() {
+    transformIndexHtml(_html, ctx) {
       if (options.injectBar === false) return [];
+      const reqPath = ctx?.originalUrl ?? ctx?.path ?? '';
+      const configuredStagePath =
+        (typeof options.stage === 'object' && options.stage?.path?.trim()) || '/__dotwork/stage';
+      if (reqPath.startsWith(configuredStagePath)) {
+        return [];
+      }
       const devBridgeJs = `
 (function () {
   if (window.__dwDevBridgeInstalled) return;

@@ -152,6 +152,7 @@ Usage: dotwork-serve [options]
   --allow-host NAME Also answer requests whose Host or Origin is NAME (repeat for more).
   --poll-ms N       Check open boards, looks and the gallery for changes every N ms (default 300;
                     0 turns watching off).
+  -y, --yes         Approve & install encapsulated project dependencies non-interactively.
   -h, --help        This text.
 ";
 
@@ -175,6 +176,8 @@ pub struct ServerConfig {
     pub max_connections: usize,
     /// The built Studio web page directory, served at `/studio/`.
     pub studio_dir: Option<PathBuf>,
+    /// Approve and install encapsulated project dependencies non-interactively (`-y` / `--yes`).
+    pub auto_trust: bool,
 }
 
 impl Default for ServerConfig {
@@ -190,6 +193,7 @@ impl Default for ServerConfig {
             gallery_every: 5,
             max_connections: 256,
             studio_dir: None,
+            auto_trust: false,
         }
     }
 }
@@ -360,6 +364,7 @@ impl ServerConfig {
                 "--spices" => config.spices_dir = absolute(std::path::Path::new(&value("a folder")?)),
                 "--blob-root" => config.blob_root = absolute(std::path::Path::new(&value("a folder")?)),
                 "--studio" | "--ui-dir" => config.studio_dir = absolute(std::path::Path::new(&value("a folder")?)),
+                "--yes" | "-y" => config.auto_trust = true,
                 "--allow-remote" => config.allow_remote = true,
                 "--allow-host" => config.allowed_hosts.push(value("a host name")?.to_ascii_lowercase()),
                 "--poll-ms" => {
