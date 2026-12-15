@@ -171,6 +171,7 @@ import {
   selectActiveProject,
   selectActiveScope,
   selectActiveVariantCombo,
+  selectCanUndo,
   selectEntityRows,
   selectMultiSelectedItems,
   selectNodeDisplayLabel,
@@ -423,8 +424,7 @@ function RightPanelChat(props: RightPanelProps) {
   const activePcPath = useDotwork((s) => s.session.activePcPath);
   const selectedEntityCount = useDotwork((s) => s.selection.entityIds.length);
   const isMultiSelect = selectedEntityCount > 1;
-  const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
-  const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
+  const canUndoEdit = useDotwork(selectCanUndo);
   const selectedDisplayLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
 
   if (!project || !scope) return null;
@@ -639,7 +639,7 @@ function RightPanelChat(props: RightPanelProps) {
       onClearSelectedLayer={() => send({ type: 'ui/entitySelected', entityId: null })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
       onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
-      canUndoEdit={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
+      canUndoEdit={canUndoEdit}
       onUndoEdit={() => send({ type: 'ui/historyUndone' })}
       resolveBlobUrl={props.resolveBlobUrl}
       onAnswerPrompt={(entryId, promptId, answer) =>
@@ -1166,6 +1166,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       previewEnv={previewEnv}
       instanceComponent={
         instanceComponent &&
+        !pcInspectedNode?.isExternal &&
         bareComponentName(instanceComponent.name) !== selectedComponentInterface?.name
           ? instanceComponent
           : null
@@ -1674,6 +1675,12 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
     tokenSuggestions: pcTokenSuggestions,
     isReadOnly: pcStyleIsReadOnly,
     isFallbackPreview: pcIsFallbackPreview,
+    externalInfo: activePcNode?.isExternal
+      ? {
+          source: activePcNode.externalSource || activePcNode.componentFile || 'External library',
+          editableStyleGroups: activePcNode.editableStyleGroups ?? [],
+        }
+      : null,
     slotInfo: pcSlotInfo,
     textValue: pcInspectedNode?.kind === 'text' && hasStructuredStyleSections ? null : pcTextValue,
     warnings: [],
@@ -1840,6 +1847,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       : undefined,
     onSetPseudoStyleDecl:
       props.onPcLayerMutate &&
+      !activePcNode?.isExternal &&
       (props.engineRegistry?.get(project?.targetId ?? pcInterface?.target ?? '')?.capabilities
         .supportsComputedProps ??
         getEngineCapabilities(project?.targetId ?? pcInterface?.target)?.supportsComputedProps ??
@@ -1859,6 +1867,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
         : undefined,
     onRemovePseudoStyleDecl:
       props.onPcLayerMutate &&
+      !activePcNode?.isExternal &&
       (props.engineRegistry?.get(project?.targetId ?? pcInterface?.target ?? '')?.capabilities
         .supportsComputedProps ??
         getEngineCapabilities(project?.targetId ?? pcInterface?.target)?.supportsComputedProps ??
@@ -1875,33 +1884,35 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
               `Remove ${pseudo} ${property}`,
             )
         : undefined,
-    onSetGlobalStyleDecl: props.onPcLayerMutate
-      ? (nodeId: string, globalTarget: string, property: string, rawValue: string) =>
-          props.onPcLayerMutate!(
-            {
-              op: 'setNodeGlobalStyleDecl',
-              nodeId,
-              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
-              globalTarget,
-              property,
-              value: parseRawToPcExpr(rawValue),
-            },
-            `Set global "${globalTarget}" ${property}`,
-          )
-      : undefined,
-    onRemoveGlobalStyleDecl: props.onPcLayerMutate
-      ? (nodeId: string, globalTarget: string, property: string) =>
-          props.onPcLayerMutate!(
-            {
-              op: 'removeNodeGlobalStyleDecl',
-              nodeId,
-              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
-              globalTarget,
-              property,
-            },
-            `Remove global "${globalTarget}" ${property}`,
-          )
-      : undefined,
+    onSetGlobalStyleDecl:
+      props.onPcLayerMutate && !activePcNode?.isExternal
+        ? (nodeId: string, globalTarget: string, property: string, rawValue: string) =>
+            props.onPcLayerMutate!(
+              {
+                op: 'setNodeGlobalStyleDecl',
+                nodeId,
+                ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                globalTarget,
+                property,
+                value: parseRawToPcExpr(rawValue),
+              },
+              `Set global "${globalTarget}" ${property}`,
+            )
+        : undefined,
+    onRemoveGlobalStyleDecl:
+      props.onPcLayerMutate && !activePcNode?.isExternal
+        ? (nodeId: string, globalTarget: string, property: string) =>
+            props.onPcLayerMutate!(
+              {
+                op: 'removeNodeGlobalStyleDecl',
+                nodeId,
+                ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                globalTarget,
+                property,
+              },
+              `Remove global "${globalTarget}" ${property}`,
+            )
+        : undefined,
     onSetAttr: props.onPcLayerMutate
       ? (elementId: string, arg: string, rawValue: string) =>
           props.onPcLayerMutate!(

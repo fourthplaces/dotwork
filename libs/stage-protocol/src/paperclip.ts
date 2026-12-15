@@ -460,6 +460,12 @@ export interface PcInspectedNode {
   revision: number;
   isReadOnly?: boolean;
   isFallbackPreview?: boolean;
+  /** True when this node is backed by an external declaration-only component (`render: None` + `script(...)`). */
+  isExternal?: boolean;
+  /** External package/module specifier (`script(src: "...")`) owning this component's visual internals. */
+  externalSource?: string | null;
+  /** Allowed wrapper style groups declared via `@editableStyleGroups(...)` (empty means unrestricted). */
+  editableStyleGroups?: string[];
   ownerInstanceVirtId?: string | null;
   ownerInstanceSourceId?: string | null;
   componentRef?: string | null;
@@ -816,6 +822,8 @@ export interface PcLayerNode {
   isCycle?: boolean;
   inComponent?: boolean;
   hasScript?: boolean;
+  /** True when backed by an external declaration-only component (`render: None` + `script(...)`). */
+  isExternal?: boolean;
   isPublic?: boolean;
   /** True when this component's root element is declared with `ElementRole::Document` in its target schema. */
   isDocumentRoot?: boolean;

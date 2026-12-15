@@ -537,6 +537,7 @@ function projectNodes(
       isCycle: Boolean(node.isCycle),
       inComponent: Boolean(node.inComponent),
       hasScript: Boolean(node.hasScript),
+      isExternal: Boolean(node.isExternal),
       isPublic: Boolean(node.isPublic),
       color: matched?.color ?? null,
       indent: startIndent,

@@ -220,6 +220,7 @@ export function LayerMenus(props: LayerMenusProps) {
             ) : null}
 
             {(contextMenu.layer.kind === 'instance' || contextMenu.layer.kind === 'component') &&
+            !contextMenu.layer.isExternal &&
             contextMenu.layer.componentSourceId &&
             contextMenu.layer.componentRef ? (
               <MenuRow
@@ -243,6 +244,7 @@ export function LayerMenus(props: LayerMenusProps) {
             ) : null}
 
             {contextMenu.layer.kind === 'instance' &&
+            !contextMenu.layer.isExternal &&
             contextMenu.layer.sourceId &&
             actions.onDetachInstance ? (
               <MenuRow

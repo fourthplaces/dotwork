@@ -270,13 +270,49 @@ function compilePrimitiveToControls(args: {
     ];
   }
 
+  const formatTextPropValue = (v: unknown): string => {
+    if (v === null || v === undefined) return '';
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
+    if (typeof v === 'object') {
+      const obj = v as Record<string, unknown>;
+      if (obj.kind === 'icon') {
+        const ref =
+          (typeof obj.react === 'string' && obj.react) ||
+          (typeof obj.name === 'string' && obj.name) ||
+          (typeof obj.symbol === 'string' && obj.symbol) ||
+          '';
+        if (ref) {
+          const hashIdx = ref.lastIndexOf('#');
+          return hashIdx >= 0 ? ref.slice(hashIdx + 1) : ref;
+        }
+      }
+      if (typeof obj.kind === 'string') {
+        const named = Object.entries(obj)
+          .filter(([k]) => k !== 'kind')
+          .map(([k, val]) => `${k}: ${formatTextPropValue(val)}`);
+        return `${obj.kind}(${named.join(', ')})`;
+      }
+      try {
+        return JSON.stringify(v);
+      } catch {
+        return '';
+      }
+    }
+    return String(v);
+  };
+
   return [
     {
       kind: 'text',
       id,
       label,
-      value: rawVal == null ? '' : String(rawVal),
-      placeholder: primitive === 'asset' ? 'asset("...")' : undefined,
+      value: formatTextPropValue(rawVal),
+      placeholder:
+        ctrlOverride === 'icon'
+          ? 'Icon symbol'
+          : primitive === 'asset'
+            ? 'asset("...")'
+            : undefined,
       rowGroup,
       provenance,
     },

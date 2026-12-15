@@ -361,3 +361,85 @@ public component LayerRow {
     assert!(!recovered2);
     assert_eq!(doc2.components[0].name, "LayerRow");
 }
+
+#[test]
+fn nested_same_component_caller_children_not_truncated_and_external_metadata_preserved() {
+    let mut loader = MemoryFileLoader::default();
+    loader.files.insert(
+        "prism.pc".to_string(),
+        r#"
+target html
+/** Flex layout @editableStyleGroups("layout", "spacing", "sizing") */
+public component Stack {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Stack", styleMode: "wrapper")
+  prop direction?: "row" | "column" = "column"
+  prop children?: slot
+}
+/** Surface card @editableStyleGroups("layout", "spacing", "sizing") */
+public component Card {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Card", styleMode: "wrapper")
+  prop children?: slot
+}
+/** Action button @editableStyleGroups("layout", "spacing", "sizing") */
+public component Button {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Button", styleMode: "wrapper")
+  prop label: string
+}
+"#
+        .to_string(),
+    );
+    loader.files.insert(
+        "KitchenSink.pc".to_string(),
+        r#"
+target html
+import "./prism.pc" as prism
+
+public component KitchenSink {
+  render div root {
+    prism.Stack outerStack(direction: "column") {
+      prism.Card card {
+        prism.Stack innerStack(direction: "row") {
+          prism.Button btnPrimary(label: "Primary")
+        }
+      }
+    }
+  }
+}
+"#
+        .to_string(),
+    );
+
+    let graph = PcGraph::load("KitchenSink.pc", &loader).expect("load graph");
+    let tree = project_layer_tree(&graph);
+
+    fn find_by_label<'a>(nodes: &'a [paperclip::PcLayerNode], label: &str) -> Option<&'a paperclip::PcLayerNode> {
+        for n in nodes {
+            if n.label == label {
+                return Some(n);
+            }
+            if let Some(hit) = find_by_label(&n.children, label) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    let inner_stack = find_by_label(&tree.nodes, "innerStack").expect("innerStack in pcTree");
+    assert!(!inner_stack.is_cycle, "caller-nested Stack must not trip CycleStack");
+    assert!(inner_stack.is_external);
+
+    let btn = find_by_label(&tree.nodes, "btnPrimary").expect("btnPrimary inside nested Stack must be in pcTree");
+    assert!(btn.is_external);
+    assert!(!btn.is_cycle);
+
+    let inspected =
+        paperclip::inspect_node(&graph, &btn.virt_id, &std::collections::BTreeSet::new())
+            .expect("inspect btnPrimary");
+    assert!(inspected.is_external);
+    assert_eq!(inspected.external_source.as_deref(), Some("@fourthplaces/prism-ui"));
+    assert_eq!(
+        inspected.editable_style_groups,
+        vec!["layout".to_string(), "spacing".to_string(), "sizing".to_string()]
+    );
+    assert!(!inspected.is_read_only);
+}

@@ -123,6 +123,11 @@ export type PcPropertiesPanelProps = {
   tokenSuggestions?: string[];
   isReadOnly?: boolean;
   isFallbackPreview?: boolean;
+  /** Present when this node is backed by an external declaration-only component (e.g. `@fourthplaces/prism-ui`). */
+  externalInfo?: {
+    source: string;
+    editableStyleGroups?: string[];
+  } | null;
   slotInfo?: PcInspectorSlotInfo | null;
   textValue?: string | null;
   warnings?: PcInspectorWarningItem[];
@@ -387,6 +392,7 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
     tokenSuggestions = [],
     isReadOnly = false,
     isFallbackPreview = false,
+    externalInfo = null,
     slotInfo = null,
     textValue = null,
     warnings = [],
@@ -521,6 +527,31 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
             <option key={tok} value={tok} />
           ))}
         </datalist>
+      ) : null}
+
+      {/* External Library Component Editability Notice (self-hosted in right-panel.pc) */}
+      {externalInfo ? (
+        <InspectorNoticeCard
+          tone="neutral"
+          root={{ 'data-testid': 'pc-external-banner' }}
+          title={externalInfo.source}
+          badge={<BadgePill>External</BadgePill>}
+          body={
+            showDesign && !showProperties ? (
+              <div>
+                {externalInfo.editableStyleGroups && externalInfo.editableStyleGroups.length > 0
+                  ? `Editable wrapper styles: ${externalInfo.editableStyleGroups.join(', ')}. Visual styles, pseudo-states, and component internals are managed by ${externalInfo.source} (non-editable).`
+                  : `Component internals are managed by ${externalInfo.source} (non-editable).`}
+              </div>
+            ) : (
+              <div>
+                {isReadOnly
+                  ? `Declaration stub for ${externalInfo.source}. Internals are managed by the library and cannot be edited here.`
+                  : `Props, slots, rename, and delete are editable. Visual internals are managed by ${externalInfo.source} (non-editable).`}
+              </div>
+            )
+          }
+        />
       ) : null}
 
       {/* Slot Context & Copy-on-Write Fallback Banner (self-hosted in right-panel.pc) */}

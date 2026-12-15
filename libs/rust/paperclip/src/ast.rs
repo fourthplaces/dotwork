@@ -150,6 +150,30 @@ impl DocComment {
             .map(str::to_string)
     }
 
+    pub fn string_list_annotation(&self, name: &str) -> Vec<String> {
+        let Some(ann) = self.annotation(name) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for arg in &ann.args {
+            match &arg.value {
+                Expr::List(items) => {
+                    for item in items {
+                        if let Some(s) = item.as_str_like() {
+                            out.push(s.to_string());
+                        }
+                    }
+                }
+                other => {
+                    if let Some(s) = other.as_str_like() {
+                        out.push(s.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn bool_annotation(&self, name: &str) -> Option<bool> {
         self.annotation(name).map(|a| {
             a.args
@@ -1268,6 +1292,32 @@ impl ComponentDecl {
             }
         }
         out
+    }
+
+    /// True when this component is a declaration-only external component (`script(...)` with no `.pc` `render` body).
+    pub fn is_external(&self) -> bool {
+        self.render.is_none() && !self.scripts.is_empty()
+    }
+
+    /// Primary external package/module specifier (`script(src: "...")`) for an external component.
+    pub fn external_source(&self) -> Option<&str> {
+        if !self.is_external() {
+            return None;
+        }
+        self.scripts.iter().find_map(|s| {
+            s.args
+                .iter()
+                .find(|(k, _)| k == "src")
+                .and_then(|(_, v)| v.as_str_like())
+        })
+    }
+
+    /// Allowed wrapper style groups declared via `@editableStyleGroups("layout", "spacing", "sizing")`.
+    pub fn editable_style_groups(&self) -> Vec<String> {
+        self.doc
+            .as_ref()
+            .map(|d| d.string_list_annotation("editableStyleGroups"))
+            .unwrap_or_default()
     }
 }
 

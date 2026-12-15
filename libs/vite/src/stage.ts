@@ -314,8 +314,16 @@ function DotworkStageApp() {
       bridge.notifyUpdated('hot');
     };
     window.addEventListener('dotwork:hmr-settled', onHmrSettled);
+    const hot = (import.meta as unknown as {
+      hot?: {
+        on?: (event: string, cb: () => void) => void;
+        off?: (event: string, cb: () => void) => void;
+      };
+    }).hot;
+    hot?.on?.('dotwork:hmr-settled', onHmrSettled);
     return () => {
       window.removeEventListener('dotwork:hmr-settled', onHmrSettled);
+      hot?.off?.('dotwork:hmr-settled', onHmrSettled);
       bridge.dispose();
       bridgeRef.current = null;
     };

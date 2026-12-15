@@ -506,6 +506,12 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
     if (typeof document !== 'undefined' && document.body) {
       document.body.setAttribute('data-dw-stage-mode', mode);
       syncDesignShieldStyle(document, mode === 'design');
+      if (mode === 'design') {
+        const active = document.activeElement as { blur?: () => void } | null;
+        if (active && active !== document.body && typeof active.blur === 'function') {
+          active.blur();
+        }
+      }
     }
     options.onModeChange?.(mode);
     scheduleRects();
@@ -516,6 +522,17 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
     if (disposed || mode !== 'design') return;
     ev.preventDefault();
     ev.stopPropagation();
+  };
+
+  // In Design mode, never allow mounted overlays (e.g. React Aria FocusScope / autoFocus Dialogs
+  // opened via @reveal) to steal keyboard focus from Dotwork Studio's parent window.
+  const blockDesignFocus = (ev: Event) => {
+    if (disposed || mode !== 'design') return;
+    ev.stopPropagation();
+    const target = ev.target as { blur?: () => void } | null;
+    if (target && typeof target.blur === 'function') {
+      target.blur();
+    }
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
@@ -619,6 +636,7 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
     document.addEventListener('mousedown', blockDesignInteraction, captureOpts);
     document.addEventListener('pointerdown', blockDesignInteraction, captureOpts);
     document.addEventListener('submit', blockDesignInteraction, captureOpts);
+    document.addEventListener('focusin', blockDesignFocus, captureOpts);
     document.addEventListener('keydown', onKeyDown, captureOpts);
 
     if (document.body) {
@@ -688,6 +706,7 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
         document.removeEventListener('mousedown', blockDesignInteraction, captureOpts);
         document.removeEventListener('pointerdown', blockDesignInteraction, captureOpts);
         document.removeEventListener('submit', blockDesignInteraction, captureOpts);
+        document.removeEventListener('focusin', blockDesignFocus, captureOpts);
         document.removeEventListener('keydown', onKeyDown, captureOpts);
         syncDesignShieldStyle(document, false);
       }

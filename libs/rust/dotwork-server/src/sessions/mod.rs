@@ -1868,59 +1868,7 @@ impl SessionStore {
             }
         }
 
-        let managed_web_stage = if let Some(ref root) = project_root {
-            let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-            let existing = self
-                .managed_web_stages
-                .lock()
-                .get(&canon_root)
-                .and_then(|w| w.upgrade());
-            if let Some(stage) = existing {
-                Some(stage)
-            } else {
-                // Re-entrancy guard: Vite's own `configureServer` calls `POST /api/dotwork/sessions`
-                // while we are waiting for Vite to bind its port. Never recursively spawn a second Vite!
-                let should_spawn = self.spawning_web_stages.lock().insert(canon_root.clone());
-                if !should_spawn {
-                    None
-                } else {
-                    struct SpawnGuard<'a> {
-                        set: &'a Mutex<std::collections::HashSet<PathBuf>>,
-                        key: PathBuf,
-                    }
-                    impl Drop for SpawnGuard<'_> {
-                        fn drop(&mut self) {
-                            self.set.lock().remove(&self.key);
-                        }
-                    }
-                    let _guard = SpawnGuard {
-                        set: &self.spawning_web_stages,
-                        key: canon_root.clone(),
-                    };
-                    let prep_opts = dotwork_paperclip::env::PrepareOptions::from_cli(
-                        self.auto_trust.load(Ordering::Relaxed),
-                        false,
-                    );
-                    let http_base = self.http_base.read().clone();
-                    if let Some(stage) = dotwork_paperclip::env::spawn_managed_web_stage(
-                        &canon_root,
-                        &prep_opts,
-                        http_base.as_deref(),
-                    )? {
-                        let arc = Arc::new(stage);
-                        self.managed_web_stages
-                            .lock()
-                            .insert(canon_root, Arc::downgrade(&arc));
-                        Some(arc)
-                    } else {
-                        None
-                    }
-                }
-            }
-        } else {
-            None
-        };
-
+        let stage_project_root = project_root.clone();
         let mut session = Session {
             id: id.clone(),
             title,
@@ -1959,7 +1907,7 @@ impl SessionStore {
             durable_log: std::collections::VecDeque::new(),
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),
-            managed_web_stage,
+            managed_web_stage: None,
             last_style_id: None,
         };
         session.last_git_head = read_git_head_for_path(
@@ -1982,8 +1930,81 @@ impl SessionStore {
         }
         let initial_meta = session.capture_meta();
         session.workspace.set_meta_silent(initial_meta);
-        let snap = session.snapshot_json();
+        // Register the session BEFORE spawning a managed web stage so Vite's `configureServer`
+        // can attach directly to `DOTWORK_SESSION_ID` instead of opening a duplicate session!
         self.sessions.write().insert(id.clone(), session);
+
+        let managed_web_stage_res: Result<Option<Arc<dotwork_paperclip::env::ManagedWebStage>>, String> =
+            if let Some(ref root) = stage_project_root {
+                let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+                let existing = self
+                    .managed_web_stages
+                    .lock()
+                    .get(&canon_root)
+                    .and_then(|w| w.upgrade());
+                if let Some(stage) = existing {
+                    Ok(Some(stage))
+                } else {
+                    let should_spawn = self.spawning_web_stages.lock().insert(canon_root.clone());
+                    if !should_spawn {
+                        Ok(None)
+                    } else {
+                        struct SpawnGuard<'a> {
+                            set: &'a Mutex<std::collections::HashSet<PathBuf>>,
+                            key: PathBuf,
+                        }
+                        impl Drop for SpawnGuard<'_> {
+                            fn drop(&mut self) {
+                                self.set.lock().remove(&self.key);
+                            }
+                        }
+                        let _guard = SpawnGuard {
+                            set: &self.spawning_web_stages,
+                            key: canon_root.clone(),
+                        };
+                        let prep_opts = dotwork_paperclip::env::PrepareOptions::from_cli(
+                            self.auto_trust.load(Ordering::Relaxed),
+                            false,
+                        );
+                        let http_base = self.http_base.read().clone();
+                        match dotwork_paperclip::env::spawn_managed_web_stage(
+                            &canon_root,
+                            &prep_opts,
+                            http_base.as_deref(),
+                            Some(&id),
+                        ) {
+                            Ok(Some(stage)) => {
+                                let arc = Arc::new(stage);
+                                self.managed_web_stages
+                                    .lock()
+                                    .insert(canon_root, Arc::downgrade(&arc));
+                                Ok(Some(arc))
+                            }
+                            Ok(None) => Ok(None),
+                            Err(err) => Err(err),
+                        }
+                    }
+                }
+            } else {
+                Ok(None)
+            };
+
+        let managed_web_stage = match managed_web_stage_res {
+            Ok(stage) => stage,
+            Err(err) => {
+                self.sessions.write().remove(&id);
+                return Err(err);
+            }
+        };
+
+        let snap = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(&id)
+                .ok_or_else(|| format!("Session \"{id}\" disappeared during initialization."))?;
+            s.managed_web_stage = managed_web_stage;
+            s.snapshot_json()
+        };
         self.emit(&id, "session_opened", 1, json!({ "sessionId": id }));
         Ok((id, 1, snap))
     }

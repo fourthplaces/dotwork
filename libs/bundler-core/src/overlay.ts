@@ -298,6 +298,51 @@ export class DraftOverlayController {
               }
               const evType = (parsed.eventType as string | undefined) ?? currentEvent;
               if (
+                evType === 'reconcile_committed' ||
+                evType === 'pc_updated' ||
+                evType === 'pc_files_changed'
+              ) {
+                const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
+                const rawPaths: string[] = [];
+                for (const key of ['changedFiles', 'affectedFiles', 'changedPaths']) {
+                  const arr = payload[key];
+                  if (Array.isArray(arr)) {
+                    for (const item of arr) {
+                      if (typeof item === 'string' && item.trim()) rawPaths.push(item.trim());
+                    }
+                  }
+                }
+                for (const key of ['path', 'file', 'entry']) {
+                  const val = payload[key];
+                  if (typeof val === 'string' && val.trim()) rawPaths.push(val.trim());
+                }
+                const normalizedPaths = Array.from(
+                  new Set(
+                    rawPaths.map((p) => {
+                      const clean = p.replace(/^\/+/, '');
+                      return clean.endsWith('.pc') && !clean.startsWith('pc/')
+                        ? `pc/${clean}`
+                        : clean;
+                    }),
+                  ),
+                );
+                if (normalizedPaths.length === 0 && evType === 'reconcile_committed') {
+                  continue;
+                }
+                this.compileCache.clear();
+                await this.refreshManifest().catch(() => {});
+                this.notify({
+                  kind: 'draft_updated',
+                  treeSha256: this.effectiveTreeSha(),
+                  mode: this.mode,
+                  changedPaths:
+                    normalizedPaths.length > 0
+                      ? normalizedPaths
+                      : (this.manifest?.pcFiles ?? []).map((p) =>
+                          p.startsWith('pc/') ? p : `pc/${p}`,
+                        ),
+                });
+              } else if (
                 evType === 'live_draft_updated' ||
                 evType === 'live_draft_saved' ||
                 evType === 'live_draft_discarded'

@@ -85,6 +85,9 @@ pub struct PcLayerNode {
     /// True when a Component declares a `script(...)` attachment.
     #[serde(default)]
     pub has_script: bool,
+    /// True when this component or instance is backed by an external declaration-only component (`render: None` + `script(...)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_external: bool,
     /// True when a Component is exported (`public component`).
     #[serde(default)]
     pub is_public: bool,
@@ -281,6 +284,7 @@ fn project_component(
         warnings,
         in_component: false,
         has_script: !comp.scripts.is_empty(),
+        is_external: comp.is_external(),
         is_public: comp.is_public,
         is_document_root: false,
         children,
@@ -335,6 +339,7 @@ fn project_child(
                 warnings: Vec::new(),
                 in_component,
                 has_script: false,
+                is_external: false,
                 is_public: false,
         is_document_root: false,
                 children: Vec::new(),
@@ -361,6 +366,7 @@ fn project_child(
             warnings: Vec::new(),
             in_component,
             has_script: false,
+            is_external: false,
             is_public: false,
         is_document_root: false,
             children: children
@@ -401,6 +407,7 @@ fn project_child(
             warnings: Vec::new(),
             in_component,
             has_script: false,
+            is_external: false,
             is_public: false,
         is_document_root: false,
             children: children
@@ -473,6 +480,7 @@ fn project_element(
             warnings,
             in_component,
             has_script: false,
+            is_external: target_comp.is_external(),
             is_public: false,
         is_document_root: false,
             children,
@@ -544,6 +552,7 @@ fn project_element(
         warnings: Vec::new(),
         in_component,
         has_script: false,
+        is_external: false,
         is_public: false,
         is_document_root: false,
         children: el
@@ -587,15 +596,16 @@ fn project_instance_children(
     scene_counter: &mut usize,
     cycles: &mut CycleStack,
 ) -> (Vec<PcLayerNode>, Vec<SlotFillWarning>, bool) {
-    if !cycles.enter(def_file, &def_comp.name) {
-        return (Vec::new(), Vec::new(), true);
-    }
-
     let partition = partition_instance_slots(instance, def_comp, caller_stack);
     let owner_virt = partition.owner_instance_virt_id;
     let inner_stack = partition.inner_instance_stack;
     let warnings = partition.warnings;
 
+    // Caller-authored children (`instance.children` / `SlotState::Filled`) live in the finite
+    // caller AST — NEVER guard them with `cycles.enter(def_file, def_comp.name)` or nested
+    // container calls like `Stack { Card { Stack { Button } } }` would falsely trip cycle guards!
+    // Match `inspect.rs` 1:1 by entering `CycleStack` strictly when expanding `def_comp`'s own
+    // `SlotState::Fallback` children.
     if partition.slots.is_empty() {
         let out = instance
             .children
@@ -614,11 +624,11 @@ fn project_instance_children(
                 )
             })
             .collect();
-        cycles.exit();
         return (out, warnings, false);
     }
 
     let mut out = Vec::with_capacity(partition.slots.len() + partition.unmatched.len());
+    let mut any_cycle = false;
 
     for slot in partition.slots {
         let children = match slot.state {
@@ -639,23 +649,32 @@ fn project_instance_children(
                     )
                 })
                 .collect(),
-            SlotState::Fallback => slot
-                .fallback_children
-                .iter()
-                .map(|c| {
-                    project_child(
-                        graph,
-                        def_file,
-                        c,
-                        schemas,
-                        &inner_stack,
-                        false,
-                        true,
-                        scene_counter,
-                        cycles,
-                    )
-                })
-                .collect(),
+            SlotState::Fallback => {
+                if cycles.enter(def_file, &def_comp.name) {
+                    let fb = slot
+                        .fallback_children
+                        .iter()
+                        .map(|c| {
+                            project_child(
+                                graph,
+                                def_file,
+                                c,
+                                schemas,
+                                &inner_stack,
+                                false,
+                                true,
+                                scene_counter,
+                                cycles,
+                            )
+                        })
+                        .collect();
+                    cycles.exit();
+                    fb
+                } else {
+                    any_cycle = true;
+                    Vec::new()
+                }
+            }
             SlotState::Empty | SlotState::Unrendered => Vec::new(),
         };
 
@@ -682,6 +701,7 @@ fn project_instance_children(
             warnings: Vec::new(),
             in_component,
             has_script: false,
+            is_external: false,
             is_public: false,
         is_document_root: false,
             children,
@@ -726,6 +746,7 @@ fn project_instance_children(
                     warnings: Vec::new(),
                     in_component,
                     has_script: false,
+                    is_external: false,
                     is_public: false,
         is_document_root: false,
                     children: projected,
@@ -749,8 +770,7 @@ fn project_instance_children(
         }
     }
 
-    cycles.exit();
-    (out, warnings, false)
+    (out, warnings, any_cycle)
 }
 
 fn format_text_preview(expr: &Expr) -> String {

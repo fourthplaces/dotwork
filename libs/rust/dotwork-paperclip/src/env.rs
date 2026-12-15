@@ -1045,6 +1045,7 @@ pub fn spawn_managed_web_stage(
     project_root: &Path,
     opts: &PrepareOptions,
     server_url: Option<&str>,
+    session_id: Option<&str>,
 ) -> Result<Option<ManagedWebStage>, String> {
     let report = prepare_project_env(project_root, opts)?;
     let Some(web_unit) = report
@@ -1088,6 +1089,9 @@ pub fn spawn_managed_web_stage(
         .stderr(Stdio::inherit());
     if let Some(url) = server_url {
         cmd.env("DOTWORK_SERVER_URL", url);
+    }
+    if let Some(sid) = session_id {
+        cmd.env("DOTWORK_SESSION_ID", sid);
     }
     if let Some(plugin_path) = locate_bundled_vite_plugin() {
         cmd.env("DOTWORK_VITE_PLUGIN", plugin_path);

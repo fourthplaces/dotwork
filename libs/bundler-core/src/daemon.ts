@@ -218,6 +218,48 @@ async function openOrAttachSession(
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (token) headers.authorization = `Bearer ${token}`;
 
+  // 1. When spawned as a managed stage by `dotwork-serve`, attach directly to the owning session
+  //    so Studio mutations (`reconcile_committed` / `pc_updated`) stream straight to Vite HMR.
+  const explicitSessionId = process.env.DOTWORK_SESSION_ID?.trim();
+  if (explicitSessionId) {
+    return explicitSessionId;
+  }
+
+  // 2. For standalone dev servers talking to an existing `dotwork-serve`, reuse an already-open
+  //    session for the exact same canonical project root instead of spawning a disconnected twin.
+  try {
+    const canonTarget = fs.existsSync(projectRoot)
+      ? fs.realpathSync(projectRoot)
+      : path.resolve(projectRoot);
+    const listRes = await fetch(`${base}/api/dotwork/sessions`, {
+      headers,
+      signal: AbortSignal.timeout(1500),
+    });
+    if (listRes.ok) {
+      const listData = (await listRes.json()) as {
+        sessions?: Array<{
+          sessionId?: string;
+          id?: string;
+          sourcePath?: string | null;
+          projectRoot?: string | null;
+        }>;
+      };
+      for (const s of listData.sessions ?? []) {
+        const sid = s.sessionId ?? s.id;
+        const candidatePath = s.projectRoot ?? s.sourcePath;
+        if (!sid || !candidatePath) continue;
+        const canonCandidate = fs.existsSync(candidatePath)
+          ? fs.realpathSync(candidatePath)
+          : path.resolve(candidatePath);
+        if (canonCandidate === canonTarget) {
+          return sid;
+        }
+      }
+    }
+  } catch {
+    // Fall through to opening a fresh session.
+  }
+
   const res = await fetch(`${base}/api/dotwork/sessions`, {
     method: 'POST',
     headers,

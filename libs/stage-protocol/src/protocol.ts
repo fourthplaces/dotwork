@@ -178,6 +178,8 @@ export type LayerNode = {
   inComponent?: boolean;
   /** True when a Component attaches a `script(...)`. */
   hasScript?: boolean;
+  /** True when this component or instance is backed by an external declaration-only component (`render: None`). */
+  isExternal?: boolean;
   /** True when a Component is exported (`public component`). */
   isPublic?: boolean;
   color?: string | null;
