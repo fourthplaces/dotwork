@@ -39,7 +39,7 @@ export type SceneOpTransform =
  * What a pending transform edits:
  * - a scene hold (`at`, `size`, `depth`, `dots`, `brush`, `as`, `palette`, `visible`, `delete`),
  * - a Book-level backplate (`backplateSize` shorthand or `backplate` patch),
- * - the root `Book(look: ...)` preset and/or `Book { style { ... } }` look knobs, or
+ * - the root `Book { style { ... } }` surface knobs (`bookStyle` / `resetBookStyle`), or
  * - a Book `Scene` list mutation (`sceneOp`).
  */
 export type TransformTarget =
@@ -47,7 +47,6 @@ export type TransformTarget =
       hold: HoldTransform;
       backplateSize?: never;
       backplate?: never;
-      bookLook?: never;
       bookStyle?: never;
       resetBookStyle?: never;
       sceneOp?: never;
@@ -56,7 +55,6 @@ export type TransformTarget =
       backplateSize: number;
       hold?: never;
       backplate?: never;
-      bookLook?: never;
       bookStyle?: never;
       resetBookStyle?: never;
       sceneOp?: never;
@@ -65,13 +63,11 @@ export type TransformTarget =
       backplate: BackplateTransform;
       hold?: never;
       backplateSize?: never;
-      bookLook?: never;
       bookStyle?: never;
       resetBookStyle?: never;
       sceneOp?: never;
     }
   | {
-      bookLook?: string;
       bookStyle?: Record<string, unknown>;
       resetBookStyle?: boolean;
       hold?: never;
@@ -84,7 +80,6 @@ export type TransformTarget =
       hold?: never;
       backplateSize?: never;
       backplate?: never;
-      bookLook?: never;
       bookStyle?: never;
       resetBookStyle?: never;
     };
@@ -112,7 +107,6 @@ export type BrushworkTransformParams =
       visible?: boolean;
       delete?: true;
       backplateId?: never;
-      bookLook?: never;
       bookStyle?: never;
       resetBookStyle?: never;
       sceneOp?: never;
@@ -127,14 +121,12 @@ export type BrushworkTransformParams =
       scene?: never;
       holdId?: never;
       at?: never;
-      bookLook?: never;
       bookStyle?: never;
       resetBookStyle?: never;
       sceneOp?: never;
     }
   | {
       path: string;
-      bookLook?: string;
       bookStyle?: Record<string, unknown>;
       resetBookStyle?: boolean;
       scene?: never;
@@ -158,7 +150,6 @@ export type BrushworkTransformParams =
       depth?: never;
       visible?: never;
       delete?: never;
-      bookLook?: never;
       bookStyle?: never;
       resetBookStyle?: never;
     };
@@ -385,27 +376,22 @@ export function applyHoldTransformPreviews(
     if (entry.sceneOp) {
       continue;
     }
-    if (entry.bookLook !== undefined || entry.bookStyle !== undefined || entry.resetBookStyle) {
+    if (entry.bookStyle !== undefined || entry.resetBookStyle) {
       const baseLook = nextLook !== undefined ? nextLook : (book as { look?: unknown }).look;
       if (entry.resetBookStyle && !entry.bookStyle) {
-        nextLook = entry.bookLook ?? baseLook;
+        nextLook = null;
       } else {
         const merged: Record<string, unknown> =
           !entry.resetBookStyle && baseLook && typeof baseLook === 'object' && !Array.isArray(baseLook)
             ? { ...(baseLook as Record<string, unknown>) }
             : {};
-        if (entry.bookLook) {
-          merged.preset = entry.bookLook;
-        } else if (typeof baseLook === 'string' && !merged.preset) {
-          merged.preset = baseLook;
-        }
         if (entry.bookStyle) {
           for (const [k, v] of Object.entries(entry.bookStyle)) {
             if (v === null) delete merged[k];
             else merged[k] = v;
           }
         }
-        nextLook = Object.keys(merged).length > 0 ? merged : entry.bookLook;
+        nextLook = Object.keys(merged).length > 0 ? merged : null;
       }
       continue;
     }
@@ -471,13 +457,11 @@ export function buildBrushworkTransformParams(
   if (entry.sceneOp) {
     return { path, sceneOp: entry.sceneOp };
   }
-  if (entry.bookLook !== undefined || entry.bookStyle !== undefined || entry.resetBookStyle) {
-    const cleanLook = entry.bookLook?.trim();
+  if (entry.bookStyle !== undefined || entry.resetBookStyle) {
     const hasStyle = Boolean(entry.bookStyle && Object.keys(entry.bookStyle).length > 0);
-    if (!cleanLook && !hasStyle && !entry.resetBookStyle) return null;
+    if (!hasStyle && !entry.resetBookStyle) return null;
     return {
       path,
-      ...(cleanLook ? { bookLook: cleanLook } : {}),
       ...(hasStyle ? { bookStyle: entry.bookStyle } : {}),
       ...(entry.resetBookStyle ? { resetBookStyle: true } : {}),
     };

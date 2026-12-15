@@ -653,11 +653,11 @@ pub fn bundle_for_book(
     bundle.set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-gpu")]);
     let mut packed = PackedBundle::new(bundle);
     externalize_book_paintings(&mut packed)?;
-    // Fail closed at export time: inspect canonical `native_gaps` across backplates, procedural
-    // shapes, and `looks.json` features. Invalid/typo shapes always refuse export; known JS-only
-    // shapes/looks/image-only backplates honestly declare `brushwork-js` (so native players never
-    // silently drop planes or render ink/neon/watercolour wrong); zero-gap books validate strictly
-    // through `BrushworkEngine::from_book_with_assets` and declare `brushwork-gpu`.
+    // Fail closed at export time: inspect canonical `native_gaps` across the full book graph
+    // (backplates, shorthand/missing entities, inline `hold.is`, dangling paintings, unknown flows,
+    // procedural shapes, and legacy/JS-only look keys). Invalid/typo shapes always refuse export;
+    // any non-empty gap honestly declares `brushwork-js` (zero `Approximate` loopholes); zero-gap
+    // books validate strictly through `BrushworkEngine::from_book_with_assets` and declare `brushwork-gpu`.
     if let Some(ref packed_book) = packed.bundle.skin.book {
         let gaps = dotwork_brushwork::native_gaps(packed_book, |key| {
             packed.assets.get(key).map(Vec::as_slice)
@@ -682,7 +682,7 @@ pub fn bundle_for_book(
                 ))
             })?;
         }
-        if gaps.iter().any(|g| g.requires_js()) {
+        if !gaps.is_empty() {
             packed
                 .bundle
                 .set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-js")]);

@@ -21,7 +21,6 @@ export type CatalogEvent =
       branchId?: string;
       book: BookDocument;
       sceneIndex: number;
-      suggestedLook?: string | null;
     }
   | { type: 'catalog/bookLoadFailed'; projectId: string; said: string }
   | { type: 'catalog/thumbnailReady'; projectId: string; url: string };

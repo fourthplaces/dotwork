@@ -1195,7 +1195,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 state: machine.getState(),
                 dispatch: (ev) => machine.dispatch(ev),
                 sceneIndex: activeProject.sceneIndex ?? 0,
-                fallbackLook: activeProject.defaultLook || 'brushed',
                 syncHoldTransformRoute: true,
               });
               if (targetCaps?.surfaceKind === 'dom') {

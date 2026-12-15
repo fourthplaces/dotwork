@@ -680,6 +680,7 @@ for (const f of all) {
       ['transitionState', /kind:\s*['"]transitionState['"]/],
       ['bindDriver', /kind:\s*['"]bindDriver['"]/],
       ['clearDriverBindings', /kind:\s*['"]clearDriverBindings['"]/],
+      ['suggestedLook', /\bsuggestedLook\b/],
     ]) {
       if (re.test(f.code)) fail(19, f, `stage-protocol leaks target-specific type ${label} (belongs in its engine package)`);
     }

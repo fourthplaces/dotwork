@@ -1251,6 +1251,18 @@ export function createMainStageHost(
       activeBefore &&
       activeBefore.sceneIndex === (multiScene ? clampedScene : 0)
     ) {
+      if (nextStyle) {
+        styleBySceneKey.clear();
+        for (const s of surfaces.values()) {
+          s.style = cloneJson(nextStyle);
+          s.baseStyle = cloneJson(nextStyle);
+          s.undoStack = [];
+          s.redoStack = [];
+          applyStyleToSurface(s);
+          paintSurface(s);
+        }
+        emitActiveState();
+      }
       return;
     }
 
@@ -1389,6 +1401,7 @@ export function createMainStageHost(
               const remembered = styleBySceneKey.get(targetKey);
               if (remembered) {
                 s.style = cloneJson(remembered);
+                s.baseStyle = cloneJson(remembered);
               }
             }
           } else {
@@ -2419,6 +2432,7 @@ export function createMainStageHost(
         if (!slot) return;
         clearPreview(false);
         slot.style = cloneJson(cmd.style as RenderStyle);
+        slot.baseStyle = cloneJson(cmd.style as RenderStyle);
         rememberSceneStyle(slot);
         applyStyleToSurface(slot);
         paintSurface(slot);

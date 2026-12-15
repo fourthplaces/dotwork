@@ -324,7 +324,6 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         return {
           book: resolved,
           sceneIndex: proj.sceneIndex ?? 0,
-          suggestedLook: proj.defaultLook ?? 'brushed',
         };
       },
       getStageHost: () => refs.hostRef.current,

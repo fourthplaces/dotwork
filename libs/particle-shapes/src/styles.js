@@ -42,8 +42,6 @@
    It takes from: nothing.
    ============================================================ */
 
-import LOOKS_DATA from './looks.json' with { type: 'json' };
-
 const MARKS = {
   stroke: 0,
   soft: 1,
@@ -58,9 +56,21 @@ const BLENDS = { paint: 0, light: 1, ink: 2 };
 // (the marks that stand where the dot is, and are not drawn out along its way)
 const STANDING = ['soft', 'ring', 'tile', 'star'];
 
-// Single canonical source of Brushwork looks & knob defaults (also embedded by Rust `dotwork-brushwork`).
-const PLAIN = LOOKS_DATA.plain;
-const STYLES = LOOKS_DATA.presets;
+// Canonical Brushwork base paint surface defaults (legacy 32-preset filter table retired).
+const PLAIN = {
+  ...{ mark: 'stroke', blend: 'paint', ground: [11, 12, 15], wideBy: 1, vary: 0, snap: 0 },
+  ...{ strength: 1, vivid: 1, tone: 0, low: [0, 0, 0], high: [255, 255, 255], rainbow: 0 },
+  ...{ twinkle: 0, glow: 0, glowWide: 5, trail: 0 },
+  ...{ fat: 1, bristles: 6, dry: 0.5, grain: 1, dab: 0, big: 1, longest: 0 },
+  ...{ relief: 0, paper: 0, bend: 0, painterly: 0, brushScale: 1, framed: 0 },
+  ...{ accumulate: 0, depthBrush: 0, flowOrient: 0, pigmentMix: 0, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 },
+  ...{ darker: 0, smaller: 0, darkFrom: -1.1, darkOver: 3.5 }
+};
+
+const STYLES = {
+  painted: {},
+  brushed: { mark: 'brush', fat: 2.4, bristles: 6, dry: 0.7 }
+};
 
 const isColour = c =>
   Array.isArray(c) && c.length === 3 && c.every(v => Number.isFinite(v) && v >= 0 && v <= 255);

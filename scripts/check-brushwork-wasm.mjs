@@ -21,7 +21,7 @@ const WASM_PATH = path.join(PKG_DIR, 'brushwork_wasm_bg.wasm');
 const STAMP_PATH = path.join(PKG_DIR, '.source-hash');
 
 const INPUTS = [
-  'libs/particle-shapes/src/looks.json',
+  'libs/rust/Cargo.toml',
   'libs/rust/dotwork-runtime/Cargo.toml',
   'libs/rust/dotwork-runtime/src',
   'libs/rust/dotwork-brushwork/Cargo.toml',
@@ -46,6 +46,8 @@ function computeBrushworkLockClosure() {
     const nameMatch = /^name\s*=\s*"([^"]+)"/m.exec(block);
     const verMatch = /^version\s*=\s*"([^"]+)"/m.exec(block);
     if (!nameMatch || !verMatch) continue;
+    const sourceMatch = /^source\s*=\s*"([^"]+)"/m.exec(block);
+    const checksumMatch = /^checksum\s*=\s*"([^"]+)"/m.exec(block);
     const depsBlock = /^dependencies\s*=\s*\[([\s\S]*?)\]/m.exec(block);
     const deps = [];
     if (depsBlock) {
@@ -53,7 +55,13 @@ function computeBrushworkLockClosure() {
         deps.push(m[1]);
       }
     }
-    const entry = { name: nameMatch[1], version: verMatch[1], deps };
+    const entry = {
+      name: nameMatch[1],
+      version: verMatch[1],
+      source: sourceMatch?.[1] ?? '',
+      checksum: checksumMatch?.[1] ?? '',
+      deps,
+    };
     if (!byName.has(entry.name)) byName.set(entry.name, []);
     byName.get(entry.name).push(entry);
   }
@@ -65,7 +73,7 @@ function computeBrushworkLockClosure() {
     if (visited.has(name)) continue;
     visited.add(name);
     for (const pkg of byName.get(name) ?? []) {
-      lines.push(`${pkg.name}@${pkg.version}`);
+      lines.push(`${pkg.name}@${pkg.version}|${pkg.source}|${pkg.checksum}`);
       for (const dep of pkg.deps) {
         if (!visited.has(dep)) queue.push(dep);
       }

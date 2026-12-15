@@ -827,7 +827,7 @@ impl BrushworkEngine {
         let entity_count = entities.len();
 
         let resolved_look = resolve_book_look(
-            obj.get("look"),
+            obj.get("look").or_else(|| obj.get("style")),
             obj.get("transparent").and_then(Value::as_bool).unwrap_or(false),
         );
         let mut paint_style_params = resolved_look.paint_style_params;

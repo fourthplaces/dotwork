@@ -106,12 +106,24 @@ export function viewBrushworkInstances(engine: WasmBrushworkEngine, instanceCoun
 }
 
 export interface BrushworkNativeGap {
-  kind: 'uncoveredBackplate' | 'unsupportedShape' | 'unsupportedLookPreset' | 'unsupportedLookFeature';
-  severity: 'requiredJs' | 'approximate';
+  kind:
+    | 'uncoveredBackplate'
+    | 'unsupportedShape'
+    | 'unsupportedEntity'
+    | 'missingPainting'
+    | 'unsupportedFlowOp'
+    | 'unsupportedHoldFeature'
+    | 'unsupportedLookPreset'
+    | 'unsupportedLookFeature';
   id?: string;
+  scene?: string;
+  hold?: string;
   entity?: string;
   form?: string;
   shape?: string;
+  painting?: string;
+  op?: string;
+  reason?: string;
   jsSupported?: boolean;
   preset?: string;
   feature?: string;

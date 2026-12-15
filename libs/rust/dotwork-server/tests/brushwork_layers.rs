@@ -251,12 +251,19 @@ fn brushwork_transform_persists_visibility_delete_backplate_depth_and_book_look_
     close(&plate(&b, "hills")["depth"], &[0.66]);
     assert!(plate(&b, "hills").get("visible").is_none());
 
-    // 3. Root `Book(look: "...")` persists directly into `.pc` and lowers cleanly.
-    transform(&store, &sid, json!({ "bookLook": "watercolour" })).expect("set bookLook");
+    // 3. Root `Book` concrete surface style persists directly into `.pc` and undoes cleanly.
+    transform(
+        &store,
+        &sid,
+        json!({ "bookStyle": { "paper": 0.45, "glow": 0.8, "ground": [16, 20, 32] } }),
+    )
+    .expect("set bookStyle");
     let b = book(&store, &sid);
-    assert_eq!(b["look"], json!("watercolour"));
-    assert!(source(&store, &sid).contains("look: \"watercolour\""));
-    assert!(store.undo(&sid).expect("undo bookLook").0.is_some());
+    close(&b["look"]["paper"], &[0.45]);
+    close(&b["look"]["glow"], &[0.8]);
+    assert_eq!(b["look"]["ground"], json!([16, 20, 32]));
+    assert!(source(&store, &sid).contains("paper: 0.45"));
+    assert!(store.undo(&sid).expect("undo bookStyle").0.is_some());
     assert!(book(&store, &sid).get("look").is_none());
 
     // 4. Deleting a hold removes it from `.pc` and one session undo restores it cleanly.
@@ -271,35 +278,33 @@ fn brushwork_transform_persists_visibility_delete_backplate_depth_and_book_look_
 fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_pc_with_undo() {
     let (store, sid) = open();
 
-    // 1. Book look preset + Book `style { ... }` look knobs persist to `.pc` and lower into `book.look`.
+    // 1. Book `style { ... }` surface knobs persist to `.pc` and lower into `book.look`.
     transform(
         &store,
         &sid,
         json!({
-            "bookLook": "watercolour",
             "bookStyle": { "glow": 1.45, "grain": 0.3, "ground": [16, 20, 32] }
         }),
     )
-    .expect("set bookLook and bookStyle");
+    .expect("set bookStyle");
     let b = book(&store, &sid);
-    assert_eq!(b["look"]["preset"], json!("watercolour"));
+    assert!(b["look"].get("preset").is_none(), "no legacy preset string");
     close(&b["look"]["glow"], &[1.45]);
     close(&b["look"]["grain"], &[0.3]);
     assert_eq!(b["look"]["ground"], json!([16, 20, 32]));
     let pc_after_style = source(&store, &sid);
-    assert!(pc_after_style.contains("look: \"watercolour\""));
     assert!(pc_after_style.contains("glow: 1.45"));
     assert!(pc_after_style.contains("#101420"));
 
-    // Resetting style on preset switch removes old style decls from `.pc`.
+    // Resetting style removes old style decls from `.pc`.
     transform(
         &store,
         &sid,
-        json!({ "bookLook": "ink", "resetBookStyle": true }),
+        json!({ "resetBookStyle": true }),
     )
-    .expect("reset bookStyle on preset switch");
+    .expect("reset bookStyle");
     let b = book(&store, &sid);
-    assert_eq!(b["look"], json!("ink"));
+    assert!(b.get("look").is_none(), "resetBookStyle clears book.look");
     assert!(!source(&store, &sid).contains("glow: 1.45"));
 
     // 2. Hold scalar inspector edits (`dots`, `brush`, `palette`) persist straight to `.pc`.
@@ -421,10 +426,23 @@ fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_p
     let mixed_err = transform(
         &store,
         &sid,
-        json!({ "backplateId": "hills", "bookLook": "ink" }),
+        json!({ "backplateId": "hills", "bookStyle": { "glow": 0.5 } }),
     )
-    .expect_err("combining backplateId and bookLook must fail closed");
+    .expect_err("combining backplateId and bookStyle must fail closed");
     assert!(mixed_err.contains("cannot combine"), "unexpected err: {mixed_err}");
+
+    // Strict value & inner-key guards fail closed cleanly.
+    for bad in [
+        json!({ "bookLook": "watercolour" }),
+        json!({ "backplateId": "hills", "delete": true, "depth": 0.5 }),
+        json!({ "scene": "Calm", "holdId": "house", "delete": true, "size": 0.5 }),
+        json!({ "scene": "Calm", "holdId": "house", "size": -0.2 }),
+        json!({ "scene": "Calm", "holdId": "house", "brush": 0.0 }),
+        json!({ "scene": "Calm", "holdId": "house", "dots": 12.5 }),
+        json!({ "sceneOp": { "kind": "rename", "sceneIndex": 0, "label": "X", "extra": 1 } }),
+    ] {
+        assert!(transform(&store, &sid, bad.clone()).is_err(), "must reject {bad}");
+    }
 }
 
 #[test]
@@ -568,5 +586,48 @@ public component Story {
         nb2["scenes"][1]["name"],
         json!("dawn"),
         "rename must deduplicate against existing scene aliases"
+    );
+
+    // 8. Removing a base Scene while another Scene `extends` it must fail closed.
+    let remove_base_err = transform(
+        &nstore,
+        &nsid,
+        json!({ "sceneOp": { "kind": "remove", "sceneIndex": 0 } }),
+    )
+    .expect_err("cannot remove base Scene while Dusk extends it");
+    assert!(remove_base_err.contains("extends"), "unexpected err: {remove_base_err}");
+
+    // 9. Overriding an inherited inline `Entity(kind: ...)` preserves its entity identity & shape.
+    let inline_pc = r#"
+target dotwork/brushwork
+
+public component InlineStory {
+  render Book(name: "InlineExtends") {
+    Scene dawn(name: "Dawn") {
+      Entity orb(kind: "ball", dots: 48, at: [0.25, 0.5], size: 0.2) {
+        style { palette: #ff8844 }
+      }
+    }
+    Scene dusk extends dawn(name: "Dusk") {}
+  }
+}
+"#;
+    let (istore, isid) = open_with_pc(inline_pc);
+    transform(
+        &istore,
+        &isid,
+        json!({ "scene": "Dusk", "holdId": "orb", "at": [0.75, 0.4] }),
+    )
+    .expect("override inherited inline Entity in Dusk");
+    let ib = book(&istore, &isid);
+    assert_eq!(ib["scenes"][1]["holds"]["orb"]["at"], json!([0.75, 0.4]));
+    assert!(
+        ib["entities"].as_object().unwrap().len() == 1 && ib["entities"]["orb"]["forms"]["main"]["painting"]["shape"] == json!("ball"),
+        "inline Entity override must reuse base entity `orb` without minting a broken duplicate: {}",
+        ib["entities"]
+    );
+    assert!(
+        ib["scenes"][1]["holds"]["orb"].get("of").is_none(),
+        "reused inline Entity hold keeps canonical entity id `orb`"
     );
 }

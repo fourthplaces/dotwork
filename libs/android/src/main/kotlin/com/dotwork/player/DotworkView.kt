@@ -228,6 +228,7 @@ private fun DotworkBrushworkView(
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
+            renderer.onError = onError
             GLSurfaceView(ctx).apply {
                 setEGLContextClientVersion(3)
                 preserveEGLContextOnPause = true
@@ -298,6 +299,7 @@ private fun DotworkPortableGpuView(
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
+            renderer.onError = onError
             GLSurfaceView(ctx).apply {
                 setEGLContextClientVersion(3)
                 preserveEGLContextOnPause = true

@@ -9,6 +9,7 @@ import {
   type EscapeDecision,
 } from '../../app/designerCore.ts';
 import { assignReconciled, assignReconciledKeyed } from '../../app/reconcile.ts';
+import { selectIsSessionUndoDoc } from '../../app/selectors.ts';
 import type { OpEntry, PatchOp, ProjectOverrides, VariationBranch } from './state.ts';
 import { prettyEntityName, projectBook, resolveBranchStateAtCursor } from './projectBook.ts';
 import {
@@ -319,19 +320,7 @@ export const stageReducer = (
       st.sceneIndex = event.sceneIndex;
       st.progressDetail = 'Compiling stage on GPU…';
       st.progressValue = 0.70;
-      const br = ensureActiveBranch(draft, event.projectId);
-      const cursor = Math.max(0, Math.min(br.history.length, br.cursor));
-      const hasLocalLookOverride = br.history
-        .slice(0, cursor)
-        .some((entry) => Boolean(entry.look) || entry.ops.some((op) => op.op === 'set_style' && Boolean(op.look)));
-      if (!hasLocalLookOverride) {
-        if (event.suggestedLook) {
-          br.look = event.suggestedLook;
-        } else if (st.holdTransformRoute?.projectId === event.projectId) {
-          // Undoing a `.pc` look edit back to a Book with no `look` resets the branch look to default.
-          br.look = 'brushed';
-        }
-      }
+      ensureActiveBranch(draft, event.projectId);
       return;
     }
     case 'catalog/bookLoadFailed': {
@@ -932,30 +921,6 @@ export const stageReducer = (
           )
         : projectBook(st.baseBook, st.sceneIndex, ov, null);
 
-      // Session-routed root `Book(look: "...")` preset edit: persist directly to `.pc` and clear old overrides.
-      if (
-        routed &&
-        !event.targetId &&
-        event.controlId === 'style.look' &&
-        typeof event.value === 'string' &&
-        event.value.trim().length > 0
-      ) {
-        const cleanLook = event.value.trim();
-        const key = holdTransformKey(st.sceneIndex, '__book_look__');
-        st.liveControlSeq += 1;
-        st.pendingHoldTransforms[key] = {
-          projectId: pid,
-          sceneIndex: st.sceneIndex,
-          entityId: '__book_look__',
-          bookLook: cleanLook,
-          resetBookStyle: true,
-          seq: st.liveControlSeq,
-        };
-        const br = ensureActiveBranch(draft, pid);
-        br.look = cleanLook;
-        return;
-      }
-
       // Session-routed size of a selected Book-level backplate: same transient preview and
       // coalesced commit path as holds. A hold with this id in the current scene always wins.
       if (
@@ -1014,7 +979,6 @@ export const stageReducer = (
           projectId: pid,
           sceneIndex: st.sceneIndex,
           entityId: '__book_look__',
-          ...(patch.look ? { bookLook: patch.look } : prev && 'bookLook' in prev && prev.bookLook ? { bookLook: prev.bookLook } : {}),
           ...(patch.resetOverrides ? { resetBookStyle: true } : {}),
           ...(patch.overrides
             ? { bookStyle: { ...(patch.resetOverrides ? {} : prevStyle), ...patch.overrides } }
@@ -1110,7 +1074,7 @@ export const stageReducer = (
       return;
     }
     case 'ui/historyUndone': {
-      if (st.authoringCanUndo || st.sessionCanUndo) return;
+      if (selectIsSessionUndoDoc(draft) || st.authoringCanUndo || st.sessionCanUndo) return;
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
       const br = ensureActiveBranch(draft, pid);
@@ -1123,7 +1087,7 @@ export const stageReducer = (
       return;
     }
     case 'ui/historyRedone': {
-      if (st.authoringCanRedo || st.sessionCanRedo) return;
+      if (selectIsSessionUndoDoc(draft) || st.authoringCanRedo || st.sessionCanRedo) return;
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
       const br = ensureActiveBranch(draft, pid);

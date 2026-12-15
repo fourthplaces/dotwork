@@ -46,7 +46,7 @@ use quat::slerp_mat3;
 use stream::Streams;
 use stroke_motion::{AuthoredStrokes, StrokeControls};
 pub use loader::uncovered_image_backplates;
-pub use looks::{native_gaps, GapSeverity, NativeGap};
+pub use looks::{native_gaps, NativeGap};
 pub use transition::{TransitionMode, TransitionSettings, WindField};
 
 /// Most `effects` (`move`, `duration`, `returns: true`) one hold carries; more are ignored.
@@ -1807,6 +1807,8 @@ fn depth_radius(size: f32, depth: f32, smaller: f32, dark_from: f32, dark_over: 
     let depth_t = ((depth - dark_from) / dark_over.max(0.05)).clamp(0.0, 1.0);
     (size * (1.0 - smaller * 0.22 * depth_t)).max(1.0)
 }
+
+pub(super) const DEFAULT_GLOW: f32 = 0.18;
 
 fn default_depth_params() -> [f32; 4] {
     // darker, smaller, dark_from, dark_over

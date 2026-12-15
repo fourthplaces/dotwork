@@ -2974,7 +2974,6 @@ async fn demo_doodle_brushwork_pipeline_live() {
                 intent: ExploreIntent::Continue,
                 fidelity: ExploreFidelity::Full,
                 controls: BTreeMap::from([
-                    ("lookPreset".to_string(), json!("gouache studio")),
                     ("strokeDensity".to_string(), json!(1.4)),
                     ("depthParallax".to_string(), json!(1.25)),
                     ("windSpeed".to_string(), json!(1.15)),
@@ -3212,24 +3211,19 @@ async fn audit3_interaction_mode_and_brushwork_look_filter_parity() {
         .read_to_string(&mut manifest_str)
         .unwrap();
     let manifest: serde_json::Value = serde_json::from_str(&manifest_str).unwrap();
-    let look_preset = manifest["skin"]["book"]["look"]["preset"]
-        .as_str()
-        .expect("book.look.preset must be emitted");
+    let look_obj = manifest["skin"]["book"]["look"]
+        .as_object()
+        .expect("book.look concrete surface object must be emitted");
     assert!(
-        matches!(
-            look_preset,
-            "gouache studio"
-                | "watercolour"
-                | "oil on linen"
-                | "oil framed"
-                | "oil painting"
-                | "gallery oil"
-                | "impasto"
-                | "sumi-e"
-                | "fine gouache"
-                | "pointillist"
-        ),
-        "Unexpected look.preset: {look_preset}"
+        look_obj.get("preset").is_none(),
+        "book.look must emit concrete native surface fields without legacy preset: {look_obj:?}"
+    );
+    assert!(
+        look_obj.get("paper").and_then(|v| v.as_f64()).is_some()
+            && look_obj.get("relief").and_then(|v| v.as_f64()).is_some()
+            && look_obj.get("bristle").and_then(|v| v.as_f64()).is_some()
+            && look_obj.get("ground").is_some(),
+        "book.look must carry concrete native surface knobs: {look_obj:?}"
     );
 
     // Promote and verify `brushwork.pc` compiles cleanly via the live Paperclip engine!

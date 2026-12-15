@@ -283,7 +283,7 @@ test('wall 15e + wall 19b keep dotwork-runtime Brushwork-free, dotwork-brushwork
     'libs/rust/dotwork-brushwork/src/bad.rs': 'use std::fs;\nuse wgpu::Device;\n',
     'libs/rust/dotwork-wasm/Cargo.toml': '[dependencies]\ndotwork-brushwork.workspace = true\n',
     'libs/stage-protocol/src/protocol.ts':
-      "export type BookDocument = { scenes: unknown[] };\nexport type RenderedEntity = { id: string };\nexport type Cmd = { kind: 'transitionState' } | { kind: 'bindDriver' };\n",
+      "export type BookDocument = { scenes: unknown[]; suggestedLook?: string };\nexport type RenderedEntity = { id: string };\nexport type Cmd = { kind: 'transitionState' } | { kind: 'bindDriver' };\n",
   });
   assert.equal(run.status, 1, run.output);
   assert.match(run.output, /wall 15 .*dotwork-runtime\/Cargo\.toml/, run.output);
@@ -295,4 +295,5 @@ test('wall 15e + wall 19b keep dotwork-runtime Brushwork-free, dotwork-brushwork
   assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*RenderedEntity/, run.output);
   assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*transitionState/, run.output);
   assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*bindDriver/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*suggestedLook/, run.output);
 });

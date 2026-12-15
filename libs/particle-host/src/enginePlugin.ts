@@ -456,18 +456,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
     dropActions: brushworkDropActions,
     describeCompiledPayload(payload: unknown, pcPath: string) {
       if (!isBookDocument(payload)) return null;
-      const payloadLook = (payload as unknown as { look?: unknown }).look;
-      const suggestedLook =
-        typeof payloadLook === 'string' && payloadLook.trim()
-          ? payloadLook.trim()
-          : payloadLook &&
-              typeof payloadLook === 'object' &&
-              typeof (payloadLook as Record<string, unknown>)['preset'] === 'string'
-            ? String((payloadLook as Record<string, unknown>)['preset']).trim()
-            : undefined;
       return {
         document: payload,
-        suggestedLook,
         routePath: pcPath,
       };
     },

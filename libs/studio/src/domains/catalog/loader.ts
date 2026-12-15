@@ -443,7 +443,6 @@ export async function loadStudioCatalog(): Promise<{
       return {
         book: inlined.book,
         sceneIndex: inlined.sceneIndex,
-        suggestedLook: converted.isLightPaper ? 'sumi-e' : 'brushed',
       };
     }
 

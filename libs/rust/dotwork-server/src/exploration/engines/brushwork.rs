@@ -84,8 +84,6 @@ struct BrushworkCheckpointPayload {
     interpretation: String,
     illustration_digest: String,
     medium: String,
-    #[serde(default)]
-    look_preset: Option<String>,
     palette: Vec<String>,
     #[serde(default)]
     layers: Vec<BrushworkLayerRef>,
@@ -121,34 +119,6 @@ impl BrushworkCreativeEngine {
                     ControlOption { value: "pastel".into(), label: "Pastel".into() },
                 ],
                 group: Some("Illustration".to_string()),
-            },
-            EngineControlSpec {
-                id: "lookPreset".to_string(),
-                label: "Brushwork Filter".to_string(),
-                kind: EngineControlKind::Select,
-                effect: ControlEffect::Live,
-                live_binding: Some("look".to_string()),
-                default_value: json!("auto"),
-                min: None,
-                max: None,
-                step: None,
-                options: vec![
-                    ControlOption { value: "auto".into(), label: "Matched to Style".into() },
-                    ControlOption { value: "gouache studio".into(), label: "Gouache Studio (Painterly)".into() },
-                    ControlOption { value: "watercolour".into(), label: "Watercolour".into() },
-                    ControlOption { value: "fine gouache".into(), label: "Fine Gouache".into() },
-                    ControlOption { value: "impasto".into(), label: "Impasto".into() },
-                    ControlOption { value: "oil on linen".into(), label: "Oil on Linen".into() },
-                    ControlOption { value: "oil painting".into(), label: "Oil Painting (Painterly)".into() },
-                    ControlOption { value: "oil framed".into(), label: "Oil Framed".into() },
-                    ControlOption { value: "gallery oil".into(), label: "Gallery Oil".into() },
-                    ControlOption { value: "sumi-e".into(), label: "Sumi-e".into() },
-                    ControlOption { value: "ink".into(), label: "Ink".into() },
-                    ControlOption { value: "chalk".into(), label: "Chalk".into() },
-                    ControlOption { value: "pointillist".into(), label: "Pointillist".into() },
-                    ControlOption { value: "moonlight".into(), label: "Moonlight".into() },
-                ],
-                group: Some("Brushwork Filter".to_string()),
             },
             EngineControlSpec {
                 id: "paperTooth".to_string(),
@@ -314,11 +284,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                 .get("depthParallax")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0) as f32;
-            let look_preset_ctrl = req
-                .controls
-                .get("lookPreset")
-                .and_then(Value::as_str)
-                .map(str::to_string);
             let paper_ctrl = req
                 .controls
                 .get("paperTooth")
@@ -401,9 +366,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                     .iter()
                     .find(|r| r.medium == payload.medium)
                     .unwrap_or(&CRAFT_RECIPES[0]);
-                let active_look_override = look_preset_ctrl
-                    .clone()
-                    .or_else(|| payload.look_preset.clone());
 
                 let BrushworkBuild {
                     book_json,
@@ -420,7 +382,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         wind: wind_ctrl,
                         density: density_ctrl,
                         depth: depth_ctrl,
-                        look_override: active_look_override,
                         paper: paper_ctrl,
                         bristles: bristles_ctrl,
                     },
@@ -497,10 +458,10 @@ impl CreativeEngine for BrushworkCreativeEngine {
 
                 host.emit(EngineEvent::Reflection {
                     summary: format!(
-                        "Semantically sliced {} layers for \"{}\" with {} filter — ready in Dotwork Designer.",
+                        "Semantically sliced {} layers for \"{}\" ({}) — ready in Dotwork Designer.",
                         layer_count_label,
                         payload.interpretation,
-                        recipe.look_preset
+                        recipe.name
                     ),
                     interpretation: Some(payload.interpretation.clone()),
                     diff: Some(ReflectionDiff {
@@ -509,7 +470,7 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         shift: vec![
                             format!("{} semantic layers rigged", layer_count_label),
                             format!("{} living actors animated", rigged_actors.len()),
-                            format!("{} brushwork filter matched", recipe.look_preset),
+                            format!("{} paint surface calibrated", recipe.name),
                         ],
                     }),
                     editable_interpretation: false,
@@ -521,7 +482,7 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         id: base.candidate_id.clone(),
                         revision: base.revision + 1,
                         target_id: "dotwork/brushwork".to_string(),
-                        label: format!("{} · {} ({} layers)", recipe.name, recipe.look_preset, layer_count_label),
+                        label: format!("{} ({} layers)", recipe.name, layer_count_label),
                         readiness: CandidateReadiness::Ready,
                         artifacts: vec![study_ref, bundle_ref],
                         checkpoints: vec![
@@ -623,7 +584,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                     let nonce = req.nonce.clone();
                     let base_ref = req.base.clone();
                     let recipe = select_recipe(slot, &req.nonce, medium_pref, drift);
-                    let look_override_slot = look_preset_ctrl.clone();
 
                     futs.push(async move {
                         let _permit = sem.acquire_owned().await.ok();
@@ -633,7 +593,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         let ill_c = Arc::clone(&ill_bytes);
                         let layers_c = Arc::clone(&resolved_layers);
                         let title_c = locked.interpretation.clone();
-                        let look_override_c = look_override_slot.clone();
                         let compiled = tokio::task::spawn_blocking(move || {
                             let layer_slices: Vec<(&str, &str, &[u8], f32, f32)> = layers_c
                                 .iter()
@@ -651,7 +610,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                                 wind_ctrl,
                                 density_ctrl,
                                 depth_ctrl,
-                                look_override_c.as_deref(),
                                 paper_ctrl,
                                 bristles_ctrl,
                             )
@@ -721,13 +679,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
 
                         let mut next_ckpt = (*locked).clone();
                         next_ckpt.medium = recipe.medium.to_string();
-                        next_ckpt.look_preset = Some(
-                            look_override_slot
-                                .as_deref()
-                                .filter(|s| !s.is_empty() && *s != "auto")
-                                .unwrap_or(recipe.look_preset)
-                                .to_string(),
-                        );
                         let Ok(next_ckpt_art) = host.write_artifact(
                             &serde_json::to_vec(&next_ckpt).unwrap_or_default(),
                             &format!("ckpt-craft-{slot}.json"),
@@ -902,9 +853,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         let target_id = target_id.clone();
                         let nonce = req.nonce.clone();
                         let base_ref = base.clone();
-                        let look_override_slot = look_preset_ctrl
-                            .clone()
-                            .or_else(|| parent_ckpt.look_preset.clone());
                         let slot_recipe = if slot == 0 {
                             recipe_base
                         } else {
@@ -1061,7 +1009,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                                     wind: wind_ctrl,
                                     density: density_ctrl,
                                     depth: depth_ctrl,
-                                    look_override: look_override_slot.clone(),
                                     paper: paper_ctrl,
                                     bristles: bristles_ctrl,
                                 },
@@ -1136,7 +1083,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                                 interpretation: parent_ckpt.interpretation.clone(),
                                 illustration_digest: study_ref.digest.clone(),
                                 medium: parent_ckpt.medium.clone(),
-                                look_preset: look_override_slot.clone(),
                                 palette: parent_ckpt.palette.clone(),
                                 layers: next_layer_refs.clone(),
                             };
@@ -1222,9 +1168,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         }),
                         editable_interpretation: false,
                     });
-                    let look_override_slot = look_preset_ctrl
-                        .clone()
-                        .or_else(|| parent_ckpt.look_preset.clone());
                     for slot in slots {
                         if cancel.is_cancelled() {
                             return Ok(());
@@ -1290,7 +1233,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                             wind_ctrl,
                             density_ctrl,
                             depth_ctrl,
-                            look_override_slot.as_deref(),
                             paper_ctrl,
                             bristles_ctrl,
                         )?;
@@ -1560,7 +1502,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                 let seed_decoded = seed_decoded.clone();
                 let nonce = req.nonce.clone();
                 let base_ref = req.base.clone();
-                let look_override_slot = look_preset_ctrl.clone();
 
                 futs.push(async move {
                     let _permit = sem.acquire_owned().await.ok();
@@ -1671,7 +1612,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                                 wind: wind_ctrl,
                                 density: density_ctrl,
                                 depth: depth_ctrl,
-                                look_override: look_override_slot,
                                 paper: paper_ctrl,
                                 bristles: bristles_ctrl,
                             },
@@ -1685,7 +1625,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                     // Cheap Preview: single painted plane, zero vision calls.
                     let interp_c = interp.clone();
                     let study_png_c = study_png.clone();
-                    let look_override_c = look_override_slot.clone();
                     let compile_res = tokio::task::spawn_blocking(move || {
                         let palette = image::load_from_memory(&study_png_c)
                             .ok()
@@ -1706,7 +1645,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                             wind_ctrl,
                             density_ctrl,
                             depth_ctrl,
-                            look_override_c.as_deref(),
                             paper_ctrl,
                             bristles_ctrl,
                         )?;
@@ -1782,13 +1720,6 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         interpretation: interp.clone(),
                         illustration_digest: study_ref.digest.clone(),
                         medium: recipe.medium.to_string(),
-                        look_preset: Some(
-                            look_override_slot
-                                .as_deref()
-                                .filter(|s| !s.is_empty() && *s != "auto")
-                                .unwrap_or(recipe.look_preset)
-                                .to_string(),
-                        ),
                         palette,
                         layers: vec![],
                     };

@@ -23,41 +23,6 @@ import {
   translateEntityTransitionChange,
 } from './transitions.ts';
 
-const LOOK_LABELS: Record<string, string> = {
-  brushed: 'Brushed',
-  'flat brush': 'Flat Brush',
-  painted: 'Painted',
-  'fine gouache': 'Fine Gouache',
-  'fluid dust': 'Fluid Dust',
-  luminous: 'Luminous',
-  neon: 'Neon',
-  glow: 'Glow',
-  'long exposure': 'Long Exposure',
-  stardust: 'Stardust',
-  bokeh: 'Bokeh',
-  bubbles: 'Bubbles',
-  pointillist: 'Pointillist',
-  watercolour: 'Watercolour',
-  ink: 'Ink',
-  'sumi-e': 'Sumi-e',
-  impasto: 'Impasto',
-  'oil on linen': 'Oil on Linen',
-  'oil painting': 'Oil Painting',
-  'oil framed': 'Oil Framed',
-  'gallery oil': 'Gallery Oil',
-  'natural layered': 'Natural Layered',
-  'gouache studio': 'Gouache Studio',
-  'matted blend': 'Matted Blend',
-  chalk: 'Chalk',
-  blueprint: 'Blueprint',
-  ember: 'Ember',
-  moonlight: 'Moonlight',
-  phosphor: 'Phosphor',
-  mosaic: 'Mosaic',
-  prism: 'Prism',
-  deep: 'Deep',
-};
-
 const MARK_OPTIONS = [
   { value: 'brush', label: 'Brush' },
   { value: 'stroke', label: 'Stroke' },
@@ -272,12 +237,6 @@ export function inspectSceneSections(
     resolved = styleOf(STYLES.brushed ?? {}) as Record<string, unknown>;
   }
 
-  const lookNames = Object.keys(STYLES);
-  const lookOptions = lookNames.map((key) => ({
-    value: key,
-    label: LOOK_LABELS[key] ?? capitalize(key),
-  }));
-  const currentLook = lookNames.includes(style.look) ? style.look : 'brushed';
   const currentMark = String(resolved.mark ?? 'brush');
   const currentBlend = String(resolved.blend ?? 'paint');
 
@@ -405,15 +364,6 @@ export function inspectSceneSections(
       scope: 'scene',
       role: 'dials',
       controls: [
-        {
-          kind: 'select',
-          id: 'style.look',
-          label: 'Style',
-          value: currentLook,
-          options: lookOptions,
-          lockable: true,
-          locked: locked.has('style.look'),
-        },
         {
           kind: 'select',
           id: 'style.mark',
@@ -1217,10 +1167,6 @@ function translateStyleChange(
   controlId: string,
   value: InspectorControlValue,
 ): InspectorControlPatch | null {
-  if (controlId === 'style.look' && typeof value === 'string') {
-    const label = LOOK_LABELS[value] ?? capitalize(value);
-    return { kind: 'style', label: `Look: ${label}`, look: value, resetOverrides: true };
-  }
   if (controlId === 'style.mark' && typeof value === 'string') {
     return { kind: 'style', label: `Mark: ${capitalize(value)}`, overrides: { mark: value } };
   }

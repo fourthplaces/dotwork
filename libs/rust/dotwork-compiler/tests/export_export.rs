@@ -960,10 +960,11 @@ fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities()
         "expected fail-closed Rust validation error, got: {err}"
     );
 
-    // 2b. JS-only looks (e.g. `watercolour` using mark=soft & blend=ink) declare `brushwork-js`.
-    let watercolour_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
-        "name": "Watercolour Study",
-        "look": "watercolour",
+    // 2b. Legacy look presets (`watercolour`) and JS-only look flags (`framed: 1`) declare `brushwork-js`
+    //     honestly (zero `Approximate` loophole!), while concrete native surface books export `brushwork-gpu`.
+    let native_surface_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
+        "name": "Surface Study",
+        "look": { "ground": [16, 20, 32], "paper": 0.4, "relief": 0.7, "bristle": 0.65, "glow": 0.5 },
         "entities": {
             "knot": {
                 "brush": 0.5,
@@ -975,13 +976,57 @@ fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities()
         ]
     }))
     .unwrap();
-    let wc_packed = dotwork_compiler::export::build::bundle_for_book(
-        &watercolour_book,
-        "watercolour-knot",
+    let surface_packed = dotwork_compiler::export::build::bundle_for_book(
+        &native_surface_book,
+        "surface-knot",
         &BuildOptions::default(),
     )
-    .expect("watercolour book should export honestly as brushwork-js");
-    assert_eq!(wc_packed.bundle.capabilities, Some(json!(["brushwork-js"])));
+    .expect("concrete native surface book exports as brushwork-gpu");
+    assert_eq!(surface_packed.bundle.capabilities, Some(json!(["brushwork-gpu"])));
+
+    for (name, look_val) in [
+        ("watercolour-knot", json!("watercolour")),
+        ("framed-knot", json!({ "framed": 1, "paper": 0.5 })),
+    ] {
+        let gapped_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
+            "name": name,
+            "look": look_val,
+            "entities": {
+                "knot": {
+                    "brush": 0.5,
+                    "forms": { "main": { "painting": { "shape": "torus knot", "dots": 64 } } }
+                }
+            },
+            "scenes": [
+                { "name": "Dawn", "holds": { "knot": { "at": [0.0, 0.0], "size": 0.5 } } }
+            ]
+        }))
+        .unwrap();
+        let gapped_packed = dotwork_compiler::export::build::bundle_for_book(
+            &gapped_book,
+            name,
+            &BuildOptions::default(),
+        )
+        .expect("gapped look book should export honestly as brushwork-js");
+        assert_eq!(gapped_packed.bundle.capabilities, Some(json!(["brushwork-js"])), "{name}");
+    }
+
+    // 2c. Inline `hold.is` declares `brushwork-js` honestly.
+    let inline_is_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
+        "name": "Inline Is Study",
+        "entities": {},
+        "scenes": [
+            { "name": "Dawn", "holds": { "orb": { "is": { "shape": "ball", "dots": 32 }, "at": [0.0, 0.0], "size": 0.5 } } }
+        ]
+    }))
+    .unwrap();
+    let inline_is_packed = dotwork_compiler::export::build::bundle_for_book(
+        &inline_is_book,
+        "inline-is",
+        &BuildOptions::default(),
+    )
+    .expect("inline hold.is book exports honestly as brushwork-js");
+    assert_eq!(inline_is_packed.bundle.capabilities, Some(json!(["brushwork-js"])));
 
     // 3. Visible image-only Backplates without a painted hold declare `brushwork-js` honestly so
     //    native players show poster + capability diagnostic instead of silently dropping the plane.

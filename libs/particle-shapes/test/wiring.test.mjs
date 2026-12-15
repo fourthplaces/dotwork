@@ -23,7 +23,7 @@ const src = new URL('../src/', import.meta.url),
   files = fs
     .readdirSync(src, { recursive: true })
     .map(name => name.split(path.sep).join('/'))
-    .filter(name => name.endsWith('.js') || name.endsWith('.json')),
+    .filter(name => name.endsWith('.js')),
   textOf = name => fs.readFileSync(new URL(name, src), 'utf8'),
   // (every way a file may take from another: "from", an import by itself, and one made as it runs;
   // what is taken is named from src/, as the files are)
@@ -57,9 +57,8 @@ const MAY = {
   // (and each dot's own motion in space, the same sum for the processor and for the card: flows.js)
   // (and a sum said in words, read sign by sign: formula.js)
   'formula.js': [],
-  // (and the ways a painter may paint the same dots: styles.js + single-source looks.json)
-  'looks.json': [],
-  'styles.js': ['looks.json'],
+  // (and the ways a painter may paint the same dots: styles.js)
+  'styles.js': [],
   // (and named looks made of those ways)
   'filters.js': ['styles.js'],
   // (and where the earth's land is: land.js)
@@ -218,8 +217,7 @@ test('the engine reads no file from outside itself: the book is handed to it', (
     const code = textOf(name)
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\/\/[^\n]*/g, '');
-    const stripped = name === 'styles.js' ? code.replace(/['"]\.\/looks\.json['"]/g, "''") : code;
-    assert.doesNotMatch(stripped, /['"]node:|docs\/demos|layers\/|\.json['"]/, name + ' reads a file');
+    assert.doesNotMatch(code, /['"]node:|docs\/demos|layers\/|\.json['"]/, name + ' reads a file');
     assert.doesNotMatch(textOf(name), /particle-game\//, name + ' names the older engine');
   }
 });

@@ -259,11 +259,11 @@ describe('Brushwork JS vs Rust WASM parity', () => {
     }
   });
 
-  it('honors shared looks.json params_f32, hidden parent subtrees, hold alpha parity, dt=0 freeze, and nativeBrushworkGaps', () => {
-    // 1. Resolved `params_f32` verification from canonical `looks.json` (`deep`, `flat brush`, `[1,1,1]` ground).
-    const flatBook = {
-      name: 'Flat Brush & Dark Ground',
-      look: { preset: 'flat brush', ground: [1, 1, 1], relief: 0.4, paper: 0.25 },
+  it('honors concrete native surface params_f32, hidden parent subtrees, hold alpha parity, dt=0 freeze, and full nativeBrushworkGaps', () => {
+    // 1. Concrete native surface knobs overlay onto ONE default table (setting `paper`/`relief` preserves `glow`!).
+    const surfaceBook = {
+      name: 'Surface & Dark Ground',
+      look: { ground: [1, 1, 1], relief: 0.4, bristle: 0.0, paper: 0.25 },
       entities: {
         knot: {
           dots: 64,
@@ -272,15 +272,16 @@ describe('Brushwork JS vs Rust WASM parity', () => {
       },
       scenes: [{ name: 'Still', holds: { knot: { at: [0, 0], size: 0.5, dots: 32 } } }],
     };
-    assert.deepEqual(nativeBrushworkGaps(flatBook), []);
-    const engine = createBrushworkWasmEngine(flatBook, null, 1024);
+    assert.deepEqual(nativeBrushworkGaps(surfaceBook), []);
+    const engine = createBrushworkWasmEngine(surfaceBook, null, 1024);
     try {
       const n1 = engine.step(1.0, 1 / 60, W, H, 'Still', undefined, false);
       assert.equal(n1, 32, 'per-hold dots override must take effect in Rust WASM');
       const params = new Float32Array(new Uint8Array(viewBrushworkParams(engine)).buffer);
       assert.ok(Math.abs(params[0]! - 1 / 255) < 1e-4, `ground [1,1,1] must not become white: ${params[0]}`);
+      assert.ok(Math.abs(params[7]! - 0.18) < 1e-4, `untouched glow preserves default 0.18: ${params[7]}`);
       assert.ok(Math.abs(params[8]! - 0.4) < 1e-4, `relief: ${params[8]}`);
-      assert.ok(Math.abs(params[9]! - 0.0) < 1e-4, `flat brush bristle (grain=0) must be 0: ${params[9]}`);
+      assert.ok(Math.abs(params[9]! - 0.0) < 1e-4, `explicit bristle=0 must be 0: ${params[9]}`);
       assert.ok(Math.abs(params[10]! - 0.25) < 1e-4, `paper: ${params[10]}`);
 
       const snap1 = new Uint8Array(viewBrushworkInstances(engine, n1));
@@ -334,18 +335,40 @@ describe('Brushwork JS vs Rust WASM parity', () => {
     assert.equal(rHidden.count, 0, 'Rust hidden parent must hide child subtree');
     assert.equal(jHidden.count, 0, 'JS hidden parent must hide child subtree');
 
-    // 3. `nativeBrushworkGaps` reports JS-only looks (`watercolour`) and shapes (`earth`/`curve`),
-    //    while `createBrushworkWasmEngine` still fails closed on organic/formula shapes.
-    const wcGaps = nativeBrushworkGaps({
-      look: 'watercolour',
+    // 3. Full-graph `nativeBrushworkGaps` catches legacy presets, JS-only flags, shapes, inline `hold.is`,
+    //    formless entities, dangling paintings, and unknown `flows` ops with ZERO `Approximate` loophole.
+    const gapped = nativeBrushworkGaps({
+      look: { preset: 'watercolour', framed: 1 },
       entities: {
-        c: { dots: 64, forms: { main: { painting: { shape: 'earth', dots: 64 } } } },
+        c: {
+          dots: 64,
+          forms: {
+            main: {
+              painting: { shape: 'earth', dots: 64 },
+              flows: [{ bogusOp: 1 }],
+            },
+          },
+        },
+        dangling: { forms: { main: { painting: 'missing_paint' } } },
+        shorthand: { kind: 'orb' },
       },
-      scenes: [{ name: 'S', holds: { c: { at: [0, 0], size: 0.5 } } }],
+      scenes: [
+        {
+          name: 'S',
+          holds: {
+            c: { at: [0, 0], size: 0.5 },
+            inline_actor: { is: { shape: 'ball', dots: 16 }, at: [0, 0], size: 0.3 },
+          },
+        },
+      ],
     });
-    assert.ok(wcGaps.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'mark' && g.severity === 'requiredJs'));
-    assert.ok(wcGaps.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'blend' && g.severity === 'requiredJs'));
-    assert.ok(wcGaps.some((g) => g.kind === 'unsupportedShape' && g.shape === 'earth' && g.jsSupported === true));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedLookPreset' && g.preset === 'watercolour'));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'framed'));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedShape' && g.shape === 'earth' && g.jsSupported === true));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedFlowOp'));
+    assert.ok(gapped.some((g) => g.kind === 'missingPainting' && g.painting === 'missing_paint'));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedEntity' && g.entity === 'shorthand'));
+    assert.ok(gapped.some((g) => g.kind === 'unsupportedHoldFeature' && g.hold === 'inline_actor' && g.feature === 'is'));
 
     for (const unsupported of ['earth', 'maple', 'curve', 'surface']) {
       const unsupportedBook = {

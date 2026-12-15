@@ -1015,7 +1015,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
                 entry: entry ?? null,
                 controlId: event.controlId,
                 coalesceKey: event.coalesceKey,
-                gesturePhase: event.gesturePhase ?? (event.controlId === 'style.look' ? 'end' : undefined),
+                gesturePhase: event.gesturePhase,
               });
               return;
             }

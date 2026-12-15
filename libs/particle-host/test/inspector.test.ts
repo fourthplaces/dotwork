@@ -216,19 +216,18 @@ test('translateChange produces valid style and hold patches for dots, color, and
     hold: { dots: 9600 },
   });
 
-  const lookPatch = particleInspectorAdapter.translateChange(
+  const glowPatch = particleInspectorAdapter.translateChange(
     book,
     0,
     DEFAULT_STYLE,
     null,
-    'style.look',
-    'luminous',
+    'style.glow',
+    0.85,
   );
-  assert.deepEqual(lookPatch, {
+  assert.deepEqual(glowPatch, {
     kind: 'style',
-    label: 'Look: Luminous',
-    look: 'luminous',
-    resetOverrides: true,
+    label: 'Glow 0.85',
+    overrides: { glow: 0.85 },
   });
 
   const groundPatch = particleInspectorAdapter.translateChange(

@@ -499,16 +499,16 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     machine.dispatch({
       type: 'ui/inspectorControlChanged',
       targetId: null,
-      controlId: 'style.look',
-      value: 'watercolour',
+      controlId: 'style.paper',
+      value: 0.45,
     });
-    const lookEntry = changes.at(-1)?.entry;
+    const styleEntry = changes.at(-1)?.entry;
     assert.deepEqual(
-      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, lookEntry!),
-      { path: PC_PATH, bookLook: 'watercolour', resetBookStyle: true },
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, styleEntry!),
+      { path: PC_PATH, bookStyle: { paper: 0.45 } },
     );
 
-    assert.equal(history().length, 0, 'none of depth/visibility/delete/look should pollute the unsaved local op-log');
+    assert.equal(history().length, 0, 'none of depth/visibility/delete/bookStyle should pollute the unsaved local op-log');
   });
 
   it('routes session-backed .pc undo/redo exclusively to the single session stack and standalone books to host undo', () => {

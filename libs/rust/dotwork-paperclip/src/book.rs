@@ -810,6 +810,37 @@ fn lower_scene_instance(
                 ctx.component_entities.insert(comp_key, chosen.clone());
                 (chosen, true)
             }
+        } else if inst.tag == "Entity"
+            && inherited_hold.is_some()
+            && !inst.args.iter().any(|(k, _)| k == "kind")
+            && !inst.children.iter().any(|ch| {
+                matches!(ch, ChildNode::Element(cel) if cel.tag == "Arrow")
+            })
+            && !inst.styles.iter().any(|sb| {
+                sb.variant_combos.is_empty()
+                    && graph.flatten_style_block(file, sb).iter().any(|(k, _)| {
+                        matches!(
+                            k.as_str(),
+                            "kind"
+                                | "shape"
+                                | "painting"
+                                | "colours"
+                                | "colors"
+                                | "arrows"
+                                | "flows"
+                                | "swing"
+                                | "runs"
+                                | "spin"
+                        )
+                    })
+            })
+        {
+            // Placement-only override of an inherited inline `Entity` in `Scene extends`:
+            // reuse the ancestor hold's entity identity instead of minting an empty duplicate.
+            let base_ent = inherited_hold
+                .and_then(|h| h.of.clone())
+                .unwrap_or_else(|| hold_id.clone());
+            (base_ent, false)
         } else {
             let chosen = if is_free(&hold_id, ctx) {
                 hold_id.clone()
@@ -892,7 +923,40 @@ fn lower_scene_instance(
                         ent.unknown.insert("arrows".to_string(), Value::Array(arrows));
                     }
                 }
-                ent.unknown.insert("kind".to_string(), Value::String(kind));
+                ent.unknown.insert("kind".to_string(), Value::String(kind.clone()));
+                // Lower shorthand `Entity(kind: ...)` into canonical `forms.main` once so Rust
+                // `BrushworkEngine` and `native_gaps` see the exact same shape & motion as JS
+                // instead of dropping a formless shorthand entity as 0 dots.
+                let shape_name = ent
+                    .unknown
+                    .get("shape")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or(kind);
+                let mut painting_spec = Map::new();
+                painting_spec.insert("shape".to_string(), Value::String(shape_name));
+                if let Some(dots) = ent.unknown.get("dots").cloned() {
+                    painting_spec.insert("dots".to_string(), dots);
+                }
+                if let Some(cols) = ent
+                    .unknown
+                    .get("colours")
+                    .or_else(|| ent.unknown.get("colors"))
+                    .or_else(|| ent.unknown.get("palette"))
+                    .cloned()
+                {
+                    painting_spec.insert("colours".to_string(), cols);
+                }
+                let mut main_form = Map::new();
+                main_form.insert("painting".to_string(), Value::Object(painting_spec));
+                for key in ["arrows", "flows", "swing", "runs", "spin", "brush", "palette"] {
+                    if let Some(val) = ent.unknown.get(key).cloned() {
+                        main_form.insert(key.to_string(), val);
+                    }
+                }
+                let mut forms_map = Map::new();
+                forms_map.insert("main".to_string(), Value::Object(main_form));
+                ent.unknown.insert("forms".to_string(), Value::Object(forms_map));
                 ent
             };
             let idx = ctx.entities.len();

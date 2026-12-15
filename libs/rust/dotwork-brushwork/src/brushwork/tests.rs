@@ -1010,7 +1010,7 @@ fn zero_dt_pause_freezes_pointer_wake_and_navigation() {
 #[test]
 fn book_look_knobs_and_hold_dots_brush_reach_engine_params_and_instances_and_hidden_holds_do_not_cover_planes() {
     let book = serde_json::json!({
-        "look": { "preset": "watercolour", "glow": 1.45, "relief": 0.9, "ground": [16, 20, 32] },
+        "look": { "glow": 1.45, "relief": 0.9, "ground": [16, 20, 32], "lightX": -0.25, "lightY": 0.4, "lightHeight": 1.2 },
         "paintings": {
             "sky_p": { "w": 100, "h": 100, "palette": ["#112233"], "x": [50], "y": [50], "c": [0] }
         },
@@ -1037,13 +1037,18 @@ fn book_look_knobs_and_hold_dots_brush_reach_engine_params_and_instances_and_hid
     let mut eng = BrushworkEngine::from_book_value(&book, 1024).expect("book");
     eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
 
-    // 1. `book.look` overrides reach `params_f32`!
+    // 1. `book.look` overrides reach `params_f32` while preserving untouched native defaults!
     let p = eng.params_f32();
     assert!((p[0] - 16.0 / 255.0).abs() < 1e-4, "ground.r: {}", p[0]);
     assert!((p[1] - 20.0 / 255.0).abs() < 1e-4, "ground.g: {}", p[1]);
     assert!((p[2] - 32.0 / 255.0).abs() < 1e-4, "ground.b: {}", p[2]);
     assert!((p[7] - 1.45).abs() < 1e-4, "glow: {}", p[7]);
     assert!((p[8] - 0.9).abs() < 1e-4, "relief: {}", p[8]);
+    assert!((p[9] - 0.45).abs() < 1e-4, "untouched bristle keeps native default: {}", p[9]);
+    assert!((p[10] - 0.35).abs() < 1e-4, "untouched paper keeps native default: {}", p[10]);
+    assert!((p[16] - (-0.25)).abs() < 1e-4, "lightX: {}", p[16]);
+    assert!((p[17] - 0.4).abs() < 1e-4, "lightY: {}", p[17]);
+    assert!((p[18] - 1.2).abs() < 1e-4, "lightHeight: {}", p[18]);
 
     // 2. Per-hold `dots: 24` caps emitted instances to 24 (and hidden `sky` emits 0)!
     assert_eq!(eng.instance_count(), 24);
@@ -1062,47 +1067,33 @@ fn book_look_knobs_and_hold_dots_brush_reach_engine_params_and_instances_and_hid
 }
 
 #[test]
-fn shared_looks_table_hidden_parent_subtree_and_native_gaps_hold_contract() {
-    // 1. `flat brush` (grain: 0) sets bristle (params[9]) to 0.0 and never leaks grain into paper (params[10]).
-    let flat = serde_json::json!({
-        "look": { "preset": "flat brush", "ground": [1, 1, 1] },
+fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contract() {
+    // 1. Concrete native surface knobs overlay onto ONE default table (setting `paper` does not reset `relief`/`bristle`/`glow`).
+    let surface = serde_json::json!({
+        "look": { "paper": 0.45, "bristle": 0.0, "ground": [1, 1, 1], "darker": 0.92, "smaller": 1.0, "darkFrom": -0.3, "darkOver": 0.62 },
         "entities": {
             "orb": { "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } } }
         },
         "scenes": [{ "name": "s1", "holds": { "orb": { "at": [0.0, 0.0], "size": 0.5 } } }]
     });
     assert!(
-        crate::native_gaps(&flat, |_| None).is_empty(),
-        "flat brush with ball should have zero native gaps"
+        crate::native_gaps(&surface, |_| None).is_empty(),
+        "concrete native surface with ball should have zero native gaps"
     );
-    let mut flat_eng = BrushworkEngine::from_book_value(&flat, 1024).expect("flat brush");
-    flat_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
-    let fp = flat_eng.params_f32();
-    assert!((fp[0] - 1.0 / 255.0).abs() < 1e-4, "[1,1,1] ground must stay #010101, got {}", fp[0]);
-    assert!((fp[1] - 1.0 / 255.0).abs() < 1e-4, "[1,1,1] ground.g got {}", fp[1]);
-    assert!((fp[2] - 1.0 / 255.0).abs() < 1e-4, "[1,1,1] ground.b got {}", fp[2]);
-    assert!(fp[9].abs() < 1e-5, "flat brush bristle must be 0.0, got {}", fp[9]);
-    assert!(fp[10].abs() < 1e-5, "flat brush paper must be 0.0, got {}", fp[10]);
+    let mut eng = BrushworkEngine::from_book_value(&surface, 1024).expect("surface");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    let p = eng.params_f32();
+    assert!((p[0] - 1.0 / 255.0).abs() < 1e-4, "[1,1,1] ground must stay #010101, got {}", p[0]);
+    assert!((p[3] - 0.92).abs() < 1e-4, "darker: {}", p[3]);
+    assert!((p[4] - 1.0).abs() < 1e-4, "smaller: {}", p[4]);
+    assert!((p[5] - (-0.3)).abs() < 1e-4, "darkFrom: {}", p[5]);
+    assert!((p[6] - 0.62).abs() < 1e-4, "darkOver: {}", p[6]);
+    assert!((p[7] - 0.18).abs() < 1e-4, "untouched glow keeps default 0.18: {}", p[7]);
+    assert!((p[8] - 0.55).abs() < 1e-4, "untouched relief keeps default 0.55: {}", p[8]);
+    assert!(p[9].abs() < 1e-5, "explicit bristle=0 stays 0: {}", p[9]);
+    assert!((p[10] - 0.45).abs() < 1e-4, "explicit paper=0.45: {}", p[10]);
 
-    // 2. `deep` preset propagates depth attenuation & glow straight from `looks.json`.
-    let deep = serde_json::json!({
-        "look": "deep",
-        "entities": {
-            "orb": { "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } } }
-        },
-        "scenes": [{ "name": "s1", "holds": { "orb": { "at": [0.0, 0.0], "size": 0.5 } } }]
-    });
-    assert!(crate::native_gaps(&deep, |_| None).is_empty());
-    let mut deep_eng = BrushworkEngine::from_book_value(&deep, 1024).expect("deep");
-    deep_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
-    let dp = deep_eng.params_f32();
-    assert!((dp[3] - 0.92).abs() < 1e-4, "deep darker: {}", dp[3]);
-    assert!((dp[4] - 1.0).abs() < 1e-4, "deep smaller: {}", dp[4]);
-    assert!((dp[5] - (-0.3)).abs() < 1e-4, "deep darkFrom: {}", dp[5]);
-    assert!((dp[6] - 0.62).abs() < 1e-4, "deep darkOver: {}", dp[6]);
-    assert!((dp[7] - 0.6).abs() < 1e-4, "deep glow: {}", dp[7]);
-
-    // 3. Hidden parent hides its entire child subtree in Rust (matching JS).
+    // 2. Hidden parent hides its entire child subtree in Rust (matching JS).
     let hidden_parent = serde_json::json!({
         "entities": {
             "ship": { "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } } },
@@ -1126,18 +1117,39 @@ fn shared_looks_table_hidden_parent_subtree_and_native_gaps_hold_contract() {
     hp_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
     assert_eq!(hp_eng.instance_count(), 0, "hidden parent must hide nested child holds");
 
-    // 4. `native_gaps` catches JS-only look features (`watercolour`), JS-only shapes (`earth`), and invalid shapes (`banana`).
-    let wc = serde_json::json!({
-        "look": "watercolour",
+    // 3. Full-graph `native_gaps` catches legacy look presets, JS-only look flags (`framed`, `trail`),
+    //    JS-only & invalid shapes, inline `hold.is`, shorthand formless entities, dangling paintings,
+    //    and unknown `flows` ops — with ZERO `Approximate` loophole.
+    let gapped = serde_json::json!({
+        "look": { "preset": "watercolour", "framed": 1, "trail": 0.5 },
         "entities": {
-            "world": { "forms": { "main": { "painting": { "shape": "earth", "dots": 32 } } } },
-            "typo": { "forms": { "main": { "painting": { "shape": "banana", "dots": 32 } } } }
+            "world": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "earth", "dots": 32 },
+                        "flows": [{ "bogusOp": 1 }]
+                    }
+                }
+            },
+            "typo": { "forms": { "main": { "painting": { "shape": "banana", "dots": 32 } } } },
+            "dangling": { "forms": { "main": { "painting": "missing_paint" } } },
+            "shorthand": { "kind": "orb" }
         },
-        "scenes": [{ "name": "s1", "holds": {} }]
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "inline_actor": { "is": { "shape": "ball", "dots": 16 }, "at": [0.0, 0.0], "size": 0.3 }
+            }
+        }]
     });
-    let gaps = crate::native_gaps(&wc, |_| None);
-    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "mark")));
-    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "blend")));
+    let gaps = crate::native_gaps(&gapped, |_| None);
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookPreset { preset } if preset == "watercolour")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "framed")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "trail")));
     assert!(gaps.iter().any(|g| g.is_js_only_shape()));
     assert!(gaps.iter().any(|g| g.is_invalid_shape()));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFlowOp { .. })));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::MissingPainting { painting, .. } if painting == "missing_paint")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, .. } if entity == "shorthand")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "inline_actor" && feature == "is")));
 }

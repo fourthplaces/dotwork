@@ -49,7 +49,6 @@ describe('createCompiledPayloadHydrator', () => {
       describeCompiledPayload: (payload: unknown, pcPath: string) => ({
         document: payload,
         routePath: pcPath,
-        suggestedLook: 'watercolor',
       }),
     } as unknown as RenderEnginePlugin;
 
@@ -81,17 +80,15 @@ describe('createCompiledPayloadHydrator', () => {
     assert.equal(sent.length, 1);
     assert.equal((sent[0] as { kind: string }).kind, 'updateMountedArtifacts');
 
-    const loaded = events.find((e) => e.type === 'catalog/bookLoaded') as
-      | Extract<DotworkEvent, { type: 'catalog/bookLoaded' }>
-      | undefined;
-    assert.ok(loaded, 'expected catalog/bookLoaded');
-    assert.equal(loaded.sceneIndex, 1, 'must preserve active sceneIndex');
-    assert.equal(loaded.suggestedLook, 'watercolor');
+    const routeIdx = events.findIndex((e) => e.type === 'stage/holdTransformRouteSynced');
+    const loadedIdx = events.findIndex((e) => e.type === 'catalog/bookLoaded');
+    assert.ok(routeIdx >= 0 && loadedIdx > routeIdx, 'holdTransformRouteSynced must dispatch BEFORE catalog/bookLoaded');
 
-    const routeEv = events.find((e) => e.type === 'stage/holdTransformRouteSynced') as
-      | Extract<DotworkEvent, { type: 'stage/holdTransformRouteSynced' }>
-      | undefined;
-    assert.deepEqual(routeEv?.route, { projectId: 'proj-1', path: 'brushwork.pc' });
+    const loaded = events[loadedIdx] as Extract<DotworkEvent, { type: 'catalog/bookLoaded' }>;
+    assert.equal(loaded.sceneIndex, 1, 'must preserve active sceneIndex');
+
+    const routeEv = events[routeIdx] as Extract<DotworkEvent, { type: 'stage/holdTransformRouteSynced' }>;
+    assert.deepEqual(routeEv.route, { projectId: 'proj-1', path: 'brushwork.pc' });
 
     const diagEv = events.find((e) => e.type === 'stage/pcDiagnosticsSynced');
     assert.ok(diagEv, 'expected diagnostics to be synced');

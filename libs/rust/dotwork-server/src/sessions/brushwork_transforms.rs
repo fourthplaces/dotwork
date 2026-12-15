@@ -31,7 +31,7 @@ const COMMON_META_KEYS: &[&str] = &[
 ];
 
 const SCENE_OP_ALLOWED_KEYS: &[&str] = &["sceneOp"];
-const BOOK_ALLOWED_KEYS: &[&str] = &["bookLook", "bookStyle", "resetBookStyle"];
+const BOOK_ALLOWED_KEYS: &[&str] = &["bookStyle", "resetBookStyle"];
 const BACKPLATE_ALLOWED_KEYS: &[&str] = &["backplateId", "size", "depth", "visible", "delete"];
 const HOLD_ALLOWED_KEYS: &[&str] = &[
     "holdId",
@@ -102,9 +102,8 @@ pub(super) fn build_transform_plan<W: WorkspaceReader + ?Sized>(
     params: &Value,
 ) -> Result<BrushworkTransformPlan, String> {
     let has_scene_op = params.get("sceneOp").is_some();
-    let has_book_edit = params.get("bookLook").is_some()
-        || params.get("bookStyle").is_some()
-        || params.get("resetBookStyle").is_some();
+    let has_book_edit =
+        params.get("bookStyle").is_some() || params.get("resetBookStyle").is_some();
     let has_backplate = params.get("backplateId").is_some();
     let has_hold = params.get("holdId").is_some() || params.get("elementId").is_some();
 
@@ -112,7 +111,7 @@ pub(super) fn build_transform_plan<W: WorkspaceReader + ?Sized>(
         usize::from(has_scene_op) + usize::from(has_book_edit) + usize::from(has_backplate) + usize::from(has_hold);
     if target_count == 0 {
         return Err(format!(
-            "{CMD}: requires a target (\"holdId\", \"elementId\", \"backplateId\", \"bookLook\"/\"bookStyle\"/\"resetBookStyle\", or \"sceneOp\")."
+            "{CMD}: requires a target (\"holdId\", \"elementId\", \"backplateId\", \"bookStyle\"/\"resetBookStyle\", or \"sceneOp\")."
         ));
     }
     if target_count > 1 {
@@ -148,6 +147,26 @@ fn plan_scene_op<W: WorkspaceReader + ?Sized>(
         .ok_or_else(|| format!("{CMD}: \"sceneOp\" must be an object."))?;
     let lowered = lower_source(workspace, path)?;
     let kind = sop.get("kind").and_then(Value::as_str).unwrap_or("");
+    let allowed_inner: &[&str] = match kind {
+        "add" => &["kind", "label", "fromSceneIndex"],
+        "rename" => &["kind", "sceneIndex", "label"],
+        "remove" => &["kind", "sceneIndex"],
+        other => {
+            return Err(format!("{CMD}: unsupported sceneOp kind \"{other}\"."));
+        }
+    };
+    for key in sop.keys() {
+        if !allowed_inner.contains(&key.as_str()) {
+            let list = allowed_inner
+                .iter()
+                .map(|k| format!("\"{k}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "{CMD}: sceneOp \"{kind}\" accepts only {list}, not \"{key}\"."
+            ));
+        }
+    }
     let mut pc_ops = Vec::new();
     let label_target = match kind {
         "add" => {
@@ -213,14 +232,25 @@ fn plan_scene_op<W: WorkspaceReader + ?Sized>(
             let src_scene_id = lowered.scene_source_ids.get(scene_idx).ok_or_else(|| {
                 format!("{CMD}: scene index {scene_idx} out of bounds in `{path}`.")
             })?;
+            if let Some(target_alias) = lowered
+                .scene_aliases
+                .get(scene_idx)
+                .and_then(Option::as_deref)
+            {
+                if let Some(child_scene) =
+                    scene_extended_by(workspace, path, src_scene_id, target_alias)?
+                {
+                    return Err(format!(
+                        "{CMD}: cannot delete Scene `{target_alias}` because Scene `{child_scene}` extends it."
+                    ));
+                }
+            }
             pc_ops.push(paperclip::MutationOp::DeleteNode {
                 node_id: src_scene_id.clone(),
             });
             format!("scene-{scene_idx}")
         }
-        other => {
-            return Err(format!("{CMD}: unsupported sceneOp kind \"{other}\"."));
-        }
+        _ => unreachable!(),
     };
     Ok(BrushworkTransformPlan {
         label: format!("Scene {label_target}"),
@@ -233,11 +263,6 @@ fn plan_book_edit<W: WorkspaceReader + ?Sized>(
     path: &str,
     params: &Value,
 ) -> Result<BrushworkTransformPlan, String> {
-    let book_look = params
-        .get("bookLook")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty());
     let book_style = params.get("bookStyle").and_then(Value::as_object);
     let reset_book_style = params.get("resetBookStyle").and_then(Value::as_bool) == Some(true);
     if reset_book_style && book_style.is_some() {
@@ -249,14 +274,6 @@ fn plan_book_edit<W: WorkspaceReader + ?Sized>(
     let lowered = lower_source(workspace, path)?;
     let root_id = lowered.book_source_id.clone();
     let mut pc_ops = Vec::new();
-    if let Some(look_name) = book_look {
-        pc_ops.push(paperclip::MutationOp::SetElementArg {
-            element_id: root_id.clone(),
-            arg: "look".to_string(),
-            path: Vec::new(),
-            value: paperclip::Expr::Str(look_name.to_string()),
-        });
-    }
     if reset_book_style {
         for prop in book_base_style_keys(workspace, path)? {
             pc_ops.push(paperclip::MutationOp::RemoveElementStyleDecl {
@@ -296,13 +313,17 @@ fn plan_book_edit<W: WorkspaceReader + ?Sized>(
             }
         }
     }
-    if pc_ops.is_empty() {
+    if pc_ops.is_empty() && !reset_book_style {
         return Err(format!(
-            "{CMD}: book edit requires \"bookLook\", \"bookStyle\", or \"resetBookStyle\"."
+            "{CMD}: book edit requires \"bookStyle\" or \"resetBookStyle\"."
         ));
     }
     Ok(BrushworkTransformPlan {
-        label: format!("Set look {}", book_look.unwrap_or("style")),
+        label: if reset_book_style {
+            "Reset book style".to_string()
+        } else {
+            "Update book style".to_string()
+        },
         pc_ops,
     })
 }
@@ -320,6 +341,15 @@ fn plan_backplate_edit<W: WorkspaceReader + ?Sized>(
         .ok_or_else(|| format!("{CMD}: \"backplateId\" must be a non-empty string."))?;
     let delete_requested = params.get("delete").and_then(Value::as_bool) == Some(true);
     let visible_param = params.get("visible").and_then(Value::as_bool);
+    if delete_requested
+        && (params.get("size").is_some()
+            || params.get("depth").is_some()
+            || params.get("visible").is_some())
+    {
+        return Err(format!(
+            "{CMD}: cannot combine \"delete\" with \"size\", \"depth\", or \"visible\"."
+        ));
+    }
     let lowered = lower_source(workspace, path)?;
 
     let (element_id, authored_size) = if let Some(size_val) = params.get("size") {
@@ -392,7 +422,6 @@ enum HoldResolution {
     Direct {
         element_id: String,
         scene_extends: bool,
-        scene_idx: Option<usize>,
         scene_source_id: Option<String>,
         inherited_from_ancestor: bool,
     },
@@ -401,6 +430,40 @@ enum HoldResolution {
         scene_idx: usize,
         scene_source_id: String,
     },
+}
+
+fn validate_hold_edit_values(params: &Value, delete_requested: bool) -> Result<(), String> {
+    if delete_requested {
+        for key in [
+            "at", "size", "depth", "dots", "brush", "as", "palette", "visible", "style",
+        ] {
+            if params.get(key).is_some() {
+                return Err(format!(
+                    "{CMD}: cannot combine \"delete\" with \"{key}\" in one command."
+                ));
+            }
+        }
+        return Ok(());
+    }
+    if let Some(size_val) = params.get("size") {
+        size_val
+            .as_f64()
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .ok_or_else(|| format!("{CMD}: hold \"size\" must be a positive finite number."))?;
+    }
+    if let Some(brush_val) = params.get("brush") {
+        brush_val
+            .as_f64()
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .ok_or_else(|| format!("{CMD}: hold \"brush\" must be a positive finite number."))?;
+    }
+    if let Some(dots_val) = params.get("dots") {
+        dots_val
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 1.0 && n.fract() == 0.0)
+            .ok_or_else(|| format!("{CMD}: hold \"dots\" must be a positive integer."))?;
+    }
+    Ok(())
 }
 
 fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
@@ -425,6 +488,7 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
         .filter(|v| !v.is_empty());
     let delete_requested = params.get("delete").and_then(Value::as_bool) == Some(true);
     let visible_param = params.get("visible").and_then(Value::as_bool);
+    validate_hold_edit_values(params, delete_requested)?;
 
     let is_stable_hold = params.get("holdId").and_then(Value::as_str).is_some() && !raw_id.contains('/');
     let lowered_for_guard = if delete_requested || is_stable_hold {
@@ -452,7 +516,6 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
         HoldResolution::Direct {
             element_id,
             scene_extends: false,
-            scene_idx: None,
             scene_source_id: None,
             inherited_from_ancestor: false,
         }
@@ -491,7 +554,6 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
         HoldResolution::Direct {
             element_id,
             scene_extends,
-            scene_idx: _,
             scene_source_id,
             inherited_from_ancestor,
         } => {
@@ -730,7 +792,6 @@ fn resolve_brushwork_hold<W: WorkspaceReader + ?Sized>(
         return Ok(HoldResolution::Direct {
             element_id: el_id.clone(),
             scene_extends,
-            scene_idx: Some(scene_idx),
             scene_source_id: Some(scene_source_id),
             inherited_from_ancestor,
         });
@@ -751,6 +812,48 @@ fn resolve_brushwork_hold<W: WorkspaceReader + ?Sized>(
     Err(fail(format!(
         "hold `{hold_id}` not found in scene #{scene_idx} of `{path}`."
     )))
+}
+
+fn scene_extended_by<W: WorkspaceReader + ?Sized>(
+    workspace: &W,
+    path: &str,
+    target_scene_id: &str,
+    target_alias: &str,
+) -> Result<Option<String>, String> {
+    let graph = load_entry_graph(workspace, path)?;
+    let entry_doc = graph
+        .entry_doc()
+        .map_err(|e| format!("{CMD}: entry document `{path}` not found: {e}"))?;
+    let Some(root) = entry_doc
+        .components
+        .iter()
+        .rev()
+        .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book"))
+    else {
+        return Ok(None);
+    };
+    for ch in &root.children {
+        if let paperclip::ast::ChildNode::Element(el) = ch {
+            if el.tag == "Scene"
+                && el.id != target_scene_id
+                && el.extends.as_deref() == Some(target_alias)
+            {
+                let child_label = el
+                    .name
+                    .clone()
+                    .or_else(|| {
+                        el.args
+                            .iter()
+                            .find(|(k, _)| k == "name")
+                            .and_then(|(_, v)| v.as_str_like())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| el.id.clone());
+                return Ok(Some(child_label));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn scene_element_has_extends<W: WorkspaceReader + ?Sized>(
@@ -869,6 +972,16 @@ const HOLD_PLACEMENT_ARG_KEYS: &[&str] = &[
 ];
 
 fn preserve_component_args(src: &paperclip::ast::ElementNode) -> Vec<(String, paperclip::Expr)> {
+    if src.tag == "Entity" {
+        // Inline `Entity` overrides in `Scene extends` must stay placement-only so lowering
+        // reuses the ancestor hold's entity instead of minting a stripped duplicate.
+        return src
+            .args
+            .iter()
+            .filter(|(k, _)| k == "id")
+            .cloned()
+            .collect();
+    }
     src.args
         .iter()
         .filter(|(k, _)| !HOLD_PLACEMENT_ARG_KEYS.contains(&k.as_str()))

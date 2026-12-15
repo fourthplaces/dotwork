@@ -1607,6 +1607,9 @@ fn collect_namespace_ids(ns: &NamespaceDecl, out: &mut std::collections::HashSet
     }
     for t in &ns.tokens {
         out.insert(t.id.clone());
+        if let Some(ref ty) = t.type_expr {
+            collect_type_expr_ids(ty, out);
+        }
     }
     for f in &ns.fonts {
         collect_font_decl_ids(f, out);
@@ -1653,6 +1656,9 @@ pub fn collect_document_ids(doc: &Document) -> std::collections::HashSet<String>
     }
     for tok in &doc.tokens {
         out.insert(tok.id.clone());
+        if let Some(ref ty) = tok.type_expr {
+            collect_type_expr_ids(ty, &mut out);
+        }
     }
     for f in &doc.fonts {
         collect_font_decl_ids(f, &mut out);
