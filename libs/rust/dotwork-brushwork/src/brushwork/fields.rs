@@ -105,6 +105,20 @@ impl FlowOp {
         };
         Some(Self { kind, axis, by })
     }
+
+    /// Exact closed-world set of keys decoded by [`FlowOp::decode`] for `kind`.
+    pub(super) fn allowed_keys(kind: FlowKind) -> &'static [&'static str] {
+        match kind {
+            FlowKind::Orbit => &["kind", "duration", "reverse", "axis", "inner", "foot"],
+            FlowKind::Torus => &["kind", "duration", "reverse", "axis", "ring", "winds", "loops"],
+            FlowKind::Wander => &["kind", "duration", "reverse", "axis", "far", "grain", "loose"],
+            FlowKind::Wave => &["kind", "duration", "reverse", "moves", "along", "far", "waves"],
+            FlowKind::Twist => &["kind", "duration", "reverse", "axis", "angle", "waves"],
+            FlowKind::Pulse => &["kind", "duration", "reverse", "axis", "far", "waves"],
+            FlowKind::Swell => &["kind", "duration", "reverse", "axis", "far", "waves"],
+            FlowKind::Curl => &["kind", "duration", "reverse", "axis", "far", "grain", "gust"],
+        }
+    }
 }
 
 fn parse_way(val: &Value) -> Option<[f32; 3]> {
@@ -522,6 +536,54 @@ pub(super) struct ProceduralCloud {
     pub(super) size_scale: Vec<f32>,
     pub(super) seed_byte: Vec<u8>,
     pub(super) colour_idx: Vec<u16>,
+}
+
+/// Canonicalizes a known Paperclip/Brushwork procedural shape alias into the single shared
+/// procedural shape name (`ball`, `ring`, `torus`, `torus knot`, `double helix`, `galaxy`,
+/// `whirlwind`, `atom`, `flock`, `shell`, or JS-only `earth`/`maple`/`curve`/`surface`).
+///
+/// Returns `None` for non-procedural semantic kinds (e.g. `landscape`, `character`, `Hold`)
+/// so Paperclip lowering never fabricates an invalid procedural shape from a semantic kind.
+pub fn canonical_procedural_shape(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ball" | "sphere" | "orb" | "disc" | "circle" => Some("ball"),
+        "ring" | "halo" => Some("ring"),
+        "torus" => Some("torus"),
+        "torus knot" | "torus_knot" => Some("torus knot"),
+        "double helix" | "double_helix" | "helix" => Some("double helix"),
+        "galaxy" => Some("galaxy"),
+        "whirlwind" => Some("whirlwind"),
+        "atom" | "star" | "spark" => Some("atom"),
+        "flock" | "wave" | "ribbon" | "leaf" | "cloud" => Some("flock"),
+        "shell" => Some("shell"),
+        "earth" => Some("earth"),
+        "maple" => Some("maple"),
+        "curve" => Some("curve"),
+        "surface" => Some("surface"),
+        _ => None,
+    }
+}
+
+/// Complete single-source list of procedural shape parameters accepted by Paperclip shorthand
+/// lowering (union of native Rust `synthesize_procedural_cloud` + JS `described.js` params).
+pub const ALL_PROCEDURAL_PARAM_KEYS: &[&str] = &[
+    "size", "thick", "winds", "loops", "turns", "radius", "height", "arms", "twist", "r", "inner",
+    "outer", "seed", "spread", "bend",
+];
+
+/// Exact per-shape numeric parameters actually consumed by [`synthesize_procedural_cloud`].
+/// Any extra parameter on an inline procedural painting object is honestly flagged by
+/// `native_gaps()` instead of silently ignored.
+pub(super) fn native_shape_param_keys(shape: &str) -> &'static [&'static str] {
+    match shape.trim().to_ascii_lowercase().as_str() {
+        "ball" | "sphere" => &["size"],
+        "ring" | "torus" => &["size", "thick"],
+        "torus knot" | "torus_knot" => &["winds", "loops", "size", "thick"],
+        "double helix" | "double_helix" | "helix" => &["turns", "radius", "height"],
+        "galaxy" => &["arms", "twist", "size"],
+        "whirlwind" | "shell" => &["turns"],
+        _ => &[],
+    }
 }
 
 /// Single-source predicate for procedural shapes synthesized natively in Rust (`brushwork-gpu`).

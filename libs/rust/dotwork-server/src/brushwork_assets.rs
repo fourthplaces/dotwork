@@ -5,9 +5,8 @@
 //! of multiplane `backplates`: deleting `Backplate`, `look`, or `changes` from `.pc` deletes them
 //! cleanly and never resurrects stale values from derived `assets/book.json`.
 //!
-//! Only binary/sampled workspace assets (`assets/paintings/*.json` and legacy `paintings` map),
-//! matching preset calibration for an **explicitly authored** `.pc` `look: "<preset>"`, and
-//! `layeredManifest` metadata (filtered strictly to surviving ids) are filled in.
+//! Only binary/sampled workspace assets (`assets/paintings/*.json` and legacy `paintings` map)
+//! and `layeredManifest` metadata (filtered strictly to surviving ids) are filled in.
 //!
 //! A legacy Book read raw from `assets/book.json` (no `.pc`) is its own structure; hydrating it
 //! from the same file changes nothing structural.

@@ -45,6 +45,7 @@ use path::{FlowPath, PACE_SPREAD};
 use quat::slerp_mat3;
 use stream::Streams;
 use stroke_motion::{AuthoredStrokes, StrokeControls};
+pub use fields::{canonical_procedural_shape, ALL_PROCEDURAL_PARAM_KEYS};
 pub use loader::uncovered_image_backplates;
 pub use looks::{
     is_native_book_style_key, native_gaps, validate_native_book_style_entry, NativeGap,

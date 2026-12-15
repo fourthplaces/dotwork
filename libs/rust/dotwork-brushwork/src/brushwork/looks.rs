@@ -14,8 +14,14 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::fields::{is_js_only_procedural_shape, is_native_procedural_shape, FlowOp, ThreadSpec};
-use super::loader::{parse_hex_color, uncovered_image_backplates};
+use super::bones::decode_swing;
+use super::fields::{
+    is_js_only_procedural_shape, is_native_procedural_shape, native_shape_param_keys, FlowOp,
+    ThreadSpec,
+};
+use super::loader::{
+    decode_hold_effects, decode_hold_turn, parse_hex_color, uncovered_image_backplates,
+};
 use super::{default_depth_params, default_paint_style_params, DEFAULT_GLOW};
 
 /// Canonical native `Book { style { ... } }` surface property allowlist.
@@ -44,31 +50,38 @@ pub const NATIVE_BOOK_STYLE_KEYS: &[&str] = &[
     "vary",
 ];
 
-/// JS-only Studio surface dials that remain editable in `.pc` `Book { style { ... } }` while
-/// Studio still uses the JS preview, but ALWAYS emit `UnsupportedLookFeature` in `native_gaps()`
-/// when active (so export declares `brushwork-js` honestly).
-pub const JS_ONLY_BOOK_STYLE_NUMERIC_KEYS: &[&str] = &[
-    "fat",
-    "dry",
-    "dab",
-    "big",
-    "longest",
-    "bend",
-    "brushScale",
-    "glowWide",
-    "tone",
-    "rainbow",
-    "twinkle",
-    "snap",
-    "outlines",
-    "trail",
-    "painterly",
-    "accumulate",
-    "framed",
-    "pigmentMix",
-    "depthBrush",
-    "flowOrient",
+/// JS-only Studio surface dials paired with their exact neutral default from JS `PLAIN`
+/// (`libs/particle-shapes/src/styles.js`). They remain editable in `.pc` `Book { style { ... } }`
+/// while Studio still uses the JS preview, but ALWAYS emit `UnsupportedLookFeature` in
+/// `native_gaps()` whenever they differ from their neutral default.
+pub const JS_ONLY_BOOK_STYLE_DIALS: &[(&str, f64)] = &[
+    ("fat", 1.0),
+    ("dry", 0.5),
+    ("dab", 0.0),
+    ("big", 1.0),
+    ("longest", 0.0),
+    ("bend", 0.0),
+    ("brushScale", 1.0),
+    ("glowWide", 5.0),
+    ("tone", 0.0),
+    ("rainbow", 0.0),
+    ("twinkle", 0.0),
+    ("snap", 0.0),
+    ("outlines", 0.0),
+    ("trail", 0.0),
+    ("painterly", 0.0),
+    ("accumulate", 0.0),
+    ("framed", 0.0),
+    ("pigmentMix", 0.0),
+    ("depthBrush", 0.0),
+    ("flowOrient", 0.0),
 ];
+
+fn js_only_dial_neutral(key: &str) -> Option<f64> {
+    JS_ONLY_BOOK_STYLE_DIALS
+        .iter()
+        .find_map(|&(k, neutral)| (k == key).then_some(neutral))
+}
 
 /// Returns `true` when `key` is a valid concrete native Brushwork surface style key.
 pub fn is_native_book_style_key(key: &str) -> bool {
@@ -81,7 +94,7 @@ pub fn is_native_book_style_key(key: &str) -> bool {
 pub fn validate_native_book_style_entry(key: &str, val: &Value) -> Result<(), String> {
     if val.is_null() {
         if is_native_book_style_key(key)
-            || JS_ONLY_BOOK_STYLE_NUMERIC_KEYS.contains(&key)
+            || js_only_dial_neutral(key).is_some()
             || matches!(key, "mark" | "blend")
         {
             return Ok(());
@@ -120,7 +133,16 @@ pub fn validate_native_book_style_entry(key: &str, val: &Value) -> Result<(), St
             }
             Ok(())
         }
-        k if is_native_book_style_key(k) || JS_ONLY_BOOK_STYLE_NUMERIC_KEYS.contains(&k) => {
+        "trail" => {
+            let ok = val
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && (0.0..1.0).contains(&v));
+            if !ok {
+                return Err("book style \"trail\" must be a finite number in [0, 1)".to_string());
+            }
+            Ok(())
+        }
+        k if is_native_book_style_key(k) || js_only_dial_neutral(k).is_some() => {
             if !val.as_f64().is_some_and(f64::is_finite) {
                 return Err(format!("book style \"{key}\" must be a finite number"));
             }
@@ -382,11 +404,14 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
                     });
                 }
             }
-            other if JS_ONLY_BOOK_STYLE_NUMERIC_KEYS.contains(&other) => {
-                // Known JS-only dial: inactive `0` is a no-op; any non-zero or non-numeric value
-                // is an honest native capability gap.
-                let is_zero = val.as_f64().is_some_and(|n| n == 0.0);
-                if !is_zero {
+            other if js_only_dial_neutral(other).is_some() => {
+                // Known JS-only dial: neutral value matching JS `PLAIN` is a no-op; any other
+                // numeric value (e.g. `fat: 0` when neutral is `1`) or non-numeric value is a gap.
+                let neutral = js_only_dial_neutral(other).unwrap_or(0.0);
+                let is_neutral = val
+                    .as_f64()
+                    .is_some_and(|n| n.is_finite() && (n - neutral).abs() <= 1e-6);
+                if !is_neutral {
                     gaps.push(NativeGap::UnsupportedLookFeature {
                         feature: key.clone(),
                         detail: match val {
@@ -496,9 +521,9 @@ fn default_form_name(forms: &Map<String, Value>) -> Option<&str> {
 }
 
 /// Reachability scope for entity forms in a `BookDocument`:
-/// - `All` ONLY when `book.scenes` is absent/empty (legacy standalone books).
-/// - `Scoped(set)` whenever `book.scenes` is present — an empty `set` means ZERO visible holds
-///   exist in the scene graph (so unused/hidden entity forms are skipped, NOT treated as `All`).
+/// - `All` ONLY when `book.scenes` is absent (standalone entity-only book).
+/// - `Scoped(set)` whenever `book.scenes` is present (including empty `[]` -> empty `set`),
+///   so unused/hidden entity forms are skipped identically in both `loader.rs` and `native_gaps()`.
 pub(super) enum ReachableForms {
     All,
     Scoped(BTreeSet<(String, String)>),
@@ -522,9 +547,6 @@ pub(super) fn reachable_entity_forms(book: &Value) -> ReachableForms {
     let Some(scenes) = book.get("scenes").and_then(Value::as_array) else {
         return ReachableForms::All;
     };
-    if scenes.is_empty() {
-        return ReachableForms::All;
-    }
 
     let mut out = BTreeSet::new();
 
@@ -599,22 +621,38 @@ fn painting_entry_is_natively_decodable<'a>(
     Ok(())
 }
 
-/// Strict allowlist of scene keys decoded by `loader.rs`.
-const NATIVE_SCENE_KEYS: &[&str] = &[
+/// Strict allowlist of book root keys decoded by `loader.rs` or canonical document metadata.
+const NATIVE_BOOK_ROOT_KEYS: &[&str] = &[
     "name",
+    "title",
     "id",
-    "label",
+    "version",
+    "format",
+    "description",
+    "author",
+    "palette",
     "ground",
     "bg",
-    "holds",
-    "transition",
-    "enter",
-    "exit",
+    "transparent",
+    "look",
+    "style",
+    "interface",
+    "roleDefaults",
+    "tokenBindings",
+    "paintings",
+    "entities",
+    "scenes",
+    "backplates",
+    "changes",
     "change",
-    "duration",
+    "layeredManifest",
+    "cast",
 ];
 
-/// Strict allowlist of hold keys decoded by `loader.rs`.
+/// Strict allowlist of scene keys decoded by `loader.rs` (`536..546`, `772`).
+const NATIVE_SCENE_KEYS: &[&str] = &["name", "id", "label", "ground", "bg", "holds", "change"];
+
+/// Strict allowlist of hold keys decoded by `loader.rs` (`574..690`, `737..757`).
 const NATIVE_HOLD_KEYS: &[&str] = &[
     "of",
     "as",
@@ -627,22 +665,36 @@ const NATIVE_HOLD_KEYS: &[&str] = &[
     "dots",
     "brush",
     "palette",
-    "tint",
     "turn",
     "effects",
     "follows",
-    "on",
     "children",
-    "enter",
-    "exit",
-    "change",
     "transition",
     "id",
     "name",
     "label",
 ];
 
-/// Strict allowlist of form keys decoded by `loader.rs`.
+/// Strict allowlist of entity keys decoded by `loader.rs` (`386..516`) + `fields.rs` (`346..428`).
+const NATIVE_ENTITY_KEYS: &[&str] = &[
+    "forms",
+    "brush",
+    "dots",
+    "palette",
+    "flows",
+    "material",
+    "solid",
+    "pinBottom",
+    "transition",
+    "id",
+    "name",
+    "label",
+    "kind",
+    "say",
+    "role",
+];
+
+/// Strict allowlist of form keys decoded by `loader.rs` (`407..505`) + `fields.rs` (`346..385`).
 const NATIVE_FORM_KEYS: &[&str] = &[
     "painting",
     "thread",
@@ -651,15 +703,17 @@ const NATIVE_FORM_KEYS: &[&str] = &[
     "arrows",
     "flows",
     "palette",
-    "brush",
     "material",
-    "dots",
-    "density",
+    "solid",
+    "pinBottom",
     "name",
     "label",
 ];
 
-/// Strict allowlist of swing keys decoded by `decode_swing` in `loader.rs`.
+/// Strict allowlist of `runs` keys decoded by `loader.rs` (`457..465`).
+const NATIVE_RUNS_KEYS: &[&str] = &["by", "speed", "round"];
+
+/// Strict allowlist of swing keys decoded by `decode_swing` in `bones.rs`.
 const NATIVE_SWING_KEYS: &[&str] = &[
     "part",
     "about",
@@ -673,25 +727,77 @@ const NATIVE_SWING_KEYS: &[&str] = &[
     "joints",
 ];
 
-/// Strict allowlist of thread keys decoded by `ThreadSpec::decode` in `fields.rs`.
-const NATIVE_THREAD_KEYS: &[&str] = &[
-    "speed",
-    "shimmer",
-    "width",
-    "sparks",
-    "color",
-    "colour",
-    "dots",
-    "loop",
-];
+/// Strict allowlist of thread keys decoded by `ThreadSpec::decode` in `fields.rs` (`419..466`).
+const NATIVE_THREAD_KEYS: &[&str] = &["speed", "shimmer", "width", "sparks", "color", "colour"];
+
+/// Validates that `turn` decodes cleanly via `decode_hold_turn` for every entry (no bad axis/angle).
+fn validate_hold_turn_value(val: &Value) -> bool {
+    match val {
+        Value::Object(_) => decode_hold_turn(Some(val)).is_some(),
+        Value::Array(list) => list.iter().all(|one| decode_hold_turn(Some(one)).is_some()),
+        _ => false,
+    }
+}
+
+/// Validates that `effects` decodes cleanly via `decode_hold_effects` for every entry (requires `returns: true`, finite `move`, `duration > 0`).
+fn validate_hold_effects_value(val: &Value) -> bool {
+    match val {
+        Value::Object(_) => decode_hold_effects(Some(val)).1 == 1,
+        Value::Array(list) => list
+            .iter()
+            .all(|one| decode_hold_effects(Some(one)).1 == 1),
+        _ => false,
+    }
+}
+
+/// Resolves the `parts` table for a named painting (inline JSON or `.dwpt` binary) so `decode_swing`
+/// validates `swing.part` against the real painting parts.
+fn painting_parts_for<'a>(
+    p_val: Option<&Value>,
+    resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
+) -> Option<Vec<String>> {
+    let val = p_val?;
+    if let Some(asset_key) = crate::dwpt::dwpt_ref_asset(val) {
+        let bytes = resolve_asset(asset_key)?;
+        let decoded = crate::dwpt::decode_dwpt(bytes).ok()?;
+        return Some(decoded.parts);
+    }
+    let arr = val.as_object()?.get("parts")?.as_array()?;
+    Some(
+        arr.iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+    )
+}
 
 /// Inspects a Brushwork `BookDocument` JSON value across its reachable visible graph using strict
-/// closed-world allowlists derived directly from `loader.rs`.
+/// closed-world allowlists and actual decoders from `loader.rs` / `fields.rs` / `bones.rs`.
 pub fn native_gaps<'a>(
     book: &Value,
     resolve_asset: impl Fn(&str) -> Option<&'a [u8]>,
 ) -> Vec<NativeGap> {
     let mut gaps = Vec::new();
+
+    if let Some(book_obj) = book.as_object() {
+        let look_obj = book_obj
+            .get("look")
+            .or_else(|| book_obj.get("style"))
+            .and_then(Value::as_object);
+        for (k, v) in book_obj {
+            if v.is_null() || NATIVE_BOOK_ROOT_KEYS.contains(&k.as_str()) {
+                continue;
+            }
+            // Paperclip lowering mirrors `Book { style { ... } }` keys into `book.look` as well
+            // as root; if the key is present in `book.look`, `resolve_book_look` validates it.
+            if look_obj.is_some_and(|m| m.contains_key(k)) {
+                continue;
+            }
+            gaps.push(NativeGap::UnsupportedLookFeature {
+                feature: format!("book.{k}"),
+                detail: "unknown book root key".to_string(),
+            });
+        }
+    }
 
     for id in uncovered_image_backplates(book, &resolve_asset) {
         gaps.push(NativeGap::UncoveredBackplate { id });
@@ -700,6 +806,7 @@ pub fn native_gaps<'a>(
     let paintings = book.get("paintings").and_then(Value::as_object);
     let entities = book.get("entities").and_then(Value::as_object);
     let mut validated_forms: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut validated_entities: BTreeSet<String> = BTreeSet::new();
 
     #[allow(clippy::too_many_arguments)]
     fn scan_holds<'a>(
@@ -708,6 +815,7 @@ pub fn native_gaps<'a>(
         entities: Option<&Map<String, Value>>,
         paintings: Option<&Map<String, Value>>,
         resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
+        validated_entities: &mut BTreeSet<String>,
         validated_forms: &mut BTreeSet<(String, String)>,
         gaps: &mut Vec<NativeGap>,
     ) {
@@ -724,6 +832,37 @@ pub fn native_gaps<'a>(
                         scene: scene_name.to_string(),
                         hold: hid.clone(),
                         feature: k.clone(),
+                    });
+                }
+            }
+            // Value-domain checks matching `loader.rs` decoders:
+            if let Some(follows) = h_obj.get("follows").filter(|v| !v.is_null()) {
+                let valid = follows
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().all(Value::is_string));
+                if !valid {
+                    gaps.push(NativeGap::UnsupportedHoldFeature {
+                        scene: scene_name.to_string(),
+                        hold: hid.clone(),
+                        feature: "follows".to_string(),
+                    });
+                }
+            }
+            if let Some(turn) = h_obj.get("turn").filter(|v| !v.is_null()) {
+                if !validate_hold_turn_value(turn) {
+                    gaps.push(NativeGap::UnsupportedHoldFeature {
+                        scene: scene_name.to_string(),
+                        hold: hid.clone(),
+                        feature: "turn".to_string(),
+                    });
+                }
+            }
+            if let Some(effects) = h_obj.get("effects").filter(|v| !v.is_null()) {
+                if !validate_hold_effects_value(effects) {
+                    gaps.push(NativeGap::UnsupportedHoldFeature {
+                        scene: scene_name.to_string(),
+                        hold: hid.clone(),
+                        feature: "effects".to_string(),
                     });
                 }
             }
@@ -744,18 +883,19 @@ pub fn native_gaps<'a>(
                             entities,
                             paintings,
                             resolve_asset,
+                            validated_entities,
                             validated_forms,
                             gaps,
                         );
                     }
                     continue;
                 };
+                validate_entity_root(target_ent, e_obj, validated_entities, gaps);
                 let forms = e_obj.get("forms").and_then(Value::as_object);
                 if forms.map_or(true, |m| m.is_empty()) {
                     if validated_forms.insert((target_ent.to_string(), String::new())) {
                         if let Some(shape) = e_obj
                             .get("shape")
-                            .or_else(|| e_obj.get("kind"))
                             .and_then(Value::as_str)
                         {
                             if !is_native_procedural_shape(shape) {
@@ -799,6 +939,7 @@ pub fn native_gaps<'a>(
                     entities,
                     paintings,
                     resolve_asset,
+                    validated_entities,
                     validated_forms,
                     gaps,
                 );
@@ -829,9 +970,32 @@ pub fn native_gaps<'a>(
                     entities,
                     paintings,
                     &resolve_asset,
+                    &mut validated_entities,
                     &mut validated_forms,
                     &mut gaps,
                 );
+            }
+        }
+    } else if let Some(ents) = entities {
+        // Standalone scene-less book (`ReachableForms::All`): validate all entities & forms so
+        // `native_gaps()` matches `loader.rs` reachability identically.
+        for (eid, eval) in ents {
+            let Some(e_obj) = eval.as_object() else { continue };
+            validate_entity_root(eid, e_obj, &mut validated_entities, &mut gaps);
+            if let Some(forms_map) = e_obj.get("forms").and_then(Value::as_object) {
+                for (fid, fval) in forms_map {
+                    if validated_forms.insert((eid.clone(), fid.clone())) {
+                        validate_entity_form(
+                            eid,
+                            e_obj,
+                            fid,
+                            Some(fval),
+                            paintings,
+                            &resolve_asset,
+                            &mut gaps,
+                        );
+                    }
+                }
             }
         }
     }
@@ -840,6 +1004,75 @@ pub fn native_gaps<'a>(
     let resolved = resolve_book_look(book.get("look").or_else(|| book.get("style")), transparent);
     gaps.extend(resolved.gaps);
     gaps
+}
+
+fn validate_entity_root(
+    eid: &str,
+    e_obj: &Map<String, Value>,
+    validated_entities: &mut BTreeSet<String>,
+    gaps: &mut Vec<NativeGap>,
+) {
+    if !validated_entities.insert(eid.to_string()) {
+        return;
+    }
+    for (k, v) in e_obj {
+        if !v.is_null() && !NATIVE_ENTITY_KEYS.contains(&k.as_str()) {
+            gaps.push(NativeGap::UnsupportedEntity {
+                entity: eid.to_string(),
+                reason: format!("unsupported entity key `{k}`"),
+            });
+        }
+    }
+}
+
+fn validate_flows_value(
+    eid: &str,
+    fid: &str,
+    flows_val: &Value,
+    gaps: &mut Vec<NativeGap>,
+) {
+    let Some(flows) = flows_val.as_array() else {
+        gaps.push(NativeGap::UnsupportedFormFeature {
+            entity: eid.to_string(),
+            form: fid.to_string(),
+            feature: "flows".to_string(),
+        });
+        return;
+    };
+    for flow in flows {
+        let Some(fmap) = flow.as_object() else {
+            gaps.push(NativeGap::UnsupportedFlowOp {
+                entity: eid.to_string(),
+                form: fid.to_string(),
+                op: "non-object".to_string(),
+            });
+            continue;
+        };
+        let Some(decoded) = FlowOp::decode(fmap) else {
+            let op = fmap
+                .get("kind")
+                .or_else(|| fmap.get("op"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            gaps.push(NativeGap::UnsupportedFlowOp {
+                entity: eid.to_string(),
+                form: fid.to_string(),
+                op,
+            });
+            continue;
+        };
+        let allowed = FlowOp::allowed_keys(decoded.kind);
+        for (fk, fv) in fmap {
+            if !fv.is_null() && !allowed.contains(&fk.as_str()) {
+                gaps.push(NativeGap::UnsupportedFormFeature {
+                    entity: eid.to_string(),
+                    form: fid.to_string(),
+                    feature: format!("flows.{fk}"),
+                });
+            }
+        }
+    }
 }
 
 fn validate_entity_form<'a>(
@@ -859,7 +1092,7 @@ fn validate_entity_form<'a>(
         return;
     };
 
-    // Strict closed-world form key allowlist (`spin`, `only`, `body`, `still`, etc. are caught).
+    // Strict closed-world form key allowlist (`spin`, `only`, `body`, `still`, `brush`, `dots`, `density` caught).
     for (k, v) in f_obj {
         if !v.is_null() && !NATIVE_FORM_KEYS.contains(&k.as_str()) {
             gaps.push(NativeGap::UnsupportedFormFeature {
@@ -870,10 +1103,46 @@ fn validate_entity_form<'a>(
         }
     }
 
-    // Strict closed-world swing key allowlist (`axis`, `rides`, etc. are caught).
-    if let Some(swings) = f_obj.get("swing").and_then(Value::as_array) {
-        for sw in swings {
-            if let Some(sw_obj) = sw.as_object() {
+    // Strict closed-world `runs` key allowlist (`runs.radial` etc. caught).
+    if let Some(runs_val) = f_obj.get("runs").filter(|v| !v.is_null()) {
+        if let Some(r_obj) = runs_val.as_object() {
+            for (k, v) in r_obj {
+                if !v.is_null() && !NATIVE_RUNS_KEYS.contains(&k.as_str()) {
+                    gaps.push(NativeGap::UnsupportedFormFeature {
+                        entity: eid.to_string(),
+                        form: fid.to_string(),
+                        feature: format!("runs.{k}"),
+                    });
+                }
+            }
+        } else {
+            gaps.push(NativeGap::UnsupportedFormFeature {
+                entity: eid.to_string(),
+                form: fid.to_string(),
+                feature: "runs".to_string(),
+            });
+        }
+    }
+
+    // Resolve painting parts if this form references a named painting (used by `decode_swing`).
+    let p_parts = f_obj
+        .get("painting")
+        .and_then(Value::as_str)
+        .and_then(|p_name| paintings.and_then(|m| m.get(p_name)))
+        .and_then(|p_val| painting_parts_for(Some(p_val), resolve_asset));
+
+    // Strict closed-world swing validation calling the ACTUAL `decode_swing` decoder!
+    if let Some(swing_val) = f_obj.get("swing").filter(|v| !v.is_null()) {
+        if let Some(swings) = swing_val.as_array() {
+            for sw in swings {
+                let Some(sw_obj) = sw.as_object() else {
+                    gaps.push(NativeGap::UnsupportedFormFeature {
+                        entity: eid.to_string(),
+                        form: fid.to_string(),
+                        feature: "swing".to_string(),
+                    });
+                    continue;
+                };
                 for (k, v) in sw_obj {
                     if !v.is_null() && !NATIVE_SWING_KEYS.contains(&k.as_str()) {
                         gaps.push(NativeGap::UnsupportedFormFeature {
@@ -883,24 +1152,52 @@ fn validate_entity_form<'a>(
                         });
                     }
                 }
+                if decode_swing(sw_obj, p_parts.as_deref()).is_none() {
+                    gaps.push(NativeGap::UnsupportedFormFeature {
+                        entity: eid.to_string(),
+                        form: fid.to_string(),
+                        feature: "swing".to_string(),
+                    });
+                }
             }
+        } else {
+            gaps.push(NativeGap::UnsupportedFormFeature {
+                entity: eid.to_string(),
+                form: fid.to_string(),
+                feature: "swing".to_string(),
+            });
         }
     }
 
-    // Strict closed-world thread key allowlist (`thread.palette` etc. are caught).
-    if let Some(tobj) = f_obj.get("thread").and_then(Value::as_object) {
-        for (k, v) in tobj {
-            if !v.is_null() && !NATIVE_THREAD_KEYS.contains(&k.as_str()) {
+    // Strict closed-world thread validation calling `ThreadSpec::decode`.
+    let has_valid_thread = ThreadSpec::decode(e_obj, f_obj, parse_hex_color).is_some();
+    if let Some(thread_val) = f_obj.get("thread").filter(|v| !v.is_null()) {
+        if let Some(tobj) = thread_val.as_object() {
+            for (k, v) in tobj {
+                if !v.is_null() && !NATIVE_THREAD_KEYS.contains(&k.as_str()) {
+                    gaps.push(NativeGap::UnsupportedFormFeature {
+                        entity: eid.to_string(),
+                        form: fid.to_string(),
+                        feature: format!("thread.{k}"),
+                    });
+                }
+            }
+            if !has_valid_thread {
                 gaps.push(NativeGap::UnsupportedFormFeature {
                     entity: eid.to_string(),
                     form: fid.to_string(),
-                    feature: format!("thread.{k}"),
+                    feature: "thread".to_string(),
                 });
             }
+        } else {
+            gaps.push(NativeGap::UnsupportedFormFeature {
+                entity: eid.to_string(),
+                form: fid.to_string(),
+                feature: "thread".to_string(),
+            });
         }
     }
 
-    let has_valid_thread = ThreadSpec::decode(e_obj, f_obj, parse_hex_color).is_some();
     match f_obj.get("painting") {
         Some(Value::String(p_name)) => match paintings.and_then(|m| m.get(p_name)) {
             None => {
@@ -929,6 +1226,24 @@ fn validate_entity_form<'a>(
                         shape: shape.to_string(),
                         js_supported: is_js_only_procedural_shape(shape),
                     });
+                } else {
+                    let allowed_params = native_shape_param_keys(shape);
+                    for (pk, pv) in proc_obj {
+                        if pv.is_null() {
+                            continue;
+                        }
+                        let is_common = matches!(
+                            pk.as_str(),
+                            "shape" | "dots" | "colours" | "colors" | "palette"
+                        );
+                        if !is_common && !allowed_params.contains(&pk.as_str()) {
+                            gaps.push(NativeGap::UnsupportedFormFeature {
+                                entity: eid.to_string(),
+                                form: fid.to_string(),
+                                feature: format!("painting.{pk}"),
+                            });
+                        }
+                    }
                 }
             } else {
                 gaps.push(NativeGap::MissingPainting {
@@ -956,28 +1271,12 @@ fn validate_entity_form<'a>(
         }
     }
 
-    // Check unknown flow ops so nothing is silently dropped by `FlowOp::decode`.
-    if let Some(flows) = f_obj
+    // Strict closed-world flow validation (array type, FlowOp::decode, and per-kind allowed keys).
+    if let Some(flows_val) = f_obj
         .get("flows")
         .or_else(|| e_obj.get("flows"))
-        .and_then(Value::as_array)
+        .filter(|v| !v.is_null())
     {
-        for flow in flows {
-            if let Some(fmap) = flow.as_object() {
-                if FlowOp::decode(fmap).is_none() {
-                    let op = fmap
-                        .get("kind")
-                        .or_else(|| fmap.get("op"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_string();
-                    gaps.push(NativeGap::UnsupportedFlowOp {
-                        entity: eid.to_string(),
-                        form: fid.to_string(),
-                        op,
-                    });
-                }
-            }
-        }
+        validate_flows_value(eid, fid, flows_val, gaps);
     }
 }

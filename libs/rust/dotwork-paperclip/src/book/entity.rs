@@ -47,19 +47,129 @@ pub(super) fn is_thread_prop_key(k: &str) -> bool {
     )
 }
 
-/// Canonicalizes Paperclip shorthand shape aliases into the shared JS+Rust procedural shape names
-/// (`ball`, `ring`, `torus`, `torus knot`, `double helix`, `galaxy`, `whirlwind`, `atom`, `flock`, `shell`)
-/// while leaving unknown/JS-only shape names intact so `native_gaps` and export fail-closed checks work.
-pub(super) fn canonical_procedural_shape(raw: &str) -> String {
-    let trimmed = raw.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "" | "entity" | "sphere" | "orb" | "disc" | "circle" => "ball".to_string(),
-        "halo" => "ring".to_string(),
-        "helix" => "double helix".to_string(),
-        "torus_knot" => "torus knot".to_string(),
-        "star" | "spark" => "atom".to_string(),
-        "wave" | "ribbon" | "leaf" | "cloud" => "flock".to_string(),
-        _ => trimmed.to_string(),
+/// Normalizes Paperclip `spin: { speed, axis }` shorthand into `{ duration, axis }` matching
+/// JS `particle-shapes` (`transitions.ts:964-977`) so `spin.speed` never throws in Studio preview.
+pub(super) fn normalize_spin_value(val: Value) -> Value {
+    let Some(obj) = val.as_object() else {
+        return val;
+    };
+    if obj.contains_key("duration") || !obj.contains_key("speed") {
+        return val;
+    }
+    let duration = obj
+        .get("speed")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map(|s| ((1.6 / s).clamp(4.0, 48.0) * 100.0).round() / 100.0)
+        .unwrap_or(18.0);
+    let mut out = Map::new();
+    out.insert("duration".to_string(), Value::from(duration));
+    if let Some(axis) = obj
+        .get("axis")
+        .filter(|a| a.as_array().is_some_and(|arr| arr.len() == 3))
+    {
+        out.insert("axis".to_string(), axis.clone());
+    }
+    Value::Object(out)
+}
+
+fn positive_int_dots(val: &Value) -> Option<u64> {
+    val.as_u64().or_else(|| {
+        val.as_f64()
+            .filter(|f| f.is_finite() && *f >= 1.0)
+            .map(|f| f.round() as u64)
+    })
+}
+
+/// Single-source shorthand painting synthesizer shared across inline `Entity`, `Book`-level `Entity`,
+/// legacy `kind:` component entities, and non-legacy component entities.
+///
+/// - Explicit `painting` wins immediately.
+/// - Explicit `shape` canonicalizes aliases (`sphere` -> `ball`, `torus_knot` -> `torus knot`) while
+///   preserving unknown shape names so typos still fail closed at export time.
+/// - `kind` (without explicit `shape`) ONLY synthesizes a procedural painting when it names a known
+///   procedural shape via [`dotwork_brushwork::canonical_procedural_shape`]; semantic kinds like
+///   `"landscape"` or `"character"` return `None` instead of fabricating an invalid shape.
+pub(super) fn synthesize_shorthand_painting(
+    explicit_painting: Option<Value>,
+    explicit_shape: Option<&str>,
+    explicit_kind: Option<&str>,
+    primary: &Map<String, Value>,
+    fallback: &Map<String, Value>,
+) -> Option<Value> {
+    if let Some(p) = explicit_painting
+        .or_else(|| primary.get("painting").cloned())
+        .or_else(|| fallback.get("painting").cloned())
+    {
+        return Some(p);
+    }
+
+    let get_key = |k: &str| primary.get(k).or_else(|| fallback.get(k));
+
+    let shape_str = explicit_shape
+        .map(str::to_string)
+        .or_else(|| get_key("shape").and_then(Value::as_str).map(str::to_string));
+
+    let canonical_shape: String = if let Some(s) = shape_str {
+        dotwork_brushwork::canonical_procedural_shape(&s)
+            .map(str::to_string)
+            .unwrap_or(s)
+    } else {
+        let k = explicit_kind
+            .or_else(|| get_key("kind").and_then(Value::as_str))?;
+        dotwork_brushwork::canonical_procedural_shape(k)?.to_string()
+    };
+
+    let mut painting_spec = Map::new();
+    painting_spec.insert("shape".to_string(), Value::String(canonical_shape));
+
+    if let Some(dots) = get_key("dots")
+        .or_else(|| get_key("count"))
+        .and_then(positive_int_dots)
+    {
+        painting_spec.insert("dots".to_string(), Value::from(dots));
+    }
+
+    if let Some(cols) = get_key("colours")
+        .or_else(|| get_key("colors"))
+        .or_else(|| get_key("palette"))
+        .cloned()
+    {
+        painting_spec.insert("colours".to_string(), cols);
+    } else {
+        let mut colours: Vec<Value> = Vec::new();
+        for ck in ["color", "ink", "core"] {
+            if let Some(s) = get_key(ck).and_then(Value::as_str) {
+                let sv = Value::String(s.to_string());
+                if !colours.contains(&sv) {
+                    colours.push(sv);
+                }
+            }
+        }
+        if !colours.is_empty() {
+            painting_spec.insert("colours".to_string(), Value::Array(colours));
+        }
+    }
+
+    for &pkey in dotwork_brushwork::ALL_PROCEDURAL_PARAM_KEYS {
+        if let Some(val) = get_key(pkey).cloned() {
+            painting_spec.insert(pkey.to_string(), val);
+        }
+    }
+
+    Some(Value::Object(painting_spec))
+}
+
+/// Strips shorthand keys that have been consumed into canonical `forms.main.painting` so the
+/// lowered `BookEntity` stays clean for closed-world native validation.
+pub(super) fn strip_consumed_shorthand_keys(map: &mut Map<String, Value>) {
+    for k in [
+        "shape", "count", "painting", "color", "ink", "core", "colours", "colors",
+    ] {
+        map.remove(k);
+    }
+    for &pkey in dotwork_brushwork::ALL_PROCEDURAL_PARAM_KEYS {
+        map.remove(pkey);
     }
 }
 
@@ -193,7 +303,12 @@ pub(super) fn lower_entity_component_with_props(
                             base_form.insert("palette".to_string(), pval);
                         }
                     } else if !is_legacy_kind && is_brushwork_form_key(&k) {
-                        base_form.insert(k, expr_to_json_value(&v));
+                        let jv = if k == "spin" {
+                            normalize_spin_value(expr_to_json_value(&v))
+                        } else {
+                            expr_to_json_value(&v)
+                        };
+                        base_form.insert(k, jv);
                     } else {
                         ent.unknown.insert(k, expr_to_json_value(&v));
                     }
@@ -548,80 +663,41 @@ pub(super) fn lower_entity_component_with_props(
                 ent.unknown
                     .insert("swing".to_string(), Value::Array(base_swings.clone()));
             }
+            let empty_map = Map::new();
             let mut forms_map = Map::new();
-            // Synthesize canonical `forms.main` for shorthand `kind:` component entities so Rust
-            // `BrushworkEngine` and JS Studio render the exact same shape without a second normalizer.
-            let mut main_form = Map::new();
-            if let Some(painting_val) = ent.unknown.get("painting").cloned() {
-                main_form.insert("painting".to_string(), painting_val);
-            } else if let Some(raw_shape) = ent
-                .unknown
-                .get("shape")
-                .or_else(|| ent.unknown.get("kind"))
-                .and_then(Value::as_str)
+            // Synthesize canonical `forms.main` ONLY when this entity has a painting or a known
+            // procedural shape; semantic kinds (`landscape`, `character`) remain JS shorthand
+            // entities so export classifies them honestly as `brushwork-js` without inventing
+            // invalid shapes.
+            if let Some(painting_val) =
+                synthesize_shorthand_painting(None, None, None, &ent.unknown, &empty_map)
             {
-                let mut painting_spec = Map::new();
-                painting_spec.insert(
-                    "shape".to_string(),
-                    Value::String(canonical_procedural_shape(raw_shape)),
-                );
-                if let Some(dots) = ent
-                    .unknown
-                    .get("dots")
-                    .or_else(|| ent.unknown.get("count"))
-                    .and_then(|v| {
-                        v.as_u64().or_else(|| {
-                            v.as_f64()
-                                .filter(|f| f.is_finite() && *f >= 1.0)
-                                .map(|f| f.round() as u64)
-                        })
-                    })
-                {
-                    painting_spec.insert("dots".to_string(), Value::from(dots));
-                }
-                if let Some(cols) = ent
-                    .unknown
-                    .get("colours")
-                    .or_else(|| ent.unknown.get("colors"))
-                    .or_else(|| ent.unknown.get("palette"))
-                    .cloned()
-                {
-                    painting_spec.insert("colours".to_string(), cols);
-                } else if let Some(single) = ent
-                    .unknown
-                    .get("color")
-                    .or_else(|| ent.unknown.get("ink"))
-                    .or_else(|| ent.unknown.get("core"))
-                    .and_then(Value::as_str)
-                {
-                    painting_spec.insert(
-                        "colours".to_string(),
-                        Value::Array(vec![Value::String(single.to_string())]),
-                    );
-                }
-                for pkey in ["arms", "turns", "radius", "r", "inner", "outer", "seed", "thick", "spread", "bend"] {
-                    if let Some(val) = ent.unknown.get(pkey).cloned() {
-                        painting_spec.insert(pkey.to_string(), val);
+                let mut main_form = Map::new();
+                main_form.insert("painting".to_string(), painting_val);
+                for fkey in ["spin", "stroke", "runs", "palette"] {
+                    if let Some(val) = ent.unknown.get(fkey).cloned() {
+                        let norm = if fkey == "spin" {
+                            normalize_spin_value(val)
+                        } else {
+                            val
+                        };
+                        main_form.insert(fkey.to_string(), norm);
                     }
                 }
-                main_form.insert("painting".to_string(), Value::Object(painting_spec));
-            }
-            for fkey in ["spin", "stroke", "brush", "runs", "palette"] {
-                if let Some(val) = ent.unknown.get(fkey).cloned() {
-                    main_form.insert(fkey.to_string(), val);
+                if !base_flows.is_empty() {
+                    main_form.insert("flows".to_string(), Value::Array(base_flows.clone()));
                 }
-            }
-            if !base_flows.is_empty() {
-                main_form.insert("flows".to_string(), Value::Array(base_flows.clone()));
-            }
-            if !base_arrows.is_empty() {
-                main_form.insert("arrows".to_string(), Value::Array(base_arrows.clone()));
-            }
-            if !base_swings.is_empty() {
-                main_form.insert("swing".to_string(), Value::Array(base_swings.clone()));
-            }
-            if !main_form.is_empty() {
+                if !base_arrows.is_empty() {
+                    main_form.insert("arrows".to_string(), Value::Array(base_arrows.clone()));
+                }
+                if !base_swings.is_empty() {
+                    main_form.insert("swing".to_string(), Value::Array(base_swings.clone()));
+                }
                 forms_map.insert("main".to_string(), Value::Object(main_form));
+                strip_consumed_shorthand_keys(&mut ent.unknown);
+                for fkey in ["spin", "stroke", "runs", "arrows", "swing"] {
+                    ent.unknown.remove(fkey);
+                }
             }
             for vname in variant_order {
                 if let Some(mut fm) = variant_forms.remove(&vname) {
@@ -644,73 +720,18 @@ pub(super) fn lower_entity_component_with_props(
                     .insert("forms".to_string(), Value::Object(forms_map));
             }
         } else {
-            // Synthesize canonical `base_form["painting"]` for shorthand component entities using
-            // `Entity(shape: ...)` or `Entity { style { kind: ... } }` (not just `Entity(kind: ...)`).
+            // Synthesize canonical `base_form["painting"]` via the single shared helper.
             if !base_form.contains_key("painting")
                 && !base_form.contains_key("thread")
                 && !base_form.contains_key("body")
             {
-                let raw_shape = base_form
-                    .get("shape")
-                    .or_else(|| base_form.get("kind"))
-                    .or_else(|| ent.unknown.get("shape"))
-                    .or_else(|| ent.unknown.get("kind"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                if let Some(shape_str) = raw_shape {
-                    let mut painting_spec = Map::new();
-                    painting_spec.insert(
-                        "shape".to_string(),
-                        Value::String(canonical_procedural_shape(&shape_str)),
-                    );
-                    if let Some(dots) = base_form
-                        .get("dots")
-                        .or_else(|| base_form.get("count"))
-                        .or_else(|| ent.unknown.get("dots"))
-                        .or_else(|| ent.unknown.get("count"))
-                        .and_then(|v| {
-                            v.as_u64().or_else(|| {
-                                v.as_f64()
-                                    .filter(|f| f.is_finite() && *f >= 1.0)
-                                    .map(|f| f.round() as u64)
-                            })
-                        })
-                    {
-                        painting_spec.insert("dots".to_string(), Value::from(dots));
-                    }
-                    if let Some(cols) = base_form
-                        .get("colours")
-                        .or_else(|| base_form.get("colors"))
-                        .or_else(|| base_form.get("palette"))
-                        .or_else(|| ent.unknown.get("colours"))
-                        .or_else(|| ent.unknown.get("colors"))
-                        .or_else(|| ent.unknown.get("palette"))
-                        .cloned()
-                    {
-                        painting_spec.insert("colours".to_string(), cols);
-                    } else if let Some(single) = base_form
-                        .get("color")
-                        .or_else(|| base_form.get("ink"))
-                        .or_else(|| base_form.get("core"))
-                        .or_else(|| ent.unknown.get("color"))
-                        .or_else(|| ent.unknown.get("ink"))
-                        .or_else(|| ent.unknown.get("core"))
-                        .and_then(Value::as_str)
-                    {
-                        painting_spec.insert(
-                            "colours".to_string(),
-                            Value::Array(vec![Value::String(single.to_string())]),
-                        );
-                    }
-                    for pkey in ["arms", "turns", "radius", "r", "inner", "outer", "seed", "thick", "spread", "bend"] {
-                        if let Some(val) = base_form.get(pkey).or_else(|| ent.unknown.get(pkey)).cloned() {
-                            painting_spec.insert(pkey.to_string(), val);
-                        }
-                    }
+                if let Some(painting_val) =
+                    synthesize_shorthand_painting(None, None, None, &base_form, &ent.unknown)
+                {
+                    strip_consumed_shorthand_keys(&mut base_form);
+                    strip_consumed_shorthand_keys(&mut ent.unknown);
                     base_form.remove("kind");
-                    base_form.remove("shape");
-                    base_form.remove("count");
-                    base_form.insert("painting".to_string(), Value::Object(painting_spec));
+                    base_form.insert("painting".to_string(), painting_val);
                 }
             }
             if !base_flows.is_empty() {

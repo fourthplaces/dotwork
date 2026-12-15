@@ -1014,14 +1014,16 @@ pub(super) fn pair_f32(val: Option<&Value>) -> Option<[f32; 2]> {
     }
 }
 
-/// A Paperclip-resolved `["#rrggbb", ...]` palette as painted bytes (the paintings' rounding);
-/// an entry that is not a `#rrggbb` string is `None` and keeps the painted colour.
+/// A Paperclip-resolved `["#rrggbb", ...]` (or `#rgb`) palette as painted bytes;
+/// an entry that is not a `#rgb`/`#rrggbb` string is `None` and keeps the painted colour.
 pub(super) fn hex_palette(val: Option<&Value>) -> Vec<Option<[u8; 3]>> {
     let Some(arr) = val.and_then(Value::as_array) else { return Vec::new() };
     arr.iter()
         .map(|v| {
-            let hex = v.as_str()?;
-            let ok = hex.len() == 7 && hex.starts_with('#') && hex[1..].bytes().all(|b| b.is_ascii_hexdigit());
+            let hex = v.as_str()?.trim();
+            let clean = hex.strip_prefix('#')?;
+            let ok = (clean.len() == 3 || clean.len() == 6)
+                && clean.bytes().all(|b| b.is_ascii_hexdigit());
             ok.then(|| parse_hex_color(hex).map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8))
         })
         .collect()
@@ -1099,7 +1101,14 @@ pub(super) fn decode_hold_turn(val: Option<&Value>) -> Option<[f32; 9]> {
 
 pub(super) fn parse_hex_color(hex: &str) -> [f32; 3] {
     let clean = hex.trim().trim_start_matches('#');
-    if clean.len() == 6 {
+    if clean.len() == 3 {
+        if let Ok(val) = u16::from_str_radix(clean, 16) {
+            let r = ((val >> 8) & 0xF) as f32 * 17.0 / 255.0;
+            let g = ((val >> 4) & 0xF) as f32 * 17.0 / 255.0;
+            let b = (val & 0xF) as f32 * 17.0 / 255.0;
+            return [r, g, b];
+        }
+    } else if clean.len() == 6 {
         if let Ok(val) = u32::from_str_radix(clean, 16) {
             return [
                 ((val >> 16) & 0xFF) as f32 / 255.0,

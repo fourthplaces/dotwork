@@ -36,10 +36,8 @@ export function extractBookLookDefaults(bookLook: unknown): {
     return { overrides };
   }
   const rec = bookLook as Record<string, unknown>;
-  if (typeof rec.bg === 'string') {
-    const rgb = parseHexToRgb(rec.bg);
-    if (rgb) overrides.ground = rgb;
-  } else if (typeof rec.ground === 'string') {
+  // Match Rust `looks.rs` precedence: explicit `ground` wins over legacy `bg`.
+  if (typeof rec.ground === 'string') {
     const rgb = parseHexToRgb(rec.ground);
     if (rgb) overrides.ground = rgb;
   } else if (
@@ -48,6 +46,15 @@ export function extractBookLookDefaults(bookLook: unknown): {
     rec.ground.every((v) => typeof v === 'number' && Number.isFinite(v))
   ) {
     overrides.ground = [rec.ground[0], rec.ground[1], rec.ground[2]];
+  } else if (typeof rec.bg === 'string') {
+    const rgb = parseHexToRgb(rec.bg);
+    if (rgb) overrides.ground = rgb;
+  } else if (
+    Array.isArray(rec.bg) &&
+    rec.bg.length === 3 &&
+    rec.bg.every((v) => typeof v === 'number' && Number.isFinite(v))
+  ) {
+    overrides.ground = [rec.bg[0], rec.bg[1], rec.bg[2]];
   }
   // Map canonical native aliases onto JS shader fields (matching Rust `looks.rs` precedence:
   // `grain` wins over `bristle`; `vivid` wins over `saturation`). Native-only keys like `matte`

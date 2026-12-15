@@ -290,6 +290,12 @@ test('translateChange produces valid style and hold patches for dots, color, and
   assert.equal(resolvedNative.paper, 0.4);
   assert.equal(resolvedNative.grain, 0.6);
   assert.equal(resolvedNative.vivid, 1.1);
+
+  // `ground` wins over legacy `bg` (matching Rust `looks.rs` precedence).
+  const groundWins = styleOf(
+    resolveRenderStyle(DEFAULT_STYLE, { ground: '#ffffff', bg: '#000000' }),
+  );
+  assert.deepEqual(groundWins.ground, [255, 255, 255]);
 });
 
 test('multi-form entities expose entity.form picker and clear stale form-specific hold fields on switch', () => {

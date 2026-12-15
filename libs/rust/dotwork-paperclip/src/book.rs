@@ -23,7 +23,10 @@ mod tests;
 mod transitions;
 
 pub use emit::{book_theme_to_pc, book_to_pc};
-use entity::{canonical_procedural_shape, lower_entity_component_with_props, resolve_painting_expr};
+use entity::{
+    lower_entity_component_with_props, normalize_spin_value, resolve_painting_expr,
+    strip_consumed_shorthand_keys, synthesize_shorthand_painting,
+};
 use transitions::{
     build_node_transition_config, hold_transition_json, lower_named_transition,
     resolve_transition_arg, timed_prop_json, transition_canonical_key,
@@ -304,6 +307,27 @@ pub fn lower_book_with_source_map(
                     &mut backplate_source_ids,
                     &mut backplate_parent_ids,
                 )?;
+            }
+            "Entity" => {
+                let empty_props = BTreeMap::new();
+                let ent_id = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "id")
+                    .and_then(|(_, v)| {
+                        eval_expr_with_props(graph, &graph.entry, v, &empty_props)
+                            .as_str_like()
+                            .map(str::to_string)
+                    })
+                    .or_else(|| el.name.clone())
+                    .unwrap_or_else(|| format!("entity_{}", entities.len()));
+                if !entity_index.contains_key(&ent_id) {
+                    let ent = lower_inline_entity_node(graph, &graph.entry, el);
+                    entity_source_ids.insert(ent_id.clone(), el.id.clone());
+                    let idx = entities.len();
+                    entities.push((ent_id.clone(), ent));
+                    entity_index.insert(ent_id, idx);
+                }
             }
             "Scene" => {
                 let mut scene = if let Some(ref base_alias) = el.extends {
@@ -636,6 +660,178 @@ fn eval_style_block_with_props(
         .collect()
 }
 
+fn is_inline_entity_only_key(k: &str) -> bool {
+    matches!(
+        k,
+        "kind"
+            | "shape"
+            | "painting"
+            | "label"
+            | "dots"
+            | "count"
+            | "color"
+            | "ink"
+            | "core"
+            | "colours"
+            | "colors"
+            | "material"
+            | "solid"
+            | "pinBottom"
+            | "brush"
+            | "spin"
+            | "stroke"
+            | "runs"
+            | "arrows"
+            | "flows"
+            | "swing"
+    ) || (k != "size" && dotwork_brushwork::ALL_PROCEDURAL_PARAM_KEYS.contains(&k))
+}
+
+/// Lowers either a `Book`-level `Entity` or an inline `Scene` `Entity` element via the single
+/// shared [`synthesize_shorthand_painting`] helper.
+fn lower_inline_entity_node(graph: &PcGraph, file: &str, el: &ElementNode) -> BookEntity {
+    let empty_props = BTreeMap::new();
+    let mut ent = BookEntity::default();
+    let mut explicit_kind: Option<String> = None;
+    let mut explicit_shape: Option<String> = None;
+    let mut explicit_painting: Option<Value> = None;
+
+    for (k, v) in &el.args {
+        let ev = eval_expr_with_props(graph, file, v, &empty_props);
+        match k.as_str() {
+            "kind" => {
+                if let Some(s) = ev.as_str_like() {
+                    explicit_kind = Some(s.to_string());
+                }
+            }
+            "shape" => {
+                if let Some(s) = ev.as_str_like() {
+                    explicit_shape = Some(s.to_string());
+                }
+            }
+            "painting" => {
+                explicit_painting = Some(resolve_painting_expr(&ev));
+            }
+            "label" => {
+                if let Some(s) = ev.as_str_like() {
+                    ent.unknown
+                        .insert("label".to_string(), Value::String(s.to_string()));
+                }
+            }
+            "dots" | "count" => {
+                if let Some(n) = ev.as_f64().filter(|f| f.is_finite() && *f >= 1.0) {
+                    ent.unknown
+                        .insert("dots".to_string(), Value::from(n.round() as u64));
+                }
+            }
+            "palette" | "tint" => {
+                ent.unknown.insert(
+                    "palette".to_string(),
+                    expand_palette_value(expr_to_json_value(&ev)),
+                );
+            }
+            other if is_inline_entity_only_key(other) => {
+                let jv = if other == "spin" {
+                    normalize_spin_value(expr_to_json_value(&ev))
+                } else {
+                    expr_to_json_value(&ev)
+                };
+                ent.unknown.insert(other.to_string(), jv);
+            }
+            _ => {}
+        }
+    }
+
+    for style in &el.styles {
+        if style.variant_combos.is_empty() {
+            for (k, v) in graph.flatten_style_block(file, style) {
+                if k == "painting" {
+                    ent.unknown.insert(k, resolve_painting_expr(&v));
+                    continue;
+                }
+                if k == "dots" || k == "count" {
+                    if let Some(n) = v.as_f64().filter(|f| f.is_finite() && *f >= 1.0) {
+                        ent.unknown
+                            .insert("dots".to_string(), Value::from(n.round() as u64));
+                        continue;
+                    }
+                }
+                let json_v = if k == "spin" {
+                    normalize_spin_value(expr_to_json_value(&v))
+                } else if k == "palette" || k == "tint" {
+                    expand_palette_value(expr_to_json_value(&v))
+                } else {
+                    expr_to_json_value(&v)
+                };
+                ent.unknown.insert(k, json_v);
+            }
+        }
+    }
+
+    let mut arrows: Vec<Value> = Vec::new();
+    let mut flows: Vec<Value> = Vec::new();
+    for ch in &el.children {
+        if let ChildNode::Element(cel) = ch {
+            if cel.tag == "Arrow" {
+                let mut arrow_obj = Map::new();
+                if let Some(ref nm) = cel.name {
+                    arrow_obj.insert("id".to_string(), Value::String(nm.clone()));
+                }
+                for (ak, av) in &cel.args {
+                    let ev = eval_expr_with_props(graph, file, av, &empty_props);
+                    arrow_obj.insert(ak.clone(), timed_prop_json(ak, &ev));
+                }
+                arrows.push(Value::Object(arrow_obj));
+            } else if cel.tag == "Flow" {
+                let mut fobj = Map::new();
+                for (fk, fv) in &cel.args {
+                    let ev = eval_expr_with_props(graph, file, fv, &empty_props);
+                    fobj.insert(fk.clone(), timed_prop_json(fk, &ev));
+                }
+                flows.push(Value::Object(fobj));
+            }
+        }
+    }
+    if !arrows.is_empty() {
+        ent.unknown.insert("arrows".to_string(), Value::Array(arrows));
+    }
+    if !flows.is_empty() {
+        ent.unknown.insert("flows".to_string(), Value::Array(flows));
+    }
+
+    let empty_map = Map::new();
+    let kind_ref = explicit_kind
+        .as_deref()
+        .or_else(|| ent.unknown.get("kind").and_then(Value::as_str));
+    if let Some(painting_val) = synthesize_shorthand_painting(
+        explicit_painting,
+        explicit_shape.as_deref(),
+        kind_ref,
+        &ent.unknown,
+        &empty_map,
+    ) {
+        let mut main_form = Map::new();
+        main_form.insert("painting".to_string(), painting_val);
+        for key in ["arrows", "flows", "swing", "runs", "spin", "stroke", "palette", "material", "solid", "pinBottom"] {
+            if let Some(val) = ent.unknown.remove(key) {
+                let norm = if key == "spin" {
+                    normalize_spin_value(val)
+                } else {
+                    val
+                };
+                main_form.insert(key.to_string(), norm);
+            }
+        }
+        strip_consumed_shorthand_keys(&mut ent.unknown);
+        let mut forms_map = Map::new();
+        forms_map.insert("main".to_string(), Value::Object(main_form));
+        ent.unknown.insert("forms".to_string(), Value::Object(forms_map));
+    } else if let Some(k) = explicit_kind {
+        ent.unknown.insert("kind".to_string(), Value::String(k));
+    }
+    ent
+}
+
 fn lower_scene_instance(
     graph: &PcGraph,
     file: &str,
@@ -708,6 +904,17 @@ fn lower_scene_instance(
                 .as_ref()
                 .map(|(_, c)| c.name.to_lowercase())
                 .unwrap_or_else(|| hold_id.clone())
+        });
+    let is_legacy_semantic_kind_entity = resolved_comp
+        .as_ref()
+        .and_then(|(_, c)| c.render.as_ref())
+        .is_some_and(|r| {
+            r.args.iter().any(|(k, v)| {
+                k == "kind"
+                    && eval_expr_with_props(graph, file, v, &empty_props)
+                        .as_str_like()
+                        .is_none_or(|s| dotwork_brushwork::canonical_procedural_shape(s).is_none())
+            })
         });
     let is_legacy_kind_entity = resolved_comp
         .as_ref()
@@ -810,12 +1017,30 @@ fn lower_scene_instance(
                 ctx.component_entities.insert(comp_key, chosen.clone());
                 (chosen, true)
             }
-        } else if inst.tag == "Entity"
-            && inherited_hold.is_some()
-            && !inst
+        } else if inst.tag == "Hold" {
+            // `Hold <name>(...)` references a Book-level `Entity <name>(...)` (or explicit `of:` target).
+            let target = inst
                 .args
                 .iter()
-                .any(|(k, _)| matches!(k.as_str(), "kind" | "shape" | "painting"))
+                .find(|(k, _)| k == "of")
+                .and_then(|(_, v)| {
+                    eval_expr_with_props(graph, file, v, &empty_props)
+                        .as_str_like()
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| hold_id.clone());
+            if ctx.entity_index.contains_key(&target) {
+                (target, false)
+            } else {
+                (target, true)
+            }
+        } else if inst.tag == "Entity"
+            && inherited_hold.is_some()
+            && !inst.args.iter().any(|(k, _)| {
+                matches!(k.as_str(), "kind" | "shape" | "painting")
+                    || (k != "size"
+                        && dotwork_brushwork::ALL_PROCEDURAL_PARAM_KEYS.contains(&k.as_str()))
+            })
             && !inst.children.iter().any(|ch| {
                 matches!(ch, ChildNode::Element(cel) if matches!(cel.tag.as_str(), "Arrow" | "Flow"))
             })
@@ -832,7 +1057,8 @@ fn lower_scene_instance(
                                 | "swing"
                                 | "runs"
                                 | "spin"
-                        )
+                        ) || (k != "size"
+                            && dotwork_brushwork::ALL_PROCEDURAL_PARAM_KEYS.contains(&k.as_str()))
                     })
             })
         {
@@ -870,151 +1096,13 @@ fn lower_scene_instance(
                     file,
                     &[],
                 )
+            } else if inst.tag == "Entity" {
+                ctx.entity_source_ids.insert(ent_id.clone(), inst.id.clone());
+                lower_inline_entity_node(graph, file, inst)
             } else {
                 let mut ent = BookEntity::default();
-                let mut explicit_kind: Option<String> = None;
-                let mut explicit_shape: Option<String> = None;
-                let mut explicit_painting: Option<Value> = None;
-                if inst.tag == "Entity" {
-                    ctx.entity_source_ids.insert(ent_id.clone(), inst.id.clone());
-                    for (k, v) in &inst.args {
-                        let ev = eval_expr_with_props(graph, file, v, &empty_props);
-                        match k.as_str() {
-                            "kind" => {
-                                if let Some(s) = ev.as_str_like() {
-                                    explicit_kind = Some(s.to_string());
-                                }
-                            }
-                            "shape" => {
-                                if let Some(s) = ev.as_str_like() {
-                                    explicit_shape = Some(s.to_string());
-                                }
-                            }
-                            "painting" => {
-                                explicit_painting = Some(resolve_painting_expr(&ev));
-                            }
-                            "label" => {
-                                if let Some(s) = ev.as_str_like() {
-                                    ent.unknown.insert("label".to_string(), Value::String(s.to_string()));
-                                }
-                            }
-                            "dots" | "count" => {
-                                if let Some(n) = ev.as_f64().filter(|f| f.is_finite() && *f >= 1.0) {
-                                    ent.unknown.insert("dots".to_string(), Value::from(n.round() as u64));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    for style in &inst.styles {
-                        if style.variant_combos.is_empty() {
-                            for (k, v) in graph.flatten_style_block(file, style) {
-                                if k == "painting" {
-                                    ent.unknown.insert(k, resolve_painting_expr(&v));
-                                    continue;
-                                }
-                                if k == "dots" || k == "count" {
-                                    if let Some(n) = v.as_f64().filter(|f| f.is_finite() && *f >= 1.0) {
-                                        ent.unknown.insert("dots".to_string(), Value::from(n.round() as u64));
-                                        continue;
-                                    }
-                                }
-                                let json_v = expand_palette_value(expr_to_json_value(&v));
-                                ent.unknown.insert(k, json_v);
-                            }
-                        }
-                    }
-                    let mut arrows: Vec<Value> = Vec::new();
-                    let mut flows: Vec<Value> = Vec::new();
-                    for ch in &inst.children {
-                        if let ChildNode::Element(cel) = ch {
-                            if cel.tag == "Arrow" {
-                                let mut arrow_obj = Map::new();
-                                if let Some(ref nm) = cel.name {
-                                    arrow_obj.insert("id".to_string(), Value::String(nm.clone()));
-                                }
-                                for (ak, av) in &cel.args {
-                                    let ev = eval_expr_with_props(graph, file, av, &empty_props);
-                                    arrow_obj.insert(ak.clone(), timed_prop_json(ak, &ev));
-                                }
-                                arrows.push(Value::Object(arrow_obj));
-                            } else if cel.tag == "Flow" {
-                                let mut fobj = Map::new();
-                                for (fk, fv) in &cel.args {
-                                    let ev = eval_expr_with_props(graph, file, fv, &empty_props);
-                                    fobj.insert(fk.clone(), timed_prop_json(fk, &ev));
-                                }
-                                flows.push(Value::Object(fobj));
-                            }
-                        }
-                    }
-                    if !arrows.is_empty() {
-                        ent.unknown.insert("arrows".to_string(), Value::Array(arrows));
-                    }
-                    if !flows.is_empty() {
-                        ent.unknown.insert("flows".to_string(), Value::Array(flows));
-                    }
-                }
-                let style_kind = ent
-                    .unknown
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let kind = explicit_kind
-                    .or(style_kind)
-                    .unwrap_or_else(|| inst.tag.clone());
-                ent.unknown.insert("kind".to_string(), Value::String(kind.clone()));
-                // Lower shorthand `Entity` into canonical `forms.main` once so BOTH Rust
-                // `BrushworkEngine` and JS Studio see the exact same canonical shape, integer
-                // dots, colours, painting ref, and motion.
-                let mut main_form = Map::new();
-                if let Some(painting_val) = explicit_painting.or_else(|| ent.unknown.get("painting").cloned()) {
-                    main_form.insert("painting".to_string(), painting_val);
-                } else {
-                    let raw_shape = explicit_shape
-                        .or_else(|| ent.unknown.get("shape").and_then(Value::as_str).map(str::to_string))
-                        .unwrap_or(kind);
-                    let shape_name = canonical_procedural_shape(&raw_shape);
-                    let mut painting_spec = Map::new();
-                    painting_spec.insert("shape".to_string(), Value::String(shape_name));
-                    if let Some(dots) = ent.unknown.get("dots").cloned() {
-                        painting_spec.insert("dots".to_string(), dots);
-                    }
-                    if let Some(cols) = ent
-                        .unknown
-                        .get("colours")
-                        .or_else(|| ent.unknown.get("colors"))
-                        .or_else(|| ent.unknown.get("palette"))
-                        .cloned()
-                    {
-                        painting_spec.insert("colours".to_string(), cols);
-                    } else if let Some(single) = ent
-                        .unknown
-                        .get("color")
-                        .or_else(|| ent.unknown.get("ink"))
-                        .or_else(|| ent.unknown.get("core"))
-                        .and_then(Value::as_str)
-                    {
-                        painting_spec.insert(
-                            "colours".to_string(),
-                            Value::Array(vec![Value::String(single.to_string())]),
-                        );
-                    }
-                    for pkey in ["arms", "turns", "radius", "r", "inner", "outer", "seed", "thick", "spread", "bend"] {
-                        if let Some(val) = ent.unknown.get(pkey).cloned() {
-                            painting_spec.insert(pkey.to_string(), val);
-                        }
-                    }
-                    main_form.insert("painting".to_string(), Value::Object(painting_spec));
-                }
-                for key in ["arrows", "flows", "swing", "runs", "spin", "stroke", "brush", "palette"] {
-                    if let Some(val) = ent.unknown.get(key).cloned() {
-                        main_form.insert(key.to_string(), val);
-                    }
-                }
-                let mut forms_map = Map::new();
-                forms_map.insert("main".to_string(), Value::Object(main_form));
-                ent.unknown.insert("forms".to_string(), Value::Object(forms_map));
+                ent.unknown
+                    .insert("kind".to_string(), Value::String(inst.tag.clone()));
                 ent
             };
             let idx = ctx.entities.len();
@@ -1133,7 +1221,14 @@ fn lower_scene_instance(
         let resolved = eval_expr_with_props(graph, file, v, &empty_props);
         match k.as_str() {
             "id" => {}
-            "kind" | "shape" | "painting" | "label" if inst.tag == "Entity" => {}
+            "of" if inst.tag == "Hold" => {}
+            k if inst.tag == "Entity" && is_inline_entity_only_key(k) => {
+                // On a placement-only `Scene extends` inline Entity override, map `color` to hold `palette`
+                // instead of dropping it or leaking an unsupported key onto the hold.
+                if k == "color" && inherited_hold.is_some() && hold.palette.is_none() {
+                    hold.palette = Some(expand_palette_value(expr_to_json_value(&resolved)));
+                }
+            }
             "as" => explicit_poses.push(("as".to_string(), pose_name(&resolved, inst, ctx)?)),
             "at" => hold.at = expr_to_pair(&resolved),
             "size" => hold.size = resolved.as_f64(),
@@ -1219,6 +1314,12 @@ fn lower_scene_instance(
                         transition_props.push((k, json));
                     }
                     other => {
+                        if inst.tag == "Entity" && is_inline_entity_only_key(other) {
+                            if other == "color" && inherited_hold.is_some() && hold.palette.is_none() {
+                                hold.palette = Some(expand_palette_value(expr_to_json_value(&v)));
+                            }
+                            continue;
+                        }
                         hold.unknown
                             .insert(other.to_string(), expr_to_json_value(&v));
                     }
@@ -1307,7 +1408,7 @@ fn lower_scene_instance(
         .is_some_and(|h| h.as_form.is_some() || h.unknown.contains_key("as"));
 
     if let Some(pose) = chosen_pose {
-        if is_legacy_kind_entity {
+        if is_legacy_semantic_kind_entity {
             hold.unknown
                 .insert("form".to_string(), Value::String(pose.clone()));
         }

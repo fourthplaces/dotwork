@@ -623,6 +623,14 @@ public component Story {
     .expect_err("elementId alias delete must NOT bypass Scene extends guard");
     assert!(remove_by_alias_err.contains("extends"), "unexpected err: {remove_by_alias_err}");
 
+    // 9. Bare tag `"Scene"`, `"Book"`, top-level component name `"Story"`, non-boolean `resetBookStyle`,
+    //    and out-of-range `trail: 1.0` must all fail closed.
+    assert!(transform(&nstore, &nsid, json!({ "elementId": "Scene", "delete": true })).is_err());
+    assert!(transform(&nstore, &nsid, json!({ "elementId": "Book", "delete": true })).is_err());
+    assert!(transform(&nstore, &nsid, json!({ "elementId": "Story", "delete": true })).is_err());
+    assert!(transform(&nstore, &nsid, json!({ "resetBookStyle": "true" })).is_err());
+    assert!(transform(&nstore, &nsid, json!({ "bookStyle": { "trail": 1.0 } })).is_err());
+
     // 9. Overriding an inherited inline `Entity(kind: ...)` preserves its entity identity & shape.
     let inline_pc = r#"
 target dotwork/brushwork

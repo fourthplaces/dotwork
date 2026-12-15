@@ -276,7 +276,12 @@ fn plan_book_edit<W: WorkspaceReader + ?Sized>(
     params: &Value,
 ) -> Result<BrushworkTransformPlan, String> {
     let book_style = params.get("bookStyle").and_then(Value::as_object);
-    let reset_book_style = params.get("resetBookStyle").and_then(Value::as_bool) == Some(true);
+    let reset_book_style = match params.get("resetBookStyle") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("{CMD}: \"resetBookStyle\" must be a boolean."))?,
+    };
     if reset_book_style && book_style.is_some() {
         return Err(format!(
             "{CMD}: cannot combine \"resetBookStyle\" and \"bookStyle\" in one command."
@@ -576,6 +581,29 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
         };
         if delete_requested {
             if let Some(lowered) = lowered_for_guard.as_ref() {
+                // Never allow `{ elementId: ..., delete: true }` to wipe the Book root, a top-level
+                // component (matched by `DeleteNode` on `c.id || c.name`), or an unnamed Scene via
+                // bare tag `"Scene"` (which would bypass last-scene and `Scene extends` guards).
+                if element_id == lowered.book_source_id || element_id == "Book" {
+                    return Err(format!("{CMD}: cannot delete the Book root element."));
+                }
+                if element_id == "Scene" {
+                    return Err(format!(
+                        "{CMD}: cannot delete a Scene by bare tag `Scene`; use `sceneOp` or a specific Scene id."
+                    ));
+                }
+                let graph = load_entry_graph(workspace, path)?;
+                if let Ok(entry_doc) = graph.entry_doc() {
+                    if entry_doc
+                        .components
+                        .iter()
+                        .any(|c| c.id == element_id || c.name == element_id)
+                    {
+                        return Err(format!(
+                            "{CMD}: cannot delete top-level component `{element_id}` via hold delete."
+                        ));
+                    }
+                }
                 // Guard both AST element IDs AND scene aliases/names so `{ elementId: "dawn", delete: true }`
                 // can never bypass the last-scene or `Scene extends` protection.
                 let matched_scene_idx = lowered.scene_source_ids.iter().enumerate().position(|(i, sid)| {

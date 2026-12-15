@@ -1235,4 +1235,119 @@ fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contr
     assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "swing.axis")));
     assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "thread.palette")));
     assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, .. } if entity == "missing_ent")));
+
+    // 6. Stage A4 decoder-parity & truthfulness guarantees:
+    //    - 3-digit `#fff` ground parses as pure white `[1.0, 1.0, 1.0]` (never dark navy fallback).
+    //    - JS-only dial neutrality matches `PLAIN` (`fat: 1` neutral, `fat: 0` gap; `trail: 1.0` invalid).
+    //    - Natively decoded form keys `solid`/`pinBottom` and torus-knot params `winds`/`loops` have 0 gaps.
+    //    - Unread keys (`form.brush`/`dots`/`density`, `thread.loop`/`dots`, `scene.enter`/`duration`,
+    //      `hold.on`/`tint`/`enter`, `runs.radial`, entity/book root typos, non-string `follows`,
+    //      invalid `turn` axis, non-returning `effects`, non-array `swing`/`flows`, bad `swing.part`) all gap.
+    //    - Empty `scenes: []` with an unheld JS-only entity loads natively with 0 gaps.
+    let short_hex_book = serde_json::json!({
+        "look": { "ground": "#fff", "fat": 1.0 },
+        "entities": {
+            "knot": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "torus knot", "dots": 64, "winds": 5, "loops": 7, "size": 0.6, "thick": 0.08 },
+                        "solid": true,
+                        "pinBottom": true
+                    }
+                }
+            }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "knot": { "at": [0, 0], "size": 0.5, "turn": { "axis": "upright", "angle": 0.4 }, "follows": ["knot"] }
+            }
+        }]
+    });
+    assert!(
+        crate::native_gaps(&short_hex_book, |_| None).is_empty(),
+        "valid native book had unexpected gaps: {:?}",
+        crate::native_gaps(&short_hex_book, |_| None)
+    );
+    let mut short_hex_eng = BrushworkEngine::from_book_value(&short_hex_book, 1024).unwrap();
+    short_hex_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    assert!((short_hex_eng.params_f32()[0] - 1.0).abs() < 1e-4, "#fff R must be 1.0");
+    assert!((short_hex_eng.params_f32()[1] - 1.0).abs() < 1e-4, "#fff G must be 1.0");
+    assert!((short_hex_eng.params_f32()[2] - 1.0).abs() < 1e-4, "#fff B must be 1.0");
+
+    assert!(crate::validate_native_book_style_entry("trail", &serde_json::json!(1.0)).is_err());
+    assert!(crate::validate_native_book_style_entry("trail", &serde_json::json!(0.5)).is_ok());
+
+    let decoder_mismatches = serde_json::json!({
+        "camera": 1,
+        "look": { "fat": 0.0 },
+        "entities": {
+            "e1": {
+                "glwo": 1,
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32, "bogusParam": 9 },
+                        "brush": 1.2,
+                        "dots": 99,
+                        "density": 2.0,
+                        "runs": { "by": [-1, 0], "radial": true },
+                        "swing": [{ "part": "missing_part", "angle": 0.2, "duration": 2.0 }],
+                        "flows": { "kind": "swell" }
+                    }
+                }
+            },
+            "t1": {
+                "forms": {
+                    "main": { "thread": { "speed": 0.1, "loop": true, "dots": 50 } }
+                }
+            }
+        },
+        "scenes": [{
+            "name": "s1",
+            "duration": 4.0,
+            "enter": { "kind": "fade" },
+            "holds": {
+                "e1": {
+                    "at": [0, 0],
+                    "size": 0.5,
+                    "on": "sea",
+                    "tint": "#fff",
+                    "follows": [{ "of": "t1", "offset": [0, 0] }],
+                    "turn": { "axis": "invalid_axis", "angle": 0.5 },
+                    "effects": [{ "move": [0.1, 0.0], "duration": 1.0 }]
+                },
+                "t1": { "at": [0, 0], "size": 0.5 }
+            }
+        }]
+    });
+    let mgaps = crate::native_gaps(&decoder_mismatches, |_| None);
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "book.camera")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "fat")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, reason } if entity == "e1" && reason.contains("glwo"))));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "painting.bogusParam")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "brush")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "dots")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "density")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "runs.radial")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "swing")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "flows")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "thread.loop")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "thread.dots")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedSceneFeature { feature, .. } if feature == "duration")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedSceneFeature { feature, .. } if feature == "enter")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "on")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "tint")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "follows")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "turn")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "effects")));
+
+    let empty_scenes = serde_json::json!({
+        "entities": {
+            "unused_earth": { "forms": { "main": { "painting": { "shape": "earth", "dots": 32 } } } }
+        },
+        "scenes": []
+    });
+    assert!(crate::native_gaps(&empty_scenes, |_| None).is_empty());
+    let empty_eng = BrushworkEngine::from_book_value(&empty_scenes, 1024).expect("empty scenes must load");
+    assert_eq!(empty_eng.instance_count(), 0);
 }

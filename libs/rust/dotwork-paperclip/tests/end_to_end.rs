@@ -383,7 +383,7 @@ public component Story {
     let book = lower_book_with_paintings(&g_asset, None, &paintings).expect("lower with paintings");
     let boat = book.entity("boat").expect("boat entity");
     assert_eq!(
-        boat.unknown.get("painting"),
+        boat.unknown["forms"]["main"].get("painting"),
         Some(&serde_json::json!("src.boat.subject"))
     );
     assert!(book.unknown.contains_key("paintings"));
@@ -490,8 +490,7 @@ public component ButterflyBook {
 
     let book = lower_book(&graph, None).expect("lower butterfly.pc to BookDocument");
     let bf = book.entity("butterfly").expect("butterfly entity");
-    let swings = bf
-        .unknown
+    let swings = bf.unknown["forms"]["main"]
         .get("swing")
         .and_then(|v| v.as_array())
         .expect("swing array lowered from Bone elements");
