@@ -682,7 +682,7 @@ impl BrushworkEngine {
                                 depth: world_depth,
                                 has_explicit_depth: explicit_depth.is_some(),
                                 alpha: world_alpha,
-                                own_alpha: authored_alpha.clamp(0.0, 1.0),
+                                own_alpha: own_alpha.clamp(0.0, 1.0),
                                 follows: [0; MAX_THREAD_FOLLOWS],
                                 follows_len: 0,
                                 effects,

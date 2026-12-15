@@ -1392,12 +1392,30 @@ fn validate_entity_form<'a>(
                         {
                             return false;
                         }
+                        if let Some(at_v) = sw.get("at").filter(|v| !v.is_null()) {
+                            let valid_at = at_v.as_array().is_some_and(|a| {
+                                a.len() == 2
+                                    && a.iter()
+                                        .all(|n| n.as_f64().is_some_and(|f| f.is_finite()))
+                            });
+                            if !valid_at {
+                                return false;
+                            }
+                        }
                         true
                     }
                     Some(_) => return false,
                 };
-                if !has_swirl && ar_obj.get("size").is_some_and(|v| !v.is_null()) {
-                    return false;
+                if let Some(size_v) = ar_obj.get("size").filter(|v| !v.is_null()) {
+                    if !has_swirl {
+                        return false;
+                    }
+                    let valid_size = size_v
+                        .as_f64()
+                        .is_some_and(|f| f.is_finite() && f > 0.0 && f <= 1.0);
+                    if !valid_size {
+                        return false;
+                    }
                 }
                 let slice = std::slice::from_ref(ar);
                 if FlowPath::from_arrows(slice).is_some() {

@@ -188,6 +188,9 @@ struct BrushworkEntityOverride {
     rotation_rad: f32,
     depth_offset: f32,
     visible: Option<bool>,
+    /// True when the entity is actively highlighted/isolated in Studio: exempts it from ancestor
+    /// dim/hide cascading WITHOUT ever unhiding an entity authored `visible: false`.
+    highlight_keep: bool,
     brush_override: Option<f32>,
     dots_override: Option<usize>,
 }
@@ -203,6 +206,7 @@ impl Default for BrushworkEntityOverride {
             rotation_rad: 0.0,
             depth_offset: 0.0,
             visible: None,
+            highlight_keep: false,
             brush_override: None,
             dots_override: None,
         }
@@ -781,11 +785,17 @@ impl BrushworkEngine {
             if ov.active {
                 if ov.visible == Some(false) {
                     eff_hidden = true;
-                } else if ov.visible == Some(true) {
-                    // Explicit child `visible: true` (e.g. isolate/focus on a nested child)
-                    // overrides ancestor dimming/hiding so the selected child renders at full alpha.
+                } else if ov.highlight_keep {
+                    // Highlight/isolate focus on a nested child exempts it from ancestor dim/hide
+                    // cascading while strictly preserving its own authored visibility/presence.
                     eff_hidden = false;
                     eff_alpha_mul = ov.alpha_mul;
+                } else if ov.visible == Some(true) {
+                    eff_hidden = false;
+                    eff_alpha_mul = ov.alpha_mul;
+                } else if eff_alpha_mul < 0.999 && ov.alpha_mul < 0.999 {
+                    // Prevent nested dim overrides (e.g. parent 0.16 + child 0.16) from compounding to 0.0256.
+                    eff_alpha_mul = eff_alpha_mul.min(ov.alpha_mul);
                 } else {
                     eff_alpha_mul *= ov.alpha_mul;
                 }
@@ -794,8 +804,8 @@ impl BrushworkEngine {
                 eff_y += ov.offset_y;
                 eff_d += ov.depth_offset;
             } else if ancestor_force_show && !eff_hidden {
-                // When a hidden parent is previewed `visible: true`, restore its child's own_alpha
-                // proportionally by encoding a positive signal in `eff_alpha_mul` (handled below).
+                // When a hidden parent is previewed `visible: true`, restore children whose OWN
+                // authored visibility was not `false` (`own_alpha > 0.008`).
                 if let Some(h) = active_hold {
                     if h.alpha <= 0.008 && h.own_alpha > 0.008 {
                         eff_alpha_mul = -h.own_alpha;

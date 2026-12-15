@@ -327,9 +327,11 @@ export interface PortableBrushworkRenderer {
   pickEntity(xCss: number, yCss: number, dpr: number): string | null;
   setBaseLookOverrides(look: Record<string, unknown> | null): void;
   setHighlight(entityIds: readonly string[] | null, mode?: 'dim' | 'isolate'): void;
+  setTransition(mode: string, strength: number, fade: number, seed: number): boolean;
   previewControl(book: BookDocument, sceneIndex: number, controlId: string, value: unknown, targetEntityId?: string): boolean;
   clearPreviewControl(controlId?: string, targetEntityId?: string): void;
   clearAllPreviews(): void;
+  reparentTo(container: HTMLElement | null): void;
   capturePngDataUrl(args: PortableBrushworkDrawFrameArgs): string | null;
   dispose(): void;
 }
@@ -425,10 +427,10 @@ export function createPortableBrushworkRenderer(
         for (const id of entityIds) {
           const cur = mergedEntities[id] ?? {};
           if (hlSet.has(id)) {
-            // Explicit `visible: true` on selected/isolated entity overrides ancestor dimming/hiding
-            // in Rust so a selected nested child renders at full alpha while its parent dims/hides.
-            cur.visible = true;
-            cur.alphaMul = cur.alphaMul ?? 1;
+            // `highlightKeep: true` exempts the selected/isolated entity from ancestor dim/hide
+            // cascading WITHOUT ever unhiding an entity authored `visible: false` or overriding
+            // an explicit `visible: false` preview!
+            cur.highlightKeep = true;
           } else if (highlightMode === 'isolate') {
             cur.visible = false;
           } else {
@@ -628,6 +630,16 @@ export function createPortableBrushworkRenderer(
       highlightIds = ids && ids.length > 0 ? [...ids] : null;
       highlightMode = mode;
       syncCompositePatch();
+    },
+    setTransition(mode, strength, fade, seed) {
+      if (!engine) return false;
+      return engine.setTransition(mode, strength, fade, seed);
+    },
+    reparentTo(container) {
+      if (disposed || !session || !container) return;
+      if (session.canvas.parentElement !== container) {
+        container.appendChild(session.canvas);
+      }
     },
     previewControl(book, sceneIndex, controlId, value, targetEntityId) {
       if (!engine) return false;

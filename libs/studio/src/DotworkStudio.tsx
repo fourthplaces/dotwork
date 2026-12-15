@@ -472,19 +472,26 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const surfaceRef = useRef<HTMLElement | null>(null);
     const resolveSurfaceCanvas = useCallback(
       (activeId?: string | null): HTMLCanvasElement | null => {
+        const pickVisibleCanvas = (root: HTMLElement | null): HTMLCanvasElement | null => {
+          if (!root) return null;
+          if (typeof HTMLCanvasElement !== 'undefined' && root instanceof HTMLCanvasElement) {
+            return root;
+          }
+          const all = root.querySelectorAll?.('canvas');
+          if (all && all.length > 0) {
+            for (const el of Array.from(all)) {
+              const c = el as HTMLCanvasElement;
+              if (c.style?.display !== 'none') return c;
+            }
+            return all[0] as HTMLCanvasElement;
+          }
+          return (root.querySelector?.('canvas') as HTMLCanvasElement | null) ?? null;
+        };
         const boardEl =
           (activeId ? boardElsRef.current.get(activeId) : null) ??
           boardElsRef.current.values().next().value ??
           null;
-        const boardCanvas =
-          typeof HTMLCanvasElement !== 'undefined' && boardEl instanceof HTMLCanvasElement
-            ? boardEl
-            : ((boardEl?.querySelector('canvas') as HTMLCanvasElement | null) ?? null);
-        return (
-          boardCanvas ??
-          (surfaceRef.current?.querySelector('canvas') as HTMLCanvasElement | null) ??
-          null
-        );
+        return pickVisibleCanvas(boardEl) ?? pickVisibleCanvas(surfaceRef.current);
       },
       [],
     );

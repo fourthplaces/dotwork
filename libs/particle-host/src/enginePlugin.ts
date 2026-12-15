@@ -682,12 +682,15 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
       };
 
       const boardOwnedCanvases = new Map<string, HTMLCanvasElement>();
+      const boardContainers = new Map<string, HTMLElement>();
+      let mainContainer: HTMLElement | null = null;
       const detachBoardCanvases = () => {
         for (const [id, canvas] of boardOwnedCanvases) {
           inner?.authoring?.attachCanvasElement?.(id, null);
           canvas.remove();
         }
         boardOwnedCanvases.clear();
+        boardContainers.clear();
       };
 
       const attachSurfaceElement = (surfaceId: SurfaceId, container: HTMLElement | null) => {
@@ -698,7 +701,12 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
             prevCanvas.remove();
             boardOwnedCanvases.delete(surfaceId);
           }
-          if (!container) return;
+          if (!container) {
+            boardContainers.delete(surfaceId);
+            inner?.authoring?.attachSurfaceElement?.(surfaceId, null);
+            return;
+          }
+          boardContainers.set(surfaceId, container);
           const doc = container.ownerDocument;
           const canvas = doc.createElement('canvas');
           canvas.style.width = '100%';
@@ -707,6 +715,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
           container.appendChild(canvas);
           boardOwnedCanvases.set(surfaceId, canvas);
           inner?.authoring?.attachCanvasElement?.(surfaceId, canvas);
+          inner?.authoring?.attachSurfaceElement?.(surfaceId, container);
           return;
         }
         detachBoardCanvases();
@@ -727,19 +736,26 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
           ownedCanvas = null;
         }
         attachedCanvas = null;
+        mainContainer = container;
         if (!container) return;
 
         const doc = container.ownerDocument;
         const createFreshCanvas = (): HTMLCanvasElement => {
+          const targetContainer = boardContainers.values().next().value ?? mainContainer ?? container;
           const el = doc.createElement('canvas');
           el.style.width = '100%';
           el.style.height = '100%';
           el.style.minHeight = '140px';
           el.style.display = 'block';
-          container.appendChild(el);
+          targetContainer.appendChild(el);
           return el;
         };
-        const canvas = createFreshCanvas();
+        const canvas = doc.createElement('canvas');
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
+        canvas.style.minHeight = '140px';
+        canvas.style.display = 'block';
+        container.appendChild(canvas);
         ownedCanvas = canvas;
 
         const rect = container.getBoundingClientRect?.();

@@ -98,6 +98,13 @@ const SHAPES = {
       };
     }
   },
+  // Aliases matching Rust `dotwork-brushwork::fields` canonical spherical shape names
+  get orb() {
+    return SHAPES.ball;
+  },
+  get sphere() {
+    return SHAPES.ball;
+  },
   // A RING, lying flat. { size: 0.85, thick: 0.03 }
   ring: {
     paint: NIGHT,

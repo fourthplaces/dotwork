@@ -175,6 +175,7 @@ impl BrushworkEngine {
             rotation_rad: before.rotation_rad,
             depth_offset: before.depth_offset,
             visible: before.visible,
+            highlight_keep: before.highlight_keep,
             brush_override: before.brush_override,
             dots_override: before.dots_override,
         };
@@ -217,6 +218,7 @@ impl BrushworkEngine {
             rotation_rad: if rotation_rad.is_finite() { rotation_rad } else { 0.0 },
             depth_offset: before.depth_offset,
             visible: before.visible,
+            highlight_keep: before.highlight_keep,
             brush_override: before.brush_override,
             dots_override: before.dots_override,
         };
@@ -393,6 +395,7 @@ impl BrushworkEngine {
                     if v.is_null() {
                         match k.as_str() {
                             "visible" => next.visible = None,
+                            "highlightKeep" => next.highlight_keep = false,
                             "brush" => next.brush_override = None,
                             "dots" => next.dots_override = None,
                             "offsetX" => next.offset_x = 0.0,
@@ -424,6 +427,12 @@ impl BrushworkEngine {
                                 format!("entity \"{eid}\" preview \"visible\" must be a boolean")
                             })?;
                             next.visible = Some(b);
+                        }
+                        "highlightKeep" => {
+                            let b = v.as_bool().ok_or_else(|| {
+                                format!("entity \"{eid}\" preview \"highlightKeep\" must be a boolean")
+                            })?;
+                            next.highlight_keep = b;
                         }
                         "brush" => next.brush_override = Some(req_f32("brush")?.clamp(0.0, 2.0)),
                         "dots" => {

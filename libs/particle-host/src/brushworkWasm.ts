@@ -182,6 +182,7 @@ export interface BrushworkEntityPreviewPatch {
   rotationRad?: number | null;
   depthOffset?: number | null;
   visible?: boolean | null;
+  highlightKeep?: boolean | null;
   brush?: number | null;
   dots?: number | null;
 }

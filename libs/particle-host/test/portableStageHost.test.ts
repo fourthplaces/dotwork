@@ -96,11 +96,13 @@ function createMockCanvas() {
     clientWidth: 640,
     clientHeight: 480,
     style: {} as Record<string, string>,
+    parentElement: null as unknown,
     get removed() {
       return removed;
     },
     remove() {
       removed = true;
+      this.parentElement = null;
     },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }),
     addEventListener(type: string, fn: (...args: unknown[]) => void) {
@@ -139,7 +141,8 @@ function createMockContainer() {
       },
     },
     appendChild(el: ReturnType<typeof createMockCanvas>) {
-      children.push(el);
+      el.parentElement = this;
+      if (!children.includes(el)) children.push(el);
       return el;
     },
   };
@@ -463,6 +466,134 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     });
     await flushMicrotasks();
     assert.equal(authoring.getActiveEngineMode?.(), 'js-fallback');
+
+    host.dispose();
+  });
+
+  it('reparents native canvas into visible board container, preserves hidden visibility on highlight, and resumes queued board spawn', async () => {
+    let lastInstanceCount = -1;
+    let nativeCanvasRef: ReturnType<typeof createMockCanvas> | null = null;
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      const canvas = createFreshCanvas();
+      nativeCanvasRef = canvas as unknown as ReturnType<typeof createMockCanvas>;
+      return {
+        backend: 'webgpu',
+        canvas,
+        draw(_w: number, _h: number, input: BrushworkPortableGpuDrawInput) {
+          lastInstanceCount = input.instanceCount;
+        },
+        dispose() {},
+      };
+    });
+
+    const bookWithHidden = {
+      name: 'Board & Visibility Study',
+      entities: {
+        parent: {
+          dots: 40,
+          forms: { main: { painting: { shape: 'orb', colours: ['#ffffff'] } } },
+        },
+        childShown: {
+          dots: 32,
+          forms: { main: { painting: { shape: 'orb', colours: ['#f6d365'] } } },
+        },
+        childHidden: {
+          dots: 32,
+          forms: { main: { painting: { shape: 'orb', colours: ['#93c5fd'] } } },
+        },
+      },
+      scenes: [
+        {
+          name: 'S1',
+          holds: {
+            parent: {
+              at: [0, 0],
+              size: 0.5,
+              visible: false,
+              children: {
+                childShown: { at: [0.1, 0], size: 0.4 },
+                childHidden: { at: [-0.1, 0], size: 0.4, visible: false },
+              },
+            },
+          },
+        },
+        {
+          name: 'S2',
+          holds: {
+            parent: { at: [0, 0], size: 0.5 },
+          },
+        },
+      ],
+    } as unknown as BookDocument;
+
+    const plugin = createBrushworkEnginePlugin();
+    plugin.configureRuntime({
+      portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+    });
+    const host = plugin.createHost({
+      surfaceId: 'main',
+      initialPayload: bookWithHidden,
+    } as unknown as Parameters<typeof plugin.createHost>[0]);
+
+    const facts: RendererFact[] = [];
+    host.subscribe((f) => facts.push(f));
+
+    const mainContainer = createMockContainer();
+    host.authoring?.attachSurfaceElement?.('main', mainContainer as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
+    await flushMicrotasks();
+
+    // P0-1 proof: Studio mounts CanvasBoardLayer for the first board (`surface-1`) and hides `main`.
+    // Attaching `surface-1` container must re-parent the live native canvas directly inside `board1Container`!
+    const boardFact = [...facts].reverse().find((f) => f.kind === 'boardSynced');
+    assert.ok(boardFact && boardFact.kind === 'boardSynced' && boardFact.canvases.length === 1);
+    const boardId = boardFact.canvases[0]!.id;
+    const board1Container = createMockContainer();
+    host.authoring?.attachSurfaceElement?.(boardId, board1Container as unknown as HTMLElement);
+
+    assert.ok(nativeCanvasRef, 'native canvas must exist');
+    assert.equal(
+      (nativeCanvasRef as unknown as { parentElement: unknown }).parentElement,
+      board1Container,
+      'live native canvas must be mounted inside visible board container, not hidden main container',
+    );
+    assert.equal(
+      board1Container.children[0]!.style.display,
+      'none',
+      'unused JS board canvas must be hidden while native GPU canvas is active',
+    );
+
+    // P1-1 proof: highlighting a hidden entity MUST NOT reveal it!
+    assert.equal(lastInstanceCount, 0, 'all entities start hidden in S1');
+    host.send({ kind: 'setHighlight', entityIds: ['childHidden'], mode: 'dim' });
+    assert.equal(lastInstanceCount, 0, 'selecting a hidden entity must NOT reveal it');
+    host.send({ kind: 'setHighlight', entityIds: null });
+
+    // P1-2 proof: showing hidden parent reveals parent (40) + childShown (32) = 72, NOT childHidden!
+    assert.equal(host.authoring?.previewControl?.('entity.visible', true, 'parent'), true);
+    assert.equal(
+      lastInstanceCount,
+      72,
+      'showing hidden parent must keep explicitly-hidden childHidden (32 dots) hidden',
+    );
+    // And hiding a selected entity still hides it!
+    host.send({ kind: 'setHighlight', entityIds: ['parent'], mode: 'dim' });
+    assert.equal(host.authoring?.previewControl?.('entity.visible', false, 'parent'), true);
+    assert.equal(lastInstanceCount, 0, 'previewing visible:false on selected entity must hide it');
+    host.authoring?.clearPreviewControl?.();
+    host.send({ kind: 'setHighlight', entityIds: null });
+
+    // P1-6 proof: native transition controls & preview run natively without error
+    host.authoring?.setControl?.('particle.transition.mode', 'river');
+    host.authoring?.setControl?.('particle.transition.preview', true);
+    assert.ok(facts.some((f) => f.kind === 'cueFired' && f.cueId.startsWith('preview:')));
+
+    // P1-3 proof: addCanvas() on native triggers fallback AND resumes spawn to create 2 boards!
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    const afterAddBoard = [...facts].reverse().find((f) => f.kind === 'boardSynced');
+    assert.ok(afterAddBoard && afterAddBoard.kind === 'boardSynced');
+    assert.equal(afterAddBoard.canvases.length, 2, 'queued addCanvas must resume after JS fallback compile');
 
     host.dispose();
   });
