@@ -559,7 +559,7 @@ pub fn bundle_from_module_dir(
     compile(&PackedBundle::new(bundle), &Remix::default(), &runners)
 }
 
-/// Packages a lowered Brushwork [`dotwork_runtime::schema::BookDocument`] into a closed, pure-data
+/// Packages a lowered Brushwork [`dotwork_brushwork::BookDocument`] into a closed, pure-data
 /// `runtimeClass: "brushwork"` `.dotwork` bundle playable by `@dotwork/player` (`engines/brushwork`).
 ///
 /// Preserves the book's `PublicInterface` (params, colour roles, scenes), `palette`, `entities`,
@@ -569,7 +569,7 @@ pub fn bundle_from_module_dir(
 /// (`painting:`) also gets its painted entity and per-scene holds ([`derive_backplate_entities`]),
 /// so the Rust/Metal/WASM engine draws the plane the web pass draws from the image.
 pub fn bundle_for_book(
-    book: &dotwork_runtime::schema::BookDocument,
+    book: &dotwork_brushwork::BookDocument,
     id: &str,
     options: &BuildOptions,
 ) -> Result<PackedBundle> {

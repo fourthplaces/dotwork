@@ -299,7 +299,7 @@ fn brushwork_voyage_pc_lowers_to_canonical_book_document() {
     );
 
     let json = book.to_json();
-    let reparsed = dotwork_runtime::schema::book::BookDocument::from_json(&json).expect("BookDocument JSON roundtrip");
+    let reparsed = dotwork_brushwork::book::BookDocument::from_json(&json).expect("BookDocument JSON roundtrip");
     assert_eq!(reparsed.scenes.len(), 2);
 }
 
@@ -705,7 +705,7 @@ fn brushwork_kitchen_sink_book_to_pc_lossless_roundtrip() {
         }
     });
 
-    let orig_book = dotwork_runtime::schema::book::BookDocument::from_json(&original_json.to_string())
+    let orig_book = dotwork_brushwork::book::BookDocument::from_json(&original_json.to_string())
         .expect("parse original book");
     let theme_pc = serialize_document(&book_theme_to_pc(&orig_book));
     let bw_pc = serialize_document(&book_to_pc(&orig_book));
@@ -940,7 +940,7 @@ fn brushwork_live_thread_and_effect_children_roundtrip_one_to_one() {
         ]
     });
 
-    let orig_book = dotwork_runtime::schema::book::BookDocument::from_json(&orig_json.to_string())
+    let orig_book = dotwork_brushwork::book::BookDocument::from_json(&orig_json.to_string())
         .expect("parse thread book");
     let theme_pc = serialize_document(&book_theme_to_pc(&orig_book));
     let bw_pc = serialize_document(&book_to_pc(&orig_book));

@@ -923,7 +923,7 @@ pub(super) fn pack_brushwork_book(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(title)
         .to_string();
-    let typed: dotwork_runtime::schema::BookDocument =
+    let typed: dotwork_brushwork::BookDocument =
         serde_json::from_value(book).map_err(|e| format!("Invalid Brushwork book.json: {e}"))?;
     let slug: String = resolved_title
         .to_lowercase()

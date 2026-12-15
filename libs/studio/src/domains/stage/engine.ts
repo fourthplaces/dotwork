@@ -72,12 +72,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
   let lastStyleJson = '';
   let lastHighlightKey = '';
   let exportSeq = 0;
-  // Chronological undo/redo timelines: push on each edit and pop on undo/redo so interleaved
-  // `session S1 -> host H1 -> session S2` edits unwind in exact chronological order (`S2 -> H1 -> S1`).
-  const undoOrder: Array<'session' | 'host'> = [];
-  const redoOrder: Array<'session' | 'host'> = [];
-  let lastSessionCursor = -1;
-  let lastSessionLen = 0;
 
   function triggerBrowserDownload(filename: string, href: string, revokeAfter = false) {
     if (typeof document === 'undefined') return;
@@ -431,7 +425,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           dispatch({
             type: 'stage/loaded',
             sceneIndex: fact.sceneIndex,
-            entities: fact.entities,
+            entities: fact.entities as import('@dotwork/particle-host/protocol').RenderedEntity[],
             rects: fact.rects,
             palette: fact.palette,
             dotCount: fact.dotCount,
@@ -733,36 +727,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         syncScopedVariantsToHost(host, state);
       }
 
-      if (
-        state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
-        state.stage.sessionHistory.length !== before.stage.sessionHistory.length
-      ) {
-        if (
-          lastSessionCursor >= 0 &&
-          state.stage.sessionHistoryCursor > lastSessionCursor &&
-          state.stage.sessionHistory.length >= lastSessionLen
-        ) {
-          // Only push new local/user commits onto the undo timeline (avoid hijacking Cmd+Z with AI commits).
-          const latest = state.stage.sessionHistory[state.stage.sessionHistoryCursor - 1];
-          if (!latest || latest.by !== 'ai') {
-            undoOrder.push('session');
-            redoOrder.length = 0;
-          }
-        }
-        lastSessionCursor = state.stage.sessionHistoryCursor;
-        lastSessionLen = state.stage.sessionHistory.length;
-      }
-      if (
-        event.type === 'ui/inspectorControlChanged' &&
-        !event.controlId.startsWith('pc.') &&
-        !event.controlId.startsWith('schemaArg.') &&
-        !findStyleSchemaForControl(event.controlId) &&
-        state.stage.pendingHoldTransforms === before.stage.pendingHoldTransforms
-      ) {
-        undoOrder.push('host');
-        redoOrder.length = 0;
-      }
-
       if (!host) return;
 
       if (event.type === 'store/hydrated') {
@@ -795,50 +759,36 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.send({ kind: 'resetSim' });
           return;
         case 'ui/historyUndone': {
-          const canSession = before.stage.sessionCanUndo && Boolean(deps.sessionUndo);
-          const canHost = before.stage.authoringCanUndo && Boolean(host.authoring?.undo);
-          let chosen: 'session' | 'host' | null = null;
-          while (undoOrder.length > 0) {
-            const top = undoOrder.pop()!;
-            if ((top === 'session' && canSession) || (top === 'host' && canHost)) {
-              chosen = top;
-              break;
+          // Single authoritative undo stack: session-backed `.pc` documents always undo via the
+          // server session history; offline standalone books undo via local host authoring.
+          const isSessionDoc =
+            Boolean(before.stage.holdTransformRoute) ||
+            Boolean(before.session.activePcPath) ||
+            before.stage.sessionHistory.length > 0;
+          if (isSessionDoc && deps.sessionUndo) {
+            if (before.stage.sessionCanUndo) {
+              void deps.sessionUndo();
             }
+            return;
           }
-          if (!chosen) {
-            if (canSession) chosen = 'session';
-            else if (canHost) chosen = 'host';
-          }
-          if (chosen === 'host') {
-            redoOrder.push('host');
+          if (before.stage.authoringCanUndo) {
             host.authoring?.undo?.();
-          } else if (chosen === 'session') {
-            redoOrder.push('session');
-            void deps.sessionUndo?.();
           }
           return;
         }
         case 'ui/historyRedone': {
-          const canSession = before.stage.sessionCanRedo && Boolean(deps.sessionRedo);
-          const canHost = before.stage.authoringCanRedo && Boolean(host.authoring?.redo);
-          let chosen: 'session' | 'host' | null = null;
-          while (redoOrder.length > 0) {
-            const top = redoOrder.pop()!;
-            if ((top === 'session' && canSession) || (top === 'host' && canHost)) {
-              chosen = top;
-              break;
+          const isSessionDoc =
+            Boolean(before.stage.holdTransformRoute) ||
+            Boolean(before.session.activePcPath) ||
+            before.stage.sessionHistory.length > 0;
+          if (isSessionDoc && deps.sessionRedo) {
+            if (before.stage.sessionCanRedo) {
+              void deps.sessionRedo();
             }
+            return;
           }
-          if (!chosen) {
-            if (canSession) chosen = 'session';
-            else if (canHost) chosen = 'host';
-          }
-          if (chosen === 'host') {
-            undoOrder.push('host');
+          if (before.stage.authoringCanRedo) {
             host.authoring?.redo?.();
-          } else if (chosen === 'session') {
-            undoOrder.push('session');
-            void deps.sessionRedo?.();
           }
           return;
         }

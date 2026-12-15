@@ -5,7 +5,7 @@
 use std::io::{self, Write};
 
 use dotwork_compiler::export::{bundle_for_book, BuildOptions, Container};
-use dotwork_runtime::schema::book::BookDocument;
+use dotwork_brushwork::book::BookDocument;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let book: BookDocument = serde_json::from_reader(io::stdin().lock())?;

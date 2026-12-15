@@ -113,27 +113,6 @@ fn riso() -> Value {
     })
 }
 
-const BOOK: &str = r##"{
-  "name": "The Gull",
-  "palette": { "sea": "#1d3fbb" },
-  "entities": {
-    "sky": { "name": "Sky", "dots": 1200 },
-    "gull": { "name": "Gull", "transition": { "change": { "kind": "River", "values": { "speed": 0.4 } } } },
-    "boat": { "name": "Boat" }
-  },
-  "scenes": [
-    {
-      "name": "Dawn",
-      "holds": {
-        "sky": { "at": [0.5, 0.2] },
-        "gull": { "at": [0.3, 0.4], "size": 0.2, "children": { "wing-r": { "at": [0.1, 0.0] }, "wing-l": { "at": [-0.1, 0.0] } } }
-      }
-    },
-    { "name": "Night", "holds": { "boat": { "at": [0.6, 0.3] } } }
-  ],
-  "cover": "kept"
-}"##;
-
 #[test]
 fn the_currents_skin_lowers_to_a_closed_package() {
     let raw = currents_raw();
@@ -264,7 +243,7 @@ fn warnings_come_back_and_problems_refuse() {
     assert!(bundle_skin_from_json(&unknown.to_string()).is_err());
 
     let error = decode_skin(r#"{ "format": "dotwork.bundle", "version": 1 }"#).unwrap_err().to_string();
-    assert!(error.contains("A \"dotwork.bundle\" file isn't a skin, look, render module, board or book."), "{error}");
+    assert!(error.contains("A \"dotwork.bundle\" file isn't a skin, look, render module, or board."), "{error}");
 }
 
 #[test]
@@ -554,53 +533,6 @@ fn every_example_board_reads_as_a_skin_of_its_canvases() {
         }
         assert_eq!(package.recipe, Some(skin.to_value()), "{shown}");
     }
-}
-
-#[test]
-fn a_book_reads_as_a_brushwork_skin_in_cast_order() {
-    let skin = decode_skin(BOOK).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!((skin.id.as_str(), skin.name.as_str()), ("the-gull", "The Gull"));
-    assert_eq!(skin.effective_runtime_class(), RuntimeClass::Brushwork);
-    assert_eq!(skin.passes.len(), 1);
-    assert_eq!(skin.passes[0].kind, PassKind::Brushwork);
-    let cast: Vec<&str> = skin.layers.iter().map(|layer| layer.id.as_str()).collect();
-    assert_eq!(cast, ["sky", "gull", "boat"]);
-    assert_eq!(skin.layers[0].extra.get("dots"), Some(&json!(1200)));
-    assert_eq!(skin.layers[1].extra["transition"]["change"]["kind"], json!("River"));
-    let scenes: Vec<(&str, Option<&str>)> =
-        skin.scenes.iter().map(|scene| (scene.id.as_str(), scene.label.as_deref())).collect();
-    assert_eq!(scenes, [("scene-1", Some("Dawn")), ("scene-2", Some("Night"))]);
-    // Holds keep book order (an object would sort gull before sky), children too.
-    let holds = &skin.scenes[0].extra["holds"];
-    assert_eq!((&holds[0][0], &holds[1][0]), (&json!("sky"), &json!("gull")));
-    assert_eq!(holds[1][1]["size"], json!(0.2));
-    assert_eq!(holds[1][1]["children"], json!([["wing-r", { "at": [0.1, 0.0] }], ["wing-l", { "at": [-0.1, 0.0] }]]));
-    assert_eq!(skin.extra.get("palette"), Some(&json!({ "sea": "#1d3fbb" })));
-    assert_eq!(skin.extra.get("cover"), Some(&json!("kept")));
-    let check = skin.validate();
-    assert!(check.is_ok(), "{:#?}", check.problems);
-
-    let package = lowered(BOOK);
-    let module = &package.modules["the-gull"];
-    assert_eq!(module.targets[0].backend, Backend::Compute);
-    assert_eq!(module.targets[0].capability.as_deref(), Some("brushwork"));
-    let layers: Vec<&str> = module.layers.iter().flatten().map(|layer| layer.id.as_str()).collect();
-    assert_eq!(layers, ["sky", "gull", "boat"]);
-    assert_eq!(package.document.scenes.len(), 2);
-    assert_eq!(package.document.scenes[0].unknown["holds"], *holds, "the lowered scene keeps them in order");
-    assert_eq!(package.recipe, Some(skin.to_value()));
-    let recipe = skin::Skin::from_value(package.recipe.as_ref().expect("recipe").clone()).unwrap();
-    assert_eq!(recipe.scenes[0].extra["holds"], *holds, "and so does the recipe, read back");
-    let problems = closure_problems(package, RuntimeClass::Brushwork);
-    assert!(problems.is_empty(), "{problems:#?}");
-
-    // In the core IR it is what the core reads from the skin's file; saved by a host, it reads back as
-    // it was.
-    let core = skin.to_core().unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(core, dotwork_runtime::core::Skin::from_json_str(&skin.to_json()).unwrap());
-    assert_eq!(core.layers.iter().map(|layer| layer.id.as_str()).collect::<Vec<_>>(), cast);
-    assert_eq!(core.scenes[0].extra["extra"]["holds"], *holds);
-    assert_eq!(saved_by_host(&core), skin);
 }
 
 #[test]

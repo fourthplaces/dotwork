@@ -84,7 +84,7 @@ describe('@dotwork/particle-host backplates contract', () => {
     });
     const loaded = facts.find((f) => f.kind === 'bookLoaded');
     assert.ok(loaded && loaded.kind === 'bookLoaded');
-    assert.equal(loaded.entities[0].renderMode, 'plane');
+    assert.equal((loaded.entities[0] as { renderMode?: string }).renderMode, 'plane');
     host.dispose();
   });
 });

@@ -32,9 +32,6 @@ use super::{
     TARGET_KEY,
 };
 use crate::schema::board::{Board, CanvasSpec, PageSpec, BOARD_FORMAT};
-use crate::schema::book::{BookDocument, BookHold};
-use crate::schema::keyed::KeyedList;
-use crate::schema::bundle::RuntimeClass;
 use crate::schema::decode::{self, SchemaError};
 use crate::schema::graph::slug;
 use crate::schema::look::{StateSpec, TransitionSpec, LOOK_FORMAT};
@@ -51,7 +48,6 @@ pub const MODULE_PASS: &str = "main";
 enum Source {
     Skin,
     Board,
-    Book,
     Look,
     Module,
 }
@@ -64,9 +60,8 @@ fn source_of(value: &Value) -> Result<Source, SchemaError> {
         (_, Some(_)) => Ok(Source::Module),
         (Some(LOOK_FORMAT), None) => Ok(Source::Look),
         (Some(other), None) => Err(SchemaError::Invalid(format!(
-            "A \"{other}\" file isn't a skin, look, render module, board or book."
+            "A \"{other}\" file isn't a skin, look, render module, or board."
         ))),
-        (None, None) if value.get("entities").is_some() && value.get("scenes").is_some() => Ok(Source::Book),
         (None, None) => Ok(Source::Look),
     }
 }
@@ -78,7 +73,6 @@ pub fn decode_skin(raw: &str) -> Result<Skin, SchemaError> {
     match source_of(&value)? {
         Source::Skin => Skin::from_value(value),
         Source::Board => Ok(Skin::from_board(&Board::from_value(value)?)),
-        Source::Book => Ok(Skin::from_book(&BookDocument::from_json(raw)?)),
         Source::Module => Skin::from_module(&upgrade_legacy_module(raw)?),
         Source::Look => {
             let mut skin = Skin::from_module(&upgrade_legacy_module(raw)?)?;
@@ -190,67 +184,6 @@ impl Skin {
         skin.output = output;
         skin
     }
-
-    /// A brushwork book as a skin (see the module notes).
-    pub fn from_book(book: &BookDocument) -> Skin {
-        let id = book.name.as_deref().map_or_else(|| "book".to_string(), slug);
-        let mut skin = Skin::new(id, book.name.clone().unwrap_or_else(|| "Book".to_string()));
-        skin.runtime_class = Some(RuntimeClass::Brushwork);
-        skin.temporal = Some(Temporal::Continuous);
-        skin.passes.push(Pass::new(MODULE_PASS, PassKind::Brushwork));
-        skin.layers = book
-            .entities
-            .iter()
-            .map(|(id, entity)| Layer {
-                id: id.to_string(),
-                label: None,
-                owns: Vec::new(),
-                initial: None,
-                blend: None,
-                extra: object(serde_json::to_value(entity)),
-            })
-            .collect();
-        skin.scenes = book
-            .scenes
-            .iter()
-            .enumerate()
-            .map(|(index, scene)| {
-                let mut extra = scene.unknown.clone();
-                if let Some(holds) = &scene.holds {
-                    extra.insert("holds".to_string(), ordered_holds(holds));
-                }
-                Scene {
-                    id: format!("scene-{}", index + 1),
-                    label: scene.name.clone(),
-                    params: Map::new(),
-                    states: BTreeMap::new(),
-                    transition: None,
-                    extra,
-                }
-            })
-            .collect();
-        let mut extra = book.unknown.clone();
-        if let Some(palette) = &book.palette {
-            extra.insert("palette".to_string(), Value::Object(palette.clone()));
-        }
-        if let Some(backplates) = &book.backplates {
-            extra.insert("backplates".to_string(), serde_json::to_value(backplates).unwrap_or(Value::Null));
-        }
-        skin.extra = extra;
-        skin
-    }
-}
-
-/// Holds in book order as `[entity, hold]` pairs, each hold's `children` the same way.
-fn ordered_holds(holds: &KeyedList<BookHold>) -> Value {
-    let pairs = holds.iter().map(|(entity, hold)| {
-        let mut written = serde_json::to_value(hold).unwrap_or(Value::Null);
-        if let (Some(children), Value::Object(fields)) = (&hold.children, &mut written) {
-            fields.insert("children".to_string(), ordered_holds(children));
-        }
-        Value::Array(vec![Value::from(entity), written])
-    });
-    Value::Array(pairs.collect())
 }
 
 /// A canvas id as a pass id: a word without dots.

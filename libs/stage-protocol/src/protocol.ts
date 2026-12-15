@@ -30,25 +30,6 @@ export type Swatch = {
   entities: string[];
 };
 
-export type RenderedEntity = {
-  id: string;
-  name: string;
-  color: string;
-  dots: number;
-  indent: number;
-  parentId?: string | null;
-  hasChildren?: boolean;
-  bodyShape: string | null;
-  at: [number, number];
-  size: number;
-  isBackdrop: boolean;
-  renderMode?: 'plane' | 'particles' | 'primitive';
-  role?: string;
-  depth?: number;
-  /** Normalized bounding box [0..1] in stage space. */
-  normRect: Box;
-};
-
 export type SurfaceId = string;
 
 export type SurfaceViewport = {
@@ -386,19 +367,10 @@ export type RendererCommand =
   | { kind: 'seek'; timeSeconds: number }
   | { kind: 'captureFrames'; requestId: string; times: number[] }
   | { kind: 'goToScene'; sceneIndex: number; durationSecs?: number; curve?: string; manner?: string }
-  | {
-      kind: 'transitionState';
-      holds: Record<string, Record<string, unknown>>;
-      after?: string | number;
-      manner?: string;
-      durationSecs?: number;
-    }
   | { kind: 'goToVariant'; surfaceId?: SurfaceId; variantId: string; durationSecs?: number; curve?: string }
   | { kind: 'setControl'; controlId: string; value: InspectorControlValue }
   | { kind: 'fireCue'; cueId: string; payload?: Record<string, unknown> }
   | { kind: 'setDriver'; driver: string; value: number | boolean }
-  | { kind: 'bindDriver'; driver: string; binding: Record<string, unknown>; label?: string; defaultValue?: number }
-  | { kind: 'clearDriverBindings'; driver: string }
   | { kind: 'setLookOverrides'; overrides: Record<string, unknown> | null }
   | { kind: 'setCalm'; calm: boolean }
   | { kind: 'resetSim' }
@@ -424,7 +396,7 @@ export type RendererFact =
   | {
       kind: 'bookLoaded';
       sceneIndex: number;
-      entities: RenderedEntity[];
+      entities: unknown[];
       rects: Record<string, Box>;
       palette: Swatch[];
       dotCount: number;

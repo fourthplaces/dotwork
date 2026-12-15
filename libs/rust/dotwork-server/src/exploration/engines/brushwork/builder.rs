@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use dotwork_compiler::export::{bundle_for_book, BuildOptions, Container};
-use dotwork_runtime::schema::book::BookDocument;
+use dotwork_brushwork::book::BookDocument;
 use dotwork_runtime::schema::Platform;
 use serde_json::{json, Map, Value};
 

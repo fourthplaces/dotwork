@@ -737,26 +737,21 @@ export const selectProjectedBook = (s: DotworkState): BookDocument | null =>
 const memoRenderStyle = memoize(
   (ov: ProjectOverrides, sceneIndex: number, baseBook: BookDocument | null): RenderStyle => {
     const { branch, look, styleOverrides } = memoBranchStateAtCursor(ov, sceneIndex);
-    // Merge `.pc`-authored `Book { style { ... } }` overrides beneath local branch overrides so
-    // reloaded `.pc` style knobs and session-undo restorations immediately reflect in Studio & host.
+    // Keep `.pc`-authored `Book { style { ... } }` overrides out of `style.overrides` so
+    // `resolveRenderStyle(style, book.look)` preserves its preset guard; only fall back to the
+    // book's authored preset when the local branch has no non-default look override.
     const bookLookRaw = (baseBook as { look?: unknown } | null)?.look;
-    const bookOverrides: Record<string, unknown> = {};
     let bookPreset: string | null = null;
     if (typeof bookLookRaw === 'string' && bookLookRaw.trim()) {
       bookPreset = bookLookRaw.trim();
     } else if (bookLookRaw && typeof bookLookRaw === 'object' && !Array.isArray(bookLookRaw)) {
-      for (const [k, v] of Object.entries(bookLookRaw as Record<string, unknown>)) {
-        if (k === 'preset') {
-          if (typeof v === 'string' && v.trim()) bookPreset = v.trim();
-        } else if (v !== undefined) {
-          bookOverrides[k] = v;
-        }
-      }
+      const rec = bookLookRaw as Record<string, unknown>;
+      const rawPreset = typeof rec.preset === 'string' ? rec.preset : typeof rec.style === 'string' ? rec.style : null;
+      if (rawPreset && rawPreset.trim()) bookPreset = rawPreset.trim();
     }
-    const mergedOverrides = { ...bookOverrides, ...styleOverrides };
-    const effectiveLook = look || bookPreset || 'brushed';
-    return Object.keys(mergedOverrides).length > 0
-      ? { look: effectiveLook, knobs: branch.knobs, overrides: mergedOverrides }
+    const effectiveLook = look && look !== 'brushed' ? look : (bookPreset ?? look ?? 'brushed');
+    return Object.keys(styleOverrides).length > 0
+      ? { look: effectiveLook, knobs: branch.knobs, overrides: styleOverrides }
       : { look: effectiveLook, knobs: branch.knobs };
   },
 );

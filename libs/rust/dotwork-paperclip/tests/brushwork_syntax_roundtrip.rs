@@ -6,7 +6,7 @@
 use dotwork_paperclip::{
     book_theme_to_pc, book_to_pc, dotwork_schema_registry, lower_book, lower_book_with_paintings,
 };
-use dotwork_runtime::schema::book::{
+use dotwork_brushwork::book::{
     BookBackplate, BookDocument, NodeTransitionConfig, PhaseTransitionKind, WindMode,
 };
 use paperclip::{serialize_document, validate_graph, DiagnosticSeverity, MemoryFileLoader, PcGraph};

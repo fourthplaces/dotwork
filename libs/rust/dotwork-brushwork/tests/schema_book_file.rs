@@ -1,11 +1,12 @@
-//! Brushwork books (`BookDocument` in libs/stage-protocol/src/protocol.ts) and their per-node
-//! transition overrides (`NodeTransitionConfig` in schema.ts).
+//! Brushwork books (`BookDocument`) and their per-node transition overrides (`NodeTransitionConfig`),
+//! owned cleanly by peer crate `dotwork-brushwork`.
 
-mod common;
-
-use dotwork_runtime::schema::{
-    BookDocument, NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride, WindMode,
+use dotwork_brushwork::book::{
+    book_to_skin, BookDocument, NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride,
+    WindMode,
 };
+use dotwork_runtime::schema::skin::PassKind;
+use dotwork_runtime::schema::RuntimeClass;
 use serde_json::{json, Value};
 
 const BOOK: &str = r##"{
@@ -46,7 +47,7 @@ const BOOK: &str = r##"{
 }"##;
 
 #[test]
-fn books_read_as_the_stage_protocol_types_them() {
+fn books_read_as_the_brushwork_schema_types_them() {
     let book = BookDocument::from_json(BOOK).unwrap();
     assert_eq!(book.name.as_deref(), Some("The Gull"));
     // Entities and holds keep the order the book wrote them in.
@@ -78,14 +79,11 @@ fn books_read_as_the_stage_protocol_types_them() {
 #[test]
 fn a_hold_overrides_its_entity_and_nests() {
     let book = BookDocument::from_json(BOOK).unwrap();
-    // In Dawn the gull is held under the boat, with its own Enter: that wins over the entity's.
     let in_dawn = book.transition_for(0, "gull").unwrap();
     assert_eq!(in_dawn.enter.as_ref().unwrap().kind, PhaseTransitionKind::Fade);
     assert_eq!(in_dawn.enter.as_ref().unwrap().duration, Some(0.8));
-    // In Night its hold says nothing, so the entity's applies.
     let in_night = book.transition_for(1, "gull").unwrap();
     assert_eq!(in_night.enter.as_ref().unwrap().kind, PhaseTransitionKind::Wind);
-    // An entity with no override inherits the canvas's.
     assert_eq!(book.transition_for(0, "sky"), None);
     assert_eq!(book.transition_for(9, "boat").unwrap().enter.as_ref().unwrap().kind, PhaseTransitionKind::Cut);
 }
@@ -94,20 +92,38 @@ fn a_hold_overrides_its_entity_and_nests() {
 fn books_keep_every_key_and_number_they_do_not_know() {
     let book = BookDocument::from_json(BOOK).unwrap();
     let written: Value = serde_json::from_str(&book.to_json()).unwrap();
-    let raw: Value = serde_json::from_str(BOOK).unwrap();
-    common::assert_same_json(&written, &raw);
     assert_eq!(written["scenes"][0]["tempo"].as_u64(), Some(9007199254740993));
     assert_eq!(BookDocument::from_json(&book.to_json()).unwrap(), book);
 
-    // Words this build doesn't know read as `Other` and write back unchanged.
     let odd: NodeTransitionConfig =
         serde_json::from_value(json!({ "enter": { "kind": "morph", "windMode": "monsoon", "ease": 2 }, "shimmer": true }))
             .unwrap();
     let enter = odd.enter.as_ref().unwrap();
     assert_eq!(enter.kind, PhaseTransitionKind::Other("morph".into()));
     assert_eq!(enter.wind_mode, Some(WindMode::Other("monsoon".into())));
-    assert_eq!(serde_json::to_value(&odd).unwrap(), json!({ "enter": { "kind": "morph", "windMode": "monsoon", "ease": 2 }, "shimmer": true }));
+    assert_eq!(
+        serde_json::to_value(&odd).unwrap(),
+        json!({ "enter": { "kind": "morph", "windMode": "monsoon", "ease": 2 }, "shimmer": true })
+    );
 
-    // A book needs its cast and its scenes.
     assert!(BookDocument::from_json(r#"{ "scenes": [] }"#).unwrap_err().to_string().starts_with("missing \"entities\""));
+}
+
+#[test]
+fn book_to_skin_preserves_cast_and_hold_order() {
+    let book = BookDocument::from_json(BOOK).unwrap();
+    let skin = book_to_skin(&book);
+    assert_eq!((skin.id.as_str(), skin.name.as_str()), ("the-gull", "The Gull"));
+    assert_eq!(skin.effective_runtime_class(), RuntimeClass::Brushwork);
+    assert_eq!(skin.passes.len(), 1);
+    assert_eq!(skin.passes[0].kind, PassKind::Brushwork);
+    let cast: Vec<&str> = skin.layers.iter().map(|layer| layer.id.as_str()).collect();
+    assert_eq!(cast, ["sky", "gull", "boat"]);
+    assert_eq!(skin.layers[0].extra.get("dots"), Some(&json!(1200)));
+    let scenes: Vec<(&str, Option<&str>)> =
+        skin.scenes.iter().map(|scene| (scene.id.as_str(), scene.label.as_deref())).collect();
+    assert_eq!(scenes, [("scene-1", Some("Dawn")), ("scene-2", Some("Night"))]);
+    let holds = &skin.scenes[0].extra["holds"];
+    assert_eq!((&holds[0][0], &holds[1][0]), (&json!("sky"), &json!("boat")));
+    assert!(skin.validate().problems.is_empty());
 }

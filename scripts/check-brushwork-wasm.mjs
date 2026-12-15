@@ -25,7 +25,6 @@ const INPUTS = [
   'libs/rust/dotwork-brushwork/src',
   'libs/rust/dotwork-brushwork-wasm/Cargo.toml',
   'libs/rust/dotwork-brushwork-wasm/src',
-  'libs/rust/dotwork-runtime/src/schema/book.rs',
 ];
 
 function collectFiles(relPath, out) {

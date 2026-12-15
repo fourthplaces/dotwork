@@ -1,3 +1,4 @@
+import type { RenderedEntity } from '@dotwork/particle-host/protocol';
 import type {
   BoardCanvasItem,
   Box,
@@ -10,7 +11,6 @@ import type {
   NodeRect,
   PersistedBoardSnapshot,
   PlaytestStateSnapshot,
-  RenderedEntity,
   RollMode,
   SelectionGesturePhase,
   Swatch,

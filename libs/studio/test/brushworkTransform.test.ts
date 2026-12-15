@@ -510,4 +510,71 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
 
     assert.equal(history().length, 0, 'none of depth/visibility/delete/look should pollute the unsaved local op-log');
   });
+
+  it('routes session-backed .pc undo/redo exclusively to the single session stack and standalone books to host undo', () => {
+    let sessionUndos = 0;
+    let sessionRedos = 0;
+    let hostUndos = 0;
+    let hostRedos = 0;
+    const host = {
+      send: () => {},
+      subscribe: () => () => {},
+      authoring: {
+        undo: () => {
+          hostUndos += 1;
+        },
+        redo: () => {
+          hostRedos += 1;
+        },
+      },
+    } as unknown as StageHost;
+
+    // 1. Session-backed .pc document: Cmd+Z / Cmd+Shift+Z ALWAYS calls sessionUndo/sessionRedo, never host.
+    const routedMachine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
+      reducer: rootReducer,
+      engines: [stageEngine],
+      initialState,
+      deps: {
+        getStageHost: () => host,
+        sessionUndo: () => {
+          sessionUndos += 1;
+        },
+        sessionRedo: () => {
+          sessionRedos += 1;
+        },
+      },
+    });
+    routedMachine.dispatch({
+      type: 'stage/holdTransformRouteSynced',
+      route: { projectId: PROJECT_ID, path: PC_PATH },
+    });
+    routedMachine.dispatch({
+      type: 'stage/sessionSynced',
+      canUndo: true,
+      canRedo: true,
+      cursor: 1,
+      history: [{ id: 'c1', label: 'Move clouds', by: 'user' }],
+      sources: [],
+    });
+    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
+    routedMachine.dispatch({ type: 'ui/historyUndone' });
+    routedMachine.dispatch({ type: 'ui/historyRedone' });
+    assert.equal(sessionUndos, 1);
+    assert.equal(sessionRedos, 1);
+    assert.equal(hostUndos, 0, 'session-backed .pc undo must never fall through to rival host undo');
+    assert.equal(hostRedos, 0, 'session-backed .pc redo must never fall through to rival host redo');
+
+    // 2. Standalone offline document (no session route/history): uses host authoring undo/redo.
+    const offlineMachine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
+      reducer: rootReducer,
+      engines: [stageEngine],
+      initialState,
+      deps: { getStageHost: () => host },
+    });
+    offlineMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
+    offlineMachine.dispatch({ type: 'ui/historyUndone' });
+    offlineMachine.dispatch({ type: 'ui/historyRedone' });
+    assert.equal(hostUndos, 1);
+    assert.equal(hostRedos, 1);
+  });
 });

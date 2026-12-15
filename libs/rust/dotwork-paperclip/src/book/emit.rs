@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use dotwork_runtime::schema::book::{
+use dotwork_brushwork::book::{
     BookBackplate, BookDocument, BookHold, ChangeTransition, PhaseTransitionOverride,
 };
 use serde_json::{Map, Value};

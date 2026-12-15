@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use dotwork_runtime::schema::book::{BookEntity, ChangeTransition, NodeTransitionConfig};
+use dotwork_brushwork::book::{BookEntity, ChangeTransition, NodeTransitionConfig};
 use serde_json::{Map, Value};
 
 use paperclip::ast::*;

@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use dotwork_compiler::shader::{attach_portable_gpu_scene, compile_portable_gpu_engine_files};
-use dotwork_runtime::schema::book::BookDocument;
+use dotwork_brushwork::book::BookDocument;
 use paperclip::engine::lower_generic_json;
 use paperclip::PcGraph;
 use serde_json::{Map, Value};

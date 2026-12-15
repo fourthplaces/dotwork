@@ -51,7 +51,7 @@ pub use frame::{
     WARMUP_DT,
 };
 pub use motion::{
-    rest_span, shortest_delta, Damping, FluidField, MotionNode, MotionSpec, MotionTree, Phase, PhysicalSpring, SpringLane,
+    rest_span, shortest_delta, Damping, MotionNode, MotionSpec, MotionTree, Phase, PhysicalSpring, SpringLane,
     TransitionSlots,
 };
 pub use dials::{

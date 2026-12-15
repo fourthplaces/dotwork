@@ -4,7 +4,28 @@
 // Owned exclusively by `@dotwork/particle-host` so `@dotwork/stage-protocol` remains 100%
 // engine-agnostic (matching how HTML IR types live exclusively inside `@dotwork/html-host`).
 
+import type { Box } from '@dotwork/stage-protocol';
+
 export type BookEntity = Record<string, unknown>;
+
+export type RenderedEntity = {
+  id: string;
+  name: string;
+  color: string;
+  dots: number;
+  indent: number;
+  parentId?: string | null;
+  hasChildren?: boolean;
+  bodyShape: string | null;
+  at: [number, number];
+  size: number;
+  isBackdrop: boolean;
+  renderMode?: 'plane' | 'particles' | 'primitive';
+  role?: string;
+  depth?: number;
+  /** Normalized bounding box [0..1] in stage space. */
+  normRect: Box;
+};
 
 export type BookHold = {
   at?: [number, number];

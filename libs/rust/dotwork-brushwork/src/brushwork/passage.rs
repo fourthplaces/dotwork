@@ -17,8 +17,9 @@
 
 use serde_json::{Map, Value};
 
-use dotwork_runtime::eval::motion::{FluidField, MotionSpec, Phase, TransitionSlots};
-use dotwork_runtime::schema::{NodeTransitionConfig, PhaseTransitionKind};
+use dotwork_runtime::eval::motion::Phase;
+
+use crate::book::{ChangeTransition, NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride};
 
 use super::transition::{TransitionMode, TransitionSettings, WindField};
 
@@ -80,33 +81,40 @@ impl Rule {
         if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 }
     }
 
-    /// One phase of a lowered Brushwork transition; `None` inherits.
-    fn from_spec(spec: &MotionSpec) -> Option<Self> {
-        let MotionSpec::Fluid { field, duration, delay } = spec else {
-            return matches!(spec, MotionSpec::Cut).then_some(Self { cut: true, ..Self::flowing(TransitionMode::Dissolve) });
-        };
-        let mut rule = match field {
-            FluidField::Phase { kind, wind_mode } => match kind {
-                PhaseTransitionKind::Fade => Self::flowing(TransitionMode::Dissolve),
-                PhaseTransitionKind::Wind => {
-                    let field = wind_mode.as_ref().and_then(|m| named(m.as_str())).filter(|r| r.mode.is_field());
-                    field.unwrap_or(Self::flowing(TransitionMode::Wind))
-                }
-                PhaseTransitionKind::Other(name) => named(name).unwrap_or(Self::flowing(TransitionMode::Dissolve)),
-                PhaseTransitionKind::Inherit | PhaseTransitionKind::Cut => return None,
+    /// One enter/exit phase of a Brushwork transition; `None` inherits.
+    fn from_phase(phase: &PhaseTransitionOverride) -> Option<Self> {
+        let mut rule = match &phase.kind {
+            PhaseTransitionKind::Inherit => return None,
+            PhaseTransitionKind::Cut => Self {
+                cut: true,
+                ..Self::flowing(TransitionMode::Dissolve)
             },
-            FluidField::Change(change) => {
-                let mut rule = styled(&change.values).or_else(|| named(&change.kind)).unwrap_or(Self::flowing(TransitionMode::Wind));
-                rule.delay = seconds(change.values.get("delay")).unwrap_or(0.0);
-                rule.duration = seconds(change.values.get("duration"));
-                rule
+            PhaseTransitionKind::Fade => Self::flowing(TransitionMode::Dissolve),
+            PhaseTransitionKind::Wind => {
+                let field = phase
+                    .wind_mode
+                    .as_ref()
+                    .and_then(|m| named(m.as_str()))
+                    .filter(|r| r.mode.is_field());
+                field.unwrap_or(Self::flowing(TransitionMode::Wind))
+            }
+            PhaseTransitionKind::Other(name) => {
+                named(name).unwrap_or(Self::flowing(TransitionMode::Dissolve))
             }
         };
-        if let FluidField::Phase { .. } = field {
-            rule.delay = finite_secs(*delay).unwrap_or(0.0);
-            rule.duration = duration.and_then(finite_secs);
-        }
+        rule.delay = phase.delay.and_then(finite_secs).unwrap_or(0.0);
+        rule.duration = phase.duration.and_then(finite_secs);
         Some(rule)
+    }
+
+    /// A Brushwork change transition family; always produces a flowing rule.
+    fn from_change(change: &ChangeTransition) -> Self {
+        let mut rule = styled(&change.values)
+            .or_else(|| named(&change.kind))
+            .unwrap_or(Self::flowing(TransitionMode::Wind));
+        rule.delay = seconds(change.values.get("delay")).unwrap_or(0.0);
+        rule.duration = seconds(change.values.get("duration"));
+        rule
     }
 
     fn flowing(mode: TransitionMode) -> Self {
@@ -130,25 +138,17 @@ pub(super) fn slot(phase: Phase) -> usize {
 /// A hold's rules from its own `transition` over its definition's, phase by phase. A hold phase
 /// that says no duration takes its definition's. A broken record is as if unsaid.
 pub(super) fn hold_rules(hold: Option<&Value>, def: Option<&Value>) -> HoldRules {
-    let slots = |v: Option<&Value>| {
-        let config: NodeTransitionConfig = serde_json::from_value(v?.clone()).ok()?;
-        let slots = TransitionSlots::from_brushwork(&config);
-        Some((config, slots))
+    let parse = |v: Option<&Value>| -> Option<NodeTransitionConfig> {
+        serde_json::from_value(v?.clone()).ok()
     };
-    let (own, base) = (slots(hold), slots(def));
-    let rule = |s: &Option<(NodeTransitionConfig, TransitionSlots)>, phase: Phase| {
-        let (config, slots) = s.as_ref()?;
-        let mut rule = Rule::from_spec(slots.get(phase))?;
-        if rule.cut {
-            // `MotionSpec::Cut` carries no timing; the authored phase still says when to jump.
-            let authored = match phase {
-                Phase::Enter => config.enter.as_ref(),
-                Phase::Exit => config.exit.as_ref(),
-                Phase::Change => None,
-            };
-            rule.delay = authored.and_then(|p| p.delay).and_then(finite_secs).unwrap_or(0.0);
+    let (own, base) = (parse(hold), parse(def));
+    let rule = |cfg: &Option<NodeTransitionConfig>, phase: Phase| -> Option<Rule> {
+        let config = cfg.as_ref()?;
+        match phase {
+            Phase::Enter => config.enter.as_ref().and_then(Rule::from_phase),
+            Phase::Exit => config.exit.as_ref().and_then(Rule::from_phase),
+            Phase::Change => config.change.as_ref().map(Rule::from_change),
         }
-        Some(rule)
     };
     [Phase::Enter, Phase::Change, Phase::Exit].map(|phase| match (rule(&own, phase), rule(&base, phase)) {
         (Some(mut r), Some(b)) => {

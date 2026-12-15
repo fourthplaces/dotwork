@@ -7,10 +7,15 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
+pub mod book;
 pub mod brushwork;
 pub mod dwpt;
 pub mod shaders;
 
+pub use book::{
+    book_to_skin, BookBackplate, BookDocument, BookEntity, BookHold, BookScene, ChangeTransition,
+    NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride, WindMode,
+};
 pub use brushwork::{
     uncovered_image_backplates, BrushworkEngine, BrushworkEntityBounds, BrushworkEntityRange,
     TransitionMode, TransitionSettings, WindField, BRUSHWORK_INSTANCE_STRIDE_BYTES,

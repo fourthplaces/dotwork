@@ -1359,13 +1359,20 @@ export function createMainStageHost(
         });
         activeSurfaceId = first.id;
       } else {
+        if (nextStyle) {
+          // Canonical book-level style (from `.pc` reload or session undo) invalidates per-scene
+          // host cache so switching scenes never resurrects stale pre-edit styles.
+          styleBySceneKey.clear();
+        }
         for (const s of surfaces.values()) {
           if (s.id === activeSurfaceId) {
             const prevKey = sceneKeyFor(s.sceneIndex, prevBook ?? nextBook);
-            styleBySceneKey.set(prevKey, cloneJson(s.style));
+            if (!nextStyle) {
+              styleBySceneKey.set(prevKey, cloneJson(s.style));
+            }
             const targetIdx = multiScene ? clampedScene : 0;
             const targetKey = sceneKeyFor(targetIdx, nextBook);
-            if (!styleBySceneKey.has(targetKey)) {
+            if (!nextStyle && !styleBySceneKey.has(targetKey)) {
               styleBySceneKey.set(targetKey, cloneJson(s.style));
             }
             s.sceneIndex = targetIdx;
@@ -1374,9 +1381,7 @@ export function createMainStageHost(
               s.title = nextBook.scenes?.[targetIdx]?.name || s.title;
             }
             if (nextStyle) {
-              // Explicit style from canonical `.pc` Book (reload or session undo) wins over stale host memory.
               s.style = cloneJson(nextStyle);
-              styleBySceneKey.set(targetKey, cloneJson(nextStyle));
             } else {
               const remembered = styleBySceneKey.get(targetKey);
               if (remembered) {
@@ -1386,6 +1391,9 @@ export function createMainStageHost(
           } else {
             if (!multiScene) s.sceneIndex = 0;
             else s.sceneIndex = Math.max(0, Math.min(s.sceneIndex, built.count - 1));
+            if (nextStyle) {
+              s.style = cloneJson(nextStyle);
+            }
           }
           if (s.canvas) mountCompiledOntoSurface(s);
         }
@@ -2456,20 +2464,6 @@ export function createMainStageHost(
         goToSceneOnSlot(slot, cmd.sceneIndex, cmd.durationSecs, null, cmd.manner);
         return;
       }
-      case 'transitionState': {
-        const slot = getActiveSurface();
-        if (!slot || !book) return;
-        const resolved = resolveCueTransition(book, slot.sceneIndex, {
-          holds: cmd.holds,
-          after: cmd.after,
-          manner: cmd.manner,
-          durationSecs: cmd.durationSecs,
-        });
-        if (resolved?.statePatch) {
-          applyStatePatchOnSlot(slot, resolved.statePatch, resolved.manner, resolved.durationSecs);
-        }
-        return;
-      }
       case 'setVariants': {
         const slot = cmd.surfaceId
           ? (surfaces.get(cmd.surfaceId) ?? getActiveSurface())
@@ -2670,38 +2664,6 @@ export function createMainStageHost(
         if (cmd.driver === 'scroll' && ((prev < 0.5 && numVal >= 0.5) || (prev >= 0.5 && numVal < 0.5))) {
           emit({ kind: 'cueFired', cueId: 'midpoint', source: 'crossing' });
         }
-        emitActiveState();
-        return;
-      }
-      case 'bindDriver': {
-        const existing = runtimeDrivers[cmd.driver];
-        runtimeDrivers = {
-          ...runtimeDrivers,
-          [cmd.driver]: {
-            label: cmd.label ?? existing?.label ?? cmd.driver,
-            kind: existing?.kind ?? 'number',
-            default: cmd.defaultValue ?? existing?.default ?? 0,
-            min: existing?.min ?? 0,
-            max: existing?.max ?? 1,
-            bindings: [...(existing?.bindings ?? []), cmd.binding as import('./bookTypes.ts').BookDriverTarget],
-          },
-        };
-        if (driverValues[cmd.driver] === undefined) {
-          driverValues = { ...driverValues, [cmd.driver]: cmd.defaultValue ?? 0 };
-        }
-        syncDriverEvaluations(false);
-        paintAllSurfaces();
-        emitActiveState();
-        return;
-      }
-      case 'clearDriverBindings': {
-        if (runtimeDrivers[cmd.driver]) {
-          const next = { ...runtimeDrivers };
-          delete next[cmd.driver];
-          runtimeDrivers = next;
-        }
-        syncDriverEvaluations(false);
-        paintAllSurfaces();
         emitActiveState();
         return;
       }

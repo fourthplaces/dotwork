@@ -90,7 +90,6 @@ mod json;
 
 #[cfg(feature = "legacy-codecs")]
 pub mod board;
-pub mod book;
 pub mod bundle;
 pub mod control;
 pub mod document;
@@ -113,10 +112,6 @@ pub mod wire;
 pub use board::{
     format_board_json, Board, CanvasSpec, PageSpec, Viewport, BOARD_EXTENSION, BOARD_FORMAT, BOARD_VERSION,
     BUNDLE_LOOK_PREFIX,
-};
-pub use book::{
-    BookBackplate, BookDocument, BookEntity, BookHold, BookScene, ChangeTransition, NodeTransitionConfig,
-    PhaseTransitionKind, PhaseTransitionOverride, WindMode,
 };
 pub use bundle::{
     Baked, BakedOutput, BundleAsset, CostEstimate, DiceRoll, DotworkBundle, Platform, Preload, RenderReceipt,

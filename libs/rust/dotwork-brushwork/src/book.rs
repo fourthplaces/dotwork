@@ -1,19 +1,63 @@
-//! Brushwork painterly books: `BookDocument` (libs/stage-protocol/src/protocol.ts) and the per-node
-//! Enter / Change / Exit transition overrides stored on its entities and holds (`NodeTransitionConfig`
-//! in libs/stage-protocol/src/schema.ts; docs/dotwork-transitions-and-natural-motion.md, section 4).
+//! Brushwork painterly books: `BookDocument` and the per-node Enter / Change / Exit transition
+//! overrides stored on its entities and holds (`NodeTransitionConfig`).
 //!
-//! A book is a cast of entities and a list of scenes; each scene holds some of the entities (where they
-//! sit, how big, on what), and holds nest. A transition override on an entity applies in every scene;
-//! on a hold, only in that scene. Every object keeps the keys this build doesn't know: the TypeScript
-//! types are open (`[key: string]: unknown`), and books carry engine data this crate doesn't read.
-//! Objects keyed by id keep their written order ([`KeyedList`]).
+//! Owned exclusively by `dotwork-brushwork` so `dotwork-runtime` stays 100% Brushwork-free.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::schema::decode::SchemaError;
-use crate::schema::document::PublicInterface;
-use crate::schema::keyed::KeyedList;
+use dotwork_runtime::schema::keyed::KeyedList;
+use dotwork_runtime::schema::skin::{Layer, Pass, PassKind, Scene, Skin, Temporal};
+use dotwork_runtime::schema::{PublicInterface, RuntimeClass, SchemaError};
+
+macro_rules! open_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $($variant:ident => $wire:literal),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($variant,)*
+            Other(String),
+        }
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $($name::$variant => $wire,)*
+                    $name::Other(s) => s.as_str(),
+                }
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(s: &str) -> Self {
+                match s {
+                    $($wire => $name::$variant,)*
+                    other => $name::Other(other.to_owned()),
+                }
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = <String as Deserialize>::deserialize(deserializer)?;
+                Ok($name::from(text.as_str()))
+            }
+        }
+    };
+}
 
 /// A painterly book (`BookDocument`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -37,14 +81,14 @@ pub struct BookDocument {
 impl BookDocument {
     /// Reads a book straight from its text, so entities and holds keep their order.
     pub fn from_json(text: &str) -> Result<BookDocument, SchemaError> {
-        #[cfg(feature = "legacy-codecs")]
-        {
-            Ok(serde_json::from_str(text)?)
-        }
-        #[cfg(not(feature = "legacy-codecs"))]
-        {
-            crate::schema::decode::typed(crate::schema::decode::parse(text)?)
-        }
+        serde_json::from_str(text).map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("missing field `entities`") {
+                SchemaError::Invalid("missing \"entities\"".to_string())
+            } else {
+                SchemaError::Invalid(msg)
+            }
+        })
     }
 
     pub fn to_json(&self) -> String {
@@ -58,8 +102,99 @@ impl BookDocument {
     /// The transition for an entity in a scene: the hold's override (found at any depth), else the
     /// entity's own, else `None` (inherit the canvas's).
     pub fn transition_for(&self, scene: usize, entity: &str) -> Option<&NodeTransitionConfig> {
-        let from_hold = self.scenes.get(scene).and_then(|scene| scene.hold(entity)).and_then(|hold| hold.transition.as_ref());
+        let from_hold = self
+            .scenes
+            .get(scene)
+            .and_then(|scene| scene.hold(entity))
+            .and_then(|hold| hold.transition.as_ref());
         from_hold.or_else(|| self.entity(entity).and_then(|entity| entity.transition.as_ref()))
+    }
+}
+
+/// Convert a Brushwork [`BookDocument`] into a canonical [`Skin`] envelope preserving cast and hold order.
+pub fn book_to_skin(book: &BookDocument) -> Skin {
+    let id = book.name.as_deref().map_or_else(|| "book".to_string(), slug);
+    let mut skin = Skin::new(id, book.name.clone().unwrap_or_else(|| "Book".to_string()));
+    skin.runtime_class = Some(RuntimeClass::Brushwork);
+    skin.temporal = Some(Temporal::Continuous);
+    skin.passes.push(Pass::new("main", PassKind::Brushwork));
+    skin.layers = book
+        .entities
+        .iter()
+        .map(|(id, entity)| Layer {
+            id: id.to_string(),
+            label: None,
+            owns: Vec::new(),
+            initial: None,
+            blend: None,
+            extra: match serde_json::to_value(entity) {
+                Ok(Value::Object(m)) => m,
+                _ => Map::new(),
+            },
+        })
+        .collect();
+    skin.scenes = book
+        .scenes
+        .iter()
+        .enumerate()
+        .map(|(index, scene)| {
+            let mut extra = scene.unknown.clone();
+            if let Some(holds) = &scene.holds {
+                extra.insert("holds".to_string(), ordered_holds(holds));
+            }
+            Scene {
+                id: format!("scene-{}", index + 1),
+                label: scene.name.clone(),
+                params: Map::new(),
+                states: BTreeMap::new(),
+                transition: None,
+                extra,
+            }
+        })
+        .collect();
+    let mut extra = book.unknown.clone();
+    if let Some(palette) = &book.palette {
+        extra.insert("palette".to_string(), Value::Object(palette.clone()));
+    }
+    if let Some(backplates) = &book.backplates {
+        extra.insert(
+            "backplates".to_string(),
+            serde_json::to_value(backplates).unwrap_or(Value::Null),
+        );
+    }
+    skin.extra = extra;
+    skin
+}
+
+fn ordered_holds(holds: &KeyedList<BookHold>) -> Value {
+    let pairs = holds.iter().map(|(entity, hold)| {
+        let mut written = serde_json::to_value(hold).unwrap_or(Value::Null);
+        if let (Some(children), Value::Object(fields)) = (&hold.children, &mut written) {
+            fields.insert("children".to_string(), ordered_holds(children));
+        }
+        Value::Array(vec![Value::from(entity), written])
+    });
+    Value::Array(pairs.collect())
+}
+
+fn slug(title: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if dash && !out.is_empty() {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else {
+            dash = true;
+        }
+    }
+    if out.is_empty() {
+        "book".to_string()
+    } else {
+        out
     }
 }
 
@@ -95,7 +230,9 @@ fn find_hold<'a>(holds: &'a KeyedList<BookHold>, entity: &str) -> Option<&'a Boo
     if let Some(hold) = holds.get(entity) {
         return Some(hold);
     }
-    holds.iter().find_map(|(_, hold)| hold.children.as_ref().and_then(|children| find_hold(children, entity)))
+    holds
+        .iter()
+        .find_map(|(_, hold)| hold.children.as_ref().and_then(|children| find_hold(children, entity)))
 }
 
 /// Where a scene holds an entity (`BookHold`): position `[x, y]`, size, what it sits on, held children,
@@ -239,7 +376,13 @@ pub struct PhaseTransitionOverride {
 
 impl PhaseTransitionOverride {
     pub fn new(kind: PhaseTransitionKind) -> PhaseTransitionOverride {
-        PhaseTransitionOverride { kind, wind_mode: None, duration: None, delay: None, unknown: Map::new() }
+        PhaseTransitionOverride {
+            kind,
+            wind_mode: None,
+            duration: None,
+            delay: None,
+            unknown: Map::new(),
+        }
     }
 }
 

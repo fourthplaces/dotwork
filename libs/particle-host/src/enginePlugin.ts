@@ -577,7 +577,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         if (fact.kind === 'rectsUpdated') {
           commitNormRectsToChannel(fact.rects, false);
         } else if (fact.kind === 'bookLoaded') {
-          latestEntities = fact.entities.map((e) => ({
+          latestEntities = (fact.entities as import('./bookTypes.ts').RenderedEntity[]).map((e) => ({
             id: e.id,
             name: e.name,
             isBackdrop: e.isBackdrop,

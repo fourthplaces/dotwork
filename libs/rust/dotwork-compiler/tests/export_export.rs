@@ -884,7 +884,7 @@ fn script_artifacts_roundtrip_and_refuse_tampered_sha256() {
 #[test]
 fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities() {
     // 1. Named 3D procedural shapes (`torus knot`, `galaxy`, etc.) export natively as `brushwork-gpu`.
-    let supported_book: dotwork_runtime::schema::BookDocument = serde_json::from_value(json!({
+    let supported_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
         "name": "Supported Study",
         "entities": {
             "knot": {
@@ -910,7 +910,7 @@ fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities()
     assert_eq!(packed.bundle.capabilities, Some(json!(["brushwork-gpu"])));
 
     // 2. Arbitrary JS formula shapes (`curve`) fail closed until baked to `.dwpt`.
-    let unsupported_book: dotwork_runtime::schema::BookDocument = serde_json::from_value(json!({
+    let unsupported_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
         "name": "Unsupported Study",
         "entities": {
             "formula": {
@@ -940,7 +940,7 @@ fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities()
 
     // 3. Visible image-only Backplates without a painted hold declare `brushwork-js` honestly so
     //    native players show poster + capability diagnostic instead of silently dropping the plane.
-    let image_only_plane_book: dotwork_runtime::schema::BookDocument = serde_json::from_value(json!({
+    let image_only_plane_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
         "name": "Image Plane Study",
         "entities": {
             "orb": {

@@ -1,6 +1,6 @@
 //! Named transition declarations and per-hold/per-entity `Enter / Change / Exit` phase lowering.
 
-use dotwork_runtime::schema::book::{
+use dotwork_brushwork::book::{
     ChangeTransition, NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride, WindMode,
 };
 use serde_json::{Map, Value};

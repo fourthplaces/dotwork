@@ -871,6 +871,9 @@ export function sanitizeHoldsForCompile(holds: Record<string, BookHold> | undefi
   for (const [id, hold] of Object.entries(holds)) {
     if (!hold || typeof hold !== 'object') continue;
     const raw = hold as Record<string, unknown>;
+    if (raw.visible === false || (typeof raw.alpha === 'number' && raw.alpha <= 0)) {
+      continue;
+    }
     const nextHold: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(raw)) {
       if (k === 'children') continue;

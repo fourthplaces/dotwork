@@ -584,7 +584,7 @@ pub fn enrich_swiftui_mounted_artifacts(
 
         match artifact.target_id.as_str() {
             TARGET_BRUSHWORK => {
-                match serde_json::from_value::<dotwork_runtime::schema::book::BookDocument>(
+                match serde_json::from_value::<dotwork_brushwork::book::BookDocument>(
                     artifact.payload.clone(),
                 ) {
                     Ok(mut book) => {

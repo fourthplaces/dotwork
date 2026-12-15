@@ -11,11 +11,9 @@
 //! - the shorter way round a wrapped value.
 
 use dotwork_runtime::eval::{
-    rest_span, shortest_delta, Damping, FluidField, MotionNode, MotionSpec, MotionTree, Phase, PhysicalSpring,
+    rest_span, shortest_delta, Damping, MotionNode, MotionSpec, MotionTree, Phase, PhysicalSpring,
     TransitionSlots,
 };
-use dotwork_runtime::schema::NodeTransitionConfig;
-use serde_json::json;
 
 fn spring(duration: f64, bounce: f64) -> PhysicalSpring {
     PhysicalSpring::new(duration, bounce).expect("a valid spring")
@@ -182,23 +180,13 @@ fn the_cascade_resolves_nearest_first_and_cuts_when_nothing_is_declared() {
 }
 
 #[test]
-fn brushwork_phases_lower_to_fluid_motions_that_inherit_a_duration() {
-    let config: NodeTransitionConfig = serde_json::from_value(json!({
-        "enter": {"kind": "wind", "windMode": "vortices", "delay": 0.2},
-        "exit": {"kind": "cut"},
-        "change": {"kind": "River", "values": {"speed": 2}}
-    }))
-    .expect("a Brushwork transition");
-    let slots = TransitionSlots::from_brushwork(&config);
+fn fluid_motions_inherit_a_duration_from_ancestors() {
+    let slots = TransitionSlots {
+        enter: MotionSpec::Fluid { field: "vortices".into(), duration: None, delay: 0.2 },
+        exit: MotionSpec::Cut,
+        change: MotionSpec::Fluid { field: "River".into(), duration: None, delay: 0.0 },
+    };
     assert_eq!(slots.exit, MotionSpec::Cut);
-    let MotionSpec::Fluid { field: FluidField::Phase { kind, wind_mode }, duration: None, delay } = &slots.enter else {
-        panic!("enter is a fluid phase: {:?}", slots.enter);
-    };
-    assert_eq!((kind.as_str(), wind_mode.as_ref().map(|w| w.as_str()), *delay), ("wind", Some("vortices"), 0.2));
-    let MotionSpec::Fluid { field: FluidField::Change(change), duration: None, .. } = &slots.change else {
-        panic!("change is a fluid family: {:?}", slots.change);
-    };
-    assert_eq!(change.kind, "River");
 
     // In a tree, a fluid motion with no duration takes the next one up the climb.
     let tree = MotionTree {

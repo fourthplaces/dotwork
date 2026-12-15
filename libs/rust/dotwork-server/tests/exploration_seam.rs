@@ -3755,7 +3755,7 @@ mod brushwork_peel_living_actors {
     fn validate_and_lower_pc(
         pc: &str,
         paintings: &Map<String, Value>,
-    ) -> dotwork_runtime::schema::book::BookDocument {
+    ) -> dotwork_brushwork::book::BookDocument {
         let loader = paperclip::MemoryFileLoader::default().with_file("brushwork.pc", pc);
         let graph = paperclip::PcGraph::load("brushwork.pc", &loader).expect("generated brushwork.pc parses");
         let diags = paperclip::validate_graph(&graph, &dotwork_paperclip::dotwork_schema_registry());
@@ -3842,7 +3842,7 @@ mod brushwork_peel_living_actors {
     fn assert_rigged_actor(
         pc: &str,
         book: &Value,
-        lowered: &dotwork_runtime::schema::book::BookDocument,
+        lowered: &dotwork_brushwork::book::BookDocument,
         id: &str,
     ) {
         assert!(

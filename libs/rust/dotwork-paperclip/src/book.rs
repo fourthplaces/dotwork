@@ -1,11 +1,11 @@
 //! `target dotwork/brushwork` lowerer: lowers `.pc` Brushwork scenes, 3D spheres/landscapes,
 //! particle flows & drawn arrows, multi-form characters (`variant form = ...`), `Scene extends`
 //! inheritance, backplates, and `Enter / Change / Exit` transitions into canonical
-//! `dotwork_runtime::schema::book::BookDocument`.
+//! `dotwork_brushwork::book::BookDocument`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dotwork_runtime::schema::book::{
+use dotwork_brushwork::book::{
     BookBackplate, BookDocument, BookEntity, BookHold, BookScene,
 };
 use dotwork_runtime::schema::document::{ParamTarget, PublicInterface, PublicParam, PublicRole};

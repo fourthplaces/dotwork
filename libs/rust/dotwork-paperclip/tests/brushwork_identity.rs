@@ -38,7 +38,7 @@ fn graph(book_body: &str) -> PcGraph {
     PcGraph::load("main.pc", &loader).expect("parse pc")
 }
 
-fn hold_ids(book: &dotwork_runtime::schema::book::BookDocument, scene: usize) -> Vec<String> {
+fn hold_ids(book: &dotwork_brushwork::book::BookDocument, scene: usize) -> Vec<String> {
     book.scenes[scene]
         .holds
         .as_ref()

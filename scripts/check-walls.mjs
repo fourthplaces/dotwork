@@ -387,15 +387,18 @@ for (const f of all) {
         }
       }
     } else if (f.rel.startsWith('libs/rust/dotwork-runtime/src/') && f.rel.endsWith('.rs')) {
-      if (f.rel.includes('/brushwork') || f.rel.endsWith('/dwpt.rs')) {
-        fail(15, f, 'Brushwork/DWPT modules belong in peer crate dotwork-brushwork, never inside dotwork-runtime');
+      if (f.rel.includes('/brushwork') || f.rel.endsWith('/dwpt.rs') || f.rel.endsWith('/schema/book.rs')) {
+        fail(15, f, 'Brushwork/DWPT/Book modules belong in peer crate dotwork-brushwork, never inside dotwork-runtime');
       }
       for (const [label, re] of [
         ['std::fs', /\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
         ['std::net', /\bstd::(?:net\b|\{[^}]*\bnet\b)/],
         ['std::process', /\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
         ['dotwork_brushwork', /\bdotwork_brushwork\b/],
-        ['pub mod brushwork/dwpt', /\bpub\s+mod\s+(?:brushwork|dwpt)\b/],
+        ['pub mod brushwork/dwpt/book', /\bpub\s+mod\s+(?:brushwork|dwpt|book)\b/],
+        ['BookDocument', /\bBookDocument\b/],
+        ['from_book', /\bfn\s+from_book\b/],
+        ['from_brushwork', /\bfn\s+from_brushwork\b/],
         ['dotwork_studio', /\bdotwork_studio\b/],
         ['dotwork_compiler', /\bdotwork_compiler\b/],
         ['dotwork_headless_render', /\bdotwork_headless_render\b/],
@@ -673,6 +676,10 @@ for (const f of all) {
       ['StyleKnobs', /\bStyleKnobs\b/],
       ['DEFAULT_STYLE_KNOBS', /\bDEFAULT_STYLE_KNOBS\b/],
       ['RenderStyle', /\bRenderStyle\b/],
+      ['RenderedEntity', /\bRenderedEntity\b/],
+      ['transitionState', /kind:\s*['"]transitionState['"]/],
+      ['bindDriver', /kind:\s*['"]bindDriver['"]/],
+      ['clearDriverBindings', /kind:\s*['"]clearDriverBindings['"]/],
     ]) {
       if (re.test(f.code)) fail(19, f, `stage-protocol leaks target-specific type ${label} (belongs in its engine package)`);
     }

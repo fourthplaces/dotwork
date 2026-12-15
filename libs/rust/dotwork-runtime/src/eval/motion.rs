@@ -13,16 +13,10 @@
 //!
 //! [`MotionTree::resolve`] is the one resolution function for which motion a moving value takes:
 //! a node's per-target override, then its own slots, then its ancestors', then the skin defaults.
-//! Brushwork's own phase records (`NodeTransitionConfig` in dotwork-schema) lower into the same tree
-//! ([`TransitionSlots::from_brushwork`], [`MotionTree::from_book`]).
 
 use std::collections::BTreeMap;
 
 use crate::core::spring::Oscillator;
-use crate::schema::book::{
-    BookDocument, BookHold, ChangeTransition, NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride, WindMode,
-};
-
 use crate::eval::curves::Curve;
 
 pub use crate::core::spring::{
@@ -107,15 +101,6 @@ pub fn shortest_delta(delta: f64, period: f64) -> f64 {
 
 // MARK: - Motion specs and the cascade
 
-/// The field a Brushwork fluid motion carries dots with: an enter/exit phase (`fade`, or `wind`
-/// with its `windMode`, or a kind a newer book names) or a registered change family (`River`,
-/// `Whirl`, ...) with its property values. The schema's own Brushwork records, as written.
-#[derive(Clone, Debug, PartialEq)]
-pub enum FluidField {
-    Phase { kind: PhaseTransitionKind, wind_mode: Option<WindMode> },
-    Change(ChangeTransition),
-}
-
 /// How a value moves when a triggered change (a cue, a state change, a scene switch) sets a new
 /// target (section 5.3).
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -129,10 +114,10 @@ pub enum MotionSpec {
     Spring { duration: f64, bounce: f64, delay: f64 },
     /// A geometric curve over `duration` seconds after `delay` (restarts from rest).
     Curve { curve: Curve, duration: f64, delay: f64 },
-    /// Brushwork moves dots through a fluid field. `duration: None` takes the duration of the next
-    /// motion up the cascade that has one (a Brushwork phase with no duration inherits it).
-    Fluid { field: FluidField, duration: Option<f64>, delay: f64 },
-    /// Brushwork moves dots along a path, `spread` across it and `stagger` seconds apart.
+    /// A named fluid field transition. `duration: None` inherits the duration of the next
+    /// motion up the cascade that has one.
+    Fluid { field: String, duration: Option<f64>, delay: f64 },
+    /// A path motion, `spread` across the path and `stagger` seconds apart.
     Path { path_id: String, spread: f64, stagger: f64, duration: f64, delay: f64 },
 }
 
@@ -154,20 +139,6 @@ impl MotionSpec {
             Self::Spring { duration, .. } | Self::Curve { duration, .. } | Self::Path { duration, .. } => Some(*duration),
             Self::Fluid { duration, .. } => *duration,
             Self::Inherit | Self::Cut => None,
-        }
-    }
-
-    /// One Brushwork enter/exit phase: `inherit` inherits, `cut` cuts, anything else (`fade`,
-    /// `wind`, a newer kind) is a fluid phase with the phase's own duration and delay.
-    pub fn from_brushwork_phase(phase: &PhaseTransitionOverride) -> Self {
-        match phase.kind {
-            PhaseTransitionKind::Inherit => Self::Inherit,
-            PhaseTransitionKind::Cut => Self::Cut,
-            _ => Self::Fluid {
-                field: FluidField::Phase { kind: phase.kind.clone(), wind_mode: phase.wind_mode.clone() },
-                duration: phase.duration,
-                delay: phase.delay.unwrap_or(0.0),
-            },
         }
     }
 }
@@ -214,21 +185,6 @@ impl TransitionSlots {
             Phase::Enter => &self.enter,
             Phase::Change => &self.change,
             Phase::Exit => &self.exit,
-        }
-    }
-
-    /// A Brushwork `NodeTransitionConfig`: its `enter` and `exit` phases, and its `change` family
-    /// as a fluid change; a phase it leaves out inherits.
-    pub fn from_brushwork(config: &NodeTransitionConfig) -> Self {
-        let phase = |p: &Option<PhaseTransitionOverride>| p.as_ref().map_or(MotionSpec::Inherit, MotionSpec::from_brushwork_phase);
-        Self {
-            enter: phase(&config.enter),
-            exit: phase(&config.exit),
-            change: config.change.as_ref().map_or(MotionSpec::Inherit, |c| MotionSpec::Fluid {
-                field: FluidField::Change(c.clone()),
-                duration: None,
-                delay: 0.0,
-            }),
         }
     }
 }
@@ -301,34 +257,6 @@ impl MotionTree {
         out.push(&self.defaults.change);
         out.retain(|m| !m.is_inherit());
         out
-    }
-
-    /// A Brushwork book's tree: a node per entity (by entity id) with its own slots, overridden
-    /// per scene by the slots on the scene's hold of that entity (found at any depth), keyed by the
-    /// scene's index in decimal (`"0"`, `"1"`, ...: the book addresses scenes by index, as
-    /// [`BookDocument::transition_for`] does). `canvas` is the canvas-wide slots every entity
-    /// falls back to.
-    pub fn from_book(book: &BookDocument, canvas: TransitionSlots) -> Self {
-        let nodes = book
-            .entities
-            .iter()
-            .map(|(id, entity)| {
-                let mut state_overrides = BTreeMap::new();
-                for (i, scene) in book.scenes.iter().enumerate() {
-                    let hold: Option<&BookHold> = scene.hold(id);
-                    if let Some(config) = hold.and_then(|h| h.transition.as_ref()) {
-                        state_overrides.insert(i.to_string(), TransitionSlots::from_brushwork(config));
-                    }
-                }
-                MotionNode {
-                    id: id.to_owned(),
-                    parent: None,
-                    transitions: entity.transition.as_ref().map(TransitionSlots::from_brushwork).unwrap_or_default(),
-                    state_overrides,
-                }
-            })
-            .collect();
-        Self { nodes, defaults: canvas }
     }
 }
 

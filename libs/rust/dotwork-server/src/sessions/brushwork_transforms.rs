@@ -599,8 +599,8 @@ fn append_direct_hold_ops(
     }
 }
 
-fn scene_has_lowered_hold(scene: &dotwork_runtime::schema::BookScene, hold_id: &str) -> bool {
-    fn search(holds: &[(String, dotwork_runtime::schema::BookHold)], hold_id: &str) -> bool {
+fn scene_has_lowered_hold(scene: &dotwork_brushwork::BookScene, hold_id: &str) -> bool {
+    fn search(holds: &[(String, dotwork_brushwork::BookHold)], hold_id: &str) -> bool {
         for (id, h) in holds {
             if id == hold_id {
                 return true;
