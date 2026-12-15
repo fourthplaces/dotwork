@@ -42,6 +42,19 @@ impl WasmBrushworkEngine {
         BRUSHWORK_PARAMS_F32_COUNT
     }
 
+    /// Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+    /// string and list of available `.dwpt` asset keys (same single-source check used at export).
+    #[wasm_bindgen(js_name = nativeGapsJson)]
+    pub fn native_gaps_json(book_json: &str, asset_keys: Vec<String>) -> Result<String, JsError> {
+        let book: serde_json::Value =
+            serde_json::from_str(book_json).map_err(|e| js_error(format!("Invalid book JSON: {e}")))?;
+        let key_set: std::collections::HashSet<&str> = asset_keys.iter().map(String::as_str).collect();
+        let gaps = dotwork_brushwork::native_gaps(&book, |k| {
+            key_set.contains(k).then_some(&[][..])
+        });
+        serde_json::to_string(&gaps).map_err(|e| js_error(format!("Serialize native_gaps: {e}")))
+    }
+
     #[wasm_bindgen(constructor)]
     pub fn new(book_json: &str, max_instances: usize) -> Result<WasmBrushworkEngine, JsError> {
         let inner = BrushworkEngine::from_book_json_bytes(book_json.as_bytes(), max_instances)

@@ -215,7 +215,7 @@ private fun DotworkBrushworkView(
     onError: ((String) -> Unit)?,
     modifier: Modifier,
 ) {
-    val renderer = remember(bundle, onError) { DotworkBrushworkGlesRenderer(bundle, onError = onError) }
+    val renderer = remember(bundle) { DotworkBrushworkGlesRenderer(bundle) }
 
     val resolvedSceneId = sceneId ?: (params["scene"] as? String) ?: (params["sceneId"] as? String)
     val resolvedStoryboard = storyboard ?: (params["storyboard"] as? Number)?.toFloat()
@@ -259,6 +259,7 @@ private fun DotworkBrushworkView(
             }
         },
         update = { view ->
+            renderer.onError = onError
             renderer.sceneId = resolvedSceneId
             renderer.storyboard = resolvedStoryboard
             renderer.playing = playing
@@ -286,8 +287,8 @@ private fun DotworkPortableGpuView(
     onError: ((String) -> Unit)?,
     modifier: Modifier,
 ) {
-    val renderer = remember(spec, frameProvider, onError) {
-        DotworkPortableGpuGlesRenderer(spec, frameProvider = frameProvider, onError = onError)
+    val renderer = remember(spec, frameProvider) {
+        DotworkPortableGpuGlesRenderer(spec, frameProvider = frameProvider)
     }
 
     DisposableEffect(renderer) {
@@ -309,6 +310,7 @@ private fun DotworkPortableGpuView(
             }
         },
         update = { view ->
+            renderer.onError = onError
             renderer.playing = playing
             val targetMode = if (playing) {
                 GLSurfaceView.RENDERMODE_CONTINUOUSLY

@@ -15,6 +15,7 @@ export const wasmbrushworkengine_instanceBytes: (a: number) => [number, number];
 export const wasmbrushworkengine_instancePtr: (a: number) => number;
 export const wasmbrushworkengine_instanceStrideBytes: () => number;
 export const wasmbrushworkengine_memory: () => any;
+export const wasmbrushworkengine_nativeGapsJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmbrushworkengine_new: (a: number, b: number, c: number) => [number, number, number];
 export const wasmbrushworkengine_paramsF32: (a: number) => [number, number];
 export const wasmbrushworkengine_paramsF32Count: () => number;

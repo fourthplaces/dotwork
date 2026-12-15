@@ -40,7 +40,7 @@ fun interface DotworkPortableGpuFrameProvider {
 class DotworkPortableGpuGlesRenderer(
     private val spec: DotworkPortableGpuSpec,
     private val frameProvider: DotworkPortableGpuFrameProvider? = null,
-    private val onError: ((String) -> Unit)? = null,
+    @Volatile var onError: ((String) -> Unit)? = null,
 ) : GLSurfaceView.Renderer {
 
     private class CompiledPass(

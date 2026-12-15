@@ -2,9 +2,9 @@
 /**
  * Deterministic freshness gate for `libs/particle-host/wasm/pkg-brushwork`.
  *
- * Hashes every Rust source/manifest file that feeds `pkg-brushwork` (`dotwork-brushwork`,
- * `dotwork-brushwork-wasm`, and `dotwork-runtime/src/schema/book.rs`) and compares against
- * `libs/particle-host/wasm/pkg-brushwork/.source-hash`.
+ * Hashes every Rust source and manifest file that feeds `pkg-brushwork` (`dotwork-brushwork`,
+ * `dotwork-brushwork-wasm`, `dotwork-runtime`, and workspace `Cargo.toml`/`Cargo.lock`) and
+ * compares against `libs/particle-host/wasm/pkg-brushwork/.source-hash`.
  *
  * Usage:
  *   node scripts/check-brushwork-wasm.mjs          # verify freshness (exits 1 if stale)
@@ -21,11 +21,58 @@ const WASM_PATH = path.join(PKG_DIR, 'brushwork_wasm_bg.wasm');
 const STAMP_PATH = path.join(PKG_DIR, '.source-hash');
 
 const INPUTS = [
+  'libs/particle-shapes/src/looks.json',
+  'libs/rust/dotwork-runtime/Cargo.toml',
+  'libs/rust/dotwork-runtime/src',
   'libs/rust/dotwork-brushwork/Cargo.toml',
   'libs/rust/dotwork-brushwork/src',
   'libs/rust/dotwork-brushwork-wasm/Cargo.toml',
   'libs/rust/dotwork-brushwork-wasm/src',
 ];
+
+const CARGO_LOCK_PATH = path.join(ROOT, 'libs/rust/Cargo.lock');
+
+/**
+ * Extracts the sorted transitive closure of `name@version` packages reachable from
+ * `dotwork-brushwork-wasm` in `libs/rust/Cargo.lock` so dependency bumps invalidate the stamp
+ * while unrelated workspace crates (server/cli/paperclip) never cause false positives.
+ */
+function computeBrushworkLockClosure() {
+  if (!fs.existsSync(CARGO_LOCK_PATH)) return '';
+  const text = fs.readFileSync(CARGO_LOCK_PATH, 'utf8');
+  const blocks = text.split(/\n\[\[package\]\]\n/).slice(1);
+  const byName = new Map();
+  for (const block of blocks) {
+    const nameMatch = /^name\s*=\s*"([^"]+)"/m.exec(block);
+    const verMatch = /^version\s*=\s*"([^"]+)"/m.exec(block);
+    if (!nameMatch || !verMatch) continue;
+    const depsBlock = /^dependencies\s*=\s*\[([\s\S]*?)\]/m.exec(block);
+    const deps = [];
+    if (depsBlock) {
+      for (const m of depsBlock[1].matchAll(/"([^"\s]+)/g)) {
+        deps.push(m[1]);
+      }
+    }
+    const entry = { name: nameMatch[1], version: verMatch[1], deps };
+    if (!byName.has(entry.name)) byName.set(entry.name, []);
+    byName.get(entry.name).push(entry);
+  }
+  const visited = new Set();
+  const queue = ['dotwork-brushwork-wasm'];
+  const lines = [];
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (visited.has(name)) continue;
+    visited.add(name);
+    for (const pkg of byName.get(name) ?? []) {
+      lines.push(`${pkg.name}@${pkg.version}`);
+      for (const dep of pkg.deps) {
+        if (!visited.has(dep)) queue.push(dep);
+      }
+    }
+  }
+  return lines.sort().join('\n');
+}
 
 function collectFiles(relPath, out) {
   const full = path.join(ROOT, relPath);
@@ -54,7 +101,14 @@ function computeSourceHash() {
     hash.update(fs.readFileSync(path.join(ROOT, rel)));
     hash.update('\0');
   }
+  hash.update('Cargo.lock#dotwork-brushwork-wasm\0');
+  hash.update(computeBrushworkLockClosure());
+  hash.update('\0');
   return hash.digest('hex');
+}
+
+function computeWasmHash() {
+  return crypto.createHash('sha256').update(fs.readFileSync(WASM_PATH)).digest('hex');
 }
 
 const writeMode = process.argv.includes('--write');
@@ -65,11 +119,13 @@ if (!fs.existsSync(WASM_PATH) || fs.statSync(WASM_PATH).size === 0) {
   process.exit(1);
 }
 
-const actual = computeSourceHash();
+const actualSource = computeSourceHash();
+const actualWasm = computeWasmHash();
+const actualStamp = `source=${actualSource}\nwasm=${actualWasm}`;
 
 if (writeMode) {
-  fs.writeFileSync(STAMP_PATH, `${actual}\n`, 'utf8');
-  console.log(`check-brushwork-wasm: stamped ${actual.slice(0, 12)} -> .source-hash`);
+  fs.writeFileSync(STAMP_PATH, `${actualStamp}\n`, 'utf8');
+  console.log(`check-brushwork-wasm: stamped source=${actualSource.slice(0, 12)} wasm=${actualWasm.slice(0, 12)} -> .source-hash`);
   process.exit(0);
 }
 
@@ -80,12 +136,12 @@ if (!fs.existsSync(STAMP_PATH)) {
 }
 
 const recorded = fs.readFileSync(STAMP_PATH, 'utf8').trim();
-if (recorded !== actual) {
-  console.error('check-brushwork-wasm: pkg-brushwork WASM is STALE relative to Rust brushwork sources!');
-  console.error(`  recorded: ${recorded}`);
-  console.error(`  current:  ${actual}`);
+if (recorded !== actualStamp) {
+  console.error('check-brushwork-wasm: pkg-brushwork WASM is STALE relative to Rust brushwork sources or binary!');
+  console.error(`  recorded:\n    ${recorded.replace(/\n/g, '\n    ')}`);
+  console.error(`  current:\n    ${actualStamp.replace(/\n/g, '\n    ')}`);
   console.error('Run: RUSTC_WRAPPER=\'\' bash scripts/build-brushwork-wasm.sh');
   process.exit(1);
 }
 
-console.log(`check-brushwork-wasm: fresh (${actual.slice(0, 12)})`);
+console.log(`check-brushwork-wasm: fresh (source=${actualSource.slice(0, 12)} wasm=${actualWasm.slice(0, 12)})`);

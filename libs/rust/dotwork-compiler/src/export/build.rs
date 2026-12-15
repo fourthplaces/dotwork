@@ -653,24 +653,36 @@ pub fn bundle_for_book(
     bundle.set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-gpu")]);
     let mut packed = PackedBundle::new(bundle);
     externalize_book_paintings(&mut packed)?;
-    // Fail closed at export time: verify the production Rust BrushworkEngine can actually load
-    // the packed `skin.book` + `.dwpt` assets, and honestly declare `brushwork-js` when visible
-    // image-only Backplates lack painted holds (so native players never silently drop planes).
+    // Fail closed at export time: inspect canonical `native_gaps` across backplates, procedural
+    // shapes, and `looks.json` features. Invalid/typo shapes always refuse export; known JS-only
+    // shapes/looks/image-only backplates honestly declare `brushwork-js` (so native players never
+    // silently drop planes or render ink/neon/watercolour wrong); zero-gap books validate strictly
+    // through `BrushworkEngine::from_book_with_assets` and declare `brushwork-gpu`.
     if let Some(ref packed_book) = packed.bundle.skin.book {
-        let uncovered = dotwork_brushwork::uncovered_image_backplates(packed_book, |key| {
+        let gaps = dotwork_brushwork::native_gaps(packed_book, |key| {
             packed.assets.get(key).map(Vec::as_slice)
         });
-        dotwork_brushwork::BrushworkEngine::from_book_with_assets(
-            packed_book,
-            |key| packed.assets.get(key).map(Vec::as_slice),
-            dotwork_brushwork::shaders::BRUSHWORK_MAX_INSTANCES,
-        )
-        .map_err(|err| {
-            ExportError::Refused(format!(
-                "Brushwork bundle failed native Rust engine validation: {err}"
-            ))
-        })?;
-        if !uncovered.is_empty() {
+        if let Some(dotwork_brushwork::NativeGap::UnsupportedShape { shape, .. }) =
+            gaps.iter().find(|g| g.is_invalid_shape())
+        {
+            return Err(ExportError::Refused(format!(
+                "Unsupported procedural Brushwork shape `{shape}` (not supported by native Rust or JS runtime)."
+            )));
+        }
+        let has_js_only_shape = gaps.iter().any(|g| g.is_js_only_shape());
+        if !has_js_only_shape {
+            dotwork_brushwork::BrushworkEngine::from_book_with_assets(
+                packed_book,
+                |key| packed.assets.get(key).map(Vec::as_slice),
+                dotwork_brushwork::shaders::BRUSHWORK_MAX_INSTANCES,
+            )
+            .map_err(|err| {
+                ExportError::Refused(format!(
+                    "Brushwork bundle failed native Rust engine validation: {err}"
+                ))
+            })?;
+        }
+        if gaps.iter().any(|g| g.requires_js()) {
             packed
                 .bundle
                 .set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-js")]);

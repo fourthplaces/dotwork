@@ -1,6 +1,6 @@
 // Pure style resolution mapping RenderStyle (look + knobs) onto @dotwork/particle-shapes STYLES.
 
-import { STYLES } from '@dotwork/particle-shapes';
+import { STYLES, styleOf } from '@dotwork/particle-shapes';
 import type { RenderStyle } from './protocol.ts';
 
 function parseHexToRgb(hex: string): [number, number, number] | null {
@@ -19,37 +19,25 @@ function parseHexToRgb(hex: string): [number, number, number] | null {
   return null;
 }
 
-const BOOK_LOOK_NUMERIC_KEYS = [
-  'paper',
-  'relief',
-  'wideBy',
-  'dab',
-  'big',
-  'fat',
-  'bristles',
-  'dry',
-  'grain',
-  'vary',
-  'vivid',
-  'strength',
-  'longest',
-  'bend',
-  'painterly',
-  'brushScale',
-  'framed',
-  'accumulate',
-  'depthBrush',
-  'flowOrient',
-  'pigmentMix',
-  'lightX',
-  'lightY',
-  'lightHeight',
-  'outlines',
-  'glow',
-  'trail',
-] as const;
+const DERIVED_STYLE_KEYS = new Set(['markAs', 'blendAs', 'still']);
+const BOOK_LOOK_NUMERIC_KEYS: readonly string[] = Object.entries(
+  styleOf({}) as Record<string, unknown>,
+)
+  .filter(([k, v]) => !DERIVED_STYLE_KEYS.has(k) && typeof v === 'number')
+  .map(([k]) => k);
 
 const BOOK_LOOK_STRING_KEYS = ['mark', 'blend'] as const;
+
+function resolveKnownPreset(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (Object.prototype.hasOwnProperty.call(STYLES, trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'watercolor' && Object.prototype.hasOwnProperty.call(STYLES, 'watercolour')) {
+    return 'watercolour';
+  }
+  return Object.prototype.hasOwnProperty.call(STYLES, lower) ? lower : undefined;
+}
 
 export function extractBookLookDefaults(bookLook: unknown): {
   preset?: string;
@@ -57,9 +45,9 @@ export function extractBookLookDefaults(bookLook: unknown): {
 } {
   const overrides: Record<string, unknown> = {};
   if (typeof bookLook === 'string') {
-    const trimmed = bookLook.trim();
-    if (trimmed && Object.prototype.hasOwnProperty.call(STYLES, trimmed)) {
-      return { preset: trimmed, overrides };
+    const preset = resolveKnownPreset(bookLook);
+    if (preset) {
+      return { preset, overrides };
     }
     return { overrides };
   }
@@ -69,8 +57,8 @@ export function extractBookLookDefaults(bookLook: unknown): {
   const rec = bookLook as Record<string, unknown>;
   let preset: string | undefined;
   const rawPreset = typeof rec.preset === 'string' ? rec.preset : typeof rec.style === 'string' ? rec.style : undefined;
-  if (rawPreset && Object.prototype.hasOwnProperty.call(STYLES, rawPreset.trim())) {
-    preset = rawPreset.trim();
+  if (rawPreset) {
+    preset = resolveKnownPreset(rawPreset);
   }
   if (typeof rec.bg === 'string') {
     const rgb = parseHexToRgb(rec.bg);

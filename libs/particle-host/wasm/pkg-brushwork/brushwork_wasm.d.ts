@@ -32,6 +32,11 @@ export class WasmBrushworkEngine {
      * at `instancePtr()` and `paramsPtr()`.
      */
     static memory(): any;
+    /**
+     * Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+     * string and list of available `.dwpt` asset keys (same single-source check used at export).
+     */
+    static nativeGapsJson(book_json: string, asset_keys: string[]): string;
     constructor(book_json: string, max_instances: number);
     /**
      * Number of `f32` values in the `BrushworkParams` uniform block.
@@ -71,6 +76,7 @@ export interface InitOutput {
     readonly wasmbrushworkengine_instancePtr: (a: number) => number;
     readonly wasmbrushworkengine_instanceStrideBytes: () => number;
     readonly wasmbrushworkengine_memory: () => any;
+    readonly wasmbrushworkengine_nativeGapsJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmbrushworkengine_new: (a: number, b: number, c: number) => [number, number, number];
     readonly wasmbrushworkengine_paramsF32: (a: number) => [number, number];
     readonly wasmbrushworkengine_paramsF32Count: () => number;

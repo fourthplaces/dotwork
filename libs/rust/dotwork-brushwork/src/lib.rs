@@ -17,7 +17,7 @@ pub use book::{
     NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride, WindMode,
 };
 pub use brushwork::{
-    uncovered_image_backplates, BrushworkEngine, BrushworkEntityBounds, BrushworkEntityRange,
-    TransitionMode, TransitionSettings, WindField, BRUSHWORK_INSTANCE_STRIDE_BYTES,
-    BRUSHWORK_PARAMS_F32_COUNT,
+    native_gaps, uncovered_image_backplates, BrushworkEngine, BrushworkEntityBounds,
+    BrushworkEntityRange, GapSeverity, NativeGap, TransitionMode, TransitionSettings, WindField,
+    BRUSHWORK_INSTANCE_STRIDE_BYTES, BRUSHWORK_PARAMS_F32_COUNT,
 };

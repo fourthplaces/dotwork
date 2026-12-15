@@ -20,6 +20,7 @@ use std::f64::consts::TAU;
 mod bones;
 mod fields;
 mod loader;
+mod looks;
 mod picking;
 #[cfg(test)]
 mod tests;
@@ -45,6 +46,7 @@ use quat::slerp_mat3;
 use stream::Streams;
 use stroke_motion::{AuthoredStrokes, StrokeControls};
 pub use loader::uncovered_image_backplates;
+pub use looks::{native_gaps, GapSeverity, NativeGap};
 pub use transition::{TransitionMode, TransitionSettings, WindField};
 
 /// Most `effects` (`move`, `duration`, `returns: true`) one hold carries; more are ignored.
@@ -249,7 +251,7 @@ impl SceneHold {
 #[derive(Debug, Clone)]
 struct SceneDef {
     name: String,
-    ground_rgb: [f32; 3],
+    ground_rgb: Option<[f32; 3]>,
     holds: Vec<SceneHold>,
     /// The authored `change` a passage into this scene takes (over the book's).
     change: Option<Rule>,
@@ -303,8 +305,16 @@ pub struct BrushworkEngine {
 
     /// Optional declarative `PaintStyle` uniform tail (`params_f32[8..24]`).
     paint_style_params: [f32; 16],
+    /// Resolved depth attenuation `[darker, smaller, dark_from, dark_over]` (`params_f32[3..7]`).
+    depth_params: [f32; 4],
     /// Authored `Book` look glow intensity (`params_f32[7]`, default `0.18`).
     glow: f32,
+    /// Resolved `wideBy` stroke width multiplier from canonical `looks.json` (default `1.0`).
+    look_wide_by: f32,
+    /// Resolved `strength` global alpha multiplier from canonical `looks.json` (default `1.0`).
+    look_strength: f32,
+    /// Resolved `vary` deterministic per-dot size variance from canonical `looks.json` (default `0.0`).
+    look_vary: f32,
 
     current_scene_pos: f32,
     target_scene_index: usize,
@@ -565,8 +575,12 @@ impl BrushworkEngine {
         }
 
         if self.scenes.is_empty() {
-            self.params_f32 =
-                pack_params_with_style(self.default_ground, self.glow, &self.paint_style_params);
+            self.params_f32 = pack_params_full(
+                self.default_ground,
+                self.depth_params,
+                self.glow,
+                &self.paint_style_params,
+            );
             self.active_scene_index = 0;
             return BrushworkStepSummary {
                 instance_count: 0,
@@ -643,12 +657,12 @@ impl BrushworkEngine {
         let blend = scene_raw * scene_raw * (3.0 - 2.0 * scene_raw);
 
         let ground = {
-            let sa = &self.scenes[idx_a];
-            let sb = &self.scenes[idx_b];
+            let ga = self.scenes[idx_a].ground_rgb.unwrap_or(self.default_ground);
+            let gb = self.scenes[idx_b].ground_rgb.unwrap_or(self.default_ground);
             [
-                mix(sa.ground_rgb[0], sb.ground_rgb[0], blend),
-                mix(sa.ground_rgb[1], sb.ground_rgb[1], blend),
-                mix(sa.ground_rgb[2], sb.ground_rgb[2], blend),
+                mix(ga[0], gb[0], blend),
+                mix(ga[1], gb[1], blend),
+                mix(ga[2], gb[2], blend),
             ]
         };
 
@@ -1305,6 +1319,7 @@ impl BrushworkEngine {
                 (None, None) => form.brush_scale,
             };
             let dot_radius_base = base_radius
+                * self.look_wide_by
                 * (0.85 + eff_brush * 1.15).clamp(0.85, 2.4)
                 * size.max(0.01).sqrt().clamp(0.65, 1.5);
 
@@ -1542,9 +1557,15 @@ impl BrushworkEngine {
                     (px + m.tail[0] * reach, py + m.tail[1] * reach)
                 });
 
+                let vary_mul = if self.look_vary > 0.0 {
+                    let u = f32::from(cloud.seed_byte[i]) / 255.0;
+                    (1.0 + self.look_vary * (u * 1.4 - 0.7)).max(0.2)
+                } else {
+                    1.0
+                };
                 let radius = match &mark {
-                    Some(m) => m.radius * stroke_px,
-                    None => dot_radius_base * cloud.size_scale[i] * swirl_width,
+                    Some(m) => m.radius * stroke_px * self.look_wide_by * vary_mul,
+                    None => dot_radius_base * cloud.size_scale[i] * swirl_width * vary_mul,
                 };
                 // A cohesive layer's strokes ribbon only while a frame's step stays within one
                 // stroke (its radius); a step that spans the gap between strokes (a wrap, a seek, a
@@ -1592,9 +1613,13 @@ impl BrushworkEngine {
                 let mut depth_sized = false;
                 if let Some(seg) = flow_seg {
                     if seg_len >= 0.35 && flow_k.is_finite() {
-                        let p_def = pack_params([0.0; 3]);
-                        rendered_radius =
-                            depth_radius(radius, depth + deep * size, p_def[4], p_def[5], p_def[6]);
+                        rendered_radius = depth_radius(
+                            radius,
+                            depth + deep * size,
+                            self.depth_params[1],
+                            self.depth_params[2],
+                            self.depth_params[3],
+                        );
                         depth_sized = true;
                         let reach = unit * size.abs();
                         if reach > 1e-6 {
@@ -1607,9 +1632,13 @@ impl BrushworkEngine {
                 // (wind included), blending from its own look (guide stroke or painted dab).
                 if in_flight && mark.is_none() {
                     if !depth_sized {
-                        let p_def = pack_params([0.0; 3]);
-                        rendered_radius =
-                            depth_radius(radius, depth + deep * size, p_def[4], p_def[5], p_def[6]);
+                        rendered_radius = depth_radius(
+                            radius,
+                            depth + deep * size,
+                            self.depth_params[1],
+                            self.depth_params[2],
+                            self.depth_params[3],
+                        );
                     }
                     let look = LocalLook {
                         dir: flow_px.filter(|_| flow_seg.is_some()),
@@ -1643,8 +1672,9 @@ impl BrushworkEngine {
                     Some(m) => m.visible,
                     None => cloud.a[i] as f32 / 255.0,
                 };
-                let alpha_byte =
-                    (ink * presence * stream_alpha * flight_ink * 255.0).round().clamp(0.0, 255.0) as u8;
+                let alpha_byte = (ink * presence * stream_alpha * flight_ink * self.look_strength * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
 
                 // Track exact same-frame entity bounding box in viewport pixels (zero alloc).
                 // An authored stroke spans both ends, and a hidden one takes no room; nor does a
@@ -1751,7 +1781,7 @@ impl BrushworkEngine {
             }
         }
 
-        self.params_f32 = pack_params_with_style(ground, self.glow, &self.paint_style_params);
+        self.params_f32 = pack_params_full(ground, self.depth_params, self.glow, &self.paint_style_params);
         self.active_scene_index = if blend >= 0.5 { idx_b } else { idx_a };
         BrushworkStepSummary {
             instance_count: self.instance_count,
@@ -1778,6 +1808,11 @@ fn depth_radius(size: f32, depth: f32, smaller: f32, dark_from: f32, dark_over: 
     (size * (1.0 - smaller * 0.22 * depth_t)).max(1.0)
 }
 
+fn default_depth_params() -> [f32; 4] {
+    // darker, smaller, dark_from, dark_over
+    [0.35, 0.25, -0.25, 1.35]
+}
+
 fn default_paint_style_params(transparent: bool) -> [f32; 16] {
     [
         // [8..12] relief, bristle, paper, matte
@@ -1791,12 +1826,9 @@ fn default_paint_style_params(transparent: bool) -> [f32; 16] {
     ]
 }
 
-fn pack_params(ground: [f32; 3]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
-    pack_params_with_style(ground, 0.18, &default_paint_style_params(false))
-}
-
-fn pack_params_with_style(
+fn pack_params_full(
     ground: [f32; 3],
+    depth_params: [f32; 4],
     glow: f32,
     style16: &[f32; 16],
 ) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
@@ -1804,10 +1836,10 @@ fn pack_params_with_style(
     out[0] = ground[0];
     out[1] = ground[1];
     out[2] = ground[2];
-    out[3] = 0.35; // darker
-    out[4] = 0.25; // smaller
-    out[5] = -0.25; // dark_from
-    out[6] = 1.35; // dark_over
+    out[3] = depth_params[0]; // darker
+    out[4] = depth_params[1]; // smaller
+    out[5] = depth_params[2]; // dark_from
+    out[6] = depth_params[3]; // dark_over
     out[7] = glow; // glow
     out[8..24].copy_from_slice(style16);
     out

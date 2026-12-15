@@ -145,20 +145,34 @@ class DotworkBundle private constructor(
                 val keys = bakedAssets.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    val chunk = bakedAssets.optJSONObject(key)?.optString("chunk", "") ?: ""
+                    val entryObj = bakedAssets.optJSONObject(key)
+                    val chunk = entryObj?.optString("chunk", "") ?: ""
                     if (chunk.isNotEmpty()) {
                         assetChunks[key] = chunk
+                    } else {
+                        val b64 = entryObj?.optString("dataBase64", "") ?: ""
+                        if (b64.isNotEmpty()) {
+                            runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }
+                                .getOrNull()
+                                ?.let { entries[key] = it }
+                        }
                     }
                 }
             }
 
-            val bakedPosterChunk = root.optJSONObject("baked")?.optString("poster", "") ?: ""
-            val posterBytes: ByteArray? = when {
-                bakedPosterChunk.isNotEmpty() ->
-                    entries[bakedPosterChunk] ?: entries["assets/$bakedPosterChunk"]
-                else ->
-                    entries["poster.webp"] ?: entries["poster.png"] ?: entries["poster.jpg"]
+            fun resolveAssetBytes(key: String): ByteArray? {
+                entries[key]?.let { return it }
+                entries["assets/$key"]?.let { return it }
+                val chunk = assetChunks[key] ?: return null
+                return entries[chunk] ?: entries["assets/$chunk"]
             }
+
+            val bakedPosterKey = root.optJSONObject("baked")?.optString("poster", "") ?: ""
+            val posterBytes: ByteArray? =
+                (if (bakedPosterKey.isNotEmpty()) resolveAssetBytes(bakedPosterKey) else null)
+                    ?: entries["poster.webp"]
+                    ?: entries["poster.png"]
+                    ?: entries["poster.jpg"]
 
             val title = root.optString("title", "").ifEmpty { root.optString("id", "Dotwork") }
             return DotworkBundle(

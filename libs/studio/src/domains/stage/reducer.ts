@@ -319,13 +319,18 @@ export const stageReducer = (
       st.sceneIndex = event.sceneIndex;
       st.progressDetail = 'Compiling stage on GPU…';
       st.progressValue = 0.70;
-      if (event.suggestedLook) {
-        const br = ensureActiveBranch(draft, event.projectId);
-        const cursor = Math.max(0, Math.min(br.history.length, br.cursor));
-        const hasLocalLookOverride = br.history
-          .slice(0, cursor)
-          .some((entry) => Boolean(entry.look) || entry.ops.some((op) => op.op === 'set_style' && Boolean(op.look)));
-        if (!hasLocalLookOverride) br.look = event.suggestedLook;
+      const br = ensureActiveBranch(draft, event.projectId);
+      const cursor = Math.max(0, Math.min(br.history.length, br.cursor));
+      const hasLocalLookOverride = br.history
+        .slice(0, cursor)
+        .some((entry) => Boolean(entry.look) || entry.ops.some((op) => op.op === 'set_style' && Boolean(op.look)));
+      if (!hasLocalLookOverride) {
+        if (event.suggestedLook) {
+          br.look = event.suggestedLook;
+        } else if (st.holdTransformRoute?.projectId === event.projectId) {
+          // Undoing a `.pc` look edit back to a Book with no `look` resets the branch look to default.
+          br.look = 'brushed';
+        }
       }
       return;
     }

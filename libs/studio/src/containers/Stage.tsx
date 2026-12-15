@@ -63,6 +63,8 @@ import {
   selectActiveBranch,
   selectActiveComponentScope,
   selectActiveProject,
+  selectCanRedo,
+  selectCanUndo,
   selectEntityRows,
   selectExtraSelectedBoxes,
   selectHighlightedBox,
@@ -359,12 +361,10 @@ export function Stage(props: {
   const activeFrameId = useDotwork((s) => s.canvas.activeFrameId);
   const activeCanvasFrame =
     canvasFrames.find((f) => f.id === activeFrameId) ?? canvasFrames[0] ?? null;
-  const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
-  const authoringCanRedo = useDotwork((s) => s.stage.authoringCanRedo);
   const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
   const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
-  const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
-  const sessionCanRedo = useDotwork((s) => s.stage.sessionCanRedo);
+  const canUndo = useDotwork(selectCanUndo);
+  const canRedo = useDotwork(selectCanRedo);
   const progressText = useDotwork((s) =>
     s.stage.loading || s.stage.progressText ? s.stage.progressText : '',
   );
@@ -2194,12 +2194,8 @@ export function Stage(props: {
             historyCursor={
               sessionHistory.length > 0 ? sessionHistoryCursor : activeBranch.cursor
             }
-            canUndoOverride={
-              sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0
-            }
-            canRedoOverride={
-              sessionCanRedo || authoringCanRedo || activeBranch.cursor < activeBranch.history.length
-            }
+            canUndoOverride={canUndo}
+            canRedoOverride={canRedo}
             onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
             onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
             onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
@@ -2267,12 +2263,10 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
   const pcTree = useDotwork((s) => s.session.pcTree);
   const designerTurn = useDotwork((s) => s.designer.turn);
   const attachments = useDotwork((s) => s.notes.attachments);
-  const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
-  const authoringCanRedo = useDotwork((s) => s.stage.authoringCanRedo);
   const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
   const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
-  const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
-  const sessionCanRedo = useDotwork((s) => s.stage.sessionCanRedo);
+  const canUndo = useDotwork(selectCanUndo);
+  const canRedo = useDotwork(selectCanRedo);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
   const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
@@ -2593,10 +2587,8 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
           : activeBranch.history.map((e) => ({ id: e.id, label: e.label, by: e.by }))
       }
       historyCursor={sessionHistory.length > 0 ? sessionHistoryCursor : activeBranch.cursor}
-      canUndoOverride={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
-      canRedoOverride={
-        sessionCanRedo || authoringCanRedo || activeBranch.cursor < activeBranch.history.length
-      }
+      canUndoOverride={canUndo}
+      canRedoOverride={canRedo}
       onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
       onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
       canvasTools={activeCanvasTools}

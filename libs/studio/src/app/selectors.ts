@@ -111,6 +111,27 @@ const memoActiveBranch = memoize((ov: ProjectOverrides): VariationBranch => reso
 export const selectActiveBranch = (s: DotworkState): VariationBranch =>
   memoActiveBranch(selectActiveOverrides(s));
 
+/** True when the active document is backed by a server `.pc` session (single authoritative undo). */
+export const selectIsSessionUndoDoc = (s: DotworkState): boolean =>
+  Boolean(s.stage.holdTransformRoute) ||
+  Boolean(s.session.activePcPath) ||
+  s.stage.sessionHistory.length > 0;
+
+/** Canonical UI undo availability matching `stageEngine` `ui/historyUndone` routing 1:1. */
+export const selectCanUndo = (s: DotworkState): boolean =>
+  selectIsSessionUndoDoc(s)
+    ? s.stage.authoringCanUndo || s.stage.sessionCanUndo
+    : s.stage.authoringCanUndo || selectActiveBranch(s).cursor > 0;
+
+/** Canonical UI redo availability matching `stageEngine` `ui/historyRedone` routing 1:1. */
+export const selectCanRedo = (s: DotworkState): boolean => {
+  if (selectIsSessionUndoDoc(s)) {
+    return s.stage.authoringCanRedo || s.stage.sessionCanRedo;
+  }
+  const br = selectActiveBranch(s);
+  return s.stage.authoringCanRedo || br.cursor < br.history.length;
+};
+
 const memoBranchStateAtCursor = memoize(
   (ov: ProjectOverrides, sceneIndex: number) => resolveBranchStateAtCursor(ov, sceneIndex),
 );
@@ -145,10 +166,43 @@ const memoEntityRow = memoize(
   }),
 );
 
+const EMPTY_HIDDEN_IDS = new Set<string>();
+
+function collectAuthoredHiddenHolds(
+  holds: Record<string, unknown> | undefined,
+  parentHidden: boolean,
+  out: Set<string>,
+): void {
+  if (!holds || typeof holds !== 'object') return;
+  for (const [id, raw] of Object.entries(holds)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const h = raw as Record<string, unknown>;
+    const isHidden =
+      parentHidden ||
+      h.visible === false ||
+      (typeof h.alpha === 'number' && Number.isFinite(h.alpha) && h.alpha <= 0);
+    if (isHidden) out.add(id);
+    if (h.children && typeof h.children === 'object' && !Array.isArray(h.children)) {
+      collectAuthoredHiddenHolds(h.children as Record<string, unknown>, isHidden, out);
+    }
+  }
+}
+
+const memoAuthoredHiddenIds = memoize(
+  (baseBook: DotworkState['stage']['baseBook'], sceneIndex: number): Set<string> => {
+    const scene = baseBook?.scenes?.[sceneIndex];
+    if (!scene?.holds) return EMPTY_HIDDEN_IDS;
+    const out = new Set<string>();
+    collectAuthoredHiddenHolds(scene.holds as Record<string, unknown>, false, out);
+    return out.size > 0 ? out : EMPTY_HIDDEN_IDS;
+  },
+);
+
 const memoEntityRows = memoize(
   (
     source: RenderedEntity[],
     hiddenIds: Set<string>,
+    authoredHiddenIds: Set<string>,
     selectedEntityId: string | null,
     hoveredEntityId: string | null,
     focusedEntityId: string | null,
@@ -157,7 +211,7 @@ const memoEntityRows = memoize(
     return source.map((ent) =>
       memoEntityRow(
         ent,
-        hiddenIds.has(ent.id),
+        hiddenIds.has(ent.id) || authoredHiddenIds.has(ent.id),
         selectedEntityId === ent.id,
         hoveredEntityId === ent.id,
         focusedEntityId === ent.id,
@@ -169,6 +223,7 @@ const memoEntityRows = memoize(
 export const selectEntityRows = (s: DotworkState): EntityRow[] => {
   const ov = selectActiveOverrides(s);
   const { hiddenIds } = memoBranchStateAtCursor(ov, s.stage.sceneIndex);
+  const authoredHiddenIds = memoAuthoredHiddenIds(s.stage.baseBook, s.stage.sceneIndex);
   const source = memoBaseEntities(
     s.stage.baseBook,
     s.stage.sceneIndex,
@@ -180,6 +235,7 @@ export const selectEntityRows = (s: DotworkState): EntityRow[] => {
   return memoEntityRows(
     source,
     hiddenIds,
+    authoredHiddenIds,
     s.selection.entityId,
     s.selection.hoveredEntityId,
     s.selection.focusedEntityId,

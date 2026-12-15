@@ -759,14 +759,18 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.send({ kind: 'resetSim' });
           return;
         case 'ui/historyUndone': {
-          // Single authoritative undo stack: session-backed `.pc` documents always undo via the
-          // server session history; offline standalone books undo via local host authoring.
+          // Canonical undo routing (matches `selectCanUndo` 1:1):
+          // - On session-backed `.pc` docs: unwind any active uncommitted host preview (e.g. Roll/Sweep)
+          //   first, then delegate strictly to server session undo (never falling through to local branch log).
+          // - On standalone offline books: unwind via host authoring undo.
           const isSessionDoc =
             Boolean(before.stage.holdTransformRoute) ||
             Boolean(before.session.activePcPath) ||
             before.stage.sessionHistory.length > 0;
-          if (isSessionDoc && deps.sessionUndo) {
-            if (before.stage.sessionCanUndo) {
+          if (isSessionDoc) {
+            if (before.stage.authoringCanUndo && host.authoring?.undo) {
+              host.authoring.undo();
+            } else if (before.stage.sessionCanUndo && deps.sessionUndo) {
               void deps.sessionUndo();
             }
             return;
@@ -781,8 +785,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             Boolean(before.stage.holdTransformRoute) ||
             Boolean(before.session.activePcPath) ||
             before.stage.sessionHistory.length > 0;
-          if (isSessionDoc && deps.sessionRedo) {
-            if (before.stage.sessionCanRedo) {
+          if (isSessionDoc) {
+            if (before.stage.authoringCanRedo && host.authoring?.redo) {
+              host.authoring.redo();
+            } else if (before.stage.sessionCanRedo && deps.sessionRedo) {
               void deps.sessionRedo();
             }
             return;

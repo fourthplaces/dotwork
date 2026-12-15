@@ -192,8 +192,7 @@ fn plan_scene_op<W: WorkspaceReader + ?Sized>(
             let src_scene_id = lowered.scene_source_ids.get(scene_idx).ok_or_else(|| {
                 format!("{CMD}: scene index {scene_idx} out of bounds in `{path}`.")
             })?;
-            let unique_label =
-                dedupe_scene_label(workspace, path, requested, Some(src_scene_id.as_str()))?;
+            let unique_label = dedupe_scene_label(&lowered, requested, Some(scene_idx));
             pc_ops.push(paperclip::MutationOp::SetElementArg {
                 element_id: src_scene_id.clone(),
                 arg: "name".to_string(),
@@ -241,6 +240,11 @@ fn plan_book_edit<W: WorkspaceReader + ?Sized>(
         .filter(|v| !v.is_empty());
     let book_style = params.get("bookStyle").and_then(Value::as_object);
     let reset_book_style = params.get("resetBookStyle").and_then(Value::as_bool) == Some(true);
+    if reset_book_style && book_style.is_some() {
+        return Err(format!(
+            "{CMD}: cannot combine \"resetBookStyle\" and \"bookStyle\" in one command."
+        ));
+    }
 
     let lowered = lower_source(workspace, path)?;
     let root_id = lowered.book_source_id.clone();
@@ -385,7 +389,13 @@ fn plan_backplate_edit<W: WorkspaceReader + ?Sized>(
 
 enum HoldResolution {
     /// Hold is directly authored in the target scene (or legacy `elementId` path).
-    Direct { element_id: String, scene_extends: bool },
+    Direct {
+        element_id: String,
+        scene_extends: bool,
+        scene_idx: Option<usize>,
+        scene_source_id: Option<String>,
+        inherited_from_ancestor: bool,
+    },
     /// Hold exists in `scene_idx` via `Scene extends` inheritance and has no local AST node yet.
     Inherited {
         scene_idx: usize,
@@ -398,6 +408,9 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
     path: &str,
     params: &Value,
 ) -> Result<BrushworkTransformPlan, String> {
+    if params.get("holdId").is_some() && params.get("elementId").is_some() {
+        return Err(format!("{CMD}: cannot pass both \"holdId\" and \"elementId\" in one command."));
+    }
     let raw_id = params
         .get("holdId")
         .or_else(|| params.get("elementId"))
@@ -414,17 +427,34 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
     let visible_param = params.get("visible").and_then(Value::as_bool);
 
     let is_stable_hold = params.get("holdId").and_then(Value::as_str).is_some() && !raw_id.contains('/');
+    let lowered_for_guard = if delete_requested || is_stable_hold {
+        Some(lower_source(workspace, path)?)
+    } else {
+        None
+    };
     let resolution = if is_stable_hold {
-        let lowered = lower_source(workspace, path)?;
-        resolve_brushwork_hold(workspace, &lowered, path, scene_param, raw_id)?
+        let lowered = lowered_for_guard.as_ref().expect("lowered for stable hold");
+        resolve_brushwork_hold(workspace, lowered, path, scene_param, raw_id)?
     } else {
         let element_id = match scene_param {
             Some(scene) if !raw_id.contains('/') => format!("{scene}/{raw_id}"),
             _ => raw_id.to_string(),
         };
+        if delete_requested {
+            if let Some(lowered) = lowered_for_guard.as_ref() {
+                if lowered.scene_source_ids.len() <= 1
+                    && lowered.scene_source_ids.iter().any(|sid| sid == &element_id)
+                {
+                    return Err(format!("{CMD}: cannot delete the last remaining Scene."));
+                }
+            }
+        }
         HoldResolution::Direct {
             element_id,
             scene_extends: false,
+            scene_idx: None,
+            scene_source_id: None,
+            inherited_from_ancestor: false,
         }
     };
 
@@ -442,16 +472,17 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
                     element: Box::new(remove_el),
                 });
             } else {
-                let override_el = build_inherited_hold_override(
+                let (insert_parent_id, override_el) = build_inherited_hold_override(
                     workspace,
                     path,
                     scene_idx,
+                    &scene_source_id,
                     raw_id,
                     params,
                     visible_param,
                 )?;
                 pc_ops.push(paperclip::MutationOp::InsertChildElement {
-                    parent_id: scene_source_id,
+                    parent_id: insert_parent_id,
                     index: None,
                     element: Box::new(override_el),
                 });
@@ -460,11 +491,26 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
         HoldResolution::Direct {
             element_id,
             scene_extends,
+            scene_idx: _,
+            scene_source_id,
+            inherited_from_ancestor,
         } => {
             if delete_requested {
                 pc_ops.push(paperclip::MutationOp::DeleteNode {
                     node_id: element_id,
                 });
+                // If this derived-scene node was overriding an inherited base hold, deleting only
+                // the override would resurrect the base hold; insert `<Remove id: .../>` atomically.
+                if inherited_from_ancestor {
+                    if let Some(sc_src) = scene_source_id {
+                        let remove_el = build_remove_hold_element(workspace, path, raw_id)?;
+                        pc_ops.push(paperclip::MutationOp::InsertChildElement {
+                            parent_id: sc_src,
+                            index: None,
+                            element: Box::new(remove_el),
+                        });
+                    }
+                }
             } else {
                 append_direct_hold_ops(&mut pc_ops, &element_id, params, visible_param, scene_extends);
             }
@@ -676,9 +722,17 @@ fn resolve_brushwork_hold<W: WorkspaceReader + ?Sized>(
 
     if let Some(el_id) = lowered.hold_source_ids.get(&key(scene_idx)) {
         let scene_extends = scene_element_has_extends(workspace, path, &scene_source_id).unwrap_or(false);
+        let inherited_from_ancestor = if scene_extends {
+            ancestor_scene_has_hold(workspace, lowered, path, scene_idx, hold_id)
+        } else {
+            false
+        };
         return Ok(HoldResolution::Direct {
             element_id: el_id.clone(),
             scene_extends,
+            scene_idx: Some(scene_idx),
+            scene_source_id: Some(scene_source_id),
+            inherited_from_ancestor,
         });
     }
 
@@ -721,21 +775,105 @@ fn scene_element_has_extends<W: WorkspaceReader + ?Sized>(
     }))
 }
 
-fn find_element_by_id<'a>(
-    el: &'a paperclip::ast::ElementNode,
-    id: &str,
-) -> Option<&'a paperclip::ast::ElementNode> {
-    if el.id == id {
-        return Some(el);
+fn ancestor_scene_has_hold<W: WorkspaceReader + ?Sized>(
+    workspace: &W,
+    lowered: &LoweredBook,
+    path: &str,
+    scene_idx: usize,
+    hold_id: &str,
+) -> bool {
+    let Ok(graph) = load_entry_graph(workspace, path) else {
+        return false;
+    };
+    let Ok(entry_doc) = graph.entry_doc() else {
+        return false;
+    };
+    let Some(root) = entry_doc
+        .components
+        .iter()
+        .rev()
+        .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book"))
+    else {
+        return false;
+    };
+    let Some(mut cur_scene_id) = lowered.scene_source_ids.get(scene_idx).cloned() else {
+        return false;
+    };
+    let mut visited = HashSet::new();
+    while visited.insert(cur_scene_id.clone()) {
+        let Some(scene_el) = root.children.iter().find_map(|ch| match ch {
+            paperclip::ast::ChildNode::Element(el) if el.id == cur_scene_id => Some(el),
+            _ => None,
+        }) else {
+            break;
+        };
+        let Some(ref base_alias) = scene_el.extends else {
+            break;
+        };
+        let Some(base_idx) = lowered
+            .scene_aliases
+            .iter()
+            .position(|a| a.as_deref() == Some(base_alias.as_str()))
+        else {
+            break;
+        };
+        if lowered
+            .book
+            .scenes
+            .get(base_idx)
+            .is_some_and(|s| scene_has_lowered_hold(s, hold_id))
+        {
+            return true;
+        }
+        if let Some(next_id) = lowered.scene_source_ids.get(base_idx) {
+            cur_scene_id = next_id.clone();
+        } else {
+            break;
+        }
     }
-    for ch in &el.children {
+    false
+}
+
+fn find_element_path_in_scene<'a>(
+    container: &'a paperclip::ast::ElementNode,
+    target_id: &str,
+) -> Option<Vec<&'a paperclip::ast::ElementNode>> {
+    for ch in &container.children {
         if let paperclip::ast::ChildNode::Element(sub) = ch {
-            if let Some(found) = find_element_by_id(sub, id) {
-                return Some(found);
+            if sub.id == target_id {
+                return Some(vec![sub]);
+            }
+            if let Some(mut rest) = find_element_path_in_scene(sub, target_id) {
+                rest.insert(0, sub);
+                return Some(rest);
             }
         }
     }
     None
+}
+
+fn hold_id_of_element(el: &paperclip::ast::ElementNode) -> String {
+    el.args
+        .iter()
+        .find(|(k, _)| k == "id")
+        .and_then(|(_, v)| v.as_str_like())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| el.name.clone())
+        .unwrap_or_else(|| el.tag.to_lowercase())
+}
+
+const HOLD_PLACEMENT_ARG_KEYS: &[&str] = &[
+    "at", "size", "depth", "order", "alpha", "visible", "dots", "brush", "as", "palette", "tint",
+    "on", "enter", "exit", "change",
+];
+
+fn preserve_component_args(src: &paperclip::ast::ElementNode) -> Vec<(String, paperclip::Expr)> {
+    src.args
+        .iter()
+        .filter(|(k, _)| !HOLD_PLACEMENT_ARG_KEYS.contains(&k.as_str()))
+        .cloned()
+        .collect()
 }
 
 fn build_remove_hold_element<W: WorkspaceReader + ?Sized>(
@@ -769,10 +907,11 @@ fn build_inherited_hold_override<W: WorkspaceReader + ?Sized>(
     workspace: &W,
     path: &str,
     scene_idx: usize,
+    scene_source_id: &str,
     hold_id: &str,
     params: &Value,
     visible_param: Option<bool>,
-) -> Result<paperclip::ast::ElementNode, String> {
+) -> Result<(String, paperclip::ast::ElementNode), String> {
     let graph = load_entry_graph(workspace, path)?;
     let lowered = dotwork_paperclip::lower_book_with_source_map(&graph, None, &serde_json::Map::new())
         .map_err(|e| format!("{CMD}: cannot lower `{path}`: {e}"))?;
@@ -786,13 +925,10 @@ fn build_inherited_hold_override<W: WorkspaceReader + ?Sized>(
         .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book"))
         .ok_or_else(|| format!("{CMD}: no root `Book` element found in `{path}`."))?;
 
-    // Walk backwards through the `Scene extends` ancestor chain to locate the source AST element.
-    let mut cur_scene_id = lowered
-        .scene_source_ids
-        .get(scene_idx)
-        .ok_or_else(|| format!("{CMD}: scene #{scene_idx} not found in `{path}`."))?
-        .clone();
-    let mut ancestor_el: Option<&paperclip::ast::ElementNode> = None;
+    // Walk backwards through the `Scene extends` ancestor chain to locate the source AST element
+    // AND its parent nesting chain inside that ancestor scene.
+    let mut cur_scene_id = scene_source_id.to_string();
+    let mut ancestor_chain: Option<Vec<&paperclip::ast::ElementNode>> = None;
     let mut visited = HashSet::new();
     while visited.insert(cur_scene_id.clone()) {
         let Some(scene_el) = root.children.iter().find_map(|ch| match ch {
@@ -812,9 +948,16 @@ fn build_inherited_hold_override<W: WorkspaceReader + ?Sized>(
             break;
         };
         if let Some(src_el_id) = lowered.hold_source_ids.get(&(base_idx, hold_id.to_string())) {
-            ancestor_el = find_element_by_id(root, src_el_id);
-            if ancestor_el.is_some() {
-                break;
+            if let Some(base_scene_id) = lowered.scene_source_ids.get(base_idx) {
+                if let Some(base_scene_el) = root.children.iter().find_map(|ch| match ch {
+                    paperclip::ast::ChildNode::Element(el) if el.id == *base_scene_id => Some(el),
+                    _ => None,
+                }) {
+                    if let Some(chain) = find_element_path_in_scene(base_scene_el, src_el_id) {
+                        ancestor_chain = Some(chain);
+                        break;
+                    }
+                }
             }
         }
         if let Some(next_id) = lowered.scene_source_ids.get(base_idx) {
@@ -824,16 +967,16 @@ fn build_inherited_hold_override<W: WorkspaceReader + ?Sized>(
         }
     }
 
-    let src = ancestor_el.ok_or_else(|| {
+    let chain = ancestor_chain.ok_or_else(|| {
         format!(
             "{CMD}: inherited hold `{hold_id}` in scene #{scene_idx} of `{path}` has no resolvable ancestor element."
         )
     })?;
+    let src = *chain.last().expect("non-empty ancestor chain");
 
-    let mut args: Vec<(String, paperclip::Expr)> = Vec::new();
-    if let Some((_, id_expr)) = src.args.iter().find(|(k, _)| k == "id") {
-        args.push(("id".to_string(), id_expr.clone()));
-    }
+    // Preserve component prop bindings, `id:`, and `overrides` so customized component instances
+    // retain their exact entity identity when materialized into the derived scene.
+    let mut args = preserve_component_args(src);
     if let Some(at) = params.get("at") {
         args.push(("at".to_string(), json_value_to_pc_expr(at)));
     }
@@ -897,7 +1040,7 @@ fn build_inherited_hold_override<W: WorkspaceReader + ?Sized>(
     }
 
     let mut used = paperclip::collect_document_ids(entry_doc);
-    let mut override_el = paperclip::ast::ElementNode {
+    let mut node = paperclip::ast::ElementNode {
         id: format!("{}_ovr", src.id),
         namespace: src.namespace.clone(),
         tag: src.tag.clone(),
@@ -905,13 +1048,39 @@ fn build_inherited_hold_override<W: WorkspaceReader + ?Sized>(
         extends: None,
         args,
         styles,
-        overrides: Vec::new(),
+        overrides: src.overrides.clone(),
         children: Vec::new(),
         doc: None,
         span: Default::default(),
     };
-    paperclip::reid_element_subtree(&mut override_el, "ovr", &mut used);
-    Ok(override_el)
+
+    // If `src` is a nested child inside its ancestor scene, insert beneath the deepest ancestor
+    // already materialized in the derived scene, wrapping any unmaterialized intermediate parents
+    // as minimal identity-preserving shells so lowering merges into `parent.children` cleanly.
+    let mut insert_parent_id = scene_source_id.to_string();
+    for ancestor in chain[..chain.len() - 1].iter().rev() {
+        let anc_hold_id = hold_id_of_element(ancestor);
+        if let Some(existing_parent_id) = lowered.hold_source_ids.get(&(scene_idx, anc_hold_id)) {
+            insert_parent_id = existing_parent_id.clone();
+            break;
+        }
+        node = paperclip::ast::ElementNode {
+            id: format!("{}_ovr", ancestor.id),
+            namespace: ancestor.namespace.clone(),
+            tag: ancestor.tag.clone(),
+            name: ancestor.name.clone(),
+            extends: None,
+            args: preserve_component_args(ancestor),
+            styles: Vec::new(),
+            overrides: ancestor.overrides.clone(),
+            children: vec![paperclip::ast::ChildNode::Element(node)],
+            doc: None,
+            span: Default::default(),
+        };
+    }
+
+    paperclip::reid_element_subtree(&mut node, "ovr", &mut used);
+    Ok((insert_parent_id, node))
 }
 
 /// Resolve book-level `Backplate` `id` to its unique AST element id in `pc/<path>`.
@@ -965,46 +1134,23 @@ pub(super) fn book_base_style_keys<W: WorkspaceReader + ?Sized>(
     Ok(keys)
 }
 
-fn dedupe_scene_label<W: WorkspaceReader + ?Sized>(
-    workspace: &W,
-    path: &str,
+fn dedupe_scene_label(
+    lowered: &LoweredBook,
     requested: &str,
-    exclude_scene_id: Option<&str>,
-) -> Result<String, String> {
-    let graph = load_entry_graph(workspace, path)?;
-    let entry_doc = graph
-        .entry_doc()
-        .map_err(|e| format!("{CMD}: entry document `{path}` not found: {e}"))?;
-    let root = entry_doc
-        .components
-        .iter()
-        .rev()
-        .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book"))
-        .ok_or_else(|| format!("{CMD}: no root `Book` element found in `{path}`."))?;
-    Ok(dedupe_scene_label_in_book(root, requested, exclude_scene_id))
-}
-
-fn dedupe_scene_label_in_book(
-    root: &paperclip::ast::ElementNode,
-    requested: &str,
-    exclude_scene_id: Option<&str>,
+    exclude_scene_idx: Option<usize>,
 ) -> String {
-    let existing: HashSet<String> = root
-        .children
-        .iter()
-        .filter_map(|ch| match ch {
-            paperclip::ast::ChildNode::Element(el)
-                if el.tag == "Scene" && exclude_scene_id != Some(el.id.as_str()) =>
-            {
-                el.args
-                    .iter()
-                    .find(|(k, _)| k == "name")
-                    .and_then(|(_, v)| v.as_str_like())
-                    .map(|s| s.trim().to_string())
-            }
-            _ => None,
-        })
-        .collect();
+    let mut existing: HashSet<String> = HashSet::new();
+    for (idx, sc) in lowered.book.scenes.iter().enumerate() {
+        if exclude_scene_idx == Some(idx) {
+            continue;
+        }
+        if let Some(ref name) = sc.name {
+            existing.insert(name.trim().to_string());
+        }
+        if let Some(Some(ref alias)) = lowered.scene_aliases.get(idx) {
+            existing.insert(alias.trim().to_string());
+        }
+    }
     let mut unique = requested.trim().to_string();
     if existing.contains(&unique) {
         let mut n = 2usize;
@@ -1021,8 +1167,8 @@ fn dedupe_scene_label_in_book(
 }
 
 /// Clone an existing `Scene` element (by `scene_source_id`) in `pc/<path>` for inserting a new
-/// scene state, rewriting its `name` argument (deduplicated against existing scenes) and assigning
-/// guaranteed-unique AST node IDs across all node kinds in the entire document.
+/// scene state, rewriting its `name` argument (deduplicated against existing scene names AND
+/// aliases) and assigning guaranteed-unique AST node IDs across all node kinds in the document.
 pub(super) fn clone_scene_element<W: WorkspaceReader + ?Sized>(
     workspace: &W,
     path: &str,
@@ -1031,6 +1177,8 @@ pub(super) fn clone_scene_element<W: WorkspaceReader + ?Sized>(
     suffix: &str,
 ) -> Result<(paperclip::ast::ElementNode, String), String> {
     let graph = load_entry_graph(workspace, path)?;
+    let lowered = dotwork_paperclip::lower_book_with_source_map(&graph, None, &serde_json::Map::new())
+        .map_err(|e| format!("{CMD}: cannot lower `{path}`: {e}"))?;
     let entry_doc = graph
         .entry_doc()
         .map_err(|e| format!("{CMD}: entry document `{path}` not found: {e}"))?;
@@ -1041,7 +1189,7 @@ pub(super) fn clone_scene_element<W: WorkspaceReader + ?Sized>(
         .rev()
         .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book"))
         .ok_or_else(|| format!("{CMD}: no root `Book` element found in `{path}`."))?;
-    let unique_label = dedupe_scene_label_in_book(root, new_label, None);
+    let unique_label = dedupe_scene_label(&lowered, new_label, None);
     let source_scene = root
         .children
         .iter()

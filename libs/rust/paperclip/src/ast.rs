@@ -1547,15 +1547,69 @@ pub fn collect_element_ids(el: &ElementNode, out: &mut std::collections::HashSet
     }
 }
 
+fn collect_decl_ids(decls: &[Decl], out: &mut std::collections::HashSet<String>) {
+    for decl in decls {
+        if !decl.id.is_empty() {
+            out.insert(decl.id.clone());
+        }
+    }
+}
+
+fn collect_type_expr_ids(ty: &TypeExpr, out: &mut std::collections::HashSet<String>) {
+    match ty {
+        TypeExpr::Record { fields } => {
+            for field in fields {
+                collect_decl_ids(&field.constraints, out);
+                collect_type_expr_ids(&field.ty, out);
+            }
+        }
+        TypeExpr::Array { element } => collect_type_expr_ids(element, out),
+        TypeExpr::Tuple { elements } | TypeExpr::Union { variants: elements } => {
+            for el in elements {
+                collect_type_expr_ids(el, out);
+            }
+        }
+        TypeExpr::Optional { inner } => collect_type_expr_ids(inner, out),
+        TypeExpr::Primitive { .. } | TypeExpr::Literal { .. } | TypeExpr::Named { .. } => {}
+    }
+}
+
+fn collect_type_decl_ids(td: &TypeDecl, out: &mut std::collections::HashSet<String>) {
+    if !td.id.is_empty() {
+        out.insert(td.id.clone());
+    }
+    collect_type_expr_ids(&td.ty, out);
+}
+
+fn collect_font_decl_ids(fd: &FontDecl, out: &mut std::collections::HashSet<String>) {
+    if !fd.id.is_empty() {
+        out.insert(fd.id.clone());
+    }
+    collect_decl_ids(&fd.props, out);
+}
+
+fn collect_prop_decl_ids(pd: &PropDecl, out: &mut std::collections::HashSet<String>) {
+    if !pd.id.is_empty() {
+        out.insert(pd.id.clone());
+    }
+    collect_decl_ids(&pd.constraints, out);
+    if let Some(ref ty) = pd.type_expr {
+        collect_type_expr_ids(ty, out);
+    }
+}
+
 fn collect_namespace_ids(ns: &NamespaceDecl, out: &mut std::collections::HashSet<String>) {
     if !ns.id.is_empty() {
         out.insert(ns.id.clone());
+    }
+    for td in &ns.types {
+        collect_type_decl_ids(td, out);
     }
     for t in &ns.tokens {
         out.insert(t.id.clone());
     }
     for f in &ns.fonts {
-        out.insert(f.id.clone());
+        collect_font_decl_ids(f, out);
     }
     for v in &ns.variants {
         out.insert(v.id.clone());
@@ -1574,6 +1628,7 @@ fn collect_namespace_ids(ns: &NamespaceDecl, out: &mut std::collections::HashSet
     }
     for tr in &ns.transitions {
         out.insert(tr.id.clone());
+        collect_decl_ids(&tr.props, out);
     }
     for sub in &ns.namespaces {
         collect_namespace_ids(sub, out);
@@ -1594,13 +1649,13 @@ pub fn collect_document_ids(doc: &Document) -> std::collections::HashSet<String>
         collect_namespace_ids(ns, &mut out);
     }
     for ty in &doc.types {
-        out.insert(ty.id.clone());
+        collect_type_decl_ids(ty, &mut out);
     }
     for tok in &doc.tokens {
         out.insert(tok.id.clone());
     }
     for f in &doc.fonts {
-        out.insert(f.id.clone());
+        collect_font_decl_ids(f, &mut out);
     }
     for v in &doc.variants {
         out.insert(v.id.clone());
@@ -1619,6 +1674,7 @@ pub fn collect_document_ids(doc: &Document) -> std::collections::HashSet<String>
     }
     for tr in &doc.transitions {
         out.insert(tr.id.clone());
+        collect_decl_ids(&tr.props, &mut out);
     }
     for comp in &doc.components {
         out.insert(comp.id.clone());
@@ -1626,12 +1682,12 @@ pub fn collect_document_ids(doc: &Document) -> std::collections::HashSet<String>
             out.insert(sc.id.clone());
         }
         for p in &comp.props {
-            out.insert(p.id.clone());
+            collect_prop_decl_ids(p, &mut out);
         }
         for pns in &comp.namespaces {
             out.insert(pns.id.clone());
             for p in &pns.props {
-                out.insert(p.id.clone());
+                collect_prop_decl_ids(p, &mut out);
             }
         }
         for v in &comp.variants {
@@ -1639,12 +1695,11 @@ pub fn collect_document_ids(doc: &Document) -> std::collections::HashSet<String>
         }
         for tr in &comp.transitions {
             out.insert(tr.id.clone());
+            collect_decl_ids(&tr.props, &mut out);
         }
         for bl in &comp.blends {
             out.insert(bl.id.clone());
-            for decl in &bl.props {
-                out.insert(decl.id.clone());
-            }
+            collect_decl_ids(&bl.props, &mut out);
         }
         if let Some(ref render) = comp.render {
             collect_element_ids(render, &mut out);

@@ -8,8 +8,7 @@
 //!   pure-data `.dotwork` bundle ([`DotworkBundle`]: skin, config and baked outputs).
 //! - `dotwork.skin/v1` ([`skin::Skin`]): the canonical skin IR, read strictly from `skin.json` and
 //!   checked by [`skin::Skin::validate`]. The crate-root [`Skin`] stays the `.dotwork` envelope's.
-//! - Brushwork: painterly books ([`BookDocument`]) with per-node Enter / Change / Exit overrides
-//!   ([`NodeTransitionConfig`]), as libs/stage-protocol types them.
+//!   (Brushwork `BookDocument` and `NodeTransitionConfig` live exclusively in peer crate `dotwork-brushwork`.)
 //! - [`LookValidator`] and [`look_check`] / [`detect_unknown_keys`], with the same sentences as
 //!   `LookValidator.swift` and `LookCheck` in `Commands.swift`.
 //! - [`upgrade_legacy_module_json`] (Dotwork `look.json` or `render-module/v1` to

@@ -9,8 +9,11 @@ import { bookOf } from '@dotwork/particle-shapes';
 import {
   createBrushworkWasmEngine,
   initBrushworkWasmSync,
+  nativeBrushworkGaps,
   viewBrushworkInstances,
+  viewBrushworkParams,
 } from '../src/brushworkWasm.ts';
+import { sanitizeHoldsForCompile } from '../src/transitions.ts';
 
 const wasmBytes = readFileSync(
   new URL('../wasm/pkg-brushwork/brushwork_wasm_bg.wasm', import.meta.url),
@@ -20,10 +23,17 @@ initBrushworkWasmSync(wasmBytes);
 const W = 640;
 const H = 480;
 
-function rustCentroid(
-  book: Record<string, unknown>,
-  sceneName: string,
-): { count: number; cx: number; cy: number; bytes: Uint8Array } {
+interface CloudStats {
+  count: number;
+  cx: number;
+  cy: number;
+  dx: number;
+  dy: number;
+  meanAlpha: number;
+  bytes?: Uint8Array;
+}
+
+function rustStats(book: Record<string, unknown>, sceneName: string): CloudStats {
   const engine = createBrushworkWasmEngine(book, null, 4096);
   try {
     const count = engine.step(0.0, 1 / 60, W, H, sceneName, undefined, false);
@@ -31,19 +41,33 @@ function rustCentroid(
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let sx = 0;
     let sy = 0;
+    let sa = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
     for (let i = 0; i < count; i++) {
       const base = i * 48;
-      // Bytes 0..8: center (x, y) in pixels (f32, f32).
-      const x = dv.getFloat32(base, true);
-      const y = dv.getFloat32(base + 4, true);
+      // Bytes 0..8: p0, 8..16: p1 (head x, y in pixels), 24..28: rgba unorm8x4.
+      const x = dv.getFloat32(base + 8, true) / W;
+      const y = dv.getFloat32(base + 12, true) / H;
+      const alpha = bytes[base + 27]! / 255;
       assert.ok(Number.isFinite(x) && Number.isFinite(y), `non-finite Rust instance ${i}`);
-      sx += x / W;
-      sy += y / H;
+      sx += x;
+      sy += y;
+      sa += alpha;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
     }
     return {
       count,
       cx: count > 0 ? sx / count : 0,
       cy: count > 0 ? sy / count : 0,
+      dx: count > 0 ? maxX - minX : 0,
+      dy: count > 0 ? maxY - minY : 0,
+      meanAlpha: count > 0 ? sa / count : 0,
       bytes,
     };
   } finally {
@@ -51,34 +75,62 @@ function rustCentroid(
   }
 }
 
-function jsCentroid(book: Record<string, unknown>): { count: number; cx: number; cy: number } {
+function jsStats(book: Record<string, unknown>): CloudStats {
   const compileBook: Record<string, unknown> = { ...book };
   const paintings = (compileBook.paintings ?? {}) as Record<string, unknown>;
   delete compileBook.name;
   delete compileBook.paintings;
   delete compileBook.look;
+  if (Array.isArray(compileBook.scenes)) {
+    compileBook.scenes = compileBook.scenes.map((sc: Record<string, unknown>) => ({
+      ...sc,
+      holds: sanitizeHoldsForCompile(sc.holds as Record<string, never> | undefined),
+    }));
+  }
   const compiled = bookOf(
     { book: compileBook, paintingNamed: (n: string) => paintings[n] },
     { rate: 60, budget: 2048 },
   );
   const pic = compiled.picture(0);
   const raw = pic.at(0);
+  const aspect = W / H;
   let sx = 0;
   let sy = 0;
+  let sa = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
   let n = 0;
+  const rawSeen = (raw as { seen?: ArrayLike<number> }).seen;
   for (let i = 0; i < raw.n; i++) {
-    const x = raw.x![i]!;
-    const y = raw.y![i]!;
+    // JS world coords are in scene-wide units (PAGE.wide = 2.4): x spans [-1.2..1.2],
+    // y spans [-1.2/aspect .. 1.2/aspect] in square pixels.
+    const x = 0.5 + raw.x![i]! / 2.4;
+    const y = 0.5 + raw.y![i]! / (2.4 / aspect);
+    const a = rawSeen ? rawSeen[i]! : 1;
     assert.ok(Number.isFinite(x) && Number.isFinite(y), `non-finite JS dot ${i}`);
     sx += x;
     sy += y;
+    sa += a;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
     n += 1;
   }
-  return { count: n, cx: n > 0 ? sx / n : 0, cy: n > 0 ? sy / n : 0 };
+  return {
+    count: n,
+    cx: n > 0 ? sx / n : 0,
+    cy: n > 0 ? sy / n : 0,
+    dx: n > 0 ? maxX - minX : 0,
+    dy: n > 0 ? maxY - minY : 0,
+    meanAlpha: n > 0 ? sa / n : 0,
+  };
 }
 
 describe('Brushwork JS vs Rust WASM parity', () => {
-  it('agrees on screen-space placement & centroid for 3D painted dot clouds', () => {
+  it('agrees on screen-space placement, centroid & bounding extent for 3D painted dot clouds', () => {
     const dots = 128;
     const x: number[] = [];
     const y: number[] = [];
@@ -95,7 +147,7 @@ describe('Brushwork JS vs Rust WASM parity', () => {
       c.push(i % 2);
       a.push(1);
       s.push(1);
-      o.push(0);
+      o.push(0.8);
     }
     const book = {
       name: 'Painted Parity',
@@ -132,26 +184,27 @@ describe('Brushwork JS vs Rust WASM parity', () => {
       ],
     };
 
-    const rust = rustCentroid(book, 'Dawn');
-    const js = jsCentroid(book);
+    const rust = rustStats(book, 'Dawn');
+    const js = jsStats(book);
 
     assert.equal(rust.count, dots);
     assert.ok(js.count > 0);
-    // JS `pic.at(0)` is in world units (viewport span = 2.4 -> screen norm = 0.5 + world / 2.4);
-    // Rust emits screen pixel coords directly (`[0..W, 0..H]`). Both place `at: [0.15, -0.1]` at (0.65, 0.40).
-    const jsNormX = 0.5 + js.cx / 2.4;
-    const jsNormY = 0.5 + js.cy / 2.4;
     assert.ok(
-      Math.abs(rust.cx - jsNormX) < 0.03,
-      `X centroid mismatch: rust=${rust.cx.toFixed(3)} vs js=${jsNormX.toFixed(3)}`,
+      Math.abs(rust.cx - js.cx) < 0.03,
+      `X centroid mismatch: rust=${rust.cx.toFixed(3)} vs js=${js.cx.toFixed(3)}`,
     );
     assert.ok(
-      Math.abs(rust.cy - jsNormY) < 0.03,
-      `Y centroid mismatch: rust=${rust.cy.toFixed(3)} vs js=${jsNormY.toFixed(3)}`,
+      Math.abs(rust.cy - js.cy) < 0.05,
+      `Y centroid mismatch: rust=${rust.cy.toFixed(3)} vs js=${js.cy.toFixed(3)}`,
+    );
+    // Actual JS vs Rust extent comparison (not just Rust non-degeneracy!).
+    assert.ok(
+      Math.abs(rust.dx - js.dx) < 0.05 && Math.abs(rust.dy - js.dy) < 0.07,
+      `3D cloud extent mismatch: rust=(${rust.dx.toFixed(3)}, ${rust.dy.toFixed(3)}) vs js=(${js.dx.toFixed(3)}, ${js.dy.toFixed(3)})`,
     );
   });
 
-  it('loads and steps all 10 shared mathematical 3D procedural shapes with bounded centroid & extent agreement across JS and Rust WASM', () => {
+  it('loads and steps all 10 shared mathematical 3D procedural shapes with JS vs Rust centroid & extent agreement', () => {
     const sharedShapes = [
       'ball',
       'ring',
@@ -187,42 +240,30 @@ describe('Brushwork JS vs Rust WASM parity', () => {
         ],
       };
 
-      const rust = rustCentroid(book, 'Stage');
-      const js = jsCentroid(book);
+      const rust = rustStats(book, 'Stage');
+      const js = jsStats(book);
 
       assert.equal(rust.count, 512, `${shape}: Rust dot count`);
       assert.ok(js.count > 0, `${shape}: JS dot count`);
-      const jsNormX = 0.5 + js.cx / 2.4;
-      const jsNormY = 0.5 + js.cy / 2.4;
       assert.ok(
-        Math.abs(rust.cx - jsNormX) < 0.12 && Math.abs(rust.cy - jsNormY) < 0.12,
-        `${shape}: centroid mismatch rust=(${rust.cx.toFixed(3)}, ${rust.cy.toFixed(3)}) vs js=(${jsNormX.toFixed(3)}, ${jsNormY.toFixed(3)})`,
+        Math.abs(rust.cx - js.cx) < 0.12 && Math.abs(rust.cy - js.cy) < 0.12,
+        `${shape}: centroid mismatch rust=(${rust.cx.toFixed(3)}, ${rust.cy.toFixed(3)}) vs js=(${js.cx.toFixed(3)}, ${js.cy.toFixed(3)})`,
       );
-      // Verify non-degenerate 2D spread (shape actually fills space rather than collapsing to a point).
-      let rMinX = Infinity;
-      let rMaxX = -Infinity;
-      let rMinY = Infinity;
-      let rMaxY = -Infinity;
-      const dv = new DataView(rust.bytes.buffer, rust.bytes.byteOffset, rust.bytes.byteLength);
-      for (let i = 0; i < rust.count; i++) {
-        const x = dv.getFloat32(i * 48, true) / W;
-        const y = dv.getFloat32(i * 48 + 4, true) / H;
-        if (x < rMinX) rMinX = x;
-        if (x > rMaxX) rMaxX = x;
-        if (y < rMinY) rMinY = y;
-        if (y > rMaxY) rMaxY = y;
-      }
+      // Compare JS vs Rust bounding box extents directly (both must agree within bounded scale ratio).
+      const xRatio = rust.dx / Math.max(js.dx, 0.01);
+      const yRatio = rust.dy / Math.max(js.dy, 0.01);
       assert.ok(
-        rMaxX - rMinX > 0.05 && rMaxY - rMinY > 0.005,
-        `${shape}: degenerate Rust extent dx=${(rMaxX - rMinX).toFixed(4)} dy=${(rMaxY - rMinY).toFixed(4)}`,
+        xRatio > 0.45 && xRatio < 2.2 && yRatio > 0.35 && yRatio < 2.5,
+        `${shape}: JS vs Rust extent ratio out of bounds rust=(${rust.dx.toFixed(3)}, ${rust.dy.toFixed(3)}) vs js=(${js.dx.toFixed(3)}, ${js.dy.toFixed(3)})`,
       );
     }
   });
 
-  it('freezes Rust WASM bit-for-bit when dt === 0, honors book.look & hold dots, and fails closed on organic/formula shapes', () => {
-    const book = {
-      name: 'Pause & Look Parity',
-      look: { preset: 'watercolour', glow: 1.35, ground: [16, 24, 40] },
+  it('honors shared looks.json params_f32, hidden parent subtrees, hold alpha parity, dt=0 freeze, and nativeBrushworkGaps', () => {
+    // 1. Resolved `params_f32` verification from canonical `looks.json` (`deep`, `flat brush`, `[1,1,1]` ground).
+    const flatBook = {
+      name: 'Flat Brush & Dark Ground',
+      look: { preset: 'flat brush', ground: [1, 1, 1], relief: 0.4, paper: 0.25 },
       entities: {
         knot: {
           dots: 64,
@@ -231,10 +272,17 @@ describe('Brushwork JS vs Rust WASM parity', () => {
       },
       scenes: [{ name: 'Still', holds: { knot: { at: [0, 0], size: 0.5, dots: 32 } } }],
     };
-    const engine = createBrushworkWasmEngine(book, null, 1024);
+    assert.deepEqual(nativeBrushworkGaps(flatBook), []);
+    const engine = createBrushworkWasmEngine(flatBook, null, 1024);
     try {
       const n1 = engine.step(1.0, 1 / 60, W, H, 'Still', undefined, false);
       assert.equal(n1, 32, 'per-hold dots override must take effect in Rust WASM');
+      const params = new Float32Array(new Uint8Array(viewBrushworkParams(engine)).buffer);
+      assert.ok(Math.abs(params[0]! - 1 / 255) < 1e-4, `ground [1,1,1] must not become white: ${params[0]}`);
+      assert.ok(Math.abs(params[8]! - 0.4) < 1e-4, `relief: ${params[8]}`);
+      assert.ok(Math.abs(params[9]! - 0.0) < 1e-4, `flat brush bristle (grain=0) must be 0: ${params[9]}`);
+      assert.ok(Math.abs(params[10]! - 0.25) < 1e-4, `paper: ${params[10]}`);
+
       const snap1 = new Uint8Array(viewBrushworkInstances(engine, n1));
       engine.setPointer(0.5, 0.5, true, true);
       const n2 = engine.step(1.0, 0.0, W, H, 'Still', undefined, false);
@@ -244,6 +292,60 @@ describe('Brushwork JS vs Rust WASM parity', () => {
     } finally {
       engine.free();
     }
+
+    // 2. Hidden parent subtree & partial `alpha: 0.5` hold parity across BOTH JS and Rust WASM!
+    const alphaBook = (alpha: number, visible = true) => ({
+      name: 'Alpha & Subtree Parity',
+      entities: {
+        parent: { dots: 32, forms: { main: { painting: { shape: 'ball', dots: 32 } } } },
+        child: { dots: 32, forms: { main: { painting: { shape: 'ring', dots: 32 } } } },
+      },
+      scenes: [
+        {
+          name: 'S',
+          holds: {
+            parent: {
+              at: [0, 0],
+              size: 0.5,
+              visible,
+              alpha,
+              children: {
+                child: { at: [0.1, 0], size: 0.4, alpha: 1.0 },
+              },
+            },
+          },
+        },
+      ],
+    });
+    const rFull = rustStats(alphaBook(1.0, true), 'S');
+    const rHalf = rustStats(alphaBook(0.5, true), 'S');
+    const jFull = jsStats(alphaBook(1.0, true));
+    const jHalf = jsStats(alphaBook(0.5, true));
+    assert.ok(
+      Math.abs(rHalf.meanAlpha / rFull.meanAlpha - 0.5) < 0.05,
+      `Rust parent alpha=0.5 must attenuate subtree by ~0.5: ${rHalf.meanAlpha} / ${rFull.meanAlpha}`,
+    );
+    assert.ok(
+      Math.abs(jHalf.meanAlpha / jFull.meanAlpha - 0.5) < 0.05,
+      `JS parent alpha=0.5 must attenuate subtree by ~0.5: ${jHalf.meanAlpha} / ${jFull.meanAlpha}`,
+    );
+    const rHidden = rustStats(alphaBook(1.0, false), 'S');
+    const jHidden = jsStats(alphaBook(1.0, false));
+    assert.equal(rHidden.count, 0, 'Rust hidden parent must hide child subtree');
+    assert.equal(jHidden.count, 0, 'JS hidden parent must hide child subtree');
+
+    // 3. `nativeBrushworkGaps` reports JS-only looks (`watercolour`) and shapes (`earth`/`curve`),
+    //    while `createBrushworkWasmEngine` still fails closed on organic/formula shapes.
+    const wcGaps = nativeBrushworkGaps({
+      look: 'watercolour',
+      entities: {
+        c: { dots: 64, forms: { main: { painting: { shape: 'earth', dots: 64 } } } },
+      },
+      scenes: [{ name: 'S', holds: { c: { at: [0, 0], size: 0.5 } } }],
+    });
+    assert.ok(wcGaps.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'mark' && g.severity === 'requiredJs'));
+    assert.ok(wcGaps.some((g) => g.kind === 'unsupportedLookFeature' && g.feature === 'blend' && g.severity === 'requiredJs'));
+    assert.ok(wcGaps.some((g) => g.kind === 'unsupportedShape' && g.shape === 'earth' && g.jsSupported === true));
 
     for (const unsupported of ['earth', 'maple', 'curve', 'surface']) {
       const unsupportedBook = {

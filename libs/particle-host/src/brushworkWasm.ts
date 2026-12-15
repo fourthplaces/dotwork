@@ -1,6 +1,6 @@
 // Dedicated Brushwork WASM entry (`@dotwork/particle-host/brushwork-wasm`):
-// Loads `wasm/pkg-brushwork/brushwork_wasm.js` (`WasmBrushworkEngine` ONLY over pure
-// `dotwork-runtime`). Kept strictly separate from lean `@dotwork/render-host/player-wasm` (< 1 MB).
+// Loads `wasm/pkg-brushwork/brushwork_wasm.js` (`WasmBrushworkEngine` over pure
+// `dotwork-brushwork`). Kept strictly separate from lean `@dotwork/render-host/player-wasm` (< 1 MB).
 
 import initBrushworkWasm, {
   initSync,
@@ -103,6 +103,31 @@ export function viewBrushworkInstances(engine: WasmBrushworkEngine, instanceCoun
   if (byteLen === 0) return new Uint8Array(0);
   const mem = WasmBrushworkEngine.memory() as WebAssembly.Memory;
   return new Uint8Array(mem.buffer, engine.instancePtr(), byteLen);
+}
+
+export interface BrushworkNativeGap {
+  kind: 'uncoveredBackplate' | 'unsupportedShape' | 'unsupportedLookPreset' | 'unsupportedLookFeature';
+  severity: 'requiredJs' | 'approximate';
+  id?: string;
+  entity?: string;
+  form?: string;
+  shape?: string;
+  jsSupported?: boolean;
+  preset?: string;
+  feature?: string;
+  detail?: string;
+}
+
+/**
+ * Queries the single-source Rust `dotwork_brushwork::native_gaps` check directly via WASM so
+ * Studio and Web players share the exact same gap report as `dotwork-compiler` export.
+ */
+export function nativeBrushworkGaps(
+  book: string | Record<string, unknown>,
+  assetKeys: readonly string[] = [],
+): BrushworkNativeGap[] {
+  const bookJson = typeof book === 'string' ? book : JSON.stringify(book);
+  return JSON.parse(WasmBrushworkEngine.nativeGapsJson(bookJson, [...assetKeys])) as BrushworkNativeGap[];
 }
 
 /**

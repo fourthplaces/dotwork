@@ -489,14 +489,84 @@ public component Story {
     let b3 = book(&store, &sid);
     assert_eq!(b3["scenes"][1]["holds"]["lantern"]["at"], json!([0.3, 0.5]), "undo restores inheritance");
 
-    // 5. Deleting an inherited hold in `Dusk` inserts `<Remove id: "lantern" />` leaving `Dawn` intact.
+    // 5. Editing an inherited hold THEN deleting it MUST remove it from Dusk (never resurrect Dawn's hold!).
+    transform(
+        &store,
+        &sid,
+        json!({ "scene": "Dusk", "holdId": "lantern", "at": [0.75, 0.3] }),
+    )
+    .expect("re-materialize lantern override in Dusk");
     transform(
         &store,
         &sid,
         json!({ "scene": "Dusk", "holdId": "lantern", "delete": true }),
     )
-    .expect("delete inherited lantern in Dusk");
+    .expect("delete overridden inherited lantern in Dusk");
     let b4 = book(&store, &sid);
     assert!(b4["scenes"][0]["holds"].get("lantern").is_some(), "Dawn still has lantern");
-    assert!(b4["scenes"][1]["holds"].get("lantern").is_none(), "Dusk removed lantern");
+    assert!(
+        b4["scenes"][1]["holds"].get("lantern").is_none(),
+        "deleting overridden inherited hold must NOT resurrect Dawn's base hold"
+    );
+
+    // 6. Nested inherited hold edit stays nested under its parent without creating a top-level duplicate.
+    let nested_pc = r#"
+target dotwork/brushwork
+
+public component Lantern {
+  render Entity {
+    style {
+      kind: "sphere"
+      count: 120
+    }
+  }
+}
+
+public component Story {
+  render Book(name: "NestedExtends") {
+    Scene dawn(name: "Dawn") {
+      Lantern ship(at: [0.4, 0.5], size: 0.25) {
+        Lantern lamp(at: [0.2, -0.1], size: 0.3)
+      }
+    }
+    Scene dusk extends dawn(name: "Dusk") {}
+  }
+}
+"#;
+    let (nstore, nsid) = open_with_pc(nested_pc);
+    transform(
+        &nstore,
+        &nsid,
+        json!({ "scene": "Dusk", "holdId": "lamp", "at": [0.5, -0.2] }),
+    )
+    .expect("edit nested inherited lamp in Dusk");
+    let nb = book(&nstore, &nsid);
+    assert!(
+        nb["scenes"][1]["holds"].get("lamp").is_none(),
+        "nested inherited override must NOT appear as a top-level hold in Dusk"
+    );
+    assert_eq!(
+        nb["scenes"][1]["holds"]["ship"]["children"]["lamp"]["at"],
+        json!([0.5, -0.2]),
+        "nested inherited override merges into ship.children.lamp"
+    );
+    assert_eq!(
+        nb["scenes"][0]["holds"]["ship"]["children"]["lamp"]["at"],
+        json!([0.2, -0.1]),
+        "Dawn's nested lamp stays untouched"
+    );
+
+    // 7. Renaming Dusk to `dawn` (an existing scene's alias!) deduplicates instead of colliding.
+    transform(
+        &nstore,
+        &nsid,
+        json!({ "sceneOp": { "kind": "rename", "sceneIndex": 1, "label": "dawn" } }),
+    )
+    .expect("rename scene onto existing scene alias");
+    let nb2 = book(&nstore, &nsid);
+    assert_ne!(
+        nb2["scenes"][1]["name"],
+        json!("dawn"),
+        "rename must deduplicate against existing scene aliases"
+    );
 }

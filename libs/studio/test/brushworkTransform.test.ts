@@ -556,13 +556,20 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       history: [{ id: 'c1', label: 'Move clouds', by: 'user' }],
       sources: [],
     });
-    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
+    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: false, canRedo: false });
     routedMachine.dispatch({ type: 'ui/historyUndone' });
     routedMachine.dispatch({ type: 'ui/historyRedone' });
     assert.equal(sessionUndos, 1);
     assert.equal(sessionRedos, 1);
-    assert.equal(hostUndos, 0, 'session-backed .pc undo must never fall through to rival host undo');
-    assert.equal(hostRedos, 0, 'session-backed .pc redo must never fall through to rival host redo');
+    assert.equal(hostUndos, 0, 'clean session-backed .pc undo must call sessionUndo');
+    assert.equal(hostRedos, 0, 'clean session-backed .pc redo must call sessionRedo');
+
+    // When a transient host preview (Roll/Sweep) is active on a session doc, Cmd+Z unwinds it first.
+    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
+    routedMachine.dispatch({ type: 'ui/historyUndone' });
+    routedMachine.dispatch({ type: 'ui/historyRedone' });
+    assert.equal(hostUndos, 1, 'transient Roll/Sweep preview undo is reachable');
+    assert.equal(hostRedos, 1, 'transient Roll/Sweep preview redo is reachable');
 
     // 2. Standalone offline document (no session route/history): uses host authoring undo/redo.
     const offlineMachine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
@@ -574,7 +581,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     offlineMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
     offlineMachine.dispatch({ type: 'ui/historyUndone' });
     offlineMachine.dispatch({ type: 'ui/historyRedone' });
-    assert.equal(hostUndos, 1);
-    assert.equal(hostRedos, 1);
+    assert.equal(hostUndos, 2);
+    assert.equal(hostRedos, 2);
   });
 });

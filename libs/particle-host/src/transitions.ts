@@ -826,6 +826,7 @@ const ALLOWED_PLACING_KEYS = new Set([
   'at',
   'size',
   'depth',
+  'alpha',
   'turn',
   'stretch',
   'faces',

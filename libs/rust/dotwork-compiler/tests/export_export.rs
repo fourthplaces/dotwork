@@ -909,9 +909,10 @@ fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities()
     .expect("torus knot should export cleanly as brushwork-gpu");
     assert_eq!(packed.bundle.capabilities, Some(json!(["brushwork-gpu"])));
 
-    // 2. Arbitrary JS formula shapes (`curve`) fail closed until baked to `.dwpt`.
-    let unsupported_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
-        "name": "Unsupported Study",
+    // 2. Known JS-only procedural shapes (`curve`, `earth`) declare `brushwork-js` honestly so
+    //    Web plays them while native players refuse; invalid/typo shapes still fail closed.
+    let js_only_shape_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
+        "name": "Formula Study",
         "entities": {
             "formula": {
                 "brush": 0.5,
@@ -927,16 +928,60 @@ fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities()
         ]
     }))
     .unwrap();
-    let err = dotwork_compiler::export::build::bundle_for_book(
-        &unsupported_book,
-        "unsupported-curve",
+    let js_shape_packed = dotwork_compiler::export::build::bundle_for_book(
+        &js_only_shape_book,
+        "formula-curve",
         &BuildOptions::default(),
     )
-    .expect_err("bundle_for_book must fail closed when Rust BrushworkEngine cannot load the Book");
+    .expect("known JS-only shape should export honestly as brushwork-js");
+    assert_eq!(js_shape_packed.bundle.capabilities, Some(json!(["brushwork-js"])));
+
+    let invalid_shape_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
+        "name": "Typo Study",
+        "entities": {
+            "blob": {
+                "brush": 0.5,
+                "forms": { "main": { "painting": { "shape": "unknown_blob", "dots": 64 } } }
+            }
+        },
+        "scenes": [
+            { "name": "Dawn", "holds": { "blob": { "at": [0.0, 0.0], "size": 0.5 } } }
+        ]
+    }))
+    .unwrap();
+    let err = dotwork_compiler::export::build::bundle_for_book(
+        &invalid_shape_book,
+        "invalid-blob",
+        &BuildOptions::default(),
+    )
+    .expect_err("bundle_for_book must fail closed on unknown/typo procedural shapes");
     assert!(
         err.to_string().contains("Unsupported procedural Brushwork shape"),
         "expected fail-closed Rust validation error, got: {err}"
     );
+
+    // 2b. JS-only looks (e.g. `watercolour` using mark=soft & blend=ink) declare `brushwork-js`.
+    let watercolour_book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
+        "name": "Watercolour Study",
+        "look": "watercolour",
+        "entities": {
+            "knot": {
+                "brush": 0.5,
+                "forms": { "main": { "painting": { "shape": "torus knot", "dots": 64 } } }
+            }
+        },
+        "scenes": [
+            { "name": "Dawn", "holds": { "knot": { "at": [0.0, 0.0], "size": 0.5 } } }
+        ]
+    }))
+    .unwrap();
+    let wc_packed = dotwork_compiler::export::build::bundle_for_book(
+        &watercolour_book,
+        "watercolour-knot",
+        &BuildOptions::default(),
+    )
+    .expect("watercolour book should export honestly as brushwork-js");
+    assert_eq!(wc_packed.bundle.capabilities, Some(json!(["brushwork-js"])));
 
     // 3. Visible image-only Backplates without a painted hold declare `brushwork-js` honestly so
     //    native players show poster + capability diagnostic instead of silently dropping the plane.

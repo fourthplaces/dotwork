@@ -84,7 +84,7 @@ const colourOfDot = (made, i) => made.colours[made.painted.c[i]],
   },
   alphaOfDot = (made, i) => {
     const o = made.painted.o;
-    return o ? o[i] : 1;
+    return (o ? o[i] : 1) * (made.alpha ?? 1);
   };
 
 // HOW DEEP A DOT IS OF ITSELF, from its entity's own plane, in the scene's measure: its small
@@ -412,7 +412,7 @@ const sumOf = made => {
 const shapeAt = made => sumOf(made).at(made),
   colourOf = (made, spot) => sumOf(made).colour(made, spot),
   sizeOf = (made, spot) => (sumOf(made).size ? sumOf(made).size(made, spot) : 1),
-  alphaOf = (made, spot) => (sumOf(made).alpha ? sumOf(made).alpha(made, spot) : 1),
+  alphaOf = (made, spot) => (sumOf(made).alpha ? sumOf(made).alpha(made, spot) : (made.alpha ?? 1)),
   againBy = (made, run, spot, random) => sumOf(made).again(made, run, spot, random),
   pathsOf = made => sumOf(made).paths(made);
 

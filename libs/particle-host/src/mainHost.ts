@@ -1382,6 +1382,9 @@ export function createMainStageHost(
             }
             if (nextStyle) {
               s.style = cloneJson(nextStyle);
+              s.baseStyle = cloneJson(nextStyle);
+              s.undoStack = [];
+              s.redoStack = [];
             } else {
               const remembered = styleBySceneKey.get(targetKey);
               if (remembered) {
@@ -1393,6 +1396,9 @@ export function createMainStageHost(
             else s.sceneIndex = Math.max(0, Math.min(s.sceneIndex, built.count - 1));
             if (nextStyle) {
               s.style = cloneJson(nextStyle);
+              s.baseStyle = cloneJson(nextStyle);
+              s.undoStack = [];
+              s.redoStack = [];
             }
           }
           if (s.canvas) mountCompiledOntoSurface(s);

@@ -171,6 +171,7 @@ import {
   selectActiveProject,
   selectActiveScope,
   selectActiveVariantCombo,
+  selectCanUndo,
   selectEntityRows,
   selectMultiSelectedItems,
   selectNodeDisplayLabel,
@@ -423,8 +424,7 @@ function RightPanelChat(props: RightPanelProps) {
   const activePcPath = useDotwork((s) => s.session.activePcPath);
   const selectedEntityCount = useDotwork((s) => s.selection.entityIds.length);
   const isMultiSelect = selectedEntityCount > 1;
-  const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
-  const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
+  const canUndoEdit = useDotwork(selectCanUndo);
   const selectedDisplayLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
 
   if (!project || !scope) return null;
@@ -639,7 +639,7 @@ function RightPanelChat(props: RightPanelProps) {
       onClearSelectedLayer={() => send({ type: 'ui/entitySelected', entityId: null })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
       onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
-      canUndoEdit={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
+      canUndoEdit={canUndoEdit}
       onUndoEdit={() => send({ type: 'ui/historyUndone' })}
       resolveBlobUrl={props.resolveBlobUrl}
       onAnswerPrompt={(entryId, promptId, answer) =>

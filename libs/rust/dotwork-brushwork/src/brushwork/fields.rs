@@ -524,17 +524,10 @@ pub(super) struct ProceduralCloud {
     pub(super) colour_idx: Vec<u16>,
 }
 
-pub(super) fn synthesize_procedural_cloud(
-    spec: &Map<String, Value>,
-    default_dots: usize,
-    parse_hex: fn(&str) -> [f32; 3],
-) -> Result<Option<ProceduralCloud>, String> {
-    let Some(shape) = spec.get("shape").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let shape_norm = shape.trim().to_ascii_lowercase();
-    if !matches!(
-        shape_norm.as_str(),
+/// Single-source predicate for procedural shapes synthesized natively in Rust (`brushwork-gpu`).
+pub(super) fn is_native_procedural_shape(shape: &str) -> bool {
+    matches!(
+        shape.trim().to_ascii_lowercase().as_str(),
         "circle"
             | "disc"
             | "orb"
@@ -558,7 +551,28 @@ pub(super) fn synthesize_procedural_cloud(
             | "ribbon"
             | "leaf"
             | "cloud"
-    ) {
+    )
+}
+
+/// Known procedural shapes supported only by `@dotwork/particle-shapes` (`brushwork-js`),
+/// distinct from invalid/typo shape names (which must fail closed at export time).
+pub(super) fn is_js_only_procedural_shape(shape: &str) -> bool {
+    matches!(
+        shape.trim().to_ascii_lowercase().as_str(),
+        "earth" | "maple" | "curve" | "surface"
+    )
+}
+
+pub(super) fn synthesize_procedural_cloud(
+    spec: &Map<String, Value>,
+    default_dots: usize,
+    parse_hex: fn(&str) -> [f32; 3],
+) -> Result<Option<ProceduralCloud>, String> {
+    let Some(shape) = spec.get("shape").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let shape_norm = shape.trim().to_ascii_lowercase();
+    if !is_native_procedural_shape(&shape_norm) {
         return Err(format!(
             "Unsupported procedural Brushwork shape `{shape}` in Rust runtime (bake complex formula/organic shapes to `.dwpt` at compile time or use a supported primitive)."
         ));
@@ -731,11 +745,12 @@ pub(super) fn synthesize_procedural_cloud(
                 )
             }
             "atom" => {
-                if i % 6 == 0 {
-                    // Dense central nucleus.
+                // Matches JS `described.js` `atom`: compact spherical nucleus + horizontal XZ orbital rings
+                // (individual rings are tilted/swung via per-part `swing`/`turn` transforms).
+                if i % 4 == 0 {
                     let down = 1.0 - 2.0 * r1;
                     let level = (1.0 - down * down).max(0.0).sqrt();
-                    let rad = 0.085 * r2.cbrt();
+                    let rad = 0.038 * r2.cbrt();
                     (
                         level * theta.cos() * rad,
                         down * rad,
@@ -745,18 +760,12 @@ pub(super) fn synthesize_procedural_cloud(
                         1.05_f32,
                     )
                 } else {
-                    // Three tilted orbital rings.
-                    let ring = (i % 3) as f32;
-                    let tilt = ring * (tau / 3.0);
                     let a = u * tau * 3.0;
-                    let rad = 0.40 + jitter * 0.03;
+                    let rad = 0.425 + jitter * 0.01;
                     let lx = rad * a.cos();
-                    let ly = (r2 - 0.5) * 0.025;
+                    let ly = (r2 - 0.5) * 0.008;
                     let lz = rad * a.sin();
-                    let (st, ct) = tilt.sin_cos();
-                    let rx = lx * ct - ly * st;
-                    let ry = lx * st + ly * ct;
-                    (rx, ry, lz, a + tilt, 175u8, 0.85_f32)
+                    (lx, ly, lz, a + std::f32::consts::FRAC_PI_2, 175u8, 0.85_f32)
                 }
             }
             "flock" => {
