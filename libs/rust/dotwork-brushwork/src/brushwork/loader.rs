@@ -1158,7 +1158,8 @@ pub(super) fn decode_hold_turn(val: Option<&Value>) -> Option<[f32; 9]> {
 }
 
 pub(super) fn parse_hex_color(hex: &str) -> [f32; 3] {
-    let clean = hex.trim().trim_start_matches('#');
+    let trimmed = hex.trim();
+    let clean = trimmed.strip_prefix('#').unwrap_or(trimmed);
     if clean.len() == 3 {
         if let Ok(val) = u16::from_str_radix(clean, 16) {
             let r = ((val >> 8) & 0xF) as f32 * 17.0 / 255.0;

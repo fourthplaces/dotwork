@@ -133,7 +133,12 @@ export function createBackplateDecoder(maxEntries = 48) {
   const cache = new Map<string, DecodedBackplatePixels>();
   return async function decodeBackplateUrl(url: string): Promise<DecodedBackplatePixels | null> {
     const cached = cache.get(url);
-    if (cached) return cached;
+    if (cached) {
+      // Refresh LRU recency order.
+      cache.delete(url);
+      cache.set(url, cached);
+      return cached;
+    }
     if (typeof fetch !== 'function' || typeof document === 'undefined') return null;
     try {
       const resp = await fetch(url);

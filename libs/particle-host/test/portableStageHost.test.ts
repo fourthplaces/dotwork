@@ -1495,9 +1495,11 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     // 3. applyPayload changing ONLY roleDefaults.accent (#ff0000 -> #0000ff), palette, or transparent MUST reload!
     host.send({ kind: 'applyPayload', payload: makeBook('#0000ff', '#0000ff') });
     await flushMicrotasks();
-    // 8-digit hex (#00dd6680) must be rejected fail-closed identically on host & Rust!
+    // 8-digit hex (#00dd6680) AND double-hash (##fff) must be rejected fail-closed identically on host & Rust!
     host.authoring?.setControl?.('role.accent', '#00dd6680');
     assert.deepEqual(drawnRgbs[drawnRgbs.length - 1], [0, 0, 255], '8-digit hex must be rejected fail-closed');
+    host.authoring?.setControl?.('role.accent', '##fff');
+    assert.deepEqual(drawnRgbs[drawnRgbs.length - 1], [0, 0, 255], 'double-hash ##fff must be rejected fail-closed');
     host.authoring?.setControl?.('role.accent', '#00dd66');
     const remapped = drawnRgbs[drawnRgbs.length - 1]!;
     assert.ok(
@@ -1528,6 +1530,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
         e: '#550000',
         f: '#660000',
         g: '#770000',
+        badArr: ['255', 0, 0],
         '\uff00': [0, 0, 255],
         '\u{1f600}': '#00ff00',
       },
@@ -1539,13 +1542,15 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     } as unknown as BookDocument;
     host.send({ kind: 'setDocument', document: nineRoleBook, sceneIndex: 0 });
     await flushMicrotasks();
-    // Apply 9 overrides in reverse order so insertion order differs from UTF-8 scalar order!
+    // Apply 10 overrides in reverse order so insertion order differs from UTF-8 scalar order!
+    // `badArr` has non-numeric `['255', 0, 0]` so it MUST be ignored and NOT consume one of the 8 slots!
+    host.authoring?.setControl?.('role.badArr', '#ffffff');
     host.authoring?.setControl?.('role.\u{1f600}', '#ffffff');
     host.authoring?.setControl?.('role.\uff00', '#ff00ff');
     for (const r of ['g', 'f', 'e', 'd', 'c', 'b', 'a']) {
       host.authoring?.setControl?.(`role.${r}`, '#123456');
     }
-    // `\uff00` ([0, 0, 255] array anchor) is 8th in UTF-8 scalar order -> MUST remap blue dot to magenta!
+    // `\uff00` ([0, 0, 255] array anchor) is 8th valid role in UTF-8 scalar order -> MUST remap blue dot to magenta!
     const eighthRgb = drawnRgbs[drawnRgbs.length - 1]!;
     assert.ok(
       eighthRgb[0] > 180 && eighthRgb[2] > 180 && eighthRgb[1] < 80,
@@ -1714,5 +1719,247 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     host.dispose();
     assert.equal(sessions[0]!.disposed, true);
     assert.equal(sessions[2]!.disposed, true);
+  });
+
+  it('isolates previews across selectCanvas/addCanvas/removeCanvas/resetSim, isolates per-slot state transitions, aborts cleanly on fatal loadBook, and recovers native GPU across 6->7->6 boards and same-signature applyPayload', async () => {
+    interface SessionRec {
+      id: number;
+      canvas: HTMLCanvasElement;
+      disposed: boolean;
+      lastGrain: number;
+      lastRgb: [number, number, number] | null;
+      lastDrawCount: number;
+    }
+    const sessions: SessionRec[] = [];
+    let nextSessionId = 1;
+    let failNextDrawSessionId: number | null = null;
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      const canvas = createFreshCanvas();
+      const rec: SessionRec = {
+        id: nextSessionId++,
+        canvas,
+        disposed: false,
+        lastGrain: -1,
+        lastRgb: null,
+        lastDrawCount: 0,
+      };
+      sessions.push(rec);
+      return {
+        backend: 'webgpu',
+        canvas,
+        draw(_w, _h, frame) {
+          if (failNextDrawSessionId === rec.id) {
+            failNextDrawSessionId = null;
+            throw new Error('simulated transient GPU draw failure');
+          }
+          rec.lastDrawCount += 1;
+          const p = new Float32Array(
+            frame.paramsUniformBytes.buffer.slice(
+              frame.paramsUniformBytes.byteOffset,
+              frame.paramsUniformBytes.byteOffset + frame.paramsUniformBytes.byteLength,
+            ),
+          );
+          rec.lastGrain = p[9]!;
+          if (frame.instanceCount > 0) {
+            const off = 24;
+            rec.lastRgb = [
+              frame.instanceBytes[off]!,
+              frame.instanceBytes[off + 1]!,
+              frame.instanceBytes[off + 2]!,
+            ];
+          }
+        },
+        dispose() {
+          rec.disposed = true;
+        },
+      };
+    });
+
+    const makeRoleTwoSceneBook = (): BookDocument =>
+      ({
+        name: 'MultiBoard Guard Book',
+        roleDefaults: { accent: '#ff0000' },
+        paintings: {
+          redDot: { width: 100, height: 100, palette: ['#ff0000'], x: [50], y: [50], c: [0] },
+        },
+        entities: {
+          orb: { forms: { main: { painting: 'redDot' } } },
+        },
+        scenes: [
+          { name: 'Scene A', holds: { orb: { at: [0, 0], size: 0.5 } } },
+          { name: 'Scene B', holds: { orb: { at: [0.2, 0], size: 0.5 } } },
+        ],
+      }) as unknown as BookDocument;
+
+    const plugin = createBrushworkEnginePlugin();
+    plugin.configureRuntime({
+      portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+    });
+    const host = plugin.createHost({
+      surfaceId: 'main',
+      initialPayload: makeRoleTwoSceneBook(),
+    } as unknown as Parameters<typeof plugin.createHost>[0]);
+    const facts: RendererFact[] = [];
+    host.subscribe((f) => facts.push(f));
+    host.authoring?.attachSurfaceElement?.('main', createMockContainer() as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
+    await flushMicrotasks();
+
+    const getMode = () =>
+      (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode();
+    const getBoardCanvases = () => {
+      const last = [...facts].reverse().find((f) => f.kind === 'boardSynced');
+      assert.ok(last && last.kind === 'boardSynced');
+      return last.canvases;
+    };
+
+    assert.equal(getMode(), 'rust-wasm-gpu');
+    assert.deepEqual(sessions[0]!.lastRgb, [255, 0, 0]);
+
+    // 1. P1-1a: Preview role override on Board A -> select Board B -> add Board C -> ZERO role preview leak onto A or C!
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    const boardsAB = getBoardCanvases();
+    assert.equal(boardsAB.length, 2);
+    host.authoring?.selectCanvas?.(boardsAB[0]!.id);
+    host.authoring?.previewControl?.('role.accent', '#00ff00');
+    assert.ok(sessions[0]!.lastRgb![1] > 180, 'Board A should show green role preview while active');
+
+    host.authoring?.selectCanvas?.(boardsAB[1]!.id);
+    assert.deepEqual(sessions[0]!.lastRgb, [255, 0, 0], 'selectCanvas must clear role preview on previously active Board A');
+
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    assert.equal(sessions.length, 3);
+    assert.deepEqual(sessions[2]!.lastRgb, [255, 0, 0], 'newly spawned Board C must NOT inherit stale global role preview from Board A');
+
+    // 2. P1-1b: Preview style on active variant Board C -> remove Board C -> undo() on surviving canonical Board A
+    //    must NOT apply deleted Board C's ephemeralPreviewBaseline (0.72) to Board A (0.25)!
+    const boardsABC = getBoardCanvases();
+    host.authoring?.selectCanvas?.(boardsABC[0]!.id);
+    host.authoring?.setControl?.('style.grain', 0.25);
+    host.authoring?.saveCurrentVariant?.('VariantC');
+    const varAuth = [...facts].reverse().find((f) => f.kind === 'authoringSynced');
+    assert.ok(varAuth && varAuth.kind === 'authoringSynced');
+    const varC = varAuth.authoring.variants.find((v) => v.label === 'VariantC');
+    assert.ok(varC);
+    host.send({ kind: 'setVariants', variants: {} });
+    assert.ok(Math.abs(sessions[0]!.lastGrain - 0.25) < 1e-3);
+
+    host.authoring?.selectCanvas?.(boardsABC[2]!.id);
+    host.send({ kind: 'setVariants', variants: { [varC.id]: true } });
+    host.authoring?.setControl?.('style.grain', 0.72);
+    assert.ok(Math.abs(sessions[0]!.lastGrain - 0.25) < 1e-3, 'Board A canonical grain must stay 0.25');
+    assert.ok(Math.abs(sessions[2]!.lastGrain - 0.72) < 1e-3, 'Board C variant grain must be 0.72');
+    host.authoring?.previewControl?.('style.grain', 0.91);
+    assert.ok(Math.abs(sessions[2]!.lastGrain - 0.91) < 1e-3);
+
+    host.authoring?.removeCanvas?.(boardsABC[2]!.id);
+    // Board A is now active; undo() must NOT apply deleted Board C's ephemeralPreviewBaseline (0.72) to Board A!
+    host.authoring?.undo?.();
+    assert.ok(
+      Math.abs(sessions[0]!.lastGrain - 0.25) < 1e-3,
+      `undo after removing previewing Board C must leave Board A grain at 0.25, got ${sessions[0]!.lastGrain}`,
+    );
+
+    // 3. P1-1c: Preview role on Board A -> resetSim -> host preview map cleared so subsequent addCanvas has zero leak!
+    host.authoring?.previewControl?.('role.accent', '#0000ff');
+    assert.ok(sessions[0]!.lastRgb![2] > 180);
+    host.send({ kind: 'resetSim' });
+    assert.deepEqual(sessions[0]!.lastRgb, [255, 0, 0], 'resetSim must clear active role preview');
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    assert.deepEqual(
+      sessions[sessions.length - 1]!.lastRgb,
+      [255, 0, 0],
+      'resetSim must clear host previewRoleOverrides so future boards do not replay it',
+    );
+    // Remove extra board so we have 2 boards (A on scene 0, B on scene 1)
+    const boardsNow = getBoardCanvases();
+    host.authoring?.removeCanvas?.(boardsNow[boardsNow.length - 1]!.id);
+
+    // 4. P2-2: Per-slot state-scoped transition isolation (Board A scene 0 vs Board B scene 1)
+    const pairBoards = getBoardCanvases();
+    host.authoring?.selectCanvas?.(pairBoards[1]!.id);
+    host.send({ kind: 'goToScene', sceneIndex: 1 });
+    host.authoring?.setControl?.('particle.transition.scope', 'state');
+    host.authoring?.setControl?.('particle.transition.kind', 'river');
+    // Switch to Board A (scene 0), set state-scoped wind; Board B's state-scoped transition must stay untouched!
+    host.authoring?.selectCanvas?.(pairBoards[0]!.id);
+    host.authoring?.setControl?.('particle.transition.scope', 'state');
+    host.authoring?.setControl?.('particle.transition.kind', 'wind');
+    assert.equal(getMode(), 'rust-wasm-gpu');
+    // Switching back to Board B must still report its own 'river' transition!
+    host.authoring?.selectCanvas?.(pairBoards[1]!.id);
+    const boardBInsp = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
+    assert.ok(boardBInsp && boardBInsp.kind === 'inspectorUpdated');
+    const bTransKind = boardBInsp.sections
+      .flatMap((s) => s.controls)
+      .find((c) => c.id === 'particle.transition.kind');
+    assert.ok(bTransKind && 'value' in bTransKind);
+    assert.equal(bTransKind.value, 'river', 'editing scene 0 state transition must NOT overwrite scene 1');
+
+    // 5. P2-3a: 6 -> 7 board fallback -> remove 7th board -> automatic recovery to rust-wasm-gpu!
+    // Currently 2 boards; add 4 more to reach 6 (all still native!)
+    for (let i = 0; i < 4; i++) {
+      host.authoring?.addCanvas?.();
+      await flushMicrotasks();
+    }
+    assert.equal(getBoardCanvases().length, 6);
+    assert.equal(getMode(), 'rust-wasm-gpu', '6 boards must remain 100% native on rust-wasm-gpu');
+
+    // Adding a 7th board triggers graceful boardLimit fallback to js-fallback!
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(getBoardCanvases().length, 7);
+    assert.equal(getMode(), 'js-fallback', '7th board must fall back cleanly to js-fallback');
+
+    // Removing the 7th board drops back to 6 -> MUST automatically recover rust-wasm-gpu!
+    const sevenBoards = getBoardCanvases();
+    host.authoring?.removeCanvas?.(sevenBoards[sevenBoards.length - 1]!.id);
+    await flushMicrotasks();
+    assert.equal(getBoardCanvases().length, 6);
+    assert.equal(getMode(), 'rust-wasm-gpu', 'removing 7th board back to 6 must auto-recover rust-wasm-gpu');
+
+    // Trim back to 2 boards for transient fatal + same-signature applyPayload recovery check!
+    for (const b of getBoardCanvases().slice(2)) {
+      host.authoring?.removeCanvas?.(b.id);
+    }
+    assert.equal(getBoardCanvases().length, 2);
+    assert.equal(getMode(), 'rust-wasm-gpu');
+
+    // 6. P1-2 + P2-3b: Transient fatal error on active session tears down cleanly (zero zombie sessions)
+    //    AND same-signature applyPayload with new book identity recovers rust-wasm-gpu!
+    const activeSessionsBefore = sessions.filter((s) => !s.disposed);
+    assert.equal(activeSessionsBefore.length, 2);
+    failNextDrawSessionId = activeSessionsBefore[0]!.id;
+    host.authoring?.selectCanvas?.(getBoardCanvases()[0]!.id);
+    host.authoring?.setControl?.('style.grain', 0.33);
+    await flushMicrotasks();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(getMode(), 'js-fallback', 'transient draw error must fall back cleanly to js-fallback');
+    assert.equal(
+      sessions.filter((s) => !s.disposed).length,
+      0,
+      'transient fatal fallback must leave ZERO zombie native GPU sessions',
+    );
+
+    // Same-signature applyPayload (fresh book object, identical content) MUST recover rust-wasm-gpu!
+    host.send({ kind: 'applyPayload', payload: makeRoleTwoSceneBook() });
+    await flushMicrotasks();
+    assert.equal(
+      getMode(),
+      'rust-wasm-gpu',
+      'same-signature applyPayload with fresh book object must recover rust-wasm-gpu after transient fallback',
+    );
+    assert.equal(
+      sessions.filter((s) => !s.disposed).length,
+      2,
+      'recovered native mode must create exactly one GPU session per surviving board',
+    );
+
+    host.dispose();
+    assert.equal(sessions.filter((s) => !s.disposed).length, 0);
   });
 });

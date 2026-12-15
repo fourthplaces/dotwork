@@ -1830,7 +1830,10 @@ fn native_role_color_remapping_preserves_shading_and_preview_orthogonality() {
 
     // Transactional preview role override overlays durable override cleanly, rejects bad hex atomically!
     assert!(eng.apply_preview_patch(&serde_json::json!({ "roles": { "accent": "not-a-color" } })).is_err());
-    assert_eq!(sample_rgbs(&mut eng), durable, "failed preview patch must leave durable role remap untouched");
+    assert!(eng.apply_preview_patch(&serde_json::json!({ "roles": { "accent": "##fff" } })).is_err());
+    assert!(eng.set_role_override("accent", Some("##fff")).is_err());
+    assert!(eng.set_role_override("accent", Some("#00dd6680")).is_err());
+    assert_eq!(sample_rgbs(&mut eng), durable, "failed preview/role patch must leave durable role remap untouched");
 
     eng.apply_preview_patch(&serde_json::json!({ "roles": { "accent": "#cc22ff" }, "replace": true })).unwrap();
     let previewed = sample_rgbs(&mut eng);
