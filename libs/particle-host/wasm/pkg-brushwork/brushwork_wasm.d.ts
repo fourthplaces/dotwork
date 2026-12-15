@@ -6,8 +6,17 @@ export class WasmBrushworkEngine {
     [Symbol.dispose](): void;
     activeSceneIndex(): number;
     activeSceneName(): string;
+    /**
+     * Transactionally applies a live preview patch (entity placement/visibility/brush/dots +
+     * concrete surface look knobs) without rebuilding the engine.
+     */
+    applyPreviewPatchJson(patch_json: string): void;
     clearAllEntityOverrides(): void;
     clearEntityOverride(id: string): boolean;
+    /**
+     * Atomically restores authored `.pc` look & entity placements, clearing all live preview overrides.
+     */
+    clearPreviewPatch(): void;
     entityBoundsJson(): string;
     entityIdsJson(): string;
     /**
@@ -71,8 +80,10 @@ export interface InitOutput {
     readonly __wbg_wasmbrushworkengine_free: (a: number, b: number) => void;
     readonly wasmbrushworkengine_activeSceneIndex: (a: number) => number;
     readonly wasmbrushworkengine_activeSceneName: (a: number) => [number, number];
+    readonly wasmbrushworkengine_applyPreviewPatchJson: (a: number, b: number, c: number) => [number, number];
     readonly wasmbrushworkengine_clearAllEntityOverrides: (a: number) => void;
     readonly wasmbrushworkengine_clearEntityOverride: (a: number, b: number, c: number) => number;
+    readonly wasmbrushworkengine_clearPreviewPatch: (a: number) => void;
     readonly wasmbrushworkengine_entityBoundsJson: (a: number) => [number, number];
     readonly wasmbrushworkengine_entityIdsJson: (a: number) => [number, number];
     readonly wasmbrushworkengine_entityRangesJson: (a: number) => [number, number];
@@ -104,9 +115,9 @@ export interface InitOutput {
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __externref_table_dealloc: (a: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __externref_drop_slice: (a: number, b: number) => void;
-    readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

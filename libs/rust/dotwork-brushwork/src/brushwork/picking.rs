@@ -2,12 +2,15 @@
 
 use std::f32::consts::PI;
 
+use serde_json::Value;
+
+use super::looks::{resolve_preview_look_overlay, BaseBookLook};
 use super::passage::Choice;
 use super::transition::TransitionSettings;
 use super::{
-    depth_radius, mix, smoothstep, BrushworkEngine, BrushworkEntityBounds, BrushworkEntityOverride,
-    BrushworkEntityRange, BRUSHWORK_INSTANCE_STRIDE_BYTES, BRUSHWORK_MAX_PICK_TOLERANCE_PX,
-    BRUSHWORK_PARAMS_F32_COUNT,
+    depth_radius, mix, pack_params_full, smoothstep, BrushworkEngine, BrushworkEntityBounds,
+    BrushworkEntityOverride, BrushworkEntityRange, BRUSHWORK_INSTANCE_STRIDE_BYTES,
+    BRUSHWORK_MAX_PICK_TOLERANCE_PX, BRUSHWORK_PARAMS_F32_COUNT,
 };
 
 impl BrushworkEngine {
@@ -170,6 +173,10 @@ impl BrushworkEngine {
             offset_x: if offset_x.is_finite() { offset_x } else { 0.0 },
             offset_y: if offset_y.is_finite() { offset_y } else { 0.0 },
             rotation_rad: before.rotation_rad,
+            depth_offset: before.depth_offset,
+            visible: before.visible,
+            brush_override: before.brush_override,
+            dots_override: before.dots_override,
         };
         self.entity_overrides[entity_index] = next;
         if next != before {
@@ -208,6 +215,10 @@ impl BrushworkEngine {
             offset_x: if offset_x.is_finite() { offset_x } else { 0.0 },
             offset_y: if offset_y.is_finite() { offset_y } else { 0.0 },
             rotation_rad: if rotation_rad.is_finite() { rotation_rad } else { 0.0 },
+            depth_offset: before.depth_offset,
+            visible: before.visible,
+            brush_override: before.brush_override,
+            dots_override: before.dots_override,
         };
         self.entity_overrides[entity_index] = next;
         if next != before {
@@ -288,6 +299,169 @@ impl BrushworkEngine {
         for idx in 0..self.entity_overrides.len() {
             self.clear_entity_override(idx);
         }
+    }
+
+    fn apply_base_look(&mut self, look: BaseBookLook) {
+        self.default_ground = look.ground_rgb;
+        self.paint_style_params = look.paint_style_params;
+        self.depth_params = look.depth_params;
+        self.glow = look.glow;
+        self.look_wide_by = look.wide_by;
+        self.look_strength = look.strength;
+        self.look_vary = look.vary;
+        let scene_ground = self
+            .scenes
+            .get(self.active_scene_index)
+            .and_then(|s| s.ground_rgb)
+            .unwrap_or(self.default_ground);
+        self.params_f32 = pack_params_full(
+            scene_ground,
+            self.depth_params,
+            self.glow,
+            &self.paint_style_params,
+        );
+    }
+
+    /// Transactionally applies a live Studio preview patch (entity placement/visibility/brush/dots
+    /// overrides + live paint-surface look knobs) with **all-or-nothing** validation and zero
+    /// engine rebuilds.
+    ///
+    /// Supported patch shape:
+    /// - `replace`: optional bool (default `true` — clears unmentioned entity overrides)
+    /// - `look`: optional object of concrete native surface knobs (overlaid onto authored look),
+    ///   or `null` to restore authored look
+    /// - `entities`: optional map `{ "<entityId>": { offsetX, offsetY, scaleMul, alphaMul,
+    ///   rotationRad, depthOffset, visible, brush, dots } }`
+    ///
+    /// On any validation error (unknown entity ID, invalid key, non-finite number, bad type),
+    /// returns `Err(...)` leaving the engine completely unchanged.
+    pub fn apply_preview_patch(&mut self, patch: &Value) -> Result<(), String> {
+        let Some(obj) = patch.as_object() else {
+            return Err("preview patch must be a JSON object".to_string());
+        };
+        for k in obj.keys() {
+            if !matches!(k.as_str(), "look" | "entities" | "replace") {
+                return Err(format!("unknown preview patch key \"{k}\""));
+            }
+        }
+        let replace = match obj.get("replace") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("preview patch \"replace\" must be a boolean".to_string()),
+        };
+
+        // 1. Validate `look` overlay completely before mutating state.
+        let next_look: Option<BaseBookLook> = match obj.get("look") {
+            None => None,
+            Some(Value::Null) => Some(self.authored_look),
+            Some(Value::Object(look_map)) => {
+                Some(resolve_preview_look_overlay(self.authored_look, look_map)?)
+            }
+            Some(_) => {
+                return Err("preview patch \"look\" must be an object or null".to_string());
+            }
+        };
+
+        // 2. Validate `entities` overrides completely before mutating state.
+        let mut parsed_entities: Vec<(usize, BrushworkEntityOverride)> = Vec::new();
+        if let Some(ent_val) = obj.get("entities").filter(|v| !v.is_null()) {
+            let Some(ent_map) = ent_val.as_object() else {
+                return Err("preview patch \"entities\" must be an object".to_string());
+            };
+            parsed_entities.reserve(ent_map.len());
+            for (eid, ev) in ent_map {
+                let Some(idx) = self.entity_index_of(eid) else {
+                    return Err(format!("preview patch references unknown entity \"{eid}\""));
+                };
+                if ev.is_null() {
+                    parsed_entities.push((idx, BrushworkEntityOverride::default()));
+                    continue;
+                }
+                let Some(eobj) = ev.as_object() else {
+                    return Err(format!("preview patch for entity \"{eid}\" must be an object or null"));
+                };
+                let mut next = if replace {
+                    BrushworkEntityOverride::default()
+                } else {
+                    self.entity_overrides[idx]
+                };
+                next.active = true;
+                for (k, v) in eobj {
+                    if v.is_null() {
+                        match k.as_str() {
+                            "visible" => next.visible = None,
+                            "brush" => next.brush_override = None,
+                            "dots" => next.dots_override = None,
+                            "offsetX" => next.offset_x = 0.0,
+                            "offsetY" => next.offset_y = 0.0,
+                            "scaleMul" => next.scale_mul = 1.0,
+                            "alphaMul" => next.alpha_mul = 1.0,
+                            "rotationRad" => next.rotation_rad = 0.0,
+                            "depthOffset" => next.depth_offset = 0.0,
+                            _ => return Err(format!("unknown entity preview key \"{k}\" on \"{eid}\"")),
+                        }
+                        continue;
+                    }
+                    let req_f32 = |field: &str| -> Result<f32, String> {
+                        v.as_f64()
+                            .filter(|n| n.is_finite())
+                            .map(|n| n as f32)
+                            .ok_or_else(|| format!("entity \"{eid}\" preview \"{field}\" must be a finite number"))
+                    };
+                    match k.as_str() {
+                        "offsetX" => next.offset_x = req_f32("offsetX")?,
+                        "offsetY" => next.offset_y = req_f32("offsetY")?,
+                        "scaleMul" => next.scale_mul = req_f32("scaleMul")?.clamp(0.05, 8.0),
+                        "alphaMul" => next.alpha_mul = req_f32("alphaMul")?.clamp(0.0, 2.0),
+                        "rotationRad" => next.rotation_rad = req_f32("rotationRad")?,
+                        "depthOffset" => next.depth_offset = req_f32("depthOffset")?,
+                        "visible" => {
+                            let b = v.as_bool().ok_or_else(|| {
+                                format!("entity \"{eid}\" preview \"visible\" must be a boolean")
+                            })?;
+                            next.visible = Some(b);
+                        }
+                        "brush" => next.brush_override = Some(req_f32("brush")?.clamp(0.0, 2.0)),
+                        "dots" => {
+                            let n = v.as_f64().filter(|f| f.is_finite() && *f >= 1.0).ok_or_else(|| {
+                                format!("entity \"{eid}\" preview \"dots\" must be a positive finite number")
+                            })?;
+                            next.dots_override = Some(n.round() as usize);
+                        }
+                        _ => return Err(format!("unknown entity preview key \"{k}\" on \"{eid}\"")),
+                    }
+                }
+                parsed_entities.push((idx, next));
+            }
+        }
+
+        // 3. Commit atomically (zero partial failures possible below this point).
+        if let Some(look) = next_look {
+            self.apply_base_look(look);
+        }
+        if obj.contains_key("entities") {
+            let mut next_table = if replace {
+                vec![BrushworkEntityOverride::default(); self.entity_overrides.len()]
+            } else {
+                self.entity_overrides.clone()
+            };
+            for (idx, ov) in parsed_entities {
+                next_table[idx] = ov;
+            }
+            for idx in 0..self.entity_overrides.len() {
+                if self.entity_overrides[idx] != next_table[idx] {
+                    self.entity_overrides[idx] = next_table[idx];
+                    self.forget_entity_trails(idx);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Atomically clears all live preview look & entity overrides, restoring exact authored `.pc` state.
+    pub fn clear_preview_patch(&mut self) {
+        self.apply_base_look(self.authored_look);
+        self.clear_all_entity_overrides();
     }
 
     /// Forgets the previous stroke places of every form of `entity_index` (slots are per entity).

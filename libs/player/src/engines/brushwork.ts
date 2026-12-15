@@ -35,6 +35,7 @@ import {
   openPortableSession,
   PortableClockStepper,
   portablePlaneCoverage,
+  shouldUsePortableBrushwork,
   withoutPaintedPlaneDuplicates,
 } from './brushworkPlayback.ts';
 import type { CreateEngine, Engine, EngineContext, EngineSession, FrameSize } from './types.ts';
@@ -120,12 +121,14 @@ async function loadDwptAssetMap(ctx: EngineContext, book: Record<string, unknown
 export const createEngine: CreateEngine = async (ctx) => {
   const rawBook = bookFromRecipe(ctx.bundle);
   const pg = portableGpuOf(ctx.bundle);
-  if (pg && rawBook && typeof rawBook.entities === 'object' && typeof WebAssembly !== 'undefined') {
-    // The portable renderer draws no plane images: a visible plane with no painted hold standing in
-    // for it in every scene would silently vanish there, so such a book stays on the JS host.
-    const planes = portablePlaneCoverage(rawBook, (key) => Boolean(ctx.loaded.assets[key]));
+  if (
+    pg &&
+    rawBook &&
+    typeof WebAssembly !== 'undefined' &&
+    shouldUsePortableBrushwork(ctx.bundle, rawBook, (key) => Boolean(ctx.loaded.assets[key]))
+  ) {
     // A renderer that cannot load leaves the book on the JS host (warned), as before it existed.
-    if (planes.ok && (await loadPortableRenderer(() => loadBrushworkWasm(), ctx.signal))) {
+    if (await loadPortableRenderer(() => loadBrushworkWasm(), ctx.signal)) {
       return createPortableEngine(ctx, rawBook, pg);
     }
   }

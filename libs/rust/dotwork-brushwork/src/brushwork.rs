@@ -186,6 +186,10 @@ struct BrushworkEntityOverride {
     offset_x: f32,
     offset_y: f32,
     rotation_rad: f32,
+    depth_offset: f32,
+    visible: Option<bool>,
+    brush_override: Option<f32>,
+    dots_override: Option<usize>,
 }
 
 impl Default for BrushworkEntityOverride {
@@ -197,6 +201,10 @@ impl Default for BrushworkEntityOverride {
             offset_x: 0.0,
             offset_y: 0.0,
             rotation_rad: 0.0,
+            depth_offset: 0.0,
+            visible: None,
+            brush_override: None,
+            dots_override: None,
         }
     }
 }
@@ -307,6 +315,8 @@ pub struct BrushworkEngine {
     scratch_live_pos: Vec<[f32; 3]>,
     scratch_thread_anchors: Vec<[f32; 3]>,
 
+    /// Immutable authored baseline look captured at load time for instant `clear_preview_patch`.
+    authored_look: looks::BaseBookLook,
     /// Optional declarative `PaintStyle` uniform tail (`params_f32[8..24]`).
     paint_style_params: [f32; 16],
     /// Resolved depth attenuation `[darker, smaller, dark_from, dark_over]` (`params_f32[3..7]`).
@@ -715,7 +725,7 @@ impl BrushworkEngine {
             let ov = self.entity_overrides[e_idx];
             let lx = base_x + sw[0] + if ov.active { ov.offset_x } else { 0.0 };
             let ly = base_y + sw[1] + if ov.active { ov.offset_y } else { 0.0 };
-            let ld = base_d + sw[2];
+            let ld = base_d + sw[2] + if ov.active { ov.depth_offset } else { 0.0 };
             self.scratch_eff_depth[e_idx] = ld;
             self.scratch_live_pos[e_idx] = [lx, ly, ld];
         }
@@ -832,21 +842,27 @@ impl BrushworkEngine {
                 }
                 (None, None) => 0.0,
             };
-            let ov_alpha = if self.entity_overrides[e_idx].active {
-                self.entity_overrides[e_idx].alpha_mul
-            } else {
-                1.0
-            };
-            if vis_alpha * ov_alpha <= 0.008 {
+            let ov = self.entity_overrides[e_idx];
+            if ov.active && ov.visible == Some(false) {
                 continue;
             }
+            let effective_vis_alpha = if ov.active && ov.visible == Some(true) && vis_alpha <= 0.008 {
+                1.0
+            } else {
+                vis_alpha
+            };
+            let ov_alpha = if ov.active { ov.alpha_mul } else { 1.0 };
+            if effective_vis_alpha * ov_alpha <= 0.008 {
+                continue;
+            }
+            let ov_dots = if ov.active { ov.dots_override } else { None };
             let demand = if let (true, Some(a), Some(b)) = (paired_route, ha, hb) {
                 if self.distinct_paintings(e_idx, &a, &b) {
                     let mut sum = 0usize;
                     for (h, f) in [(a, a.form_idx), (b, b.form_idx)] {
                         if let Some(p_idx) = self.entities[e_idx].forms[f].painting_idx {
                             let c = self.paintings[p_idx].count;
-                            sum += h.dots_override.map_or(c, |cap| cap.min(c));
+                            sum += ov_dots.or(h.dots_override).map_or(c, |cap| cap.min(c));
                         }
                     }
                     sum
@@ -856,7 +872,7 @@ impl BrushworkEngine {
                         .painting_idx
                         .map(|p| {
                             let c = self.paintings[p].count;
-                            chosen.dots_override.map_or(c, |cap| cap.min(c))
+                            ov_dots.or(chosen.dots_override).map_or(c, |cap| cap.min(c))
                         })
                         .or_else(|| self.entities[e_idx].forms[chosen.form_idx].thread.as_ref().map(|th| th.dot_count))
                         .unwrap_or(0)
@@ -869,7 +885,7 @@ impl BrushworkEngine {
                             .painting_idx
                             .map(|p| {
                                 let c = self.paintings[p].count;
-                                h.dots_override.map_or(c, |cap| cap.min(c))
+                                ov_dots.or(h.dots_override).map_or(c, |cap| cap.min(c))
                             })
                             .or_else(|| self.entities[e_idx].forms[h.form_idx].thread.as_ref().map(|th| th.dot_count))
                     })
@@ -1070,6 +1086,9 @@ impl BrushworkEngine {
                     hops += 1;
                     let pov = self.entity_overrides[pid];
                     if pov.active {
+                        if pov.visible == Some(false) {
+                            presence = 0.0;
+                        }
                         if let Some(ph) = active_scene_holds.iter().find(|h| h.entity_idx == pid) {
                             at_x = ph.at_x + pov.offset_x + (at_x - ph.at_x) * pov.scale_mul;
                             at_y = ph.at_y + pov.offset_y + (at_y - ph.at_y) * pov.scale_mul;
@@ -1078,6 +1097,7 @@ impl BrushworkEngine {
                             at_y += pov.offset_y;
                         }
                         size *= pov.scale_mul;
+                        depth += pov.depth_offset;
                         presence = (presence * pov.alpha_mul).clamp(0.0, 1.0);
                     }
                     match active_scene_holds
@@ -1092,10 +1112,16 @@ impl BrushworkEngine {
             }
             let ov = self.entity_overrides[e_idx];
             if ov.active {
+                if ov.visible == Some(false) {
+                    presence = 0.0;
+                } else if ov.visible == Some(true) && presence <= 0.008 {
+                    presence = 1.0;
+                }
                 size *= ov.scale_mul;
                 presence = (presence * ov.alpha_mul).clamp(0.0, 1.0);
                 at_x += ov.offset_x;
                 at_y += ov.offset_y;
+                depth += ov.depth_offset;
             }
 
             // Hold effects (`move`, `duration`, `returns: true`): the whole thing glides to and fro
@@ -1308,7 +1334,12 @@ impl BrushworkEngine {
             let had_prev = prev_slot.valid_len == sampled_count;
             let flight_frame = prev_slot.flight.begin(sampled_count, eff_stride, time, scene_float);
 
-            let eff_brush = match (ha, hb) {
+            let eff_brush = if ov.active {
+                ov.brush_override
+            } else {
+                None
+            }
+            .unwrap_or_else(|| match (ha, hb) {
                 (Some(a), Some(b)) if paired => {
                     (if pass == 0 { a.brush_override } else { b.brush_override })
                         .unwrap_or(form.brush_scale)
@@ -1321,7 +1352,7 @@ impl BrushworkEngine {
                 (Some(a), None) => a.brush_override.unwrap_or(form.brush_scale),
                 (None, Some(b)) => b.brush_override.unwrap_or(form.brush_scale),
                 (None, None) => form.brush_scale,
-            };
+            });
             let dot_radius_base = base_radius
                 * self.look_wide_by
                 * (0.85 + eff_brush * 1.15).clamp(0.85, 2.4)

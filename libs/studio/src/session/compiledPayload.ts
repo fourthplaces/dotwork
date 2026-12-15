@@ -9,6 +9,8 @@ export type CompiledPcPayloadResult = {
   payload: unknown;
   diagnostics?: unknown[];
   mountedArtifacts?: Record<string, CompiledMountArtifact>;
+  /** Optional compiled `portableGpu` pass specs emitted by the server for GPU engines. */
+  portableGpu?: unknown;
 };
 
 export type ApplyCompiledPayloadOptions = {
@@ -73,6 +75,11 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
         attachPcPathToPayload,
         syncHoldTransformRoute,
       } = opts;
+
+      if (compiled.portableGpu !== undefined) {
+        (plugin as { configureRuntime?: (cfg: Record<string, unknown>) => void } | null | undefined)
+          ?.configureRuntime?.({ portableGpu: compiled.portableGpu });
+      }
 
       if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
         host?.send({

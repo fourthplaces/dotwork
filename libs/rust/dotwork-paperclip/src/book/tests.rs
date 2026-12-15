@@ -241,4 +241,34 @@ public component BadHold {
     let bh_loader = MemoryFileLoader::default().with_file("bad.pc", bad_hold_src);
     let bh_graph = PcGraph::load("bad.pc", &bh_loader).expect("parse bad hold");
     assert!(lower_book(&bh_graph, None).is_err(), "unknown Hold must fail lowering");
+
+    // Unknown `Hold` carrying an `override` block must STILL fail closed (never bypass via structural override).
+    let bad_hold_ov_src = r##"
+target dotwork/brushwork
+public component BadHoldOv {
+  render Book(title: "BadOv") {
+    Scene s1 {
+      Hold nonexistent(at: [0.5, 0.5], size: 0.3) {
+        override body { style { alpha: 0.5 } }
+      }
+    }
+  }
+}
+"##;
+    let bhov_loader = MemoryFileLoader::default().with_file("bad_ov.pc", bad_hold_ov_src);
+    let bhov_graph = PcGraph::load("bad_ov.pc", &bhov_loader).expect("parse bad hold ov");
+    assert!(lower_book(&bhov_graph, None).is_err(), "unknown Hold with override must fail lowering");
+
+    // `book_to_pc` round-trips root `transparent: true` as a `Book(...)` arg (never `book.look.transparent`).
+    let mut tr_book = a5_book.clone();
+    tr_book.unknown.insert("transparent".to_string(), serde_json::json!(true));
+    let emitted_pc = paperclip::serialize_document(&super::book_to_pc(&tr_book));
+    let rt_loader = MemoryFileLoader::default().with_file("rt.pc", emitted_pc);
+    let rt_graph = PcGraph::load("rt.pc", &rt_loader).expect("parse emitted pc");
+    let rt_book = lower_book(&rt_graph, None).expect("re-lower emitted pc");
+    assert_eq!(rt_book.unknown.get("transparent"), Some(&serde_json::json!(true)));
+    assert!(
+        rt_book.unknown.get("look").and_then(|v| v.get("transparent")).is_none(),
+        "transparent must stay on book root, not book.look"
+    );
 }

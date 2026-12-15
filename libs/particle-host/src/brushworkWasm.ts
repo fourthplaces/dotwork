@@ -47,6 +47,11 @@ export function loadBrushworkWasm(moduleOrUrl?: Parameters<typeof initBrushworkW
   return initPromise;
 }
 
+/** Returns true once `pkg-brushwork` WASM has been initialized in this runtime context. */
+export function isBrushworkWasmReady(): boolean {
+  return initialized;
+}
+
 /** Synchronously initializes `pkg-brushwork` WASM from preloaded bytes (e.g. Node tests / inline embeds). */
 export function initBrushworkWasmSync(bytes: BufferSource | WebAssembly.Module): void {
   if (initialized) return;
@@ -167,6 +172,42 @@ export function nativeBrushworkGaps(
   return JSON.parse(
     WasmBrushworkEngine.nativeGapsWithAssetsJson(bookJson, keys, packed, offsets, lengths),
   ) as BrushworkNativeGap[];
+}
+
+export interface BrushworkEntityPreviewPatch {
+  offsetX?: number | null;
+  offsetY?: number | null;
+  scaleMul?: number | null;
+  alphaMul?: number | null;
+  rotationRad?: number | null;
+  depthOffset?: number | null;
+  visible?: boolean | null;
+  brush?: number | null;
+  dots?: number | null;
+}
+
+export interface BrushworkPreviewPatch {
+  replace?: boolean;
+  look?: Record<string, unknown> | null;
+  entities?: Record<string, BrushworkEntityPreviewPatch | null> | null;
+}
+
+/**
+ * Transactionally applies a live Studio preview patch (entity placement/visibility/brush/dots +
+ * concrete native look knobs) onto an existing `WasmBrushworkEngine` without rebuilding it.
+ */
+export function applyBrushworkPreviewPatch(
+  engine: WasmBrushworkEngine,
+  patch: BrushworkPreviewPatch,
+): void {
+  engine.applyPreviewPatchJson(JSON.stringify(patch));
+}
+
+/**
+ * Atomically clears all live Studio preview overrides on `engine`, restoring exact authored `.pc` state.
+ */
+export function clearBrushworkPreviewPatch(engine: WasmBrushworkEngine): void {
+  engine.clearPreviewPatch();
 }
 
 /**

@@ -32,6 +32,15 @@ import {
 import type { BookDocument } from './bookTypes.ts';
 import { createMainStageHost, type MainStageHostOptions } from './mainHost.ts';
 import { particleInspectorAdapter } from './inspector.ts';
+import { loadBrushworkWasm, type BrushworkNativeGap } from './brushworkWasm.ts';
+import {
+  createPortableBrushworkStageHost,
+  evaluateBrushworkNativeEligibility,
+  getBrushworkPortableGpuPasses,
+  getBrushworkPortableGpuRunnerFactory,
+  setBrushworkPortableGpuSpec,
+  subscribeBrushworkPortableGpuConfig,
+} from './portableStageHost.ts';
 
 export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'dotwork/brushwork',
@@ -445,7 +454,11 @@ function createBrushworkSelectionManipulator(): EngineSelectionManipulator {
   };
 }
 
-export function createBrushworkEnginePlugin(options?: MainStageHostOptions): RenderEnginePlugin {
+export type BrushworkRenderEnginePlugin = RenderEnginePlugin & {
+  configureRuntime(config: Record<string, unknown>): void;
+};
+
+export function createBrushworkEnginePlugin(options?: MainStageHostOptions): BrushworkRenderEnginePlugin {
   return {
     targetId: 'dotwork/brushwork',
     capabilities: BRUSHWORK_ENGINE_CAPABILITIES,
@@ -454,6 +467,11 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
     canvasTools: BRUSHWORK_CANVAS_TOOLS,
     buildToolGestureOps: buildBrushworkToolGestureOps,
     dropActions: brushworkDropActions,
+    configureRuntime(config: Record<string, unknown>) {
+      if ('portableGpu' in config) {
+        setBrushworkPortableGpuSpec(config['portableGpu']);
+      }
+    },
     describeCompiledPayload(payload: unknown, pcPath: string) {
       if (!isBookDocument(payload)) return null;
       return {
@@ -484,8 +502,15 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
       const listeners = new Set<(fact: RendererFact) => void>();
       let inner: StageHost | null = null;
       let innerUnsub: (() => void) | null = null;
+      let ownedContainer: HTMLElement | null = null;
       let ownedCanvas: HTMLCanvasElement | null = null;
       let contextRecoveryCleanup: (() => void) | null = null;
+      let activeEngineMode: 'rust-wasm-gpu' | 'js-fallback' | null = null;
+      let latestNativeGaps: BrushworkNativeGap[] = [];
+      let portableFailed = false;
+      let lastSceneIndex: number | undefined;
+      let lastMountBox: { width: number; height: number; dpr: number } | undefined;
+      let disposed = false;
       const initialCandidate = ctx.mount?.compiledPayload ?? ctx.initialPayload;
       let pendingBook: BookDocument | null = isBookDocument(initialCandidate)
         ? initialCandidate
@@ -587,33 +612,74 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
       });
 
       let attachedCanvas: HTMLCanvasElement | null = null;
-      const wireInnerHost = (canvas: HTMLCanvasElement, sendMountFromBox?: { width: number; height: number; dpr: number }) => {
+
+      const chooseEngineMode = (candidateBook: BookDocument | null): 'rust-wasm-gpu' | 'js-fallback' => {
+        const eligibility = evaluateBrushworkNativeEligibility(candidateBook);
+        latestNativeGaps = eligibility.gaps;
+        if (
+          !portableFailed &&
+          ownedContainer !== null &&
+          eligibility.eligible &&
+          getBrushworkPortableGpuPasses() !== null &&
+          getBrushworkPortableGpuRunnerFactory() !== null
+        ) {
+          return 'rust-wasm-gpu';
+        }
+        return 'js-fallback';
+      };
+
+      const wireInnerHost = (
+        canvas: HTMLCanvasElement,
+        mode: 'rust-wasm-gpu' | 'js-fallback',
+        sendMountFromBox?: { width: number; height: number; dpr: number },
+      ) => {
+        activeEngineMode = mode;
         const isTransparent = Boolean(
           options?.transparent ||
             (pendingBook &&
               (pendingBook as unknown as Record<string, unknown>)['transparent'] === true),
         );
-        inner = createMainStageHost(canvas, {
-          ...options,
-          transparent: isTransparent,
-          onLiveRects: (rects) => commitNormRectsToChannel(rects, true),
-          shouldMeasureLiveRects: () => geometry.hasObservers(),
-        });
-        contextRecoveryCleanup = attachWebGlContextRecovery(canvas, {
-          onRestored: () => {
-            if (pendingBook) {
-              inner?.send({ kind: 'setBook', book: pendingBook });
-            }
-            for (const [role, colour] of pendingRoleOverrides.entries()) {
-              inner?.send({ kind: 'applyControl', control: { kind: 'role', role, colour } });
-            }
-          },
-        });
+        const passes = getBrushworkPortableGpuPasses();
+        const runnerFactory = getBrushworkPortableGpuRunnerFactory();
+        if (mode === 'rust-wasm-gpu' && passes && runnerFactory) {
+          inner = createPortableBrushworkStageHost(canvas, {
+            passes,
+            runnerFactory,
+            onLiveRects: (rects) => commitNormRectsToChannel(rects, true),
+            shouldMeasureLiveRects: () => geometry.hasObservers(),
+            onFatalError: () => {
+              if (disposed || portableFailed) return;
+              portableFailed = true;
+              if (ownedContainer) {
+                mountIntoOwnedContainer('js-fallback');
+              }
+            },
+          });
+        } else {
+          activeEngineMode = 'js-fallback';
+          inner = createMainStageHost(canvas, {
+            ...options,
+            transparent: isTransparent,
+            onLiveRects: (rects) => commitNormRectsToChannel(rects, true),
+            shouldMeasureLiveRects: () => geometry.hasObservers(),
+          });
+          contextRecoveryCleanup = attachWebGlContextRecovery(canvas, {
+            onRestored: () => {
+              if (pendingBook) {
+                inner?.send({ kind: 'setBook', book: pendingBook });
+              }
+              for (const [role, colour] of pendingRoleOverrides.entries()) {
+                inner?.send({ kind: 'applyControl', control: { kind: 'role', role, colour } });
+              }
+            },
+          });
+        }
         innerUnsub = inner.subscribe((fact) => {
           observeFact(fact);
           for (const l of listeners) l(fact);
         });
         if (sendMountFromBox) {
+          lastMountBox = sendMountFromBox;
           stageWidth = sendMountFromBox.width;
           stageHeight = sendMountFromBox.height;
           inner.send({
@@ -624,7 +690,11 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           });
         }
         if (pendingBook) {
-          inner.send({ kind: 'setBook', book: pendingBook });
+          inner.send(
+            typeof lastSceneIndex === 'number'
+              ? { kind: 'setBook', book: pendingBook, sceneIndex: lastSceneIndex }
+              : { kind: 'setBook', book: pendingBook },
+          );
         }
         for (const [k, v] of pendingParamOverrides.entries()) {
           if (k === 'scene' && typeof v === 'string') {
@@ -637,6 +707,81 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           inner.send({ kind: 'applyControl', control: { kind: 'role', role, colour } });
         }
       };
+
+      const mountIntoOwnedContainer = (mode: 'rust-wasm-gpu' | 'js-fallback') => {
+        if (disposed || !ownedContainer) return;
+        if (innerUnsub) {
+          innerUnsub();
+          innerUnsub = null;
+        }
+        if (inner) {
+          inner.dispose();
+          inner = null;
+        }
+        if (contextRecoveryCleanup) {
+          contextRecoveryCleanup();
+          contextRecoveryCleanup = null;
+        }
+        if (ownedCanvas) {
+          ownedCanvas.remove();
+          ownedCanvas = null;
+        }
+        const doc = ownedContainer.ownerDocument;
+        const canvas = doc.createElement('canvas');
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
+        canvas.style.minHeight = '140px';
+        canvas.style.display = 'block';
+        ownedContainer.appendChild(canvas);
+        ownedCanvas = canvas;
+
+        const rect = ownedContainer.getBoundingClientRect?.();
+        const width = Math.max(
+          120,
+          Math.round(
+            ownedContainer.clientWidth ||
+              ownedContainer.offsetWidth ||
+              rect?.width ||
+              lastMountBox?.width ||
+              320,
+          ),
+        );
+        const height = Math.max(
+          120,
+          Math.round(
+            ownedContainer.clientHeight ||
+              ownedContainer.offsetHeight ||
+              rect?.height ||
+              lastMountBox?.height ||
+              180,
+          ),
+        );
+        const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : lastMountBox?.dpr ?? 1;
+        wireInnerHost(canvas, mode, { width, height, dpr });
+      };
+
+      const reconcileEngineMode = (): boolean => {
+        if (disposed || !ownedContainer) return false;
+        const desired = chooseEngineMode(pendingBook);
+        if (desired !== activeEngineMode) {
+          mountIntoOwnedContainer(desired);
+          return true;
+        }
+        return false;
+      };
+
+      const unsubPortableConfig = subscribeBrushworkPortableGpuConfig(() => {
+        reconcileEngineMode();
+      });
+
+      // Warm pkg-brushwork WASM eagerly so native books route directly to Rust WASM + PortableGpu.
+      void loadBrushworkWasm()
+        .then(() => {
+          reconcileEngineMode();
+        })
+        .catch(() => {
+          // Headless/no-WASM test environments continue on js-fallback cleanly.
+        });
 
       const attachCanvasElement = (canvasId: string, canvas: HTMLCanvasElement | null) => {
         if (inner && canvasId !== 'main') {
@@ -660,9 +805,10 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           ownedCanvas.remove();
           ownedCanvas = null;
         }
+        ownedContainer = null;
         attachedCanvas = canvas;
         if (!canvas) return;
-        wireInnerHost(canvas);
+        wireInnerHost(canvas, 'js-fallback');
       };
 
       const boardOwnedCanvases = new Map<string, HTMLCanvasElement>();
@@ -711,28 +857,12 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           ownedCanvas = null;
         }
         attachedCanvas = null;
-        if (!container) return;
-
-        const doc = container.ownerDocument;
-        const canvas = doc.createElement('canvas');
-        canvas.style.width = '100%';
-        canvas.style.height = '100%';
-        canvas.style.minHeight = '140px';
-        canvas.style.display = 'block';
-        container.appendChild(canvas);
-        ownedCanvas = canvas;
-
-        const rect = container.getBoundingClientRect?.();
-        const width = Math.max(
-          120,
-          Math.round(container.clientWidth || container.offsetWidth || rect?.width || 320),
-        );
-        const height = Math.max(
-          120,
-          Math.round(container.clientHeight || container.offsetHeight || rect?.height || 180),
-        );
-        const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-        wireInnerHost(canvas, { width, height, dpr });
+        ownedContainer = container;
+        if (!container) {
+          activeEngineMode = null;
+          return;
+        }
+        mountIntoOwnedContainer(chooseEngineMode(pendingBook));
       };
 
       const authoringBase: AuthoringHost = {
@@ -786,7 +916,13 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         redo() {
           inner?.authoring?.redo?.();
         },
-      };
+        getActiveEngineMode() {
+          return activeEngineMode;
+        },
+        getNativeGaps() {
+          return latestNativeGaps;
+        },
+      } as AuthoringHost;
       // Delegate all remaining AuthoringHost methods (multi-board, variants, bundle export, etc.)
       // directly to the live inner host so root plugin mounts preserve 100% authoring parity.
       const authoring: AuthoringHost = new Proxy(authoringBase, {
@@ -937,12 +1073,21 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
             pendingRoleOverrides.clear();
             pendingParamOverrides.clear();
             pendingBook = command.payload;
-            // Forward `applyPayload` directly so `mainHost` preserves the active scene index.
+            if (reconcileEngineMode()) return;
+            // Forward `applyPayload` directly so inner host preserves the active scene index.
             inner?.send({ kind: 'applyPayload', payload: pendingBook });
             return;
+          } else if (command.kind === 'setScene') {
+            if (typeof command.sceneIndex === 'number' && Number.isFinite(command.sceneIndex)) {
+              lastSceneIndex = Math.max(0, Math.round(command.sceneIndex));
+            }
           } else if (command.kind === 'setBook') {
             documentRevision += 1;
             pendingBook = command.book as BookDocument;
+            if (typeof command.sceneIndex === 'number' && Number.isFinite(command.sceneIndex)) {
+              lastSceneIndex = Math.max(0, Math.round(command.sceneIndex));
+            }
+            if (reconcileEngineMode()) return;
           } else if (command.kind === 'applyControl') {
             if (command.control.kind === 'surface') {
               const { width, height, backingScale } = command.control.surface;
@@ -972,6 +1117,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         },
         captureFrame,
         dispose() {
+          disposed = true;
+          unsubPortableConfig();
           unsubSignals?.();
           contextRecoveryCleanup?.();
           contextRecoveryCleanup = null;
@@ -981,6 +1128,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           inner = null;
           ownedCanvas?.remove();
           ownedCanvas = null;
+          ownedContainer = null;
+          activeEngineMode = null;
           attachedCanvas = null;
           geometry.dispose();
           listeners.clear();
@@ -992,7 +1141,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
   };
 }
 
-export const brushworkEnginePlugin: RenderEnginePlugin = createBrushworkEnginePlugin();
+export const brushworkEnginePlugin: BrushworkRenderEnginePlugin = createBrushworkEnginePlugin();
 
 function isBookDocument(val: unknown): val is BookDocument {
   if (!val || typeof val !== 'object') return false;

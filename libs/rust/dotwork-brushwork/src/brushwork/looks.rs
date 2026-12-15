@@ -22,6 +22,8 @@ use super::fields::{
 use super::loader::{
     decode_hold_effects, decode_hold_turn, parse_hex_color, uncovered_image_backplates,
 };
+use super::path::FlowPath;
+use super::stream::Streams;
 use super::{
     default_depth_params, default_paint_style_params, DEFAULT_GLOW, MAX_HOLD_EFFECTS,
     MAX_THREAD_FOLLOWS,
@@ -222,6 +224,148 @@ impl NativeGap {
     pub fn is_js_only_shape(&self) -> bool {
         matches!(self, Self::UnsupportedShape { js_supported: true, .. })
     }
+}
+
+/// Immutable baseline look snapshot captured at load time so `apply_preview_patch` can overlay
+/// live dial edits and `clear_preview_patch` restores exact authored `.pc` state atomically.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct BaseBookLook {
+    pub(super) ground_rgb: [f32; 3],
+    pub(super) paint_style_params: [f32; 16],
+    pub(super) depth_params: [f32; 4],
+    pub(super) glow: f32,
+    pub(super) wide_by: f32,
+    pub(super) strength: f32,
+    pub(super) vary: f32,
+}
+
+/// Applies concrete native surface style fields from `obj` onto mutable look parameters.
+/// Shared by both initial load (`resolve_book_look`) and transactional live preview
+/// (`apply_preview_patch`) so initial render and live dial scrub use identical clamping/precedence.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_native_look_fields(
+    obj: &Map<String, Value>,
+    style16: &mut [f32; 16],
+    depth_params: &mut [f32; 4],
+    glow: &mut f32,
+    ground_rgb: &mut Option<[f32; 3]>,
+    wide_by: &mut f32,
+    strength: &mut f32,
+    vary: &mut f32,
+) {
+    if let Some(bg) = obj.get("ground").or_else(|| obj.get("bg")) {
+        if let Some(rgb) = parse_color_value(bg) {
+            *ground_rgb = Some(rgb);
+        }
+    }
+    if let Some(v) = num_from(obj, "relief") {
+        style16[0] = v.clamp(0.0, 2.0);
+    }
+    if let Some(g) = num_from(obj, "grain") {
+        if let Some(bristles) = num_from(obj, "bristles") {
+            style16[1] = ((bristles.clamp(0.0, 24.0) / 12.0).clamp(0.0, 1.5) * g.clamp(0.0, 1.5))
+                .clamp(0.0, 1.5);
+        } else {
+            style16[1] = g.clamp(0.0, 1.5);
+        }
+    } else if let Some(v) = num_from(obj, "bristle") {
+        style16[1] = v.clamp(0.0, 1.5);
+    } else if let Some(bristles) = num_from(obj, "bristles") {
+        style16[1] = (bristles.clamp(0.0, 24.0) / 12.0).clamp(0.0, 1.5);
+    }
+    if let Some(v) = num_from(obj, "paper") {
+        style16[2] = v.clamp(0.0, 2.0);
+    }
+    if let Some(v) = num_from(obj, "matte") {
+        style16[3] = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = num_from(obj, "vivid").or_else(|| num_from(obj, "saturation")) {
+        style16[6] = v.clamp(0.0, 2.0);
+    }
+    if let Some(v) = num_from(obj, "contrast") {
+        style16[7] = v.clamp(0.5, 2.0);
+    }
+    if let Some(lx) = num_from(obj, "lightX") {
+        style16[8] = lx.clamp(-3.0, 3.0);
+    }
+    if let Some(ly) = num_from(obj, "lightY") {
+        style16[9] = ly.clamp(-3.0, 3.0);
+    }
+    if let Some(lh) = num_from(obj, "lightHeight") {
+        style16[10] = lh.clamp(0.1, 3.0);
+    }
+    if let Some(v) = num_from(obj, "glow") {
+        *glow = v.clamp(0.0, 1.5);
+    }
+    if let Some(v) = num_from(obj, "wideBy") {
+        *wide_by = v.clamp(0.1, 8.0);
+    }
+    if let Some(v) = num_from(obj, "strength") {
+        *strength = v.clamp(0.0, 2.0);
+    }
+    if let Some(v) = num_from(obj, "vary") {
+        *vary = v.clamp(0.0, 2.0);
+    }
+    if let Some(v) = num_from(obj, "darker") {
+        depth_params[0] = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = num_from(obj, "smaller") {
+        depth_params[1] = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = num_from(obj, "darkFrom") {
+        depth_params[2] = v.clamp(-10.0, 10.0);
+    }
+    if let Some(v) = num_from(obj, "darkOver") {
+        depth_params[3] = v.clamp(0.05, 20.0);
+    }
+}
+
+/// Validates and overlays a transactional preview `look` map onto `authored` without partial mutation.
+pub(super) fn resolve_preview_look_overlay(
+    authored: BaseBookLook,
+    obj: &Map<String, Value>,
+) -> Result<BaseBookLook, String> {
+    for (k, v) in obj {
+        if v.is_null() {
+            continue;
+        }
+        if !is_native_book_style_key(k) {
+            // Allow known JS-only dials to be ignored cleanly during live Studio scrub, while
+            // rejecting unknown/typo keys or malformed types fail-closed.
+            if js_only_dial_neutral(k).is_some() || matches!(k.as_str(), "mark" | "blend") {
+                validate_native_book_style_entry(k, v)?;
+                continue;
+            }
+            return Err(format!("unknown preview look key \"{k}\""));
+        }
+        validate_native_book_style_entry(k, v)?;
+    }
+    let mut style16 = authored.paint_style_params;
+    let mut depth_params = authored.depth_params;
+    let mut glow = authored.glow;
+    let mut ground_rgb = Some(authored.ground_rgb);
+    let mut wide_by = authored.wide_by;
+    let mut strength = authored.strength;
+    let mut vary = authored.vary;
+    apply_native_look_fields(
+        obj,
+        &mut style16,
+        &mut depth_params,
+        &mut glow,
+        &mut ground_rgb,
+        &mut wide_by,
+        &mut strength,
+        &mut vary,
+    );
+    Ok(BaseBookLook {
+        ground_rgb: ground_rgb.unwrap_or(authored.ground_rgb),
+        paint_style_params: style16,
+        depth_params,
+        glow: glow.clamp(0.0, 3.0),
+        wide_by,
+        strength,
+        vary,
+    })
 }
 
 /// Canonical resolved native paint surface parameters ready for [`super::BrushworkEngine`].
@@ -436,71 +580,16 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
         }
     }
 
-    if let Some(bg) = obj.get("ground").or_else(|| obj.get("bg")) {
-        if let Some(rgb) = parse_color_value(bg) {
-            ground_rgb = Some(rgb);
-        }
-    }
-    if let Some(v) = num_from(obj, "relief") {
-        style16[0] = v.clamp(0.0, 2.0);
-    }
-    if let Some(g) = num_from(obj, "grain") {
-        if let Some(bristles) = num_from(obj, "bristles") {
-            style16[1] = ((bristles.clamp(0.0, 24.0) / 12.0).clamp(0.0, 1.5) * g.clamp(0.0, 1.5))
-                .clamp(0.0, 1.5);
-        } else {
-            style16[1] = g.clamp(0.0, 1.5);
-        }
-    } else if let Some(v) = num_from(obj, "bristle") {
-        style16[1] = v.clamp(0.0, 1.5);
-    } else if let Some(bristles) = num_from(obj, "bristles") {
-        style16[1] = (bristles.clamp(0.0, 24.0) / 12.0).clamp(0.0, 1.5);
-    }
-    if let Some(v) = num_from(obj, "paper") {
-        style16[2] = v.clamp(0.0, 2.0);
-    }
-    if let Some(v) = num_from(obj, "matte") {
-        style16[3] = v.clamp(0.0, 1.0);
-    }
-    if let Some(v) = num_from(obj, "vivid").or_else(|| num_from(obj, "saturation")) {
-        style16[6] = v.clamp(0.0, 2.0);
-    }
-    if let Some(v) = num_from(obj, "contrast") {
-        style16[7] = v.clamp(0.5, 2.0);
-    }
-    if let Some(lx) = num_from(obj, "lightX") {
-        style16[8] = lx.clamp(-3.0, 3.0);
-    }
-    if let Some(ly) = num_from(obj, "lightY") {
-        style16[9] = ly.clamp(-3.0, 3.0);
-    }
-    if let Some(lh) = num_from(obj, "lightHeight") {
-        style16[10] = lh.clamp(0.1, 3.0);
-    }
-    if let Some(v) = num_from(obj, "glow") {
-        glow = v.clamp(0.0, 1.5);
-    }
-    if let Some(v) = num_from(obj, "wideBy") {
-        wide_by = v.clamp(0.1, 8.0);
-    }
-    if let Some(v) = num_from(obj, "strength") {
-        strength = v.clamp(0.0, 2.0);
-    }
-    if let Some(v) = num_from(obj, "vary") {
-        vary = v.clamp(0.0, 2.0);
-    }
-    if let Some(v) = num_from(obj, "darker") {
-        depth_params[0] = v.clamp(0.0, 1.0);
-    }
-    if let Some(v) = num_from(obj, "smaller") {
-        depth_params[1] = v.clamp(0.0, 1.0);
-    }
-    if let Some(v) = num_from(obj, "darkFrom") {
-        depth_params[2] = v.clamp(-10.0, 10.0);
-    }
-    if let Some(v) = num_from(obj, "darkOver") {
-        depth_params[3] = v.clamp(0.05, 20.0);
-    }
+    apply_native_look_fields(
+        obj,
+        &mut style16,
+        &mut depth_params,
+        &mut glow,
+        &mut ground_rgb,
+        &mut wide_by,
+        &mut strength,
+        &mut vary,
+    );
 
     ResolvedBookLook {
         paint_style_params: style16,
@@ -1268,11 +1357,22 @@ fn validate_entity_form<'a>(
         }
     }
 
-    // Strict `arrows` shape validation (must be an array of arrow objects).
+    // Strict `arrows` validation through the ACTUAL native decoders (`FlowPath::from_arrows` and
+    // `Streams::from_arrows`) so returning arrows, short paths without `reach`, and multiple
+    // full-width guides that Rust drops NEVER report zero gaps.
     if let Some(arrows_val) = f_obj.get("arrows").filter(|v| !v.is_null()) {
-        let valid = arrows_val
-            .as_array()
-            .is_some_and(|arr| arr.iter().all(Value::is_object));
+        let valid = arrows_val.as_array().is_some_and(|arr| {
+            let mut full_width_count = 0usize;
+            arr.iter().all(|ar| {
+                let slice = std::slice::from_ref(ar);
+                if FlowPath::from_arrows(slice).is_some() {
+                    full_width_count += 1;
+                    full_width_count <= 1
+                } else {
+                    Streams::from_arrows(slice, &[], &[], true).is_some()
+                }
+            })
+        });
         if !valid {
             gaps.push(NativeGap::UnsupportedFormFeature {
                 entity: eid.to_string(),

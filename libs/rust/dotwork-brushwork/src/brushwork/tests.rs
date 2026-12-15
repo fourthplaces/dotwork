@@ -1419,4 +1419,115 @@ fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contr
     let mut raw_bg_eng = BrushworkEngine::from_book_value(&raw_bg_book, 1024).unwrap();
     raw_bg_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
     assert!((raw_bg_eng.params_f32()[0] - 1.0).abs() < 1e-4);
+
+    // 8. Arrow decoder validation: `returns: true` arrows and short non-reach paths emit gaps,
+    //    while full-width flow arrows and swirl arrows pass cleanly.
+    let bad_arrows = serde_json::json!({
+        "entities": {
+            "ret": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32 },
+                        "arrows": [{ "path": [[-0.5, 0.0], [0.5, 0.0]], "speed": 0.02, "returns": true }]
+                    }
+                }
+            },
+            "short_path": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32 },
+                        "arrows": [{ "path": [[-0.1, 0.0], [0.1, 0.0]], "speed": 0.02 }]
+                    }
+                }
+            },
+            "good_swirl": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32 },
+                        "arrows": [{ "swirl": { "at": [0.0, 0.0], "size": 0.2 }, "speed": 0.04 }]
+                    }
+                }
+            }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "ret": { "at": [0, 0], "size": 0.5 },
+                "short_path": { "at": [0, 0], "size": 0.5 },
+                "good_swirl": { "at": [0, 0], "size": 0.5 }
+            }
+        }]
+    });
+    let agaps = crate::native_gaps(&bad_arrows, |_| None);
+    assert!(agaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { entity, feature, .. } if entity == "ret" && feature == "arrows")));
+    assert!(agaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { entity, feature, .. } if entity == "short_path" && feature == "arrows")));
+    assert!(!agaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { entity, .. } if entity == "good_swirl")));
+}
+
+#[test]
+fn transactional_preview_patch_is_all_or_nothing_and_strictly_reversible() {
+    let book = serde_json::json!({
+        "look": { "ground": "#101420", "paper": 0.2, "glow": 0.1 },
+        "entities": {
+            "hero": { "forms": { "main": { "painting": { "shape": "ball", "dots": 120 } } } },
+            "child": { "forms": { "main": { "painting": { "shape": "ring", "dots": 80 } } } }
+        },
+        "scenes": [{
+            "name": "S",
+            "holds": {
+                "hero": {
+                    "at": [0.0, 0.0],
+                    "size": 0.4,
+                    "depth": 0.0,
+                    "children": {
+                        "child": { "at": [0.2, 0.0], "size": 0.5 }
+                    }
+                }
+            }
+        }]
+    });
+    let mut eng = BrushworkEngine::from_book_value(&book, 4096).expect("load book");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("S"), None, false);
+    let baseline_params = eng.params_f32().to_vec();
+    let baseline_count = eng.instance_count();
+    assert_eq!(baseline_count, 200);
+
+    // 1. Atomic rejection: valid `look` + unknown entity ID must mutate NOTHING.
+    let err = eng
+        .apply_preview_patch(&serde_json::json!({
+            "look": { "paper": 0.9, "glow": 0.8 },
+            "entities": { "nonexistent": { "offsetX": 0.5 } }
+        }))
+        .expect_err("unknown entity must fail closed");
+    assert!(err.contains("unknown entity"), "unexpected err: {err}");
+    assert_eq!(eng.params_f32(), baseline_params.as_slice(), "failed patch must not partially apply look");
+
+    // 2. Valid patch updates look, caps dots, moves hero, and hides child cleanly.
+    eng.apply_preview_patch(&serde_json::json!({
+        "look": { "ground": "#ffffff", "paper": 0.75, "glow": 0.5 },
+        "entities": {
+            "hero": { "offsetX": 0.25, "scaleMul": 1.2, "depthOffset": -0.3, "dots": 50, "brush": 1.4 },
+            "child": { "visible": false }
+        }
+    }))
+    .expect("apply valid preview patch");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("S"), None, false);
+    assert!((eng.params_f32()[0] - 1.0).abs() < 1e-4, "preview ground R");
+    assert!((eng.params_f32()[7] - 0.5).abs() < 1e-4, "preview glow");
+    assert!((eng.params_f32()[10] - 0.75).abs() < 1e-4, "preview paper");
+    assert_eq!(eng.instance_count(), 50, "dots cap + hidden child should yield exactly 50 instances");
+
+    // 3. Hiding parent hides entire subtree.
+    eng.apply_preview_patch(&serde_json::json!({
+        "entities": { "hero": { "visible": false } }
+    }))
+    .expect("hide parent");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("S"), None, false);
+    assert_eq!(eng.instance_count(), 0, "hidden parent must hide nested child");
+
+    // 4. `clear_preview_patch` restores exact bit-for-bit authored look & placements.
+    eng.clear_preview_patch();
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("S"), None, false);
+    assert_eq!(eng.params_f32(), baseline_params.as_slice());
+    assert_eq!(eng.instance_count(), baseline_count);
 }

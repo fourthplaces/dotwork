@@ -335,6 +335,21 @@ impl WasmBrushworkEngine {
         self.inner.clear_all_entity_overrides();
     }
 
+    /// Transactionally applies a live preview patch (entity placement/visibility/brush/dots +
+    /// concrete surface look knobs) without rebuilding the engine.
+    #[wasm_bindgen(js_name = applyPreviewPatchJson)]
+    pub fn apply_preview_patch_json(&mut self, patch_json: &str) -> Result<(), JsError> {
+        let patch: serde_json::Value = serde_json::from_str(patch_json)
+            .map_err(|e| js_error(format!("Invalid preview patch JSON: {e}")))?;
+        self.inner.apply_preview_patch(&patch).map_err(js_error)
+    }
+
+    /// Atomically restores authored `.pc` look & entity placements, clearing all live preview overrides.
+    #[wasm_bindgen(js_name = clearPreviewPatch)]
+    pub fn clear_preview_patch(&mut self) {
+        self.inner.clear_preview_patch();
+    }
+
     #[wasm_bindgen(js_name = setSwirl)]
     pub fn set_swirl(
         &mut self,

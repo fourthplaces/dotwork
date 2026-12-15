@@ -852,6 +852,15 @@ impl BrushworkEngine {
                 *v = 0.0;
             }
         }
+        let authored_look = super::looks::BaseBookLook {
+            ground_rgb: ground,
+            paint_style_params,
+            depth_params,
+            glow,
+            wide_by: resolved_look.wide_by,
+            strength: resolved_look.strength,
+            vary: resolved_look.vary,
+        };
         let initial_params = pack_params_full(ground, depth_params, glow, &paint_style_params);
         let modes = scenes.iter().flat_map(|s| {
             let held = s.holds.iter().flat_map(|h| h.rules.iter().flatten().map(|r| r.mode));
@@ -881,6 +890,7 @@ impl BrushworkEngine {
             scratch_quota: vec![0; entity_count],
             scratch_live_pos: vec![[0.0; 3]; entity_count],
             scratch_thread_anchors: Vec::with_capacity(MAX_THREAD_FOLLOWS),
+            authored_look,
             paint_style_params,
             depth_params,
             glow,

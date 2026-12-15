@@ -669,18 +669,51 @@ pub fn bundle_for_book(
                 "Unsupported procedural Brushwork shape `{shape}` (not supported by native Rust or JS runtime)."
             )));
         }
+        // Refuse missing, corrupt, empty, or malformed DWPT painting references even when a book
+        // also uses a JS-only procedural shape (so broken assets never escape export preflight).
         if let Some(dotwork_brushwork::NativeGap::MissingPainting { painting, .. }) =
             gaps.iter().find(|g| {
                 matches!(
                     g,
                     dotwork_brushwork::NativeGap::MissingPainting { painting, .. }
-                        if painting.contains("corrupt dwpt") || painting.contains("empty or mismatched dwpt")
+                        if painting.contains("dwpt")
                 )
             })
         {
             return Err(ExportError::Refused(format!(
-                "Brushwork bundle contains invalid DWPT painting `{painting}`."
+                "Brushwork bundle contains missing or invalid DWPT painting `{painting}`."
             )));
+        }
+        if let Some(raw_paintings) = packed_book.get("paintings").and_then(Value::as_object) {
+            for (pname, pval) in raw_paintings {
+                let is_dwpt_fmt = pval
+                    .as_object()
+                    .and_then(|m| m.get("format"))
+                    .and_then(Value::as_str)
+                    == Some("dwpt/v1");
+                if is_dwpt_fmt {
+                    let Some(asset_key) = dotwork_brushwork::dwpt::dwpt_ref_asset(pval) else {
+                        return Err(ExportError::Refused(format!(
+                            "Brushwork DWPT painting `{pname}` is missing a valid `asset` key."
+                        )));
+                    };
+                    let Some(bytes) = packed.assets.get(asset_key) else {
+                        return Err(ExportError::Refused(format!(
+                            "Brushwork DWPT painting `{pname}` references missing asset `{asset_key}`."
+                        )));
+                    };
+                    let decoded = dotwork_brushwork::dwpt::decode_dwpt(bytes).map_err(|e| {
+                        ExportError::Refused(format!(
+                            "Brushwork DWPT painting `{pname}` failed decode: {e}"
+                        ))
+                    })?;
+                    if decoded.x.is_empty() || decoded.x.len() != decoded.y.len() {
+                        return Err(ExportError::Refused(format!(
+                            "Brushwork DWPT painting `{pname}` has empty or mismatched coordinates."
+                        )));
+                    }
+                }
+            }
         }
         let has_js_only_shape = gaps.iter().any(|g| g.is_js_only_shape());
         if !has_js_only_shape {

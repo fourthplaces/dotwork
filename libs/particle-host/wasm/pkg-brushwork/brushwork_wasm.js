@@ -39,6 +39,19 @@ export class WasmBrushworkEngine {
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
+    /**
+     * Transactionally applies a live preview patch (entity placement/visibility/brush/dots +
+     * concrete surface look knobs) without rebuilding the engine.
+     * @param {string} patch_json
+     */
+    applyPreviewPatchJson(patch_json) {
+        const ptr0 = passStringToWasm0(patch_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmbrushworkengine_applyPreviewPatchJson(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
     clearAllEntityOverrides() {
         wasm.wasmbrushworkengine_clearAllEntityOverrides(this.__wbg_ptr);
     }
@@ -51,6 +64,12 @@ export class WasmBrushworkEngine {
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.wasmbrushworkengine_clearEntityOverride(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
+    }
+    /**
+     * Atomically restores authored `.pc` look & entity placements, clearing all live preview overrides.
+     */
+    clearPreviewPatch() {
+        wasm.wasmbrushworkengine_clearPreviewPatch(this.__wbg_ptr);
     }
     /**
      * @returns {string}

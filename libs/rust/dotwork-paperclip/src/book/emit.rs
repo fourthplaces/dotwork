@@ -990,9 +990,12 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         }
     }
 
-    // 3. Root Book component (`render Book(title: "...", change: motion.<c>)`)
+    // 3. Root Book component (`render Book(title: "...", transparent: true, change: motion.<c>)`)
     let mut book_args: Vec<(String, Expr)> =
         vec![("title".to_string(), Expr::Str(title.to_string()))];
+    if book.unknown.get("transparent").and_then(Value::as_bool) == Some(true) {
+        book_args.push(("transparent".to_string(), Expr::Bool(true)));
+    }
     if let Some(default_change) = book.unknown.get("change").and_then(Value::as_str) {
         if let Some(ident) = change_ident_by_key.get(default_change) {
             book_args.push((
@@ -1019,7 +1022,18 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         }
     }
     for (bk, bv) in &book.unknown {
-        if matches!(bk.as_str(), "title" | "changes" | "change" | "paintings" | "cast" | "look") {
+        if matches!(
+            bk.as_str(),
+            "title"
+                | "transparent"
+                | "roleDefaults"
+                | "tokenBindings"
+                | "changes"
+                | "change"
+                | "paintings"
+                | "cast"
+                | "look"
+        ) {
             continue;
         }
         seq += 1;

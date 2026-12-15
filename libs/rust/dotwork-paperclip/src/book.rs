@@ -714,6 +714,9 @@ fn is_hold_placement_style_key(k: &str) -> bool {
             | "visible"
             | "as"
             | "on"
+            | "turn"
+            | "effects"
+            | "follows"
             | "enter"
             | "exit"
             | "change"
@@ -1026,7 +1029,29 @@ fn lower_scene_instance(
     //   corruption and cross-file collisions while preserving human-readable keys).
     // - With prop or structural `override` specializations -> deduplicate by
     //   `(comp_file, comp.name, fingerprint)` so identical specializations share dot identity.
-    let emitted_ent_id = if prop_overrides.is_empty() && !has_structural_overrides {
+    let emitted_ent_id = if inst.tag == "Hold" {
+        // `Hold <name>(...)` must always resolve to an existing `Book`-level `Entity` (lowered
+        // in Pass 1), explicit `of:` target, or inherited hold's entity — even if an `override`
+        // block is attached — never silently mint a phantom entity.
+        let target = inst
+            .args
+            .iter()
+            .find(|(k, _)| k == "of")
+            .and_then(|(_, v)| {
+                eval_expr_with_props(graph, file, v, &empty_props)
+                    .as_str_like()
+                    .map(str::to_string)
+            })
+            .or_else(|| inherited_hold.and_then(|h| h.of.clone()))
+            .unwrap_or_else(|| hold_id.clone());
+        if !ctx.entity_index.contains_key(&target) {
+            return Err(format!(
+                "scene {}: `Hold` (element `{}`) references unknown entity `{target}`",
+                ctx.scene_label, inst.id
+            ));
+        }
+        target
+    } else if prop_overrides.is_empty() && !has_structural_overrides {
         let is_free = |cand: &str, ctx: &LowerSceneCtx<'_>| {
             !ctx.entity_index.contains_key(cand) && !ctx.reserved_explicit_ids.contains_key(cand)
         };
@@ -1065,26 +1090,6 @@ fn lower_scene_instance(
                 ctx.component_entities.insert(comp_key, chosen.clone());
                 (chosen, true)
             }
-        } else if inst.tag == "Hold" {
-            // `Hold <name>(...)` must reference an existing `Book`-level `Entity <name>(...)`
-            // (lowered in Pass 1) or explicit `of:` target — never fabricate a phantom entity.
-            let target = inst
-                .args
-                .iter()
-                .find(|(k, _)| k == "of")
-                .and_then(|(_, v)| {
-                    eval_expr_with_props(graph, file, v, &empty_props)
-                        .as_str_like()
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| hold_id.clone());
-            if !ctx.entity_index.contains_key(&target) {
-                return Err(format!(
-                    "scene {}: `Hold` (element `{}`) references unknown entity `{target}`",
-                    ctx.scene_label, inst.id
-                ));
-            }
-            (target, false)
         } else if inst.tag == "Entity"
             && inherited_hold.is_some()
             && !inst.args.iter().any(|(k, _)| {

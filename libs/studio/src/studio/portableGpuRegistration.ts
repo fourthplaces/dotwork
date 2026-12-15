@@ -1,8 +1,10 @@
 // Registers the shared WebGL2 `portable-gpu` runner once for Studio custom GPU engines.
 
 import { registerPortableGpuWebGL2RunnerFactory } from '@dotwork/code-runtime';
+import { registerBrushworkPortableGpuRunnerFactory } from '@dotwork/particle-host';
 import {
   PortableGpuWebGL2Runner,
+  PortableGpuWebGPURunner,
   type PortableGpuInstanceAttr,
   type PortableGpuPassSpec,
 } from '@dotwork/render-host/gpu';
@@ -66,5 +68,40 @@ export function ensurePortableGpuWebGL2Registered(): void {
       clearOffscreen: () => runner.clearOffscreen(),
       dispose: () => runner.dispose(),
     };
+  });
+
+  // Register the authoritative Rust WASM + PortableGpu runner factory for Brushwork Studio previews
+  // (WebGPU preferred, WebGL2 fallback — exact same 4-pass Naga pipeline used by exported bundles).
+  registerBrushworkPortableGpuRunnerFactory(async (canvas, passes) => {
+    const specs = passes as PortableGpuPassSpec[];
+    try {
+      const gpuRunner = await PortableGpuWebGPURunner.create(canvas, specs);
+      if (gpuRunner) {
+        return {
+          backend: 'webgpu',
+          draw: (w, h, input) => gpuRunner.draw(w, h, input),
+          dispose: () => gpuRunner.dispose(),
+        };
+      }
+    } catch {
+      // Fall back to WebGL2 on a clean context attempt below.
+    }
+    const gl = canvas.getContext('webgl2', {
+      alpha: true,
+      premultipliedAlpha: true,
+      preserveDrawingBuffer: true,
+    });
+    if (!gl) return null;
+    try {
+      const glRunner = new PortableGpuWebGL2Runner(gl, specs);
+      return {
+        backend: 'webgl2',
+        draw: (w, h, input) => glRunner.draw(w, h, input),
+        dispose: () => glRunner.dispose(),
+      };
+    } catch {
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return null;
+    }
   });
 }
