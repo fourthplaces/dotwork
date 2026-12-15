@@ -176,6 +176,8 @@ impl BrushworkEngine {
             depth_offset: before.depth_offset,
             visible: before.visible,
             highlight_keep: before.highlight_keep,
+            highlight_hide: before.highlight_hide,
+            highlight_dim: before.highlight_dim,
             brush_override: before.brush_override,
             dots_override: before.dots_override,
         };
@@ -219,6 +221,8 @@ impl BrushworkEngine {
             depth_offset: before.depth_offset,
             visible: before.visible,
             highlight_keep: before.highlight_keep,
+            highlight_hide: before.highlight_hide,
+            highlight_dim: before.highlight_dim,
             brush_override: before.brush_override,
             dots_override: before.dots_override,
         };
@@ -396,6 +400,8 @@ impl BrushworkEngine {
                         match k.as_str() {
                             "visible" => next.visible = None,
                             "highlightKeep" => next.highlight_keep = false,
+                            "highlightHide" => next.highlight_hide = false,
+                            "highlightDim" => next.highlight_dim = false,
                             "brush" => next.brush_override = None,
                             "dots" => next.dots_override = None,
                             "offsetX" => next.offset_x = 0.0,
@@ -433,6 +439,18 @@ impl BrushworkEngine {
                                 format!("entity \"{eid}\" preview \"highlightKeep\" must be a boolean")
                             })?;
                             next.highlight_keep = b;
+                        }
+                        "highlightHide" => {
+                            let b = v.as_bool().ok_or_else(|| {
+                                format!("entity \"{eid}\" preview \"highlightHide\" must be a boolean")
+                            })?;
+                            next.highlight_hide = b;
+                        }
+                        "highlightDim" => {
+                            let b = v.as_bool().ok_or_else(|| {
+                                format!("entity \"{eid}\" preview \"highlightDim\" must be a boolean")
+                            })?;
+                            next.highlight_dim = b;
                         }
                         "brush" => next.brush_override = Some(req_f32("brush")?.clamp(0.0, 2.0)),
                         "dots" => {

@@ -427,14 +427,14 @@ export function createPortableBrushworkRenderer(
         for (const id of entityIds) {
           const cur = mergedEntities[id] ?? {};
           if (hlSet.has(id)) {
-            // `highlightKeep: true` exempts the selected/isolated entity from ancestor dim/hide
-            // cascading WITHOUT ever unhiding an entity authored `visible: false` or overriding
-            // an explicit `visible: false` preview!
+            // Orthogonal highlight flags: `highlightKeep` exempts from `highlightHide`/`highlightDim`
+            // without ever overriding user `visible: false`; `highlightHide` and `highlightDim` are
+            // strictly entity-local so they never collide with user visibility or compound down chains!
             cur.highlightKeep = true;
           } else if (highlightMode === 'isolate') {
-            cur.visible = false;
+            cur.highlightHide = true;
           } else {
-            cur.alphaMul = (cur.alphaMul ?? 1) * 0.16;
+            cur.highlightDim = true;
           }
           mergedEntities[id] = cur;
         }
@@ -503,7 +503,9 @@ export function createPortableBrushworkRenderer(
       canvas.width = w;
       canvas.height = h;
     }
-    const mustSnap = Boolean(args.snapToScene) || !args.playing || args.calm || args.dtSecs <= 0;
+    const mustSnap =
+      args.snapToScene === true ||
+      (args.snapToScene !== false && (!args.playing || args.calm || args.dtSecs <= 0));
     const count =
       typeof args.storyboardProgress === 'number' && Number.isFinite(args.storyboardProgress)
         ? engine.step(
@@ -702,7 +704,7 @@ export function createPortableBrushworkRenderer(
     },
     capturePngDataUrl(args) {
       if (disposed || !session || !engine) return null;
-      drawFrame({ ...args, snapToScene: true });
+      drawFrame(args);
       try {
         return session.canvas.toDataURL('image/png');
       } catch {

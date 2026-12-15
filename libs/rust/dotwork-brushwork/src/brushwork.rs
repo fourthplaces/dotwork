@@ -188,9 +188,15 @@ struct BrushworkEntityOverride {
     rotation_rad: f32,
     depth_offset: f32,
     visible: Option<bool>,
-    /// True when the entity is actively highlighted/isolated in Studio: exempts it from ancestor
-    /// dim/hide cascading WITHOUT ever unhiding an entity authored `visible: false`.
+    /// True when the entity is actively highlighted/isolated in Studio: exempts it from
+    /// `highlight_hide` / `highlight_dim` WITHOUT ever overriding user `visible: false`.
     highlight_keep: bool,
+    /// Studio highlight-isolate non-selected hide flag (entity-local, never cascades to children
+    /// and never collides with user `visible` preview).
+    highlight_hide: bool,
+    /// Studio highlight-dim non-selected dim flag (entity-local 0.16 multiplier, never cascades or
+    /// compounds across nested ancestor chains).
+    highlight_dim: bool,
     brush_override: Option<f32>,
     dots_override: Option<usize>,
 }
@@ -207,6 +213,8 @@ impl Default for BrushworkEntityOverride {
             depth_offset: 0.0,
             visible: None,
             highlight_keep: false,
+            highlight_hide: false,
+            highlight_dim: false,
             brush_override: None,
             dots_override: None,
         }
@@ -785,30 +793,28 @@ impl BrushworkEngine {
             if ov.active {
                 if ov.visible == Some(false) {
                     eff_hidden = true;
-                } else if ov.highlight_keep {
-                    // Highlight/isolate focus on a nested child exempts it from ancestor dim/hide
-                    // cascading while strictly preserving its own authored visibility/presence.
-                    eff_hidden = false;
-                    eff_alpha_mul = ov.alpha_mul;
-                } else if ov.visible == Some(true) {
-                    eff_hidden = false;
-                    eff_alpha_mul = ov.alpha_mul;
-                } else if eff_alpha_mul < 0.999 && ov.alpha_mul < 0.999 {
-                    // Prevent nested dim overrides (e.g. parent 0.16 + child 0.16) from compounding to 0.0256.
-                    eff_alpha_mul = eff_alpha_mul.min(ov.alpha_mul);
-                } else {
-                    eff_alpha_mul *= ov.alpha_mul;
+                } else if !eff_hidden {
+                    if ov.highlight_hide && !ov.highlight_keep {
+                        eff_hidden = true;
+                    } else if ov.visible == Some(true) {
+                        eff_hidden = false;
+                    }
+                }
+                eff_alpha_mul *= ov.alpha_mul;
+                if ov.highlight_dim && !ov.highlight_keep {
+                    eff_alpha_mul *= 0.16;
                 }
                 eff_scale *= ov.scale_mul;
                 eff_x += ov.offset_x;
                 eff_y += ov.offset_y;
                 eff_d += ov.depth_offset;
-            } else if ancestor_force_show && !eff_hidden {
+            }
+            if ancestor_force_show && !eff_hidden {
                 // When a hidden parent is previewed `visible: true`, restore children whose OWN
-                // authored visibility was not `false` (`own_alpha > 0.008`).
+                // authored visibility was not `false` (`own_alpha > 0.008`), preserving `eff_alpha_mul`.
                 if let Some(h) = active_hold {
                     if h.alpha <= 0.008 && h.own_alpha > 0.008 {
-                        eff_alpha_mul = -h.own_alpha;
+                        eff_alpha_mul = -(h.own_alpha * eff_alpha_mul).max(0.0);
                     }
                 }
             }

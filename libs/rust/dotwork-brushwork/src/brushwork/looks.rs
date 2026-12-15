@@ -1407,13 +1407,7 @@ fn validate_entity_form<'a>(
                     Some(_) => return false,
                 };
                 if let Some(size_v) = ar_obj.get("size").filter(|v| !v.is_null()) {
-                    if !has_swirl {
-                        return false;
-                    }
-                    let valid_size = size_v
-                        .as_f64()
-                        .is_some_and(|f| f.is_finite() && f > 0.0 && f <= 1.0);
-                    if !valid_size {
+                    if !has_swirl || super::stream::width_of(Some(size_v)).is_none() {
                         return false;
                     }
                 }

@@ -1678,3 +1678,109 @@ fn preview_matches_committed_book_for_coupled_look_alpha_hidden_procedural_and_p
     assert_eq!(preview_eng.active_scene_index(), 1);
     assert_eq!(preview_eng.instance_count(), 48, "scene 1 has only orb (48 dots)");
 }
+
+#[test]
+fn arrow_size_validation_matches_stream_decoder_and_orthogonal_highlight_flags() {
+    // 1. Arrow `size` must match `stream::width_of` 1:1: `[0.5]` / `[1.5]` pass (0 gaps),
+    //    while scalar `0.5` or `[-1.0]` / `[0.0]` / `[0.5, 0.5]` fail!
+    let make_arrow_book = |size_val: serde_json::Value| {
+        serde_json::json!({
+            "entities": {
+                "sky": {
+                    "forms": {
+                        "base": {
+                            "painting": { "shape": "ball", "dots": 16 },
+                            "arrows": [{
+                                "swirl": { "at": [0.5, 0.5], "size": 0.4, "turns": 1.0 },
+                                "speed": 0.05,
+                                "size": size_val
+                            }]
+                        }
+                    }
+                }
+            },
+            "scenes": [{ "name": "S0", "holds": { "sky": { "of": "sky", "as": "base", "at": [0.5, 0.5], "size": 0.5 } } }]
+        })
+    };
+    assert!(native_gaps(&make_arrow_book(serde_json::json!([0.5])), |_| None).is_empty());
+    assert!(native_gaps(&make_arrow_book(serde_json::json!([1.5])), |_| None).is_empty());
+    assert!(!native_gaps(&make_arrow_book(serde_json::json!(0.5)), |_| None).is_empty());
+    assert!(!native_gaps(&make_arrow_book(serde_json::json!([0.0])), |_| None).is_empty());
+    assert!(!native_gaps(&make_arrow_book(serde_json::json!([0.5, 1.0])), |_| None).is_empty());
+
+    // 2. Orthogonal `highlightHide` / `highlightDim` / `highlightKeep`:
+    //    - 4-level nesting all `highlightDim: true` MUST stay 0.16 (never 0.16^4!).
+    //    - Ancestor user `visible: false` ALWAYS hides descendants even when child has `highlightKeep: true`!
+    //    - Ancestor `highlightHide: true` hides ancestor WITHOUT hiding child with `highlightKeep: true`!
+    let deep_book = serde_json::json!({
+        "entities": {
+            "d": { "forms": { "base": { "painting": { "shape": "ball", "dots": 12 } } } }
+        },
+        "scenes": [{
+            "name": "S0",
+            "holds": {
+                "lvl0": {
+                    "of": "d", "as": "base", "at": [0.5, 0.5], "size": 0.4,
+                    "children": {
+                        "lvl1": {
+                            "of": "d", "as": "base", "at": [0.5, 0.5], "size": 0.4,
+                            "children": {
+                                "lvl2": {
+                                    "of": "d", "as": "base", "at": [0.5, 0.5], "size": 0.4,
+                                    "children": {
+                                        "lvl3": { "of": "d", "as": "base", "at": [0.5, 0.5], "size": 0.4 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }]
+    });
+    let mut eng = BrushworkEngine::from_book_value(&deep_book, 1024).unwrap();
+    let bound = |e: &BrushworkEngine, id: &str| {
+        let idx = e.entity_ids().iter().position(|x| *x == id).unwrap();
+        e.entity_bounds()[idx]
+    };
+
+    // 2a. 4-level highlightDim does not compound
+    eng.apply_preview_patch(&serde_json::json!({
+        "entities": {
+            "lvl0": { "highlightDim": true },
+            "lvl1": { "highlightDim": true },
+            "lvl2": { "highlightDim": true },
+            "lvl3": { "highlightDim": true }
+        }
+    })).unwrap();
+    eng.step(0.0, 0.0, 400.0, 400.0, Some("S0"), None, true);
+    let b3 = bound(&eng, "lvl3");
+    assert_eq!(b3.visible, 1);
+    assert!((b3.presence - 0.16).abs() < 1e-3, "4-level highlightDim must stay 0.16, got {}", b3.presence);
+
+    // 2b. Ancestor user `visible: false` hides child EVEN when child has `highlightKeep: true`
+    eng.apply_preview_patch(&serde_json::json!({
+        "entities": {
+            "lvl0": { "visible": false, "highlightHide": true },
+            "lvl1": { "highlightHide": true },
+            "lvl2": { "highlightHide": true },
+            "lvl3": { "highlightKeep": true }
+        }
+    })).unwrap();
+    eng.step(0.0, 0.0, 400.0, 400.0, Some("S0"), None, true);
+    assert_eq!(bound(&eng, "lvl3").visible, 0, "ancestor user visible:false must hide highlighted child");
+
+    // 2c. Ancestor `highlightHide: true` (without user visible:false) isolates `lvl3` with `highlightKeep: true`
+    eng.apply_preview_patch(&serde_json::json!({
+        "entities": {
+            "lvl0": { "highlightHide": true },
+            "lvl1": { "highlightHide": true },
+            "lvl2": { "highlightHide": true },
+            "lvl3": { "highlightKeep": true }
+        }
+    })).unwrap();
+    eng.step(0.0, 0.0, 400.0, 400.0, Some("S0"), None, true);
+    assert_eq!(bound(&eng, "lvl0").visible, 0);
+    assert_eq!(bound(&eng, "lvl3").visible, 1);
+    assert!((bound(&eng, "lvl3").presence - 1.0).abs() < 1e-3);
+}

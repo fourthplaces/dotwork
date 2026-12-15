@@ -211,10 +211,15 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   const captureCurrentPngAsync = async (): Promise<string | null> => {
     const candidate = deps.findActiveCanvas();
     let png: string | null = null;
-    const captured = await deps.getHost()?.captureFrame?.({ format: 'png' });
+    let captured: { dataUrl?: string } | null | undefined = null;
+    try {
+      captured = await deps.getHost()?.captureFrame?.({ format: 'png' });
+    } catch {
+      captured = null;
+    }
     if (captured?.dataUrl && captured.dataUrl.startsWith('data:image/png')) {
       png = captured.dataUrl;
-    } else if (candidate) {
+    } else if (candidate && candidate.style?.display !== 'none') {
       png = await captureCanvasPngAsync(candidate);
     }
     if (!png) return null;

@@ -583,17 +583,122 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     host.authoring?.clearPreviewControl?.();
     host.send({ kind: 'setHighlight', entityIds: null });
 
-    // P1-6 proof: native transition controls & preview run natively without error
-    host.authoring?.setControl?.('particle.transition.mode', 'river');
+    // P1-6 proof: real transition control IDs (`particle.transition.kind`, `windMode`) & preview work natively
+    host.authoring?.setControl?.('particle.transition.windMode', 'still');
+    host.authoring?.setControl?.('particle.transition.kind', 'river');
     host.authoring?.setControl?.('particle.transition.preview', true);
     assert.ok(facts.some((f) => f.kind === 'cueFired' && f.cueId.startsWith('preview:')));
 
-    // P1-3 proof: addCanvas() on native triggers fallback AND resumes spawn to create 2 boards!
+    // P1-3 proof: double addCanvas() on native serializes fallback compile cleanly and spawns 3 boards!
+    host.authoring?.addCanvas?.();
     host.authoring?.addCanvas?.();
     await flushMicrotasks();
     const afterAddBoard = [...facts].reverse().find((f) => f.kind === 'boardSynced');
     assert.ok(afterAddBoard && afterAddBoard.kind === 'boardSynced');
-    assert.equal(afterAddBoard.canvases.length, 2, 'queued addCanvas must resume after JS fallback compile');
+    assert.equal(afterAddBoard.canvases.length, 3, 'serialized double addCanvas must spawn 2 extra boards cleanly');
+
+    host.dispose();
+  });
+
+  it('prevents fallback compile livelock, supports all procedural aliases, keeps capture playhead pure, and clears roleOverrides on setBook', async () => {
+    const drawTimes: number[] = [];
+    let resolveRunner!: (v: unknown) => void;
+    let deferRunner = true;
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      if (deferRunner) {
+        await new Promise((r) => {
+          resolveRunner = r;
+        });
+      }
+      const canvas = createFreshCanvas();
+      return {
+        backend: 'webgpu',
+        canvas,
+        draw(_w: number, _h: number, input: BrushworkPortableGpuDrawInput) {
+          const f32 = new Float32Array(
+            input.frameUniformBytes.buffer,
+            input.frameUniformBytes.byteOffset,
+            4,
+          );
+          drawTimes.push(f32[2] ?? 0);
+        },
+        dispose() {},
+      };
+    });
+
+    const aliasBook = {
+      name: 'Alias & Capture Study',
+      entities: {
+        puff: { dots: 24, forms: { main: { painting: { shape: 'cloud', colours: ['#ffffff'] } } } },
+        spark: { dots: 24, forms: { main: { painting: { shape: 'star', colours: ['#f6d365'] } } } },
+      },
+      scenes: [
+        { name: 'S1', holds: { puff: { at: [0, 0], size: 0.4 } } },
+        { name: 'S2', holds: { spark: { at: [0, 0], size: 0.4 } } },
+      ],
+    } as unknown as BookDocument;
+
+    const plugin = createBrushworkEnginePlugin();
+    plugin.configureRuntime({
+      portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+    });
+    const host = plugin.createHost({
+      surfaceId: 'main',
+      initialPayload: aliasBook,
+    } as unknown as Parameters<typeof plugin.createHost>[0]);
+
+    const facts: RendererFact[] = [];
+    host.subscribe((f) => facts.push(f));
+    const mainContainer = createMockContainer();
+    host.authoring?.attachSurfaceElement?.('main', mainContainer as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
+
+    // 1. While native runner is still pending, captureFrame MUST return null (never scrape hidden JS canvas!)
+    const unreadyCap = await host.captureFrame?.({ format: 'png' });
+    assert.equal(unreadyCap, null, 'unready native captureFrame must return null instead of hidden JS canvas');
+
+    // Now finish native GPU init
+    deferRunner = false;
+    resolveRunner(undefined);
+    await flushMicrotasks();
+
+    // 2. Timed captureFrame({ time: 9 }) must NOT permanently move live playhead `tick`!
+    drawTimes.length = 0;
+    const cap9 = await host.captureFrame?.({ format: 'png', time: 9 });
+    assert.ok(cap9 && cap9.dataUrl.startsWith('data:image/png'));
+    assert.ok(drawTimes.some((t) => Math.abs(t - 9) < 1e-3), 'timed capture must draw at t=9');
+    assert.ok(
+      Math.abs(drawTimes[drawTimes.length - 1]! - 0) < 1e-3,
+      `restore after timed capture must return to t=0, got ${drawTimes[drawTimes.length - 1]}`,
+    );
+
+    // 3. Storyboard scrub capture must NOT snap away from storyboard 0.25!
+    host.send({ kind: 'setDriver', driver: 'storyboard', value: 0.25 });
+    const sbCap = await host.captureFrame?.({ format: 'png' });
+    assert.ok(sbCap && sbCap.dataUrl.startsWith('data:image/png'));
+
+    // 4. `cloud` + `star` procedural aliases fall back to JS cleanly with ZERO `loadFailed`!
+    host.send({ kind: 'applyControl', control: { kind: 'role', role: 'puff', colour: '#ff0000' } });
+    await flushMicrotasks();
+    assert.equal(
+      facts.filter((f) => f.kind === 'loadFailed').length,
+      0,
+      'JS fallback on cloud/star aliases must succeed without loadFailed',
+    );
+
+    // 5. `setBook` clears `roleOverrides` and returns cleanly to `rust-wasm-gpu`!
+    drawTimes.length = 0;
+    host.send({ kind: 'setBook', book: aliasBook, sceneIndex: 0 });
+    await flushMicrotasks();
+    assert.ok(drawTimes.length > 0, 'setBook must clear roleOverrides and resume native GPU rendering');
+
+    // 6. Failed JS fallback compile on empty-scenes book MUST NOT livelock!
+    const brokenBook = { name: 'Broken', entities: {}, scenes: [] } as unknown as BookDocument;
+    host.send({ kind: 'setBook', book: brokenBook, sceneIndex: 0 });
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    const failedCount = facts.filter((f) => f.kind === 'loadFailed').length;
+    assert.ok(failedCount >= 1 && failedCount <= 3, `failed fallback must terminate immediately, got ${failedCount} loadFailed`);
 
     host.dispose();
   });

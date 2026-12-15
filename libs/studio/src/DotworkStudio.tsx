@@ -475,7 +475,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const pickVisibleCanvas = (root: HTMLElement | null): HTMLCanvasElement | null => {
           if (!root) return null;
           if (typeof HTMLCanvasElement !== 'undefined' && root instanceof HTMLCanvasElement) {
-            return root;
+            return root.style?.display === 'none' ? null : root;
           }
           const all = root.querySelectorAll?.('canvas');
           if (all && all.length > 0) {
@@ -483,9 +483,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               const c = el as HTMLCanvasElement;
               if (c.style?.display !== 'none') return c;
             }
-            return all[0] as HTMLCanvasElement;
           }
-          return (root.querySelector?.('canvas') as HTMLCanvasElement | null) ?? null;
+          return null;
         };
         const boardEl =
           (activeId ? boardElsRef.current.get(activeId) : null) ??

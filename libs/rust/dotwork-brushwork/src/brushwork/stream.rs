@@ -286,7 +286,7 @@ fn path_points(raw: &[Value]) -> Option<Vec<[f32; 2]>> {
 }
 
 /// Decodes an Arrow `size` written as a single positive finite value `[multiplier]`.
-fn width_of(value: Option<&Value>) -> Option<f32> {
+pub(super) fn width_of(value: Option<&Value>) -> Option<f32> {
     let [v] = value?.as_array()?.as_slice() else { return None };
     let m = v.as_f64()? as f32;
     (m.is_finite() && m > 0.0).then_some(m)

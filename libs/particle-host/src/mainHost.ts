@@ -408,14 +408,26 @@ export function createMainStageHost(
     nativeRenderer.setHighlight(highlightIds, highlightMode);
   }
 
+  let userEditedTransition = false;
+  let fallbackInFlight: Promise<boolean> | null = null;
+  let fallbackQueue: Array<() => void> = [];
+
   function syncNativeTransitionConfig(cfg: ParticleTransitionConfig) {
     if (!nativeRenderer?.isReady()) return;
     const vals = cfg.values ?? {};
-    const rawMode =
-      cfg.kind === 'wind'
-        ? String(vals.windMode ?? 'starry')
-        : String(cfg.kind ?? 'original');
-    const mode = rawMode === 'still' || rawMode === 'morph' ? 'original' : rawMode;
+    let mode: string;
+    if (cfg.kind === 'wind') {
+      mode = String(vals.windMode ?? 'starry');
+    } else if (cfg.kind === 'river') {
+      const river = String(vals.river ?? 'wind');
+      mode = river === 'loops' ? 'loops' : river === 'swirl' ? 'swirl' : 'wind';
+    } else if (cfg.kind === 'whirl') {
+      mode = 'swirl';
+    } else if (cfg.kind === 'morph') {
+      mode = 'dissolve';
+    } else {
+      mode = 'original';
+    }
     const rawStrength = Number(vals.strength ?? vals.wind ?? 1.0);
     const strength = Number.isFinite(rawStrength) ? rawStrength : 1.0;
     const rawFade = Number(vals.fade ?? vals.stagger ?? 0.4);
@@ -429,7 +441,10 @@ export function createMainStageHost(
     if (permanent) gpuPermanentlyUnavailable = true;
     else nativeForceJsForCurrentSession = true;
     teardownNativeRenderer();
-    if (disposed || !book) return;
+    if (disposed || !book) {
+      fallbackQueue = [];
+      return;
+    }
     const activeSlot = getActiveSurface();
     if (compiled) {
       // JS compile already exists (e.g. WASM became ready mid-compile): mount, remap, paint & resume immediately!
@@ -447,10 +462,20 @@ export function createMainStageHost(
       afterFallback?.();
       return;
     }
+    if (afterFallback) fallbackQueue.push(afterFallback);
+    if (fallbackInFlight) return;
     lastCompileSig = '';
-    void compileAndSwap(book, activeSlot ? activeSlot.sceneIndex : 0).then(() => {
-      if (!disposed) afterFallback?.();
+    const targetBook = book;
+    const targetScene = activeSlot ? activeSlot.sceneIndex : 0;
+    const inFlight = compileAndSwap(targetBook, targetScene).then((ok) => {
+      if (fallbackInFlight === inFlight) fallbackInFlight = null;
+      const pending = fallbackQueue;
+      fallbackQueue = [];
+      if (!ok || disposed || !compiled || activeEngineMode === 'rust-wasm-gpu') return false;
+      for (const cb of pending) cb();
+      return true;
     });
+    fallbackInFlight = inFlight;
   }
 
   function emitFreshActiveRects(slot: ParticleSurfaceSlot) {
@@ -502,7 +527,7 @@ export function createMainStageHost(
             setJsCanvasVisible(false);
             nativeSnapNextFrame = true;
             syncNativeLookAndHighlight();
-            syncNativeTransitionConfig(resolveTransitionForScene(idx));
+            if (userEditedTransition) syncNativeTransitionConfig(resolveTransitionForScene(idx));
             if (activeSlot) {
               paintSurface(activeSlot);
               emitFreshActiveRects(activeSlot);
@@ -530,7 +555,7 @@ export function createMainStageHost(
       nativeRenderer.loadBook(targetBook, targetSceneIndex);
       nativeSnapNextFrame = true;
       syncNativeLookAndHighlight();
-      syncNativeTransitionConfig(resolveTransitionForScene(targetSceneIndex));
+      if (userEditedTransition) syncNativeTransitionConfig(resolveTransitionForScene(targetSceneIndex));
     }
     return true;
   }
@@ -1484,7 +1509,11 @@ export function createMainStageHost(
     return slot;
   }
 
-  async function compileAndSwap(nextBook: BookDocument, nextScene: number, nextStyle?: RenderStyle) {
+  async function compileAndSwap(
+    nextBook: BookDocument,
+    nextScene: number,
+    nextStyle?: RenderStyle,
+  ): Promise<boolean> {
     const seq = ++compileSeq;
     const prevBook = book;
     book = nextBook;
@@ -1492,7 +1521,7 @@ export function createMainStageHost(
     const sc = nextBook.scenes?.[clampedScene];
     if (!sc) {
       emit({ kind: 'loadFailed', message: 'Book has no scenes to render.' });
-      return;
+      return false;
     }
 
     const multiScene = (nextBook.scenes?.length ?? 0) > 1;
@@ -1564,7 +1593,7 @@ export function createMainStageHost(
         }
         emitActiveState();
       }
-      return;
+      return true;
     }
 
     if (nextBook !== prevBook && roleOverrides.size === 0 && surfaces.size <= 1) {
@@ -1644,7 +1673,7 @@ export function createMainStageHost(
       emitBoard();
       emitActiveState();
       if (playing && !calm) scheduleFrame();
-      return;
+      return true;
     }
 
     // Decode any Paperclip `Backplate(imageUrl: ...)` planes whose RGBA8 pixels aren't in memory yet
@@ -1664,7 +1693,7 @@ export function createMainStageHost(
         };
       }),
     );
-    if (seq !== compileSeq || disposed) return;
+    if (seq !== compileSeq || disposed) return false;
     if (book && hydratedBackplates.length > 0) {
       book = { ...book, backplates: hydratedBackplates };
     }
@@ -1710,7 +1739,7 @@ export function createMainStageHost(
         }
       });
 
-      if (seq !== compileSeq || disposed) return;
+      if (seq !== compileSeq || disposed) return false;
       emit({ kind: 'loadProgress', detail: 'Painting first frame…', value: 0.96 });
 
       // Drop old GPU textures from existing painters before swapping `compiled`
@@ -1830,8 +1859,10 @@ export function createMainStageHost(
       emitBoard();
       emitActiveState();
       if (playing && !calm) scheduleFrame();
+      return true;
     } catch (err) {
       emit({ kind: 'loadFailed', message: err instanceof Error ? err.message : String(err) });
+      return false;
     }
   }
 
@@ -1880,8 +1911,10 @@ export function createMainStageHost(
       if (count < 2) return;
       const targetIdx = Math.max(0, Math.min(slot.sceneIndex, count - 1));
       const fromIdx = targetIdx > 0 ? targetIdx - 1 : 1;
-      const cfg = resolveTransitionForScene(targetIdx);
-      syncNativeTransitionConfig(cfg);
+      if (userEditedTransition) {
+        const cfg = resolveTransitionForScene(targetIdx);
+        syncNativeTransitionConfig(cfg);
+      }
       // Snap to `fromIdx` and play smoothly into `targetIdx` on the native engine!
       nativeRenderer.drawFrame({
         timeSecs: tick / 60,
@@ -1987,6 +2020,9 @@ export function createMainStageHost(
       } else {
         return false;
       }
+      if (userEditedTransition) {
+        syncNativeTransitionConfig(resolveTransitionForScene(slot.sceneIndex));
+      }
       emitActiveState();
       return true;
     }
@@ -2004,6 +2040,7 @@ export function createMainStageHost(
         if (s.show) applyShowDefaultsToSlot(s.show, defaultTransition);
       }
     }
+    userEditedTransition = true;
     syncNativeTransitionConfig(nextCfg);
     emitActiveState();
     return true;
@@ -2044,6 +2081,7 @@ export function createMainStageHost(
   ) {
     if (activeEngineMode === 'rust-wasm-gpu' && !compiled) {
       fallBackToJs(false, () => {
+        if (!compiled || activeEngineMode === 'rust-wasm-gpu') return;
         const refreshed = surfaces.get(slot.id) ?? getActiveSurface();
         if (refreshed) applyStatePatchOnSlot(refreshed, statePatch, mannerName, durationSecs);
       });
@@ -2096,6 +2134,7 @@ export function createMainStageHost(
     if (!variantIdOverride && scName) slot.title = scName;
     if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
       nativeRenderer.clearAllPreviews();
+      if (userEditedTransition) syncNativeTransitionConfig(resolveTransitionForScene(clamped));
       if (!playing || calm) nativeSnapNextFrame = true;
     }
     applyHighlightToSurface(slot);
@@ -2112,6 +2151,7 @@ export function createMainStageHost(
     if (!book) return;
     if (activeEngineMode === 'rust-wasm-gpu' || !compiled) {
       fallBackToJs(false, () => {
+        if (!compiled || activeEngineMode === 'rust-wasm-gpu') return;
         spawnSurfaceInternal(requestedId, source);
       });
       return;
@@ -2906,6 +2946,12 @@ export function createMainStageHost(
         authoring.selectCanvas?.(cmd.surfaceId);
         return;
       case 'setBook':
+        roleOverrides.clear();
+        nativeForceJsForCurrentSession = false;
+        lastCompileSig = '';
+        userEditedTransition = false;
+        fallbackQueue = [];
+        fallbackInFlight = null;
         void compileAndSwap(cmd.book as BookDocument, cmd.sceneIndex ?? 0, cmd.style as RenderStyle | undefined);
         return;
       case 'applyPayload': {
@@ -3248,7 +3294,12 @@ export function createMainStageHost(
       }
       case 'captureOutput': {
         const slot = getActiveSurface();
-        if (slot && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+        if (activeEngineMode === 'rust-wasm-gpu') {
+          if (!slot || !nativeRenderer?.isReady()) {
+            emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Native GPU renderer is not ready.' });
+            return;
+          }
+          const isLiveUnpaused = playing && !calm && nativeStoryboardProgress === null;
           const dataUrl = nativeRenderer.capturePngDataUrl({
             timeSecs: tick / 60,
             dtSecs: 0,
@@ -3257,14 +3308,17 @@ export function createMainStageHost(
             dpr,
             sceneIndex: slot.sceneIndex,
             sceneName: book?.scenes?.[slot.sceneIndex]?.name,
-            playing: false,
+            playing: isLiveUnpaused,
             calm,
-            snapToScene: true,
+            snapToScene: !isLiveUnpaused,
+            storyboardProgress: nativeStoryboardProgress ?? undefined,
           });
           if (dataUrl) {
             emit({ kind: 'outputCaptured', requestId: cmd.requestId, format: 'png', dataUrl });
-            return;
+          } else {
+            emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Failed to capture native PNG.' });
           }
+          return;
         }
         const targetCanvas = slot?.canvas ?? fallbackCanvas;
         if (!targetCanvas) {
@@ -3380,11 +3434,17 @@ export function createMainStageHost(
     time?: number;
   }) => {
     const slot = getActiveSurface();
-    const captureTimeSecs =
-      typeof opts?.time === 'number' && Number.isFinite(opts.time) ? Math.max(0, opts.time) : tick / 60;
-    if (slot && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+    const hasExplicitTime = typeof opts?.time === 'number' && Number.isFinite(opts.time);
+    const captureTimeSecs = hasExplicitTime ? Math.max(0, opts!.time!) : tick / 60;
+    if (activeEngineMode === 'rust-wasm-gpu') {
+      if (!slot || !nativeRenderer?.isReady()) {
+        // Never fall through to the hidden, unpainted JS fallback canvas while native mode is active!
+        return null;
+      }
       const capW = opts?.width ?? slot.width;
       const capH = opts?.height ?? slot.height;
+      const useStoryboard = !hasExplicitTime && nativeStoryboardProgress !== null;
+      const isLiveUnpaused = !hasExplicitTime && !useStoryboard && playing && !calm;
       const dataUrl = nativeRenderer.capturePngDataUrl({
         timeSecs: captureTimeSecs,
         dtSecs: 0,
@@ -3393,29 +3453,36 @@ export function createMainStageHost(
         dpr,
         sceneIndex: slot.sceneIndex,
         sceneName: book?.scenes?.[slot.sceneIndex]?.name,
-        playing: false,
-        calm,
-        snapToScene: true,
+        playing: isLiveUnpaused,
+        calm: hasExplicitTime ? false : calm,
+        snapToScene: !isLiveUnpaused,
+        storyboardProgress: useStoryboard ? nativeStoryboardProgress! : undefined,
       });
       const nc = nativeRenderer?.getCanvas() ?? null;
       const outW = nc?.width ?? Math.round(capW * dpr);
       const outH = nc?.height ?? Math.round(capH * dpr);
-      // Restore paused canvas size & playhead frame without mutating `tick`!
-      if (nativeRenderer?.isReady() && (capW !== slot.width || capH !== slot.height || opts?.time !== undefined)) {
+      // Restore canvas size & playhead frame without mutating `tick`!
+      if (nativeRenderer?.isReady() && (capW !== slot.width || capH !== slot.height || hasExplicitTime)) {
         nativeSnapNextFrame = !playing || calm;
         paintSurface(slot);
       }
-      if (dataUrl && nc) {
-        return {
-          dataUrl,
-          width: outW,
-          height: outH,
-          format: 'png' as const,
-        };
-      }
+      if (!dataUrl || !nc) return null;
+      return {
+        dataUrl,
+        width: outW,
+        height: outH,
+        format: 'png' as const,
+      };
     }
     const targetCanvas = slot?.canvas ?? fallbackCanvas;
-    if (!targetCanvas || targetCanvas.width === 0 || targetCanvas.height === 0) return null;
+    if (
+      !targetCanvas ||
+      targetCanvas.style?.display === 'none' ||
+      targetCanvas.width === 0 ||
+      targetCanvas.height === 0
+    ) {
+      return null;
+    }
     try {
       return {
         dataUrl: targetCanvas.toDataURL('image/png'),

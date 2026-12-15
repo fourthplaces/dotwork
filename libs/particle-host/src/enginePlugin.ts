@@ -842,13 +842,18 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
         format?: 'png' | 'webp' | 'svg';
         time?: number;
       }): Promise<CapturedFrameResult | null> => {
-        if (typeof opts?.time === 'number' && Number.isFinite(opts.time)) {
-          inner?.send({ kind: 'seek', timeSeconds: opts.time });
+        if (inner?.captureFrame) {
+          return inner.captureFrame(opts);
         }
-        const fromInner = await inner?.captureFrame?.(opts);
-        if (fromInner) return fromInner;
         const targetCanvas = ownedCanvas ?? attachedCanvas;
-        if (!targetCanvas || targetCanvas.width === 0 || targetCanvas.height === 0) return null;
+        if (
+          !targetCanvas ||
+          targetCanvas.style?.display === 'none' ||
+          targetCanvas.width === 0 ||
+          targetCanvas.height === 0
+        ) {
+          return null;
+        }
         try {
           return {
             dataUrl: targetCanvas.toDataURL('image/png'),
@@ -969,8 +974,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
             stageHeight = Math.max(1, command.height);
           } else if (command.kind === 'applyPayload' && isBookDocument(command.payload)) {
             documentRevision += 1;
-            // Clear stale per-beat overrides so History Mode scrubbing is 100% idempotent.
-            pendingRoleOverrides.clear();
+            // Keep `pendingRoleOverrides` across `applyPayload` (mounted HTML artifacts keep active
+            // role overrides across payload updates); clear only param overrides.
             pendingParamOverrides.clear();
             pendingBook = command.payload;
             // Forward `applyPayload` directly so `mainHost` preserves the active scene index.
@@ -978,6 +983,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
             return;
           } else if (command.kind === 'setBook') {
             documentRevision += 1;
+            pendingRoleOverrides.clear();
+            pendingParamOverrides.clear();
             pendingBook = command.book as BookDocument;
           } else if (command.kind === 'applyControl') {
             if (command.control.kind === 'surface') {

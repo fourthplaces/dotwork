@@ -183,6 +183,8 @@ export interface BrushworkEntityPreviewPatch {
   depthOffset?: number | null;
   visible?: boolean | null;
   highlightKeep?: boolean | null;
+  highlightHide?: boolean | null;
+  highlightDim?: boolean | null;
   brush?: number | null;
   dots?: number | null;
 }
