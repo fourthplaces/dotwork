@@ -72,10 +72,12 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
   let lastStyleJson = '';
   let lastHighlightKey = '';
   let exportSeq = 0;
-  // Chronological undo/redo recency: prevents session history from permanently starving
-  // host authoring edits (and vice versa) when both stacks have entries.
-  let lastUndoSource: 'session' | 'host' = 'session';
+  // Chronological undo/redo timelines: push on each edit and pop on undo/redo so interleaved
+  // `session S1 -> host H1 -> session S2` edits unwind in exact chronological order (`S2 -> H1 -> S1`).
+  const undoOrder: Array<'session' | 'host'> = [];
+  const redoOrder: Array<'session' | 'host'> = [];
   let lastSessionCursor = -1;
+  let lastSessionLen = 0;
 
   function triggerBrowserDownload(filename: string, href: string, revokeAfter = false) {
     if (typeof document === 'undefined') return;
@@ -732,17 +734,23 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       }
 
       if (
-        state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor &&
-        state.stage.sessionHistoryCursor > lastSessionCursor
+        state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
+        state.stage.sessionHistory.length !== before.stage.sessionHistory.length
       ) {
-        lastUndoSource = 'session';
-      }
-      lastSessionCursor = state.stage.sessionHistoryCursor;
-      if (
-        state.stage.authoringCanUndo &&
-        !before.stage.authoringCanUndo
-      ) {
-        lastUndoSource = 'host';
+        if (
+          lastSessionCursor >= 0 &&
+          state.stage.sessionHistoryCursor > lastSessionCursor &&
+          state.stage.sessionHistory.length >= lastSessionLen
+        ) {
+          // Only push new local/user commits onto the undo timeline (avoid hijacking Cmd+Z with AI commits).
+          const latest = state.stage.sessionHistory[state.stage.sessionHistoryCursor - 1];
+          if (!latest || latest.by !== 'ai') {
+            undoOrder.push('session');
+            redoOrder.length = 0;
+          }
+        }
+        lastSessionCursor = state.stage.sessionHistoryCursor;
+        lastSessionLen = state.stage.sessionHistory.length;
       }
       if (
         event.type === 'ui/inspectorControlChanged' &&
@@ -751,7 +759,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         !findStyleSchemaForControl(event.controlId) &&
         state.stage.pendingHoldTransforms === before.stage.pendingHoldTransforms
       ) {
-        lastUndoSource = 'host';
+        undoOrder.push('host');
+        redoOrder.length = 0;
       }
 
       if (!host) return;
@@ -788,24 +797,48 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'ui/historyUndone': {
           const canSession = before.stage.sessionCanUndo && Boolean(deps.sessionUndo);
           const canHost = before.stage.authoringCanUndo && Boolean(host.authoring?.undo);
-          if (lastUndoSource === 'host' && canHost) {
+          let chosen: 'session' | 'host' | null = null;
+          while (undoOrder.length > 0) {
+            const top = undoOrder.pop()!;
+            if ((top === 'session' && canSession) || (top === 'host' && canHost)) {
+              chosen = top;
+              break;
+            }
+          }
+          if (!chosen) {
+            if (canSession) chosen = 'session';
+            else if (canHost) chosen = 'host';
+          }
+          if (chosen === 'host') {
+            redoOrder.push('host');
             host.authoring?.undo?.();
-          } else if (canSession) {
+          } else if (chosen === 'session') {
+            redoOrder.push('session');
             void deps.sessionUndo?.();
-          } else if (canHost) {
-            host.authoring?.undo?.();
           }
           return;
         }
         case 'ui/historyRedone': {
           const canSession = before.stage.sessionCanRedo && Boolean(deps.sessionRedo);
           const canHost = before.stage.authoringCanRedo && Boolean(host.authoring?.redo);
-          if (lastUndoSource === 'host' && canHost) {
+          let chosen: 'session' | 'host' | null = null;
+          while (redoOrder.length > 0) {
+            const top = redoOrder.pop()!;
+            if ((top === 'session' && canSession) || (top === 'host' && canHost)) {
+              chosen = top;
+              break;
+            }
+          }
+          if (!chosen) {
+            if (canSession) chosen = 'session';
+            else if (canHost) chosen = 'host';
+          }
+          if (chosen === 'host') {
+            undoOrder.push('host');
             host.authoring?.redo?.();
-          } else if (canSession) {
+          } else if (chosen === 'session') {
+            undoOrder.push('session');
             void deps.sessionRedo?.();
-          } else if (canHost) {
-            host.authoring?.redo?.();
           }
           return;
         }

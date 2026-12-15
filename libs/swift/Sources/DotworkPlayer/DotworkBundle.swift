@@ -127,6 +127,8 @@ public struct DotworkBrushworkInterface: Codable, Sendable, Equatable {
 public struct DotworkBundle: Sendable {
     public let bundleJSON: Data
     public let kind: DotworkBundleKind
+    /// Declared bundle capabilities (e.g. `["brushwork-gpu"]` or `["brushwork-js"]`).
+    public let capabilities: [String]
     public let posterData: Data?
     /// Optional portable ES2020 `behavior.js` script embedded in ZIP `.dotwork` bundles.
     public let behaviorJS: String?
@@ -145,6 +147,12 @@ public struct DotworkBundle: Sendable {
 
     public var allAssetKeys: [String] {
         entries.keys.sorted()
+    }
+
+    /// True when the bundle declares `brushwork-js` without `brushwork-gpu` (e.g. image-only
+    /// Backplates with no painted holds) and therefore cannot run natively on Metal without dropping planes.
+    public var requiresBrushworkJs: Bool {
+        capabilities.contains("brushwork-js") && !capabilities.contains("brushwork-gpu")
     }
 
     public init(data: Data) throws {
@@ -171,6 +179,7 @@ public struct DotworkBundle: Sendable {
                 self.brushworkRuntimeJS = nil
             }
             self.kind = parsed.kind
+            self.capabilities = parsed.capabilities
             self.brushworkBookJSON = parsed.bookJSON
             self.brushworkInterface = parsed.interface
             self.portableGpuSpec = parsed.portableGpu
@@ -183,6 +192,7 @@ public struct DotworkBundle: Sendable {
             self.behaviorJS = nil
             self.brushworkRuntimeJS = nil
             self.kind = parsed.kind
+            self.capabilities = parsed.capabilities
             self.brushworkBookJSON = parsed.bookJSON
             self.brushworkInterface = parsed.interface
             self.portableGpuSpec = parsed.portableGpu
@@ -462,6 +472,7 @@ public struct DotworkBundle: Sendable {
         entries: [String: Data]
     ) -> (
         kind: DotworkBundleKind,
+        capabilities: [String],
         bookJSON: Data?,
         interface: DotworkBrushworkInterface?,
         portableGpu: DotworkPortableGpuBundleSpec?,
@@ -471,7 +482,7 @@ public struct DotworkBundle: Sendable {
         // Single-pass typed manifest decode: extracts baked assets, interface, portableGpu, and
         // lightweight Brushwork scene/entity metadata without touching dot arrays.
         guard let header = try? JSONDecoder().decode(ManifestHeader.self, from: manifest) else {
-            return (.skin, nil, nil, nil, [:], nil)
+            return (.skin, [], nil, nil, nil, [:], nil)
         }
         let assetChunks = (header.baked?.assets ?? [:]).compactMapValues(\.chunk)
         let posterKey = header.baked?.poster
@@ -524,7 +535,7 @@ public struct DotworkBundle: Sendable {
 
         if header.runtimeClass == "portable-gpu" || allCaps.contains("portable-gpu"),
            let spec = decodedPortableGpu {
-            return (.portableGpu, nil, nil, spec, assetChunks, posterKey)
+            return (.portableGpu, allCaps, nil, nil, spec, assetChunks, posterKey)
         }
 
         let isBrushwork =
@@ -533,7 +544,7 @@ public struct DotworkBundle: Sendable {
             || allCaps.contains("brushwork-js")
             || allCaps.contains("brushwork-gpu")
         guard isBrushwork else {
-            return (.skin, nil, nil, nil, assetChunks, posterKey)
+            return (.skin, allCaps, nil, nil, nil, assetChunks, posterKey)
         }
         // Support both ZIP-chunked `book.json` (`bookPath`) and canonical `DotworkBundle` inline `skin.book`
         // sliced directly from UTF-8 bytes (zero JSONSerialization allocation over dot arrays).
@@ -558,7 +569,7 @@ public struct DotworkBundle: Sendable {
         } else {
             iface = nil
         }
-        return (.brushwork, bookData, iface, decodedPortableGpu, assetChunks, posterKey)
+        return (.brushwork, allCaps, bookData, iface, decodedPortableGpu, assetChunks, posterKey)
     }
 
     /// Host interface for a canonical `bundle_for_book` bundle without a legacy top-level `interface`,

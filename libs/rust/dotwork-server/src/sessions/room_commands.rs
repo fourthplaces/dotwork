@@ -1486,9 +1486,12 @@ impl SessionStore {
                         let (raw_target, element_id, backplate_authored_size) =
                             if let Some(bp_id) = backplate_id {
                                 // Book-level plane: size, depth, visible, or delete (never hold-only fields).
-                                let stray = ["holdId", "elementId", "scene", "at", "style"]
-                                    .into_iter()
-                                    .find(|k| params.get(*k).is_some());
+                                let stray = [
+                                    "holdId", "elementId", "scene", "at", "style", "dots", "brush",
+                                    "as", "palette",
+                                ]
+                                .into_iter()
+                                .find(|k| params.get(*k).is_some());
                                 if let Some(k) = stray {
                                     return Err(format!(
                                         "brushwork.entity.transform: \"backplateId\" takes only \"size\", \"depth\", \"visible\", or \"delete\", not \"{k}\"."

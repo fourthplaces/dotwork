@@ -320,6 +320,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [endpoint, capabilitiesEndpoint, fetchImpl],
     );
 
+    // Single shared compile-and-hydrate coordinator with one monotonic generation fence across
+    // initial mount, HTML onNeedsHydrate, page switching, live WS recompiles, and post-transform reloads.
+    const payloadHydrator = useMemo(() => createCompiledPayloadHydrator(), []);
+
     const engineRegistry = useMemo(() => {
       const reg = new RenderEngineRegistry();
       reg.register(skinEnginePlugin);
@@ -344,26 +348,38 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               : undefined,
             onNeedsHydrate: sessionClient
               ? () => {
-                  const state = machineRef.current?.getState();
-                  const activeProj = (state ? selectActiveProject(state) : null) ?? projectRef.current;
-                  const targetPcPath = state?.session.activePcPath ?? activeProj.pcPath;
-                  if (!targetPcPath) return;
+                  const m = machineRef.current;
+                  const state = m?.getState();
+                  if (!m || !state) return;
+                  const activeProj = selectActiveProject(state) ?? projectRef.current;
+                  const targetPcPath = state.session.activePcPath ?? activeProj.pcPath;
+                  const expectedHost = hostRef.current;
+                  if (!targetPcPath || !expectedHost) return;
+                  const gen = payloadHydrator.nextGen();
                   void sessionClient
                     .compilePcFile(targetPcPath)
                     .then((compiled) => {
-                      if (compiled?.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
-                        hostRef.current?.send({
-                          kind: 'updateMountedArtifacts',
-                          artifacts: compiled.mountedArtifacts,
-                        });
-                        machineRef.current?.dispatch({
-                          type: 'stage/mountedArtifactsSynced',
-                          artifacts: compiled.mountedArtifacts,
-                        });
+                      if (
+                        !compiled ||
+                        !payloadHydrator.isCurrent(gen) ||
+                        hostRef.current !== expectedHost ||
+                        machineRef.current !== m
+                      ) {
+                        return;
                       }
-                      if (compiled?.payload) {
-                        hostRef.current?.send({ kind: 'applyPayload', payload: compiled.payload });
-                      }
+                      const cur = m.getState();
+                      const curProj = selectActiveProject(cur) ?? projectRef.current;
+                      if (curProj.id !== activeProj.id) return;
+                      const plugin = curProj.targetId ? reg.get(curProj.targetId) : undefined;
+                      payloadHydrator.apply({
+                        compiled,
+                        pcPath: targetPcPath,
+                        projectId: activeProj.id,
+                        plugin,
+                        host: expectedHost,
+                        state: cur,
+                        dispatch: (ev) => m.dispatch(ev),
+                      });
                     })
                     .catch(() => {});
                 }
@@ -377,7 +393,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         registerEnginePluginMeta(plugin);
       }
       return reg;
-    }, [sessionClient, enginePlugins]);
+    }, [sessionClient, enginePlugins, payloadHydrator]);
 
     const signalBus = useMemo(() => createSignalBus(), []);
     const hostRef = useRef<StageHost | null>(null);
@@ -513,9 +529,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const projectRef = useRef(project);
     projectRef.current = project;
 
-    // Single shared compile-and-hydrate coordinator with one monotonic generation fence across
-    // initial mount, page switching, live WS recompiles, and post-transform routed-book reloads.
-    const payloadHydrator = useMemo(() => createCompiledPayloadHydrator(), []);
     const reloadRoutedBook = useCallback(async () => {
       const m = machineRef.current;
       const route = m?.getState().stage.holdTransformRoute;
@@ -1150,6 +1163,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         hostRef.current = created;
         dispatchShell({ type: 'setActiveHost', host: created });
         created.authoring?.attachSurfaceElement?.('main', el);
+        // Rebind any already-mounted multi-board surface containers onto the freshly created host.
+        for (const [boardId, boardEl] of boardElsRef.current) {
+          created.authoring?.attachSurfaceElement?.(boardId, boardEl);
+        }
         if (pendingEngineSnapshotRef.current.has(resolvedTargetId)) {
           const savedSnap = pendingEngineSnapshotRef.current.get(resolvedTargetId);
           pendingEngineSnapshotRef.current.delete(resolvedTargetId);

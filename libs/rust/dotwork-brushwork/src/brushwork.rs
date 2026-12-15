@@ -218,6 +218,10 @@ struct SceneHold {
     turn: Option<[f32; 9]>,
     /// Authored `[enter, change, exit]` passage rules (hold over definition); `None` inherits.
     rules: HoldRules,
+    /// Optional per-hold `.pc` `brush:` override (falls back to form `brush_scale`).
+    brush_override: Option<f32>,
+    /// Optional per-hold `.pc` `dots:` cap (clamped to the painting's available dot count).
+    dots_override: Option<usize>,
 }
 
 impl SceneHold {
@@ -299,6 +303,8 @@ pub struct BrushworkEngine {
 
     /// Optional declarative `PaintStyle` uniform tail (`params_f32[8..24]`).
     paint_style_params: [f32; 16],
+    /// Authored `Book` look glow intensity (`params_f32[7]`, default `0.18`).
+    glow: f32,
 
     current_scene_pos: f32,
     target_scene_index: usize,
@@ -559,7 +565,8 @@ impl BrushworkEngine {
         }
 
         if self.scenes.is_empty() {
-            self.params_f32 = pack_params_with_style(self.default_ground, &self.paint_style_params);
+            self.params_f32 =
+                pack_params_with_style(self.default_ground, self.glow, &self.paint_style_params);
             self.active_scene_index = 0;
             return BrushworkStepSummary {
                 instance_count: 0,
@@ -818,32 +825,35 @@ impl BrushworkEngine {
             let demand = if let (true, Some(a), Some(b)) = (paired_route, ha, hb) {
                 if self.distinct_paintings(e_idx, &a, &b) {
                     let mut sum = 0usize;
-                    for f in [a.form_idx, b.form_idx] {
+                    for (h, f) in [(a, a.form_idx), (b, b.form_idx)] {
                         if let Some(p_idx) = self.entities[e_idx].forms[f].painting_idx {
-                            sum += self.paintings[p_idx].count;
+                            let c = self.paintings[p_idx].count;
+                            sum += h.dots_override.map_or(c, |cap| cap.min(c));
                         }
                     }
                     sum
                 } else {
-                    let f_idx = if blend >= 0.5 { b.form_idx } else { a.form_idx };
-                    self.entities[e_idx].forms[f_idx]
+                    let chosen = if blend >= 0.5 { b } else { a };
+                    self.entities[e_idx].forms[chosen.form_idx]
                         .painting_idx
-                        .map(|p| self.paintings[p].count)
-                        .or_else(|| self.entities[e_idx].forms[f_idx].thread.as_ref().map(|th| th.dot_count))
+                        .map(|p| {
+                            let c = self.paintings[p].count;
+                            chosen.dots_override.map_or(c, |cap| cap.min(c))
+                        })
+                        .or_else(|| self.entities[e_idx].forms[chosen.form_idx].thread.as_ref().map(|th| th.dot_count))
                         .unwrap_or(0)
                 }
             } else {
-                let form_idx = if blend >= 0.5 {
-                    hb.or(ha).map(|h| h.form_idx)
-                } else {
-                    ha.or(hb).map(|h| h.form_idx)
-                };
-                form_idx
-                    .and_then(|f_idx| {
-                        self.entities[e_idx].forms[f_idx]
+                let chosen = if blend >= 0.5 { hb.or(ha) } else { ha.or(hb) };
+                chosen
+                    .and_then(|h| {
+                        self.entities[e_idx].forms[h.form_idx]
                             .painting_idx
-                            .map(|p| self.paintings[p].count)
-                            .or_else(|| self.entities[e_idx].forms[f_idx].thread.as_ref().map(|th| th.dot_count))
+                            .map(|p| {
+                                let c = self.paintings[p].count;
+                                h.dots_override.map_or(c, |cap| cap.min(c))
+                            })
+                            .or_else(|| self.entities[e_idx].forms[h.form_idx].thread.as_ref().map(|th| th.dot_count))
                     })
                     .unwrap_or(0)
             };
@@ -1280,8 +1290,22 @@ impl BrushworkEngine {
             let had_prev = prev_slot.valid_len == sampled_count;
             let flight_frame = prev_slot.flight.begin(sampled_count, eff_stride, time, scene_float);
 
+            let eff_brush = match (ha, hb) {
+                (Some(a), Some(b)) if paired => {
+                    (if pass == 0 { a.brush_override } else { b.brush_override })
+                        .unwrap_or(form.brush_scale)
+                }
+                (Some(a), Some(b)) => mix(
+                    a.brush_override.unwrap_or(form.brush_scale),
+                    b.brush_override.unwrap_or(form.brush_scale),
+                    blend,
+                ),
+                (Some(a), None) => a.brush_override.unwrap_or(form.brush_scale),
+                (None, Some(b)) => b.brush_override.unwrap_or(form.brush_scale),
+                (None, None) => form.brush_scale,
+            };
             let dot_radius_base = base_radius
-                * (0.85 + form.brush_scale * 1.15).clamp(0.85, 2.4)
+                * (0.85 + eff_brush * 1.15).clamp(0.85, 2.4)
                 * size.max(0.01).sqrt().clamp(0.65, 1.5);
 
             let mut ent_min_x = f32::INFINITY;
@@ -1727,7 +1751,7 @@ impl BrushworkEngine {
             }
         }
 
-        self.params_f32 = pack_params_with_style(ground, &self.paint_style_params);
+        self.params_f32 = pack_params_with_style(ground, self.glow, &self.paint_style_params);
         self.active_scene_index = if blend >= 0.5 { idx_b } else { idx_a };
         BrushworkStepSummary {
             instance_count: self.instance_count,
@@ -1768,10 +1792,14 @@ fn default_paint_style_params(transparent: bool) -> [f32; 16] {
 }
 
 fn pack_params(ground: [f32; 3]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
-    pack_params_with_style(ground, &default_paint_style_params(false))
+    pack_params_with_style(ground, 0.18, &default_paint_style_params(false))
 }
 
-fn pack_params_with_style(ground: [f32; 3], style16: &[f32; 16]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
+fn pack_params_with_style(
+    ground: [f32; 3],
+    glow: f32,
+    style16: &[f32; 16],
+) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
     let mut out = [0.0_f32; BRUSHWORK_PARAMS_F32_COUNT];
     out[0] = ground[0];
     out[1] = ground[1];
@@ -1780,7 +1808,7 @@ fn pack_params_with_style(ground: [f32; 3], style16: &[f32; 16]) -> [f32; BRUSHW
     out[4] = 0.25; // smaller
     out[5] = -0.25; // dark_from
     out[6] = 1.35; // dark_over
-    out[7] = 0.18; // glow
+    out[7] = glow; // glow
     out[8..24].copy_from_slice(style16);
     out
 }

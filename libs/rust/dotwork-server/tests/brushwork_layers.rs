@@ -350,4 +350,35 @@ fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_p
     let b = book(&store, &sid);
     assert_eq!(b["scenes"].as_array().unwrap().len(), initial_scenes + 1);
     assert_eq!(b["scenes"][initial_scenes]["name"], json!("Gale"));
+
+    // 4. Add -> delete -> add never duplicates AST IDs or scene names, and backplate rejects hold-only fields.
+    transform(
+        &store,
+        &sid,
+        json!({ "sceneOp": { "kind": "remove", "sceneIndex": 0 } }),
+    )
+    .expect("remove first scene");
+    transform(
+        &store,
+        &sid,
+        json!({ "sceneOp": { "kind": "add", "label": "Gale", "fromSceneIndex": 0 } }),
+    )
+    .expect("add duplicate-named scene after delete");
+    let b = book(&store, &sid);
+    let names: Vec<&str> = b["scenes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    let unique_names: std::collections::HashSet<&str> = names.iter().copied().collect();
+    assert_eq!(names.len(), unique_names.len(), "scene names must stay unique: {names:?}");
+
+    let stray_err = transform(
+        &store,
+        &sid,
+        json!({ "backplateId": "hills", "dots": 500 }),
+    )
+    .expect_err("backplateId must reject hold-only dots field");
+    assert!(stray_err.contains("dots"), "unexpected err: {stray_err}");
 }

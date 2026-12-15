@@ -84,8 +84,8 @@ pub(super) fn book_base_style_keys<W: WorkspaceReader + ?Sized>(
 }
 
 /// Clone an existing `Scene` element (by `scene_source_id`) in `pc/<path>` for inserting a new
-/// scene state, rewriting its `name` argument and assigning fresh unique AST node IDs across the
-/// cloned subtree so it never collides with the source scene.
+/// scene state, rewriting its `name` argument (deduplicated against existing scenes) and assigning
+/// guaranteed-unique AST node IDs across the entire document so add -> delete -> add never collides.
 pub(super) fn clone_scene_element<W: WorkspaceReader + ?Sized>(
     workspace: &W,
     path: &str,
@@ -93,15 +93,46 @@ pub(super) fn clone_scene_element<W: WorkspaceReader + ?Sized>(
     new_label: &str,
     suffix: &str,
 ) -> Result<paperclip::ast::ElementNode, String> {
-    fn reid_element(el: &mut paperclip::ast::ElementNode, suffix: &str, counter: &mut usize) {
-        *counter += 1;
-        el.id = format!("{}_{}_{}", el.id, suffix, *counter);
+    fn collect_ids_element(el: &paperclip::ast::ElementNode, out: &mut std::collections::HashSet<String>) {
+        out.insert(el.id.clone());
+        for child in &el.children {
+            match child {
+                paperclip::ast::ChildNode::Element(sub) => collect_ids_element(sub, out),
+                paperclip::ast::ChildNode::Text { id, .. } => {
+                    out.insert(id.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn fresh_id(
+        base: &str,
+        suffix: &str,
+        used: &mut std::collections::HashSet<String>,
+        counter: &mut usize,
+    ) -> String {
+        loop {
+            *counter += 1;
+            let cand = format!("{base}_{suffix}_{}", *counter);
+            if used.insert(cand.clone()) {
+                return cand;
+            }
+        }
+    }
+
+    fn reid_element(
+        el: &mut paperclip::ast::ElementNode,
+        suffix: &str,
+        used: &mut std::collections::HashSet<String>,
+        counter: &mut usize,
+    ) {
+        el.id = fresh_id(&el.id, suffix, used, counter);
         for child in &mut el.children {
             match child {
-                paperclip::ast::ChildNode::Element(sub) => reid_element(sub, suffix, counter),
+                paperclip::ast::ChildNode::Element(sub) => reid_element(sub, suffix, used, counter),
                 paperclip::ast::ChildNode::Text { id, .. } => {
-                    *counter += 1;
-                    *id = format!("{}_{}_{}", id, suffix, *counter);
+                    *id = fresh_id(id, suffix, used, counter);
                 }
                 _ => {}
             }
@@ -117,12 +148,43 @@ pub(super) fn clone_scene_element<W: WorkspaceReader + ?Sized>(
     let entry_doc = graph
         .entry_doc()
         .map_err(|e| format!("{CMD}: entry document `{path}` not found: {e}"))?;
+    let mut used_ids = std::collections::HashSet::new();
+    for comp in &entry_doc.components {
+        if let Some(r) = &comp.render {
+            collect_ids_element(r, &mut used_ids);
+        }
+    }
     let root = entry_doc
         .components
         .iter()
         .rev()
         .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book"))
         .ok_or_else(|| format!("{CMD}: no root `Book` element found in `{path}`."))?;
+    let existing_scene_names: std::collections::HashSet<String> = root
+        .children
+        .iter()
+        .filter_map(|ch| match ch {
+            paperclip::ast::ChildNode::Element(el) if el.tag == "Scene" => el
+                .args
+                .iter()
+                .find(|(k, _)| k == "name")
+                .and_then(|(_, v)| v.as_str_like())
+                .map(|s| s.trim().to_string()),
+            _ => None,
+        })
+        .collect();
+    let mut unique_label = new_label.trim().to_string();
+    if existing_scene_names.contains(&unique_label) {
+        let mut n = 2usize;
+        loop {
+            let cand = format!("{unique_label} {n}");
+            if !existing_scene_names.contains(&cand) {
+                unique_label = cand;
+                break;
+            }
+            n += 1;
+        }
+    }
     let source_scene = root
         .children
         .iter()
@@ -136,13 +198,13 @@ pub(super) fn clone_scene_element<W: WorkspaceReader + ?Sized>(
     // Clear alias so two Scene elements never duplicate an instance alias in `Book`.
     cloned.name = None;
     let mut counter = 0usize;
-    reid_element(&mut cloned, suffix, &mut counter);
+    reid_element(&mut cloned, suffix, &mut used_ids, &mut counter);
     if let Some((_, val)) = cloned.args.iter_mut().find(|(k, _)| k == "name") {
-        *val = paperclip::Expr::Str(new_label.to_string());
+        *val = paperclip::Expr::Str(unique_label);
     } else {
         cloned
             .args
-            .insert(0, ("name".to_string(), paperclip::Expr::Str(new_label.to_string())));
+            .insert(0, ("name".to_string(), paperclip::Expr::Str(unique_label)));
     }
     Ok(cloned)
 }

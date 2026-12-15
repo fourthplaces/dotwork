@@ -1104,6 +1104,11 @@ fn lower_scene_instance(
         }
     }
 
+    // `visible: false` always wins over any `alpha:` arg or `style { alpha }` on the same hold.
+    if hold.unknown.get("visible") == Some(&Value::Bool(false)) {
+        hold.alpha = Some(0.0);
+    }
+
     // Pose selection. A Brushwork hold shows exactly one form, so at most one explicit choice may
     // be made per instance; compound multi-axis poses (e.g. `stormy` AND `v180` at once) have no
     // single-form lowering and are rejected instead of silently picking the last one.

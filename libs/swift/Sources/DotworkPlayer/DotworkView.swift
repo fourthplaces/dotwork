@@ -277,7 +277,12 @@ private struct DotworkRoutedView: View {
             if routeCache.loadedSource == config.source, let bundle = routeCache.loadedBundle {
                 switch bundle.kind {
                 case .brushwork:
-                    if let spec = bundle.portableGpuSpec, let bookData = bundle.brushworkBookJSON {
+                    if bundle.requiresBrushworkJs {
+                        DotworkPosterFallbackView(posterData: bundle.posterData)
+                            .onAppear {
+                                config.onCue?(DotworkEvent(type: "error", id: "brushwork_requires_js", source: "player"))
+                            }
+                    } else if let spec = bundle.portableGpuSpec, let bookData = bundle.brushworkBookJSON {
                         DotworkBrushworkMetalHostView(bundle: bundle, spec: spec, bookData: bookData, config: config)
                     } else {
                         DotworkPosterFallbackView(posterData: bundle.posterData)

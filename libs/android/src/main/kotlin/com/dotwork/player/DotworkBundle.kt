@@ -62,12 +62,16 @@ data class DotworkPortableGpuSpec(
 class DotworkBundle private constructor(
     val kind: DotworkBundleKind,
     val title: String,
+    val capabilities: List<String>,
     val bundleJsonBytes: ByteArray,
     val brushworkBookJson: ByteArray?,
     val portableGpuSpec: DotworkPortableGpuSpec?,
     private val entries: Map<String, ByteArray>,
     private val assetChunks: Map<String, String>,
 ) {
+    /** True when the bundle requires `brushwork-js` without `brushwork-gpu` (cannot run natively without dropping planes). */
+    val requiresBrushworkJs: Boolean
+        get() = capabilities.contains("brushwork-js") && !capabilities.contains("brushwork-gpu")
     val allAssetKeys: List<String>
         get() = (entries.keys + assetChunks.keys).distinct().sorted()
 
@@ -151,6 +155,7 @@ class DotworkBundle private constructor(
             return DotworkBundle(
                 kind = kind,
                 title = title,
+                capabilities = caps,
                 bundleJsonBytes = manifestBytes,
                 brushworkBookJson = bookBytes,
                 portableGpuSpec = portableSpec,

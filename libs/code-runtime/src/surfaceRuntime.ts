@@ -942,8 +942,13 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     componentName: string,
     ordinal: number,
   ): string => {
-    const pcId = el.getAttribute('data-pc-id')?.trim();
-    return pcId ? `${targetId}:${componentName}:${pcId}` : `${targetId}:${componentName}#${ordinal}`;
+    // Prioritize per-instance virtual identity (`data-pc-virt-id`) over source-level `data-pc-id`
+    // so repeated rendered instances of the same `<Mount>` source never collide on snapshots.
+    const instanceId =
+      el.getAttribute('data-pc-virt-id')?.trim() || el.getAttribute('data-pc-id')?.trim();
+    return instanceId
+      ? `${targetId}:${componentName}:${instanceId}`
+      : `${targetId}:${componentName}#${ordinal}`;
   };
 
   const hydrateSingleMountElement = async (

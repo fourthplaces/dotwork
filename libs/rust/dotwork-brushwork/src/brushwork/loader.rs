@@ -638,6 +638,16 @@ impl BrushworkEngine {
                                 effects[effect_len] = [e[0] * share, e[1] * share, e[2] * share, e[3]];
                                 effect_len += 1;
                             }
+                            let brush_override = h_obj
+                                .get("brush")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite())
+                                .map(|v| (v as f32).clamp(0.0, 2.0));
+                            let dots_override = h_obj
+                                .get("dots")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite() && *v >= 1.0)
+                                .map(|v| v.round() as usize);
                             holds.push(SceneHold {
                                 entity_idx,
                                 parent_entity_idx: parent.map(|p| p.entity_idx),
@@ -647,7 +657,11 @@ impl BrushworkEngine {
                                 at_y: world_y,
                                 size: world_size,
                                 depth: world_depth,
-                                alpha: num_f32(h_obj.get("alpha"), 1.0),
+                                alpha: if h_obj.get("visible").and_then(Value::as_bool) == Some(false) {
+                                    0.0
+                                } else {
+                                    num_f32(h_obj.get("alpha"), 1.0)
+                                },
                                 follows: [0; MAX_THREAD_FOLLOWS],
                                 follows_len: 0,
                                 effects,
@@ -658,6 +672,8 @@ impl BrushworkEngine {
                                     h_obj.get("transition"),
                                     raw_defs.and_then(|d| d.get(def_name)).and_then(|d| d.get("transition")),
                                 ),
+                                brush_override,
+                                dots_override,
                             });
                             if let Some(children) = h_obj.get("children").and_then(Value::as_object) {
                                 decode_holds_recursive(
@@ -807,10 +823,30 @@ impl BrushworkEngine {
         let reserve_instances = (total_dots.max(paired_dots) + thread_dots).min(max_instances);
         let entity_count = entities.len();
 
-        let paint_style_params = default_paint_style_params(
-            obj.get("transparent").and_then(Value::as_bool).unwrap_or(false),
+        let (mut paint_style_params, mut glow, look_ground) = apply_book_look_params(
+            obj.get("look"),
+            default_paint_style_params(
+                obj.get("transparent").and_then(Value::as_bool).unwrap_or(false),
+            ),
         );
-        let initial_params = pack_params_with_style(ground, &paint_style_params);
+        let mut ground = ground;
+        if let Some(lg) = look_ground {
+            ground = lg;
+            for sc in &mut scenes {
+                // Scenes that didn't specify a custom `bg` inherit the book-level look ground.
+                if sc.ground_rgb == [0.055, 0.071, 0.11] {
+                    sc.ground_rgb = lg;
+                }
+            }
+        }
+        // Keep `paint_style_params` & `glow` finite and bounded.
+        glow = glow.clamp(0.0, 3.0);
+        for v in &mut paint_style_params {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
+        }
+        let initial_params = pack_params_with_style(ground, glow, &paint_style_params);
         let modes = scenes.iter().flat_map(|s| {
             let held = s.holds.iter().flat_map(|h| h.rules.iter().flatten().map(|r| r.mode));
             s.change.map(|r| r.mode).into_iter().chain(held)
@@ -840,6 +876,7 @@ impl BrushworkEngine {
             scratch_live_pos: vec![[0.0; 3]; entity_count],
             scratch_thread_anchors: Vec::with_capacity(MAX_THREAD_FOLLOWS),
             paint_style_params,
+            glow,
             current_scene_pos: 0.0,
             target_scene_index: 0,
             last_scene_index: None,
@@ -1065,6 +1102,103 @@ pub(super) fn parse_hex_color(hex: &str) -> [f32; 3] {
     [0.08, 0.10, 0.16]
 }
 
+/// Apply authored `book.look` preset and/or `.pc` `Book { style { ... } }` overrides onto
+/// `(paint_style_params[16], glow, optional_ground_rgb)`.
+fn apply_book_look_params(
+    look: Option<&Value>,
+    mut style16: [f32; 16],
+) -> ([f32; 16], f32, Option<[f32; 3]>) {
+    let mut glow = 0.18_f32;
+    let mut look_ground: Option<[f32; 3]> = None;
+    let preset = match look {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Object(m)) => m.get("preset").and_then(Value::as_str),
+        _ => None,
+    };
+    if let Some(p) = preset {
+        match p.trim().to_ascii_lowercase().as_str() {
+            "watercolor" | "watercolour" => {
+                style16[0] = 0.18; // relief
+                style16[1] = 0.22; // bristle
+                style16[2] = 0.62; // paper
+                style16[3] = 0.55; // matte
+                glow = 0.10;
+            }
+            "ink" => {
+                style16[0] = 0.10;
+                style16[1] = 0.35;
+                style16[2] = 0.50;
+                style16[3] = 0.80;
+                glow = 0.06;
+            }
+            "oil" | "impasto" => {
+                style16[0] = 0.85;
+                style16[1] = 0.72;
+                style16[2] = 0.28;
+                style16[3] = 0.05;
+                glow = 0.22;
+            }
+            "pastel" | "chalk" => {
+                style16[0] = 0.22;
+                style16[1] = 0.30;
+                style16[2] = 0.78;
+                style16[3] = 0.70;
+                glow = 0.12;
+            }
+            _ => {}
+        }
+    }
+    if let Some(Value::Object(m)) = look {
+        let f = |k: &str| m.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v as f32);
+        if let Some(v) = f("glow") {
+            glow = v.clamp(0.0, 3.0);
+        }
+        if let Some(v) = f("relief") {
+            style16[0] = v.clamp(0.0, 2.0);
+        }
+        if let Some(v) = f("bristle").or_else(|| f("bristles").map(|b| (b / 16.0).clamp(0.0, 1.0))) {
+            style16[1] = v.clamp(0.0, 1.5);
+        }
+        if let Some(v) = f("paper").or_else(|| f("grain")) {
+            style16[2] = v.clamp(0.0, 1.5);
+        }
+        if let Some(v) = f("painterly").or_else(|| f("matte")) {
+            style16[3] = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = f("vivid").or_else(|| f("saturation")) {
+            style16[6] = v.clamp(0.0, 3.0);
+        }
+        if let Some(v) = f("contrast") {
+            style16[7] = v.clamp(0.2, 2.5);
+        }
+        if let Some(v) = f("lightX") {
+            style16[8] = v.clamp(-3.0, 3.0);
+        }
+        if let Some(v) = f("lightY") {
+            style16[9] = v.clamp(-3.0, 3.0);
+        }
+        if let Some(v) = f("lightHeight") {
+            style16[10] = v.clamp(0.1, 3.0);
+        }
+        if let Some(g) = m.get("ground") {
+            if let Some(hex) = g.as_str() {
+                look_ground = Some(parse_hex_color(hex));
+            } else if let Some(arr) = g.as_array().filter(|a| a.len() == 3) {
+                let r = arr[0].as_f64().unwrap_or(0.0) as f32;
+                let gr = arr[1].as_f64().unwrap_or(0.0) as f32;
+                let b = arr[2].as_f64().unwrap_or(0.0) as f32;
+                let scale = if r > 1.0 || gr > 1.0 || b > 1.0 { 1.0 / 255.0 } else { 1.0 };
+                look_ground = Some([
+                    (r * scale).clamp(0.0, 1.0),
+                    (gr * scale).clamp(0.0, 1.0),
+                    (b * scale).clamp(0.0, 1.0),
+                ]);
+            }
+        }
+    }
+    (style16, glow, look_ground)
+}
+
 /// Returns visible book-level `Backplate` IDs that are NOT backed by a painted hold in every
 /// scene (Rust equivalent of Web `portablePlaneCoverage` in `brushworkPlayback.ts`).
 ///
@@ -1143,12 +1277,19 @@ pub fn uncovered_image_backplates<'a>(
     ) -> bool {
         for (k, v) in holds {
             let Some(h) = v.as_object() else { continue };
-            if k == plate_id && hold_is_painted(book, k, h, bound_painting, resolve_asset) {
+            let is_hidden = h.get("visible").and_then(Value::as_bool) == Some(false)
+                || h.get("alpha").and_then(Value::as_f64).is_some_and(|a| a <= 0.0);
+            if k == plate_id
+                && !is_hidden
+                && hold_is_painted(book, k, h, bound_painting, resolve_asset)
+            {
                 return true;
             }
-            if let Some(children) = h.get("children").and_then(Value::as_object) {
-                if scene_covers_plate(book, children, plate_id, bound_painting, resolve_asset) {
-                    return true;
+            if !is_hidden {
+                if let Some(children) = h.get("children").and_then(Value::as_object) {
+                    if scene_covers_plate(book, children, plate_id, bound_painting, resolve_asset) {
+                        return true;
+                    }
                 }
             }
         }

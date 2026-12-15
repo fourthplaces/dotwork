@@ -735,16 +735,34 @@ export const selectProjectedBook = (s: DotworkState): BookDocument | null =>
   );
 
 const memoRenderStyle = memoize(
-  (ov: ProjectOverrides, sceneIndex: number): RenderStyle => {
+  (ov: ProjectOverrides, sceneIndex: number, baseBook: BookDocument | null): RenderStyle => {
     const { branch, look, styleOverrides } = memoBranchStateAtCursor(ov, sceneIndex);
-    return Object.keys(styleOverrides).length > 0
-      ? { look, knobs: branch.knobs, overrides: styleOverrides }
-      : { look, knobs: branch.knobs };
+    // Merge `.pc`-authored `Book { style { ... } }` overrides beneath local branch overrides so
+    // reloaded `.pc` style knobs and session-undo restorations immediately reflect in Studio & host.
+    const bookLookRaw = (baseBook as { look?: unknown } | null)?.look;
+    const bookOverrides: Record<string, unknown> = {};
+    let bookPreset: string | null = null;
+    if (typeof bookLookRaw === 'string' && bookLookRaw.trim()) {
+      bookPreset = bookLookRaw.trim();
+    } else if (bookLookRaw && typeof bookLookRaw === 'object' && !Array.isArray(bookLookRaw)) {
+      for (const [k, v] of Object.entries(bookLookRaw as Record<string, unknown>)) {
+        if (k === 'preset') {
+          if (typeof v === 'string' && v.trim()) bookPreset = v.trim();
+        } else if (v !== undefined) {
+          bookOverrides[k] = v;
+        }
+      }
+    }
+    const mergedOverrides = { ...bookOverrides, ...styleOverrides };
+    const effectiveLook = look || bookPreset || 'brushed';
+    return Object.keys(mergedOverrides).length > 0
+      ? { look: effectiveLook, knobs: branch.knobs, overrides: mergedOverrides }
+      : { look: effectiveLook, knobs: branch.knobs };
   },
 );
 
 export const selectRenderStyle = (s: DotworkState): RenderStyle =>
-  memoRenderStyle(selectActiveOverrides(s), s.stage.sceneIndex);
+  memoRenderStyle(selectActiveOverrides(s), s.stage.sceneIndex, s.stage.baseBook);
 
 /** Active Component Workshop scope when `selection.scopeStack` top is a `'component'` frame. */
 export const selectActiveComponentScope = (s: DotworkState): EditingScope | null => {
@@ -928,7 +946,7 @@ const memoBaseInspectorSections = memoize(
     }
     if (targetId && baseBook && adapter) {
       const projected = memoProjectedBook(baseBook, sceneIndex, ov, null, runtimePaintings)!;
-      const style = memoRenderStyle(ov, sceneIndex);
+      const style = memoRenderStyle(ov, sceneIndex, baseBook);
       const canvasTransitionSummary = hostSections.find((sec) => sec.role === 'transition')?.summary;
       const entitySections = adapter.inspect(projected, sceneIndex, style, targetId, {
         canvasTransitionSummary,
@@ -945,7 +963,7 @@ const memoBaseInspectorSections = memoize(
     }
     if (baseBook && adapter) {
       const projected = memoProjectedBook(baseBook, sceneIndex, ov, null, runtimePaintings)!;
-      const style = memoRenderStyle(ov, sceneIndex);
+      const style = memoRenderStyle(ov, sceneIndex, baseBook);
       return adapter.inspect(projected, sceneIndex, style, null);
     }
     return EMPTY_SECTIONS;

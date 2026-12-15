@@ -151,7 +151,7 @@ describe('Brushwork JS vs Rust WASM parity', () => {
     );
   });
 
-  it('loads and steps all 12 shared named 3D procedural shapes identically across JS and Rust WASM', () => {
+  it('loads and steps all 10 shared mathematical 3D procedural shapes with bounded centroid & extent agreement across JS and Rust WASM', () => {
     const sharedShapes = [
       'ball',
       'ring',
@@ -163,8 +163,6 @@ describe('Brushwork JS vs Rust WASM parity', () => {
       'atom',
       'flock',
       'shell',
-      'earth',
-      'maple',
     ];
     for (const shape of sharedShapes) {
       const book = {
@@ -200,23 +198,43 @@ describe('Brushwork JS vs Rust WASM parity', () => {
         Math.abs(rust.cx - jsNormX) < 0.12 && Math.abs(rust.cy - jsNormY) < 0.12,
         `${shape}: centroid mismatch rust=(${rust.cx.toFixed(3)}, ${rust.cy.toFixed(3)}) vs js=(${jsNormX.toFixed(3)}, ${jsNormY.toFixed(3)})`,
       );
+      // Verify non-degenerate 2D spread (shape actually fills space rather than collapsing to a point).
+      let rMinX = Infinity;
+      let rMaxX = -Infinity;
+      let rMinY = Infinity;
+      let rMaxY = -Infinity;
+      const dv = new DataView(rust.bytes.buffer, rust.bytes.byteOffset, rust.bytes.byteLength);
+      for (let i = 0; i < rust.count; i++) {
+        const x = dv.getFloat32(i * 48, true) / W;
+        const y = dv.getFloat32(i * 48 + 4, true) / H;
+        if (x < rMinX) rMinX = x;
+        if (x > rMaxX) rMaxX = x;
+        if (y < rMinY) rMinY = y;
+        if (y > rMaxY) rMaxY = y;
+      }
+      assert.ok(
+        rMaxX - rMinX > 0.05 && rMaxY - rMinY > 0.005,
+        `${shape}: degenerate Rust extent dx=${(rMaxX - rMinX).toFixed(4)} dy=${(rMaxY - rMinY).toFixed(4)}`,
+      );
     }
   });
 
-  it('freezes Rust WASM bit-for-bit when dt === 0 (true pause parity) and fails closed on formula shapes', () => {
+  it('freezes Rust WASM bit-for-bit when dt === 0, honors book.look & hold dots, and fails closed on organic/formula shapes', () => {
     const book = {
-      name: 'Pause Parity',
+      name: 'Pause & Look Parity',
+      look: { preset: 'watercolour', glow: 1.35, ground: [16, 24, 40] },
       entities: {
         knot: {
           dots: 64,
           forms: { main: { painting: { shape: 'torus knot', dots: 64 } } },
         },
       },
-      scenes: [{ name: 'Still', holds: { knot: { at: [0, 0], size: 0.5 } } }],
+      scenes: [{ name: 'Still', holds: { knot: { at: [0, 0], size: 0.5, dots: 32 } } }],
     };
     const engine = createBrushworkWasmEngine(book, null, 1024);
     try {
       const n1 = engine.step(1.0, 1 / 60, W, H, 'Still', undefined, false);
+      assert.equal(n1, 32, 'per-hold dots override must take effect in Rust WASM');
       const snap1 = new Uint8Array(viewBrushworkInstances(engine, n1));
       engine.setPointer(0.5, 0.5, true, true);
       const n2 = engine.step(1.0, 0.0, W, H, 'Still', undefined, false);
@@ -227,16 +245,19 @@ describe('Brushwork JS vs Rust WASM parity', () => {
       engine.free();
     }
 
-    const formulaBook = {
-      name: 'Formula Fail Closed',
-      entities: {
-        c: { dots: 64, forms: { main: { painting: { shape: 'curve', dots: 64 } } } },
-      },
-      scenes: [{ name: 'S', holds: { c: { at: [0, 0], size: 0.5 } } }],
-    };
-    assert.throws(
-      () => createBrushworkWasmEngine(formulaBook, null, 1024),
-      /Unsupported procedural Brushwork shape/,
-    );
+    for (const unsupported of ['earth', 'maple', 'curve', 'surface']) {
+      const unsupportedBook = {
+        name: `Fail Closed ${unsupported}`,
+        entities: {
+          c: { dots: 64, forms: { main: { painting: { shape: unsupported, dots: 64 } } } },
+        },
+        scenes: [{ name: 'S', holds: { c: { at: [0, 0], size: 0.5 } } }],
+      };
+      assert.throws(
+        () => createBrushworkWasmEngine(unsupportedBook, null, 1024),
+        /Unsupported procedural Brushwork shape/,
+        `${unsupported} must fail closed until baked to .dwpt`,
+      );
+    }
   });
 });

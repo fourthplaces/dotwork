@@ -1006,3 +1006,57 @@ fn zero_dt_pause_freezes_pointer_wake_and_navigation() {
     assert_eq!(eng.pointer_vx, vx_before, "paused dt=0 must not decay pointer velocity");
     assert_eq!(eng.nav, nav_before, "paused dt=0 must not advance non-authored navigation");
 }
+
+#[test]
+fn book_look_knobs_and_hold_dots_brush_reach_engine_params_and_instances_and_hidden_holds_do_not_cover_planes() {
+    let book = serde_json::json!({
+        "look": { "preset": "watercolour", "glow": 1.45, "relief": 0.9, "ground": [16, 20, 32] },
+        "paintings": {
+            "sky_p": { "w": 100, "h": 100, "palette": ["#112233"], "x": [50], "y": [50], "c": [0] }
+        },
+        "backplates": [
+            { "id": "sky", "imageUrl": "data:image/png;base64,AAAA", "painting": "sky_p", "depth": 0.9, "size": 1.0 }
+        ],
+        "entities": {
+            "orb": { "brush": 0.4, "forms": { "main": { "painting": { "shape": "ball", "dots": 64 } } } },
+            "sky": { "forms": { "main": { "painting": "sky_p" } } }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "orb": { "at": [0.0, 0.0], "size": 0.5, "dots": 24, "brush": 1.5 },
+                "sky": { "at": [0.0, 0.0], "size": 1.0, "visible": false }
+            }
+        }]
+    });
+
+    // Hidden `sky` hold (`visible: false`) must NOT count as covering the visible `sky` Backplate!
+    let uncovered = crate::uncovered_image_backplates(&book, |_| None);
+    assert_eq!(uncovered, vec!["sky".to_string()]);
+
+    let mut eng = BrushworkEngine::from_book_value(&book, 1024).expect("book");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+
+    // 1. `book.look` overrides reach `params_f32`!
+    let p = eng.params_f32();
+    assert!((p[0] - 16.0 / 255.0).abs() < 1e-4, "ground.r: {}", p[0]);
+    assert!((p[1] - 20.0 / 255.0).abs() < 1e-4, "ground.g: {}", p[1]);
+    assert!((p[2] - 32.0 / 255.0).abs() < 1e-4, "ground.b: {}", p[2]);
+    assert!((p[7] - 1.45).abs() < 1e-4, "glow: {}", p[7]);
+    assert!((p[8] - 0.9).abs() < 1e-4, "relief: {}", p[8]);
+
+    // 2. Per-hold `dots: 24` caps emitted instances to 24 (and hidden `sky` emits 0)!
+    assert_eq!(eng.instance_count(), 24);
+
+    // 3. Per-hold `brush: 1.5` produces larger stroke radius than default `brush: 0.4`!
+    let mut small_book = book.clone();
+    small_book["scenes"][0]["holds"]["orb"]["brush"] = serde_json::json!(0.1);
+    let mut eng_small = BrushworkEngine::from_book_value(&small_book, 1024).expect("small book");
+    eng_small.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    let radius_big = f32::from_le_bytes(eng.instance_bytes()[16..20].try_into().unwrap());
+    let radius_small = f32::from_le_bytes(eng_small.instance_bytes()[16..20].try_into().unwrap());
+    assert!(
+        radius_big > radius_small * 1.5,
+        "expected per-hold brush override to enlarge strokes ({radius_big} vs {radius_small})"
+    );
+}

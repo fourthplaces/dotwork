@@ -552,8 +552,6 @@ pub(super) fn synthesize_procedural_cloud(
             | "atom"
             | "flock"
             | "shell"
-            | "earth"
-            | "maple"
             | "star"
             | "spark"
             | "wave"
@@ -562,7 +560,7 @@ pub(super) fn synthesize_procedural_cloud(
             | "cloud"
     ) {
         return Err(format!(
-            "Unsupported procedural Brushwork shape `{shape}` in Rust runtime (bake complex formula shapes to `.dwpt` at compile time or use a supported primitive)."
+            "Unsupported procedural Brushwork shape `{shape}` in Rust runtime (bake complex formula/organic shapes to `.dwpt` at compile time or use a supported primitive)."
         ));
     }
     let n = spec
@@ -615,7 +613,7 @@ pub(super) fn synthesize_procedural_cloud(
         let theta = i as f32 * GOLDEN_ANGLE;
 
         let (x, y, z, ang_rad, elong, sz) = match shape_norm.as_str() {
-            "ball" | "sphere" | "earth" => {
+            "ball" | "sphere" => {
                 let down = 1.0 - 2.0 * u;
                 let level = (1.0 - down * down).max(0.0).sqrt();
                 let rad = spec_f32("size", 0.8).clamp(0.1, 1.0) * 0.5;
@@ -781,13 +779,6 @@ pub(super) fn synthesize_procedural_cloud(
                 let z = tube_r * tube.sin() + (u - 0.5) * 0.18;
                 (x, y, z, a + std::f32::consts::FRAC_PI_2, 160u8, 0.95_f32)
             }
-            "maple" => {
-                // Five-lobed maple leaf silhouette.
-                let a = u * tau - std::f32::consts::FRAC_PI_2;
-                let lobe = (1.0 + 0.45 * (a * 5.0).cos().abs() + 0.25 * (a * 2.5).sin().abs()) * 0.26;
-                let rad = r2.sqrt() * lobe;
-                (rad * a.cos(), rad * a.sin(), jitter * 0.04, a, 150u8, 0.95_f32)
-            }
             "star" | "spark" => {
                 let arm = (theta * 2.5).cos().abs();
                 let rad = u.sqrt() * (0.20 + 0.28 * arm);
@@ -927,8 +918,6 @@ mod tests {
             "atom",
             "flock",
             "shell",
-            "earth",
-            "maple",
             "star",
             "wave",
             "leaf",
@@ -943,8 +932,8 @@ mod tests {
             assert!(cloud.uy.iter().all(|v| v.is_finite()), "{shape} uy finite");
             assert!(cloud.uz.iter().all(|v| v.is_finite()), "{shape} uz finite");
         }
-        // Arbitrary JS formula shapes stay fail-closed until baked to `.dwpt`.
-        for unsupported in ["curve", "surface", "hyperbolic_klein_bottle"] {
+        // Complex organic/formula shapes stay fail-closed until baked to `.dwpt`.
+        for unsupported in ["earth", "maple", "curve", "surface", "hyperbolic_klein_bottle"] {
             let val = json!({ "shape": unsupported, "dots": 64 });
             assert!(
                 synthesize_procedural_cloud(val.as_object().unwrap(), 64, parse_hex).is_err(),

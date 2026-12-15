@@ -191,7 +191,7 @@ class DotworkPortableGpuGlesRenderer(
             } else {
                 val pw = (surfaceWidth * ps.scale).toInt().coerceAtLeast(1)
                 val ph = (surfaceHeight * ps.scale).toInt().coerceAtLeast(1)
-                val off = ensureOffscreenTarget(ps.id, pw, ph, ps.feedback)
+                val off = ensureOffscreenTarget(ps.id, pw, ph, ps.feedback) ?: continue
                 writeIdx = if (off.textures.size > 1) 1 - off.readIndex else 0
                 prevFeedbackTex = if (off.initialized[off.readIndex]) off.textures[off.readIndex] else clearTex
                 targetFbo = off.fbos[writeIdx]
@@ -303,7 +303,7 @@ class DotworkPortableGpuGlesRenderer(
         if (clearTex != 0) { GLES30.glDeleteTextures(1, intArrayOf(clearTex), 0); clearTex = 0 }
     }
 
-    private fun ensureOffscreenTarget(passId: String, width: Int, height: Int, pingPong: Boolean): OffscreenTarget {
+    private fun ensureOffscreenTarget(passId: String, width: Int, height: Int, pingPong: Boolean): OffscreenTarget? {
         val existing = offscreenTargets[passId]
         if (existing != null && existing.width == width && existing.height == height) {
             return existing
@@ -349,9 +349,7 @@ class DotworkPortableGpuGlesRenderer(
                     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
                     GLES30.glDeleteTextures(textures.size, textures, 0)
                     GLES30.glDeleteFramebuffers(fbos.size, fbos, 0)
-                    throw IllegalStateException(
-                        "Portable-GPU offscreen FBO incomplete after RGBA8 fallback (status=0x${fallbackStatus.toString(16)})"
-                    )
+                    return null
                 }
             }
             GLES30.glViewport(0, 0, width, height)

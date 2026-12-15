@@ -1373,11 +1373,15 @@ export function createMainStageHost(
               s.activeVariantId = targetKey;
               s.title = nextBook.scenes?.[targetIdx]?.name || s.title;
             }
-            const remembered = styleBySceneKey.get(targetKey);
-            if (remembered) {
-              s.style = cloneJson(remembered);
-            } else if (nextStyle) {
+            if (nextStyle) {
+              // Explicit style from canonical `.pc` Book (reload or session undo) wins over stale host memory.
               s.style = cloneJson(nextStyle);
+              styleBySceneKey.set(targetKey, cloneJson(nextStyle));
+            } else {
+              const remembered = styleBySceneKey.get(targetKey);
+              if (remembered) {
+                s.style = cloneJson(remembered);
+              }
             }
           } else {
             if (!multiScene) s.sceneIndex = 0;

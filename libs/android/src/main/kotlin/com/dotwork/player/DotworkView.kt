@@ -83,15 +83,17 @@ fun DotworkView(
             )
         }
         DotworkBundleKind.BRUSHWORK -> {
-            DotworkBrushworkView(
-                bundle = bundle,
-                params = params,
-                sceneId = sceneId,
-                storyboard = storyboard,
-                playing = playing,
-                calm = calm,
-                modifier = modifier,
-            )
+            if (!bundle.requiresBrushworkJs) {
+                DotworkBrushworkView(
+                    bundle = bundle,
+                    params = params,
+                    sceneId = sceneId,
+                    storyboard = storyboard,
+                    playing = playing,
+                    calm = calm,
+                    modifier = modifier,
+                )
+            }
         }
         DotworkBundleKind.PORTABLE_GPU -> {
             val spec = bundle.portableGpuSpec
