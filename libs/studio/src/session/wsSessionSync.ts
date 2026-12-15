@@ -208,17 +208,23 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   let disposed = false;
   let engineReloadGen = 0;
 
-  const captureCurrentPngAsync = async (): Promise<string | null> => {
+  const captureCurrentPngAsync = async (time?: number): Promise<string | null> => {
+    const host = deps.getHost();
     const candidate = deps.findActiveCanvas();
     let png: string | null = null;
-    let captured: { dataUrl?: string } | null | undefined = null;
-    try {
-      captured = await deps.getHost()?.captureFrame?.({ format: 'png' });
-    } catch {
-      captured = null;
-    }
-    if (captured?.dataUrl && captured.dataUrl.startsWith('data:image/png')) {
-      png = captured.dataUrl;
+    if (typeof host?.captureFrame === 'function') {
+      try {
+        const captured = await host.captureFrame(
+          typeof time === 'number' && Number.isFinite(time)
+            ? { format: 'png', time }
+            : { format: 'png' },
+        );
+        if (captured?.dataUrl && captured.dataUrl.startsWith('data:image/png')) {
+          png = captured.dataUrl;
+        }
+      } catch {
+        png = null;
+      }
     } else if (candidate && candidate.style?.display !== 'none') {
       png = await captureCanvasPngAsync(candidate);
     }
@@ -258,8 +264,24 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   }): Promise<CapturedFramePayload[]> => {
     const host = deps.getHost();
     if (!host) throw new Error('Stage host not mounted yet.');
-    const savedSnap = deps.getState().stage.renderBoardsByProject[deps.getProject().id] ?? null;
-    const wasPlaying = deps.getState().stage.playing;
+    const st0 = deps.getState();
+    const savedSnap = st0.stage.renderBoardsByProject[deps.getProject().id] ?? null;
+    const wasPlaying = st0.stage.playing;
+    const savedTimeSecs = st0.stage.timelineTimeSeconds ?? 0;
+    const savedSceneIdx = st0.stage.playtest?.activeSceneIndex ?? st0.stage.sceneIndex;
+    const savedSceneItem = st0.stage.playtest?.scenes?.[savedSceneIdx];
+    const savedSceneControlValue = savedSceneItem?.id ?? savedSceneItem?.label ?? savedSceneIdx;
+    const savedDrivers = new Map<string, number | boolean>();
+    for (const d of st0.stage.playtest?.drivers ?? []) {
+      const val = (d as { value?: unknown }).value;
+      if (typeof val === 'number' || typeof val === 'boolean') {
+        savedDrivers.set(d.id, val);
+      }
+    }
+    const touchedDrivers = new Set<string>();
+    let mutatedScene = false;
+    let mutatedTime = false;
+    let mutatedPlaying = false;
     const frames: CapturedFramePayload[] = [];
 
     try {
@@ -268,29 +290,46 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       }
 
       if (plan.kind === 'single') {
-        if (typeof plan.atSecs === 'number') {
-          host.send({ kind: 'setPlaying', playing: false });
-          host.send({ kind: 'seek', timeSeconds: plan.atSecs });
-        }
-        await waitAnimationFrames(3);
-        const png = await captureCurrentPngAsync();
-        if (png) {
-          frames.push({
-            label: typeof plan.atSecs === 'number' ? `t=${plan.atSecs.toFixed(2)}s` : 'live',
-            pngBase64: png,
-          });
+        if (typeof plan.atSecs === 'number' && typeof host.captureFrame === 'function') {
+          if (plan.previewPatch) await waitAnimationFrames(2);
+          const png = await captureCurrentPngAsync(plan.atSecs);
+          if (png) {
+            frames.push({
+              label: `t=${plan.atSecs.toFixed(2)}s`,
+              pngBase64: png,
+            });
+          }
+        } else {
+          if (typeof plan.atSecs === 'number') {
+            mutatedPlaying = true;
+            mutatedTime = true;
+            host.send({ kind: 'setPlaying', playing: false });
+            host.send({ kind: 'seek', timeSeconds: plan.atSecs });
+          }
+          await waitAnimationFrames(3);
+          const png = await captureCurrentPngAsync();
+          if (png) {
+            frames.push({
+              label: typeof plan.atSecs === 'number' ? `t=${plan.atSecs.toFixed(2)}s` : 'live',
+              pngBase64: png,
+            });
+          }
         }
         reportProgress(1, 1);
       } else if (plan.kind === 'filmstrip') {
+        mutatedPlaying = true;
         host.send({ kind: 'setPlaying', playing: false });
         if (plan.fromState && host.authoring?.setControl) {
+          mutatedScene = true;
           host.authoring.setControl('render.scene', plan.fromState);
           await waitAnimationFrames(2);
         }
         if (plan.toState && host.authoring?.setControl) {
+          mutatedScene = true;
           host.authoring.setControl('render.scene', plan.toState);
         }
         if (plan.cue) {
+          mutatedScene = true;
           host.send({ kind: 'fireCue', cueId: plan.cue });
         }
         const sampleTimes = plan.times.slice(0, 240);
@@ -298,6 +337,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         const settle = total > 16 ? 2 : 3;
         for (let i = 0; i < total; i += 1) {
           const t = sampleTimes[i]!;
+          mutatedTime = true;
           host.send({ kind: 'seek', timeSeconds: t });
           await waitAnimationFrames(settle);
           const png = await captureCurrentPngAsync();
@@ -310,8 +350,10 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           }
         }
       } else if (plan.kind === 'driverSweep') {
+        mutatedPlaying = true;
         host.send({ kind: 'setPlaying', playing: false });
         const samples = plan.samples.slice(0, 8);
+        touchedDrivers.add(plan.driver);
         for (let i = 0; i < samples.length; i += 1) {
           const val = samples[i]!;
           host.send({ kind: 'setDriver', driver: plan.driver, value: val });
@@ -331,9 +373,12 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           nx: number,
           ny: number,
         ) => {
+          touchedDrivers.add('pointerX');
+          touchedDrivers.add('pointerY');
           host.send({ kind: 'setDriver', driver: 'pointerX', value: nx });
           host.send({ kind: 'setDriver', driver: 'pointerY', value: ny });
           if (type === 'pointerdown' || type === 'pointerup') {
+            touchedDrivers.add('pointerDown');
             host.send({
               kind: 'setDriver',
               driver: 'pointerDown',
@@ -402,10 +447,12 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               label = `key:${step.key}`;
               break;
             case 'setDriver':
+              touchedDrivers.add(step.driver);
               host.send({ kind: 'setDriver', driver: step.driver, value: step.value });
               label = `${step.driver}=${step.value.toFixed(2)}`;
               break;
             case 'fireCue':
+              mutatedScene = true;
               host.send({ kind: 'fireCue', cueId: step.cueId });
               label = `cue:${step.cueId}`;
               break;
@@ -429,7 +476,25 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       if (plan.previewPatch && savedSnap && host.authoring?.hydrateSnapshot) {
         host.authoring.hydrateSnapshot(savedSnap);
       }
-      host.send({ kind: 'setPlaying', playing: wasPlaying });
+      if (mutatedScene && host.authoring?.setControl) {
+        host.authoring.setControl('render.scene', savedSceneControlValue);
+      }
+      for (const drv of touchedDrivers) {
+        const prevVal = savedDrivers.get(drv) ?? (drv === 'pointerDown' ? false : 0);
+        host.send({ kind: 'setDriver', driver: drv, value: prevVal });
+      }
+      if (touchedDrivers.has('pointerX')) {
+        const canvasEl = deps.findActiveCanvas();
+        if (canvasEl && typeof PointerEvent !== 'undefined') {
+          canvasEl.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
+        }
+      }
+      if (mutatedTime) {
+        host.send({ kind: 'seek', timeSeconds: savedTimeSecs });
+      }
+      if (mutatedPlaying) {
+        host.send({ kind: 'setPlaying', playing: wasPlaying });
+      }
     }
 
     return frames;

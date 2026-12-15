@@ -702,4 +702,126 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
 
     host.dispose();
   });
+
+  it('isolates cross-generation fallback queues, samples paused native filmstrip transitions, animates paused replay, and falls back honestly on JS-only transition families', async () => {
+    const drawnCounts: number[] = [];
+    let rafCallbacks: Array<FrameRequestCallback> = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+    try {
+      let deferRunner = true;
+      let resolveRunner!: (v: unknown) => void;
+      registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+        if (deferRunner) {
+          await new Promise((r) => {
+            resolveRunner = r;
+          });
+        }
+        const canvas = createFreshCanvas();
+        return {
+          backend: 'webgpu',
+          canvas,
+          draw(_w: number, _h: number, input: BrushworkPortableGpuDrawInput) {
+            drawnCounts.push(input.instanceCount);
+          },
+          dispose() {},
+        };
+      });
+
+      const twoSceneBook = {
+        name: 'Filmstrip Transition Study',
+        entities: {
+          a: { dots: 32, forms: { main: { painting: { shape: 'orb', colours: ['#ffffff'] } } } },
+          b: { dots: 64, forms: { main: { painting: { shape: 'orb', colours: ['#f6d365'] } } } },
+        },
+        scenes: [
+          { name: 'S1', holds: { a: { at: [-0.3, 0], size: 0.3 } } },
+          { name: 'S2', holds: { b: { at: [0.3, 0], size: 0.3 } } },
+        ],
+      } as unknown as BookDocument;
+
+      const plugin = createBrushworkEnginePlugin();
+      plugin.configureRuntime({
+        portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+      });
+      const host = plugin.createHost({
+        surfaceId: 'main',
+        initialPayload: twoSceneBook,
+      } as unknown as Parameters<typeof plugin.createHost>[0]);
+
+      const facts: RendererFact[] = [];
+      host.subscribe((f) => facts.push(f));
+      const mainContainer = createMockContainer();
+      host.authoring?.attachSurfaceElement?.('main', mainContainer as unknown as HTMLElement);
+      host.send({ kind: 'setPlaying', playing: false });
+
+      // 1. Unready native `captureFrames` MUST emit `exportFailed` instead of silent empty `framesCaptured`!
+      host.send({ kind: 'captureFrames', requestId: 'req-unready', times: [0, 0.5] });
+      assert.ok(
+        facts.some((f) => f.kind === 'exportFailed' && f.requestId === 'req-unready'),
+        'unready native captureFrames must emit exportFailed',
+      );
+
+      // Finish native GPU init
+      await Promise.resolve();
+      deferRunner = false;
+      resolveRunner?.(undefined);
+      await flushMicrotasks();
+
+      // 2. Paused filmstrip transition sampling (`S1 -> S2` then `seek(0)` vs `seek(2)` vs `seek(4)`)
+      //    must sample intermediate `stepBetween(0, 1, p)` (showing `a` leaving & `b` entering = 96 dots mid-transition!)
+      host.authoring?.setControl?.('render.scene', 'S2');
+      // Interactive click while paused settles on S2 (64 dots)
+      assert.equal(drawnCounts[drawnCounts.length - 1], 64, 'interactive paused click must show S2 settled');
+      // Now seek t=0 -> start of transition S1 (32 dots), t=2 -> mid-transition (both a+b = 96 dots), t=4 -> S2 (64 dots)!
+      host.send({ kind: 'seek', timeSeconds: 0 });
+      assert.equal(drawnCounts[drawnCounts.length - 1], 32, 'filmstrip t=0 must show S1 start of transition');
+      host.send({ kind: 'seek', timeSeconds: 2 });
+      assert.equal(drawnCounts[drawnCounts.length - 1], 96, 'filmstrip t=2 must show mid-transition a+b');
+      host.send({ kind: 'seek', timeSeconds: 4 });
+      assert.equal(drawnCounts[drawnCounts.length - 1], 64, 'filmstrip t=4 must reach settled S2');
+
+      // 3. Paused native `particle.transition.preview` schedules rAF frames instead of freezing at 1/60s!
+      rafCallbacks = [];
+      host.authoring?.setControl?.('particle.transition.preview', true);
+      assert.ok(rafCallbacks.length >= 1, 'paused native transition preview must schedule rAF animation');
+
+      // 4. Selecting JS-only transition family (`burst`) falls back honestly to JS instead of collapsing!
+      host.authoring?.setControl?.('particle.transition.kind', 'burst');
+      await flushMicrotasks();
+      assert.equal(
+        facts.filter((f) => f.kind === 'loadFailed').length,
+        0,
+        'JS fallback on burst transition must succeed cleanly',
+      );
+
+      // 5. Cross-generation `setBook` interleaving between two `addCanvas()` fallbacks must preserve Book B's callback!
+      const bookA = { ...twoSceneBook, name: 'Book A' } as unknown as BookDocument;
+      const bookB = { ...twoSceneBook, name: 'Book B' } as unknown as BookDocument;
+      host.send({ kind: 'setBook', book: bookA, sceneIndex: 0 });
+      await flushMicrotasks();
+      // Start fallback F1 on Book A, immediately replace with Book B and start fallback F2!
+      host.authoring?.addCanvas?.();
+      host.send({ kind: 'setBook', book: bookB, sceneIndex: 0 });
+      host.authoring?.addCanvas?.();
+      await flushMicrotasks();
+      const finalBoard = [...facts].reverse().find((f) => f.kind === 'boardSynced');
+      assert.ok(finalBoard && finalBoard.kind === 'boardSynced');
+      assert.ok(
+        finalBoard.canvases.length >= 2,
+        `Book B's addCanvas callback must survive stale Book A fallback settlement (got ${finalBoard.canvases.length} boards)`,
+      );
+
+      host.dispose();
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+    }
+  });
 });

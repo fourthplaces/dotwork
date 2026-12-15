@@ -1048,8 +1048,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           }
         },
         async capturePreviewPngAsync(): Promise<string | null> {
-          const captured = await hostRef.current?.captureFrame?.({ format: 'png' }).catch(() => null);
-          if (captured?.dataUrl) return captured.dataUrl;
+          const host = hostRef.current;
+          if (typeof host?.captureFrame === 'function') {
+            const captured = await host.captureFrame({ format: 'png' }).catch(() => null);
+            return captured?.dataUrl ?? null;
+          }
           const candidate = resolveSurfaceCanvas(machine.getState().stage.activeCanvasId);
           if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
           return captureCanvasPngAsync(candidate);

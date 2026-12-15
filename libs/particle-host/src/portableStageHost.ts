@@ -314,6 +314,8 @@ export interface PortableBrushworkDrawFrameArgs {
   snapToScene?: boolean;
   /** Optional continuous `[0..1]` storyboard timeline scrub position (forwarded natively to `engine.step`). */
   storyboardProgress?: number;
+  /** Optional explicit scene-to-scene transition sample (forwarded natively to `engine.stepBetween`). */
+  transitionBetween?: { from: number; to: number; progress: number };
 }
 
 export interface PortableBrushworkRenderer {
@@ -321,6 +323,7 @@ export interface PortableBrushworkRenderer {
   getBackend(): 'webgpu' | 'webgl2' | null;
   getCanvas(): HTMLCanvasElement | null;
   getDotCount(): number;
+  transitionDuration(from: number, to: number): number;
   loadBook(book: BookDocument, sceneIndex: number): boolean;
   drawFrame(args: PortableBrushworkDrawFrameArgs): number;
   readNormRects(): Record<string, Box>;
@@ -506,8 +509,18 @@ export function createPortableBrushworkRenderer(
     const mustSnap =
       args.snapToScene === true ||
       (args.snapToScene !== false && (!args.playing || args.calm || args.dtSecs <= 0));
-    const count =
-      typeof args.storyboardProgress === 'number' && Number.isFinite(args.storyboardProgress)
+    const count = args.transitionBetween
+      ? engine.stepBetween(
+          args.timeSecs,
+          0,
+          w,
+          h,
+          args.transitionBetween.from,
+          args.transitionBetween.to,
+          Math.max(0, Math.min(1, args.transitionBetween.progress)),
+          args.calm,
+        )
+      : typeof args.storyboardProgress === 'number' && Number.isFinite(args.storyboardProgress)
         ? engine.step(
             args.timeSecs,
             0,
@@ -560,6 +573,9 @@ export function createPortableBrushworkRenderer(
     },
     getDotCount() {
       return engine ? engine.totalDots() : 0;
+    },
+    transitionDuration(from, to) {
+      return engine ? engine.transitionDuration(from, to) : 4.0;
     },
     loadBook(nextBook, sceneIndex) {
       if (disposed || !isBrushworkWasmReady()) return false;
