@@ -452,31 +452,37 @@ impl ThreadSpec {
         parse_hex: fn(&str) -> [f32; 3],
     ) -> Option<Self> {
         let tobj = form_obj.get("thread")?.as_object()?;
+        let raw_th = super::schema::from_map::<super::schema::RawThread>(tobj)?;
         let dots = entity_obj
             .get("dots")
             .and_then(Value::as_u64)
             .map(|d| d as usize)
             .unwrap_or(240)
             .clamp(24, 4096);
-        let speed = tobj
-            .get("speed")
+        let speed = raw_th
+            .speed
+            .as_ref()
             .and_then(Value::as_f64)
             .unwrap_or(0.05) as f32;
-        let shimmer = tobj
-            .get("shimmer")
+        let shimmer = raw_th
+            .shimmer
+            .as_ref()
             .and_then(Value::as_f64)
             .unwrap_or(0.5) as f32;
-        let width = tobj
-            .get("width")
+        let width = raw_th
+            .width
+            .as_ref()
             .and_then(Value::as_f64)
             .unwrap_or(0.004) as f32;
-        let sparks = tobj
-            .get("sparks")
+        let sparks = raw_th
+            .sparks
+            .as_ref()
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let rgb = tobj
-            .get("color")
-            .or_else(|| tobj.get("colour"))
+        let rgb = raw_th
+            .color
+            .as_ref()
+            .or(raw_th.colour.as_ref())
             .and_then(Value::as_str)
             .map(parse_hex)
             .unwrap_or([0.96, 0.84, 0.52]);

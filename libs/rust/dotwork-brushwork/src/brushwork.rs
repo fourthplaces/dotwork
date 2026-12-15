@@ -29,6 +29,7 @@ mod layer_motion;
 mod passage;
 mod path;
 mod quat;
+mod schema;
 mod stream;
 mod stroke_motion;
 mod transition;

@@ -576,7 +576,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
       const observeFact = (fact: RendererFact) => {
         if (fact.kind === 'rectsUpdated') {
           commitNormRectsToChannel(fact.rects, false);
-        } else if (fact.kind === 'bookLoaded') {
+        } else if (fact.kind === 'documentLoaded') {
           latestEntities = (fact.entities as import('./bookTypes.ts').RenderedEntity[]).map((e) => ({
             id: e.id,
             name: e.name,
@@ -618,7 +618,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
         contextRecoveryCleanup = attachWebGlContextRecovery(canvas, {
           onRestored: () => {
             if (pendingBook) {
-              inner?.send({ kind: 'setBook', book: pendingBook });
+              inner?.send({ kind: 'setDocument', document: pendingBook });
             }
             for (const [role, colour] of pendingRoleOverrides.entries()) {
               inner?.send({ kind: 'applyControl', control: { kind: 'role', role, colour } });
@@ -640,7 +640,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
           });
         }
         if (pendingBook) {
-          inner.send({ kind: 'setBook', book: pendingBook });
+          inner.send({ kind: 'setDocument', document: pendingBook });
         }
         for (const [k, v] of pendingParamOverrides.entries()) {
           if (k === 'scene' && typeof v === 'string') {
@@ -985,11 +985,11 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
             // Forward `applyPayload` directly so `mainHost` preserves the active scene index.
             inner?.send({ kind: 'applyPayload', payload: pendingBook });
             return;
-          } else if (command.kind === 'setBook') {
+          } else if (command.kind === 'setDocument') {
             documentRevision += 1;
             pendingRoleOverrides.clear();
             pendingParamOverrides.clear();
-            pendingBook = command.book as BookDocument;
+            pendingBook = command.document as BookDocument;
           } else if (command.kind === 'applyControl') {
             if (command.control.kind === 'surface') {
               const { width, height, backingScale } = command.control.surface;

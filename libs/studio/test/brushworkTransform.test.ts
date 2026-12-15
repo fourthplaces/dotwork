@@ -317,8 +317,8 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       return ov?.branches?.[ov.activeBranchId ?? 'crafted']?.history ?? [];
     };
     const lastBook = () =>
-      [...sent].reverse().find((c) => c.kind === 'setBook')?.book as BookDocument | undefined;
-    const setBookCount = () => sent.filter((c) => c.kind === 'setBook').length;
+      [...sent].reverse().find((c) => c.kind === 'setDocument')?.document as BookDocument | undefined;
+    const setBookCount = () => sent.filter((c) => c.kind === 'setDocument').length;
     return { machine, changes, history, lastBook, setBookCount, previews, cleared };
   }
 

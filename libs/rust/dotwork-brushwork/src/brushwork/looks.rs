@@ -23,6 +23,10 @@ use super::loader::{
     decode_hold_effects, decode_hold_turn, parse_hex_color, uncovered_image_backplates,
 };
 use super::path::FlowPath;
+use super::schema::{
+    from_map, unknown_non_null_keys, RawArrow, RawBook, RawEntity, RawForm, RawHold, RawRuns,
+    RawScene, RawSwing, RawSwirl, RawThread,
+};
 use super::stream::Streams;
 use super::{
     default_depth_params, default_paint_style_params, DEFAULT_GLOW, MAX_HOLD_EFFECTS,
@@ -730,115 +734,6 @@ fn painting_entry_is_natively_decodable<'a>(
     Ok(())
 }
 
-/// Strict allowlist of book root keys decoded by `loader.rs` or canonical document metadata.
-const NATIVE_BOOK_ROOT_KEYS: &[&str] = &[
-    "name",
-    "title",
-    "id",
-    "version",
-    "format",
-    "description",
-    "author",
-    "palette",
-    "ground",
-    "bg",
-    "transparent",
-    "look",
-    "style",
-    "interface",
-    "roleDefaults",
-    "tokenBindings",
-    "paintings",
-    "entities",
-    "scenes",
-    "backplates",
-    "changes",
-    "change",
-    "layeredManifest",
-    "cast",
-];
-
-/// Strict allowlist of scene keys decoded by `loader.rs` (`536..546`, `772`).
-const NATIVE_SCENE_KEYS: &[&str] = &["name", "id", "label", "ground", "bg", "holds", "change"];
-
-/// Strict allowlist of hold keys decoded by `loader.rs` (`574..690`, `737..757`).
-const NATIVE_HOLD_KEYS: &[&str] = &[
-    "of",
-    "as",
-    "at",
-    "size",
-    "depth",
-    "order",
-    "alpha",
-    "visible",
-    "dots",
-    "brush",
-    "palette",
-    "turn",
-    "effects",
-    "follows",
-    "children",
-    "transition",
-    "id",
-    "name",
-    "label",
-];
-
-/// Strict allowlist of entity keys decoded by `loader.rs` (`386..516`) + `fields.rs` (`346..428`).
-const NATIVE_ENTITY_KEYS: &[&str] = &[
-    "forms",
-    "brush",
-    "dots",
-    "palette",
-    "flows",
-    "material",
-    "solid",
-    "pinBottom",
-    "transition",
-    "id",
-    "name",
-    "label",
-    "kind",
-    "say",
-    "role",
-];
-
-/// Strict allowlist of form keys decoded by `loader.rs` (`407..505`) + `fields.rs` (`346..385`).
-const NATIVE_FORM_KEYS: &[&str] = &[
-    "painting",
-    "thread",
-    "swing",
-    "runs",
-    "arrows",
-    "flows",
-    "palette",
-    "material",
-    "solid",
-    "pinBottom",
-    "name",
-    "label",
-];
-
-/// Strict allowlist of `runs` keys decoded by `loader.rs` (`457..465`).
-const NATIVE_RUNS_KEYS: &[&str] = &["by", "speed", "round"];
-
-/// Strict allowlist of swing keys decoded by `decode_swing` in `bones.rs`.
-const NATIVE_SWING_KEYS: &[&str] = &[
-    "part",
-    "about",
-    "angle",
-    "duration",
-    "phase",
-    "lag",
-    "hinge",
-    "set",
-    "power",
-    "joints",
-];
-
-/// Strict allowlist of thread keys decoded by `ThreadSpec::decode` in `fields.rs` (`419..466`).
-const NATIVE_THREAD_KEYS: &[&str] = &["speed", "shimmer", "width", "sparks", "color", "colour"];
-
 /// Validates that `turn` decodes cleanly via `decode_hold_turn` for every entry (no bad axis/angle).
 fn validate_hold_turn_value(val: &Value) -> bool {
     match val {
@@ -891,14 +786,13 @@ pub fn native_gaps<'a>(
     let mut gaps = Vec::new();
 
     if let Some(book_obj) = book.as_object() {
-        for (k, v) in book_obj {
-            if v.is_null() || NATIVE_BOOK_ROOT_KEYS.contains(&k.as_str()) {
-                continue;
+        if let Some(raw_book) = from_map::<RawBook>(book_obj) {
+            for k in unknown_non_null_keys(&raw_book.extra) {
+                gaps.push(NativeGap::UnsupportedLookFeature {
+                    feature: format!("book.{k}"),
+                    detail: "unknown book root key".to_string(),
+                });
             }
-            gaps.push(NativeGap::UnsupportedLookFeature {
-                feature: format!("book.{k}"),
-                detail: "unknown book root key".to_string(),
-            });
         }
     }
 
@@ -945,16 +839,17 @@ pub fn native_gaps<'a>(
             if is_hidden {
                 continue;
             }
-            for (k, v) in h_obj {
-                if !v.is_null() && !NATIVE_HOLD_KEYS.contains(&k.as_str()) {
-                    gaps.push(NativeGap::UnsupportedHoldFeature {
-                        scene: scene_name.to_string(),
-                        hold: hid.clone(),
-                        feature: k.clone(),
-                    });
-                }
+            let Some(raw_hold) = from_map::<RawHold>(h_obj) else {
+                continue;
+            };
+            for k in unknown_non_null_keys(&raw_hold.extra) {
+                gaps.push(NativeGap::UnsupportedHoldFeature {
+                    scene: scene_name.to_string(),
+                    hold: hid.clone(),
+                    feature: k.to_string(),
+                });
             }
-            if let Some(turn) = h_obj.get("turn").filter(|v| !v.is_null()) {
+            if let Some(turn) = raw_hold.turn.as_ref().filter(|v| !v.is_null()) {
                 if !validate_hold_turn_value(turn) {
                     gaps.push(NativeGap::UnsupportedHoldFeature {
                         scene: scene_name.to_string(),
@@ -963,7 +858,7 @@ pub fn native_gaps<'a>(
                     });
                 }
             }
-            if let Some(effects) = h_obj.get("effects").filter(|v| !v.is_null()) {
+            if let Some(effects) = raw_hold.effects.as_ref().filter(|v| !v.is_null()) {
                 if !validate_hold_effects_value(effects) {
                     gaps.push(NativeGap::UnsupportedHoldFeature {
                         scene: scene_name.to_string(),
@@ -1094,20 +989,22 @@ pub fn native_gaps<'a>(
     if let Some(scenes) = book.get("scenes").and_then(Value::as_array) {
         for (idx, sc) in scenes.iter().enumerate() {
             let Some(sc_obj) = sc.as_object() else { continue };
-            let sc_name = sc_obj
-                .get("name")
+            let Some(raw_scene) = from_map::<RawScene>(sc_obj) else {
+                continue;
+            };
+            let sc_name = raw_scene
+                .name
+                .as_ref()
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("scene-{idx}"));
-            for (k, v) in sc_obj {
-                if !v.is_null() && !NATIVE_SCENE_KEYS.contains(&k.as_str()) {
-                    gaps.push(NativeGap::UnsupportedSceneFeature {
-                        scene: sc_name.clone(),
-                        feature: k.clone(),
-                    });
-                }
+            for k in unknown_non_null_keys(&raw_scene.extra) {
+                gaps.push(NativeGap::UnsupportedSceneFeature {
+                    scene: sc_name.clone(),
+                    feature: k.to_string(),
+                });
             }
-            if let Some(holds) = sc_obj.get("holds").and_then(Value::as_object) {
+            if let Some(holds) = raw_scene.holds.as_ref().and_then(Value::as_object) {
                 let mut scene_hold_ids = BTreeSet::new();
                 collect_scene_hold_ids(holds, &mut scene_hold_ids);
                 scan_holds(
@@ -1162,8 +1059,8 @@ fn validate_entity_root(
     if !validated_entities.insert(eid.to_string()) {
         return;
     }
-    for (k, v) in e_obj {
-        if !v.is_null() && !NATIVE_ENTITY_KEYS.contains(&k.as_str()) {
+    if let Some(raw_ent) = from_map::<RawEntity>(e_obj) {
+        for k in unknown_non_null_keys(&raw_ent.extra) {
             gaps.push(NativeGap::UnsupportedEntity {
                 entity: eid.to_string(),
                 reason: format!("unsupported entity key `{k}`"),
@@ -1239,28 +1136,31 @@ fn validate_entity_form<'a>(
         return;
     };
 
-    // Strict closed-world form key allowlist (`spin`, `only`, `body`, `still`, `brush`, `dots`, `density` caught).
-    for (k, v) in f_obj {
-        if !v.is_null() && !NATIVE_FORM_KEYS.contains(&k.as_str()) {
-            gaps.push(NativeGap::UnsupportedFormFeature {
-                entity: eid.to_string(),
-                form: fid.to_string(),
-                feature: k.clone(),
-            });
-        }
+    // Strict closed-world form key validation via single-source `RawForm` serde schema.
+    let Some(raw_form) = from_map::<RawForm>(f_obj) else {
+        gaps.push(NativeGap::UnsupportedEntity {
+            entity: eid.to_string(),
+            reason: format!("selected form `{fid}` failed schema decode"),
+        });
+        return;
+    };
+    for k in unknown_non_null_keys(&raw_form.extra) {
+        gaps.push(NativeGap::UnsupportedFormFeature {
+            entity: eid.to_string(),
+            form: fid.to_string(),
+            feature: k.to_string(),
+        });
     }
 
-    // Strict closed-world `runs` key allowlist (`runs.radial` etc. caught).
-    if let Some(runs_val) = f_obj.get("runs").filter(|v| !v.is_null()) {
-        if let Some(r_obj) = runs_val.as_object() {
-            for (k, v) in r_obj {
-                if !v.is_null() && !NATIVE_RUNS_KEYS.contains(&k.as_str()) {
-                    gaps.push(NativeGap::UnsupportedFormFeature {
-                        entity: eid.to_string(),
-                        form: fid.to_string(),
-                        feature: format!("runs.{k}"),
-                    });
-                }
+    // Strict closed-world `runs` key validation via single-source `RawRuns` serde schema.
+    if let Some(runs_val) = raw_form.runs.as_ref().filter(|v| !v.is_null()) {
+        if let Some(r_obj) = runs_val.as_object().and_then(from_map::<RawRuns>) {
+            for k in unknown_non_null_keys(&r_obj.extra) {
+                gaps.push(NativeGap::UnsupportedFormFeature {
+                    entity: eid.to_string(),
+                    form: fid.to_string(),
+                    feature: format!("runs.{k}"),
+                });
             }
         } else {
             gaps.push(NativeGap::UnsupportedFormFeature {
@@ -1272,14 +1172,15 @@ fn validate_entity_form<'a>(
     }
 
     // Resolve painting parts if this form references a named painting (used by `decode_swing`).
-    let p_parts = f_obj
-        .get("painting")
+    let p_parts = raw_form
+        .painting
+        .as_ref()
         .and_then(Value::as_str)
         .and_then(|p_name| paintings.and_then(|m| m.get(p_name)))
         .and_then(|p_val| painting_parts_for(Some(p_val), resolve_asset));
 
-    // Strict closed-world swing validation calling the ACTUAL `decode_swing` decoder!
-    if let Some(swing_val) = f_obj.get("swing").filter(|v| !v.is_null()) {
+    // Strict closed-world swing validation calling the ACTUAL `decode_swing` decoder + `RawSwing` schema!
+    if let Some(swing_val) = raw_form.swing.as_ref().filter(|v| !v.is_null()) {
         if let Some(swings) = swing_val.as_array() {
             for sw in swings {
                 let Some(sw_obj) = sw.as_object() else {
@@ -1290,8 +1191,8 @@ fn validate_entity_form<'a>(
                     });
                     continue;
                 };
-                for (k, v) in sw_obj {
-                    if !v.is_null() && !NATIVE_SWING_KEYS.contains(&k.as_str()) {
+                if let Some(raw_sw) = from_map::<RawSwing>(sw_obj) {
+                    for k in unknown_non_null_keys(&raw_sw.extra) {
                         gaps.push(NativeGap::UnsupportedFormFeature {
                             entity: eid.to_string(),
                             form: fid.to_string(),
@@ -1316,23 +1217,29 @@ fn validate_entity_form<'a>(
         }
     }
 
-    // Strict closed-world thread validation calling `ThreadSpec::decode` + value-type checks.
+    // Strict closed-world thread validation calling `ThreadSpec::decode` + `RawThread` schema + value-type checks.
     let has_valid_thread = ThreadSpec::decode(e_obj, f_obj, parse_hex_color).is_some();
-    if let Some(thread_val) = f_obj.get("thread").filter(|v| !v.is_null()) {
-        if let Some(tobj) = thread_val.as_object() {
-            for (k, v) in tobj {
-                if v.is_null() {
+    if let Some(thread_val) = raw_form.thread.as_ref().filter(|v| !v.is_null()) {
+        if let Some(raw_th) = thread_val.as_object().and_then(from_map::<RawThread>) {
+            for k in unknown_non_null_keys(&raw_th.extra) {
+                gaps.push(NativeGap::UnsupportedFormFeature {
+                    entity: eid.to_string(),
+                    form: fid.to_string(),
+                    feature: format!("thread.{k}"),
+                });
+            }
+            for (k, v_opt) in [
+                ("speed", raw_th.speed.as_ref()),
+                ("shimmer", raw_th.shimmer.as_ref()),
+                ("width", raw_th.width.as_ref()),
+                ("sparks", raw_th.sparks.as_ref()),
+                ("color", raw_th.color.as_ref()),
+                ("colour", raw_th.colour.as_ref()),
+            ] {
+                let Some(v) = v_opt.filter(|val| !val.is_null()) else {
                     continue;
-                }
-                if !NATIVE_THREAD_KEYS.contains(&k.as_str()) {
-                    gaps.push(NativeGap::UnsupportedFormFeature {
-                        entity: eid.to_string(),
-                        form: fid.to_string(),
-                        feature: format!("thread.{k}"),
-                    });
-                    continue;
-                }
-                let val_ok = match k.as_str() {
+                };
+                let val_ok = match k {
                     "speed" | "shimmer" | "width" => v.as_f64().is_some_and(f64::is_finite),
                     "sparks" => v.is_boolean(),
                     "color" | "colour" => v.as_str().is_some_and(is_valid_hex_str),
@@ -1363,36 +1270,32 @@ fn validate_entity_form<'a>(
     }
 
     // Strict `arrows` validation through the ACTUAL native decoders (`FlowPath::from_arrows` and
-    // `Streams::from_arrows`) + closed-world arrow/swirl key checks so returning arrows, unknown
-    // arrow keys, short paths without `reach`, and multiple full-width guides NEVER report zero gaps.
-    if let Some(arrows_val) = f_obj.get("arrows").filter(|v| !v.is_null()) {
+    // `Streams::from_arrows`) + `RawArrow`/`RawSwirl` serde schemas.
+    if let Some(arrows_val) = raw_form.arrows.as_ref().filter(|v| !v.is_null()) {
         let valid = arrows_val.as_array().is_some_and(|arr| {
             let mut full_width_count = 0usize;
             arr.iter().all(|ar| {
-                let Some(ar_obj) = ar.as_object() else {
+                let Some(raw_ar) = ar.as_object().and_then(from_map::<RawArrow>) else {
                     return false;
                 };
-                if ar_obj
-                    .keys()
-                    .any(|k| !matches!(k.as_str(), "path" | "speed" | "reach" | "returns" | "swirl" | "size"))
-                {
+                if unknown_non_null_keys(&raw_ar.extra).next().is_some() {
                     return false;
                 }
-                if let Some(ret_v) = ar_obj.get("returns").filter(|v| !v.is_null()) {
+                if let Some(ret_v) = raw_ar.returns.as_ref().filter(|v| !v.is_null()) {
                     if !ret_v.is_boolean() {
                         return false;
                     }
                 }
-                let has_swirl = match ar_obj.get("swirl").filter(|v| !v.is_null()) {
+                let has_swirl = match raw_ar.swirl.as_ref().filter(|v| !v.is_null()) {
                     None => false,
-                    Some(Value::Object(sw)) => {
-                        if sw
-                            .keys()
-                            .any(|k| !matches!(k.as_str(), "at" | "size" | "turns" | "inward"))
-                        {
+                    Some(Value::Object(sw_map)) => {
+                        let Some(raw_sw) = from_map::<RawSwirl>(sw_map) else {
+                            return false;
+                        };
+                        if unknown_non_null_keys(&raw_sw.extra).next().is_some() {
                             return false;
                         }
-                        if let Some(at_v) = sw.get("at").filter(|v| !v.is_null()) {
+                        if let Some(at_v) = raw_sw.at.as_ref().filter(|v| !v.is_null()) {
                             let valid_at = at_v.as_array().is_some_and(|a| {
                                 a.len() == 2
                                     && a.iter()
@@ -1406,7 +1309,7 @@ fn validate_entity_form<'a>(
                     }
                     Some(_) => return false,
                 };
-                if let Some(size_v) = ar_obj.get("size").filter(|v| !v.is_null()) {
+                if let Some(size_v) = raw_ar.size.as_ref().filter(|v| !v.is_null()) {
                     if !has_swirl || super::stream::width_of(Some(size_v)).is_none() {
                         return false;
                     }

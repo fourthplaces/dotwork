@@ -191,7 +191,8 @@ fn turned_about(p: &mut [f32; 3], axis: [f32; 3], center: [f32; 3], angle: f32) 
 }
 
 pub(super) fn decode_swing(sw: &Map<String, Value>, parts: Option<&[String]>) -> Option<SwingMotion> {
-    let part_index = match sw.get("part") {
+    let raw = super::schema::from_map::<super::schema::RawSwing>(sw)?;
+    let part_index = match raw.part.as_ref() {
         None | Some(Value::Null) => -1,
         Some(Value::String(name)) => {
             let idx = parts?.iter().position(|p| p.as_str() == name.as_str())?;
@@ -199,9 +200,9 @@ pub(super) fn decode_swing(sw: &Map<String, Value>, parts: Option<&[String]>) ->
         }
         Some(_) => return None,
     };
-    let about = sw.get("about").and_then(Value::as_array);
-    let set = said_f32(sw.get("set"), 0.0);
-    let boned = is_said(sw.get("hinge")) || is_said(sw.get("joints")) || set != Some(0.0);
+    let about = raw.about.as_ref().and_then(Value::as_array);
+    let set = said_f32(raw.set.as_ref(), 0.0);
+    let boned = is_said(raw.hinge.as_ref()) || is_said(raw.joints.as_ref()) || set != Some(0.0);
     let chain = if boned {
         Some(BoneChain::decode(sw, part_index, set?)?)
     } else {
@@ -211,10 +212,10 @@ pub(super) fn decode_swing(sw: &Map<String, Value>, parts: Option<&[String]>) ->
         part_index,
         about_x: about.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32,
         about_y: about.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-        angle: num_f32(sw.get("angle"), 0.05),
-        duration: num_f32(sw.get("duration"), 2.5).max(0.2),
-        phase: num_f32(sw.get("phase"), 0.0),
-        lag: num_f32(sw.get("lag"), 0.0),
+        angle: num_f32(raw.angle.as_ref(), 0.05),
+        duration: num_f32(raw.duration.as_ref(), 2.5).max(0.2),
+        phase: num_f32(raw.phase.as_ref(), 0.0),
+        lag: num_f32(raw.lag.as_ref(), 0.0),
         chain,
     })
 }

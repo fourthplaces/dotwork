@@ -283,7 +283,7 @@ test('wall 15e + wall 19b keep dotwork-runtime Brushwork-free, dotwork-brushwork
     'libs/rust/dotwork-brushwork/src/bad.rs': 'use std::fs;\nuse wgpu::Device;\n',
     'libs/rust/dotwork-wasm/Cargo.toml': '[dependencies]\ndotwork-brushwork.workspace = true\n',
     'libs/stage-protocol/src/protocol.ts':
-      "export type BookDocument = { scenes: unknown[]; suggestedLook?: string };\nexport type RenderedEntity = { id: string };\nexport type Cmd = { kind: 'transitionState' } | { kind: 'bindDriver' };\n",
+      "export type BookDocument = { scenes: unknown[]; suggestedLook?: string };\nexport type RenderedEntity = { id: string };\nexport type Cmd = { kind: 'transitionState' } | { kind: 'bindDriver' } | { kind: 'setBook'; dotCount: number } | { kind: 'bookLoaded' } | { kind: 'setLookOverrides' };\n",
   });
   assert.equal(run.status, 1, run.output);
   assert.match(run.output, /wall 15 .*dotwork-runtime\/Cargo\.toml/, run.output);

@@ -522,7 +522,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         emit({
           kind: 'statsSampled',
           fps: Math.round(1 / Math.max(dt, 1 / 240)),
-          dotCount: stepRes.instanceCount,
+          instanceCount: stepRes.instanceCount,
         });
       };
 

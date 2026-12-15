@@ -9,6 +9,7 @@ use super::layer_motion::LayerMotion;
 use super::looks::{parse_color_value, resolve_book_look};
 use super::passage::{self, Choice, Passages};
 use super::path::FlowPath;
+use super::schema::{from_map, RawBook, RawEntity, RawForm, RawHold, RawRuns, RawScene};
 use super::stream::Streams;
 use super::stroke_motion::{AuthoredStrokes, StrokeControls};
 use super::transition::{TransitionSettings, WindField};
@@ -57,16 +58,18 @@ impl BrushworkEngine {
         let Some(obj) = root.as_object() else {
             return Err("Brushwork book JSON must be an object.".to_string());
         };
+        let raw_book = from_map::<RawBook>(obj).unwrap_or_default();
         let max_instances = max_instances.max(1024);
 
         let mut ground = [0.055_f32, 0.071, 0.110];
-        if let Some(hex) = obj
-            .get("palette")
+        if let Some(hex) = raw_book
+            .palette
+            .as_ref()
             .and_then(Value::as_object)
             .and_then(|p| p.get("ground"))
             .and_then(Value::as_str)
-            .or_else(|| obj.get("ground").and_then(Value::as_str))
-            .or_else(|| obj.get("bg").and_then(Value::as_str))
+            .or_else(|| raw_book.ground.as_ref().and_then(Value::as_str))
+            .or_else(|| raw_book.bg.as_ref().and_then(Value::as_str))
         {
             ground = parse_hex_color(hex);
         }
@@ -76,7 +79,7 @@ impl BrushworkEngine {
         let mut painting_names: Vec<&str> = Vec::new();
         let mut painting_parts: Vec<Vec<String>> = Vec::new();
 
-        if let Some(raw_paintings) = obj.get("paintings").and_then(Value::as_object) {
+        if let Some(raw_paintings) = raw_book.paintings.as_ref().and_then(Value::as_object) {
             for (key, val) in raw_paintings {
                 if let Some(asset_key) = crate::dwpt::dwpt_ref_asset(val) {
                     let bytes = resolve_asset(asset_key).ok_or_else(|| {
@@ -378,21 +381,23 @@ impl BrushworkEngine {
         //    These are definitions; the engine's entities are the instances built from them below.
         let mut defs: Vec<EntityDef> = Vec::new();
         let mut entity_names: Vec<&str> = Vec::new();
-        let mut entity_form_maps: Vec<(Vec<&str>, usize)> = Vec::new();
+        let mut entity_form_maps: Vec<(Vec<String>, usize)> = Vec::new();
         let mut def_palettes: Vec<Vec<Option<[u8; 3]>>> = Vec::new();
 
         let reachable = super::looks::reachable_entity_forms(root);
-        if let Some(raw_entities) = obj.get("entities").and_then(Value::as_object) {
+        if let Some(raw_entities) = raw_book.entities.as_ref().and_then(Value::as_object) {
             for (eid, val) in raw_entities {
                 let Some(e_obj) = val.as_object() else { continue };
-                let brush = num_f32(e_obj.get("brush"), 0.5);
+                let raw_ent = from_map::<RawEntity>(e_obj).unwrap_or_default();
+                let brush = num_f32(raw_ent.brush.as_ref(), 0.5);
                 let mut forms: Vec<EntityForm> = Vec::new();
-                let mut form_names: Vec<&str> = Vec::new();
+                let mut form_names: Vec<String> = Vec::new();
                 let mut default_form_idx = 0usize;
 
-                if let Some(raw_forms) = e_obj.get("forms").and_then(Value::as_object) {
-                    let entity_dots = e_obj
-                        .get("dots")
+                if let Some(raw_forms) = raw_ent.forms.as_ref().and_then(Value::as_object) {
+                    let entity_dots = raw_ent
+                        .dots
+                        .as_ref()
                         .and_then(|v| {
                             v.as_u64().or_else(|| {
                                 v.as_f64()
@@ -404,13 +409,14 @@ impl BrushworkEngine {
                         .unwrap_or(256);
                     for (fname, fval) in raw_forms {
                         let Some(f_obj) = fval.as_object() else { continue };
+                        let raw_form = from_map::<RawForm>(f_obj).unwrap_or_default();
                         let is_reachable = reachable.contains(eid, fname);
                         let painting_idx = if let Some(painting_key) =
-                            f_obj.get("painting").and_then(Value::as_str)
+                            raw_form.painting.as_ref().and_then(Value::as_str)
                         {
                             painting_names.iter().position(|&k| k == painting_key)
                         } else if let Some(proc_spec) =
-                            f_obj.get("painting").and_then(Value::as_object)
+                            raw_form.painting.as_ref().and_then(Value::as_object)
                         {
                             // Synthesize supported procedural shapes even for initially-hidden holds so
                             // live `visible: true` preview draws immediately; only suppress unsupported
@@ -451,7 +457,7 @@ impl BrushworkEngine {
                         let p_parts = painting_idx.map(|p_idx| &painting_parts[p_idx]);
 
                         let mut swings = Vec::new();
-                        if let Some(raw_swings) = f_obj.get("swing").and_then(Value::as_array) {
+                        if let Some(raw_swings) = raw_form.swing.as_ref().and_then(Value::as_array) {
                             for sw in raw_swings {
                                 let Some(sw_obj) = sw.as_object() else { continue };
                                 if let Some(swing) = decode_swing(sw_obj, p_parts.map(Vec::as_slice)) {
@@ -460,25 +466,31 @@ impl BrushworkEngine {
                             }
                         }
 
-                        let runs = f_obj.get("runs").and_then(Value::as_object).map(|r_obj| {
-                            let by = r_obj.get("by").and_then(Value::as_array);
-                            RunMotion {
-                                by_x: by.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(-1.0) as f32,
-                                by_y: by.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                                speed: num_f32(r_obj.get("speed"), 0.01),
-                                round: r_obj.get("round").and_then(Value::as_bool).unwrap_or(false),
-                            }
-                        });
+                        let runs = raw_form
+                            .runs
+                            .as_ref()
+                            .and_then(Value::as_object)
+                            .and_then(from_map::<RawRuns>)
+                            .map(|r| {
+                                let by = r.by.as_ref().and_then(Value::as_array);
+                                RunMotion {
+                                    by_x: by.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(-1.0) as f32,
+                                    by_y: by.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                                    speed: num_f32(r.speed.as_ref(), 0.01),
+                                    round: r.round.as_ref().and_then(Value::as_bool).unwrap_or(false),
+                                }
+                            });
 
-                        let raw_arrows = f_obj.get("arrows").and_then(Value::as_array);
+                        let raw_arrows = raw_form.arrows.as_ref().and_then(Value::as_array);
                         let streams = raw_arrows.zip(painting_idx.map(|p| &paintings[p])).and_then(|(list, cloud)| {
                             Streams::from_arrows(list, &cloud.ux, &cloud.uy, cloud.strokes.is_none())
                         });
                         let flow = raw_arrows.and_then(|list| FlowPath::from_arrows(list));
 
-                        let flows: Vec<FlowOp> = f_obj
-                            .get("flows")
-                            .or_else(|| e_obj.get("flows"))
+                        let flows: Vec<FlowOp> = raw_form
+                            .flows
+                            .as_ref()
+                            .or(raw_ent.flows.as_ref())
                             .and_then(Value::as_array)
                             .map(|arr| {
                                 arr.iter()
@@ -494,10 +506,10 @@ impl BrushworkEngine {
                         if f_idx == 0 || fname == "main" {
                             default_form_idx = f_idx;
                         }
-                        form_names.push(fname.as_str());
+                        form_names.push(fname.clone());
                         forms.push(EntityForm {
                             brush_scale: brush,
-                            palette: hex_palette(f_obj.get("palette")),
+                            palette: hex_palette(raw_form.palette.as_ref()),
                             painting_idx,
                             // Slots are per instance, allocated once the instances are known.
                             prev_slot_idx: None,
@@ -514,7 +526,7 @@ impl BrushworkEngine {
 
                 entity_names.push(eid.as_str());
                 entity_form_maps.push((form_names, default_form_idx));
-                def_palettes.push(hex_palette(e_obj.get("palette")));
+                def_palettes.push(hex_palette(raw_ent.palette.as_ref()));
                 defs.push(EntityDef {
                     id: eid.clone(),
                     forms,
@@ -534,22 +546,25 @@ impl BrushworkEngine {
         // 3. Decode scenes using purely generic painter's order:
         //    depth descending (farthest first) -> explicit `order` ascending -> size descending (broader backdrop behind smaller subject) -> entity_idx.
         let mut scenes = Vec::new();
-        let changes = obj.get("changes").and_then(Value::as_object);
-        let raw_defs = obj.get("entities").and_then(Value::as_object);
-        if let Some(raw_scenes) = obj.get("scenes").and_then(Value::as_array) {
+        let changes = raw_book.changes.as_ref().and_then(Value::as_object);
+        let raw_defs = raw_book.entities.as_ref().and_then(Value::as_object);
+        if let Some(raw_scenes) = raw_book.scenes.as_ref().and_then(Value::as_array) {
             for (idx, sc) in raw_scenes.iter().enumerate() {
                 let Some(sc_obj) = sc.as_object() else { continue };
-                let name = sc_obj
-                    .get("name")
+                let raw_sc = from_map::<RawScene>(sc_obj).unwrap_or_default();
+                let name = raw_sc
+                    .name
+                    .as_ref()
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("scene-{idx}"));
-                let sc_ground = sc_obj
-                    .get("ground")
-                    .or_else(|| sc_obj.get("bg"))
+                let sc_ground = raw_sc
+                    .ground
+                    .as_ref()
+                    .or(raw_sc.bg.as_ref())
                     .and_then(parse_color_value);
                 let mut holds = Vec::new();
-                if let Some(raw_holds) = sc_obj.get("holds").and_then(Value::as_object) {
+                if let Some(raw_holds) = raw_sc.holds.as_ref().and_then(Value::as_object) {
                     #[derive(Clone, Copy)]
                     struct ParentHoldFrame {
                         entity_idx: usize,
@@ -568,7 +583,7 @@ impl BrushworkEngine {
                         entity_names: &[&str],
                         defs: &[EntityDef],
                         def_palettes: &[Vec<Option<[u8; 3]>>],
-                        entity_form_maps: &[(Vec<&str>, usize)],
+                        entity_form_maps: &[(Vec<String>, usize)],
                         raw_defs: Option<&serde_json::Map<String, Value>>,
                         entities: &mut Vec<EntityDef>,
                         segments: &mut Vec<Vec<(usize, usize)>>,
@@ -577,7 +592,8 @@ impl BrushworkEngine {
                     ) {
                         for (eid, hval) in raw_holds {
                             let Some(h_obj) = hval.as_object() else { continue };
-                            let def_name = h_obj.get("of").and_then(Value::as_str).unwrap_or(eid.as_str());
+                            let raw_hold = from_map::<RawHold>(h_obj).unwrap_or_default();
+                            let def_name = raw_hold.of.as_ref().and_then(Value::as_str).unwrap_or(eid.as_str());
                             let Some(def_idx) = entity_names.iter().position(|&k| k == def_name) else { continue };
                             if defs[def_idx].forms.is_empty() {
                                 continue;
@@ -600,11 +616,11 @@ impl BrushworkEngine {
                                     offset
                                 }
                             };
-                            let at = h_obj.get("at").and_then(Value::as_array);
+                            let at = raw_hold.at.as_ref().and_then(Value::as_array);
                             let local_x = at.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32;
                             let local_y = at.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                            let local_size = num_f32(h_obj.get("size"), 1.0);
-                            let explicit_depth = h_obj.get("depth").and_then(Value::as_f64).map(|v| v as f32);
+                            let local_size = num_f32(raw_hold.size.as_ref(), 1.0);
+                            let explicit_depth = raw_hold.depth.as_ref().and_then(Value::as_f64).map(|v| v as f32);
                             let (world_x, world_y, world_size, world_depth, share) = match parent {
                                 Some(p) => (
                                     p.at_x + local_x * p.size,
@@ -624,20 +640,20 @@ impl BrushworkEngine {
                                 ),
                             };
                             let (ref form_names, default_form_idx) = entity_form_maps[def_idx];
-                            let form_name = h_obj.get("as").and_then(Value::as_str).unwrap_or("main");
-                            let local_form = form_names.iter().position(|&k| k == form_name).unwrap_or(default_form_idx);
+                            let form_name = raw_hold.as_form.as_ref().and_then(Value::as_str).unwrap_or("main");
+                            let local_form = form_names.iter().position(|k| k.as_str() == form_name).unwrap_or(default_form_idx);
                             let form_idx = form_offset + local_form;
                             let palette = resolve_palette(
                                 palettes,
                                 &[
-                                    hex_palette(h_obj.get("palette")).as_slice(),
+                                    hex_palette(raw_hold.palette.as_ref()).as_slice(),
                                     defs[def_idx].forms[local_form].palette.as_slice(),
                                     def_palettes[def_idx].as_slice(),
                                 ],
                             );
-                            let turn = decode_hold_turn(h_obj.get("turn"));
-                            let order = h_obj.get("order").and_then(Value::as_i64).unwrap_or(0) as i32;
-                            let (own_effects, own_len) = decode_hold_effects(h_obj.get("effects"));
+                            let turn = decode_hold_turn(raw_hold.turn.as_ref());
+                            let order = raw_hold.order.as_ref().and_then(Value::as_i64).unwrap_or(0) as i32;
+                            let (own_effects, own_len) = decode_hold_effects(raw_hold.effects.as_ref());
                             let mut effects = [[0.0_f32; 4]; MAX_HOLD_EFFECTS];
                             let mut effect_len = 0usize;
                             if let Some(p) = parent {
@@ -654,18 +670,20 @@ impl BrushworkEngine {
                                 effects[effect_len] = [e[0] * share, e[1] * share, e[2] * share, e[3]];
                                 effect_len += 1;
                             }
-                            let brush_override = h_obj
-                                .get("brush")
+                            let brush_override = raw_hold
+                                .brush
+                                .as_ref()
                                 .and_then(Value::as_f64)
                                 .filter(|v| v.is_finite())
                                 .map(|v| (v as f32).clamp(0.0, 2.0));
-                            let dots_override = h_obj
-                                .get("dots")
+                            let dots_override = raw_hold
+                                .dots
+                                .as_ref()
                                 .and_then(Value::as_f64)
                                 .filter(|v| v.is_finite() && *v >= 1.0)
                                 .map(|v| v.round() as usize);
-                            let authored_alpha = num_f32(h_obj.get("alpha"), 1.0);
-                            let own_alpha = if h_obj.get("visible").and_then(Value::as_bool) == Some(false) {
+                            let authored_alpha = num_f32(raw_hold.alpha.as_ref(), 1.0);
+                            let own_alpha = if raw_hold.visible.as_ref().and_then(Value::as_bool) == Some(false) {
                                 0.0
                             } else {
                                 authored_alpha
@@ -690,13 +708,13 @@ impl BrushworkEngine {
                                 palette,
                                 turn,
                                 rules: passage::hold_rules(
-                                    h_obj.get("transition"),
+                                    raw_hold.transition.as_ref(),
                                     raw_defs.and_then(|d| d.get(def_name)).and_then(|d| d.get("transition")),
                                 ),
                                 brush_override,
                                 dots_override,
                             });
-                            if let Some(children) = h_obj.get("children").and_then(Value::as_object) {
+                            if let Some(children) = raw_hold.children.as_ref().and_then(Value::as_object) {
                                 decode_holds_recursive(
                                     children,
                                     Some(ParentHoldFrame {

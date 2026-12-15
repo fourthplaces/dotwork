@@ -420,15 +420,15 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
 
     unsubscribeHost = host.subscribe((fact) => {
       switch (fact.kind) {
-        case 'bookLoaded':
-          publishStageTelemetry({ dotCount: fact.dotCount });
+        case 'documentLoaded':
+          publishStageTelemetry({ dotCount: fact.instanceCount });
           dispatch({
             type: 'stage/loaded',
             sceneIndex: fact.sceneIndex,
             entities: fact.entities as import('@dotwork/particle-host/protocol').RenderedEntity[],
             rects: fact.rects,
             palette: fact.palette,
-            dotCount: fact.dotCount,
+            dotCount: fact.instanceCount,
           });
           return;
         case 'loadProgress':
@@ -448,7 +448,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'statsSampled':
           // High-frequency 60fps stats bypass the Immer state machine via telemetryBus.
-          publishStageTelemetry({ fps: fact.fps, dotCount: fact.dotCount });
+          publishStageTelemetry({ fps: fact.fps, dotCount: fact.instanceCount });
           return;
         case 'playtestSynced':
           dispatch({ type: 'stage/playtestSynced', playtest: fact.playtest });
@@ -639,8 +639,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         lastBookJson = bookJson;
         lastStyleJson = styleJson;
         host.send({
-          kind: 'setBook',
-          book: projected,
+          kind: 'setDocument',
+          document: projected,
           sceneIndex: state.stage.sceneIndex,
           style,
         });

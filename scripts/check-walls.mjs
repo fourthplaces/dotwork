@@ -681,6 +681,11 @@ for (const f of all) {
       ['bindDriver', /kind:\s*['"]bindDriver['"]/],
       ['clearDriverBindings', /kind:\s*['"]clearDriverBindings['"]/],
       ['suggestedLook', /\bsuggestedLook\b/],
+      ['setBook', /kind:\s*['"]setBook['"]/],
+      ['bookLoaded', /kind:\s*['"]bookLoaded['"]/],
+      ['setLookOverrides', /kind:\s*['"]setLookOverrides['"]/],
+      ['dotCount', /\bdotCount\b/],
+      ['TBook', /\bTBook\b/],
     ]) {
       if (re.test(f.code)) fail(19, f, `stage-protocol leaks target-specific type ${label} (belongs in its engine package)`);
     }

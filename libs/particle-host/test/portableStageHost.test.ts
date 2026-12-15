@@ -688,13 +688,13 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
 
     // 5. `setBook` clears `roleOverrides` and returns cleanly to `rust-wasm-gpu`!
     drawTimes.length = 0;
-    host.send({ kind: 'setBook', book: aliasBook, sceneIndex: 0 });
+    host.send({ kind: 'setDocument', document: aliasBook, sceneIndex: 0 });
     await flushMicrotasks();
     assert.ok(drawTimes.length > 0, 'setBook must clear roleOverrides and resume native GPU rendering');
 
     // 6. Failed JS fallback compile on empty-scenes book MUST NOT livelock!
     const brokenBook = { name: 'Broken', entities: {}, scenes: [] } as unknown as BookDocument;
-    host.send({ kind: 'setBook', book: brokenBook, sceneIndex: 0 });
+    host.send({ kind: 'setDocument', document: brokenBook, sceneIndex: 0 });
     host.authoring?.addCanvas?.();
     await flushMicrotasks();
     const failedCount = facts.filter((f) => f.kind === 'loadFailed').length;
@@ -835,7 +835,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
         'non-native river wander must fall back to JS cleanly',
       );
       // Recover native GPU via `applyPayload` (also resets `userEditedTransition`)
-      host.send({ kind: 'setBook', book: twoSceneBook, sceneIndex: 0 });
+      host.send({ kind: 'setDocument', document: twoSceneBook, sceneIndex: 0 });
       await flushMicrotasks();
 
       // 5. Mid-loop renderer loss during `captureFrames` MUST emit `exportFailed` (never partial `framesCaptured`!)
@@ -920,7 +920,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       );
       // Style preview active during `setBook` reload MUST be recomposed and never leak into native look!
       assert.equal(host.authoring?.previewControl?.('style.grain', 0.99), true);
-      host.send({ kind: 'setBook', book: twoSceneBook, sceneIndex: 0 });
+      host.send({ kind: 'setDocument', document: twoSceneBook, sceneIndex: 0 });
       await flushMicrotasks();
       const afterReload = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
       assert.ok(afterReload && afterReload.kind === 'inspectorUpdated');
@@ -1025,11 +1025,11 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       // 7. Cross-generation `setBook` interleaving between two `addCanvas()` fallbacks must preserve Book B's callback!
       const bookA = { ...twoSceneBook, name: 'Book A' } as unknown as BookDocument;
       const bookB = { ...twoSceneBook, name: 'Book B' } as unknown as BookDocument;
-      host.send({ kind: 'setBook', book: bookA, sceneIndex: 0 });
+      host.send({ kind: 'setDocument', document: bookA, sceneIndex: 0 });
       await flushMicrotasks();
       // Start fallback F1 on Book A, immediately replace with Book B and start fallback F2!
       host.authoring?.addCanvas?.();
-      host.send({ kind: 'setBook', book: bookB, sceneIndex: 0 });
+      host.send({ kind: 'setDocument', document: bookB, sceneIndex: 0 });
       host.authoring?.addCanvas?.();
       await flushMicrotasks();
       const finalBoard = [...facts].reverse().find((f) => f.kind === 'boardSynced');
@@ -1117,7 +1117,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.deepEqual(readHistory(), { canUndo: false, canRedo: false });
 
     // 4. Loading a fresh book via setBook resets canonicalStyle cleanly (no bleed from previous book!)
-    host.send({ kind: 'setBook', book: bookTwoScenes, sceneIndex: 0 });
+    host.send({ kind: 'setDocument', document: bookTwoScenes, sceneIndex: 0 });
     await flushMicrotasks();
     assert.notEqual(readGrain(), 0.42, 'setBook without style must reset canonicalStyle cleanly');
 
@@ -1196,8 +1196,8 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     const readOrbRect = () => {
       const last = [...facts]
         .reverse()
-        .find((f) => f.kind === 'rectsUpdated' || f.kind === 'bookLoaded');
-      assert.ok(last && (last.kind === 'rectsUpdated' || last.kind === 'bookLoaded'));
+        .find((f) => f.kind === 'rectsUpdated' || f.kind === 'documentLoaded');
+      assert.ok(last && (last.kind === 'rectsUpdated' || last.kind === 'documentLoaded'));
       const r = last.rects['orb'];
       assert.ok(r, 'expected orb rect');
       return r;
@@ -1353,7 +1353,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
 
     // 5. `setBook` clears savedVariants, comboOverrides, and activeVariantIds on EVERY board:
     //    editing grain on boardB after setBook propagates to boardA (proving activeVariantIds=[]!).
-    host.send({ kind: 'setBook', book: bookMulti, sceneIndex: 0 });
+    host.send({ kind: 'setDocument', document: bookMulti, sceneIndex: 0 });
     await flushMicrotasks();
     await flushMicrotasks();
     const authAfterSetBook = readAuthoring();

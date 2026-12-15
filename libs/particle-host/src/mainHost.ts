@@ -810,10 +810,13 @@ export function createMainStageHost(
     if (!compiled || compiled.count <= 0) return;
     const clampedIdx = Math.max(0, Math.min(sceneIdx, compiled.count - 1));
     const pic = compiled.picture(clampedIdx);
-    for (const inner of collectCompiledPictures(pic)) {
+    const innerPics = collectCompiledPictures(pic);
+    for (const inner of innerPics) {
       inner.touch?.();
     }
-    (pic as CompiledPictureLike | null)?.touch?.();
+    if (!innerPics.includes(pic as CompiledPictureLike)) {
+      (pic as CompiledPictureLike | null)?.touch?.();
+    }
   }
 
   function restoreBaselineHoldFrames() {
@@ -1612,10 +1615,10 @@ export function createMainStageHost(
       tick += playbackSpeed;
     }
     try {
-      const dotCount = paintAllSurfaces();
+      const instanceCount = paintAllSurfaces();
       statsCounter += 1;
       if (statsCounter % 30 === 0) {
-        emit({ kind: 'statsSampled', fps: Math.round(fpsAvg), dotCount });
+        emit({ kind: 'statsSampled', fps: Math.round(fpsAvg), instanceCount });
       }
     } finally {
       scheduleFrame();
@@ -2032,12 +2035,12 @@ export function createMainStageHost(
         : authoredRects;
       const entitiesWithRects = entities.map((e) => ({ ...e, normRect: rects[e.id] ?? e.normRect }));
       emit({
-        kind: 'bookLoaded',
+        kind: 'documentLoaded',
         sceneIndex: activeIdx,
         entities: entitiesWithRects,
         rects,
         palette,
-        dotCount,
+        instanceCount: dotCount,
       });
       emitBoard();
       emitActiveState();
@@ -2200,12 +2203,12 @@ export function createMainStageHost(
             );
       const entitiesWithRects = entities.map((e) => ({ ...e, normRect: rects[e.id] ?? e.normRect }));
       emit({
-        kind: 'bookLoaded',
+        kind: 'documentLoaded',
         sceneIndex: activeIdx,
         entities: entitiesWithRects,
         rects,
         palette,
-        dotCount,
+        instanceCount: dotCount,
       });
       emitBoard();
       emitActiveState();
@@ -2522,6 +2525,7 @@ export function createMainStageHost(
     if (!variantIdOverride && scName) slot.title = scName;
     if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
       stopNativeTransitionPreview();
+      nativeRenderer.clearPreviewControl();
       nativeRenderer.clearAllPreviews();
       if (userEditedTransition) {
         syncNativeTransitionConfig(resolveTransitionForScene(clamped));
@@ -3333,7 +3337,7 @@ export function createMainStageHost(
       case 'setActiveSurface':
         authoring.selectCanvas?.(cmd.surfaceId);
         return;
-      case 'setBook': {
+      case 'setDocument': {
         clearLivePreviewState();
         savedVariants = [];
         comboOverrides = {};
@@ -3342,7 +3346,7 @@ export function createMainStageHost(
         canonicalStyle = cmd.style
           ? cloneJson(cmd.style as RenderStyle)
           : { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } };
-        const incomingBook = cmd.book as BookDocument;
+        const incomingBook = cmd.document as BookDocument;
         for (const s of surfaces.values()) {
           s.activeVariantIds = [];
           s.activeVariantId = sceneKeyFor(s.sceneIndex, incomingBook);
@@ -3645,7 +3649,7 @@ export function createMainStageHost(
         emitActiveState();
         return;
       }
-      case 'setLookOverrides': {
+      case 'setStyleOverrides': {
         hostLookOverrides = cmd.overrides ? { ...cmd.overrides } : null;
         for (const s of surfaces.values()) {
           applyStyleToSurface(s);

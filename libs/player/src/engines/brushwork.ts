@@ -346,9 +346,9 @@ async function createJsEngine(ctx: EngineContext): Promise<Engine> {
     let pending: Array<() => void> = [];
 
     const unsubscribe = host.subscribe((fact: RendererFact) => {
-      if (fact.kind === 'bookLoaded' || fact.kind === 'rectsUpdated') {
+      if (fact.kind === 'documentLoaded' || fact.kind === 'rectsUpdated') {
         rects = fact.rects as Record<string, Box>;
-        if (!loaded && fact.kind === 'bookLoaded') {
+        if (!loaded && fact.kind === 'documentLoaded') {
           loaded = true;
           for (const run of pending) run();
           pending = [];
@@ -441,7 +441,7 @@ async function createJsEngine(ctx: EngineContext): Promise<Engine> {
       frame(size: FrameSize, clock: ReaderClock) {
         if (!mounted) {
           host.send({ kind: 'mount', width: size.width / size.dpr, height: size.height / size.dpr, dpr: size.dpr });
-          host.send({ kind: 'setBook', book, sceneIndex: first, style });
+          host.send({ kind: 'setDocument', document: book, sceneIndex: first, style });
           host.send({ kind: 'setPlaying', playing: false });
         } else if (mounted.width !== size.width || mounted.height !== size.height || mounted.dpr !== size.dpr) {
           host.send({ kind: 'resize', width: size.width / size.dpr, height: size.height / size.dpr, dpr: size.dpr });

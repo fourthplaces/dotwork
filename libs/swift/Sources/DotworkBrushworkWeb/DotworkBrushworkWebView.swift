@@ -70,7 +70,7 @@ public enum DotworkBrushworkBridgeCommand: Sendable, Equatable {
             payload["kind"] = "fireCue"
             payload["cueId"] = id
         case let .setLookOverrides(params):
-            payload["kind"] = "setLookOverrides"
+            payload["kind"] = "setStyleOverrides"
             var overrides: [String: Any] = [:]
             for (k, v) in params {
                 overrides[k] = Self.jsonObject(for: v)
