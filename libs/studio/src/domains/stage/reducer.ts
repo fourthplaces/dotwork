@@ -155,15 +155,11 @@ function purgeSessionBranchOverrides(st: DotworkState['stage'], projectId: strin
   ov.entityTints = {};
   ov.entityTransforms = {};
   ov.designerPatches = [];
-  if (ov.branches) {
-    for (const br of Object.values(ov.branches)) {
-      br.look = 'brushed';
-      br.knobs = { ...DEFAULT_STYLE_KNOBS };
-      br.history = [];
-      br.cursor = 0;
-      br.styleOverrides = undefined;
-    }
-  }
+  ov.canvasSource = 'crafted';
+  ov.autoImageUrl = null;
+  ov.autoImageLabel = null;
+  ov.activeBranchId = 'crafted';
+  ov.branches = undefined;
 }
 
 export const stageReducer = (
@@ -288,6 +284,10 @@ export const stageReducer = (
     case 'ui/variationPicked': {
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
+      if (selectIsSessionUndoDoc(draft)) {
+        purgeSessionBranchOverrides(st, pid);
+        return;
+      }
       const proj = draft.workspace.projects.find((p) => p.id === pid);
       const ov = ensureOverrides(draft, pid);
       if (!ov.branches) ov.branches = {};
@@ -324,9 +324,6 @@ export const stageReducer = (
           ? 'Analyzing illustration into 3D primitives…'
           : 'Loading crafted 3D scene…';
         st.progressValue = ov.branches[bid].baseKind === 'auto-image' ? null : 0.15;
-      }
-      if (selectIsSessionUndoDoc(draft)) {
-        purgeSessionBranchOverrides(st, pid);
       }
       return;
     }

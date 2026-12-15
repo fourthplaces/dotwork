@@ -89,21 +89,7 @@ const memoActiveOverrides = memoize(
       !proj?.pipeline?.canvas && Boolean(proj?.pipeline?.illustration || proj?.pipeline?.sketch);
     if (isSessionDoc) {
       // `.pc` session documents have ONE authoritative source (`.pc` on disk/server):
-      // never overlay shadow `VariationBranch` history, knobs, look, or override maps.
-      let cleanBranches: Record<string, VariationBranch> | undefined;
-      if (existing?.branches) {
-        cleanBranches = {};
-        for (const [bid, br] of Object.entries(existing.branches)) {
-          cleanBranches[bid] = {
-            ...br,
-            look: 'brushed',
-            knobs: { ...DEFAULT_STYLE_KNOBS },
-            styleOverrides: undefined,
-            history: [],
-            cursor: 0,
-          };
-        }
-      }
+      // never overlay shadow `VariationBranch` history, knobs, look, overrides, or branch routing.
       return {
         look: 'brushed',
         knobs: { ...DEFAULT_STYLE_KNOBS },
@@ -111,12 +97,11 @@ const memoActiveOverrides = memoize(
         entityTints: {},
         entityTransforms: {},
         designerPatches: [],
-        canvasSource: existing?.canvasSource ?? (autoOnly ? 'auto' : 'crafted'),
-        autoImageUrl:
-          existing?.autoImageUrl ?? proj?.pipeline?.illustration ?? proj?.pipeline?.sketch ?? null,
-        autoImageLabel: existing?.autoImageLabel ?? proj?.title ?? null,
-        activeBranchId: existing?.activeBranchId ?? (autoOnly ? 'v1' : 'crafted'),
-        branches: cleanBranches,
+        canvasSource: 'crafted',
+        autoImageUrl: null,
+        autoImageLabel: null,
+        activeBranchId: 'crafted',
+        branches: undefined,
       };
     }
     return {

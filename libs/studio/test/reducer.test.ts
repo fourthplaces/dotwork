@@ -11,6 +11,7 @@ registerInspectorAdapter('dotwork/brushwork', particleInspectorAdapter, { isDefa
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';
 import {
+  selectActiveBranch,
   selectActiveScope,
   selectEntityRows,
   selectHighlightedBox,
@@ -19,6 +20,7 @@ import {
   selectRenderStyle,
   selectSelectedBox,
 } from '../src/app/selectors.ts';
+import { catalogEngine } from '../src/domains/catalog/engine.ts';
 import type { ProjectSummary } from '../src/domains/workspace/state.ts';
 
 const SAMPLE_PROJECT: ProjectSummary = {
@@ -1208,14 +1210,12 @@ describe('Dotwork domains & reducers', () => {
       route: { projectId: 'p-sess', path: 'brushwork.pc' },
     });
     assert.equal(
-      machine.getState().stage.overridesByProject['p-sess']?.branches?.crafted?.history.length,
-      0,
-      'attaching a .pc session route must purge stale VariationBranch.history entries',
+      machine.getState().stage.overridesByProject['p-sess']?.branches,
+      undefined,
+      'attaching a .pc session route must purge stale VariationBranch map completely',
     );
-    assert.equal(
-      machine.getState().stage.overridesByProject['p-sess']?.branches?.crafted?.cursor,
-      0,
-    );
+    assert.equal(selectActiveBranch(machine.getState()).history.length, 0);
+    assert.equal(selectActiveBranch(machine.getState()).cursor, 0);
     machine.dispatch({ type: 'ui/historyUndone' });
     machine.dispatch({ type: 'ui/historyRedone' });
     // Unhandled/fallback edits and late `store/hydrated` MUST NOT resurrect VariationBranch.history on `.pc` sessions
@@ -1259,27 +1259,44 @@ describe('Dotwork domains & reducers', () => {
       },
     });
     const ovAfter = machine.getState().stage.overridesByProject['p-sess'];
-    assert.equal(ovAfter?.branches?.crafted?.history.length, 0, '.pc session must never accumulate or hydrate VariationBranch.history');
-    assert.equal(ovAfter?.branches?.crafted?.cursor, 0);
+    assert.equal(ovAfter?.branches, undefined, '.pc session must never accumulate or hydrate VariationBranch state');
+    assert.equal(selectActiveBranch(machine.getState()).history.length, 0);
+    assert.equal(selectActiveBranch(machine.getState()).cursor, 0);
     assert.deepEqual(ovAfter?.hiddenEntityIds ?? [], []);
   });
 
-  it('purges stale branch history and non-default knobs when session/pcPagesLoaded activates .pc ownership and keeps selectors session-clean across variationPicked and project switches', () => {
+  it('purges stale branch history, tints, transforms, designerPatches, and non-default knobs on session/pcPagesLoaded and blocks catalogEngine auto-image branch hijacking across variationPicked and project switches', () => {
     const secondProject: ProjectSummary = {
       ...SAMPLE_PROJECT,
       id: 'p-sess-2',
       title: 'Second Session Project',
     };
+    const loadedBooks: Array<{ projectId: string; branchId?: string; baseKind?: string; sourceImageUrl?: string | null }> = [];
     const machine = createMachine({
       initialState: {
         ...initialState,
         workspace: {
           ...initialState.workspace,
+          screen: 'workspace',
           projects: [SAMPLE_PROJECT, secondProject],
           openProjectId: SAMPLE_PROJECT.id,
         },
       },
       reducer: rootReducer,
+      engines: [
+        (ctx) =>
+          catalogEngine(ctx, {
+            loadBook: async (proj, branch) => {
+              loadedBooks.push({
+                projectId: proj.id,
+                branchId: branch?.id,
+                baseKind: branch?.baseKind,
+                sourceImageUrl: branch?.sourceImageUrl,
+              });
+              return { book: SAMPLE_BOOK, sceneIndex: 0 };
+            },
+          }),
+      ],
     });
     machine.dispatch({
       type: 'catalog/bookLoaded',
@@ -1288,7 +1305,7 @@ describe('Dotwork domains & reducers', () => {
       sceneIndex: 0,
     });
 
-    // Hydrate stale history + non-default look + non-default knobs BEFORE any `.pc` path is active!
+    // Hydrate stale history + tints + transforms + designerPatches + non-default look/knobs BEFORE `.pc` activates!
     machine.dispatch({
       type: 'store/hydrated',
       customProjects: [],
@@ -1297,19 +1314,19 @@ describe('Dotwork domains & reducers', () => {
           look: 'impasto',
           knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.9, fat: 1.8 },
           hiddenEntityIds: ['sun'],
-          entityTints: {},
-          entityTransforms: {},
-          designerPatches: [],
-          canvasSource: 'crafted',
-          autoImageUrl: null,
-          autoImageLabel: null,
+          entityTints: { sun: '#ff0000' },
+          entityTransforms: { sun: { at: [0.9, 0.9], size: 2.0 } },
+          designerPatches: [{ id: 'dp-1', summary: 'Legacy AI', ops: [{ op: 'remove_entity', entityId: 'moon' }] }],
+          canvasSource: 'auto',
+          autoImageUrl: '/stale-auto.png',
+          autoImageLabel: 'Stale Auto',
           activeBranchId: 'crafted',
           branches: {
             crafted: {
               id: 'crafted',
               label: 'Crafted',
-              sourceImageUrl: null,
-              baseKind: 'crafted',
+              sourceImageUrl: '/stale-auto.png',
+              baseKind: 'auto-image',
               look: 'impasto',
               knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.9, fat: 1.8 },
               styleOverrides: { grain: 0.99 },
@@ -1330,19 +1347,19 @@ describe('Dotwork domains & reducers', () => {
           look: 'watercolor',
           knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.7 },
           hiddenEntityIds: ['moon'],
-          entityTints: {},
-          entityTransforms: {},
-          designerPatches: [],
-          canvasSource: 'crafted',
-          autoImageUrl: null,
-          autoImageLabel: null,
-          activeBranchId: 'crafted',
+          entityTints: { moon: '#00ff00' },
+          entityTransforms: { moon: { at: [0.1, 0.1], size: 0.5 } },
+          designerPatches: [{ id: 'dp-2', summary: 'Legacy AI 2', ops: [{ op: 'remove_entity', entityId: 'sky' }] }],
+          canvasSource: 'auto',
+          autoImageUrl: '/stale-2.png',
+          autoImageLabel: 'Stale 2',
+          activeBranchId: 'v1',
           branches: {
-            crafted: {
-              id: 'crafted',
-              label: 'Crafted',
-              sourceImageUrl: null,
-              baseKind: 'crafted',
+            v1: {
+              id: 'v1',
+              label: 'V1',
+              sourceImageUrl: '/stale-2.png',
+              baseKind: 'auto-image',
               look: 'watercolor',
               knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.7 },
               history: [
@@ -1364,6 +1381,7 @@ describe('Dotwork domains & reducers', () => {
     // Before `.pc` activation, standalone non-session projection still sees the hydrated state:
     assert.equal(selectRenderStyle(machine.getState()).knobs.vivid, 1.9);
     assert.equal(selectProjectedBook(machine.getState())?.scenes[0]?.holds?.sun, undefined);
+    loadedBooks.length = 0;
 
     // First `.pc` activation arrives strictly via `session/pcPagesLoaded`!
     machine.dispatch({
@@ -1374,15 +1392,28 @@ describe('Dotwork domains & reducers', () => {
 
     const afterPages = machine.getState();
     assert.equal(afterPages.session.activePcPath, 'voyage.pc');
-    // Both `selectProjectedBook` and `selectRenderStyle` must ignore/purge all stale branch overrides!
+    // Verify reducer purged EVERY override field (tints, transforms, designerPatches, branches, canvasSource)!
+    const purgedOv = afterPages.stage.overridesByProject[SAMPLE_PROJECT.id];
+    assert.deepEqual(purgedOv?.hiddenEntityIds ?? [], []);
+    assert.deepEqual(purgedOv?.entityTints ?? {}, {});
+    assert.deepEqual(purgedOv?.entityTransforms ?? {}, {});
+    assert.deepEqual(purgedOv?.designerPatches ?? [], []);
+    assert.equal(purgedOv?.branches, undefined);
+    assert.equal(purgedOv?.activeBranchId, 'crafted');
+    assert.equal(purgedOv?.canvasSource, 'crafted');
+    // Both `selectProjectedBook`, `selectRenderStyle`, and `selectActiveBranch` are clean crafted `.pc`!
     const projected = selectProjectedBook(afterPages);
     assert.ok(projected?.scenes[0]?.holds?.sun, 'selectProjectedBook must never replay stale branch removal on a .pc session');
     const style = selectRenderStyle(afterPages);
     assert.equal(style.look, 'brushed');
     assert.deepEqual(style.knobs, DEFAULT_STYLE_KNOBS);
     assert.equal(style.overrides, undefined);
+    const activeBranch = selectActiveBranch(afterPages);
+    assert.equal(activeBranch.id, 'crafted');
+    assert.equal(activeBranch.baseKind, 'crafted');
+    assert.equal(activeBranch.sourceImageUrl, null);
 
-    // `ui/variationPicked` on a session doc must also never resurrect stale knobs or history!
+    // `ui/variationPicked` on a `.pc` session MUST NOT create/select an auto-image branch or trigger analyzeImage!
     machine.dispatch({
       type: 'ui/variationPicked',
       noteId: 'n1',
@@ -1392,13 +1423,26 @@ describe('Dotwork domains & reducers', () => {
       choiceUrl: '/study-a.png',
     });
     const afterPick = machine.getState();
+    const branchAfterPick = selectActiveBranch(afterPick);
+    assert.equal(branchAfterPick.id, 'crafted', 'variationPicked must not switch activeBranchId on a .pc session');
+    assert.equal(branchAfterPick.baseKind, 'crafted', 'variationPicked must not switch baseKind to auto-image on a .pc session');
+    assert.equal(branchAfterPick.sourceImageUrl, null);
+    assert.equal(
+      loadedBooks.filter((b) => b.baseKind === 'auto-image' || b.branchId === 'study-a').length,
+      0,
+      'catalogEngine must never reload an auto-image or study branch for variationPicked on a .pc session',
+    );
     assert.deepEqual(selectRenderStyle(afterPick).knobs, DEFAULT_STYLE_KNOBS);
-    assert.equal(afterPick.stage.overridesByProject[SAMPLE_PROJECT.id]?.branches?.['study-a']?.history.length, 0);
 
-    // Switching projects while a `.pc` session is active purges hydrated shadow overrides on the opened project too!
+    // Switching projects while a `.pc` session is active purges EVERY hydrated field on the opened project too!
     machine.dispatch({ type: 'ui/projectOpened', projectId: secondProject.id });
     const afterSwitch = machine.getState();
-    assert.equal(afterSwitch.stage.overridesByProject[secondProject.id]?.branches?.crafted?.history.length, 0);
+    const secondOv = afterSwitch.stage.overridesByProject[secondProject.id];
+    assert.deepEqual(secondOv?.entityTints ?? {}, {});
+    assert.deepEqual(secondOv?.entityTransforms ?? {}, {});
+    assert.deepEqual(secondOv?.designerPatches ?? [], []);
+    assert.equal(secondOv?.branches, undefined);
+    assert.equal(selectActiveBranch(afterSwitch).baseKind, 'crafted');
     assert.deepEqual(selectRenderStyle(afterSwitch).knobs, DEFAULT_STYLE_KNOBS);
   });
 });

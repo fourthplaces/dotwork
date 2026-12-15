@@ -781,7 +781,65 @@ export function createMainStageHost(
   const baselineHoldFrames = new Map<object, SavedFrame>();
   const baselineThreadFrames = new Map<object, { x: number; y: number; z: number }>();
 
+  type CompiledPictureLike = {
+    touch?: () => void;
+    made?: {
+      top?: {
+        holdings?: () => LiveHoldingRef[];
+        who?: () => Array<{ id: number; entity: string }>;
+      };
+      things?: CompiledPictureLike[];
+    };
+  };
+
+  function collectCompiledPictures(pic: unknown, out: CompiledPictureLike[] = []): CompiledPictureLike[] {
+    if (!pic || typeof pic !== 'object') return out;
+    const p = pic as CompiledPictureLike;
+    if (typeof p.made?.top?.holdings === 'function') {
+      out.push(p);
+    }
+    if (Array.isArray(p.made?.things)) {
+      for (const child of p.made.things) {
+        collectCompiledPictures(child, out);
+      }
+    }
+    return out;
+  }
+
+  function touchCompiledScene(sceneIdx: number) {
+    if (!compiled || compiled.count <= 0) return;
+    const clampedIdx = Math.max(0, Math.min(sceneIdx, compiled.count - 1));
+    const pic = compiled.picture(clampedIdx);
+    for (const inner of collectCompiledPictures(pic)) {
+      inner.touch?.();
+    }
+    (pic as CompiledPictureLike | null)?.touch?.();
+  }
+
+  function restoreBaselineHoldFrames() {
+    if (baselineHoldFrames.size === 0 && baselineThreadFrames.size === 0) return;
+    for (const [frameObj, saved] of baselineHoldFrames.entries()) {
+      const f = frameObj as SavedFrame;
+      f.x = saved.x;
+      f.y = saved.y;
+      f.z = saved.z;
+      f.size = saved.size;
+    }
+    for (const [tfObj, saved] of baselineThreadFrames.entries()) {
+      const tf = tfObj as { x: number; y: number; z: number };
+      tf.x = saved.x;
+      tf.y = saved.y;
+      tf.z = saved.z;
+    }
+    if (compiled && compiled.count > 0) {
+      for (let i = 0; i < compiled.count; i++) {
+        touchCompiledScene(i);
+      }
+    }
+  }
+
   function clearLivePreviewState() {
+    restoreBaselineHoldFrames();
     previewStyleControls.clear();
     if (ephemeralPreviewBaseline !== null) {
       ephemeralPreviewBaseline = null;
@@ -800,12 +858,25 @@ export function createMainStageHost(
   function applyPreviewHoldTransformsToCompiled(slot: ParticleSurfaceSlot): boolean {
     if (!book || !compiled || compiled.count <= 0) return false;
     const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
-    const pic = compiled.picture(clampedIdx) as unknown as {
-      touch?: () => void;
-      made?: { top?: { holdings?: () => LiveHoldingRef[] } };
-    };
-    const holdings = pic?.made?.top?.holdings?.();
-    if (!holdings || holdings.length === 0) return false;
+    const pic = compiled.picture(clampedIdx);
+    const innerPics = collectCompiledPictures(pic);
+    const holdings: Array<LiveHoldingRef & { entityName: string }> = [];
+    for (const inner of innerPics) {
+      const hs = inner.made?.top?.holdings?.();
+      const who = inner.made?.top?.who?.();
+      if (hs && hs.length > 0) {
+        for (let i = 0; i < hs.length; i++) {
+          const h = hs[i]!;
+          const entityName =
+            who?.[i]?.entity ??
+            h.entity ??
+            (h as { shapeId?: string }).shapeId ??
+            '';
+          if (entityName) holdings.push({ ...h, entity: entityName, entityName });
+        }
+      }
+    }
+    if (holdings.length === 0) return false;
 
     const sc = book.scenes?.[clampedIdx];
     const sceneWide = ((typeof (sc as { wide?: number } | undefined)?.wide === 'number'
@@ -934,7 +1005,7 @@ export function createMainStageHost(
       }
     }
 
-    pic.touch?.();
+    touchCompiledScene(clampedIdx);
     return true;
   }
 
@@ -1723,15 +1794,15 @@ export function createMainStageHost(
 
   function clearPreview(restoreBaseline = true) {
     const slot = getActiveSurface();
-    const hadNativeStylePreview = previewStyleControls.size > 0;
+    const hadNativeStylePreview = previewStyleControls.size > 0 || ephemeralPreviewBaseline !== null;
     previewStyleControls.clear();
+    if (hadNativeStylePreview && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+      nativeRenderer.clearPreviewControl();
+    }
     if (ephemeralPreviewBaseline && restoreBaseline && slot) {
       slot.style = cloneJson(ephemeralPreviewBaseline);
       ephemeralPreviewBaseline = null;
       previewCandidateId = null;
-      if (hadNativeStylePreview && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-        nativeRenderer.clearPreviewControl();
-      }
       applyStyleToSurface(slot);
       paintSurface(slot);
       return;
@@ -2417,18 +2488,20 @@ export function createMainStageHost(
     durationSecs?: number,
     variantIdOverride?: string | null,
     mannerName?: string,
+    variantIdsOverride?: string[],
   ) {
     const isNativeSlot = slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu';
-    if (!isNativeSlot && (!compiled || !slot.show)) return;
-    if (ephemeralPreviewBaseline !== null || previewStyleControls.size > 0) {
-      previewStyleControls.clear();
-      ephemeralPreviewBaseline = null;
-      previewCandidateId = null;
-      slot.style = composeStyleForSlot(slot);
-      applyStyleToSurface(slot);
-    }
+    if (!isNativeSlot && !compiled) return;
+    restoreBaselineHoldFrames();
+    previewStyleControls.clear();
+    ephemeralPreviewBaseline = null;
+    previewCandidateId = null;
     previewHoldTransforms.clear();
     previewBackplateSizes.clear();
+    const nextVariantIds = variantIdsOverride ? [...variantIdsOverride] : [];
+    slot.activeVariantIds = nextVariantIds;
+    slot.style = composeStyleForSlot(slot);
+    applyStyleToSurface(slot);
     const totalScenes = compiled ? compiled.count : Math.max(1, book?.scenes?.length ?? 1);
     const clamped = Math.max(0, Math.min(targetIdx, totalScenes - 1));
     const prevIdx = slot.sceneIndex;
@@ -2444,7 +2517,7 @@ export function createMainStageHost(
     nativeStoryboardProgress = null;
     slot.sceneIndex = clamped;
     const nextKey = sceneKeyFor(clamped);
-    slot.activeVariantId = variantIdOverride ?? nextKey;
+    slot.activeVariantId = variantIdOverride ?? nextVariantIds[0] ?? nextKey;
     const scName = book?.scenes?.[clamped]?.name;
     if (!variantIdOverride && scName) slot.title = scName;
     if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
@@ -2885,20 +2958,11 @@ export function createMainStageHost(
         previewHoldTransforms.clear();
         previewBackplateSizes.clear();
       }
-      if (previewHoldTransforms.size === 0) {
-        for (const [frameObj, saved] of baselineHoldFrames.entries()) {
-          const f = frameObj as SavedFrame;
-          f.x = saved.x;
-          f.y = saved.y;
-          f.z = saved.z;
-          f.size = saved.size;
-        }
-        for (const [tfObj, saved] of baselineThreadFrames.entries()) {
-          const tf = tfObj as { x: number; y: number; z: number };
-          tf.x = saved.x;
-          tf.y = saved.y;
-          tf.z = saved.z;
-        }
+      // Always restore compiled frames to baseline first; if partial entity previews remain,
+      // re-apply ONLY the remaining fields so cleared axes never stay stale.
+      restoreBaselineHoldFrames();
+      if (previewHoldTransforms.size > 0 && slot && activeEngineMode !== 'rust-wasm-gpu') {
+        applyPreviewHoldTransformsToCompiled(slot);
       }
       if (
         hadPreviewRoles &&
@@ -2928,12 +2992,9 @@ export function createMainStageHost(
       }
       if (slot) {
         applyHighlightToSurface(slot);
-        if (compiled && compiled.count > 0) {
-          const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
-          const pic = compiled.picture(clampedIdx) as unknown as { touch?: () => void };
-          pic?.touch?.();
-        }
+        touchCompiledScene(slot.sceneIndex);
         paintAllSurfaces();
+        emitFreshActiveRects(slot);
         if (restoredStyle || hadPreviewRoles) emitActiveState();
       }
     },
@@ -2945,7 +3006,6 @@ export function createMainStageHost(
       const slot = getActiveSurface();
       if (!slot || !book) return;
       if (mode) rollMode = mode;
-      const baseForRoll = ephemeralPreviewBaseline ? cloneJson(ephemeralPreviewBaseline) : cloneJson(slot.style);
       const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look);
       const sample = exploreControls(sections, lockedControls, {
         count: 1,
@@ -2954,7 +3014,7 @@ export function createMainStageHost(
         groupId: groupId ?? null,
       })[0];
       if (!sample) return;
-      if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = baseForRoll;
+      if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = cloneJson(slot.style);
       previewCandidateId = null;
       slot.style = applyStyleValuesMap(slot.style, sample.values, book, slot.sceneIndex);
       applyStyleToSurface(slot);
@@ -3374,14 +3434,12 @@ export function createMainStageHost(
         if (cmd.sceneIndex >= builtInCount) {
           const saved = savedVariants[cmd.sceneIndex - builtInCount];
           if (saved) {
-            slot.style = cloneJson(saved.style);
-            applyStyleToSurface(slot);
             slot.title = saved.label;
-            goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id, cmd.manner);
+            goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id, cmd.manner, [saved.id]);
           }
           return;
         }
-        goToSceneOnSlot(slot, cmd.sceneIndex, cmd.durationSecs, null, cmd.manner);
+        goToSceneOnSlot(slot, cmd.sceneIndex, cmd.durationSecs, null, cmd.manner, []);
         return;
       }
       case 'setVariants': {
@@ -3443,11 +3501,8 @@ export function createMainStageHost(
         const saved = savedVariants.find((v) => v.id === cmd.variantId);
         if (saved) {
           clearPreview(false);
-          slot.activeVariantIds = [saved.id];
-          slot.style = composeStyleForSlot(slot);
-          applyStyleToSurface(slot);
           slot.title = saved.label;
-          goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id);
+          goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id, undefined, [saved.id]);
           return;
         }
         const cand = candidates.find((c) => c.id === cmd.variantId);
@@ -3477,14 +3532,7 @@ export function createMainStageHost(
         const c = cmd.control;
         switch (c.kind) {
           case 'role': {
-            roleOverrides.set(c.role, c.colour);
-            const slot = getActiveSurface();
-            if (activeEngineMode === 'rust-wasm-gpu') {
-              fallBackToJs(false);
-              return;
-            }
-            syncRoleRemapsToSurfaces();
-            if (slot) paintSurface(slot);
+            authoring.setControl?.(`role.${c.role}`, c.colour);
             return;
           }
           case 'param': {
@@ -3493,14 +3541,18 @@ export function createMainStageHost(
               return;
             }
             const slot = getActiveSurface();
-            if (slot && c.id in slot.style.knobs && typeof c.value === 'number') {
-              slot.style = {
-                ...slot.style,
-                knobs: { ...slot.style.knobs, [c.id]: c.value },
+            if (slot && c.id in slot.style.knobs && typeof c.value === 'number' && Number.isFinite(c.value)) {
+              clearPreview(true);
+              const beforeStyle = composeStyleForSlot(slot);
+              const afterStyle: RenderStyle = {
+                ...beforeStyle,
+                knobs: { ...beforeStyle.knobs, [c.id]: c.value },
               };
-              applyStyleToSurface(slot);
-              paintSurface(slot);
+              commitSlotStyleEdit(slot, beforeStyle, afterStyle);
+              return;
             }
+            const cid = c.id.startsWith('style.') ? c.id : `style.${c.id}`;
+            authoring.setControl?.(cid, c.value as InspectorControlValue);
             return;
           }
           case 'scene': {

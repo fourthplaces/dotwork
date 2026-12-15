@@ -1124,17 +1124,27 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     host.dispose();
   });
 
-  it('recomputes canonical edits across multi-board surfaces, preserves variant identity on duplicate/spawn, persists applyCandidate on variants/combos, resets variants on setBook, and preserves style->role preview across fallback/recovery', async () => {
-    const nativeLookPatches: Array<{ grain?: number; relief?: number }> = [];
+  it('recomputes canonical edits across multi-board surfaces, preserves variant identity on duplicate/spawn, persists applyCandidate on variants/combos, resets variants on setBook, reconciles goToScene/applyControl, and observes real Rust GPU uniforms & JS frames across preview/fallback/recovery/partial-clear', async () => {
+    const drawnNativeParams: Float32Array[] = [];
     registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
       const canvas = createFreshCanvas();
       return {
         backend: 'webgpu',
         canvas,
-        draw() {},
+        draw(_w, _h, frame) {
+          const bytes = frame.paramsUniformBytes;
+          drawnNativeParams.push(
+            new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)),
+          );
+        },
         dispose() {},
       };
     });
+    const lastNativeGrain = () => {
+      assert.ok(drawnNativeParams.length > 0, 'expected native GPU draw calls');
+      // Brushwork 24-float uniform layout: [0..3]=ground_rgb, [3..7]=depth, [7]=glow, [8]=relief, [9]=grain.
+      return drawnNativeParams[drawnNativeParams.length - 1]![9]!;
+    };
 
     const bookMulti = {
       name: 'Stage C2 Matrix',
@@ -1183,14 +1193,37 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       assert.ok(last && last.kind === 'authoringSynced');
       return last.authoring;
     };
+    const readOrbRect = () => {
+      const last = [...facts]
+        .reverse()
+        .find((f) => f.kind === 'rectsUpdated' || f.kind === 'bookLoaded');
+      assert.ok(last && (last.kind === 'rectsUpdated' || last.kind === 'bookLoaded'));
+      const r = last.rects['orb'];
+      assert.ok(r, 'expected orb rect');
+      return r;
+    };
 
-    // 1. Native `style.*` preview BEFORE `role.*` preview (exact WS capture order!):
-    //    must survive native -> JS fallback AND survive JS -> native recovery on partial clear!
+    const rectCenter = (r: { x: number; y: number; width: number; height: number }) => ({
+      cx: r.x + r.width / 2,
+      cy: r.y + r.height / 2,
+    });
+
+    // 0. clearPreviewControl() with zero active previews is a clean no-op
+    const baselineNativeGrain = lastNativeGrain();
+    host.authoring?.clearPreviewControl?.();
+    assert.ok(Math.abs(lastNativeGrain() - baselineNativeGrain) < 1e-4);
+
+    // 1. Native `style.*` + `entity.*` preview BEFORE `role.*` preview (exact WS capture order!):
+    //    must survive native -> JS fallback AND survive JS -> native recovery with real Rust GPU uniforms!
     assert.equal(
       (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
       'rust-wasm-gpu',
     );
+    const baselineCenter = rectCenter(readOrbRect());
     assert.equal(host.authoring?.previewControl?.('style.grain', 0.91), true);
+    assert.ok(Math.abs(lastNativeGrain() - 0.91) < 1e-3, 'native Rust GPU uniform must observe grain=0.91');
+    assert.equal(host.authoring?.previewControl?.('entity.x', 0.35, 'orb'), true);
+    assert.equal(host.authoring?.previewControl?.('entity.y', 0.25, 'orb'), true);
     assert.equal(host.authoring?.previewControl?.('role.accent', '#00ff88'), true);
     await flushMicrotasks();
     await flushMicrotasks();
@@ -1198,12 +1231,32 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
       'js-fallback',
     );
-    // Force an inspector sync by reading current active state via a benign toggle/check:
-    // JS fallback MUST retain the 0.91 grain preview (never dropped on fallback!).
+    // JS fallback MUST retain grain=0.91 AND both entity.x and entity.y!
     host.authoring?.toggleParamLock?.('style.relief', false);
     assert.equal(readControl('style.grain'), 0.91, 'style preview applied before role preview must survive native -> JS fallback');
+    const jsBothMoved = rectCenter(readOrbRect());
+    assert.ok(Math.abs(jsBothMoved.cx - baselineCenter.cx) > 0.15, 'entity.x preview must survive native -> JS fallback');
+    assert.ok(Math.abs(jsBothMoved.cy - baselineCenter.cy) > 0.15, 'entity.y preview must survive native -> JS fallback');
 
-    // Clearing ONLY the role preview recovers native GPU while preserving the still-active style preview!
+    // Partial entity clear on JS fallback: clearing ONLY entity.x restores X to baseline while keeping Y moved!
+    host.authoring?.clearPreviewControl?.('entity.x', 'orb');
+    const jsAfterClearX = rectCenter(readOrbRect());
+    assert.ok(Math.abs(jsAfterClearX.cx - baselineCenter.cx) < 0.03, 'clearing entity.x must restore X even while entity.y remains active');
+    assert.ok(Math.abs(jsAfterClearX.cy - jsBothMoved.cy) < 0.02, 'clearing entity.x must preserve active entity.y preview');
+
+    // Scene navigation S1 -> S2 -> S1 restores compiled frames before clearing entity preview maps!
+    host.send({ kind: 'goToScene', sceneIndex: 1 });
+    host.send({ kind: 'goToScene', sceneIndex: 0 });
+    const jsAfterSceneRoundTrip = rectCenter(readOrbRect());
+    assert.ok(
+      Math.abs(jsAfterSceneRoundTrip.cy - baselineCenter.cy) < 0.03,
+      'scene navigation must restore compiled baseline frames so returning to S1 shows no stale entity transform',
+    );
+
+    // Re-apply style.grain=0.91 preview on JS fallback, then clear ONLY role.accent -> recovers native GPU
+    // AND real Rust GPU uniform MUST still observe grain=0.91!
+    assert.equal(host.authoring?.previewControl?.('style.grain', 0.91), true);
+    drawnNativeParams.length = 0;
     host.authoring?.clearPreviewControl?.('role.accent');
     await flushMicrotasks();
     assert.equal(
@@ -1211,15 +1264,23 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       'rust-wasm-gpu',
       'clearing role preview should recover native GPU',
     );
-    assert.equal(readControl('style.grain'), 0.91, 'style preview must remain active after clearing only role preview');
+    assert.ok(
+      Math.abs(lastNativeGrain() - 0.91) < 1e-3,
+      'recovered native Rust GPU renderer must actually replay active style.grain=0.91 uniform',
+    );
 
-    // Clearing all previews restores clean authored grain!
-    host.authoring?.clearPreviewControl?.();
-    assert.notEqual(readControl('style.grain'), 0.91);
-    void nativeLookPatches;
+    // Calling durable `setStyle` while a native style preview (0.91) is active MUST clear native previewLook
+    // so Rust GPU renders the newly committed durable style (0.35), NOT the stale 0.91 preview!
+    host.send({
+      kind: 'setStyle',
+      style: { look: 'brushed', knobs: { fat: 1, vivid: 1 }, overrides: { grain: 0.35 } },
+    });
+    assert.ok(
+      Math.abs(lastNativeGrain() - 0.35) < 1e-3,
+      'setStyle must clear native previewLook overlay so durable grain=0.35 takes effect in Rust GPU',
+    );
 
-    // 2. Multi-board canonical edits: editing Board A recomposes Board B immediately;
-    //    editing Board B afterward preserves Board A's edit!
+    // 2. Multi-board canonical edits (via both setControl AND public applyControl(param) / setParam):
     host.authoring?.addCanvas?.();
     await flushMicrotasks();
     await flushMicrotasks();
@@ -1231,27 +1292,39 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     host.authoring?.selectCanvas?.(boardB.id);
     assert.equal(readControl('style.grain'), 0.77, 'Board B must immediately see canonical edit made on Board A');
     host.authoring?.setControl?.('style.relief', 0.63);
+    // Public `setParam` -> `applyControl(param)` must also update canonicalStyle & ALL boards!
+    host.authoring?.setParam?.('vivid', 1.45);
+    host.authoring?.setParam?.('grain', 0.77);
     host.authoring?.selectCanvas?.(boardA.id);
     assert.equal(readControl('style.grain'), 0.77, 'editing Board B must never clobber Board A canonical edit');
     assert.equal(readControl('style.relief'), 0.63, 'Board A must immediately see canonical edit made on Board B');
+    assert.equal(readControl('style.vivid'), 1.45, 'applyControl(param) must propagate across all boards and survive switch');
 
-    // 3. Duplicating & spawning saved variants preserves `activeVariantIds` so edits target the variant,
-    //    NOT global `canonicalStyle`!
+    // 3. Duplicating & spawning saved variants + goToScene saved-variant navigation preserve `activeVariantIds`!
     host.authoring?.saveCurrentVariant?.('Storm');
     const v1 = readAuthoring().variants.find((v) => v.lifecycle === 'saved' && v.label === 'Storm');
     assert.ok(v1, 'saved variant Storm should exist');
     host.authoring?.setControl?.('style.grain', 0.21);
-    // Board B (unflagged base board) must STILL hold canonical grain 0.77!
     host.authoring?.selectCanvas?.(boardB.id);
     assert.equal(readControl('style.grain'), 0.77, 'editing saved variant must not mutate canonicalStyle');
+
+    // `goToScene` to saved variant index (builtInCount=2 -> index 2 = Storm) reconciles activeVariantIds=[v1.id]:
+    host.send({ kind: 'goToScene', sceneIndex: 2 });
+    assert.equal(readControl('style.grain'), 0.21, 'goToScene(savedVariant) must activate saved variant style');
+    host.authoring?.setControl?.('style.relief', 0.28);
+    // Returning to built-in scene 0 via goToScene reconciles activeVariantIds=[] (canonical base stays 0.63!):
+    host.send({ kind: 'goToScene', sceneIndex: 0 });
+    assert.equal(readControl('style.grain'), 0.77, 'goToScene(builtIn) must clear activeVariantIds back to canonical');
+    assert.equal(readControl('style.relief'), 0.63, 'editing after goToScene(savedVariant) must edit the variant, not canonicalStyle');
+    // Board A (still Storm) sees Storm's updated relief=0.28!
+    host.authoring?.selectCanvas?.(boardA.id);
+    assert.equal(readControl('style.relief'), 0.28, 'goToScene(savedVariant) edit must persist in Storm variant');
 
     // Duplicate Board A (which has Storm active) and edit relief on the duplicate:
     host.authoring?.duplicateCanvas?.(boardA.id);
     host.authoring?.setControl?.('style.relief', 0.19);
-    // Board B (canonical base) must STILL keep relief 0.63!
     host.authoring?.selectCanvas?.(boardB.id);
     assert.equal(readControl('style.relief'), 0.63, 'editing duplicated saved-variant board must edit the variant, not canonicalStyle');
-    // Board A (also Storm) must immediately reflect Storm's new relief 0.19!
     host.authoring?.selectCanvas?.(boardA.id);
     assert.equal(readControl('style.relief'), 0.19, 'sibling board with same saved variant must stay in sync');
 
@@ -1269,7 +1342,6 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.ok(firstCand);
     host.authoring?.applyCandidate?.(firstCand.id);
     const comboGrainAfterApply = readControl('style.grain');
-    // Switch combo off and back on: candidate edit must persist durably in comboOverrides!
     host.send({ kind: 'setVariants', variants: {} });
     assert.equal(readControl('style.grain'), 0.77, 'canonical base remains untouched after combo applyCandidate');
     host.send({ kind: 'setVariants', variants: { [v1.id]: true, [v2.id]: true } });
@@ -1279,7 +1351,8 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       'applyCandidate under active variant combo must persist across recomposition',
     );
 
-    // 5. `setBook` clears savedVariants, comboOverrides, and activeVariantIds cleanly!
+    // 5. `setBook` clears savedVariants, comboOverrides, and activeVariantIds on EVERY board:
+    //    editing grain on boardB after setBook propagates to boardA (proving activeVariantIds=[]!).
     host.send({ kind: 'setBook', book: bookMulti, sceneIndex: 0 });
     await flushMicrotasks();
     await flushMicrotasks();
@@ -1295,6 +1368,13 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       'setBook must clear comboOverrides from previous book',
     );
     assert.notEqual(readControl('style.grain'), 0.77, 'setBook must reset canonicalStyle and drop old variant deltas');
+    host.authoring?.setControl?.('style.grain', 0.52);
+    host.authoring?.selectCanvas?.(boardA.id);
+    assert.equal(
+      readControl('style.grain'),
+      0.52,
+      'after setBook clears activeVariantIds, canonical edits propagate across every surviving board',
+    );
 
     host.dispose();
   });
