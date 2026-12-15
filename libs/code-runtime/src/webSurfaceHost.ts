@@ -191,6 +191,8 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
   let desiredPayload: { payload: unknown; revision: number } | null = null;
   const desiredVars: Record<string, string | number> = {};
   let desiredVariants: Record<string, boolean> | null = null;
+  let desiredSelectedNodeId: string | null = null;
+  const desiredNodeOverrides: Record<string, Record<string, unknown>> = {};
 
   const emit = (fact: RendererFact) => {
     for (const fn of listeners) fn(fact);
@@ -224,6 +226,12 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
     }
     if (desiredVariants) {
       postToSurface({ type: 'setVariants', variants: { ...desiredVariants } });
+    }
+    for (const [nodeId, overrides] of Object.entries(desiredNodeOverrides)) {
+      postToSurface({ type: 'patchNodeOverrides', nodeId, overrides: { ...overrides } });
+    }
+    if (desiredSelectedNodeId !== null) {
+      postToSurface({ type: 'selectNode', nodeId: desiredSelectedNodeId });
     }
   };
 
@@ -492,7 +500,38 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
           postToSurface({ type: 'setVariants', variants: command.variants });
           break;
         }
+        case 'inspectNode': {
+          desiredSelectedNodeId = command.nodeId || null;
+          postToSurface({ type: 'selectNode', nodeId: desiredSelectedNodeId });
+          break;
+        }
+        case 'inspectNodes': {
+          desiredSelectedNodeId = command.nodeIds[0] ?? null;
+          postToSurface({ type: 'selectNode', nodeId: desiredSelectedNodeId });
+          break;
+        }
+        case 'setControl': {
+          const sepIdx = command.controlId.indexOf('::');
+          const targetNodeId =
+            sepIdx > 0 ? command.controlId.slice(0, sepIdx) : desiredSelectedNodeId;
+          const propName =
+            sepIdx > 0 ? command.controlId.slice(sepIdx + 2) : command.controlId;
+          if (targetNodeId && propName) {
+            desiredNodeOverrides[targetNodeId] = {
+              ...(desiredNodeOverrides[targetNodeId] ?? {}),
+              [propName]: command.value,
+            };
+            postToSurface({
+              type: 'patchNodeOverrides',
+              nodeId: targetNodeId,
+              overrides: { [propName]: command.value },
+            });
+          }
+          break;
+        }
         case 'resetSim': {
+          desiredSelectedNodeId = null;
+          for (const k of Object.keys(desiredNodeOverrides)) delete desiredNodeOverrides[k];
           postToSurface({ type: 'reset' });
           break;
         }

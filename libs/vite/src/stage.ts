@@ -116,7 +116,7 @@ export function renderStageEntryModule(opts: {
 
   return `import React, { Component, createContext, useContext, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { attachDomCanvasBridge } from ${JSON.stringify(bridgeId)};
+import { attachDomCanvasBridge, computeRevealOverrides } from ${JSON.stringify(bridgeId)};
 ${extraImportLines}
 ${wrapperImportLine}
 
@@ -236,12 +236,33 @@ function DotworkStageApp() {
   const [variants, setVariants] = useState<Record<string, boolean>>({});
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [nodeOverrides, setNodeOverrides] = useState<Record<string, Record<string, unknown>>>({});
+  const [revealOverrides, setRevealOverrides] = useState<Record<string, Record<string, unknown>>>({});
   const [Comp, setComp] = useState<React.ComponentType<Record<string, unknown>> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
   const [bridgeRef] = useState<{ current: ReturnType<typeof attachDomCanvasBridge> | null }>({
     current: null,
   });
+
+  // Publish merged @reveal + live 60fps patchNodeOverrides to dev-only compiled .pc.tsx spreads
+  // before rendering children so external components (e.g. Prism Dialog) react instantaneously!
+  const mergedOverrides: Record<string, Record<string, unknown>> = {};
+  for (const [k, v] of Object.entries(revealOverrides)) {
+    mergedOverrides[k] = { ...v };
+  }
+  for (const [k, v] of Object.entries(nodeOverrides)) {
+    mergedOverrides[k] = { ...(mergedOverrides[k] ?? {}), ...v };
+  }
+  (globalThis as Record<string, unknown>).__dwStageOverrides = mergedOverrides;
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body) return;
+    const nextReveal = computeRevealOverrides(document.body, selectedNodeId);
+    setRevealOverrides((prev) =>
+      JSON.stringify(prev) === JSON.stringify(nextReveal) ? prev : nextReveal,
+    );
+    bridgeRef.current?.scheduleRects();
+  }, [selectedNodeId, Comp, reloadSeq]);
 
   useEffect(() => {
     const bridge = attachDomCanvasBridge({

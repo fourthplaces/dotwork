@@ -132,6 +132,15 @@ pub struct ExternalReactBinding {
     /// True when the caller attached outer `style { ... }` rules onto this call site.
     #[serde(default)]
     pub has_outer_styles: bool,
+    /// True when `@trapsFocus` is declared on the component doc comment.
+    #[serde(default)]
+    pub traps_focus: bool,
+    /// Optional `@reveal(ancestor: <Self>, prop: <p>, value: <v>)` rule as `(prop, json_value)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reveal_rule: Option<(String, String)>,
+    /// Optional render-prop slot parameter lists (`slotRenderParams: { footer: ["close"] }`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slot_render_params: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1613,12 +1622,67 @@ fn extract_lowered_script(graph: &PcGraph, file: &str, decl: &ScriptDecl) -> Opt
 }
 
 /// Extract a direct React external component binding from a bodyless (`render: None`) component's
+fn extract_reveal_rule_from_doc(
+    doc: &paperclip::DocComment,
+    comp_name: &str,
+) -> Option<(String, String)> {
+    let ann = doc.annotation("reveal")?;
+    let mut ancestor: Option<String> = None;
+    let mut prop: Option<String> = None;
+    let mut val_json: Option<String> = None;
+    for arg in &ann.args {
+        match arg.name.as_deref() {
+            Some("ancestor") => ancestor = arg.value.as_str_like().map(str::to_string),
+            Some("prop") => prop = arg.value.as_str_like().map(str::to_string),
+            Some("value") => {
+                val_json = Some(match &arg.value {
+                    Expr::Bool(b) => b.to_string(),
+                    Expr::Number(n) => n.to_string(),
+                    Expr::Str(s) | Expr::Keyword(s) => {
+                        serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
+                    }
+                    other => serde_json::to_string(&expr_to_plain_text(other))
+                        .unwrap_or_else(|_| "true".to_string()),
+                });
+            }
+            _ => {}
+        }
+    }
+    if let Some(ref anc) = ancestor {
+        if anc != comp_name {
+            return None;
+        }
+    }
+    Some((prop?, val_json.unwrap_or_else(|| "true".to_string())))
+}
+
 /// `script(target: "react" | "tsx" | "", src: "...", name: "...", ...)` declaration.
 fn extract_external_react_binding(
     graph: &PcGraph,
     file: &str,
     comp: &ComponentDecl,
 ) -> Option<ExternalReactBinding> {
+    let traps_focus = comp
+        .doc
+        .as_ref()
+        .and_then(|d| d.bool_annotation("trapsFocus"))
+        .unwrap_or(false);
+    let mut reveal_rule = comp
+        .doc
+        .as_ref()
+        .and_then(|d| extract_reveal_rule_from_doc(d, &comp.name));
+    if reveal_rule.is_none() {
+        for (_, p) in comp.all_props() {
+            if let Some(rule) = p
+                .doc
+                .as_ref()
+                .and_then(|d| extract_reveal_rule_from_doc(d, &comp.name))
+            {
+                reveal_rule = Some(rule);
+                break;
+            }
+        }
+    }
     for decl in &comp.scripts {
         let mut src: Option<String> = None;
         let mut target: Option<String> = None;
@@ -1626,6 +1690,7 @@ fn extract_external_react_binding(
         let mut is_default = false;
         let mut style_mode: Option<String> = None;
         let mut provenance_mode: Option<String> = None;
+        let mut slot_render_params: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (k, v) in &decl.args {
             let resolved = graph.resolve_expr(file, v);
             match k.as_str() {
@@ -1637,6 +1702,30 @@ fn extract_external_react_binding(
                 }
                 "styleMode" => style_mode = Some(expr_to_plain_text(&resolved)),
                 "provenanceMode" => provenance_mode = Some(expr_to_plain_text(&resolved)),
+                "slotRenderParams" => {
+                    if let Expr::Map(entries) = resolved {
+                        for (slot_k, params_expr) in entries {
+                            let params: Vec<String> = match params_expr {
+                                Expr::List(items) => items
+                                    .iter()
+                                    .map(expr_to_plain_text)
+                                    .filter(|s| !s.is_empty())
+                                    .collect(),
+                                other => {
+                                    let s = expr_to_plain_text(&other);
+                                    if s.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        vec![s]
+                                    }
+                                }
+                            };
+                            if !params.is_empty() {
+                                slot_render_params.insert(slot_k, params);
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1660,6 +1749,9 @@ fn extract_external_react_binding(
             style_mode,
             provenance_mode,
             has_outer_styles: false,
+            traps_focus,
+            reveal_rule,
+            slot_render_params,
         });
     }
     None
@@ -8644,10 +8736,20 @@ fn write_jsx_node(
                     let use_prov_wrapper = dev_inst_id.is_some() && prov_mode == "wrapper";
 
                     let mut inner_indent = indent_lvl;
+                    let traps_focus_attr = if ext.traps_focus {
+                        " data-pc-traps-focus=\"true\""
+                    } else {
+                        ""
+                    };
+                    let reveal_attr = ext
+                        .reveal_rule
+                        .as_ref()
+                        .map(|(p, v)| format!(" data-pc-reveal=\"{}={}\"", escape_html(p), escape_html(v)))
+                        .unwrap_or_default();
                     if use_prov_wrapper {
                         let inst_attr = dev_inst_id.as_deref().unwrap_or("");
                         out.push_str(&format!(
-                            "{pad}<span data-pc-inst=\"{inst_attr}\" data-pc-external=\"{}\" style={{{{ display: \"contents\" }}}}>\n",
+                            "{pad}<span data-pc-inst=\"{inst_attr}\" data-pc-external=\"{}\"{traps_focus_attr}{reveal_attr} style={{{{ display: \"contents\" }}}}>\n",
                             escape_html(&call.component_name)
                         ));
                         inner_indent += 1;
@@ -8661,7 +8763,9 @@ fn write_jsx_node(
                     out.push_str(&format!("{cpad}<{tag_ref}"));
                     if let Some(ref inst_attr) = dev_inst_id {
                         if prov_mode == "attr" {
-                            out.push_str(&format!(" data-pc-inst=\"{inst_attr}\""));
+                            out.push_str(&format!(
+                                " data-pc-inst=\"{inst_attr}\"{traps_focus_attr}{reveal_attr}"
+                            ));
                         }
                     }
                     let mut all_arg_keys: BTreeSet<&str> = BTreeSet::new();
@@ -8718,18 +8822,34 @@ fn write_jsx_node(
                             }
                             continue;
                         }
-                        out.push_str(&format!(" {slot_name}={{<>"));
-                        write_jsx_children(
-                            out,
-                            slot_nodes,
-                            0,
-                            meta,
-                            required_props,
-                            comp_name,
-                            opts,
-                            ext_imports,
-                        );
-                        out.push_str("</>}");
+                        if let Some(render_params) = ext.slot_render_params.get(slot_name) {
+                            let param_list = render_params.join(", ");
+                            out.push_str(&format!(" {slot_name}={{({{ {param_list} }}: any) => (<>"));
+                            write_jsx_children(
+                                out,
+                                slot_nodes,
+                                0,
+                                meta,
+                                required_props,
+                                comp_name,
+                                opts,
+                                ext_imports,
+                            );
+                            out.push_str("</>)}}");
+                        } else {
+                            out.push_str(&format!(" {slot_name}={{<>"));
+                            write_jsx_children(
+                                out,
+                                slot_nodes,
+                                0,
+                                meta,
+                                required_props,
+                                comp_name,
+                                opts,
+                                ext_imports,
+                            );
+                            out.push_str("</>}");
+                        }
                     }
                     if ext.has_outer_styles && !use_style_wrapper {
                         if let Some(inst_name) = exposed_inst_name {
@@ -8743,6 +8863,12 @@ fn write_jsx_node(
                     } else if let Some(inst_name) = exposed_inst_name {
                         out.push_str(&format!(
                             " {{..._omit(props.{inst_name} as Record<string, unknown> | undefined, [\"as\"])}}"
+                        ));
+                    }
+                    if let Some(ref inst_attr) = dev_inst_id {
+                        out.push_str(&format!(
+                            " {{...((globalThis as Record<string, any>).__dwStageOverrides?.[{}])}}",
+                            serde_json::to_string(inst_attr).unwrap_or_else(|_| format!("\"{inst_attr}\""))
                         ));
                     }
                     if let Some(default_children) = call.slots.get("children") {

@@ -138,6 +138,66 @@ export function getPcElementIdentity(el: Element): {
 }
 
 /**
+ * Parse a `data-pc-reveal="<prop>=<jsonValue>"` attribute into `[prop, value]`.
+ */
+export function parseRevealAttribute(raw: string | null | undefined): [string, unknown] | null {
+  if (!raw) return null;
+  const eq = raw.indexOf('=');
+  if (eq <= 0) return null;
+  const prop = raw.slice(0, eq).trim();
+  const valRaw = raw.slice(eq + 1).trim();
+  if (!prop) return null;
+  try {
+    return [prop, JSON.parse(valRaw)];
+  } catch {
+    return [prop, valRaw];
+  }
+}
+
+/**
+ * Given a selected node ID (either canonical `file#sourceId` or bare `sourceId`), find the
+ * matching DOM element inside `root`, walk ancestors (including the node itself), and compute
+ * transient `@reveal` prop overrides (e.g. `{ "screen.pc#dialog_1": { isOpen: true } }`).
+ * Zero `.pc` mutation — clearing selection cleanly closes revealed overlays!
+ */
+export function computeRevealOverrides(
+  root: ParentNode,
+  selectedNodeId: string | null,
+): Record<string, Record<string, unknown>> {
+  if (!selectedNodeId) return {};
+  const nodes = root.querySelectorAll(PC_NODE_SELECTOR);
+  let matchedEl: Element | null = null;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const el = nodes[i];
+    if (!el) continue;
+    const ident = getPcElementIdentity(el);
+    if (!ident) continue;
+    if (ident.runtimeId === selectedNodeId || ident.sourceId === selectedNodeId) {
+      matchedEl = el;
+      break;
+    }
+  }
+  if (!matchedEl) return {};
+
+  const overrides: Record<string, Record<string, unknown>> = {};
+  let cur: Element | null = matchedEl;
+  while (cur) {
+    const revealAttr = cur.getAttribute('data-pc-reveal');
+    if (revealAttr) {
+      const ident = getPcElementIdentity(cur);
+      const parsed = parseRevealAttribute(revealAttr);
+      if (ident && parsed) {
+        const [prop, val] = parsed;
+        overrides[ident.runtimeId] = { ...(overrides[ident.runtimeId] ?? {}), [prop]: val };
+      }
+    }
+    if (cur === (root as unknown as Element)) break;
+    cur = cur.parentElement;
+  }
+  return overrides;
+}
+
+/**
  * Measure bounding boxes for all Paperclip-provenanced elements inside `root`
  * (including `display: contents` external component wrappers and portals in `document.body`).
  */

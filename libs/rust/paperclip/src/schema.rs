@@ -1180,9 +1180,9 @@ fn validate_element(
     }
 
     let resolved_component = graph.resolve_component(file, el.namespace.as_deref(), &el.tag);
-    if let Some((target_file, target_comp)) = resolved_component {
+    if let Some((ref target_file, target_comp)) = resolved_component {
         // Cross-target child mount compatibility check
-        if let Some(target_doc) = graph.documents.get(&target_file) {
+        if let Some(target_doc) = graph.documents.get(target_file.as_str()) {
             let child_target = target_doc.effective_target();
             if child_target != "any" && child_target != target {
                 if let Err(hint) = registry.check_mount_compatibility(target, child_target) {
@@ -1429,6 +1429,14 @@ fn validate_element(
         });
     }
 
+    validate_child_parent_placement(
+        graph,
+        file,
+        el,
+        resolved_component.map(|(_, c)| c.name.as_str()),
+        diags,
+    );
+
     for ch in &el.children {
         match ch {
             ChildNode::Element(child_el) => {
@@ -1517,6 +1525,77 @@ fn validate_element(
     }
 }
 
+fn extract_doc_name_list(doc: &DocComment, ann_name: &str) -> Vec<String> {
+    let Some(ann) = doc.annotation(ann_name) else {
+        return Vec::new();
+    };
+    ann.args
+        .iter()
+        .filter_map(|a| a.value.as_str_like().map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn validate_child_parent_placement(
+    graph: &PcGraph,
+    file: &str,
+    parent_el: &ElementNode,
+    parent_comp_name: Option<&str>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let parent_label = parent_comp_name.unwrap_or(parent_el.tag.as_str());
+    let mut check_child = |child_el: &ElementNode| {
+        if let Some((_, child_comp)) =
+            graph.resolve_component(file, child_el.namespace.as_deref(), &child_el.tag)
+        {
+            if let Some(ref doc) = child_comp.doc {
+                let allowed_parents = extract_doc_name_list(doc, "parent");
+                if !allowed_parents.is_empty()
+                    && !parent_comp_name.is_some_and(|p| allowed_parents.iter().any(|a| a == p))
+                {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Warning,
+                        altitude: DiagnosticAltitude::Component,
+                        file: file.to_string(),
+                        line: child_el.span.line,
+                        col: child_el.span.col,
+                        code: "pc.invalid_parent_placement".to_string(),
+                        message: format!(
+                            "Component `{}` expects to be placed inside {} (found inside `{parent_label}`).",
+                            child_comp.name,
+                            allowed_parents
+                                .iter()
+                                .map(|p| format!("`{p}`"))
+                                .collect::<Vec<_>>()
+                                .join(" or ")
+                        ),
+                        hint: Some(format!(
+                            "Move `{}` inside one of: {}.",
+                            child_comp.name,
+                            allowed_parents.join(", ")
+                        )),
+                        fix: None,
+                    });
+                }
+            }
+        }
+    };
+
+    for ch in &parent_el.children {
+        match ch {
+            ChildNode::Element(child_el) => check_child(child_el),
+            ChildNode::Insert { children, .. } => {
+                for sub in children {
+                    if let ChildNode::Element(child_el) = sub {
+                        check_child(child_el);
+                    }
+                }
+            }
+            ChildNode::Slot { .. } | ChildNode::Text { .. } => {}
+        }
+    }
+}
+
 fn validate_component_instance_inserts(
     file: &str,
     el: &ElementNode,
@@ -1526,8 +1605,56 @@ fn validate_component_instance_inserts(
     let mut declared_slots = BTreeSet::new();
     collect_declared_component_slots(target_comp, &mut declared_slots);
     let slot_list: Vec<String> = declared_slots.iter().cloned().collect();
+    let mut slot_accepts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (_, p) in target_comp.all_props() {
+        if let Some(ref doc) = p.doc {
+            let acc = extract_doc_name_list(doc, "accepts");
+            if !acc.is_empty() {
+                slot_accepts.insert(p.name.clone(), acc);
+            }
+        }
+    }
+
+    let check_slot_children = |slot_name: &str, children: &[ChildNode], diags: &mut Vec<Diagnostic>| {
+        let Some(allowed) = slot_accepts.get(slot_name) else {
+            return;
+        };
+        for node in children {
+            if let ChildNode::Element(child_el) = node {
+                if child_el.tag.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && !allowed.iter().any(|a| a == &child_el.tag)
+                {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Warning,
+                        altitude: DiagnosticAltitude::Component,
+                        file: file.to_string(),
+                        line: child_el.span.line,
+                        col: child_el.span.col,
+                        code: "pc.invalid_slot_child".to_string(),
+                        message: format!(
+                            "Slot `{}.{slot_name}` expects {}, but received `{}`.",
+                            target_comp.name,
+                            allowed
+                                .iter()
+                                .map(|a| format!("`{a}`"))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            child_el.tag
+                        ),
+                        hint: Some(format!(
+                            "Allowed components for `{}.{slot_name}`: {}.",
+                            target_comp.name,
+                            allowed.join(", ")
+                        )),
+                        fix: None,
+                    });
+                }
+            }
+        }
+    };
+
     for ch in &el.children {
-        if let ChildNode::Insert { name, span, .. } = ch {
+        if let ChildNode::Insert { name, span, children, .. } = ch {
             if !declared_slots.contains(name) {
                 let dym = did_you_mean_suffix(name, &slot_list);
                 let hint = if slot_list.is_empty() {
@@ -1553,8 +1680,13 @@ fn validate_component_instance_inserts(
                     hint: Some(hint),
                     fix: None,
                 });
+            } else {
+                check_slot_children(name, children, diags);
             }
         }
+    }
+    if slot_accepts.contains_key("children") {
+        check_slot_children("children", &el.children, diags);
     }
 }
 

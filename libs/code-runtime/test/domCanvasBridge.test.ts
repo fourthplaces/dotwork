@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   buildExternalStageUrl,
   collectPcNodeRects,
+  computeRevealOverrides,
+  createWebSurfaceHost,
   getPcElementIdentity,
   hitTestPcDom,
   measureElementBounds,
+  parseRevealAttribute,
 } from '../src/index.ts';
 
 interface FakeRect {
@@ -215,4 +218,140 @@ test('buildExternalStageUrl builds validated stage URLs and rejects unsafe schem
       entryPath: 'a.pc',
     }),
   );
+});
+
+test('computeRevealOverrides opens ancestor @reveal overlays when selecting nested children and clears on deselect', () => {
+  assert.deepEqual(parseRevealAttribute('isOpen=true'), ['isOpen', true]);
+  assert.deepEqual(parseRevealAttribute('activeTab="claims"'), ['activeTab', 'claims']);
+
+  const root = new FakeElement('div', {}, { left: 0, top: 0, width: 800, height: 600 });
+  const dialogWrapper = root.append(
+    new FakeElement(
+      'span',
+      {
+        'data-pc-inst': 'modal.pc#dialog_1',
+        'data-pc-external': 'Dialog',
+        'data-pc-reveal': 'isOpen=true',
+      },
+      { left: 0, top: 0, width: 0, height: 0 },
+      { display: 'contents' },
+    ),
+  );
+  const footerBtn = dialogWrapper.append(
+    new FakeElement(
+      'span',
+      {
+        'data-pc-inst': 'modal.pc#confirm_btn',
+        'data-pc-external': 'Button',
+        'data-pc-traps-focus': 'true',
+      },
+      { left: 100, top: 200, width: 88, height: 32 },
+    ),
+  );
+  assert.ok(footerBtn);
+
+  // Selecting nested child button inside Dialog reveals ancestor Dialog { isOpen: true }
+  const revealed = computeRevealOverrides(root as unknown as ParentNode, 'modal.pc#confirm_btn');
+  assert.deepEqual(revealed, { 'modal.pc#dialog_1': { isOpen: true } });
+
+  // Selecting Dialog directly by bare sourceId also reveals it
+  const direct = computeRevealOverrides(root as unknown as ParentNode, 'dialog_1');
+  assert.deepEqual(direct, { 'modal.pc#dialog_1': { isOpen: true } });
+
+  // Clearing selection closes revealed overlays cleanly
+  const cleared = computeRevealOverrides(root as unknown as ParentNode, null);
+  assert.deepEqual(cleared, {});
+});
+
+test('createWebSurfaceHost forwards inspectNodes -> selectNode and setControl -> patchNodeOverrides and replays on ready', () => {
+  const posted: Array<{ data: unknown; origin: string }> = [];
+  const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+
+  const fakeContentWindow = {
+    postMessage(data: unknown, origin: string) {
+      posted.push({ data, origin });
+    },
+    focus() {},
+  };
+  const fakeIframe = {
+    style: {} as Record<string, string>,
+    src: '',
+    contentWindow: fakeContentWindow,
+    setAttribute() {},
+    remove() {},
+    blur() {},
+  };
+  const fakeDoc = {
+    createElement: () => fakeIframe,
+  };
+  const fakeContainer = {
+    ownerDocument: fakeDoc,
+    innerHTML: '',
+    appendChild() {},
+  };
+
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  (globalThis as Record<string, unknown>).window = {
+    location: { href: 'http://127.0.0.1:8659/studio/', origin: 'http://127.0.0.1:8659' },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+    focus() {},
+  };
+  (globalThis as Record<string, unknown>).document = fakeDoc;
+
+  try {
+    const host = createWebSurfaceHost({
+      targetId: 'html',
+      surfaceUrl: 'http://localhost:5173/__dotwork/stage?session=s1&entry=modal.pc',
+      sessionId: 's1',
+      bridgeToken: 'tok-99',
+    });
+    host.authoring?.attachSurfaceElement?.('main', fakeContainer as unknown as HTMLElement);
+
+    // Queue selection + live override BEFORE iframe announces ready -> must replay on ready!
+    host.send({ kind: 'inspectNodes', nodeIds: ['modal.pc#confirm_btn'] });
+    host.send({ kind: 'setControl', controlId: 'modal.pc#confirm_btn::variant', value: 'primary' });
+
+    for (const fn of winListeners.get('message') ?? []) {
+      fn({
+        source: fakeContentWindow,
+        origin: 'http://localhost:5173',
+        data: {
+          channel: 'dotwork.canvas-bridge/v1',
+          sessionId: 's1',
+          revision: 0,
+          token: 'tok-99',
+          message: { type: 'ready', capabilities: { supportsHotPatch: true } },
+        },
+      });
+    }
+
+    const msgTypes = posted.map((p) => (p.data as { message: { type: string } }).message.type);
+    assert.ok(msgTypes.includes('handshake'));
+    assert.ok(msgTypes.includes('patchNodeOverrides'));
+    assert.ok(msgTypes.includes('selectNode'));
+    assert.ok(posted.every((p) => p.origin === 'http://localhost:5173'));
+
+    const overrideMsg = posted.find(
+      (p) => (p.data as { message: { type: string } }).message.type === 'patchNodeOverrides',
+    )!.data as { message: { nodeId: string; overrides: Record<string, unknown> } };
+    assert.equal(overrideMsg.message.nodeId, 'modal.pc#confirm_btn');
+    assert.deepEqual(overrideMsg.message.overrides, { variant: 'primary' });
+
+    const selectMsg = posted.find(
+      (p) => (p.data as { message: { type: string } }).message.type === 'selectNode',
+    )!.data as { message: { nodeId: string | null } };
+    assert.equal(selectMsg.message.nodeId, 'modal.pc#confirm_btn');
+
+    host.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    (globalThis as Record<string, unknown>).document = prevDoc;
+  }
 });

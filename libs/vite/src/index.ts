@@ -766,7 +766,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     async load(id) {
       if (options.stage !== false) {
         if (id === VIRTUAL_STAGE_BRIDGE_ID) {
-          return "export { attachDomCanvasBridge } from '@dotwork/code-runtime';\n";
+          return "export { attachDomCanvasBridge, computeRevealOverrides } from '@dotwork/code-runtime';\n";
         }
         if (id === VIRTUAL_STAGE_ENTRY_ID) {
           const active = await ensureOverlay();

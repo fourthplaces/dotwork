@@ -100,9 +100,11 @@ export {
 export {
   attachDomCanvasBridge,
   collectPcNodeRects,
+  computeRevealOverrides,
   getPcElementIdentity,
   hitTestPcDom,
   measureElementBounds,
+  parseRevealAttribute,
   type DomCanvasBridgeHandle,
   type DomCanvasBridgeOptions,
   type DomHitTestOptions,

@@ -367,6 +367,142 @@ sandbox = "allow-scripts allow-same-origin"
 }
 
 #[test]
+fn dev_mode_emits_traps_focus_reveal_live_overrides_and_render_prop_slots_with_zero_prod_bytes() {
+    let decls = r#"
+target html
+
+/** @trapsFocus */
+public component Button {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Button", styleMode: "wrapper")
+  prop label: string
+}
+
+public component Dialog {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Dialog", styleMode: "wrapper", slotRenderParams: { footer: ["close"] })
+  prop title?: string
+  prop isOpen?: bool = false
+  /** @reveal(ancestor: Dialog, prop: isOpen, value: true) */
+  prop children?: slot
+  /** @accepts(Button) @reveal(ancestor: Dialog, prop: isOpen, value: true) */
+  prop footer?: slot
+}
+
+/** @parent(Select) */
+public component SelectItem {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "SelectItem", styleMode: "wrapper", provenanceMode: "attr")
+  prop id: string
+}
+
+public component Select {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Select", styleMode: "wrapper")
+  prop children?: slot
+}
+"#;
+    let screen = r#"
+target html
+import "./decls.pc" as ui
+
+public component ModalScreen {
+  render div root {
+    ui.Dialog(title: "Confirm") {
+      insert children {
+        p { text "Are you sure?" }
+      }
+      insert footer {
+        ui.Button(label: "Confirm")
+      }
+    }
+    ui.Select {
+      ui.SelectItem(id: "ok")
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("decls.pc", decls)
+        .with_file("modal.pc", screen);
+    let graph = PcGraph::load("modal.pc", &loader).expect("load graph");
+    let diags = validate_graph(&graph, &html_registry());
+    assert!(
+        diags.is_empty(),
+        "valid placement should have 0 errors and 0 warnings, got: {diags:#?}"
+    );
+
+    let lowered = lower_html_css(&graph).expect("lower");
+    let prod_tsx = emit_react_tsx_with_options(
+        &lowered,
+        "./modal.pc.css",
+        &ReactCodegenOptions::default(),
+    );
+    // Render-prop slot works in production AND zero dev attributes/overrides leak into production
+    assert!(
+        prod_tsx.contains("footer={({ close }: any) => (<>"),
+        "expected render-prop slot emitter in prod:\n{prod_tsx}"
+    );
+    assert!(
+        !prod_tsx.contains("data-pc-traps-focus")
+            && !prod_tsx.contains("data-pc-reveal")
+            && !prod_tsx.contains("__dwStageOverrides"),
+        "production TSX must contain zero dev stage hints:\n{prod_tsx}"
+    );
+
+    let dev_tsx = emit_react_tsx_with_options(
+        &lowered,
+        "./modal.pc.css",
+        &ReactCodegenOptions {
+            dev_provenance_file: Some("modal.pc".to_string()),
+            ..ReactCodegenOptions::default()
+        },
+    );
+    assert!(
+        dev_tsx.contains("data-pc-traps-focus=\"true\""),
+        "expected @trapsFocus stamped in dev mode:\n{dev_tsx}"
+    );
+    assert!(
+        dev_tsx.contains("data-pc-reveal=\"isOpen=true\""),
+        "expected @reveal stamped in dev mode:\n{dev_tsx}"
+    );
+    assert!(
+        dev_tsx.contains("__dwStageOverrides?.[\"modal.pc#"),
+        "expected dev live override spread in dev mode:\n{dev_tsx}"
+    );
+
+    // Invalid placement: SelectItem directly inside div + Select inside Dialog.footer (@accepts(Button))
+    let bad_placement = r#"
+target html
+import "./decls.pc" as ui
+
+public component BadPlacementScreen {
+  render div root {
+    ui.SelectItem(id: "orphan")
+    ui.Dialog(title: "Oops") {
+      insert footer {
+        ui.Select
+      }
+    }
+  }
+}
+"#;
+    let bad_loader = MemoryFileLoader::default()
+        .with_file("decls.pc", decls)
+        .with_file("bad_place.pc", bad_placement);
+    let bad_graph = PcGraph::load("bad_place.pc", &bad_loader).expect("load bad graph");
+    let bad_diags = validate_graph(&bad_graph, &html_registry());
+    assert!(
+        bad_diags
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Warning && d.code == "pc.invalid_parent_placement"),
+        "expected pc.invalid_parent_placement warning, got: {bad_diags:#?}"
+    );
+    assert!(
+        bad_diags
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Warning && d.code == "pc.invalid_slot_child"),
+        "expected pc.invalid_slot_child warning, got: {bad_diags:#?}"
+    );
+}
+
+#[test]
 fn validate_external_pc_catalog_from_env_if_provided() {
     let Ok(paths_raw) = std::env::var("DOTWORK_VALIDATE_EXTERNAL_PC") else {
         return;

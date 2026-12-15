@@ -598,6 +598,18 @@ pub struct LiveComponentEntry {
     pub content_hash: String,
 }
 
+/// Compact summary of a large declaration-only external component library (e.g. Prism UI's 461 parts)
+/// so `dotwork_context` stays token-efficient while directing agents to `dotwork_inspect(path, focus)`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalLibrarySummary {
+    pub file: String,
+    pub target: String,
+    pub sources: Vec<String>,
+    pub total_parts: usize,
+    pub groups: BTreeMap<String, Vec<String>>,
+}
+
 /// Deterministic Zoom-0 Live Architect Map derived purely from workspace `.pc` ASTs (<5ms, zero drift).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -610,6 +622,8 @@ pub struct LiveAstMap {
     pub public_styles: Vec<String>,
     pub public_contracts: Vec<String>,
     pub components: Vec<LiveComponentEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_libraries: Vec<ExternalLibrarySummary>,
     /// Ultra-compact Zoom-0 prompt summary (~1 line per component).
     pub compact_text: String,
 }
@@ -667,6 +681,7 @@ pub fn synthesize_live_ast_map(files: &BTreeMap<String, String>) -> LiveAstMap {
     let mut public_styles = Vec::new();
     let mut public_contracts = Vec::new();
     let mut raw_components: Vec<LiveComponentEntry> = Vec::new();
+    let mut external_libraries: Vec<ExternalLibrarySummary> = Vec::new();
 
     for (path, content) in files {
         ws_acc.push_str(path);
@@ -766,10 +781,47 @@ pub fn synthesize_live_ast_map(files: &BTreeMap<String, String>) -> LiveAstMap {
                 public_contracts.push(format!("{path}::{}", td.name));
             }
         }
-        for comp in &doc.components {
-            if !comp.is_public {
-                continue;
+        let public_comps: Vec<&paperclip::ComponentDecl> =
+            doc.components.iter().filter(|c| c.is_public).collect();
+        let is_large_external_lib = public_comps.len() > 16
+            && public_comps
+                .iter()
+                .all(|c| c.render.is_none() && !c.scripts.is_empty());
+
+        if is_large_external_lib {
+            let mut sources: BTreeSet<String> = BTreeSet::new();
+            let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for comp in &public_comps {
+                for sc in &comp.scripts {
+                    for (k, v) in &sc.args {
+                        if k == "src" {
+                            if let Some(s) = v.as_str_like() {
+                                sources.insert(s.to_string());
+                            }
+                        }
+                    }
+                }
+                let grp = comp
+                    .doc
+                    .as_ref()
+                    .and_then(|d| d.string_annotation("group"))
+                    .unwrap_or_else(|| "general".to_string());
+                groups.entry(grp).or_default().push(comp.name.clone());
             }
+            for names in groups.values_mut() {
+                names.sort();
+            }
+            external_libraries.push(ExternalLibrarySummary {
+                file: path.clone(),
+                target: eff_target.clone(),
+                sources: sources.into_iter().collect(),
+                total_parts: public_comps.len(),
+                groups,
+            });
+            continue;
+        }
+
+        for comp in public_comps {
             let props: Vec<String> = comp.all_props().into_iter().map(|(_, p)| p.name.clone()).collect();
             let variants: Vec<String> = comp
                 .variants
@@ -785,6 +837,23 @@ pub fn synthesize_live_ast_map(files: &BTreeMap<String, String>) -> LiveAstMap {
             let mut uses = BTreeSet::new();
             if let Some(ref root) = comp.render {
                 collect_slots_and_instances(root, &mut slots, &mut uses);
+            }
+            for (_, p) in comp.all_props() {
+                let is_slot = match p.type_expr.as_ref() {
+                    Some(paperclip::TypeExpr::Primitive {
+                        primitive: paperclip::PrimitiveType::Slot,
+                    }) => true,
+                    Some(paperclip::TypeExpr::Optional { inner }) => matches!(
+                        inner.as_ref(),
+                        paperclip::TypeExpr::Primitive {
+                            primitive: paperclip::PrimitiveType::Slot
+                        }
+                    ),
+                    _ => false,
+                };
+                if is_slot {
+                    slots.insert(p.name.clone());
+                }
             }
             let hash_seed = format!(
                 "{path}::{}|{:?}|{:?}|{:?}|{:?}|{:?}",
@@ -874,6 +943,32 @@ pub fn synthesize_live_ast_map(files: &BTreeMap<String, String>) -> LiveAstMap {
         );
     }
 
+    for lib in &external_libraries {
+        let group_brief: Vec<String> = lib
+            .groups
+            .iter()
+            .map(|(g, names)| {
+                let sample: Vec<&str> = names.iter().take(6).map(String::as_str).collect();
+                let more = if names.len() > sample.len() {
+                    format!(", +{}", names.len() - sample.len())
+                } else {
+                    String::new()
+                };
+                format!("{g}({}: {}{more})", names.len(), sample.join(","))
+            })
+            .collect();
+        let _ = writeln!(
+            compact,
+            "externalLibrary: {} ({} parts from [{}], target={}) — {} | use dotwork_inspect(path: \"{}\", focus: \"<Component>\") for props/slots",
+            lib.file,
+            lib.total_parts,
+            lib.sources.join(", "),
+            lib.target,
+            group_brief.join("; "),
+            lib.file,
+        );
+    }
+
     LiveAstMap {
         workspace_hash,
         file_count: files.len(),
@@ -883,6 +978,7 @@ pub fn synthesize_live_ast_map(files: &BTreeMap<String, String>) -> LiveAstMap {
         public_styles,
         public_contracts,
         components: raw_components,
+        external_libraries,
         compact_text: compact,
     }
 }
@@ -949,5 +1045,30 @@ mod tests {
         assert!(hook_once.contains("dotwork verify --fix --json"));
         assert!(hook_once.contains("UserPromptSubmit"));
         assert!(hook_once.contains("dotwork-inbox-hook"));
+    }
+
+    #[test]
+    fn live_ast_map_compresses_large_declaration_only_external_libraries() {
+        let mut ext_lib = String::from("target html\n");
+        for i in 0..24 {
+            let grp = if i < 12 { "actions" } else { "overlays" };
+            ext_lib.push_str(&format!(
+                "/** @group(\"{grp}\") */\npublic component Part{i} {{\n  script(src: \"@fourthplaces/prism-ui\", target: \"react\", name: \"Part{i}\")\n  prop label?: string\n  prop children?: slot\n}}\n"
+            ));
+        }
+        let mut files = BTreeMap::new();
+        files.insert("pc/prism.pc".to_string(), ext_lib);
+        files.insert(
+            "pc/screen.pc".to_string(),
+            "target html\nimport \"./prism.pc\" as prism\npublic component Screen {\n  render div root { prism.Part0(label: \"Go\") }\n}\n".to_string(),
+        );
+        let map = synthesize_live_ast_map(&files);
+        assert_eq!(map.components.len(), 1);
+        assert_eq!(map.components[0].name, "Screen");
+        assert_eq!(map.external_libraries.len(), 1);
+        assert_eq!(map.external_libraries[0].total_parts, 24);
+        assert_eq!(map.external_libraries[0].sources, vec!["@fourthplaces/prism-ui"]);
+        assert!(map.compact_text.contains("externalLibrary: pc/prism.pc (24 parts"));
+        assert!(map.compact_text.contains("dotwork_inspect"));
     }
 }

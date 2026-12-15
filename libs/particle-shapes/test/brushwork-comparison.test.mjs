@@ -43,7 +43,7 @@ test('the budget is every stroke, or no more than the export cap', () => {
 
 test('the export cap is the one the compiler says', async () => {
   const rust = await readFile(
-    new URL('../../rust/dotwork-compiler/src/shader/portable_gpu.rs', import.meta.url),
+    new URL('../../rust/dotwork-brushwork/src/shaders.rs', import.meta.url),
     'utf8'
   );
   const said = rust.match(/pub const BRUSHWORK_MAX_INSTANCES: usize = ([\d_]+);/);

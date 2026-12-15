@@ -64,7 +64,10 @@ test('dotworkServe resolves virtual stage modules while dotworkBuild emits zero 
   assert.equal(servePlugin.resolveId?.(VIRTUAL_STAGE_ENTRY_ID), VIRTUAL_STAGE_ENTRY_ID);
   assert.equal(servePlugin.resolveId?.(VIRTUAL_STAGE_BRIDGE_ID), VIRTUAL_STAGE_BRIDGE_ID);
   const bridgeSrc = await servePlugin.load?.(VIRTUAL_STAGE_BRIDGE_ID);
-  assert.equal(bridgeSrc, "export { attachDomCanvasBridge } from '@dotwork/code-runtime';\n");
+  assert.equal(
+    bridgeSrc,
+    "export { attachDomCanvasBridge, computeRevealOverrides } from '@dotwork/code-runtime';\n",
+  );
 
   const disabledServe = dotworkServe({ stage: false });
   assert.equal(disabledServe.resolveId?.(VIRTUAL_STAGE_ENTRY_ID), null);
