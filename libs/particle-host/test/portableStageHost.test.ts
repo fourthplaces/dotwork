@@ -1600,4 +1600,119 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     );
     renderer.dispose();
   });
+
+  it('keeps multi-board authoring (addCanvas, duplicateCanvas, saved variants, selectCanvas, removeCanvas) 100% native on rust-wasm-gpu with independent per-board Rust GPU uniforms and clean disposal', async () => {
+    const sessions: Array<{
+      id: number;
+      canvas: HTMLCanvasElement;
+      disposed: boolean;
+      lastGrain: number;
+      lastCount: number;
+    }> = [];
+    let nextSessionId = 1;
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      const canvas = createFreshCanvas();
+      const rec = { id: nextSessionId++, canvas, disposed: false, lastGrain: -1, lastCount: -1 };
+      sessions.push(rec);
+      return {
+        backend: 'webgpu',
+        canvas,
+        draw(_w, _h, frame) {
+          const p = new Float32Array(
+            frame.paramsUniformBytes.buffer.slice(
+              frame.paramsUniformBytes.byteOffset,
+              frame.paramsUniformBytes.byteOffset + frame.paramsUniformBytes.byteLength,
+            ),
+          );
+          rec.lastGrain = p[9]!;
+          rec.lastCount = frame.instanceCount;
+        },
+        dispose() {
+          rec.disposed = true;
+        },
+      };
+    });
+
+    const plugin = createBrushworkEnginePlugin();
+    plugin.configureRuntime({
+      portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+    });
+    const host = plugin.createHost({
+      surfaceId: 'main',
+      initialPayload: multiSceneNativeBook(),
+    } as unknown as Parameters<typeof plugin.createHost>[0]);
+    const facts: RendererFact[] = [];
+    host.subscribe((f) => facts.push(f));
+    host.authoring?.attachSurfaceElement?.('main', createMockContainer() as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
+    await flushMicrotasks();
+
+    const getMode = () =>
+      (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode();
+    const getBoardCanvases = () => {
+      const last = [...facts].reverse().find((f) => f.kind === 'boardSynced');
+      assert.ok(last && last.kind === 'boardSynced');
+      return last.canvases;
+    };
+
+    assert.equal(getMode(), 'rust-wasm-gpu');
+    assert.equal(sessions.length, 1);
+
+    // 1. Canonical edit on Board 1 (`grain = 0.40`), then save a variant and spawn Board 2 with that variant!
+    host.authoring?.setControl?.('style.grain', 0.4);
+    assert.ok(Math.abs(sessions[0]!.lastGrain - 0.4) < 1e-3);
+    host.authoring?.saveCurrentVariant?.('Warm');
+    const authFact = [...facts].reverse().find((f) => f.kind === 'authoringSynced');
+    assert.ok(authFact && authFact.kind === 'authoringSynced');
+    const warmVar = authFact.authoring.variants.find((v) => v.label === 'Warm');
+    assert.ok(warmVar);
+    // Return Board 1 to canonical base so Board 1 (canonical) and Board 2 (Warm variant) hold distinct styles!
+    host.send({ kind: 'setVariants', variants: {} });
+
+    // Spawning Board 2 (variant) MUST stay 100% on `rust-wasm-gpu` (ZERO JS fallback!)
+    host.authoring?.addCanvas?.(warmVar.id);
+    await flushMicrotasks();
+    assert.equal(getMode(), 'rust-wasm-gpu', 'spawning Board 2 must stay 100% native on rust-wasm-gpu');
+    assert.equal(sessions.length, 2, 'Board 2 must get its own dedicated PortableBrushworkRenderer GPU session');
+
+    // Attach separate containers for Board 1 and Board 2 -> each native canvas mounts into its own board container!
+    const boards = getBoardCanvases();
+    assert.equal(boards.length, 2);
+    const c1 = createMockContainer();
+    const c2 = createMockContainer();
+    host.authoring?.attachSurfaceElement?.(boards[0]!.id, c1 as unknown as HTMLElement);
+    host.authoring?.attachSurfaceElement?.(boards[1]!.id, c2 as unknown as HTMLElement);
+    assert.equal((sessions[0]!.canvas as unknown as { parentElement: unknown }).parentElement, c1);
+    assert.equal((sessions[1]!.canvas as unknown as { parentElement: unknown }).parentElement, c2);
+
+    // 2. Edit Board 2 (`Warm` variant) to `grain = 0.88` -> Board 2's Rust GPU uniform becomes 0.88
+    //    while Board 1's Rust GPU uniform stays 0.40 simultaneously!
+    host.authoring?.setControl?.('style.grain', 0.88);
+    assert.ok(Math.abs(sessions[0]!.lastGrain - 0.4) < 1e-3, 'Board 1 canonical Rust GPU uniform must remain 0.40');
+    assert.ok(Math.abs(sessions[1]!.lastGrain - 0.88) < 1e-3, 'Board 2 variant Rust GPU uniform must become 0.88');
+
+    // 3. Select Board 1 and edit canonical `grain = 0.55` -> Board 1 updates to 0.55, Board 2 retains variant 0.88!
+    host.authoring?.selectCanvas?.(boards[0]!.id);
+    host.authoring?.setControl?.('style.grain', 0.55);
+    assert.ok(Math.abs(sessions[0]!.lastGrain - 0.55) < 1e-3);
+    assert.ok(Math.abs(sessions[1]!.lastGrain - 0.88) < 1e-3);
+
+    // 4. Duplicate Board 1 -> spawns Board 3 natively on `rust-wasm-gpu` with canonical 0.55!
+    host.authoring?.duplicateCanvas?.(boards[0]!.id);
+    await flushMicrotasks();
+    assert.equal(getMode(), 'rust-wasm-gpu');
+    assert.equal(sessions.length, 3);
+    assert.ok(Math.abs(sessions[2]!.lastGrain - 0.55) < 1e-3);
+
+    // 5. Remove Board 2 -> disposes ONLY Board 2's GPU session; Board 1 & Board 3 remain alive natively!
+    host.authoring?.removeCanvas?.(boards[1]!.id);
+    assert.equal(sessions[1]!.disposed, true, 'removing Board 2 must dispose its PortableBrushworkRenderer');
+    assert.equal(sessions[0]!.disposed, false, 'Board 1 GPU session must remain active');
+    assert.equal(sessions[2]!.disposed, false, 'Board 3 GPU session must remain active');
+    assert.equal(getMode(), 'rust-wasm-gpu');
+
+    host.dispose();
+    assert.equal(sessions[0]!.disposed, true);
+    assert.equal(sessions[2]!.disposed, true);
+  });
 });

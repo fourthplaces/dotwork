@@ -14,7 +14,6 @@ import {
   createShow,
   dotsAt,
   madeBefore,
-  PLAIN,
   strokePainter,
   type CompiledBook,
   type PainterBackplate,
@@ -114,7 +113,6 @@ export type MainStageHostOptions = {
 };
 
 import {
-  applyStyleDelta,
   applyStyleValuesMap,
   canonicalComboKey,
   cloneJson,
@@ -123,14 +121,38 @@ import {
   entitiesToLayerNodes,
   extractEntitiesForScene,
   formatPatchVal,
-  hexToRgbUnit,
   mergeStyleDelta,
   prettyName,
   type ParticleEphemeralCandidate,
   type ParticleSavedVariant,
   type ParticleSurfaceSlot,
   type StyleDelta,
-} from "./hostHelpers.ts";
+} from './hostHelpers.ts';
+import {
+  computeBackplateHighlightState,
+  computeRoleRemapPairsFromBook,
+  createBackplateDecoder,
+  createCompiledFramePreviewManager,
+  parseStrictHexRgbUnit,
+  touchCompiledScene,
+  type PreviewHoldPatch,
+} from './mainHostBackplates.ts';
+import {
+  applyShowDefaultsToSlot,
+  buildVariantCombosForSlot,
+  composeEffectiveBookLook as composeEffectiveBookLookPure,
+  composeNativeLookForSlot as composeNativeLookForSlotPure,
+  composeStyleForSlot as composeStyleForSlotPure,
+  resolveNativeTransitionArgs,
+  sceneHasEntity,
+  sceneKeyForBook,
+} from './mainHostLookAndTransitions.ts';
+import {
+  captureHostFrame,
+  handleCaptureFramesCommand,
+  handleCaptureOutputCommand,
+  type MainHostCaptureContext,
+} from './mainHostCapture.ts';
 
 export function createMainStageHost(
   fallbackCanvas: HTMLCanvasElement,
@@ -148,51 +170,7 @@ export function createMainStageHost(
   let book: BookDocument | null = null;
   let compiled: CompiledBook | null = null;
   let gpuBackplates: PainterBackplate[] = [];
-  const decodedBackplateCache = new Map<
-    string,
-    { pixels: Uint8Array; width: number; height: number }
-  >();
-
-  async function decodeBackplateUrl(
-    url: string,
-  ): Promise<{ pixels: Uint8Array; width: number; height: number } | null> {
-    const cached = decodedBackplateCache.get(url);
-    if (cached) return cached;
-    if (typeof fetch !== 'function' || typeof document === 'undefined') return null;
-    try {
-      const resp = await fetch(url);
-      if (!resp.ok) return null;
-      const blob = await resp.blob();
-      let width = 0;
-      let height = 0;
-      let pixels: Uint8Array | null = null;
-      if (typeof createImageBitmap === 'function') {
-        const bmp = await createImageBitmap(blob);
-        width = bmp.width;
-        height = bmp.height;
-        const c = document.createElement('canvas');
-        c.width = width;
-        c.height = height;
-        const ctx = c.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(bmp, 0, 0);
-          const imgData = ctx.getImageData(0, 0, width, height);
-          pixels = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
-        }
-        bmp.close?.();
-      }
-      if (!pixels || width <= 0 || height <= 0) return null;
-      const entry = { pixels, width, height };
-      if (decodedBackplateCache.size >= 48) {
-        const firstKey = decodedBackplateCache.keys().next().value;
-        if (firstKey !== undefined) decodedBackplateCache.delete(firstKey);
-      }
-      decodedBackplateCache.set(url, entry);
-      return entry;
-    } catch {
-      return null;
-    }
-  }
+  const decodeBackplateUrl = createBackplateDecoder(48);
   let playing = true;
   let calm = false;
   let driverValues: Record<string, number> = { scroll: 0 };
@@ -202,14 +180,22 @@ export function createMainStageHost(
   let cueLookOverrides: Record<string, unknown> | null = null;
   let highlightIds: string[] | null = null;
   let highlightMode: 'dim' | 'isolate' = 'dim';
-  let nativeRenderer: PortableBrushworkRenderer | null = null;
+  const MAX_NATIVE_MULTI_BOARDS = 6;
+  const nativeRenderers = new Map<SurfaceId, PortableBrushworkRenderer>();
+  const boardContainers = new Map<SurfaceId, HTMLElement>();
   let activeEngineMode: 'rust-wasm-gpu' | 'js-fallback' = 'js-fallback';
   let latestNativeGaps: BrushworkNativeGap[] = [];
   let gpuPermanentlyUnavailable = false;
   let nativeForceJsForCurrentSession = false;
-  let nativeSnapNextFrame = true;
+  const slotSnapNextFrame = new Set<SurfaceId>();
   let nativeStoryboardProgress: number | null = null;
-  let activeBoardContainer: HTMLElement | null = null;
+
+  function markSlotSnap(slotId: SurfaceId | null | undefined) {
+    if (slotId) slotSnapNextFrame.add(slotId);
+  }
+  function markAllSlotsSnap() {
+    for (const id of surfaces.keys()) slotSnapNextFrame.add(id);
+  }
   let tick = 0;
   let playbackSpeed = 1;
   let storyboardActive = false;
@@ -281,8 +267,7 @@ export function createMainStageHost(
   const pendingElements = new Map<SurfaceId, HTMLCanvasElement>();
 
   function sceneKeyFor(idx: number, sourceBook: BookDocument | null = book): string {
-    const raw = sourceBook?.scenes?.[idx] as { id?: string } | undefined;
-    return typeof raw?.id === 'string' && raw.id ? raw.id : String(idx);
+    return sceneKeyForBook(idx, sourceBook);
   }
 
   function resolveTransitionForScene(idx: number): ParticleTransitionConfig {
@@ -290,43 +275,11 @@ export function createMainStageHost(
   }
 
   function composeStyleForSlot(slot: ParticleSurfaceSlot): RenderStyle {
-    let composed = cloneJson(canonicalStyle);
-    const activeSet = new Set(slot.activeVariantIds);
-    // 1. Apply individual checked variants in declaration order
-    for (const sv of savedVariants) {
-      if (activeSet.has(sv.id)) {
-        composed = applyStyleDelta(composed, sv.delta);
-      }
-    }
-    // 2. Apply matching multi-variant combo overrides ordered by specificity (2-way, 3-way, ...)
-    const matchingCombos = Object.entries(comboOverrides)
-      .map(([key, delta]) => ({ key, ids: key.split('+').filter(Boolean), delta }))
-      .filter((entry) => entry.ids.length >= 2 && entry.ids.every((id) => activeSet.has(id)))
-      .sort((a, b) => a.ids.length - b.ids.length || a.key.localeCompare(b.key));
-    for (const combo of matchingCombos) {
-      composed = applyStyleDelta(composed, combo.delta);
-    }
-    return composed;
+    return composeStyleForSlotPure(canonicalStyle, savedVariants, comboOverrides, slot);
   }
 
   function buildVariantCombos(slot: ParticleSurfaceSlot): VariantComboItem[] {
-    const labelById = new Map(savedVariants.map((sv) => [sv.id, sv.label]));
-    const activeComboKey =
-      slot.activeVariantIds.length >= 2 ? canonicalComboKey(slot.activeVariantIds) : '';
-    const out: VariantComboItem[] = [];
-    for (const [id, delta] of Object.entries(comboOverrides)) {
-      const ids = id.split('+').filter((vid) => labelById.has(vid));
-      const overrideCount = countStyleDeltaKeys(delta);
-      if (ids.length < 2 || overrideCount === 0) continue;
-      out.push({
-        id,
-        variantIds: ids,
-        label: ids.map((vid) => labelById.get(vid) ?? vid).join(' + '),
-        overrideCount,
-        active: activeComboKey === id,
-      });
-    }
-    return out;
+    return buildVariantCombosForSlot(savedVariants, comboOverrides, slot);
   }
 
   function paintingNamed(name: string): unknown {
@@ -349,117 +302,117 @@ export function createMainStageHost(
     return surfaces.get(activeSurfaceId) ?? surfaces.values().next().value ?? null;
   }
 
-  function composeEffectiveBookLook(): unknown {
-    const rawBookLook = (book as { look?: unknown } | null)?.look;
-    const baseObj =
-      rawBookLook && typeof rawBookLook === 'object'
-        ? { ...(rawBookLook as Record<string, unknown>) }
-        : typeof rawBookLook === 'string'
-          ? { preset: rawBookLook }
-          : {};
-    const hasExtra =
-      Boolean(hostLookOverrides && Object.keys(hostLookOverrides).length > 0) ||
-      Boolean(cueLookOverrides && Object.keys(cueLookOverrides).length > 0) ||
-      Object.keys(driverLookOverrides).length > 0;
-    if (!hasExtra) return rawBookLook;
-    return {
-      ...baseObj,
-      ...(hostLookOverrides ?? {}),
-      ...(cueLookOverrides ?? {}),
-      ...driverLookOverrides,
-    };
+  function getSlotNativeRenderer(slotId: SurfaceId | null | undefined): PortableBrushworkRenderer | null {
+    if (!slotId) return null;
+    return nativeRenderers.get(slotId) ?? null;
   }
 
-  function setJsCanvasVisible(visible: boolean) {
+  function getActiveNativeRenderer(): PortableBrushworkRenderer | null {
+    const slot = getActiveSurface();
+    return slot ? getSlotNativeRenderer(slot.id) : null;
+  }
+
+  function hasAnyReadyNativeRenderer(): boolean {
+    for (const r of nativeRenderers.values()) {
+      if (r.isReady()) return true;
+    }
+    return false;
+  }
+
+  function composeEffectiveBookLook(): unknown {
+    return composeEffectiveBookLookPure(book, hostLookOverrides, cueLookOverrides, driverLookOverrides);
+  }
+
+  function setJsCanvasVisible(visible: boolean, onlySlot?: ParticleSurfaceSlot | null) {
     const display = visible ? 'block' : 'none';
-    if (fallbackCanvas?.style) {
+    if (!onlySlot) {
+      if (fallbackCanvas?.style) {
+        fallbackCanvas.style.display = display;
+      }
+      for (const s of surfaces.values()) {
+        if (s.canvas && s.canvas !== fallbackCanvas && s.canvas.style) {
+          s.canvas.style.display = display;
+        }
+      }
+      return;
+    }
+    if (onlySlot.canvas && onlySlot.canvas.style) {
+      onlySlot.canvas.style.display = display;
+    }
+    if (onlySlot.id === activeSurfaceId && fallbackCanvas?.style) {
       fallbackCanvas.style.display = display;
     }
-    const activeSlot = getActiveSurface();
-    if (activeSlot?.canvas && activeSlot.canvas !== fallbackCanvas && activeSlot.canvas.style) {
-      activeSlot.canvas.style.display = display;
+  }
+
+  function teardownSlotNativeRenderer(slotId: SurfaceId) {
+    const existing = nativeRenderers.get(slotId);
+    if (existing) {
+      existing.dispose();
+      nativeRenderers.delete(slotId);
     }
   }
 
   function teardownNativeRenderer() {
-    if (nativeRenderer) {
-      nativeRenderer.dispose();
-      nativeRenderer = null;
+    for (const r of nativeRenderers.values()) {
+      r.dispose();
     }
+    nativeRenderers.clear();
     activeEngineMode = 'js-fallback';
     setJsCanvasVisible(true);
   }
 
   function composeNativeLookForSlot(slot?: ParticleSurfaceSlot | null): Record<string, unknown> | null {
-    const out: Record<string, unknown> = {};
-    if (hostLookOverrides) Object.assign(out, hostLookOverrides);
-    if (cueLookOverrides) Object.assign(out, cueLookOverrides);
-    for (const [k, v] of Object.entries(driverLookOverrides)) out[k] = v;
-    const rawBookLook = (book as { look?: Record<string, unknown> } | null)?.look;
-    // When transactional `previewStyleControls` are active on native GPU, `nativeRenderer.previewControl`
-    // owns those style preview entries; base look overrides stay anchored to the durable baseline.
-    const effectiveSlotStyle =
-      previewStyleControls.size > 0 && ephemeralPreviewBaseline ? ephemeralPreviewBaseline : slot?.style;
-    if (effectiveSlotStyle) {
-      if (effectiveSlotStyle.overrides) {
-        Object.assign(out, effectiveSlotStyle.overrides);
-      }
-      if (
-        typeof effectiveSlotStyle.knobs?.vivid === 'number' &&
-        Number.isFinite(effectiveSlotStyle.knobs.vivid) &&
-        Math.abs(effectiveSlotStyle.knobs.vivid - DEFAULT_STYLE_KNOBS.vivid) > 1e-4
-      ) {
-        const authoredVivid =
-          typeof out.vivid === 'number'
-            ? out.vivid
-            : typeof rawBookLook?.vivid === 'number'
-              ? rawBookLook.vivid
-              : 1.0;
-        out.vivid = authoredVivid * effectiveSlotStyle.knobs.vivid;
-      }
-      if (
-        typeof effectiveSlotStyle.knobs?.fat === 'number' &&
-        Number.isFinite(effectiveSlotStyle.knobs.fat) &&
-        Math.abs(effectiveSlotStyle.knobs.fat - DEFAULT_STYLE_KNOBS.fat) > 1e-4
-      ) {
-        const authoredWide =
-          typeof out.wideBy === 'number'
-            ? out.wideBy
-            : typeof rawBookLook?.wideBy === 'number'
-              ? rawBookLook.wideBy
-              : 1.0;
-        out.wideBy = authoredWide * effectiveSlotStyle.knobs.fat;
-      }
-    }
-    return Object.keys(out).length > 0 ? out : null;
+    return composeNativeLookForSlotPure({
+      book,
+      slot,
+      isActiveSlot: Boolean(slot && slot.id === activeSurfaceId),
+      hostLookOverrides,
+      cueLookOverrides,
+      driverLookOverrides,
+      hasPreviewStyleControls: previewStyleControls.size > 0,
+      ephemeralPreviewBaseline,
+    });
   }
 
-  function replayLivePreviewsToNative(targetBook: BookDocument, sceneIdx: number) {
-    if (!nativeRenderer?.isReady()) return;
+  function replayLivePreviewsToNative(
+    renderer: PortableBrushworkRenderer | null,
+    targetBook: BookDocument,
+    sceneIdx: number,
+  ) {
+    if (!renderer?.isReady()) return;
     for (const [cid, val] of previewStyleControls.entries()) {
-      nativeRenderer.previewControl(targetBook, sceneIdx, cid, val);
+      renderer.previewControl(targetBook, sceneIdx, cid, val);
     }
     for (const [role, hex] of previewRoleOverrides.entries()) {
-      nativeRenderer.previewControl(targetBook, sceneIdx, `role.${role}`, hex);
+      renderer.previewControl(targetBook, sceneIdx, `role.${role}`, hex);
     }
     for (const [bpId, size] of previewBackplateSizes.entries()) {
-      nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.size', size, bpId);
+      renderer.previewControl(targetBook, sceneIdx, 'entity.size', size, bpId);
     }
     for (const [eid, patch] of previewHoldTransforms.entries()) {
-      if (patch.x !== undefined) nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.x', patch.x, eid);
-      if (patch.y !== undefined) nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.y', patch.y, eid);
-      if (patch.size !== undefined) nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.size', patch.size, eid);
-      if (patch.depth !== undefined) nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.depth', patch.depth, eid);
+      if (patch.x !== undefined) renderer.previewControl(targetBook, sceneIdx, 'entity.x', patch.x, eid);
+      if (patch.y !== undefined) renderer.previewControl(targetBook, sceneIdx, 'entity.y', patch.y, eid);
+      if (patch.size !== undefined) renderer.previewControl(targetBook, sceneIdx, 'entity.size', patch.size, eid);
+      if (patch.depth !== undefined) renderer.previewControl(targetBook, sceneIdx, 'entity.depth', patch.depth, eid);
     }
+  }
+
+  function syncNativeLookAndHighlightForSlot(slot: ParticleSurfaceSlot | null) {
+    if (!slot) return;
+    const renderer = getSlotNativeRenderer(slot.id);
+    if (!renderer?.isReady()) return;
+    renderer.setBaseLookOverrides(composeNativeLookForSlot(slot));
+    renderer.setBaseRoleOverrides(
+      roleOverrides.size > 0 ? Object.fromEntries(roleOverrides) : null,
+    );
+    const isActive = slot.id === activeSurfaceId;
+    renderer.setHighlight(isActive ? highlightIds : null, highlightMode);
   }
 
   function syncNativeLookAndHighlight() {
-    if (!nativeRenderer?.isReady()) return;
-    nativeRenderer.setBaseLookOverrides(composeNativeLookForSlot(getActiveSurface()));
-    nativeRenderer.setBaseRoleOverrides(
-      roleOverrides.size > 0 ? Object.fromEntries(roleOverrides) : null,
-    );
-    nativeRenderer.setHighlight(highlightIds, highlightMode);
+    for (const s of surfaces.values()) {
+      syncNativeLookAndHighlightForSlot(s);
+    }
   }
 
   let userEditedTransition = false;
@@ -515,52 +468,6 @@ export function createMainStageHost(
     return undefined;
   }
 
-  const NATIVE_WIND_MODES = new Set(['starry', 'vortices', 'tide', 'trade', 'gather', 'still']);
-  const NATIVE_RIVER_MODES = new Set(['wind', 'swirl', 'loops']);
-
-  function resolveNativeTransitionArgs(
-    cfg: ParticleTransitionConfig,
-  ): { mode: string; strength: number; fade: number; seed: number; durationSecs?: number } | null {
-    const vals = cfg.values ?? {};
-    const rawDuration = Number(vals.duration);
-    const durationSecs = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : undefined;
-    const rawSeed = Number(vals.seed ?? 1);
-    const seed = Number.isFinite(rawSeed) ? Math.max(0, Math.round(rawSeed)) : 1;
-    if (cfg.kind === 'wind') {
-      const windMode = String(vals.windMode ?? 'starry');
-      if (!NATIVE_WIND_MODES.has(windMode)) return null;
-      const rawStrength = Number(vals.wind ?? vals.strength ?? 1.0);
-      return {
-        mode: windMode,
-        strength: Number.isFinite(rawStrength) ? rawStrength : 1.0,
-        fade: 0.0,
-        seed,
-        durationSecs,
-      };
-    }
-    if (cfg.kind === 'river') {
-      const river = String(vals.river ?? 'wind');
-      if (!NATIVE_RIVER_MODES.has(river)) return null;
-      return { mode: river, strength: 1.0, fade: 0.0, seed, durationSecs };
-    }
-    if (cfg.kind === 'whirl') {
-      const rawStrength = Number(vals.strength ?? 1.0);
-      return {
-        mode: 'swirl',
-        strength: Number.isFinite(rawStrength) ? rawStrength : 1.0,
-        fade: 0.0,
-        seed,
-        durationSecs,
-      };
-    }
-    if (cfg.kind === 'morph') {
-      // Direct positional morph: `original` with strength=0 glides directly without wind dispersion.
-      return { mode: 'original', strength: 0.0, fade: 0.0, seed: 0, durationSecs };
-    }
-    // JS-only transition families (e.g. `burst`, non-native rivers) fall back honestly to JS.
-    return null;
-  }
-
   function syncNativeTransitionConfig(cfg: ParticleTransitionConfig) {
     const mapped = resolveNativeTransitionArgs(cfg);
     if (!mapped) {
@@ -581,8 +488,11 @@ export function createMainStageHost(
       const activeSlot = getActiveSurface();
       syncNativeBackend(book, activeSlot ? activeSlot.sceneIndex : 0);
     }
-    if (!nativeRenderer?.isReady()) return;
-    nativeRenderer.setTransition(mapped.mode, mapped.strength, mapped.fade, mapped.seed);
+    for (const r of nativeRenderers.values()) {
+      if (r.isReady()) {
+        r.setTransition(mapped.mode, mapped.strength, mapped.fade, mapped.seed);
+      }
+    }
   }
 
   function fallBackToJs(permanent = false, afterFallback?: () => void) {
@@ -637,56 +547,66 @@ export function createMainStageHost(
   function emitFreshActiveRects(slot: ParticleSurfaceSlot) {
     if (!book || slot.id !== activeSurfaceId) return;
     const { entities, rects: authoredRects } = extractEntitiesForScene(book, slot.sceneIndex, paintingNamed);
+    const activeNative = getSlotNativeRenderer(slot.id);
     const rects =
-      activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()
-        ? { ...authoredRects, ...nativeRenderer.readNormRects() }
+      activeEngineMode === 'rust-wasm-gpu' && activeNative?.isReady()
+        ? { ...authoredRects, ...activeNative.readNormRects() }
         : measureCompiledRects(compiled, slot.sceneIndex, entities, slot.width, slot.height);
     emit({ kind: 'rectsUpdated', rects });
   }
 
-  function syncNativeBackend(targetBook: BookDocument | null, targetSceneIndex: number): boolean {
+  function canUseNativeForBook(targetBook: BookDocument | null, slotCount = surfaces.size): boolean {
     const eligibility = evaluateBrushworkNativeEligibility(targetBook);
     latestNativeGaps = eligibility.gaps;
     const passes = getBrushworkPortableGpuPasses();
     const runnerFactory = getBrushworkPortableGpuRunnerFactory();
-    const canUseNative = Boolean(
+    return Boolean(
       !disposed &&
         !gpuPermanentlyUnavailable &&
         !nativeForceJsForCurrentSession &&
-        surfaces.size <= 1 &&
+        slotCount <= MAX_NATIVE_MULTI_BOARDS &&
         targetBook &&
         eligibility.eligible &&
         passes &&
         runnerFactory &&
         options.createFreshCanvas,
     );
-    if (!canUseNative || !targetBook) {
-      if (nativeRenderer) teardownNativeRenderer();
-      return false;
-    }
+  }
 
-    if (!nativeRenderer) {
-      nativeRenderer = createPortableBrushworkRenderer({
-        createFreshCanvas: options.createFreshCanvas!,
-        passes: passes!,
-        runnerFactory: runnerFactory!,
+  function ensureNativeRendererForSlot(slot: ParticleSurfaceSlot, targetBook: BookDocument): void {
+    const passes = getBrushworkPortableGpuPasses();
+    const runnerFactory = getBrushworkPortableGpuRunnerFactory();
+    if (!passes || !runnerFactory || !options.createFreshCanvas) return;
+    let renderer = nativeRenderers.get(slot.id);
+    if (!renderer) {
+      const slotId = slot.id;
+      const created = createPortableBrushworkRenderer({
+        createFreshCanvas: options.createFreshCanvas,
+        passes,
+        runnerFactory,
         onReady: () => {
-          if (disposed || !book || !nativeRenderer) return;
-          const activeSlot = getActiveSurface();
-          const idx = activeSlot ? activeSlot.sceneIndex : 0;
-          if (activeBoardContainer) {
-            nativeRenderer.reparentTo(activeBoardContainer);
+          if (disposed || !book || nativeRenderers.get(slotId) !== created) return;
+          const liveSlot = surfaces.get(slotId);
+          if (!liveSlot) return;
+          const container = boardContainers.get(slotId);
+          if (container) {
+            created.reparentTo(container);
           }
-          if (nativeRenderer.loadBook(book, idx)) {
+          if (created.loadBook(book, liveSlot.sceneIndex)) {
             activeEngineMode = 'rust-wasm-gpu';
-            setJsCanvasVisible(false);
-            nativeSnapNextFrame = true;
-            syncNativeLookAndHighlight();
-            replayLivePreviewsToNative(book, idx);
-            if (userEditedTransition) syncNativeTransitionConfig(resolveTransitionForScene(idx));
-            if (activeSlot) {
-              paintSurface(activeSlot);
-              emitFreshActiveRects(activeSlot);
+            setJsCanvasVisible(false, liveSlot);
+            markSlotSnap(slotId);
+            syncNativeLookAndHighlightForSlot(liveSlot);
+            if (slotId === activeSurfaceId) {
+              replayLivePreviewsToNative(created, book, liveSlot.sceneIndex);
+            }
+            if (userEditedTransition) {
+              const mapped = resolveNativeTransitionArgs(resolveTransitionForScene(liveSlot.sceneIndex));
+              if (mapped) created.setTransition(mapped.mode, mapped.strength, mapped.fade, mapped.seed);
+            }
+            paintSurface(liveSlot);
+            if (slotId === activeSurfaceId) {
+              emitFreshActiveRects(liveSlot);
             }
             if (playing && !calm) scheduleFrame();
           }
@@ -702,17 +622,43 @@ export function createMainStageHost(
           fallBackToJs(Boolean(permanent));
         },
       });
+      nativeRenderers.set(slotId, created);
+      renderer = created;
+    }
+
+    if (renderer.getCanvas()) {
+      const container = boardContainers.get(slot.id);
+      if (container) renderer.reparentTo(container);
+      renderer.loadBook(targetBook, slot.sceneIndex);
+      setJsCanvasVisible(false, slot);
+      markSlotSnap(slot.id);
+      syncNativeLookAndHighlightForSlot(slot);
+      if (slot.id === activeSurfaceId) {
+        replayLivePreviewsToNative(renderer, targetBook, slot.sceneIndex);
+      }
+      if (userEditedTransition) {
+        const mapped = resolveNativeTransitionArgs(resolveTransitionForScene(slot.sceneIndex));
+        if (mapped) renderer.setTransition(mapped.mode, mapped.strength, mapped.fade, mapped.seed);
+      }
+    }
+  }
+
+  function syncNativeBackend(targetBook: BookDocument | null, _targetSceneIndex: number): boolean {
+    if (!canUseNativeForBook(targetBook) || !targetBook) {
+      if (nativeRenderers.size > 0 || activeEngineMode === 'rust-wasm-gpu') {
+        teardownNativeRenderer();
+      }
+      return false;
     }
 
     activeEngineMode = 'rust-wasm-gpu';
     setJsCanvasVisible(false);
-    if (nativeRenderer.getCanvas()) {
-      if (activeBoardContainer) nativeRenderer.reparentTo(activeBoardContainer);
-      nativeRenderer.loadBook(targetBook, targetSceneIndex);
-      nativeSnapNextFrame = true;
-      syncNativeLookAndHighlight();
-      replayLivePreviewsToNative(targetBook, targetSceneIndex);
-      if (userEditedTransition) syncNativeTransitionConfig(resolveTransitionForScene(targetSceneIndex));
+    // Prune any orphaned native renderers whose surface slot was removed.
+    for (const id of [...nativeRenderers.keys()]) {
+      if (!surfaces.has(id)) teardownSlotNativeRenderer(id);
+    }
+    for (const s of surfaces.values()) {
+      ensureNativeRendererForSlot(s, targetBook);
     }
     return true;
   }
@@ -734,8 +680,8 @@ export function createMainStageHost(
     });
 
   function applyStyleToSurface(slot: ParticleSurfaceSlot) {
-    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-      syncNativeLookAndHighlight();
+    if (activeEngineMode === 'rust-wasm-gpu' && getSlotNativeRenderer(slot.id)?.isReady()) {
+      syncNativeLookAndHighlightForSlot(slot);
     }
     if (!slot.painter) return;
     const resolved = resolveRenderStyle(slot.style, composeEffectiveBookLook());
@@ -763,86 +709,12 @@ export function createMainStageHost(
     }
   }
 
-  function applyShowDefaultsToSlot(targetShow: ShowHandle, cfg: ParticleTransitionConfig = defaultTransition) {
-    const defaults: Record<string, unknown> = {
-      ...PLAIN,
-      ...buildParticleTransitionManner(cfg),
-      stroke: getParticleTransitionStroke(cfg),
-    };
-    for (const k of Object.keys(defaults)) targetShow.set(k, defaults[k]);
-  }
-
-  type PreviewHoldPatch = { x?: number; y?: number; size?: number; depth?: number };
   const previewHoldTransforms = new Map<string, PreviewHoldPatch>();
   const previewBackplateSizes = new Map<string, number>();
-  type SavedFrame = { x: number; y: number; z: number; size: number };
-  type LiveHoldingRef = {
-    id: number;
-    entity: string;
-    frame?: { x: number; y: number; z: number; size: number; held?: Array<{ x: number; y: number; z: number; size: number; entityName?: string }> };
-    made?: { sum?: string; targetFrames?: Array<{ x: number; y: number; z: number; entityName?: string; offset?: [number, number, number] }> };
-  };
-  const baselineHoldFrames = new Map<object, SavedFrame>();
-  const baselineThreadFrames = new Map<object, { x: number; y: number; z: number }>();
-
-  type CompiledPictureLike = {
-    touch?: () => void;
-    made?: {
-      top?: {
-        holdings?: () => LiveHoldingRef[];
-        who?: () => Array<{ id: number; entity: string }>;
-      };
-      things?: CompiledPictureLike[];
-    };
-  };
-
-  function collectCompiledPictures(pic: unknown, out: CompiledPictureLike[] = []): CompiledPictureLike[] {
-    if (!pic || typeof pic !== 'object') return out;
-    const p = pic as CompiledPictureLike;
-    if (typeof p.made?.top?.holdings === 'function') {
-      out.push(p);
-    }
-    if (Array.isArray(p.made?.things)) {
-      for (const child of p.made.things) {
-        collectCompiledPictures(child, out);
-      }
-    }
-    return out;
-  }
-
-  function touchCompiledScene(sceneIdx: number) {
-    if (!compiled || compiled.count <= 0) return;
-    const clampedIdx = Math.max(0, Math.min(sceneIdx, compiled.count - 1));
-    const pic = compiled.picture(clampedIdx);
-    const innerPics = collectCompiledPictures(pic);
-    for (const inner of innerPics) {
-      inner.touch?.();
-    }
-    if (!innerPics.includes(pic as CompiledPictureLike)) {
-      (pic as CompiledPictureLike | null)?.touch?.();
-    }
-  }
+  const compiledFramePreviews = createCompiledFramePreviewManager();
 
   function restoreBaselineHoldFrames() {
-    if (baselineHoldFrames.size === 0 && baselineThreadFrames.size === 0) return;
-    for (const [frameObj, saved] of baselineHoldFrames.entries()) {
-      const f = frameObj as SavedFrame;
-      f.x = saved.x;
-      f.y = saved.y;
-      f.z = saved.z;
-      f.size = saved.size;
-    }
-    for (const [tfObj, saved] of baselineThreadFrames.entries()) {
-      const tf = tfObj as { x: number; y: number; z: number };
-      tf.x = saved.x;
-      tf.y = saved.y;
-      tf.z = saved.z;
-    }
-    if (compiled && compiled.count > 0) {
-      for (let i = 0; i < compiled.count; i++) {
-        touchCompiledScene(i);
-      }
-    }
+    compiledFramePreviews.restoreBaseline(compiled);
   }
 
   function clearLivePreviewState() {
@@ -858,167 +730,19 @@ export function createMainStageHost(
     previewRoleOverrides.clear();
     previewHoldTransforms.clear();
     previewBackplateSizes.clear();
-    baselineHoldFrames.clear();
-    baselineThreadFrames.clear();
+    compiledFramePreviews.clearBaselines();
   }
 
   function applyPreviewHoldTransformsToCompiled(slot: ParticleSurfaceSlot): boolean {
-    if (!book || !compiled || compiled.count <= 0) return false;
-    const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
-    const pic = compiled.picture(clampedIdx);
-    const innerPics = collectCompiledPictures(pic);
-    const holdings: Array<LiveHoldingRef & { entityName: string }> = [];
-    for (const inner of innerPics) {
-      const hs = inner.made?.top?.holdings?.();
-      const who = inner.made?.top?.who?.();
-      if (hs && hs.length > 0) {
-        for (let i = 0; i < hs.length; i++) {
-          const h = hs[i]!;
-          const entityName =
-            who?.[i]?.entity ??
-            h.entity ??
-            (h as { shapeId?: string }).shapeId ??
-            '';
-          if (entityName) holdings.push({ ...h, entity: entityName, entityName });
-        }
-      }
-    }
-    if (holdings.length === 0) return false;
-
-    const sc = book.scenes?.[clampedIdx];
-    const sceneWide = ((typeof (sc as { wide?: number } | undefined)?.wide === 'number'
-      ? (sc as { wide?: number }).wide!
-      : 1) || 1) * 2.4;
-
-    // Snapshot baseline frames for all holdings and Thread targetFrames once per compiled scene.
-    for (const h of holdings) {
-      if (h.frame && !baselineHoldFrames.has(h.frame)) {
-        baselineHoldFrames.set(h.frame, {
-          x: h.frame.x,
-          y: h.frame.y,
-          z: h.frame.z,
-          size: h.frame.size,
-        });
-      }
-      if (h.frame?.held) {
-        for (const anc of h.frame.held) {
-          if (!baselineHoldFrames.has(anc)) {
-            baselineHoldFrames.set(anc, { x: anc.x, y: anc.y, z: anc.z, size: anc.size });
-          }
-        }
-      }
-      if (h.made?.sum === 'thread' && Array.isArray(h.made.targetFrames)) {
-        for (const tf of h.made.targetFrames) {
-          if (!baselineThreadFrames.has(tf)) {
-            baselineThreadFrames.set(tf, { x: tf.x, y: tf.y, z: tf.z });
-          }
-        }
-      }
-    }
-
-    // Build parent -> child hold map for the active scene so dragging a parent moves its nested subtree.
-    const parentOf = new Map<string, string>();
-    const explicitDepthSet = new Set<string>();
-    const walkHolds = (holds: Record<string, BookHold> | undefined, parentId: string | null) => {
-      if (!holds) return;
-      for (const [id, h] of Object.entries(holds)) {
-        if (parentId) parentOf.set(id, parentId);
-        if (h && typeof h.depth === 'number' && Number.isFinite(h.depth)) {
-          explicitDepthSet.add(id);
-        }
-        if (h?.children && typeof h.children === 'object' && !Array.isArray(h.children)) {
-          walkHolds(h.children, id);
-        }
-      }
-    };
-    walkHolds(sc?.holds, null);
-
-    // Compute effective world frame for every entity from baseline + active preview overrides.
-    const baseByEntity = new Map<string, SavedFrame>();
-    for (const h of holdings) {
-      if (h.frame && !baseByEntity.has(h.entity)) {
-        baseByEntity.set(h.entity, baselineHoldFrames.get(h.frame)!);
-      }
-    }
-    const resolvedByEntity = new Map<string, SavedFrame>();
-    const resolveEntityFrame = (eid: string): SavedFrame | null => {
-      const cached = resolvedByEntity.get(eid);
-      if (cached) return cached;
-      const base = baseByEntity.get(eid);
-      if (!base) return null;
-      let x = base.x;
-      let y = base.y;
-      let z = base.z;
-      let size = base.size;
-      const pid = parentOf.get(eid);
-      if (pid) {
-        const pBase = baseByEntity.get(pid);
-        const pNow = resolveEntityFrame(pid);
-        if (pBase && pNow && pBase.size > 0) {
-          const k = pNow.size / pBase.size;
-          x = pNow.x + (base.x - pBase.x) * k;
-          y = pNow.y + (base.y - pBase.y) * k;
-          size = base.size * k;
-          if (!explicitDepthSet.has(eid)) {
-            z = pNow.z + (base.z - pBase.z) * k;
-          }
-        }
-      }
-      const ov = previewHoldTransforms.get(eid);
-      if (ov) {
-        if (ov.x !== undefined) x = ov.x * sceneWide;
-        if (ov.y !== undefined) y = ov.y * sceneWide;
-        if (ov.size !== undefined) size = ov.size;
-        if (ov.depth !== undefined) z = ov.depth * sceneWide;
-      }
-      const out = { x, y, z, size };
-      resolvedByEntity.set(eid, out);
-      return out;
-    };
-
-    for (const h of holdings) {
-      if (h.frame) {
-        const next = resolveEntityFrame(h.entity);
-        if (next) {
-          h.frame.x = next.x;
-          h.frame.y = next.y;
-          h.frame.z = next.z;
-          h.frame.size = next.size;
-        }
-        if (h.frame.held) {
-          for (const anc of h.frame.held) {
-            if (!anc.entityName) continue;
-            const ancNext = resolveEntityFrame(anc.entityName);
-            if (ancNext) {
-              anc.x = ancNext.x;
-              anc.y = ancNext.y;
-              anc.z = ancNext.z;
-              anc.size = ancNext.size;
-            }
-          }
-        }
-      }
-      if (h.made?.sum === 'thread' && Array.isArray(h.made.targetFrames)) {
-        for (const tf of h.made.targetFrames) {
-          if (!tf.entityName) continue;
-          const next = resolveEntityFrame(tf.entityName);
-          const off = tf.offset ?? [0, 0, 0];
-          if (next) {
-            tf.x = next.x + off[0];
-            tf.y = next.y + off[1];
-            tf.z = next.z + off[2];
-          }
-        }
-      }
-    }
-
-    touchCompiledScene(clampedIdx);
-    return true;
+    return compiledFramePreviews.applyTransforms(book, compiled, slot.sceneIndex, previewHoldTransforms);
   }
 
   function applyHighlightToSurface(slot: ParticleSurfaceSlot) {
-    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-      nativeRenderer.setHighlight(highlightIds, highlightMode);
+    if (activeEngineMode === 'rust-wasm-gpu') {
+      const r = getSlotNativeRenderer(slot.id);
+      if (r?.isReady()) {
+        r.setHighlight(slot.id === activeSurfaceId ? highlightIds : null, highlightMode);
+      }
     }
     if (!slot.painter) return;
     const activeBackplates: BookBackplate[] = Array.isArray(book?.backplates) ? book!.backplates! : [];
@@ -1028,59 +752,9 @@ export function createMainStageHost(
     const hasBpSizePreview = isActive && previewBackplateSizes.size > 0;
 
     if (typeof slot.painter.setBackplateState === 'function') {
-      if ((!hlSet && !hasBpSizePreview) || activeBackplates.length === 0) {
-        slot.painter.setBackplateState(null);
-      } else {
-        // Cascade highlight and live size preview to nested child Backplates via their `parent` chain.
-        const parentById = new Map<string, string>();
-        const bpById = new Map<string, BookBackplate>();
-        for (const bp of activeBackplates) {
-          bpById.set(bp.id, bp);
-          const parentId = (bp as BookBackplate & { parent?: string }).parent;
-          if (typeof parentId === 'string' && parentId.length > 0) {
-            parentById.set(bp.id, parentId);
-          }
-        }
-        const isHighlightedBackplate = (bpId: string): boolean => {
-          if (!hlSet) return true;
-          let cur: string | undefined = bpId;
-          const seen = new Set<string>();
-          while (cur && !seen.has(cur)) {
-            if (hlSet.has(cur)) return true;
-            seen.add(cur);
-            cur = parentById.get(cur);
-          }
-          return false;
-        };
-        const previewedBackplateSize = (bp: BookBackplate): number | undefined => {
-          const direct = previewBackplateSizes.get(bp.id);
-          if (direct !== undefined) return direct;
-          let cur = parentById.get(bp.id);
-          const seen = new Set<string>([bp.id]);
-          let factor = 1;
-          let changed = false;
-          while (cur && !seen.has(cur)) {
-            seen.add(cur);
-            const pPreview = previewBackplateSizes.get(cur);
-            const pBase = bpById.get(cur)?.size;
-            if (pPreview !== undefined && typeof pBase === 'number' && pBase > 0) {
-              factor *= pPreview / pBase;
-              changed = true;
-            }
-            cur = parentById.get(cur);
-          }
-          return changed && typeof bp.size === 'number' && bp.size > 0 ? bp.size * factor : undefined;
-        };
-        const bpState: Record<string, { dim?: number; size?: number }> = {};
-        for (const bp of activeBackplates) {
-          const entry: { dim?: number; size?: number } = {};
-          if (hlSet) entry.dim = isHighlightedBackplate(bp.id) ? 1 : 0.18;
-          const sz = hasBpSizePreview ? previewedBackplateSize(bp) : undefined;
-          if (sz !== undefined) entry.size = sz;
-          bpState[bp.id] = entry;
-        }
-        slot.painter.setBackplateState(bpState);
-      }
+      slot.painter.setBackplateState(
+        computeBackplateHighlightState(activeBackplates, hlSet, previewBackplateSizes, hasBpSizePreview),
+      );
     }
 
     if (typeof slot.painter.focus !== 'function') return;
@@ -1203,88 +877,17 @@ export function createMainStageHost(
     });
   }
 
-  const STRICT_HEX_RE = /^\s*#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\s*$/;
-
-  function parseStrictHexRgbUnit(hex: string): [number, number, number] | null {
-    if (!STRICT_HEX_RE.test(hex)) return null;
-    return hexToRgbUnit(hex.trim());
-  }
-
-  function colorValueToRgbUnit(val: unknown): [number, number, number] | null {
-    if (typeof val === 'string') return parseStrictHexRgbUnit(val);
-    if (Array.isArray(val) && val.length >= 3) {
-      const [r, g, b] = val;
-      if (
-        typeof r === 'number' &&
-        typeof g === 'number' &&
-        typeof b === 'number' &&
-        Number.isFinite(r) &&
-        Number.isFinite(g) &&
-        Number.isFinite(b)
-      ) {
-        return [
-          Math.max(0, Math.min(1, r / 255)),
-          Math.max(0, Math.min(1, g / 255)),
-          Math.max(0, Math.min(1, b / 255)),
-        ];
-      }
-    }
-    return null;
-  }
-
-  // Unicode scalar value order (identical to Rust `str::cmp` UTF-8 byte order for all valid UTF-8,
-  // avoiding UTF-16 surrogate-pair inversions between U+E000..U+FFFF and U+10000+).
-  function compareUnicodeScalarOrder(a: string, b: string): number {
-    let i = 0;
-    let j = 0;
-    while (i < a.length && j < b.length) {
-      const ca = a.codePointAt(i)!;
-      const cb = b.codePointAt(j)!;
-      if (ca !== cb) return ca < cb ? -1 : 1;
-      i += ca > 0xffff ? 2 : 1;
-      j += cb > 0xffff ? 2 : 1;
-    }
-    return a.length - b.length;
-  }
-
   function computeRoleRemapPairs(): Array<[[number, number, number], [number, number, number]]> {
-    if ((roleOverrides.size === 0 && previewRoleOverrides.size === 0) || !book) return [];
-    const raw = book as Record<string, unknown>;
-    const roleDefaults =
-      (raw['roleDefaults'] && typeof raw['roleDefaults'] === 'object'
-        ? (raw['roleDefaults'] as Record<string, unknown>)
-        : null) ??
-      (book.palette && typeof book.palette === 'object'
-        ? (book.palette as Record<string, unknown>)
-        : null);
-    if (!roleDefaults) return [];
-    const merged = new Map<string, string>(roleOverrides);
-    for (const [role, hex] of previewRoleOverrides.entries()) {
-      merged.set(role, hex);
-    }
-    // Iterate in Unicode scalar (UTF-8) order matching Rust `serde_json::Map` / `BTreeMap` so the
-    // 8-role cap always selects the exact same remaps in both Rust WASM and JS fallback.
-    const sortedKeys = Object.keys(roleDefaults).sort(compareUnicodeScalarOrder);
-    const pairs: Array<[[number, number, number], [number, number, number]]> = [];
-    for (const role of sortedKeys) {
-      if (pairs.length >= 8) break;
-      const targetHex = merged.get(role);
-      if (targetHex === undefined) continue;
-      const fromRgb = colorValueToRgbUnit(roleDefaults[role]);
-      const toRgb = parseStrictHexRgbUnit(targetHex);
-      if (fromRgb && toRgb) pairs.push([fromRgb, toRgb]);
-    }
-    return pairs;
+    return computeRoleRemapPairsFromBook(book, roleOverrides, previewRoleOverrides);
   }
 
   function syncRoleRemapsToSurfaces(): boolean {
-    let nativeOk = true;
-    if (nativeRenderer?.isReady()) {
-      nativeOk = nativeRenderer.setBaseRoleOverrides(
-        roleOverrides.size > 0 ? Object.fromEntries(roleOverrides) : null,
-      );
+    const rolesObj = roleOverrides.size > 0 ? Object.fromEntries(roleOverrides) : null;
+    for (const r of nativeRenderers.values()) {
+      if (r.isReady() && !r.setBaseRoleOverrides(rolesObj)) {
+        return false;
+      }
     }
-    if (!nativeOk) return false;
     const pairs = computeRoleRemapPairs();
     for (const s of surfaces.values()) {
       s.painter?.setRoleRemaps?.(pairs);
@@ -1293,7 +896,7 @@ export function createMainStageHost(
   }
 
   function mountCompiledOntoSurface(slot: ParticleSurfaceSlot) {
-    if ((slot.id === activeSurfaceId || activeSurfaceId === '') && activeEngineMode === 'rust-wasm-gpu') {
+    if (activeEngineMode === 'rust-wasm-gpu') {
       return;
     }
     if (!compiled || !slot.canvas || disposed) return;
@@ -1329,7 +932,7 @@ export function createMainStageHost(
       ...(useGpuCard ? { strokes: slot.painter.strokes } : {}),
     }) as ShowHandle;
     applyStyleToSurface(slot);
-    applyShowDefaultsToSlot(slot.show);
+    applyShowDefaultsToSlot(slot.show, defaultTransition);
     applyHighlightToSurface(slot);
   }
 
@@ -1356,7 +959,7 @@ export function createMainStageHost(
   };
 
   const flushDurableLiveRects = () => {
-    if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+    if (activeEngineMode === 'rust-wasm-gpu' && getActiveNativeRenderer()?.isReady()) {
       const slot = getActiveSurface();
       if (slot) emitFreshActiveRects(slot);
       return;
@@ -1382,18 +985,13 @@ export function createMainStageHost(
 
   function paintSurface(slot: ParticleSurfaceSlot): number {
     if (disposed) return 0;
-    if (
-      surfaces.size <= 1 &&
-      slot.id === activeSurfaceId &&
-      activeEngineMode === 'rust-wasm-gpu' &&
-      nativeRenderer?.isReady()
-    ) {
-      const snap = nativeSnapNextFrame || !playing || calm;
-      nativeSnapNextFrame = false;
-      const renderer = nativeRenderer;
+    const slotNative = getSlotNativeRenderer(slot.id);
+    if (activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady()) {
+      const isActive = slot.id === activeSurfaceId;
+      const snap = slotSnapNextFrame.delete(slot.id) || !playing || calm;
       const timeSecs = tick / 60;
-      const transitionBetween = resolveNativeTransitionBetween(timeSecs);
-      renderer.drawFrame({
+      const transitionBetween = isActive ? resolveNativeTransitionBetween(timeSecs) : undefined;
+      slotNative.drawFrame({
         timeSecs,
         dtSecs: playing && !calm ? (1 / 60) * playbackSpeed : 0,
         widthCss: slot.width,
@@ -1404,24 +1002,26 @@ export function createMainStageHost(
         playing,
         calm,
         snapToScene: snap,
-        storyboardProgress: nativeStoryboardProgress ?? undefined,
+        storyboardProgress: isActive ? (nativeStoryboardProgress ?? undefined) : undefined,
         transitionBetween,
       });
-      if (!nativeRenderer?.isReady()) return 0;
-      const wantsOwnLiveRects = geometry.hasObservers();
-      const wantsExternalLiveRects =
-        Boolean(options.onLiveRects) &&
-        (!options.shouldMeasureLiveRects || options.shouldMeasureLiveRects());
-      if (book && (wantsOwnLiveRects || wantsExternalLiveRects)) {
-        const rects = nativeRenderer.readNormRects();
-        if (wantsOwnLiveRects) {
-          commitLiveRectsToGeometry(rects, getCachedSceneEntities(book, slot.sceneIndex), true);
-        }
-        if (wantsExternalLiveRects) {
-          options.onLiveRects?.(rects);
+      if (!slotNative.isReady()) return 0;
+      if (isActive) {
+        const wantsOwnLiveRects = geometry.hasObservers();
+        const wantsExternalLiveRects =
+          Boolean(options.onLiveRects) &&
+          (!options.shouldMeasureLiveRects || options.shouldMeasureLiveRects());
+        if (book && (wantsOwnLiveRects || wantsExternalLiveRects)) {
+          const rects = slotNative.readNormRects();
+          if (wantsOwnLiveRects) {
+            commitLiveRectsToGeometry(rects, getCachedSceneEntities(book, slot.sceneIndex), true);
+          }
+          if (wantsExternalLiveRects) {
+            options.onLiveRects?.(rects);
+          }
         }
       }
-      return nativeRenderer.getDotCount();
+      return slotNative.getDotCount();
     }
     if (!slot.show || !slot.painter) return 0;
     resizeSurfaceBacking(slot);
@@ -1462,7 +1062,7 @@ export function createMainStageHost(
             page: clampedPage,
             ...(useGpuCard ? { strokes: slot.painter.strokes } : {}),
           }) as ShowHandle;
-          applyShowDefaultsToSlot(storyboardAmbientShow);
+          applyShowDefaultsToSlot(storyboardAmbientShow, defaultTransition);
           storyboardAmbientPage = clampedPage;
         }
         activeShow = storyboardAmbientShow;
@@ -1586,7 +1186,7 @@ export function createMainStageHost(
   function scrubStoryboardProgress(progress: number) {
     const slot = getActiveSurface();
     if (!slot) return;
-    if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady() && book) {
+    if (activeEngineMode === 'rust-wasm-gpu' && getSlotNativeRenderer(slot.id)?.isReady() && book) {
       const clamped = Math.max(0, Math.min(1, progress));
       nativeStoryboardProgress = clamped;
       storyboardActive = true;
@@ -1644,7 +1244,7 @@ export function createMainStageHost(
       !playing ||
       calm ||
       (storyboardActive && isStoryboardMidTransition()) ||
-      (!compiled && !(activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady())) ||
+      (!compiled && !(activeEngineMode === 'rust-wasm-gpu' && hasAnyReadyNativeRenderer())) ||
       surfaces.size === 0 ||
       rafHandle !== null
     ) {
@@ -1659,7 +1259,7 @@ export function createMainStageHost(
       disposed ||
       !playing ||
       calm ||
-      (!compiled && !(activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()))
+      (!compiled && !(activeEngineMode === 'rust-wasm-gpu' && hasAnyReadyNativeRenderer()))
     ) {
       return;
     }
@@ -1687,8 +1287,12 @@ export function createMainStageHost(
 
   function buildSurfaceLayers(slot: ParticleSurfaceSlot): LayerNode[] {
     if (!book) return [];
-    const { entities } = extractEntitiesForScene(book, slot.sceneIndex, paintingNamed);
-    const rects = measureCompiledRects(compiled, slot.sceneIndex, entities, slot.width, slot.height);
+    const { entities, rects: authoredRects } = extractEntitiesForScene(book, slot.sceneIndex, paintingNamed);
+    const slotNative = getSlotNativeRenderer(slot.id);
+    const rects =
+      activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady()
+        ? { ...authoredRects, ...slotNative.readNormRects() }
+        : measureCompiledRects(compiled, slot.sceneIndex, entities, slot.width, slot.height);
     const withRects = entities.map((e) => ({ ...e, normRect: rects[e.id] ?? e.normRect }));
     return entitiesToLayerNodes(withRects);
   }
@@ -1859,8 +1463,9 @@ export function createMainStageHost(
     const slot = getActiveSurface();
     const hadNativeStylePreview = previewStyleControls.size > 0 || ephemeralPreviewBaseline !== null;
     previewStyleControls.clear();
-    if (hadNativeStylePreview && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-      nativeRenderer.clearPreviewControl();
+    const activeNative = getSlotNativeRenderer(slot?.id);
+    if (hadNativeStylePreview && activeEngineMode === 'rust-wasm-gpu' && activeNative?.isReady()) {
+      activeNative.clearPreviewControl();
     }
     if (ephemeralPreviewBaseline && restoreBaseline && slot) {
       slot.style = cloneJson(ephemeralPreviewBaseline);
@@ -2027,7 +1632,7 @@ export function createMainStageHost(
     ) {
       if (activeEngineMode !== 'rust-wasm-gpu' && !nativeForceJsForCurrentSession) {
         if (syncNativeBackend(nextBook, activeBefore.sceneIndex)) {
-          paintSurface(activeBefore);
+          paintAllSurfaces();
           emitFreshActiveRects(activeBefore);
           emitActiveState();
         }
@@ -2046,12 +1651,12 @@ export function createMainStageHost(
       return true;
     }
 
-    if (nextBook !== prevBook && surfaces.size <= 1) {
+    if (nextBook !== prevBook && surfaces.size <= MAX_NATIVE_MULTI_BOARDS) {
       nativeForceJsForCurrentSession = false;
     }
-    // Fast path: 0-gap native Brushwork books execute directly on Rust WASM + PortableGpu with
-    // ZERO JS `bookOf()` compilation and ZERO extra WebGL2 `strokePainter` context!
-    const useNativeFastPath = syncNativeBackend(nextBook, multiScene ? clampedScene : 0);
+    // Fast path: 0-gap native Brushwork books execute directly on per-slot Rust WASM + PortableGpu
+    // with ZERO JS `bookOf()` compilation and ZERO extra WebGL2 `strokePainter` context!
+    const useNativeFastPath = canUseNativeForBook(nextBook, Math.max(1, surfaces.size));
     if (useNativeFastPath) {
       compiled = null;
       lastCompileSig = nextCompileSig;
@@ -2079,6 +1684,7 @@ export function createMainStageHost(
         });
         activeSurfaceId = first.id;
       } else {
+        const maxSceneIdx = Math.max(0, (nextBook.scenes?.length ?? 1) - 1);
         for (const s of surfaces.values()) {
           if (s.id === activeSurfaceId) {
             const targetIdx = multiScene ? clampedScene : 0;
@@ -2088,6 +1694,8 @@ export function createMainStageHost(
               s.activeVariantId = targetKey;
               s.title = nextBook.scenes?.[targetIdx]?.name || s.title;
             }
+          } else {
+            s.sceneIndex = multiScene ? Math.max(0, Math.min(s.sceneIndex, maxSceneIdx)) : 0;
           }
           if (nextStyle) {
             s.style = composeStyleForSlot(s);
@@ -2096,14 +1704,16 @@ export function createMainStageHost(
       }
       const activeSlot = getActiveSurface();
       const activeIdx = activeSlot ? activeSlot.sceneIndex : 0;
+      syncNativeBackend(nextBook, activeIdx);
       const dotCount = paintAllSurfaces();
       const { entities, rects: authoredRects, palette } = extractEntitiesForScene(
         nextBook,
         activeIdx,
         paintingNamed,
       );
-      const rects = nativeRenderer?.isReady()
-        ? { ...authoredRects, ...nativeRenderer.readNormRects() }
+      const activeNative = getActiveNativeRenderer();
+      const rects = activeNative?.isReady()
+        ? { ...authoredRects, ...activeNative.readNormRects() }
         : authoredRects;
       const entitiesWithRects = entities.map((e) => ({ ...e, normRect: rects[e.id] ?? e.normRect }));
       emit({
@@ -2263,9 +1873,10 @@ export function createMainStageHost(
         activeIdx,
         paintingNamed,
       );
+      const activeNative = getActiveNativeRenderer();
       const rects =
-        activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()
-          ? { ...authoredRects, ...nativeRenderer.readNormRects() }
+        activeEngineMode === 'rust-wasm-gpu' && activeNative?.isReady()
+          ? { ...authoredRects, ...activeNative.readNormRects() }
           : measureCompiledRects(
               built,
               activeIdx,
@@ -2290,15 +1901,6 @@ export function createMainStageHost(
       emit({ kind: 'loadFailed', message: err instanceof Error ? err.message : String(err) });
       return false;
     }
-  }
-
-  function sceneHasEntity(holds: Record<string, BookHold> | undefined, targetId: string): boolean {
-    if (!holds || typeof holds !== 'object') return false;
-    if (targetId in holds) return true;
-    for (const hold of Object.values(holds)) {
-      if (hold?.children && sceneHasEntity(hold.children, targetId)) return true;
-    }
-    return false;
   }
 
   function playTransitionBetween(
@@ -2332,7 +1934,8 @@ export function createMainStageHost(
   }
 
   function replayTransitionOnSlot(slot: ParticleSurfaceSlot) {
-    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady() && book) {
+    const slotNative = getSlotNativeRenderer(slot.id);
+    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady() && book) {
       const count = book.scenes?.length ?? 0;
       if (count < 2) return;
       const targetIdx = Math.max(0, Math.min(slot.sceneIndex, count - 1));
@@ -2340,7 +1943,7 @@ export function createMainStageHost(
       if (userEditedTransition) {
         const cfg = resolveTransitionForScene(targetIdx);
         syncNativeTransitionConfig(cfg);
-        if (activeEngineMode !== 'rust-wasm-gpu' || !nativeRenderer?.isReady()) return;
+        if (activeEngineMode !== 'rust-wasm-gpu' || !getSlotNativeRenderer(slot.id)?.isReady()) return;
       }
       const cfgDuration = userEditedTransition
         ? Number(resolveTransitionForScene(targetIdx).values?.duration)
@@ -2348,12 +1951,12 @@ export function createMainStageHost(
       const durationSecs =
         Number.isFinite(cfgDuration) && cfgDuration > 0
           ? cfgDuration
-          : nativeRenderer.transitionDuration(fromIdx, targetIdx);
+          : slotNative.transitionDuration(fromIdx, targetIdx);
       stopNativeTransitionPreview();
       nativeTransitionWindow = null;
       if (playing && !calm) {
         // Snap to `fromIdx` and play smoothly into `targetIdx` on the active rAF loop!
-        nativeRenderer.drawFrame({
+        slotNative.drawFrame({
           timeSecs: tick / 60,
           dtSecs: 0,
           widthCss: slot.width,
@@ -2365,8 +1968,8 @@ export function createMainStageHost(
           calm: false,
           snapToScene: true,
         });
-        nativeSnapNextFrame = false;
-        nativeRenderer.drawFrame({
+        slotSnapNextFrame.delete(slot.id);
+        slotNative.drawFrame({
           timeSecs: tick / 60,
           dtSecs: 1 / 60,
           widthCss: slot.width,
@@ -2386,7 +1989,12 @@ export function createMainStageHost(
       const preview = { from: fromIdx, to: targetIdx, startMs, durationSecs, raf: null as number | null };
       nativeTransitionPreview = preview;
       const stepPreview = () => {
-        if (disposed || nativeTransitionPreview !== preview || activeEngineMode !== 'rust-wasm-gpu' || !nativeRenderer?.isReady()) {
+        if (
+          disposed ||
+          nativeTransitionPreview !== preview ||
+          activeEngineMode !== 'rust-wasm-gpu' ||
+          !getSlotNativeRenderer(slot.id)?.isReady()
+        ) {
           return;
         }
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -2395,7 +2003,7 @@ export function createMainStageHost(
         paintSurface(slot);
         if (elapsedMs >= durMs) {
           nativeTransitionPreview = null;
-          nativeSnapNextFrame = true;
+          markSlotSnap(slot.id);
           paintSurface(slot);
           emitFreshActiveRects(slot);
           return;
@@ -2595,14 +2203,16 @@ export function createMainStageHost(
     slot.activeVariantId = variantIdOverride ?? nextVariantIds[0] ?? nextKey;
     const scName = book?.scenes?.[clamped]?.name;
     if (!variantIdOverride && scName) slot.title = scName;
-    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-      stopNativeTransitionPreview();
-      nativeRenderer.clearPreviewControl();
-      nativeRenderer.clearAllPreviews();
+    const slotNative = getSlotNativeRenderer(slot.id);
+    if (activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady()) {
+      if (slot.id === activeSurfaceId) stopNativeTransitionPreview();
+      slotNative.clearPreviewControl();
+      slotNative.clearAllPreviews();
       if (userEditedTransition) {
         syncNativeTransitionConfig(resolveTransitionForScene(clamped));
       }
-      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+      const liveNative = getSlotNativeRenderer(slot.id);
+      if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && liveNative?.isReady()) {
         if (clamped !== prevIdx && (!playing || calm)) {
           const cfgDur = userEditedTransition
             ? Number(resolveTransitionForScene(clamped).values?.duration)
@@ -2612,7 +2222,7 @@ export function createMainStageHost(
               ? durationSecs
               : Number.isFinite(cfgDur) && cfgDur > 0
                 ? cfgDur
-                : nativeRenderer.transitionDuration(prevIdx, clamped);
+                : liveNative.transitionDuration(prevIdx, clamped);
           // Interactive click shows settled target immediately; subsequent `seek(t)` or timed
           // filmstrip capture samples exact `stepBetween(prevIdx, clamped, t / resolvedDur)`!
           nativeTransitionWindow = {
@@ -2621,10 +2231,10 @@ export function createMainStageHost(
             durationSecs: resolvedDur,
             sampling: false,
           };
-          nativeSnapNextFrame = true;
+          markSlotSnap(slot.id);
         } else {
           nativeTransitionWindow = null;
-          if (!playing || calm) nativeSnapNextFrame = true;
+          if (!playing || calm) markSlotSnap(slot.id);
         }
       }
     }
@@ -2640,13 +2250,31 @@ export function createMainStageHost(
 
   function spawnSurfaceInternal(requestedId: SurfaceId | undefined, source?: SurfaceSpawnSource) {
     if (!book) return;
-    if (activeEngineMode === 'rust-wasm-gpu' || !compiled) {
+    const sceneCount = compiled ? compiled.count : (book.scenes?.length ?? 0);
+    const stayNative =
+      activeEngineMode === 'rust-wasm-gpu' &&
+      surfaces.size < MAX_NATIVE_MULTI_BOARDS &&
+      sceneCount > 0;
+    if (!stayNative && (activeEngineMode === 'rust-wasm-gpu' || !compiled)) {
       fallBackToJs(false, () => {
         if (!compiled || activeEngineMode === 'rust-wasm-gpu') return;
         spawnSurfaceInternal(requestedId, source);
       });
       return;
     }
+    if (stayNative) {
+      clearPreview(true);
+    }
+    const finalizeSpawnedSlot = (created: ParticleSurfaceSlot) => {
+      activeSurfaceId = created.id;
+      if (stayNative && book) {
+        ensureNativeRendererForSlot(created, book);
+        for (const s of surfaces.values()) applyHighlightToSurface(s);
+        paintSurface(created);
+      }
+      emitBoard();
+      emitActiveState();
+    };
     const ref = getActiveSurface();
     const w = ref ? Math.min(480, ref.width) : 440;
     const h = ref ? Math.min(420, ref.height) : 400;
@@ -2669,9 +2297,7 @@ export function createMainStageHost(
         activeVariantId: src.activeVariantId,
         activeVariantIds: dupVariantIds,
       });
-      activeSurfaceId = created.id;
-      emitBoard();
-      emitActiveState();
+      finalizeSpawnedSlot(created);
       return;
     }
 
@@ -2709,9 +2335,7 @@ export function createMainStageHost(
           activeVariantId: saved.id,
           activeVariantIds: variantIds,
         });
-        activeSurfaceId = created.id;
-        emitBoard();
-        emitActiveState();
+        finalizeSpawnedSlot(created);
         return;
       }
       const byIdIdx = (book.scenes ?? []).findIndex(
@@ -2722,7 +2346,7 @@ export function createMainStageHost(
       const targetIdx =
         byIdIdx >= 0
           ? byIdIdx
-          : Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < compiled.count
+          : Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < sceneCount
             ? parsedIdx
             : byNameIdx >= 0
               ? byNameIdx
@@ -2741,17 +2365,15 @@ export function createMainStageHost(
         activeVariantId: scKey,
         activeVariantIds: [],
       });
-      activeSurfaceId = created.id;
-      emitBoard();
-      emitActiveState();
+      finalizeSpawnedSlot(created);
       return;
     }
 
     // Default addCanvas: pick next unused scene on multi-scene books, anchored to canonicalStyle
     const usedScenes = new Set([...surfaces.values()].map((s) => s.sceneIndex));
     let targetScene = ref?.sceneIndex ?? 0;
-    if (compiled.count > 1) {
-      for (let i = 0; i < compiled.count; i++) {
+    if (sceneCount > 1) {
+      for (let i = 0; i < sceneCount; i++) {
         if (!usedScenes.has(i)) {
           targetScene = i;
           break;
@@ -2759,7 +2381,7 @@ export function createMainStageHost(
       }
     }
     const label =
-      compiled.count > 1
+      sceneCount > 1
         ? book.scenes?.[targetScene]?.name || `Scene ${targetScene + 1}`
         : `Canvas ${surfaces.size + 1}`;
     const created = createSurfaceSlot({
@@ -2774,9 +2396,7 @@ export function createMainStageHost(
       activeVariantId: String(targetScene),
       activeVariantIds: [],
     });
-    activeSurfaceId = created.id;
-    emitBoard();
-    emitActiveState();
+    finalizeSpawnedSlot(created);
   }
 
   const authoring: AuthoringHost = {
@@ -2823,13 +2443,11 @@ export function createMainStageHost(
         if (!syncRoleRemapsToSurfaces()) {
           if (prev === undefined) roleOverrides.delete(role);
           else roleOverrides.set(role, prev);
+          syncRoleRemapsToSurfaces();
           return;
         }
-        const activeSlot = getActiveSurface();
-        if (activeSlot) {
-          if (activeEngineMode === 'rust-wasm-gpu') nativeSnapNextFrame = !playing || calm;
-          paintSurface(activeSlot);
-        }
+        if (activeEngineMode === 'rust-wasm-gpu' && (!playing || calm)) markAllSlotsSnap();
+        paintAllSurfaces();
         return;
       }
       if (applyTransitionControl(controlId, value, targetEntityId)) return;
@@ -2843,6 +2461,7 @@ export function createMainStageHost(
     previewControl(controlId, value, targetEntityId) {
       const slot = getActiveSurface();
       if (!slot || !book) return false;
+      const slotNative = getSlotNativeRenderer(slot.id);
       if (controlId.startsWith('role.')) {
         const role = controlId.slice('role.'.length);
         if (!role) return false;
@@ -2854,15 +2473,15 @@ export function createMainStageHost(
         } else {
           previewRoleOverrides.set(role, hex);
         }
-        if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+        if (activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady()) {
           if (!hex) {
-            nativeRenderer.clearPreviewControl(controlId);
-          } else if (!nativeRenderer.previewControl(book, slot.sceneIndex, controlId, hex)) {
+            slotNative.clearPreviewControl(controlId);
+          } else if (!slotNative.previewControl(book, slot.sceneIndex, controlId, hex)) {
             if (prev === undefined) previewRoleOverrides.delete(role);
             else previewRoleOverrides.set(role, prev);
             return false;
           }
-          nativeSnapNextFrame = !playing || calm;
+          if (!playing || calm) markSlotSnap(slot.id);
           paintSurface(slot);
           return true;
         }
@@ -2870,8 +2489,8 @@ export function createMainStageHost(
         paintSurface(slot);
         return true;
       }
-      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-        const applied = nativeRenderer.previewControl(
+      if (activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady()) {
+        const applied = slotNative.previewControl(
           book,
           slot.sceneIndex,
           controlId,
@@ -2912,7 +2531,7 @@ export function createMainStageHost(
               previewHoldTransforms.set(targetEntityId, patch);
             }
           }
-          nativeSnapNextFrame = !playing || calm;
+          if (!playing || calm) markSlotSnap(slot.id);
           paintSurface(slot);
           emitFreshActiveRects(slot);
           return true;
@@ -3039,10 +2658,11 @@ export function createMainStageHost(
       if (previewHoldTransforms.size > 0 && slot && activeEngineMode !== 'rust-wasm-gpu') {
         applyPreviewHoldTransformsToCompiled(slot);
       }
-      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-        nativeRenderer.clearPreviewControl(controlId ?? undefined, targetEntityId ?? undefined);
+      const slotNative = getSlotNativeRenderer(slot?.id);
+      if (activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady()) {
+        slotNative.clearPreviewControl(controlId ?? undefined, targetEntityId ?? undefined);
         if (slot) {
-          nativeSnapNextFrame = !playing || calm;
+          if (!playing || calm) markSlotSnap(slot.id);
           paintSurface(slot);
           emitFreshActiveRects(slot);
           if (restoredStyle || hadPreviewRoles) emitActiveState();
@@ -3051,7 +2671,7 @@ export function createMainStageHost(
       }
       if (slot) {
         applyHighlightToSurface(slot);
-        touchCompiledScene(slot.sceneIndex);
+        touchCompiledScene(compiled, slot.sceneIndex);
         paintAllSurfaces();
         emitFreshActiveRects(slot);
         if (restoredStyle || hadPreviewRoles) emitActiveState();
@@ -3277,11 +2897,15 @@ export function createMainStageHost(
       if (surfaces.size <= 1) return;
       const target = surfaces.get(canvasId);
       if (!target) return;
+      teardownSlotNativeRenderer(canvasId);
+      boardContainers.delete(canvasId);
       detachSurfacePainter(target);
       surfaces.delete(canvasId);
       pendingElements.delete(canvasId);
       if (activeSurfaceId === canvasId) {
         activeSurfaceId = surfaces.keys().next().value ?? '';
+        for (const s of surfaces.values()) applyHighlightToSurface(s);
+        paintAllSurfaces();
       }
       emitBoard();
       emitActiveState();
@@ -3291,11 +2915,10 @@ export function createMainStageHost(
       clearPreview(true);
       activeSurfaceId = canvasId;
       for (const s of surfaces.values()) applyHighlightToSurface(s);
+      paintAllSurfaces();
       const slot = getActiveSurface();
       if (slot && book) {
-        const { entities } = extractEntitiesForScene(book, slot.sceneIndex, paintingNamed);
-        const rects = measureCompiledRects(compiled, slot.sceneIndex, entities, slot.width, slot.height);
-        emit({ kind: 'rectsUpdated', rects });
+        emitFreshActiveRects(slot);
       }
       emitBoard();
       emitActiveState();
@@ -3309,14 +2932,17 @@ export function createMainStageHost(
     },
     attachSurfaceElement(surfaceId, container) {
       if (surfaceId === 'main') return;
-      if (surfaceId === activeSurfaceId || surfaces.size <= 1) {
-        activeBoardContainer = container;
-        if (container && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-          nativeRenderer.reparentTo(container);
-          setJsCanvasVisible(false);
-          const slot = getActiveSurface();
-          if (slot) paintSurface(slot);
-        }
+      if (container) {
+        boardContainers.set(surfaceId, container);
+      } else {
+        boardContainers.delete(surfaceId);
+      }
+      const slot = surfaces.get(surfaceId);
+      const slotNative = getSlotNativeRenderer(surfaceId);
+      if (container && activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady()) {
+        slotNative.reparentTo(container);
+        setJsCanvasVisible(false, slot);
+        if (slot) paintSurface(slot);
       }
     },
     attachCanvasElement(canvasId, el) {
@@ -3335,8 +2961,8 @@ export function createMainStageHost(
       if (slot.canvas === el) return;
       detachSurfacePainter(slot);
       slot.canvas = el;
-      if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu') {
-        setJsCanvasVisible(false);
+      if (activeEngineMode === 'rust-wasm-gpu') {
+        setJsCanvasVisible(false, slot);
         return;
       }
       if (compiled) {
@@ -3351,8 +2977,9 @@ export function createMainStageHost(
       return latestNativeGaps;
     },
     pickEntity(xCss: number, yCss: number) {
-      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-        return nativeRenderer.pickEntity(xCss, yCss, dpr);
+      const activeNative = getActiveNativeRenderer();
+      if (activeEngineMode === 'rust-wasm-gpu' && activeNative?.isReady()) {
+        return activeNative.pickEntity(xCss, yCss, dpr);
       }
       return null;
     },
@@ -3743,12 +3370,15 @@ export function createMainStageHost(
         cueLookOverrides = null;
         behaviorBridge.reset();
         syncDriverEvaluations(false);
-        if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer && book) {
-          const activeSlot = getActiveSurface();
-          nativeRenderer.loadBook(book, activeSlot ? activeSlot.sceneIndex : 0);
-          nativeSnapNextFrame = true;
+        if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderers.size > 0 && book) {
+          for (const s of surfaces.values()) {
+            const r = getSlotNativeRenderer(s.id);
+            r?.loadBook(book, s.sceneIndex);
+          }
+          markAllSlotsSnap();
           syncNativeLookAndHighlight();
           paintAllSurfaces();
+          const activeSlot = getActiveSurface();
           if (activeSlot) emitFreshActiveRects(activeSlot);
           emitActiveState();
           if (playing && !calm) {
@@ -3769,166 +3399,40 @@ export function createMainStageHost(
         }
         return;
       }
-      case 'captureOutput': {
-        const slot = getActiveSurface();
-        if (activeEngineMode === 'rust-wasm-gpu') {
-          if (!slot || !nativeRenderer?.isReady()) {
-            emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Native GPU renderer is not ready.' });
-            return;
-          }
-          const timeSecs = tick / 60;
-          const transitionBetween =
-            nativeStoryboardProgress === null ? resolveNativeTransitionBetween(timeSecs) : undefined;
-          const isLiveUnpaused =
-            playing && !calm && nativeStoryboardProgress === null && !transitionBetween;
-          const dataUrl = nativeRenderer.capturePngDataUrl({
-            timeSecs,
-            dtSecs: 0,
-            widthCss: slot.width,
-            heightCss: slot.height,
-            dpr,
-            sceneIndex: slot.sceneIndex,
-            sceneName: book?.scenes?.[slot.sceneIndex]?.name,
-            playing: isLiveUnpaused,
-            calm,
-            snapToScene: !isLiveUnpaused && !transitionBetween,
-            storyboardProgress: nativeStoryboardProgress ?? undefined,
-            transitionBetween,
-          });
-          if (dataUrl) {
-            emit({ kind: 'outputCaptured', requestId: cmd.requestId, format: 'png', dataUrl });
-          } else {
-            emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Failed to capture native PNG.' });
-          }
-          return;
-        }
-        const targetCanvas = slot?.canvas ?? fallbackCanvas;
-        if (
-          fallbackInFlight ||
-          !compiled ||
-          !slot?.painter ||
-          !slot?.show ||
-          !targetCanvas ||
-          targetCanvas.style?.display === 'none'
-        ) {
-          emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Canvas is not mounted.' });
-          return;
-        }
-        try {
-          if (slot) paintSurface(slot);
-          emit({
-            kind: 'outputCaptured',
-            requestId: cmd.requestId,
-            format: cmd.format,
-            dataUrl: targetCanvas.toDataURL('image/png'),
-          });
-        } catch (err) {
-          emit({
-            kind: 'exportFailed',
-            requestId: cmd.requestId,
-            message: err instanceof Error ? err.message : 'Failed to capture PNG.',
-          });
-        }
+      case 'captureOutput':
+        handleCaptureOutputCommand(captureCtx, cmd);
         return;
-      }
-      case 'captureFrames': {
-        const slot = getActiveSurface();
-        if (activeEngineMode === 'rust-wasm-gpu') {
-          if (!slot || !nativeRenderer?.isReady()) {
-            emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Native GPU renderer is not ready.' });
-            return;
-          }
-          const baseTime = tick / 60;
-          const frames: string[] = [];
-          for (const sec of cmd.times) {
-            if (!nativeRenderer?.isReady()) {
-              emit({
-                kind: 'exportFailed',
-                requestId: cmd.requestId,
-                message: 'Native GPU renderer lost during frame capture.',
-              });
-              return;
-            }
-            const tSecs = baseTime + sec;
-            const transitionBetween = nativeTransitionWindow?.sampling
-              ? {
-                  from: nativeTransitionWindow.from,
-                  to: nativeTransitionWindow.to,
-                  progress: Math.max(
-                    0,
-                    Math.min(1, Math.max(0, tSecs) / Math.max(0.05, nativeTransitionWindow.durationSecs)),
-                  ),
-                }
-              : undefined;
-            const url = nativeRenderer.capturePngDataUrl({
-              timeSecs: tSecs,
-              dtSecs: 0,
-              widthCss: slot.width,
-              heightCss: slot.height,
-              dpr,
-              sceneIndex: slot.sceneIndex,
-              sceneName: book?.scenes?.[slot.sceneIndex]?.name,
-              playing: false,
-              calm: false,
-              snapToScene: !transitionBetween,
-              transitionBetween,
-            });
-            if (!nativeRenderer?.isReady() || !url) {
-              if (nativeRenderer?.isReady()) {
-                nativeSnapNextFrame = !playing || calm;
-                paintSurface(slot);
-              }
-              emit({
-                kind: 'exportFailed',
-                requestId: cmd.requestId,
-                message: 'Failed to capture native frame.',
-              });
-              return;
-            }
-            frames.push(url);
-          }
-          nativeSnapNextFrame = !playing || calm;
-          paintSurface(slot);
-          emit({ kind: 'framesCaptured', requestId: cmd.requestId, frames });
-          return;
-        }
-        const targetCanvas = slot?.canvas ?? fallbackCanvas;
-        if (
-          fallbackInFlight ||
-          !compiled ||
-          !slot?.show ||
-          !slot.painter ||
-          !targetCanvas ||
-          targetCanvas.style?.display === 'none'
-        ) {
-          emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Canvas is not ready for frame capture.' });
-          return;
-        }
-        const baseTick = tick;
-        const frames: string[] = [];
-        const tmp = document.createElement('canvas');
-        tmp.width = 640;
-        tmp.height = 400;
-        const ctx = tmp.getContext('2d');
-        for (const sec of cmd.times) {
-          const targetTick = baseTick + Math.round(sec * 60);
-          slot.painter.setClock?.(targetTick / 60);
-          slot.painter.paint(slot.show.at(targetTick));
-          if (ctx) {
-            ctx.drawImage(targetCanvas, 0, 0, 640, 400);
-            frames.push(tmp.toDataURL('image/jpeg', 0.8));
-          }
-        }
-        slot.painter.setClock?.(baseTick / 60);
-        slot.painter.paint(slot.show.at(baseTick));
-        emit({ kind: 'framesCaptured', requestId: cmd.requestId, frames });
+      case 'captureFrames':
+        handleCaptureFramesCommand(captureCtx, cmd);
         return;
-      }
       case 'dispose':
         dispose();
         return;
     }
   }
+
+  const captureCtx: MainHostCaptureContext = {
+    getBook: () => book,
+    getCompiled: () => compiled,
+    getActiveSurface,
+    getActiveNativeRenderer,
+    getFallbackCanvas: () => fallbackCanvas,
+    getActiveEngineMode: () => activeEngineMode,
+    getFallbackInFlight: () => fallbackInFlight,
+    getTick: () => tick,
+    getDpr: () => dpr,
+    isPlaying: () => playing,
+    isCalm: () => calm,
+    getNativeStoryboardProgress: () => nativeStoryboardProgress,
+    getNativeTransitionWindow: () => nativeTransitionWindow,
+    resolveNativeTransitionBetween,
+    setNativeSnapNextFrame: (snap) => {
+      if (snap) markSlotSnap(activeSurfaceId);
+      else slotSnapNextFrame.delete(activeSurfaceId);
+    },
+    paintSurface,
+    emit,
+  };
 
   function dispose() {
     if (disposed) return;
@@ -3937,6 +3441,7 @@ export function createMainStageHost(
     nativeTransitionWindow = null;
     unsubPortableConfig();
     teardownNativeRenderer();
+    boardContainers.clear();
     stopLoop();
     disposeStoryboardAmbientShow();
     for (const s of surfaces.values()) detachSurfacePainter(s);
@@ -3959,95 +3464,12 @@ export function createMainStageHost(
     },
   };
 
-  const captureFrame = async (opts?: {
+  const captureFrame = (opts?: {
     width?: number;
     height?: number;
     format?: 'png' | 'webp' | 'svg';
     time?: number;
-  }) => {
-    if (fallbackInFlight) {
-      await fallbackInFlight;
-    }
-    const slot = getActiveSurface();
-    const hasExplicitTime = typeof opts?.time === 'number' && Number.isFinite(opts.time);
-    const captureTimeSecs = hasExplicitTime ? Math.max(0, opts!.time!) : tick / 60;
-    if (activeEngineMode === 'rust-wasm-gpu') {
-      if (!slot || !nativeRenderer?.isReady()) {
-        // Never fall through to the hidden, unpainted JS fallback canvas while native mode is active!
-        return null;
-      }
-      const capW = opts?.width ?? slot.width;
-      const capH = opts?.height ?? slot.height;
-      const useStoryboard = !hasExplicitTime && nativeStoryboardProgress !== null;
-      const transitionBetween =
-        !useStoryboard
-          ? hasExplicitTime && nativeTransitionWindow?.sampling
-            ? {
-                from: nativeTransitionWindow.from,
-                to: nativeTransitionWindow.to,
-                progress: Math.max(
-                  0,
-                  Math.min(1, Math.max(0, captureTimeSecs) / Math.max(0.05, nativeTransitionWindow.durationSecs)),
-                ),
-              }
-            : resolveNativeTransitionBetween(captureTimeSecs)
-          : undefined;
-      const isLiveUnpaused = !hasExplicitTime && !useStoryboard && !transitionBetween && playing && !calm;
-      const dataUrl = nativeRenderer.capturePngDataUrl({
-        timeSecs: captureTimeSecs,
-        dtSecs: 0,
-        widthCss: capW,
-        heightCss: capH,
-        dpr,
-        sceneIndex: slot.sceneIndex,
-        sceneName: book?.scenes?.[slot.sceneIndex]?.name,
-        playing: isLiveUnpaused,
-        calm: hasExplicitTime ? false : calm,
-        snapToScene: !isLiveUnpaused && !transitionBetween,
-        storyboardProgress: useStoryboard ? nativeStoryboardProgress! : undefined,
-        transitionBetween,
-      });
-      const nc = nativeRenderer?.getCanvas() ?? null;
-      const outW = nc?.width ?? Math.round(capW * dpr);
-      const outH = nc?.height ?? Math.round(capH * dpr);
-      // Restore canvas size & playhead frame without mutating `tick`!
-      if (nativeRenderer?.isReady() && (capW !== slot.width || capH !== slot.height || hasExplicitTime)) {
-        nativeSnapNextFrame = !playing || calm;
-        paintSurface(slot);
-      }
-      if (!dataUrl || !nc) return null;
-      return {
-        dataUrl,
-        width: outW,
-        height: outH,
-        format: 'png' as const,
-      };
-    }
-    const targetCanvas = slot?.canvas ?? fallbackCanvas;
-    if (
-      fallbackInFlight ||
-      !compiled ||
-      !slot?.painter ||
-      !slot?.show ||
-      !targetCanvas ||
-      targetCanvas.style?.display === 'none' ||
-      targetCanvas.width === 0 ||
-      targetCanvas.height === 0
-    ) {
-      return null;
-    }
-    try {
-      paintSurface(slot);
-      return {
-        dataUrl: targetCanvas.toDataURL('image/png'),
-        width: targetCanvas.width,
-        height: targetCanvas.height,
-        format: 'png' as const,
-      };
-    } catch {
-      return null;
-    }
-  };
+  }) => captureHostFrame(captureCtx, opts);
 
   return {
     send,
