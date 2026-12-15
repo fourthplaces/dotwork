@@ -517,6 +517,37 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
           revision += 1;
           desiredPayload = { payload: command.payload, revision };
           for (const k of Object.keys(desiredVars)) delete desiredVars[k];
+          // When Studio switches active `.pc` files (e.g. BroadsheetEditions.pc -> KitchenSink.pc),
+          // update the isolated stage iframe's `?entry=` param automatically!
+          if (
+            iframe &&
+            command.payload &&
+            typeof command.payload === 'object' &&
+            !Array.isArray(command.payload)
+          ) {
+            const rec = command.payload as Record<string, unknown>;
+            const rawEntry =
+              (typeof rec.pcPath === 'string' && rec.pcPath) ||
+              (typeof rec.entryPath === 'string' && rec.entryPath) ||
+              (typeof rec.sourceFile === 'string' && rec.sourceFile) ||
+              '';
+            const cleanEntry = rawEntry.trim().replace(/^\/+/, '').replace(/^pc\//, '');
+            if (cleanEntry.endsWith('.pc') && !cleanEntry.includes('..')) {
+              try {
+                const nextUrl = new URL(iframe.src || options.surfaceUrl);
+                if (nextUrl.searchParams.get('entry') !== cleanEntry) {
+                  nextUrl.searchParams.set('entry', cleanEntry);
+                  ready = false;
+                  desiredSelectedNodeId = null;
+                  for (const k of Object.keys(desiredNodeOverrides)) delete desiredNodeOverrides[k];
+                  iframe.src = nextUrl.toString();
+                  break;
+                }
+              } catch {
+                // Keep existing iframe src if URL parsing fails
+              }
+            }
+          }
           postToSurface({ type: 'applyPayload', payload: command.payload, revision });
           break;
         }
