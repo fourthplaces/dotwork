@@ -2872,19 +2872,23 @@ export function createMainStageHost(
           tf.z = saved.z;
         }
       }
-      if (slot) {
-        if (jsPreviewStyleActive && (!controlId || controlId.startsWith('style.'))) {
-          slot.style = composeStyleForSlot(slot);
-          jsPreviewStyleActive = false;
-          applyStyleToSurface(slot);
+      const restoredStyle = Boolean(jsPreviewStyleActive && (!controlId || controlId.startsWith('style.')));
+      if (restoredStyle) {
+        jsPreviewStyleActive = false;
+        for (const s of surfaces.values()) {
+          s.style = composeStyleForSlot(s);
+          applyStyleToSurface(s);
         }
+      }
+      if (slot) {
         applyHighlightToSurface(slot);
         if (compiled && compiled.count > 0) {
           const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
           const pic = compiled.picture(clampedIdx) as unknown as { touch?: () => void };
           pic?.touch?.();
         }
-        paintSurface(slot);
+        paintAllSurfaces();
+        if (restoredStyle || hadPreviewRoles) emitActiveState();
       }
     },
     setParam(paramId, value) {
@@ -3242,6 +3246,7 @@ export function createMainStageHost(
         void compileAndSwap(cmd.book as BookDocument, cmd.sceneIndex ?? 0, cmd.style as RenderStyle | undefined);
         return;
       case 'applyPayload': {
+        authoring.clearPreviewControl?.();
         clearLivePreviewState();
         userEditedTransition = false;
         stopNativeTransitionPreview();

@@ -928,18 +928,38 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       assert.ok(reloadGrain && 'value' in reloadGrain);
       assert.notEqual(reloadGrain.value, 0.99, 'active JS style preview must NEVER leak across setBook reload');
 
-      //    (c) Role-triggered fallback captureFrame awaits `fallbackInFlight` cleanly (never scrapes unready canvas)
-      //        and clearing `previewRoleOverrides` with no durable roles recovers native GPU!
+      //    (c) Role-triggered fallback captureFrame actually WAITS while `fallbackInFlight` is pending
+      //        (does NOT settle immediately!), AND unchanged-signature `applyPayload` while BOTH a
+      //        style preview AND a role preview are active restores style, clears role remaps, AND
+      //        recovers native GPU automatically!
       assert.equal(host.authoring?.previewControl?.('role.a', '#ff0000'), true);
-      const roleCap = await host.captureFrame?.({ format: 'png' });
-      // Either null (headless without 2D/WebGL painter) or valid PNG — never throws or scrapes uncompiled canvas!
+      let capSettledImmediately = false;
+      const roleCapPromise = host.captureFrame?.({ format: 'png' }).then((res) => {
+        capSettledImmediately = true;
+        return res;
+      });
+      // Immediately after triggering fallback (1 microtask tick), captureFrame MUST still be waiting
+      // on `fallbackInFlight` rather than settling early with an unready canvas!
+      await Promise.resolve();
+      assert.equal(capSettledImmediately, false, 'captureFrame must await fallbackInFlight instead of settling early');
+      const roleCap = await roleCapPromise;
+      assert.equal(capSettledImmediately, true);
       assert.ok(roleCap === null || Boolean(roleCap?.dataUrl.startsWith('data:image/png')));
-      const drawsBeforeRoleClear = drawnCounts.length;
-      host.authoring?.clearPreviewControl?.();
+
+      // Now also activate a JS style preview while still in role fallback, then send an UNCHANGED-SIGNATURE
+      // `applyPayload` with the exact same `twoSceneBook`: MUST restore style AND recover native GPU!
+      assert.equal(host.authoring?.previewControl?.('style.grain', 0.99), true);
+      const drawsBeforeApplyPayload = drawnCounts.length;
+      host.send({ kind: 'applyPayload', payload: twoSceneBook });
       await flushMicrotasks();
+      const afterApply = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
+      assert.ok(afterApply && afterApply.kind === 'inspectorUpdated');
+      const applyGrain = afterApply.sections.flatMap((s) => s.controls).find((c) => c.id === 'style.grain');
+      assert.ok(applyGrain && 'value' in applyGrain);
+      assert.notEqual(applyGrain.value, 0.99, 'unchanged-signature applyPayload must restore style preview');
       assert.ok(
-        drawnCounts.length > drawsBeforeRoleClear,
-        'clearing previewRoleOverrides when no durable roles exist must recover native GPU rendering',
+        drawnCounts.length > drawsBeforeApplyPayload,
+        'unchanged-signature applyPayload must clear previewRoleOverrides and recover native GPU rendering',
       );
 
       //    (d) Mid-loop null-URL PNG failure on a READY native renderer repaints the live frame BEFORE `exportFailed`!
