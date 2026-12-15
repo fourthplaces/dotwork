@@ -873,7 +873,58 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       );
       hostMidLoss.dispose();
 
-      // 6. Cross-generation `setBook` interleaving between two `addCanvas()` fallbacks must preserve Book B's callback!
+      // Restore clean non-throwing native GPU runner factory after mid-loop failure test
+      registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+        const canvas = createFreshCanvas();
+        return {
+          backend: 'webgpu',
+          canvas,
+          draw(_w: number, _h: number, input: BrushworkPortableGpuDrawInput) {
+            drawnCounts.push(input.instanceCount);
+          },
+          dispose() {},
+        };
+      });
+
+      // 6. Real-host transactional verification:
+      //    (a) Paused restore `seek(0)` -> `render.scene('S1')` followed by `captureFrame({ time: 2 })`
+      //        MUST capture settled S1 (32 dots), NOT a stale S2->S1 transition (96 dots)!
+      host.authoring?.setControl?.('render.scene', 'S2');
+      host.send({ kind: 'seek', timeSeconds: 2 });
+      assert.equal(drawnCounts[drawnCounts.length - 1], 96);
+      // Restore paused state: seek FIRST, then render.scene('S1')
+      host.send({ kind: 'seek', timeSeconds: 0 });
+      host.authoring?.setControl?.('render.scene', 'S1');
+      assert.equal(drawnCounts[drawnCounts.length - 1], 32);
+      // Subsequent explicit-time capture must NOT sample a latent S2->S1 transition!
+      drawnCounts.length = 0;
+      const capAfterRestore = await host.captureFrame?.({ format: 'png', time: 2 });
+      assert.ok(capAfterRestore?.dataUrl.startsWith('data:image/png'));
+      assert.equal(drawnCounts[0], 32, 'post-restore captureFrame({time:2}) must render settled S1 (32 dots), not stale S2->S1');
+
+      //    (b) `setControl('role.a', '#ff0000')` falls back to JS and `setControl('role.a', '')` recovers native GPU!
+      //        While on JS fallback, `previewControl('style.grain', 0.99)` -> `clearPreviewControl()` MUST restore exact style
+      //        and NEVER contaminate `styleBySceneKey` across scene switches!
+      host.authoring?.setControl?.('role.a', '#ff0000');
+      await flushMicrotasks();
+      assert.equal(host.authoring?.previewControl?.('style.grain', 0.99), true);
+      host.authoring?.clearPreviewControl?.();
+      host.authoring?.setControl?.('render.scene', 'S2');
+      host.authoring?.setControl?.('render.scene', 'S1');
+      const stateAfterClear = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
+      assert.ok(stateAfterClear && stateAfterClear.kind === 'inspectorUpdated');
+      const grainCtrl = stateAfterClear.sections.flatMap((s) => s.controls).find((c) => c.id === 'style.grain');
+      assert.ok(grainCtrl && 'value' in grainCtrl);
+      assert.notEqual(grainCtrl.value, 0.99, 'JS clearPreviewControl must restore pre-preview style and never contaminate styleBySceneKey');
+      const drawsBeforeRoleClear = drawnCounts.length;
+      host.authoring?.setControl?.('role.a', '');
+      await flushMicrotasks();
+      assert.ok(
+        drawnCounts.length > drawsBeforeRoleClear,
+        'clearing role override via setControl("role.a", "") must recover native GPU rendering',
+      );
+
+      // 7. Cross-generation `setBook` interleaving between two `addCanvas()` fallbacks must preserve Book B's callback!
       const bookA = { ...twoSceneBook, name: 'Book A' } as unknown as BookDocument;
       const bookB = { ...twoSceneBook, name: 'Book B' } as unknown as BookDocument;
       host.send({ kind: 'setBook', book: bookA, sceneIndex: 0 });

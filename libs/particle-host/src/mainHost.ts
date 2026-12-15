@@ -409,7 +409,8 @@ export function createMainStageHost(
   }
 
   let userEditedTransition = false;
-  let nativeFallbackReason: 'none' | 'transition' | 'other' = 'none';
+  let nativeFallbackReason: 'none' | 'transition' | 'role' | 'other' = 'none';
+  let jsPreviewStyleActive = false;
   let fallbackInFlight: Promise<boolean> | null = null;
   let fallbackQueue: Array<() => void> = [];
   let nativeTransitionWindow: {
@@ -534,7 +535,9 @@ export function createMainStageHost(
   function fallBackToJs(permanent = false, afterFallback?: () => void) {
     if (permanent) gpuPermanentlyUnavailable = true;
     else nativeForceJsForCurrentSession = true;
-    if (nativeFallbackReason !== 'transition') nativeFallbackReason = 'other';
+    if (nativeFallbackReason !== 'transition' && nativeFallbackReason !== 'role') {
+      nativeFallbackReason = 'other';
+    }
     stopNativeTransitionPreview();
     nativeTransitionWindow = null;
     teardownNativeRenderer();
@@ -728,6 +731,7 @@ export function createMainStageHost(
   const baselineThreadFrames = new Map<object, { x: number; y: number; z: number }>();
 
   function clearLivePreviewState() {
+    jsPreviewStyleActive = false;
     previewHoldTransforms.clear();
     previewBackplateSizes.clear();
     baselineHoldFrames.clear();
@@ -2242,6 +2246,11 @@ export function createMainStageHost(
   ) {
     const isNativeSlot = slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu';
     if (!isNativeSlot && (!compiled || !slot.show)) return;
+    if (jsPreviewStyleActive) {
+      slot.style = composeStyleForSlot(slot);
+      jsPreviewStyleActive = false;
+      applyStyleToSurface(slot);
+    }
     rememberSceneStyle(slot);
     const totalScenes = compiled ? compiled.count : Math.max(1, book?.scenes?.length ?? 1);
     const clamped = Math.max(0, Math.min(targetIdx, totalScenes - 1));
@@ -2503,6 +2512,38 @@ export function createMainStageHost(
         if (targetIdx >= 0) goToSceneOnSlot(slot, targetIdx);
         return;
       }
+      if (controlId.startsWith('role.')) {
+        const role = controlId.slice('role.'.length);
+        if (!role) return;
+        const hex = typeof value === 'string' ? value.trim() : '';
+        if (!hex) {
+          roleOverrides.delete(role);
+          if (
+            roleOverrides.size === 0 &&
+            activeEngineMode !== 'rust-wasm-gpu' &&
+            nativeFallbackReason === 'role' &&
+            !gpuPermanentlyUnavailable &&
+            book
+          ) {
+            nativeForceJsForCurrentSession = false;
+            nativeFallbackReason = 'none';
+            const activeSlot = getActiveSurface();
+            syncNativeBackend(book, activeSlot ? activeSlot.sceneIndex : 0);
+            return;
+          }
+        } else {
+          roleOverrides.set(role, hex);
+          if (activeEngineMode === 'rust-wasm-gpu') {
+            nativeFallbackReason = 'role';
+            fallBackToJs(false);
+            return;
+          }
+        }
+        syncRoleRemapsToSurfaces();
+        const activeSlot = getActiveSurface();
+        if (activeSlot) paintSurface(activeSlot);
+        return;
+      }
       if (applyTransitionControl(controlId, value, targetEntityId)) return;
       const slot = getActiveSurface();
       if (!slot || !book || !controlId.startsWith('style.')) return;
@@ -2555,6 +2596,7 @@ export function createMainStageHost(
         return false;
       }
       if (controlId.startsWith('style.')) {
+        jsPreviewStyleActive = true;
         slot.style = applyStyleValuesMap(slot.style, { [controlId]: value }, book, slot.sceneIndex);
         applyStyleToSurface(slot);
         paintSurface(slot);
@@ -2777,6 +2819,11 @@ export function createMainStageHost(
         }
       }
       if (slot) {
+        if (jsPreviewStyleActive && (!controlId || controlId.startsWith('style.'))) {
+          slot.style = composeStyleForSlot(slot);
+          jsPreviewStyleActive = false;
+          applyStyleToSurface(slot);
+        }
         applyHighlightToSurface(slot);
         if (compiled && compiled.count > 0) {
           const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
@@ -3564,7 +3611,7 @@ export function createMainStageHost(
               return;
             }
             const tSecs = baseTime + sec;
-            const transitionBetween = nativeTransitionWindow
+            const transitionBetween = nativeTransitionWindow?.sampling
               ? {
                   from: nativeTransitionWindow.from,
                   to: nativeTransitionWindow.to,
@@ -3588,6 +3635,10 @@ export function createMainStageHost(
               transitionBetween,
             });
             if (!nativeRenderer?.isReady() || !url) {
+              if (nativeRenderer?.isReady()) {
+                nativeSnapNextFrame = !playing || calm;
+                paintSurface(slot);
+              }
               emit({
                 kind: 'exportFailed',
                 requestId: cmd.requestId,
@@ -3681,7 +3732,7 @@ export function createMainStageHost(
       const useStoryboard = !hasExplicitTime && nativeStoryboardProgress !== null;
       const transitionBetween =
         !useStoryboard
-          ? hasExplicitTime && nativeTransitionWindow
+          ? hasExplicitTime && nativeTransitionWindow?.sampling
             ? {
                 from: nativeTransitionWindow.from,
                 to: nativeTransitionWindow.to,

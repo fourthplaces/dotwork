@@ -289,6 +289,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
     }
     const touchedDrivers = new Set<string>();
     const touchedDurableControls = new Set<string>();
+    const touchedRoles = new Set<string>();
     let usedPreviewControl = false;
     let mutatedScene = false;
     let mutatedTime = false;
@@ -308,12 +309,35 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         const nonPreviewParams: Record<string, unknown> = {};
         if (patch.setParams) {
           for (const [k, v] of Object.entries(patch.setParams)) {
-            if (
-              (k.startsWith('style.') || k.startsWith('entity.')) &&
-              typeof host.authoring?.previewControl === 'function' &&
-              host.authoring.previewControl(k, v as number | string | boolean)
-            ) {
-              usedPreviewControl = true;
+            if (k.startsWith('style.')) {
+              if (
+                typeof host.authoring?.previewControl === 'function' &&
+                host.authoring.previewControl(k, v as number | string | boolean)
+              ) {
+                usedPreviewControl = true;
+              } else {
+                nonPreviewParams[k] = v;
+                touchedDurableControls.add(k);
+              }
+            } else if (k.startsWith('entity.')) {
+              const parts = k.split('.');
+              if (parts.length < 3 || !parts[1] || !parts[2]) {
+                throw new Error(
+                  `Capture previewPatch entity param "${k}" must target an entity as "entity.<entityId>.<field>".`,
+                );
+              }
+              const targetEntityId = parts[1];
+              const fieldCtrl = `entity.${parts.slice(2).join('.')}`;
+              if (
+                typeof host.authoring?.previewControl === 'function' &&
+                host.authoring.previewControl(fieldCtrl, v as number | string | boolean, targetEntityId)
+              ) {
+                usedPreviewControl = true;
+              } else {
+                throw new Error(
+                  `Host cannot transactionally preview entity param "${k}" on "${targetEntityId}".`,
+                );
+              }
             } else {
               nonPreviewParams[k] = v;
               touchedDurableControls.add(k);
@@ -322,7 +346,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         }
         if (patch.setRoles) {
           for (const role of Object.keys(patch.setRoles)) {
-            touchedDurableControls.add(`role.${role}`);
+            touchedRoles.add(role);
           }
         }
         applyPatchToHost(host, {
@@ -522,6 +546,11 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       }
       if (plan.previewPatch && savedSnap && host.authoring?.hydrateSnapshot) {
         host.authoring.hydrateSnapshot(savedSnap);
+      }
+      for (const role of touchedRoles) {
+        const cid = `role.${role}`;
+        const prevRole = savedControlValues.get(cid);
+        host.authoring?.setControl?.(cid, typeof prevRole === 'string' ? prevRole : '');
       }
       for (const cid of touchedDurableControls) {
         if (savedControlValues.has(cid)) {

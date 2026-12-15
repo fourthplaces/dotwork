@@ -244,6 +244,39 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
       assert.ok(orderedEvents.includes('seek:2.5'));
       assert.equal(orderedEvents[orderedEvents.length - 1], 'playing:true');
 
+      // 5. setRoles & targeted entity previewPatch restore cleanly; untargeted entity.* rejects fail-closed!
+      orderedEvents.length = 0;
+      previewEvents.length = 0;
+      await runCapture({
+        requestId: 'r-role-entity',
+        plan: {
+          kind: 'single',
+          previewPatch: {
+            setRoles: { accent: '#ff0000' },
+            setParams: { 'entity.hero.x': 0.25 },
+          },
+        },
+        reportProgress: () => {},
+      });
+      assert.ok(previewEvents.includes('preview:entity.x=0.25'));
+      assert.equal(previewEvents[previewEvents.length - 1], 'clearPreview');
+      assert.ok(orderedEvents.includes('control:role.accent=#ff0000'));
+      assert.ok(orderedEvents.includes('control:role.accent='), 'setRoles must be cleared in finally');
+
+      await assert.rejects(
+        () =>
+          runCapture({
+            requestId: 'r-bad-entity',
+            plan: {
+              kind: 'single',
+              previewPatch: { setParams: { 'entity.x': 0.5 } },
+            },
+            reportProgress: () => {},
+          }),
+        /entity\.<entityId>\.<field>/,
+        'untargeted entity.* previewPatch must fail closed instead of being silently ignored',
+      );
+
       disconnect();
     } finally {
       globalThis.requestAnimationFrame = origRaf;
