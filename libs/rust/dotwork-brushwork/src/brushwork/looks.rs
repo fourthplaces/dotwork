@@ -148,8 +148,8 @@ pub fn validate_native_book_style_entry(key: &str, val: &Value) -> Result<(), St
             Ok(())
         }
         k if is_native_book_style_key(k) || js_only_dial_neutral(k).is_some() => {
-            if !val.as_f64().is_some_and(f64::is_finite) {
-                return Err(format!("book style \"{key}\" must be a finite number"));
+            if !val.as_f64().is_some_and(|n| n.is_finite() && (n as f32).is_finite()) {
+                return Err(format!("book style \"{key}\" must be a finite f32 number"));
             }
             Ok(())
         }
@@ -320,9 +320,13 @@ pub(super) fn apply_native_look_fields(
     }
 }
 
-/// Validates and overlays a transactional preview `look` map onto `authored` without partial mutation.
+/// Validates and merges a transactional preview `look` map onto the raw authored `.pc` look map,
+/// then runs the exact same [`resolve_book_look`] pipeline so live preview is bit-identical to commit
+/// (including coupled knobs like `bristles` over authored `grain`).
 pub(super) fn resolve_preview_look_overlay(
-    authored: BaseBookLook,
+    authored_raw: &Map<String, Value>,
+    authored_base: BaseBookLook,
+    transparent: bool,
     obj: &Map<String, Value>,
 ) -> Result<BaseBookLook, String> {
     for (k, v) in obj {
@@ -340,31 +344,29 @@ pub(super) fn resolve_preview_look_overlay(
         }
         validate_native_book_style_entry(k, v)?;
     }
-    let mut style16 = authored.paint_style_params;
-    let mut depth_params = authored.depth_params;
-    let mut glow = authored.glow;
-    let mut ground_rgb = Some(authored.ground_rgb);
-    let mut wide_by = authored.wide_by;
-    let mut strength = authored.strength;
-    let mut vary = authored.vary;
-    apply_native_look_fields(
-        obj,
-        &mut style16,
-        &mut depth_params,
-        &mut glow,
-        &mut ground_rgb,
-        &mut wide_by,
-        &mut strength,
-        &mut vary,
-    );
+    let mut merged = authored_raw.clone();
+    for (k, v) in obj {
+        if v.is_null() {
+            merged.remove(k);
+        } else if is_native_book_style_key(k) {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    let resolved = resolve_book_look(Some(&Value::Object(merged)), transparent);
+    let mut style16 = resolved.paint_style_params;
+    for v in &mut style16 {
+        if !v.is_finite() {
+            *v = 0.0;
+        }
+    }
     Ok(BaseBookLook {
-        ground_rgb: ground_rgb.unwrap_or(authored.ground_rgb),
+        ground_rgb: resolved.ground_rgb.unwrap_or(authored_base.ground_rgb),
         paint_style_params: style16,
-        depth_params,
-        glow: glow.clamp(0.0, 3.0),
-        wide_by,
-        strength,
-        vary,
+        depth_params: resolved.depth_params,
+        glow: resolved.glow.clamp(0.0, 3.0),
+        wide_by: resolved.wide_by,
+        strength: resolved.strength,
+        vary: resolved.vary,
     })
 }
 
@@ -1358,12 +1360,29 @@ fn validate_entity_form<'a>(
     }
 
     // Strict `arrows` validation through the ACTUAL native decoders (`FlowPath::from_arrows` and
-    // `Streams::from_arrows`) so returning arrows, short paths without `reach`, and multiple
-    // full-width guides that Rust drops NEVER report zero gaps.
+    // `Streams::from_arrows`) + closed-world arrow/swirl key checks so returning arrows, unknown
+    // arrow keys, short paths without `reach`, and multiple full-width guides NEVER report zero gaps.
     if let Some(arrows_val) = f_obj.get("arrows").filter(|v| !v.is_null()) {
         let valid = arrows_val.as_array().is_some_and(|arr| {
             let mut full_width_count = 0usize;
             arr.iter().all(|ar| {
+                let Some(ar_obj) = ar.as_object() else {
+                    return false;
+                };
+                if ar_obj
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "path" | "speed" | "reach" | "returns" | "swirl" | "size"))
+                {
+                    return false;
+                }
+                if let Some(sw) = ar_obj.get("swirl").and_then(Value::as_object) {
+                    if sw
+                        .keys()
+                        .any(|k| !matches!(k.as_str(), "at" | "size" | "turns" | "inward"))
+                    {
+                        return false;
+                    }
+                }
                 let slice = std::slice::from_ref(ar);
                 if FlowPath::from_arrows(slice).is_some() {
                     full_width_count += 1;

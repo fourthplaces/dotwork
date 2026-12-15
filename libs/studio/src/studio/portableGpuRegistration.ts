@@ -70,37 +70,63 @@ export function ensurePortableGpuWebGL2Registered(): void {
     };
   });
 
-  // Register the authoritative Rust WASM + PortableGpu runner factory for Brushwork Studio previews
-  // (WebGPU preferred, WebGL2 fallback — exact same 4-pass Naga pipeline used by exported bundles).
-  registerBrushworkPortableGpuRunnerFactory(async (canvas, passes) => {
+  // Register the authoritative Rust WASM + PortableGpu session factory for Brushwork Studio previews.
+  // Each backend attempt receives a FRESH untouched `<canvas>` so a WebGPU failure after
+  // `canvas.getContext('webgpu')` never blocks WebGL2 fallback on the same element.
+  registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas, passes, hooks) => {
     const specs = passes as PortableGpuPassSpec[];
+    const webgpuCanvas = createFreshCanvas();
     try {
-      const gpuRunner = await PortableGpuWebGPURunner.create(canvas, specs);
+      const gpuRunner = await PortableGpuWebGPURunner.create(webgpuCanvas, specs);
       if (gpuRunner) {
         return {
           backend: 'webgpu',
+          canvas: webgpuCanvas,
           draw: (w, h, input) => gpuRunner.draw(w, h, input),
           dispose: () => gpuRunner.dispose(),
         };
       }
     } catch {
-      // Fall back to WebGL2 on a clean context attempt below.
+      // Fall back to WebGL2 on a brand-new canvas below.
     }
-    const gl = canvas.getContext('webgl2', {
+    webgpuCanvas.remove();
+
+    const webglCanvas = createFreshCanvas();
+    const gl = webglCanvas.getContext('webgl2', {
       alpha: true,
       premultipliedAlpha: true,
       preserveDrawingBuffer: true,
     });
-    if (!gl) return null;
+    if (!gl) {
+      webglCanvas.remove();
+      return null;
+    }
+    const onLost = (ev: Event) => {
+      ev.preventDefault();
+      hooks?.onContextLost?.();
+    };
+    const onRestored = () => {
+      hooks?.onContextRestored?.();
+    };
+    webglCanvas.addEventListener('webglcontextlost', onLost);
+    webglCanvas.addEventListener('webglcontextrestored', onRestored);
     try {
       const glRunner = new PortableGpuWebGL2Runner(gl, specs);
       return {
         backend: 'webgl2',
+        canvas: webglCanvas,
         draw: (w, h, input) => glRunner.draw(w, h, input),
-        dispose: () => glRunner.dispose(),
+        dispose: () => {
+          webglCanvas.removeEventListener('webglcontextlost', onLost);
+          webglCanvas.removeEventListener('webglcontextrestored', onRestored);
+          glRunner.dispose();
+        },
       };
     } catch {
+      webglCanvas.removeEventListener('webglcontextlost', onLost);
+      webglCanvas.removeEventListener('webglcontextrestored', onRestored);
       gl.getExtension('WEBGL_lose_context')?.loseContext();
+      webglCanvas.remove();
       return null;
     }
   });

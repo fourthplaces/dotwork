@@ -1531,3 +1531,150 @@ fn transactional_preview_patch_is_all_or_nothing_and_strictly_reversible() {
     assert_eq!(eng.params_f32(), baseline_params.as_slice());
     assert_eq!(eng.instance_count(), baseline_count);
 }
+
+#[test]
+fn preview_matches_committed_book_for_coupled_look_alpha_hidden_procedural_and_parent_depth() {
+    // 1. Coupled look merge: previewing `bristles: 24` over authored `grain: 0.5` must produce
+    //    bit-identical `params_f32` to committing `{ "grain": 0.5, "bristles": 24 }` in `.pc`.
+    let base_book = serde_json::json!({
+        "name": "Parity Preview",
+        "look": { "grain": 0.5, "paper": 0.25 },
+        "entities": {
+            "orb": {
+                "dots": 48,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#f6d365"] } } }
+            },
+            "ghost": {
+                "dots": 32,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#93c5fd"] } } }
+            },
+            "parent": {
+                "dots": 24,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#ffffff"] } } }
+            },
+            "child_inherited": {
+                "dots": 16,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#f97316"] } } }
+            },
+            "child_explicit": {
+                "dots": 16,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#34d399"] } } }
+            }
+        },
+        "scenes": [
+            {
+                "name": "S0",
+                "holds": {
+                    "orb": { "at": [0.0, 0.0], "size": 0.3, "alpha": 0.2, "depth": 0.0 },
+                    "ghost": { "at": [0.3, 0.0], "size": 0.25, "visible": false, "depth": 0.1 },
+                    "parent": {
+                        "at": [-0.3, 0.0],
+                        "size": 0.3,
+                        "depth": 0.2,
+                        "children": {
+                            "child_inherited": { "at": [0.1, 0.0], "size": 0.5 },
+                            "child_explicit": { "at": [-0.1, 0.0], "size": 0.5, "depth": -0.5 }
+                        }
+                    }
+                }
+            },
+            {
+                "name": "S1",
+                "holds": {
+                    "orb": { "at": [0.2, 0.1], "size": 0.4, "alpha": 1.0, "depth": 0.0 }
+                }
+            }
+        ]
+    });
+    let committed_book = serde_json::json!({
+        "name": "Parity Preview",
+        "look": { "grain": 0.5, "paper": 0.25, "bristles": 24 },
+        "entities": base_book["entities"],
+        "scenes": base_book["scenes"]
+    });
+
+    let mut preview_eng = BrushworkEngine::from_book_value(&base_book, 4096).unwrap();
+    let mut commit_eng = BrushworkEngine::from_book_value(&committed_book, 4096).unwrap();
+
+    preview_eng
+        .apply_preview_patch(&serde_json::json!({ "look": { "bristles": 24 } }))
+        .expect("apply bristles preview");
+    preview_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    commit_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    assert_eq!(
+        preview_eng.params_f32(),
+        commit_eng.params_f32(),
+        "preview bristles over authored grain must match committed book bit-for-bit"
+    );
+
+    // 2. Numeric overflow (`1e308` -> f32::INFINITY) is rejected fail-closed for both look & entity.
+    assert!(preview_eng
+        .apply_preview_patch(&serde_json::json!({ "look": { "paper": 1e308 } }))
+        .is_err());
+    assert!(preview_eng
+        .apply_preview_patch(&serde_json::json!({ "entities": { "orb": { "offsetX": 1e308 } } }))
+        .is_err());
+
+    // 3. Showing an initially-hidden procedural entity (`ghost`) draws its synthesized dots,
+    //    and lifting `alpha` 0.2 -> 1.0 (`alphaMul: 5.0`) is not capped at 0.4!
+    preview_eng
+        .apply_preview_patch(&serde_json::json!({
+            "entities": {
+                "ghost": { "visible": true },
+                "orb": { "alphaMul": 5.0 }
+            }
+        }))
+        .expect("show hidden procedural entity & lift alpha");
+    preview_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    let ghost_bound = preview_eng
+        .entity_bounds()
+        .iter()
+        .find(|b| preview_eng.entity_ids()[b.entity_index as usize] == "ghost")
+        .copied()
+        .unwrap();
+    assert_eq!(ghost_bound.visible, 1, "hidden procedural entity must render on visible:true preview");
+    let orb_bound = preview_eng
+        .entity_bounds()
+        .iter()
+        .find(|b| preview_eng.entity_ids()[b.entity_index as usize] == "orb")
+        .copied()
+        .unwrap();
+    assert!((orb_bound.presence - 1.0).abs() < 1e-4, "alpha 0.2 * 5.0 must reach 1.0, got {}", orb_bound.presence);
+
+    // 4. Parent depthOffset shifts child without explicit depth AND updates painter order,
+    //    while leaving child with explicit depth untouched.
+    preview_eng
+        .apply_preview_patch(&serde_json::json!({
+            "entities": { "parent": { "depthOffset": 0.6 } }
+        }))
+        .expect("apply parent depthOffset");
+    preview_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    let bounds_by_id = |eng: &BrushworkEngine, id: &str| {
+        let idx = eng.entity_ids().iter().position(|e| *e == id).unwrap();
+        eng.entity_bounds()[idx]
+    };
+    let ci = bounds_by_id(&preview_eng, "child_inherited");
+    let ce = bounds_by_id(&preview_eng, "child_explicit");
+    assert!((ci.depth - (0.2 - 0.005 + 0.6)).abs() < 1e-3, "inherited child depth should track parent: {}", ci.depth);
+    assert!((ce.depth - (-0.5)).abs() < 1e-3, "explicit child depth must stay independent: {}", ce.depth);
+
+    // 5. Hidden parent consumes ZERO quota so sibling keeps its full dot budget under tight cap.
+    let mut tight_eng = BrushworkEngine::from_book_value(&base_book, 48).unwrap();
+    tight_eng
+        .apply_preview_patch(&serde_json::json!({
+            "entities": { "parent": { "visible": false } }
+        }))
+        .expect("hide parent under tight budget");
+    tight_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    assert_eq!(
+        tight_eng.instance_count(),
+        48,
+        "hiding parent must exclude children from quota so visible orb gets full 48/48 budget"
+    );
+
+    // 6. `step_between(1, 1, 1.0)` settles paused navigation immediately to scene 1 with zero scene-0 flash.
+    let sum = preview_eng.step_between(0.0, 0.0, 640.0, 480.0, 1, 1, 1.0, true);
+    assert_eq!(sum.scene_index, 1);
+    assert_eq!(preview_eng.active_scene_index(), 1);
+    assert_eq!(preview_eng.instance_count(), 48, "scene 1 has only orb (48 dots)");
+}

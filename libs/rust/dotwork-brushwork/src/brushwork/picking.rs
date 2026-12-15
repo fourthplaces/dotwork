@@ -354,9 +354,12 @@ impl BrushworkEngine {
         let next_look: Option<BaseBookLook> = match obj.get("look") {
             None => None,
             Some(Value::Null) => Some(self.authored_look),
-            Some(Value::Object(look_map)) => {
-                Some(resolve_preview_look_overlay(self.authored_look, look_map)?)
-            }
+            Some(Value::Object(look_map)) => Some(resolve_preview_look_overlay(
+                &self.authored_look_raw,
+                self.authored_look,
+                self.authored_transparent,
+                look_map,
+            )?),
             Some(_) => {
                 return Err("preview patch \"look\" must be an object or null".to_string());
             }
@@ -406,13 +409,14 @@ impl BrushworkEngine {
                         v.as_f64()
                             .filter(|n| n.is_finite())
                             .map(|n| n as f32)
-                            .ok_or_else(|| format!("entity \"{eid}\" preview \"{field}\" must be a finite number"))
+                            .filter(|n| n.is_finite())
+                            .ok_or_else(|| format!("entity \"{eid}\" preview \"{field}\" must be a finite f32"))
                     };
                     match k.as_str() {
                         "offsetX" => next.offset_x = req_f32("offsetX")?,
                         "offsetY" => next.offset_y = req_f32("offsetY")?,
                         "scaleMul" => next.scale_mul = req_f32("scaleMul")?.clamp(0.05, 8.0),
-                        "alphaMul" => next.alpha_mul = req_f32("alphaMul")?.clamp(0.0, 2.0),
+                        "alphaMul" => next.alpha_mul = req_f32("alphaMul")?.clamp(0.0, 1000.0),
                         "rotationRad" => next.rotation_rad = req_f32("rotationRad")?,
                         "depthOffset" => next.depth_offset = req_f32("depthOffset")?,
                         "visible" => {
@@ -448,20 +452,61 @@ impl BrushworkEngine {
             for (idx, ov) in parsed_entities {
                 next_table[idx] = ov;
             }
+            let mut changed_indices: Vec<usize> = Vec::new();
             for idx in 0..self.entity_overrides.len() {
                 if self.entity_overrides[idx] != next_table[idx] {
                     self.entity_overrides[idx] = next_table[idx];
-                    self.forget_entity_trails(idx);
+                    changed_indices.push(idx);
                 }
+            }
+            for idx in changed_indices {
+                self.forget_entity_subtree_trails(idx);
             }
         }
         Ok(())
     }
 
-    /// Atomically clears all live preview look & entity overrides, restoring exact authored `.pc` state.
+    /// Atomically clears all live preview look & entity overrides, restoring exact authored
+    /// parameters and placement overrides and resetting trails on affected entity subtrees.
     pub fn clear_preview_patch(&mut self) {
         self.apply_base_look(self.authored_look);
-        self.clear_all_entity_overrides();
+        let changed: Vec<usize> = self
+            .entity_overrides
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ov)| ov.active.then_some(i))
+            .collect();
+        for ov in &mut self.entity_overrides {
+            *ov = BrushworkEntityOverride::default();
+        }
+        for idx in changed {
+            self.forget_entity_subtree_trails(idx);
+        }
+    }
+
+    /// Forgets stroke trails for `root_idx` AND every descendant hold referencing it across scenes
+    /// so dragging or resetting a parent never leaves stretched trails on nested children.
+    fn forget_entity_subtree_trails(&mut self, root_idx: usize) {
+        let mut queue = vec![root_idx];
+        let mut seen = vec![false; self.entities.len()];
+        if let Some(s) = seen.get_mut(root_idx) {
+            *s = true;
+        }
+        while let Some(cur) = queue.pop() {
+            self.forget_entity_trails(cur);
+            for sc in &self.scenes {
+                for h in &sc.holds {
+                    if h.parent_entity_idx == Some(cur) {
+                        if let Some(slot) = seen.get_mut(h.entity_idx) {
+                            if !*slot {
+                                *slot = true;
+                                queue.push(h.entity_idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Forgets the previous stroke places of every form of `entity_index` (slots are per entity).

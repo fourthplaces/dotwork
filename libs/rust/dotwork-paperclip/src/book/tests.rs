@@ -259,9 +259,17 @@ public component BadHoldOv {
     let bhov_graph = PcGraph::load("bad_ov.pc", &bhov_loader).expect("parse bad hold ov");
     assert!(lower_book(&bhov_graph, None).is_err(), "unknown Hold with override must fail lowering");
 
-    // `book_to_pc` round-trips root `transparent: true` as a `Book(...)` arg (never `book.look.transparent`).
+    // `book_to_pc` round-trips root `transparent: true`, `roleDefaults`, and `tokenBindings` cleanly!
     let mut tr_book = a5_book.clone();
     tr_book.unknown.insert("transparent".to_string(), serde_json::json!(true));
+    tr_book.unknown.insert(
+        "roleDefaults".to_string(),
+        serde_json::json!({ "accent": "#e8c47a", "sky": "#1b2845" }),
+    );
+    tr_book.unknown.insert(
+        "tokenBindings".to_string(),
+        serde_json::json!({ "accent": "palette-gold" }),
+    );
     let emitted_pc = paperclip::serialize_document(&super::book_to_pc(&tr_book));
     let rt_loader = MemoryFileLoader::default().with_file("rt.pc", emitted_pc);
     let rt_graph = PcGraph::load("rt.pc", &rt_loader).expect("parse emitted pc");
@@ -270,5 +278,19 @@ public component BadHoldOv {
     assert!(
         rt_book.unknown.get("look").and_then(|v| v.get("transparent")).is_none(),
         "transparent must stay on book root, not book.look"
+    );
+    assert_eq!(
+        rt_book.unknown.get("roleDefaults").and_then(|v| v.get("accent")),
+        Some(&serde_json::json!("#e8c47a")),
+        "roleDefaults must survive book_to_pc -> lower_book round-trip"
+    );
+    assert_eq!(
+        rt_book.unknown.get("roleDefaults").and_then(|v| v.get("sky")),
+        Some(&serde_json::json!("#1b2845"))
+    );
+    assert_eq!(
+        rt_book.unknown.get("tokenBindings").and_then(|v| v.get("accent")),
+        Some(&serde_json::json!("palette-gold")),
+        "canonical tokenBindings must survive book_to_pc -> lower_book round-trip idempotently"
     );
 }

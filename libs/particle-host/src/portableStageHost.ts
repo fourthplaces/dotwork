@@ -1,20 +1,13 @@
-// Authoritative Rust WASM + PortableGpu (`WebGPU` / `WebGL2`) Brushwork `StageHost` for Studio.
+// Authoritative Rust WASM (`pkg-brushwork`) + `PortableGpu` (`WebGPU` / `WebGL2`) render backend
+// plugged directly into Studio's single `createMainStageHost` surface slot.
 //
-// Runs the EXACT same `dotwork-brushwork` Rust simulation (`pkg-brushwork` WASM) and single-source
-// 4-pass Naga-compiled WGSL/GLSL shaders that ship to exported Web, macOS/iOS Metal, and Android
-// GLES3 players — with transactional `apply_preview_patch` for zero-rebuild 60/120fps drag, resize,
-// depth, visibility, and live surface-knob preview.
+// Zero duplicate `StageHost`, zero duplicate command/fact orchestration: `mainHost.ts` owns all
+// Studio state (`playtestSynced`, `playbackSynced`, `layersSynced`, `inspectorUpdated`, `calm` vs
+// `playing`, `captureFrames`, cues, drivers, multi-board), while this backend executes the exact
+// same Rust simulation and single-source 4-pass Naga shaders that ship to exported Web/Apple/Android.
 
-import type {
-  AuthoringHost,
-  Box,
-  CapturedFrameResult,
-  RendererCommand,
-  RendererFact,
-  StageHost,
-} from '@dotwork/stage-protocol';
+import type { Box } from '@dotwork/stage-protocol';
 import type { BookDocument, BookHold } from './bookTypes.ts';
-import { extractEntitiesForScene } from './hostHelpers.ts';
 import {
   applyBrushworkPreviewPatch,
   clearBrushworkPreviewPatch,
@@ -37,16 +30,22 @@ export interface BrushworkPortableGpuDrawInput {
   instanceCount: number;
 }
 
-export interface BrushworkPortableGpuRunner {
+/**
+ * Live GPU session bound to its own dedicated fresh `<canvas>` (so WebGPU → WebGL2 fallback never
+ * attempts to reuse a canvas already claimed by `getContext('webgpu')`).
+ */
+export interface BrushworkPortableGpuSession {
   backend: 'webgpu' | 'webgl2';
+  canvas: HTMLCanvasElement;
   draw(width: number, height: number, input: BrushworkPortableGpuDrawInput): void;
   dispose(): void;
 }
 
 export type BrushworkPortableGpuRunnerFactory = (
-  canvas: HTMLCanvasElement,
+  createFreshCanvas: () => HTMLCanvasElement,
   passes: readonly unknown[],
-) => Promise<BrushworkPortableGpuRunner | null>;
+  options?: { onContextLost?: () => void; onContextRestored?: () => void },
+) => Promise<BrushworkPortableGpuSession | null>;
 
 export interface BrushworkNativeEligibility {
   eligible: boolean;
@@ -75,9 +74,9 @@ export function subscribeBrushworkPortableGpuConfig(listener: () => void): () =>
 }
 
 /**
- * Registers the host GPU runner factory (WebGPU preferred, WebGL2 fallback) once at Studio startup.
- * Keeps `@dotwork/particle-host` free of direct `@dotwork/render-host` package coupling and
- * 100% unit-testable in headless Node with mock runners.
+ * Registers the host GPU session factory (WebGPU on a fresh canvas preferred, WebGL2 on a separate
+ * fresh canvas fallback) once at Studio startup. Keeps `@dotwork/particle-host` free of direct
+ * `@dotwork/render-host` package coupling and 100% unit-testable in headless Node.
  */
 export function registerBrushworkPortableGpuRunnerFactory(
   factory: BrushworkPortableGpuRunnerFactory | null,
@@ -213,7 +212,8 @@ function findHoldInScene(
   for (const [id, hold] of Object.entries(holds)) {
     if (!hold || typeof hold !== 'object') continue;
     if (id === entityId) return { hold, parentSize };
-    const localSize = typeof hold.size === 'number' && Number.isFinite(hold.size) && hold.size > 0 ? hold.size : 1;
+    const localSize =
+      typeof hold.size === 'number' && Number.isFinite(hold.size) && hold.size > 0 ? hold.size : 1;
     const nested = findHoldInScene(
       hold.children as Record<string, BookHold> | undefined,
       entityId,
@@ -269,7 +269,8 @@ export function buildPreviewPatchForControl(
       const baseSize = typeof authored?.size === 'number' && authored.size > 0 ? authored.size : 1;
       prev.scaleMul = value / baseSize;
     } else if (field === 'depth' && typeof value === 'number' && Number.isFinite(value)) {
-      const baseDepth = typeof authored?.depth === 'number' && Number.isFinite(authored.depth) ? authored.depth : 0;
+      const baseDepth =
+        typeof authored?.depth === 'number' && Number.isFinite(authored.depth) ? authored.depth : 0;
       prev.depthOffset = value - baseDepth;
     } else if (field === 'visible' && typeof value === 'boolean') {
       prev.visible = value;
@@ -292,295 +293,339 @@ export function buildPreviewPatchForControl(
   return null;
 }
 
-export interface PortableBrushworkStageHostOptions {
+export interface PortableBrushworkDrawFrameArgs {
+  timeSecs: number;
+  dtSecs: number;
+  widthCss: number;
+  heightCss: number;
+  dpr: number;
+  sceneIndex: number;
+  sceneName?: string;
+  playing: boolean;
+  calm: boolean;
+  /** When true (initial build, scene snap while paused, or seek), settles directly onto `sceneIndex` via `stepBetween(i, i, 1)`. */
+  snapToScene?: boolean;
+}
+
+export interface PortableBrushworkRenderer {
+  isReady(): boolean;
+  getBackend(): 'webgpu' | 'webgl2' | null;
+  getCanvas(): HTMLCanvasElement | null;
+  getDotCount(): number;
+  loadBook(book: BookDocument, sceneIndex: number): boolean;
+  drawFrame(args: PortableBrushworkDrawFrameArgs): number;
+  readNormRects(): Record<string, Box>;
+  pickEntity(xCss: number, yCss: number, dpr: number): string | null;
+  setBaseLookOverrides(look: Record<string, unknown> | null): void;
+  setHighlight(entityIds: readonly string[] | null, mode?: 'dim' | 'isolate'): void;
+  previewControl(book: BookDocument, sceneIndex: number, controlId: string, value: unknown, targetEntityId?: string): boolean;
+  clearPreviewControl(controlId?: string, targetEntityId?: string): void;
+  clearAllPreviews(): void;
+  capturePngDataUrl(args: PortableBrushworkDrawFrameArgs): string | null;
+  dispose(): void;
+}
+
+export interface CreatePortableBrushworkRendererOptions {
+  createFreshCanvas: () => HTMLCanvasElement;
   passes: readonly unknown[];
   runnerFactory: BrushworkPortableGpuRunnerFactory;
   maxInstances?: number;
   assets?: ReadonlyMap<string, Uint8Array> | Record<string, Uint8Array>;
-  onLiveRects?: (rects: Record<string, Box>) => void;
-  shouldMeasureLiveRects?: () => boolean;
+  onReady?: () => void;
   onFatalError?: (message: string) => void;
 }
 
 /**
- * Authoritative Studio `StageHost` backed directly by `WasmBrushworkEngine` (`pkg-brushwork`) and
- * `PortableGpu` (`WebGPU` preferred, `WebGL2` fallback).
+ * Focused, single-purpose Rust WASM + PortableGpu (`WebGPU` / `WebGL2`) render backend.
+ * Plugs directly into `createMainStageHost` so Studio keeps ONE `StageHost`, ONE state machine,
+ * and ONE fact emitter across both native GPU and `brushwork-js` fallback books.
  */
-export function createPortableBrushworkStageHost(
-  canvas: HTMLCanvasElement,
-  options: PortableBrushworkStageHostOptions,
-): StageHost {
-  const listeners = new Set<(fact: RendererFact) => void>();
-  const emit = (fact: RendererFact) => {
-    for (const l of listeners) l(fact);
-  };
-
+export function createPortableBrushworkRenderer(
+  options: CreatePortableBrushworkRendererOptions,
+): PortableBrushworkRenderer {
   let disposed = false;
-  let runner: BrushworkPortableGpuRunner | null = null;
+  let session: BrushworkPortableGpuSession | null = null;
   let engine: WasmBrushworkEngine | null = null;
-  let book: BookDocument | null = null;
-  let sceneIndex = 0;
-  let widthCss = Math.max(1, canvas.clientWidth || 640);
-  let heightCss = Math.max(1, canvas.clientHeight || 480);
-  let dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  let playing = true;
-  let simTime = 0;
-  let lastWallMs: number | null = null;
-  let rafId: number | null = null;
-  let pendingRender = false;
+  let entityIds: string[] = [];
+  let pointerCleanup: (() => void) | null = null;
+  let lastSceneIndex = 0;
+
+  let baseLookOverrides: Record<string, unknown> = {};
+  let previewLook: Record<string, unknown> = {};
+  let previewEntities: Record<string, BrushworkEntityPreviewPatch> = {};
+  let highlightIds: readonly string[] | null = null;
+  let highlightMode: 'dim' | 'isolate' = 'dim';
 
   const frameUniformBytes = new Uint8Array(16);
   const frameUniformView = new Float32Array(frameUniformBytes.buffer);
 
-  let previewLook: Record<string, unknown> = {};
-  let previewEntities: Record<string, BrushworkEntityPreviewPatch> = {};
-  let initPromise: Promise<void> | null = null;
-
-  const activeSceneName = (): string | undefined => {
-    const sc = book?.scenes?.[sceneIndex];
-    return typeof sc?.name === 'string' && sc.name.length > 0 ? sc.name : undefined;
+  const wirePointerListeners = (canvas: HTMLCanvasElement) => {
+    const toNorm = (ev: PointerEvent): [number, number] => {
+      const rect = canvas.getBoundingClientRect?.();
+      const w = rect?.width || canvas.clientWidth || canvas.width || 1;
+      const h = rect?.height || canvas.clientHeight || canvas.height || 1;
+      const x = ((ev.clientX - (rect?.left ?? 0)) / w);
+      const y = ((ev.clientY - (rect?.top ?? 0)) / h);
+      return [Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y))];
+    };
+    const onMove = (ev: PointerEvent) => {
+      const [x, y] = toNorm(ev);
+      engine?.setPointer(x, y, true, ev.buttons !== 0);
+    };
+    const onDown = (ev: PointerEvent) => {
+      const [x, y] = toNorm(ev);
+      engine?.setPointer(x, y, true, true);
+    };
+    const onUp = (ev: PointerEvent) => {
+      const [x, y] = toNorm(ev);
+      engine?.setPointer(x, y, true, false);
+    };
+    const onLeave = () => {
+      engine?.setPointer(0.5, 0.5, false, false);
+    };
+    canvas.addEventListener('pointermove', onMove as EventListener);
+    canvas.addEventListener('pointerdown', onDown as EventListener);
+    canvas.addEventListener('pointerup', onUp as EventListener);
+    canvas.addEventListener('pointerleave', onLeave as EventListener);
+    return () => {
+      canvas.removeEventListener('pointermove', onMove as EventListener);
+      canvas.removeEventListener('pointerdown', onDown as EventListener);
+      canvas.removeEventListener('pointerup', onUp as EventListener);
+      canvas.removeEventListener('pointerleave', onLeave as EventListener);
+    };
   };
 
-  const readEngineNormRects = (): Record<string, Box> => {
-    if (!engine) return {};
-    const w = Math.max(1, canvas.width || Math.round(widthCss * dpr));
-    const h = Math.max(1, canvas.height || Math.round(heightCss * dpr));
-    try {
-      const raw = JSON.parse(engine.entityBoundsJson()) as Array<{
-        id: string;
-        visible: boolean;
-        minX: number;
-        minY: number;
-        maxX: number;
-        maxY: number;
-      }>;
-      const rects: Record<string, Box> = {};
-      for (const b of raw) {
-        if (!b.visible || !b.id) continue;
-        const x0 = Math.max(0, Math.min(1, b.minX / w));
-        const y0 = Math.max(0, Math.min(1, b.minY / h));
-        const x1 = Math.max(x0, Math.min(1, b.maxX / w));
-        const y1 = Math.max(y0, Math.min(1, b.maxY / h));
-        rects[b.id] = {
-          x: x0,
-          y: y0,
-          width: Math.max(0.01, x1 - x0),
-          height: Math.max(0.01, y1 - y0),
-        };
-      }
-      return rects;
-    } catch {
-      return {};
-    }
-  };
-
-  const emitBookLoaded = () => {
-    if (!book || !engine) return;
-    const { entities, rects: authoredRects, palette } = extractEntitiesForScene(book, sceneIndex, () => null);
-    const liveRects = readEngineNormRects();
-    const mergedRects: Record<string, Box> = { ...authoredRects, ...liveRects };
-    const entitiesWithRects = entities.map((e) => ({ ...e, normRect: mergedRects[e.id] ?? e.normRect }));
-    emit({
-      kind: 'bookLoaded',
-      sceneIndex,
-      entities: entitiesWithRects,
-      rects: mergedRects,
-      palette,
-      dotCount: engine.totalDots(),
-    });
-  };
-
-  const emitRectsUpdated = () => {
-    if (!book || !engine) return;
-    const { rects: authoredRects } = extractEntitiesForScene(book, sceneIndex, () => null);
-    const mergedRects: Record<string, Box> = { ...authoredRects, ...readEngineNormRects() };
-    emit({ kind: 'rectsUpdated', rects: mergedRects });
-  };
-
-  const publishLiveBounds = () => {
-    if (!engine || !options.onLiveRects || !options.shouldMeasureLiveRects?.()) return;
-    options.onLiveRects(readEngineNormRects());
-  };
-
-  const drawFrame = (dtSecs: number) => {
-    if (disposed || !runner || !engine) return;
-    const w = Math.max(1, Math.round(widthCss * dpr));
-    const h = Math.max(1, Math.round(heightCss * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-    const count = engine.step(simTime, dtSecs, w, h, activeSceneName(), undefined, !playing);
-    frameUniformView[0] = w;
-    frameUniformView[1] = h;
-    frameUniformView[2] = simTime;
-    frameUniformView[3] = dtSecs;
-    runner.draw(w, h, {
-      frameUniformBytes,
-      paramsUniformBytes: viewBrushworkParams(engine),
-      instanceBytes: viewBrushworkInstances(engine, count),
-      instanceCount: count,
-    });
-    publishLiveBounds();
-  };
-
-  const scheduleFrame = () => {
-    if (disposed || rafId !== null || typeof requestAnimationFrame === 'undefined') return;
-    rafId = requestAnimationFrame((nowMs) => {
-      rafId = null;
-      if (disposed) return;
-      const dt =
-        lastWallMs === null
-          ? 1 / 60
-          : Math.min(0.1, Math.max(0, (nowMs - lastWallMs) / 1000));
-      lastWallMs = nowMs;
-      const stepDt = playing ? dt : 0;
-      if (playing) {
-        simTime += stepDt;
-      }
-      if (playing || pendingRender) {
-        pendingRender = false;
-        drawFrame(stepDt);
-      }
-      if (playing) {
-        scheduleFrame();
-      }
-    });
-  };
-
-  const rebuildEngine = (nextBook: BookDocument) => {
-    book = nextBook;
-    const scenesLen = Array.isArray(nextBook.scenes) ? nextBook.scenes.length : 0;
-    sceneIndex = scenesLen > 0 ? Math.max(0, Math.min(sceneIndex, scenesLen - 1)) : 0;
-    previewLook = {};
-    previewEntities = {};
-    if (!isBrushworkWasmReady()) return;
-    try {
-      const nextEngine = createBrushworkWasmEngine(
-        nextBook as unknown as Record<string, unknown>,
-        options.assets,
-        options.maxInstances ?? cachedMaxInstances,
-      );
-      engine?.free();
-      engine = nextEngine;
-      pendingRender = true;
-      if (runner) {
-        drawFrame(0);
-        emitBookLoaded();
-        scheduleFrame();
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      options.onFatalError?.(msg);
-      emit({
-        kind: 'loadFailed',
-        message: msg,
-      });
-    }
-  };
-
-  const ensureInitialized = () => {
-    if (initPromise || disposed) return;
-    initPromise = (async () => {
-      try {
-        await loadBrushworkWasm();
-        if (disposed) return;
-        const created = await options.runnerFactory(canvas, options.passes);
-        if (disposed) {
-          created?.dispose();
-          return;
-        }
-        if (!created) {
-          const msg = 'Unable to open WebGPU or WebGL2 PortableGpu runner for Brushwork.';
-          options.onFatalError?.(msg);
-          emit({ kind: 'loadFailed', message: msg });
-          return;
-        }
-        runner = created;
-        if (book && !engine) {
-          rebuildEngine(book);
-        } else if (engine) {
-          drawFrame(0);
-          emitBookLoaded();
-          scheduleFrame();
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        options.onFatalError?.(msg);
-        emit({ kind: 'loadFailed', message: msg });
-      }
-    })();
-  };
-
-  const applyCurrentPreview = (patch: BrushworkPreviewPatch): boolean => {
+  const syncCompositePatch = (): boolean => {
     if (!engine) return false;
+    const mergedLook: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(baseLookOverrides)) {
+      if (NATIVE_PREVIEW_STYLE_KNOBS.has(k) && v !== undefined) mergedLook[k] = v;
+    }
+    for (const [k, v] of Object.entries(previewLook)) {
+      if (NATIVE_PREVIEW_STYLE_KNOBS.has(k) && v !== undefined) mergedLook[k] = v;
+    }
+
+    const mergedEntities: Record<string, BrushworkEntityPreviewPatch> = {};
+    for (const [id, patch] of Object.entries(previewEntities)) {
+      mergedEntities[id] = { ...patch };
+    }
+    if (highlightIds && highlightIds.length > 0) {
+      const hlSet = new Set(highlightIds);
+      for (const id of entityIds) {
+        if (hlSet.has(id)) continue;
+        const cur = mergedEntities[id] ?? {};
+        if (highlightMode === 'isolate') {
+          cur.visible = false;
+        } else {
+          cur.alphaMul = (cur.alphaMul ?? 1) * 0.16;
+        }
+        mergedEntities[id] = cur;
+      }
+    }
+
+    const hasLook = Object.keys(mergedLook).length > 0;
+    const hasEntities = Object.keys(mergedEntities).length > 0;
+    if (!hasLook && !hasEntities) {
+      clearBrushworkPreviewPatch(engine);
+      return true;
+    }
     try {
-      applyBrushworkPreviewPatch(engine, patch);
-      if (patch.look && typeof patch.look === 'object') {
-        previewLook = { ...patch.look };
-      } else if (patch.look === null) {
-        previewLook = {};
-      }
-      if (patch.entities && typeof patch.entities === 'object') {
-        previewEntities = { ...(patch.entities as Record<string, BrushworkEntityPreviewPatch>) };
-      } else if (patch.entities === null) {
-        previewEntities = {};
-      }
-      pendingRender = true;
-      drawFrame(0);
-      emitRectsUpdated();
+      applyBrushworkPreviewPatch(engine, {
+        look: hasLook ? mergedLook : null,
+        entities: mergedEntities,
+        replace: true,
+      });
       return true;
     } catch {
       return false;
     }
   };
 
-  const authoring: AuthoringHost = {
-    setControl(controlId, value) {
-      if (controlId === 'render.scene') {
-        const scenes = book?.scenes ?? [];
-        if (typeof value === 'number' && Number.isFinite(value)) {
-          sceneIndex = Math.max(0, Math.min(Math.round(value), Math.max(0, scenes.length - 1)));
-        } else if (typeof value === 'string') {
-          const idx = scenes.findIndex((s) => s.name === value);
-          if (idx >= 0) sceneIndex = idx;
-        }
-        pendingRender = true;
-        drawFrame(0);
-        emitRectsUpdated();
+  // Async bootstrap: warm WASM and open WebGPU (or fresh-canvas WebGL2) session.
+  void (async () => {
+    try {
+      await loadBrushworkWasm();
+      if (disposed) return;
+      const created = await options.runnerFactory(options.createFreshCanvas, options.passes, {
+        onContextLost: () => {
+          if (!disposed) options.onFatalError?.('GPU context lost on Brushwork PortableGpu surface');
+        },
+      });
+      if (disposed) {
+        created?.dispose();
+        created?.canvas.remove();
+        return;
+      }
+      if (!created) {
+        options.onFatalError?.('Unable to open WebGPU or WebGL2 PortableGpu session for Brushwork.');
+        return;
+      }
+      session = created;
+      pointerCleanup = wirePointerListeners(created.canvas);
+      options.onReady?.();
+    } catch (err) {
+      if (!disposed) {
+        options.onFatalError?.(err instanceof Error ? err.message : String(err));
+      }
+    }
+  })();
+
+  const drawFrame = (args: PortableBrushworkDrawFrameArgs): number => {
+    if (disposed || !session || !engine) return 0;
+    const canvas = session.canvas;
+    const w = Math.max(1, Math.round(args.widthCss * args.dpr));
+    const h = Math.max(1, Math.round(args.heightCss * args.dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const mustSnap = Boolean(args.snapToScene) || !args.playing || args.calm || args.dtSecs <= 0;
+    const count = mustSnap
+      ? engine.stepBetween(
+          args.timeSecs,
+          0,
+          w,
+          h,
+          args.sceneIndex,
+          args.sceneIndex,
+          1.0,
+          args.calm || !args.playing,
+        )
+      : engine.step(args.timeSecs, args.dtSecs, w, h, args.sceneName, undefined, false);
+    lastSceneIndex = args.sceneIndex;
+    frameUniformView[0] = w;
+    frameUniformView[1] = h;
+    frameUniformView[2] = args.timeSecs;
+    frameUniformView[3] = mustSnap ? 0 : args.dtSecs;
+    try {
+      session.draw(w, h, {
+        frameUniformBytes,
+        paramsUniformBytes: viewBrushworkParams(engine),
+        instanceBytes: viewBrushworkInstances(engine, count),
+        instanceCount: count,
+      });
+      return count;
+    } catch (err) {
+      options.onFatalError?.(err instanceof Error ? err.message : String(err));
+      return 0;
+    }
+  };
+
+  return {
+    isReady() {
+      return !disposed && session !== null && engine !== null;
+    },
+    getBackend() {
+      return session?.backend ?? null;
+    },
+    getCanvas() {
+      return session?.canvas ?? null;
+    },
+    getDotCount() {
+      return engine ? engine.totalDots() : 0;
+    },
+    loadBook(nextBook, sceneIndex) {
+      if (disposed || !isBrushworkWasmReady()) return false;
+      try {
+        const nextEngine = createBrushworkWasmEngine(
+          nextBook as unknown as Record<string, unknown>,
+          options.assets,
+          options.maxInstances ?? cachedMaxInstances,
+        );
+        engine?.free();
+        engine = nextEngine;
+        entityIds = JSON.parse(engine.entityIdsJson()) as string[];
+        previewLook = {};
+        previewEntities = {};
+        lastSceneIndex = Math.max(0, sceneIndex);
+        // Settle immediately onto `sceneIndex` so rebuilds in scene > 0 NEVER flash scene 0!
+        const canvas = session?.canvas;
+        const w = Math.max(1, canvas?.width || 640);
+        const h = Math.max(1, canvas?.height || 480);
+        engine.stepBetween(0, 0, w, h, lastSceneIndex, lastSceneIndex, 1.0, true);
+        syncCompositePatch();
+        return true;
+      } catch (err) {
+        options.onFatalError?.(err instanceof Error ? err.message : String(err));
+        return false;
       }
     },
-    previewControl(controlId, value, targetEntityId) {
+    drawFrame,
+    readNormRects() {
+      if (!engine || !session) return {};
+      const w = Math.max(1, session.canvas.width || 640);
+      const h = Math.max(1, session.canvas.height || 480);
+      try {
+        const raw = JSON.parse(engine.entityBoundsJson()) as Array<{
+          id: string;
+          visible: boolean;
+          minX: number;
+          minY: number;
+          maxX: number;
+          maxY: number;
+        }>;
+        const rects: Record<string, Box> = {};
+        for (const b of raw) {
+          if (!b.visible || !b.id) continue;
+          const x0 = Math.max(0, Math.min(1, b.minX / w));
+          const y0 = Math.max(0, Math.min(1, b.minY / h));
+          const x1 = Math.max(x0, Math.min(1, b.maxX / w));
+          const y1 = Math.max(y0, Math.min(1, b.maxY / h));
+          rects[b.id] = {
+            x: x0,
+            y: y0,
+            width: Math.max(0.01, x1 - x0),
+            height: Math.max(0.01, y1 - y0),
+          };
+        }
+        return rects;
+      } catch {
+        return {};
+      }
+    },
+    pickEntity(xCss, yCss, dpr) {
+      if (!engine) return null;
+      return engine.pickEntity(xCss * dpr, yCss * dpr, 6 * dpr) ?? null;
+    },
+    setBaseLookOverrides(look) {
+      baseLookOverrides = look ? { ...look } : {};
+      syncCompositePatch();
+    },
+    setHighlight(ids, mode = 'dim') {
+      highlightIds = ids && ids.length > 0 ? [...ids] : null;
+      highlightMode = mode;
+      syncCompositePatch();
+    },
+    previewControl(book, sceneIndex, controlId, value, targetEntityId) {
+      if (!engine) return false;
       const patch = buildPreviewPatchForControl(
         book,
         sceneIndex,
         controlId,
         value,
-        targetEntityId ?? undefined,
+        targetEntityId,
         previewLook,
         previewEntities,
       );
       if (!patch) return false;
-      return applyCurrentPreview(patch);
+      if (patch.look && typeof patch.look === 'object') {
+        previewLook = { ...patch.look };
+      }
+      if (patch.entities && typeof patch.entities === 'object') {
+        previewEntities = { ...(patch.entities as Record<string, BrushworkEntityPreviewPatch>) };
+      }
+      return syncCompositePatch();
     },
     clearPreviewControl(controlId, targetEntityId) {
       if (!engine) return;
       if (!controlId) {
         previewLook = {};
         previewEntities = {};
-        clearBrushworkPreviewPatch(engine);
-        pendingRender = true;
-        drawFrame(0);
-        emitRectsUpdated();
+        syncCompositePatch();
         return;
       }
       if (controlId.startsWith('style.')) {
-        const key = controlId.slice('style.'.length);
-        delete previewLook[key];
-        applyCurrentPreview({
-          look: Object.keys(previewLook).length > 0 ? previewLook : null,
-          replace: false,
-        });
+        delete previewLook[controlId.slice('style.'.length)];
       } else if (controlId.startsWith('entity.') && targetEntityId) {
         const field = controlId.slice('entity.'.length);
         const cur = { ...(previewEntities[targetEntityId] ?? {}) };
@@ -597,144 +642,24 @@ export function createPortableBrushworkStageHost(
         else if (field === 'dots') delete cur.dots;
         else {
           delete previewEntities[targetEntityId];
-          applyCurrentPreview({ entities: previewEntities, replace: true });
+          syncCompositePatch();
           return;
         }
-        if (Object.keys(cur).length === 0) {
-          delete previewEntities[targetEntityId];
-        } else {
-          previewEntities[targetEntityId] = cur;
-        }
-        applyCurrentPreview({
-          entities: previewEntities,
-          replace: true,
-        });
+        if (Object.keys(cur).length === 0) delete previewEntities[targetEntityId];
+        else previewEntities[targetEntityId] = cur;
       }
+      syncCompositePatch();
     },
-    pickEntity(xCss: number, yCss: number) {
-      if (!engine) return null;
-      return engine.pickEntity(xCss * dpr, yCss * dpr, 6 * dpr) ?? null;
+    clearAllPreviews() {
+      previewLook = {};
+      previewEntities = {};
+      syncCompositePatch();
     },
-    getBackend() {
-      return runner?.backend ?? null;
-    },
-  } as AuthoringHost;
-
-  ensureInitialized();
-
-  return {
-    send(command: RendererCommand) {
-      if (disposed) return;
-      switch (command.kind) {
-        case 'mount':
-        case 'resize':
-          widthCss = Math.max(1, command.width);
-          heightCss = Math.max(1, command.height);
-          if (typeof command.dpr === 'number' && Number.isFinite(command.dpr) && command.dpr > 0) {
-            dpr = command.dpr;
-          }
-          pendingRender = true;
-          drawFrame(0);
-          break;
-        case 'setBook':
-          if (command.book && typeof command.book === 'object') {
-            if (typeof command.sceneIndex === 'number' && Number.isFinite(command.sceneIndex)) {
-              sceneIndex = Math.max(0, Math.round(command.sceneIndex));
-            }
-            rebuildEngine(command.book as BookDocument);
-          }
-          break;
-        case 'applyPayload':
-          if (command.payload && typeof command.payload === 'object') {
-            rebuildEngine(command.payload as BookDocument);
-          }
-          break;
-        case 'setScene':
-        case 'goToScene':
-          sceneIndex = Math.max(0, Math.round(command.sceneIndex));
-          pendingRender = true;
-          drawFrame(0);
-          emitRectsUpdated();
-          break;
-        case 'setPlaying':
-          playing = command.playing;
-          if (playing) {
-            lastWallMs = null;
-            scheduleFrame();
-          } else {
-            drawFrame(0);
-          }
-          break;
-        case 'setCalm':
-          playing = !command.calm;
-          if (playing) {
-            lastWallMs = null;
-            scheduleFrame();
-          } else {
-            drawFrame(0);
-          }
-          break;
-        case 'setMode':
-          playing = command.mode === 'preview';
-          if (playing) {
-            lastWallMs = null;
-            scheduleFrame();
-          } else {
-            drawFrame(0);
-          }
-          break;
-        case 'setLookOverrides':
-          if (command.overrides && typeof command.overrides === 'object') {
-            applyCurrentPreview({ look: command.overrides, replace: false });
-          } else {
-            applyCurrentPreview({ look: null, replace: false });
-          }
-          break;
-        case 'resetSim':
-          simTime = 0;
-          lastWallMs = null;
-          if (book) rebuildEngine(book);
-          break;
-        case 'seek':
-          if (typeof command.timeSeconds === 'number' && Number.isFinite(command.timeSeconds)) {
-            simTime = Math.max(0, command.timeSeconds);
-            pendingRender = true;
-            drawFrame(0);
-          }
-          break;
-        case 'applyControl':
-          if (command.control.kind === 'scene') {
-            const targetName = command.control.id;
-            const idx = (book?.scenes ?? []).findIndex((s) => s.name === targetName);
-            if (idx >= 0) {
-              sceneIndex = idx;
-              pendingRender = true;
-              drawFrame(0);
-              emitRectsUpdated();
-            }
-          }
-          break;
-        default:
-          break;
-      }
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    async captureFrame(opts): Promise<CapturedFrameResult | null> {
-      if (typeof opts?.time === 'number' && Number.isFinite(opts.time)) {
-        simTime = Math.max(0, opts.time);
-      }
-      drawFrame(0);
-      if (canvas.width === 0 || canvas.height === 0) return null;
+    capturePngDataUrl(args) {
+      if (disposed || !session || !engine) return null;
+      drawFrame({ ...args, snapToScene: true });
       try {
-        return {
-          dataUrl: canvas.toDataURL('image/png'),
-          width: canvas.width,
-          height: canvas.height,
-          format: 'png',
-        };
+        return session.canvas.toDataURL('image/png');
       } catch {
         return null;
       }
@@ -742,16 +667,14 @@ export function createPortableBrushworkStageHost(
     dispose() {
       if (disposed) return;
       disposed = true;
-      if (rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      runner?.dispose();
-      runner = null;
+      pointerCleanup?.();
+      pointerCleanup = null;
+      const canvas = session?.canvas ?? null;
+      session?.dispose();
+      session = null;
+      canvas?.remove();
       engine?.free();
       engine = null;
-      listeners.clear();
     },
-    authoring,
   };
 }

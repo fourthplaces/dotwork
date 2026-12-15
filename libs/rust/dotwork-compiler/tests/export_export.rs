@@ -1053,4 +1053,35 @@ fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities()
     )
     .expect("image-only backplate book exports with honest brushwork-js capability");
     assert_eq!(plane_packed.bundle.capabilities, Some(json!(["brushwork-js"])));
+
+    // 4. Missing/corrupt DWPT painting references MUST still fail export even when a JS-only
+    //    procedural shape (`earth`) is also present in the same book!
+    let mixed_missing_dwpt: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
+        "name": "Mixed Missing DWPT",
+        "paintings": {
+            "missing_hero": { "format": "dwpt/v1", "asset": "sha256:deadbeef" }
+        },
+        "entities": {
+            "globe": {
+                "forms": { "main": { "painting": { "shape": "earth", "dots": 32 } } }
+            },
+            "hero": {
+                "forms": { "main": { "painting": "missing_hero" } }
+            }
+        },
+        "scenes": [
+            { "name": "Dawn", "holds": { "globe": { "at": [-0.3, 0.0], "size": 0.4 }, "hero": { "at": [0.3, 0.0], "size": 0.4 } } }
+        ]
+    }))
+    .unwrap();
+    let dwpt_err = dotwork_compiler::export::build::bundle_for_book(
+        &mixed_missing_dwpt,
+        "mixed-missing-dwpt",
+        &BuildOptions::default(),
+    )
+    .expect_err("missing DWPT reference must fail export even alongside JS-only shapes");
+    assert!(
+        dwpt_err.to_string().contains("dwpt") || dwpt_err.to_string().contains("DWPT") || dwpt_err.to_string().contains("painting"),
+        "expected explicit DWPT refusal, got: {dwpt_err}"
+    );
 }

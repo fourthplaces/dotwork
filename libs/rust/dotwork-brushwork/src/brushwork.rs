@@ -219,6 +219,8 @@ struct SceneHold {
     at_y: f32,
     size: f32,
     depth: f32,
+    /// True when the hold authored an explicit `depth:` (independent of parent `depth_offset`).
+    has_explicit_depth: bool,
     alpha: f32,
     follows: [u16; MAX_THREAD_FOLLOWS],
     follows_len: u8,
@@ -310,6 +312,11 @@ pub struct BrushworkEngine {
     scratch_hold_b: Vec<Option<usize>>,
     scratch_ordered: Vec<usize>,
     scratch_eff_depth: Vec<f32>,
+    scratch_eff_delta_depth: Vec<f32>,
+    scratch_eff_delta_at: Vec<[f32; 2]>,
+    scratch_eff_hidden: Vec<bool>,
+    scratch_eff_alpha_mul: Vec<f32>,
+    scratch_eff_scale_mul: Vec<f32>,
     scratch_demand: Vec<usize>,
     scratch_quota: Vec<usize>,
     scratch_live_pos: Vec<[f32; 3]>,
@@ -317,6 +324,10 @@ pub struct BrushworkEngine {
 
     /// Immutable authored baseline look captured at load time for instant `clear_preview_patch`.
     authored_look: looks::BaseBookLook,
+    /// Raw authored `book.look` JSON map so preview overlays merge identically to `.pc` commit.
+    authored_look_raw: serde_json::Map<String, serde_json::Value>,
+    /// Authored root `transparent` flag so preview look merges preserve alpha transparency.
+    authored_transparent: bool,
     /// Optional declarative `PaintStyle` uniform tail (`params_f32[8..24]`).
     paint_style_params: [f32; 16],
     /// Resolved depth attenuation `[darker, smaller, dark_from, dark_over]` (`params_f32[3..7]`).
@@ -699,8 +710,9 @@ impl BrushworkEngine {
             }
         }
 
-        // Pre-compute post-motion effective depth & live world position per entity (zero alloc)
-        // so painter's sort respects animated depth offsets and live 3D `Thread`s follow moving anchors!
+        // Pre-compute post-motion effective ancestor + own transform ONCE per entity (zero alloc)
+        // BEFORE painter's sort, live 3D `Thread` anchor lookup, visible-dot quota budgeting, and emission!
+        let max_hops = self.entities.len().max(1);
         for &e_idx in &self.scratch_ordered {
             let ha = self.scratch_hold_a[e_idx].map(|i| holds_a[i]);
             let hb = self.scratch_hold_b[e_idx].map(|i| holds_b[i]);
@@ -714,6 +726,63 @@ impl BrushworkEngine {
                 (None, Some(b)) => (b.at_x, b.at_y, b.depth),
                 (None, None) => (0.0, 0.0, 0.0),
             };
+            let (mut eff_x, mut eff_y, mut eff_d) = (base_x, base_y, base_d);
+            let mut eff_scale = 1.0_f32;
+            let mut eff_alpha_mul = 1.0_f32;
+            let mut eff_hidden = false;
+
+            let active_hold = hb.or(ha);
+            let mut inherits_parent_depth = active_hold.is_some_and(|h| !h.has_explicit_depth);
+            if let Some(mut pid) = active_hold.and_then(|h| h.parent_entity_idx) {
+                let active_scene_holds = if hb.is_some() { holds_b } else { holds_a };
+                let mut hops = 0usize;
+                while hops < max_hops {
+                    hops += 1;
+                    let pov = self.entity_overrides[pid];
+                    let ph_opt = active_scene_holds.iter().find(|h| h.entity_idx == pid);
+                    if pov.active {
+                        if pov.visible == Some(false) {
+                            eff_hidden = true;
+                        }
+                        if let Some(ph) = ph_opt {
+                            eff_x = ph.at_x + pov.offset_x + (eff_x - ph.at_x) * pov.scale_mul;
+                            eff_y = ph.at_y + pov.offset_y + (eff_y - ph.at_y) * pov.scale_mul;
+                        } else {
+                            eff_x += pov.offset_x;
+                            eff_y += pov.offset_y;
+                        }
+                        eff_scale *= pov.scale_mul;
+                        if inherits_parent_depth {
+                            eff_d += pov.depth_offset;
+                        }
+                        eff_alpha_mul *= pov.alpha_mul;
+                    }
+                    if let Some(ph) = ph_opt {
+                        if ph.has_explicit_depth {
+                            inherits_parent_depth = false;
+                        }
+                        match ph.parent_entity_idx {
+                            Some(next_pid) if next_pid != pid => pid = next_pid,
+                            _ => break,
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            let ov = self.entity_overrides[e_idx];
+            if ov.active {
+                if ov.visible == Some(false) {
+                    eff_hidden = true;
+                }
+                eff_scale *= ov.scale_mul;
+                eff_alpha_mul *= ov.alpha_mul;
+                eff_x += ov.offset_x;
+                eff_y += ov.offset_y;
+                eff_d += ov.depth_offset;
+            }
+
             let sw = match (ha, hb) {
                 (Some(a), Some(b)) if a.is_moving() || b.is_moving() => {
                     let (sa, sb) = (a.swayed(moment), b.swayed(moment));
@@ -722,19 +791,22 @@ impl BrushworkEngine {
                 (Some(h), None) | (None, Some(h)) if h.is_moving() => h.swayed(moment),
                 _ => [0.0; 3],
             };
-            let ov = self.entity_overrides[e_idx];
-            let lx = base_x + sw[0] + if ov.active { ov.offset_x } else { 0.0 };
-            let ly = base_y + sw[1] + if ov.active { ov.offset_y } else { 0.0 };
-            let ld = base_d + sw[2] + if ov.active { ov.depth_offset } else { 0.0 };
-            self.scratch_eff_depth[e_idx] = ld;
-            self.scratch_live_pos[e_idx] = [lx, ly, ld];
+            self.scratch_eff_delta_at[e_idx] = [eff_x - base_x, eff_y - base_y];
+            self.scratch_eff_delta_depth[e_idx] = eff_d - base_d;
+            self.scratch_eff_depth[e_idx] = eff_d + sw[2];
+            self.scratch_eff_scale_mul[e_idx] = eff_scale;
+            self.scratch_eff_alpha_mul[e_idx] = eff_alpha_mul;
+            self.scratch_eff_hidden[e_idx] = eff_hidden;
+            self.scratch_live_pos[e_idx] = [eff_x + sw[0], eff_y + sw[1], eff_d + sw[2]];
         }
 
-        // Post-motion painter's sort over active union of holds (zero allocations).
+        // Post-motion painter's sort over active union of holds (strictly zero heap allocations:
+        // total deterministic tie-breaker on `(eff_depth, order, entity_idx)` makes `sort_unstable_by`
+        // 100% deterministic AND guaranteed O(1) stack / 0 heap allocs for any entity count).
         let hold_a_ref = &self.scratch_hold_a;
         let hold_b_ref = &self.scratch_hold_b;
         let eff_depth_ref = &self.scratch_eff_depth;
-        self.scratch_ordered.sort_by(|&ea, &eb| {
+        self.scratch_ordered.sort_unstable_by(|&ea, &eb| {
             let ha = hold_a_ref[ea]
                 .map(|i| holds_a[i])
                 .or_else(|| hold_b_ref[ea].map(|i| holds_b[i]));
@@ -843,7 +915,7 @@ impl BrushworkEngine {
                 (None, None) => 0.0,
             };
             let ov = self.entity_overrides[e_idx];
-            if ov.active && ov.visible == Some(false) {
+            if self.scratch_eff_hidden[e_idx] {
                 continue;
             }
             let effective_vis_alpha = if ov.active && ov.visible == Some(true) && vis_alpha <= 0.008 {
@@ -851,8 +923,8 @@ impl BrushworkEngine {
             } else {
                 vis_alpha
             };
-            let ov_alpha = if ov.active { ov.alpha_mul } else { 1.0 };
-            if effective_vis_alpha * ov_alpha <= 0.008 {
+            let ov_alpha = self.scratch_eff_alpha_mul[e_idx];
+            if (effective_vis_alpha * ov_alpha).clamp(0.0, 1.0) <= 0.008 {
                 continue;
             }
             let ov_dots = if ov.active { ov.dots_override } else { None };
@@ -1076,53 +1148,22 @@ impl BrushworkEngine {
                 presence *= tr.dim(morph_arc);
             }
 
-            // Propagate ancestor `entity_overrides` (parent drag/scale/alpha) into nested children,
-            // scaling child offsets around the parent's authored position before applying own overrides.
+            // Apply precomputed ancestor + own overrides (already shared with painter sort,
+            // live thread anchors, and visible-dot quota budgeting).
             let active_hold = hb.or(ha);
-            if let Some(mut pid) = active_hold.and_then(|h| h.parent_entity_idx) {
-                let active_scene_holds = if hb.is_some() { holds_b } else { holds_a };
-                let mut hops = 0usize;
-                while hops < 8 {
-                    hops += 1;
-                    let pov = self.entity_overrides[pid];
-                    if pov.active {
-                        if pov.visible == Some(false) {
-                            presence = 0.0;
-                        }
-                        if let Some(ph) = active_scene_holds.iter().find(|h| h.entity_idx == pid) {
-                            at_x = ph.at_x + pov.offset_x + (at_x - ph.at_x) * pov.scale_mul;
-                            at_y = ph.at_y + pov.offset_y + (at_y - ph.at_y) * pov.scale_mul;
-                        } else {
-                            at_x += pov.offset_x;
-                            at_y += pov.offset_y;
-                        }
-                        size *= pov.scale_mul;
-                        depth += pov.depth_offset;
-                        presence = (presence * pov.alpha_mul).clamp(0.0, 1.0);
-                    }
-                    match active_scene_holds
-                        .iter()
-                        .find(|h| h.entity_idx == pid)
-                        .and_then(|h| h.parent_entity_idx)
-                    {
-                        Some(next_pid) if next_pid != pid => pid = next_pid,
-                        _ => break,
-                    }
-                }
-            }
             let ov = self.entity_overrides[e_idx];
-            if ov.active {
-                if ov.visible == Some(false) {
-                    presence = 0.0;
-                } else if ov.visible == Some(true) && presence <= 0.008 {
+            if self.scratch_eff_hidden[e_idx] {
+                presence = 0.0;
+            } else {
+                if ov.active && ov.visible == Some(true) && presence <= 0.008 {
                     presence = 1.0;
                 }
-                size *= ov.scale_mul;
-                presence = (presence * ov.alpha_mul).clamp(0.0, 1.0);
-                at_x += ov.offset_x;
-                at_y += ov.offset_y;
-                depth += ov.depth_offset;
+                presence = (presence * self.scratch_eff_alpha_mul[e_idx]).clamp(0.0, 1.0);
             }
+            at_x += self.scratch_eff_delta_at[e_idx][0];
+            at_y += self.scratch_eff_delta_at[e_idx][1];
+            size *= self.scratch_eff_scale_mul[e_idx];
+            depth += self.scratch_eff_delta_depth[e_idx];
 
             // Hold effects (`move`, `duration`, `returns: true`): the whole thing glides to and fro
             // about where it stands, mixed across a scene change like every other hold field.
@@ -1143,7 +1184,12 @@ impl BrushworkEngine {
             // and drift / sway per stroke below. One trig pass per entity per frame.
             let layer: Option<LayerFrame> = self.entities[e_idx].layer_motion.as_ref().map(|m| m.at(t));
             if let Some(frame) = &layer {
-                presence *= frame.opacity;
+                let layer_op = if ov.active && ov.visible == Some(true) && frame.opacity <= 0.008 {
+                    1.0
+                } else {
+                    frame.opacity
+                };
+                presence *= layer_op;
                 at_x += frame.offset[0];
                 at_y += frame.offset[1];
             }

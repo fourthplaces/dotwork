@@ -89,6 +89,15 @@ import {
   measureCompiledRects,
   measureLiveParticleRects,
 } from './rectMeasure.ts';
+import { loadBrushworkWasm, type BrushworkNativeGap } from './brushworkWasm.ts';
+import {
+  createPortableBrushworkRenderer,
+  evaluateBrushworkNativeEligibility,
+  getBrushworkPortableGpuPasses,
+  getBrushworkPortableGpuRunnerFactory,
+  subscribeBrushworkPortableGpuConfig,
+  type PortableBrushworkRenderer,
+} from './portableStageHost.ts';
 
 export type MainStageHostOptions = {
   resolvePainting?: PaintingResolver;
@@ -100,6 +109,8 @@ export type MainStageHostOptions = {
   onLiveRects?: (rects: Record<string, Box>) => void;
   /** Optional predicate to skip live per-frame measurement when no observer is subscribed (0 allocs when idle). */
   shouldMeasureLiveRects?: () => boolean;
+  /** Factory creating a brand-new untouched `<canvas>` inside the host surface container (powers fresh-canvas WebGPU → WebGL2 PortableGpu sessions). */
+  createFreshCanvas?: () => HTMLCanvasElement;
 };
 
 import {
@@ -191,6 +202,12 @@ export function createMainStageHost(
   let hostLookOverrides: Record<string, unknown> | null = null;
   let cueLookOverrides: Record<string, unknown> | null = null;
   let highlightIds: string[] | null = null;
+  let highlightMode: 'dim' | 'isolate' = 'dim';
+  let nativeRenderer: PortableBrushworkRenderer | null = null;
+  let activeEngineMode: 'rust-wasm-gpu' | 'js-fallback' = 'js-fallback';
+  let latestNativeGaps: BrushworkNativeGap[] = [];
+  let nativeBlockedBook: BookDocument | null = null;
+  let nativeSnapNextFrame = true;
   let tick = 0;
   let playbackSpeed = 1;
   let storyboardActive = false;
@@ -322,7 +339,124 @@ export function createMainStageHost(
     };
   }
 
+  function setJsCanvasVisible(visible: boolean) {
+    if (fallbackCanvas?.style) {
+      fallbackCanvas.style.display = visible ? 'block' : 'none';
+    }
+  }
+
+  function teardownNativeRenderer() {
+    if (nativeRenderer) {
+      nativeRenderer.dispose();
+      nativeRenderer = null;
+    }
+    activeEngineMode = 'js-fallback';
+    setJsCanvasVisible(true);
+  }
+
+  function syncNativeLookAndHighlight() {
+    if (!nativeRenderer?.isReady()) return;
+    const rawLook = composeEffectiveBookLook();
+    nativeRenderer.setBaseLookOverrides(
+      rawLook && typeof rawLook === 'object' && !Array.isArray(rawLook)
+        ? (rawLook as Record<string, unknown>)
+        : null,
+    );
+    nativeRenderer.setHighlight(highlightIds, highlightMode);
+  }
+
+  function emitFreshActiveRects(slot: ParticleSurfaceSlot) {
+    if (!book || slot.id !== activeSurfaceId) return;
+    const { entities, rects: authoredRects } = extractEntitiesForScene(book, slot.sceneIndex, paintingNamed);
+    const rects =
+      activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()
+        ? { ...authoredRects, ...nativeRenderer.readNormRects() }
+        : measureCompiledRects(compiled, slot.sceneIndex, entities, slot.width, slot.height);
+    emit({ kind: 'rectsUpdated', rects });
+  }
+
+  function syncNativeBackend(targetBook: BookDocument | null, targetSceneIndex: number): boolean {
+    const eligibility = evaluateBrushworkNativeEligibility(targetBook);
+    latestNativeGaps = eligibility.gaps;
+    const passes = getBrushworkPortableGpuPasses();
+    const runnerFactory = getBrushworkPortableGpuRunnerFactory();
+    const canUseNative = Boolean(
+      !disposed &&
+        targetBook &&
+        eligibility.eligible &&
+        passes &&
+        runnerFactory &&
+        options.createFreshCanvas &&
+        targetBook !== nativeBlockedBook &&
+        roleOverrides.size === 0,
+    );
+    if (!canUseNative || !targetBook) {
+      if (nativeRenderer) teardownNativeRenderer();
+      return false;
+    }
+
+    if (!nativeRenderer) {
+      nativeRenderer = createPortableBrushworkRenderer({
+        createFreshCanvas: options.createFreshCanvas!,
+        passes: passes!,
+        runnerFactory: runnerFactory!,
+        onReady: () => {
+          if (disposed || !book || !nativeRenderer) return;
+          const activeSlot = getActiveSurface();
+          const idx = activeSlot ? activeSlot.sceneIndex : 0;
+          if (nativeRenderer.loadBook(book, idx)) {
+            activeEngineMode = 'rust-wasm-gpu';
+            setJsCanvasVisible(false);
+            nativeSnapNextFrame = true;
+            syncNativeLookAndHighlight();
+            if (activeSlot) {
+              paintSurface(activeSlot);
+              emitFreshActiveRects(activeSlot);
+            }
+          }
+        },
+        onFatalError: () => {
+          if (disposed) return;
+          nativeBlockedBook = book;
+          teardownNativeRenderer();
+          const activeSlot = getActiveSurface();
+          if (book) {
+            void compileAndSwap(book, activeSlot ? activeSlot.sceneIndex : 0);
+          }
+        },
+      });
+    }
+
+    activeEngineMode = 'rust-wasm-gpu';
+    setJsCanvasVisible(false);
+    if (nativeRenderer.getCanvas()) {
+      nativeRenderer.loadBook(targetBook, targetSceneIndex);
+      nativeSnapNextFrame = true;
+      syncNativeLookAndHighlight();
+    }
+    return true;
+  }
+
+  const unsubPortableConfig = subscribeBrushworkPortableGpuConfig(() => {
+    if (disposed || !book) return;
+    const activeSlot = getActiveSurface();
+    syncNativeBackend(book, activeSlot ? activeSlot.sceneIndex : 0);
+  });
+
+  void loadBrushworkWasm()
+    .then(() => {
+      if (disposed || !book) return;
+      const activeSlot = getActiveSurface();
+      syncNativeBackend(book, activeSlot ? activeSlot.sceneIndex : 0);
+    })
+    .catch(() => {
+      // Headless/no-WASM test environments continue on js-fallback cleanly.
+    });
+
   function applyStyleToSurface(slot: ParticleSurfaceSlot) {
+    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+      syncNativeLookAndHighlight();
+    }
     if (!slot.painter) return;
     const resolved = resolveRenderStyle(slot.style, composeEffectiveBookLook());
     slot.painter.wear(resolved);
@@ -379,6 +513,9 @@ export function createMainStageHost(
   }
 
   function applyHighlightToSurface(slot: ParticleSurfaceSlot) {
+    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+      nativeRenderer.setHighlight(highlightIds, highlightMode);
+    }
     if (!slot.painter) return;
     const activeBackplates: BookBackplate[] = Array.isArray(book?.backplates) ? book!.backplates! : [];
     const isActive = slot.id === activeSurfaceId;
@@ -591,11 +728,18 @@ export function createMainStageHost(
   }
 
   function mountCompiledOntoSurface(slot: ParticleSurfaceSlot) {
+    if ((slot.id === activeSurfaceId || activeSurfaceId === '') && activeEngineMode === 'rust-wasm-gpu') {
+      return;
+    }
     if (!compiled || !slot.canvas || disposed) return;
     const isTransparent = transparentGround || Boolean((book as Record<string, unknown> | null)?.['transparent']);
     if (!slot.painter) {
       resizeSurfaceBacking(slot);
-      slot.painter = strokePainter(slot.canvas, { transparent: isTransparent });
+      try {
+        slot.painter = strokePainter(slot.canvas, { transparent: isTransparent });
+      } catch {
+        return;
+      }
     } else {
       slot.painter.setTransparent?.(isTransparent);
     }
@@ -667,7 +811,38 @@ export function createMainStageHost(
   };
 
   function paintSurface(slot: ParticleSurfaceSlot): number {
-    if (!slot.show || !slot.painter || disposed) return 0;
+    if (disposed) return 0;
+    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+      const snap = nativeSnapNextFrame || !playing || calm;
+      nativeSnapNextFrame = false;
+      nativeRenderer.drawFrame({
+        timeSecs: tick / 60,
+        dtSecs: playing && !calm ? (1 / 60) * playbackSpeed : 0,
+        widthCss: slot.width,
+        heightCss: slot.height,
+        dpr,
+        sceneIndex: slot.sceneIndex,
+        sceneName: book?.scenes?.[slot.sceneIndex]?.name,
+        playing,
+        calm,
+        snapToScene: snap,
+      });
+      const wantsOwnLiveRects = geometry.hasObservers();
+      const wantsExternalLiveRects =
+        Boolean(options.onLiveRects) &&
+        (!options.shouldMeasureLiveRects || options.shouldMeasureLiveRects());
+      if (book && (wantsOwnLiveRects || wantsExternalLiveRects)) {
+        const rects = nativeRenderer.readNormRects();
+        if (wantsOwnLiveRects) {
+          commitLiveRectsToGeometry(rects, getCachedSceneEntities(book, slot.sceneIndex), true);
+        }
+        if (wantsExternalLiveRects) {
+          options.onLiveRects?.(rects);
+        }
+      }
+      return nativeRenderer.getDotCount();
+    }
+    if (!slot.show || !slot.painter) return 0;
     resizeSurfaceBacking(slot);
     if (options.behaviorRunner && book && slot.id === activeSurfaceId) {
       behaviorBridge.setScene(book, slot.sceneIndex);
@@ -874,7 +1049,7 @@ export function createMainStageHost(
       !playing ||
       calm ||
       (storyboardActive && isStoryboardMidTransition()) ||
-      !compiled ||
+      (!compiled && !(activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady())) ||
       surfaces.size === 0 ||
       rafHandle !== null
     ) {
@@ -885,7 +1060,14 @@ export function createMainStageHost(
 
   function onFrame(nowMs: number) {
     rafHandle = null;
-    if (disposed || !playing || calm || !compiled) return;
+    if (
+      disposed ||
+      !playing ||
+      calm ||
+      (!compiled && !(activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()))
+    ) {
+      return;
+    }
     if (storyboardActive && isStoryboardMidTransition()) return;
     if (lastFrameMs > 0) {
       const dt = Math.max(1, nowMs - lastFrameMs);
@@ -1238,7 +1420,7 @@ export function createMainStageHost(
     });
     const activeBefore = getActiveSurface();
     if (
-      compiled &&
+      (compiled || activeEngineMode === 'rust-wasm-gpu') &&
       surfaces.size > 0 &&
       nextCompileSig === lastCompileSig &&
       activeBefore &&
@@ -1256,6 +1438,83 @@ export function createMainStageHost(
         }
         emitActiveState();
       }
+      return;
+    }
+
+    // Fast path: 0-gap native Brushwork books execute directly on Rust WASM + PortableGpu with
+    // ZERO JS `bookOf()` compilation and ZERO extra WebGL2 `strokePainter` context!
+    const useNativeFastPath = syncNativeBackend(nextBook, multiScene ? clampedScene : 0);
+    if (useNativeFastPath) {
+      compiled = null;
+      lastCompileSig = nextCompileSig;
+      clearLivePreviewState();
+      const resolvedInitialStyle: RenderStyle = nextStyle
+        ? cloneJson(nextStyle)
+        : { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } };
+      if (surfaces.size === 0) {
+        const heroW = Math.max(480, Math.min(820, Math.round(stageWidth - 520)));
+        const heroH = Math.max(360, Math.min(580, Math.round(stageHeight - 170)));
+        const initialSceneIdx = multiScene ? clampedScene : 0;
+        const initialKey = sceneKeyFor(initialSceneIdx, nextBook);
+        styleBySceneKey.set(initialKey, cloneJson(resolvedInitialStyle));
+        const firstTitle =
+          nextBook.scenes?.[clampedScene]?.name ||
+          (multiScene ? `Scene ${clampedScene + 1}` : nextBook.name || 'Canvas 1');
+        const first = createSurfaceSlot({
+          title: firstTitle,
+          x: Math.round((stageWidth - heroW) / 2),
+          y: Math.round((stageHeight - heroH) / 2) - 10,
+          width: heroW,
+          height: heroH,
+          sceneIndex: initialSceneIdx,
+          style: resolvedInitialStyle,
+          activeVariantId: initialKey,
+          initialCanvas: fallbackCanvas,
+        });
+        activeSurfaceId = first.id;
+      } else {
+        if (nextStyle) styleBySceneKey.clear();
+        for (const s of surfaces.values()) {
+          if (s.id === activeSurfaceId) {
+            const targetIdx = multiScene ? clampedScene : 0;
+            const targetKey = sceneKeyFor(targetIdx, nextBook);
+            s.sceneIndex = targetIdx;
+            if (!savedVariants.some((sv) => sv.id === s.activeVariantId)) {
+              s.activeVariantId = targetKey;
+              s.title = nextBook.scenes?.[targetIdx]?.name || s.title;
+            }
+            if (nextStyle) {
+              s.style = cloneJson(nextStyle);
+              s.baseStyle = cloneJson(nextStyle);
+              s.undoStack = [];
+              s.redoStack = [];
+            }
+          }
+        }
+      }
+      const activeSlot = getActiveSurface();
+      const activeIdx = activeSlot ? activeSlot.sceneIndex : 0;
+      const dotCount = paintAllSurfaces();
+      const { entities, rects: authoredRects, palette } = extractEntitiesForScene(
+        nextBook,
+        activeIdx,
+        paintingNamed,
+      );
+      const rects = nativeRenderer?.isReady()
+        ? { ...authoredRects, ...nativeRenderer.readNormRects() }
+        : authoredRects;
+      const entitiesWithRects = entities.map((e) => ({ ...e, normRect: rects[e.id] ?? e.normRect }));
+      emit({
+        kind: 'bookLoaded',
+        sceneIndex: activeIdx,
+        entities: entitiesWithRects,
+        rects,
+        palette,
+        dotCount,
+      });
+      emitBoard();
+      emitActiveState();
+      if (playing && !calm) scheduleFrame();
       return;
     }
 
@@ -1412,16 +1671,24 @@ export function createMainStageHost(
       }
 
       const activeSlot = getActiveSurface();
-      const dotCount = paintAllSurfaces();
       const activeIdx = activeSlot ? activeSlot.sceneIndex : 0;
-      const { entities, palette } = extractEntitiesForScene(nextBook, activeIdx, paintingNamed);
-      const rects = measureCompiledRects(
-        built,
+      syncNativeBackend(nextBook, activeIdx);
+      const dotCount = paintAllSurfaces();
+      const { entities, rects: authoredRects, palette } = extractEntitiesForScene(
+        nextBook,
         activeIdx,
-        entities,
-        activeSlot?.width ?? stageWidth,
-        activeSlot?.height ?? stageHeight,
+        paintingNamed,
       );
+      const rects =
+        activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()
+          ? { ...authoredRects, ...nativeRenderer.readNormRects() }
+          : measureCompiledRects(
+              built,
+              activeIdx,
+              entities,
+              activeSlot?.width ?? stageWidth,
+              activeSlot?.height ?? stageHeight,
+            );
       const entitiesWithRects = entities.map((e) => ({ ...e, normRect: rects[e.id] ?? e.normRect }));
       emit({
         kind: 'bookLoaded',
@@ -1625,15 +1892,19 @@ export function createMainStageHost(
     variantIdOverride?: string | null,
     mannerName?: string,
   ) {
-    if (!compiled || !slot.show) return;
+    const isNativeSlot = slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu';
+    if (!isNativeSlot && (!compiled || !slot.show)) return;
     rememberSceneStyle(slot);
-    const clamped = Math.max(0, Math.min(targetIdx, compiled.count - 1));
+    const totalScenes = compiled ? compiled.count : Math.max(1, book?.scenes?.length ?? 1);
+    const clamped = Math.max(0, Math.min(targetIdx, totalScenes - 1));
     const prevIdx = slot.sceneIndex;
-    const cfg = resolveTransitionForScene(clamped);
-    slot.show.set('stroke', getParticleTransitionStroke(cfg));
-    const manner = buildMannerForSlot(prevIdx, clamped, mannerName, durationSecs);
-    if (typeof slot.show.tap === 'function' && clamped !== prevIdx) {
-      slot.show.tap(clamped, tick, manner);
+    if (slot.show && compiled) {
+      const cfg = resolveTransitionForScene(clamped);
+      slot.show.set('stroke', getParticleTransitionStroke(cfg));
+      const manner = buildMannerForSlot(prevIdx, clamped, mannerName, durationSecs);
+      if (typeof slot.show.tap === 'function' && clamped !== prevIdx) {
+        slot.show.tap(clamped, tick, manner);
+      }
     }
     cueLookOverrides = null;
     slot.sceneIndex = clamped;
@@ -1649,12 +1920,14 @@ export function createMainStageHost(
     }
     const scName = book?.scenes?.[clamped]?.name;
     if (!variantIdOverride && scName) slot.title = scName;
+    if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+      nativeRenderer.clearAllPreviews();
+      if (!playing || calm) nativeSnapNextFrame = true;
+    }
     applyHighlightToSurface(slot);
     paintSurface(slot);
     if (book && slot.id === activeSurfaceId) {
-      const { entities } = extractEntitiesForScene(book, clamped, paintingNamed);
-      const rects = measureCompiledRects(compiled, clamped, entities, slot.width, slot.height);
-      emit({ kind: 'rectsUpdated', rects });
+      emitFreshActiveRects(slot);
     }
     emit({ kind: 'cueFired', cueId: `scene:${clamped}`, source: 'manual' });
     emitBoard();
@@ -1863,6 +2136,22 @@ export function createMainStageHost(
     previewControl(controlId, value, targetEntityId) {
       const slot = getActiveSurface();
       if (!slot || !book) return false;
+      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+        const applied = nativeRenderer.previewControl(
+          book,
+          slot.sceneIndex,
+          controlId,
+          value,
+          targetEntityId ?? undefined,
+        );
+        if (applied) {
+          nativeSnapNextFrame = !playing || calm;
+          paintSurface(slot);
+          emitFreshActiveRects(slot);
+          return true;
+        }
+        return false;
+      }
       if (controlId.startsWith('style.')) {
         slot.style = applyStyleValuesMap(slot.style, { [controlId]: value }, book, slot.sceneIndex);
         applyStyleToSurface(slot);
@@ -2043,6 +2332,15 @@ export function createMainStageHost(
     },
     clearPreviewControl(controlId, targetEntityId) {
       const slot = getActiveSurface();
+      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+        nativeRenderer.clearPreviewControl(controlId ?? undefined, targetEntityId ?? undefined);
+        if (slot) {
+          nativeSnapNextFrame = !playing || calm;
+          paintSurface(slot);
+          emitFreshActiveRects(slot);
+        }
+        return;
+      }
       if (targetEntityId) {
         if (!controlId || controlId === 'entity.size') previewBackplateSizes.delete(targetEntityId);
         if (!controlId) {
@@ -2363,7 +2661,19 @@ export function createMainStageHost(
         paintSurface(slot);
       }
     },
-  };
+    getActiveEngineMode() {
+      return activeEngineMode;
+    },
+    getNativeGaps() {
+      return latestNativeGaps;
+    },
+    pickEntity(xCss: number, yCss: number) {
+      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+        return nativeRenderer.pickEntity(xCss, yCss, dpr);
+      }
+      return null;
+    },
+  } as AuthoringHost;
 
   function send(cmd: RendererCommand) {
     if (disposed) return;
@@ -2377,9 +2687,7 @@ export function createMainStageHost(
         paintAllSurfaces();
         const active = getActiveSurface();
         if (book && active) {
-          const { entities } = extractEntitiesForScene(book, active.sceneIndex, paintingNamed);
-          const rects = measureCompiledRects(compiled, active.sceneIndex, entities, active.width, active.height);
-          emit({ kind: 'rectsUpdated', rects });
+          emitFreshActiveRects(active);
         }
         return;
       }
@@ -2431,6 +2739,7 @@ export function createMainStageHost(
       }
       case 'setHighlight':
         highlightIds = cmd.entityIds && cmd.entityIds.length > 0 ? [...cmd.entityIds] : null;
+        highlightMode = cmd.mode ?? 'dim';
         for (const s of surfaces.values()) applyHighlightToSurface(s);
         paintAllSurfaces();
         return;
@@ -2568,8 +2877,9 @@ export function createMainStageHost(
         switch (c.kind) {
           case 'role': {
             roleOverrides.set(c.role, c.colour);
-            syncRoleRemapsToSurfaces();
             const slot = getActiveSurface();
+            if (book && slot) syncNativeBackend(book, slot.sceneIndex);
+            syncRoleRemapsToSurfaces();
             if (slot) paintSurface(slot);
             return;
           }
@@ -2722,6 +3032,24 @@ export function createMainStageHost(
       }
       case 'captureOutput': {
         const slot = getActiveSurface();
+        if (slot && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+          const dataUrl = nativeRenderer.capturePngDataUrl({
+            timeSecs: tick / 60,
+            dtSecs: 0,
+            widthCss: slot.width,
+            heightCss: slot.height,
+            dpr,
+            sceneIndex: slot.sceneIndex,
+            sceneName: book?.scenes?.[slot.sceneIndex]?.name,
+            playing: false,
+            calm: true,
+            snapToScene: true,
+          });
+          if (dataUrl) {
+            emit({ kind: 'outputCaptured', requestId: cmd.requestId, format: 'png', dataUrl });
+            return;
+          }
+        }
         const targetCanvas = slot?.canvas ?? fallbackCanvas;
         if (!targetCanvas) {
           emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Canvas is not mounted.' });
@@ -2746,6 +3074,29 @@ export function createMainStageHost(
       }
       case 'captureFrames': {
         const slot = getActiveSurface();
+        if (slot && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+          const baseTime = tick / 60;
+          const frames: string[] = [];
+          for (const sec of cmd.times) {
+            const url = nativeRenderer.capturePngDataUrl({
+              timeSecs: baseTime + sec,
+              dtSecs: 0,
+              widthCss: slot.width,
+              heightCss: slot.height,
+              dpr,
+              sceneIndex: slot.sceneIndex,
+              sceneName: book?.scenes?.[slot.sceneIndex]?.name,
+              playing: false,
+              calm: false,
+              snapToScene: true,
+            });
+            if (url) frames.push(url);
+          }
+          nativeSnapNextFrame = !playing || calm;
+          paintSurface(slot);
+          emit({ kind: 'framesCaptured', requestId: cmd.requestId, frames });
+          return;
+        }
         const targetCanvas = slot?.canvas ?? fallbackCanvas;
         if (!slot?.show || !slot.painter || !targetCanvas) {
           emit({ kind: 'framesCaptured', requestId: cmd.requestId, frames: [] });
@@ -2780,6 +3131,8 @@ export function createMainStageHost(
   function dispose() {
     if (disposed) return;
     disposed = true;
+    unsubPortableConfig();
+    teardownNativeRenderer();
     stopLoop();
     disposeStoryboardAmbientShow();
     for (const s of surfaces.values()) detachSurfacePainter(s);

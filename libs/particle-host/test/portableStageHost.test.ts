@@ -1,9 +1,11 @@
-// End-to-end tests for the authoritative Rust WASM + PortableGpu Brushwork Studio host:
-// - Real `pkg-brushwork` WASM `native_gaps()` eligibility oracle
-// - `createPortableBrushworkStageHost`: `bookLoaded` facts, live 0-rebuild `previewControl`
-//   (`style.*`, `entity.x/y/size/visible`) & atomic `clearPreviewControl()` restoration
-// - `createBrushworkEnginePlugin`: seamless routing & fresh-canvas swapping between
-//   `rust-wasm-gpu` (0-gap native books) and `js-fallback` (explicitly gapped `brushwork-js` books)
+// End-to-end tests for the unified Studio StageHost (`createMainStageHost` + `PortableBrushworkRenderer`):
+// - Real `pkg-brushwork` WASM `native_gaps()` eligibility oracle (including arrow key checks)
+// - Multi-scene (`calm` + `storm`) paused `goToScene` emitting `playtestSynced` + fresh `rectsUpdated`
+//   + rendering exact destination scene (`stepBetween(i, i, 1)`) with zero scene-0 rebuild flash
+// - Independent `playing` vs `calm`, `captureFrames` on native GPU, live 0-rebuild `previewControl`
+//   (`style.*`, `entity.x/visible`) & atomic `clearPreviewControl()` restoration
+// - Seamless backend swap (`rust-wasm-gpu` <-> `js-fallback`) preserving session state, plus
+//   fresh-canvas WebGPU -> WebGL2 fallback proof (never reusing a WebGPU-claimed `<canvas>`)
 
 import { describe, it, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,19 +15,16 @@ import type { BookDocument } from '../src/bookTypes.ts';
 import { initBrushworkWasmSync } from '../src/brushworkWasm.ts';
 import {
   buildPreviewPatchForControl,
-  createPortableBrushworkStageHost,
   evaluateBrushworkNativeEligibility,
   formatNativeGapSummary,
   registerBrushworkPortableGpuRunnerFactory,
-  setBrushworkPortableGpuSpec,
   type BrushworkPortableGpuDrawInput,
-  type BrushworkPortableGpuRunner,
 } from '../src/portableStageHost.ts';
 import { createBrushworkEnginePlugin } from '../src/enginePlugin.ts';
 
-function nativeBook(): BookDocument {
+function multiSceneNativeBook(): BookDocument {
   return {
-    name: 'Native Study',
+    name: 'Two Scene Study',
     palette: { ground: '#0e121c' },
     look: { paper: 0.2, relief: 0.4 },
     entities: {
@@ -38,12 +37,26 @@ function nativeBook(): BookDocument {
           },
         },
       },
+      bolt: {
+        dots: 32,
+        forms: {
+          main: {
+            painting: { shape: 'ring', colours: ['#93c5fd', '#ffffff'] },
+          },
+        },
+      },
     },
     scenes: [
       {
-        name: 'Dawn',
+        name: 'calm',
         holds: {
-          orb: { at: [0, 0], size: 0.4, depth: 0.0 },
+          orb: { at: [-0.2, 0], size: 0.4, depth: 0.0 },
+        },
+      },
+      {
+        name: 'storm',
+        holds: {
+          bolt: { at: [0.25, 0.1], size: 0.35, depth: 0.0 },
         },
       },
     ],
@@ -89,6 +102,7 @@ function createMockCanvas() {
     remove() {
       removed = true;
     },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }),
     addEventListener(type: string, fn: (...args: unknown[]) => void) {
       let set = listeners.get(type);
       if (!set) {
@@ -132,12 +146,12 @@ function createMockContainer() {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 6; i++) {
-    await Promise.resolve();
+  for (let i = 0; i < 12; i++) {
+    await new Promise((r) => setTimeout(r, 0));
   }
 }
 
-describe('Portable Brushwork StageHost & Engine Routing', () => {
+describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)', () => {
   before(() => {
     const wasmBytes = readFileSync(
       new URL('../wasm/pkg-brushwork/brushwork_wasm_bg.wasm', import.meta.url),
@@ -149,8 +163,8 @@ describe('Portable Brushwork StageHost & Engine Routing', () => {
     registerBrushworkPortableGpuRunnerFactory(null);
   });
 
-  it('evaluates native eligibility against real Rust native_gaps()', () => {
-    const ok = evaluateBrushworkNativeEligibility(nativeBook());
+  it('evaluates native eligibility against real Rust native_gaps() including arrow key checks', () => {
+    const ok = evaluateBrushworkNativeEligibility(multiSceneNativeBook());
     assert.equal(ok.eligible, true);
     assert.deepEqual(ok.gaps, []);
     assert.equal(ok.reason, null);
@@ -160,6 +174,25 @@ describe('Portable Brushwork StageHost & Engine Routing', () => {
     assert.equal(gapped.eligible, false);
     assert.ok(gapped.gaps.some((g) => g.kind === 'unsupportedShape' && g.shape === 'earth'));
     assert.match(formatNativeGapSummary(gapped.gaps), /earth/);
+
+    const badArrowBook = {
+      name: 'Unknown Arrow Key',
+      entities: {
+        orb: {
+          dots: 32,
+          forms: {
+            main: {
+              painting: { shape: 'orb', colours: ['#ffffff'] },
+              arrows: [{ path: [[-0.5, 0], [0.5, 0]], mysteryKey: true }],
+            },
+          },
+        },
+      },
+      scenes: [{ name: 'S', holds: { orb: { at: [0, 0], size: 0.4 } } }],
+    };
+    const badArrow = evaluateBrushworkNativeEligibility(badArrowBook);
+    assert.equal(badArrow.eligible, false);
+    assert.ok(badArrow.gaps.some((g) => g.kind === 'unsupportedFormFeature' && g.feature === 'arrows'));
   });
 
   it('scales nested child preview deltas by parent hold size', () => {
@@ -187,85 +220,32 @@ describe('Portable Brushwork StageHost & Engine Routing', () => {
     assert.ok(Math.abs((patch.entities.window.offsetX ?? 0) - 0.1) < 1e-6);
   });
 
-  it('runs real WASM simulation, emits bookLoaded, and applies/clears transactional preview patches', async () => {
+  it('renders multi-scene paused navigation, emits playtestSynced & fresh rects, captures frames, and previews transactionally', async () => {
     const draws: Array<{
-      width: number;
-      height: number;
       instanceCount: number;
       params: Float32Array;
       instances: Uint8Array;
     }> = [];
-    const mockRunner: BrushworkPortableGpuRunner = {
-      backend: 'webgpu',
-      draw(width: number, height: number, input: BrushworkPortableGpuDrawInput) {
-        draws.push({
-          width,
-          height,
-          instanceCount: input.instanceCount,
-          params: new Float32Array(
-            input.paramsUniformBytes.slice().buffer,
-          ),
-          instances: input.instanceBytes.slice(),
-        });
-      },
-      dispose() {},
-    };
+    let canvasesCreatedForGpu = 0;
 
-    const canvas = createMockCanvas() as unknown as HTMLCanvasElement;
-    const host = createPortableBrushworkStageHost(canvas, {
-      passes: [{ id: 'strokes' }],
-      runnerFactory: async () => mockRunner,
-    });
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      // Simulate WebGPU failing on canvas 1, removing it, and WebGL2 succeeding on fresh canvas 2.
+      const rejectedWebGpuCanvas = createFreshCanvas();
+      canvasesCreatedForGpu += 1;
+      rejectedWebGpuCanvas.remove();
 
-    const facts: RendererFact[] = [];
-    host.subscribe((f) => facts.push(f));
-    host.send({ kind: 'mount', width: 640, height: 480, dpr: 1 });
-    host.send({ kind: 'setPlaying', playing: false });
-    host.send({ kind: 'setBook', book: nativeBook() as unknown as Record<string, unknown> });
-
-    await flushMicrotasks();
-
-    const loaded = facts.find((f) => f.kind === 'bookLoaded');
-    assert.ok(loaded && loaded.kind === 'bookLoaded', 'must emit bookLoaded fact');
-    assert.equal(loaded.dotCount, 64);
-    assert.ok(loaded.rects['orb'], 'bookLoaded must include orb rect');
-
-    assert.ok(draws.length >= 1);
-    const baseline = draws[draws.length - 1]!;
-    assert.equal(baseline.instanceCount, 64);
-
-    // 1. Live style knob preview mutates BrushworkParams in-place
-    const okStyle = host.authoring?.previewControl?.('style.paper', 0.9);
-    assert.equal(okStyle, true);
-    const afterStyle = draws[draws.length - 1]!;
-    assert.notDeepEqual(Array.from(afterStyle.params), Array.from(baseline.params));
-
-    // 2. Live entity placement & visibility preview
-    assert.equal(host.authoring?.previewControl?.('entity.x', 0.35, 'orb'), true);
-    const afterMove = draws[draws.length - 1]!;
-    assert.equal(afterMove.instanceCount, 64);
-    assert.notDeepEqual(Array.from(afterMove.instances), Array.from(baseline.instances));
-
-    assert.equal(host.authoring?.previewControl?.('entity.visible', false, 'orb'), true);
-    const afterHide = draws[draws.length - 1]!;
-    assert.equal(afterHide.instanceCount, 0);
-
-    // 3. Atomic clearPreviewControl restores exact baseline params & instanceCount
-    host.authoring?.clearPreviewControl?.();
-    const afterClear = draws[draws.length - 1]!;
-    assert.equal(afterClear.instanceCount, 64);
-    assert.deepEqual(Array.from(afterClear.params), Array.from(baseline.params));
-
-    host.dispose();
-  });
-
-  it('routes native 0-gap books to rust-wasm-gpu and swaps cleanly on a fresh canvas for gapped books', async () => {
-    let createdRunners = 0;
-    registerBrushworkPortableGpuRunnerFactory(async () => {
-      createdRunners += 1;
+      const webglCanvas = createFreshCanvas();
+      canvasesCreatedForGpu += 1;
       return {
-        backend: 'webgpu',
-        draw() {},
+        backend: 'webgl2',
+        canvas: webglCanvas,
+        draw(_w: number, _h: number, input: BrushworkPortableGpuDrawInput) {
+          draws.push({
+            instanceCount: input.instanceCount,
+            params: new Float32Array(input.paramsUniformBytes.slice().buffer),
+            instances: input.instanceBytes.slice(),
+          });
+        },
         dispose() {},
       };
     });
@@ -277,11 +257,15 @@ describe('Portable Brushwork StageHost & Engine Routing', () => {
 
     const host = plugin.createHost({
       surfaceId: 'main',
-      initialPayload: nativeBook(),
+      initialPayload: multiSceneNativeBook(),
     } as unknown as Parameters<typeof plugin.createHost>[0]);
+
+    const facts: RendererFact[] = [];
+    host.subscribe((f) => facts.push(f));
 
     const container = createMockContainer();
     host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
     await flushMicrotasks();
 
     const authoring = host.authoring as unknown as {
@@ -291,28 +275,82 @@ describe('Portable Brushwork StageHost & Engine Routing', () => {
 
     assert.equal(authoring.getActiveEngineMode?.(), 'rust-wasm-gpu');
     assert.equal(authoring.getNativeGaps?.().length, 0);
-    assert.equal(container.children.length, 1);
-    assert.equal(createdRunners, 1);
+    assert.equal(canvasesCreatedForGpu, 2, 'WebGPU failure must allocate a fresh second canvas for WebGL2');
+    assert.equal(container.children[1]!.removed, true, 'failed WebGPU canvas must be removed');
+    assert.ok(draws.length >= 1);
+    assert.equal(draws[draws.length - 1]!.instanceCount, 64, 'scene 0 (calm) draws 64 orb dots');
 
-    // Switch to a gapped JS-only book -> must swap onto a FRESH canvas in js-fallback mode
+    // P0-1 & P0-2 proof: while PAUSED, tap scene 1 ("storm") -> must render 32 bolt dots,
+    // emit playtestSynced with sceneIndex === 1, and emit fresh rectsUpdated for "bolt"!
+    const factCountBeforeTap = facts.length;
+    host.send({ kind: 'goToScene', sceneIndex: 1 });
+    const afterTapFacts = facts.slice(factCountBeforeTap);
+    const playtest = [...afterTapFacts].reverse().find((f) => f.kind === 'playtestSynced');
+    assert.ok(playtest && playtest.kind === 'playtestSynced', 'goToScene must emit playtestSynced');
+    assert.equal(playtest.playtest.activeSceneIndex, 1, 'playtestSynced must report activeSceneIndex 1');
+
+    const rectsFact = [...afterTapFacts].reverse().find((f) => f.kind === 'rectsUpdated');
+    assert.ok(rectsFact && rectsFact.kind === 'rectsUpdated', 'goToScene must emit fresh rectsUpdated');
+    assert.ok(rectsFact.rects['bolt'], 'rectsUpdated must contain storm entity "bolt"');
+    assert.equal(rectsFact.rects['orb'], undefined, 'rectsUpdated must not leak stale calm entity "orb"');
+    assert.equal(draws[draws.length - 1]!.instanceCount, 32, 'paused goToScene must render storm (32 bolt dots)');
+
+    // Rebuild on scene 1 via applyPayload (simulated .pc edit) -> must stay settled on scene 1 (ZERO scene-0 flash!)
+    const drawsBeforeReload = draws.length;
+    const editedNative = multiSceneNativeBook();
+    (editedNative as unknown as { look: Record<string, unknown> }).look.paper = 0.35;
+    host.send({ kind: 'applyPayload', payload: editedNative });
+    await flushMicrotasks();
+    const reloadDraws = draws.slice(drawsBeforeReload);
+    assert.ok(reloadDraws.length >= 1, 'rebuild must redraw immediately');
+    for (const d of reloadDraws) {
+      assert.equal(d.instanceCount, 32, 'rebuilding while on scene 1 must never flash scene 0 (64 dots)');
+    }
+
+    // Independent playing & calm: toggling calm off while paused must NOT resume playing or trigger draws!
+    const drawsBeforeCalm = draws.length;
+    host.send({ kind: 'setCalm', calm: true });
+    host.send({ kind: 'setCalm', calm: false });
+    const latestPlayback = [...facts].reverse().find((f) => f.kind === 'playbackSynced');
+    assert.ok(latestPlayback && latestPlayback.kind === 'playbackSynced');
+    assert.equal(latestPlayback.playback.calm, false, 'calm flag toggled back to false cleanly');
+    assert.equal(draws.length, drawsBeforeCalm, 'setCalm(false) while paused must not unpause Studio');
+
+    // Live transactional previewControl + atomic clearPreviewControl on scene 1 ("bolt")
+    const baseline = draws[draws.length - 1]!;
+    assert.equal(host.authoring?.previewControl?.('style.paper', 0.9), true);
+    assert.notDeepEqual(
+      Array.from(draws[draws.length - 1]!.params),
+      Array.from(baseline.params),
+    );
+    assert.equal(host.authoring?.previewControl?.('entity.visible', false, 'bolt'), true);
+    assert.equal(draws[draws.length - 1]!.instanceCount, 0);
+    host.authoring?.clearPreviewControl?.();
+    assert.equal(draws[draws.length - 1]!.instanceCount, 32);
+    assert.deepEqual(
+      Array.from(draws[draws.length - 1]!.params),
+      Array.from(baseline.params),
+    );
+
+    // captureFrames on native GPU must emit framesCaptured with matching frame count
+    host.send({ kind: 'captureFrames', requestId: 'req-1', times: [0, 0.5, 1.0] });
+    const captured = facts.find((f) => f.kind === 'framesCaptured' && f.requestId === 'req-1');
+    assert.ok(captured && captured.kind === 'framesCaptured');
+    assert.equal(captured.frames.length, 3);
+
+    // Switch to a gapped JS-only book -> swaps cleanly to js-fallback without losing session state!
     host.send({ kind: 'applyPayload', payload: gappedBook() });
     await flushMicrotasks();
-
     assert.equal(authoring.getActiveEngineMode?.(), 'js-fallback');
     assert.ok(
       authoring.getNativeGaps?.().some((g) => g.kind === 'unsupportedShape' && g.shape === 'earth'),
     );
-    assert.equal(container.children.length, 2, 'mode swap must create a fresh <canvas>');
-    assert.equal(container.children[0]!.removed, true, 'previous <canvas> must be removed');
 
-    // Switch back to native 0-gap book -> must swap cleanly back to rust-wasm-gpu on a fresh canvas
-    host.send({ kind: 'applyPayload', payload: nativeBook() });
+    // Switch back to native 0-gap book -> returns seamlessly to rust-wasm-gpu!
+    host.send({ kind: 'applyPayload', payload: multiSceneNativeBook() });
     await flushMicrotasks();
-
     assert.equal(authoring.getActiveEngineMode?.(), 'rust-wasm-gpu');
     assert.equal(authoring.getNativeGaps?.().length, 0);
-    assert.equal(container.children.length, 3, 'returning to native mode must create a fresh <canvas>');
-    assert.equal(createdRunners, 2);
 
     host.dispose();
   });

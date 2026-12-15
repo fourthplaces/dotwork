@@ -409,13 +409,18 @@ impl BrushworkEngine {
                             f_obj.get("painting").and_then(Value::as_str)
                         {
                             painting_names.iter().position(|&k| k == painting_key)
-                        } else if !is_reachable {
-                            None
                         } else if let Some(proc_spec) =
                             f_obj.get("painting").and_then(Value::as_object)
                         {
-                            synthesize_procedural_cloud(proc_spec, entity_dots, parse_hex_color)?
-                                .map(|pc| {
+                            // Synthesize supported procedural shapes even for initially-hidden holds so
+                            // live `visible: true` preview draws immediately; only suppress unsupported
+                            // shape errors when the form is unreachable (matching `native_gaps()`).
+                            let synth = match synthesize_procedural_cloud(proc_spec, entity_dots, parse_hex_color) {
+                                Ok(opt) => opt,
+                                Err(_) if !is_reachable => None,
+                                Err(e) => return Err(e),
+                            };
+                            synth.map(|pc| {
                                     let idx = paintings.len();
                                     let count = pc.ux.len();
                                     painting_names.push("");
@@ -674,6 +679,7 @@ impl BrushworkEngine {
                                 at_y: world_y,
                                 size: world_size,
                                 depth: world_depth,
+                                has_explicit_depth: explicit_depth.is_some(),
                                 alpha: world_alpha,
                                 follows: [0; MAX_THREAD_FOLLOWS],
                                 follows_len: 0,
@@ -837,10 +843,13 @@ impl BrushworkEngine {
         let reserve_instances = (total_dots.max(paired_dots) + thread_dots).min(max_instances);
         let entity_count = entities.len();
 
-        let resolved_look = resolve_book_look(
-            obj.get("look").or_else(|| obj.get("style")),
-            obj.get("transparent").and_then(Value::as_bool).unwrap_or(false),
-        );
+        let authored_transparent = obj.get("transparent").and_then(Value::as_bool).unwrap_or(false);
+        let authored_look_val = obj.get("look").or_else(|| obj.get("style"));
+        let authored_look_raw = authored_look_val
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let resolved_look = resolve_book_look(authored_look_val, authored_transparent);
         let mut paint_style_params = resolved_look.paint_style_params;
         let depth_params = resolved_look.depth_params;
         let mut glow = resolved_look.glow;
@@ -886,11 +895,18 @@ impl BrushworkEngine {
             scratch_hold_b: vec![None; entity_count],
             scratch_ordered: Vec::with_capacity(entity_count),
             scratch_eff_depth: vec![0.0; entity_count],
+            scratch_eff_delta_depth: vec![0.0; entity_count],
+            scratch_eff_delta_at: vec![[0.0; 2]; entity_count],
+            scratch_eff_hidden: vec![false; entity_count],
+            scratch_eff_alpha_mul: vec![1.0; entity_count],
+            scratch_eff_scale_mul: vec![1.0; entity_count],
             scratch_demand: vec![0; entity_count],
             scratch_quota: vec![0; entity_count],
             scratch_live_pos: vec![[0.0; 3]; entity_count],
             scratch_thread_anchors: Vec::with_capacity(MAX_THREAD_FOLLOWS),
             authored_look,
+            authored_look_raw,
+            authored_transparent,
             paint_style_params,
             depth_params,
             glow,
