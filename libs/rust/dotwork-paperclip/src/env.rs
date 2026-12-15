@@ -1100,7 +1100,7 @@ pub fn spawn_managed_web_stage(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("spawn managed web stage `{cmd_str}`: {e}"))?;
-    if let Err(e) = wait_for_stage_ready(&mut child, &stage_url, Duration::from_secs(30)) {
+    if let Err(e) = wait_for_stage_ready(&mut child, &stage_url, Duration::from_secs(60)) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(e);

@@ -237,9 +237,19 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
 
   const syncIframePointerMode = (allowFocus: boolean) => {
     if (!iframe) return;
-    iframe.style.pointerEvents = mode === 'preview' ? 'auto' : 'none';
+    const isPreview = mode === 'preview';
+    iframe.style.pointerEvents = isPreview ? 'auto' : 'none';
+    // In Design mode, mark the stage iframe `inert` so mounted overlays (e.g. React Aria
+    // FocusScope / autoFocus Dialogs opened via @reveal) cannot steal keyboard focus from
+    // Studio's parent window, while postMessage hit-testing and live rendering remain active.
+    iframe.inert = !isPreview;
+    if (isPreview) {
+      iframe.removeAttribute?.('tabindex');
+    } else {
+      iframe.setAttribute?.('tabindex', '-1');
+    }
     if (!allowFocus) return;
-    if (mode === 'preview') {
+    if (isPreview) {
       try {
         iframe.contentWindow?.focus?.();
       } catch {
