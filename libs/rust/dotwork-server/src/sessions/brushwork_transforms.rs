@@ -353,8 +353,19 @@ fn plan_backplate_edit<W: WorkspaceReader + ?Sized>(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| format!("{CMD}: \"backplateId\" must be a non-empty string."))?;
-    let delete_requested = params.get("delete").and_then(Value::as_bool) == Some(true);
-    let visible_param = params.get("visible").and_then(Value::as_bool);
+    let delete_requested = match params.get("delete") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("{CMD}: \"delete\" must be a boolean."))?,
+    };
+    let visible_param = match params.get("visible") {
+        None => None,
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| format!("{CMD}: \"visible\" must be a boolean."))?,
+        ),
+    };
     if delete_requested
         && (params.get("size").is_some()
             || params.get("depth").is_some()
@@ -534,8 +545,19 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|v| !v.is_empty());
-    let delete_requested = params.get("delete").and_then(Value::as_bool) == Some(true);
-    let visible_param = params.get("visible").and_then(Value::as_bool);
+    let delete_requested = match params.get("delete") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("{CMD}: \"delete\" must be a boolean."))?,
+    };
+    let visible_param = match params.get("visible") {
+        None => None,
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| format!("{CMD}: \"visible\" must be a boolean."))?,
+        ),
+    };
     validate_hold_edit_values(params, delete_requested)?;
 
     let is_stable_hold = params.get("holdId").and_then(Value::as_str).is_some() && !raw_id.contains('/');
@@ -554,21 +576,31 @@ fn plan_hold_edit<W: WorkspaceReader + ?Sized>(
         };
         if delete_requested {
             if let Some(lowered) = lowered_for_guard.as_ref() {
-                if let Some(scene_idx) = lowered
-                    .scene_source_ids
-                    .iter()
-                    .position(|sid| sid == &element_id)
-                {
+                // Guard both AST element IDs AND scene aliases/names so `{ elementId: "dawn", delete: true }`
+                // can never bypass the last-scene or `Scene extends` protection.
+                let matched_scene_idx = lowered.scene_source_ids.iter().enumerate().position(|(i, sid)| {
+                    sid == &element_id
+                        || lowered.scene_aliases.get(i).and_then(Option::as_deref)
+                            == Some(element_id.as_str())
+                        || lowered
+                            .book
+                            .scenes
+                            .get(i)
+                            .and_then(|s| s.name.as_deref())
+                            == Some(element_id.as_str())
+                });
+                if let Some(scene_idx) = matched_scene_idx {
                     if lowered.scene_source_ids.len() <= 1 {
                         return Err(format!("{CMD}: cannot delete the last remaining Scene."));
                     }
+                    let target_sid = &lowered.scene_source_ids[scene_idx];
                     if let Some(target_alias) = lowered
                         .scene_aliases
                         .get(scene_idx)
                         .and_then(Option::as_deref)
                     {
                         if let Some(child_scene) =
-                            scene_extended_by(workspace, path, &element_id, target_alias)?
+                            scene_extended_by(workspace, path, target_sid, target_alias)?
                         {
                             return Err(format!(
                                 "{CMD}: cannot delete Scene `{target_alias}` because Scene `{child_scene}` extends it."

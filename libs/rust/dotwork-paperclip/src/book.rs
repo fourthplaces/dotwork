@@ -23,7 +23,7 @@ mod tests;
 mod transitions;
 
 pub use emit::{book_theme_to_pc, book_to_pc};
-use entity::{canonical_procedural_shape, lower_entity_component_with_props};
+use entity::{canonical_procedural_shape, lower_entity_component_with_props, resolve_painting_expr};
 use transitions::{
     build_node_transition_config, hold_transition_json, lower_named_transition,
     resolve_transition_arg, timed_prop_json, transition_canonical_key,
@@ -827,11 +827,6 @@ fn lower_scene_instance(
                             "kind"
                                 | "shape"
                                 | "painting"
-                                | "colours"
-                                | "colors"
-                                | "color"
-                                | "ink"
-                                | "core"
                                 | "arrows"
                                 | "flows"
                                 | "swing"
@@ -896,7 +891,7 @@ fn lower_scene_instance(
                                 }
                             }
                             "painting" => {
-                                explicit_painting = Some(expr_to_json_value(&ev));
+                                explicit_painting = Some(resolve_painting_expr(&ev));
                             }
                             "label" => {
                                 if let Some(s) = ev.as_str_like() {
@@ -914,6 +909,10 @@ fn lower_scene_instance(
                     for style in &inst.styles {
                         if style.variant_combos.is_empty() {
                             for (k, v) in graph.flatten_style_block(file, style) {
+                                if k == "painting" {
+                                    ent.unknown.insert(k, resolve_painting_expr(&v));
+                                    continue;
+                                }
                                 if k == "dots" || k == "count" {
                                     if let Some(n) = v.as_f64().filter(|f| f.is_finite() && *f >= 1.0) {
                                         ent.unknown.insert("dots".to_string(), Value::from(n.round() as u64));
@@ -1001,9 +1000,14 @@ fn lower_scene_instance(
                             Value::Array(vec![Value::String(single.to_string())]),
                         );
                     }
+                    for pkey in ["arms", "turns", "radius", "r", "inner", "outer", "seed", "thick", "spread", "bend"] {
+                        if let Some(val) = ent.unknown.get(pkey).cloned() {
+                            painting_spec.insert(pkey.to_string(), val);
+                        }
+                    }
                     main_form.insert("painting".to_string(), Value::Object(painting_spec));
                 }
-                for key in ["arrows", "flows", "swing", "runs", "spin", "brush", "palette"] {
+                for key in ["arrows", "flows", "swing", "runs", "spin", "stroke", "brush", "palette"] {
                     if let Some(val) = ent.unknown.get(key).cloned() {
                         main_form.insert(key.to_string(), val);
                     }

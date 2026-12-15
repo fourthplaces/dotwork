@@ -431,13 +431,18 @@ fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_p
     .expect_err("combining backplateId and bookStyle must fail closed");
     assert!(mixed_err.contains("cannot combine"), "unexpected err: {mixed_err}");
 
-    // Strict value & inner-key guards fail closed cleanly.
+    // Strict value & inner-key guards fail closed cleanly (while valid Studio JS surface dials still persist).
+    transform(&store, &sid, json!({ "bookStyle": { "painterly": 0.72 } }))
+        .expect("known Studio JS dial must persist to .pc Book style");
+    assert!(store.undo(&sid).expect("undo painterly").0.is_some());
     for bad in [
         json!({ "bookLook": "watercolour" }),
         json!({ "bookStyle": { "preset": "watercolour" } }),
         json!({ "bookStyle": { "glwo": 0.8 } }),
         json!({ "bookStyle": { "glow": "high" } }),
+        json!({ "bookStyle": { "glow": true } }),
         json!({ "backplateId": "hills", "depth": "far" }),
+        json!({ "backplateId": "hills", "visible": "yes" }),
         json!({ "backplateId": "hills", "delete": true, "depth": 0.5 }),
         json!({ "scene": "Calm", "holdId": "house", "delete": true, "size": 0.5 }),
         json!({ "scene": "Calm", "holdId": "house", "size": -0.2 }),
@@ -449,6 +454,14 @@ fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_p
     ] {
         assert!(transform(&store, &sid, bad.clone()).is_err(), "must reject {bad}");
     }
+    // Component shorthand `render Entity { style { kind: "sphere" count: 120 } }` lowers to canonical `forms.main`.
+    let b_orb = book(&store, &sid);
+    assert_eq!(
+        b_orb["entities"]["house"]["forms"]["main"]["painting"]["shape"],
+        json!("ball"),
+        "component style-kind shorthand must synthesize canonical forms.main: {}",
+        b_orb["entities"]["house"]
+    );
 }
 
 #[test]
@@ -594,7 +607,7 @@ public component Story {
         "rename must deduplicate against existing scene aliases"
     );
 
-    // 8. Removing a base Scene while another Scene `extends` it must fail closed.
+    // 8. Removing a base Scene while another Scene `extends` it must fail closed via BOTH `sceneOp` AND `elementId` alias!
     let remove_base_err = transform(
         &nstore,
         &nsid,
@@ -602,6 +615,13 @@ public component Story {
     )
     .expect_err("cannot remove base Scene while Dusk extends it");
     assert!(remove_base_err.contains("extends"), "unexpected err: {remove_base_err}");
+    let remove_by_alias_err = transform(
+        &nstore,
+        &nsid,
+        json!({ "elementId": "dawn", "delete": true }),
+    )
+    .expect_err("elementId alias delete must NOT bypass Scene extends guard");
+    assert!(remove_by_alias_err.contains("extends"), "unexpected err: {remove_by_alias_err}");
 
     // 9. Overriding an inherited inline `Entity(kind: ...)` preserves its entity identity & shape.
     let inline_pc = r#"

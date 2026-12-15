@@ -168,7 +168,6 @@ mod tests {
             if let Some(Value::Object(p)) = prev.remove("paintings") {
                 h.paintings = p;
             }
-            h.look = prev.remove("look").filter(Value::is_object);
             h.layered_manifest = prev.remove("layeredManifest").filter(Value::is_object);
         }
         h
@@ -261,14 +260,9 @@ mod tests {
         assert!(omitted.get("look").is_none(), "deleted look must not resurrect: {omitted}");
         assert!(omitted.get("changes").is_none(), "deleted changes must not resurrect: {omitted}");
 
-        // When `.pc` authors a matching preset name, its calibrated object expands cleanly.
-        let mut matching = json!({ "look": "gouache studio", "entities": {}, "scenes": [] });
-        h.apply(&mut matching);
-        assert_eq!(matching["look"]["paper"], json!(0.42));
-
-        // When `.pc` authors a different preset name, the stale calibration is ignored.
-        let mut changed = json!({ "look": "watercolour", "entities": {}, "scenes": [] });
-        h.apply(&mut changed);
-        assert_eq!(changed["look"], json!("watercolour"));
+        // Stale calibrated `book.json` look objects are never hydrated onto `.pc` output (`.pc` is sole authority).
+        let mut authored = json!({ "look": { "paper": 0.2 }, "entities": {}, "scenes": [] });
+        h.apply(&mut authored);
+        assert_eq!(authored["look"], json!({ "paper": 0.2 }));
     }
 }

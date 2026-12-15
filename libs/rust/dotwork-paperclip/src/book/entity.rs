@@ -599,7 +599,17 @@ pub(super) fn lower_entity_component_with_props(
                         Value::Array(vec![Value::String(single.to_string())]),
                     );
                 }
+                for pkey in ["arms", "turns", "radius", "r", "inner", "outer", "seed", "thick", "spread", "bend"] {
+                    if let Some(val) = ent.unknown.get(pkey).cloned() {
+                        painting_spec.insert(pkey.to_string(), val);
+                    }
+                }
                 main_form.insert("painting".to_string(), Value::Object(painting_spec));
+            }
+            for fkey in ["spin", "stroke", "brush", "runs", "palette"] {
+                if let Some(val) = ent.unknown.get(fkey).cloned() {
+                    main_form.insert(fkey.to_string(), val);
+                }
             }
             if !base_flows.is_empty() {
                 main_form.insert("flows".to_string(), Value::Array(base_flows.clone()));
@@ -634,6 +644,75 @@ pub(super) fn lower_entity_component_with_props(
                     .insert("forms".to_string(), Value::Object(forms_map));
             }
         } else {
+            // Synthesize canonical `base_form["painting"]` for shorthand component entities using
+            // `Entity(shape: ...)` or `Entity { style { kind: ... } }` (not just `Entity(kind: ...)`).
+            if !base_form.contains_key("painting")
+                && !base_form.contains_key("thread")
+                && !base_form.contains_key("body")
+            {
+                let raw_shape = base_form
+                    .get("shape")
+                    .or_else(|| base_form.get("kind"))
+                    .or_else(|| ent.unknown.get("shape"))
+                    .or_else(|| ent.unknown.get("kind"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if let Some(shape_str) = raw_shape {
+                    let mut painting_spec = Map::new();
+                    painting_spec.insert(
+                        "shape".to_string(),
+                        Value::String(canonical_procedural_shape(&shape_str)),
+                    );
+                    if let Some(dots) = base_form
+                        .get("dots")
+                        .or_else(|| base_form.get("count"))
+                        .or_else(|| ent.unknown.get("dots"))
+                        .or_else(|| ent.unknown.get("count"))
+                        .and_then(|v| {
+                            v.as_u64().or_else(|| {
+                                v.as_f64()
+                                    .filter(|f| f.is_finite() && *f >= 1.0)
+                                    .map(|f| f.round() as u64)
+                            })
+                        })
+                    {
+                        painting_spec.insert("dots".to_string(), Value::from(dots));
+                    }
+                    if let Some(cols) = base_form
+                        .get("colours")
+                        .or_else(|| base_form.get("colors"))
+                        .or_else(|| base_form.get("palette"))
+                        .or_else(|| ent.unknown.get("colours"))
+                        .or_else(|| ent.unknown.get("colors"))
+                        .or_else(|| ent.unknown.get("palette"))
+                        .cloned()
+                    {
+                        painting_spec.insert("colours".to_string(), cols);
+                    } else if let Some(single) = base_form
+                        .get("color")
+                        .or_else(|| base_form.get("ink"))
+                        .or_else(|| base_form.get("core"))
+                        .or_else(|| ent.unknown.get("color"))
+                        .or_else(|| ent.unknown.get("ink"))
+                        .or_else(|| ent.unknown.get("core"))
+                        .and_then(Value::as_str)
+                    {
+                        painting_spec.insert(
+                            "colours".to_string(),
+                            Value::Array(vec![Value::String(single.to_string())]),
+                        );
+                    }
+                    for pkey in ["arms", "turns", "radius", "r", "inner", "outer", "seed", "thick", "spread", "bend"] {
+                        if let Some(val) = base_form.get(pkey).or_else(|| ent.unknown.get(pkey)).cloned() {
+                            painting_spec.insert(pkey.to_string(), val);
+                        }
+                    }
+                    base_form.remove("kind");
+                    base_form.remove("shape");
+                    base_form.remove("count");
+                    base_form.insert("painting".to_string(), Value::Object(painting_spec));
+                }
+            }
             if !base_flows.is_empty() {
                 base_form.insert("flows".to_string(), Value::Array(base_flows));
             }

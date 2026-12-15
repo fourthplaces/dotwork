@@ -1,14 +1,13 @@
-//! Canonical Brushwork native `PaintStyle` resolution and closed-world `native_gaps` check.
+//! Canonical Brushwork native `PaintStyle` resolution and strict allowlist `native_gaps` check.
 //!
 //! Legacy 32-preset JS filter tables (`looks.json` / `STYLES`) have been retired from Dotwork.
-//! A Brushwork `Book` styles its paint surface directly via concrete native `PaintStyle` properties
-//! (`ground`, `relief`, `grain`/`bristle`/`bristles`, `paper`, `matte`, `glow`, `vivid`/`saturation`,
-//! `contrast`, `lightX`/`lightY`/`lightHeight`, `darker`/`smaller`/`darkFrom`/`darkOver`, `wideBy`,
-//! `strength`, `vary`) overlaid onto ONE canonical default table.
+//! A Brushwork `Book` styles its paint surface directly via concrete `Book { style { ... } }`
+//! properties overlaid onto ONE canonical native default table.
 //!
-//! Every reachable visible hold, selected form, painting, flow op, scene flag, and `book.look` key
-//! is validated closed-world against what `loader.rs` actually decodes so `native_gaps() == []`
-//! guarantees faithful native GPU rendering.
+//! Every reachable visible hold, selected form, swing, thread, painting, flow op, scene flag, and
+//! `book.look` key is validated against **strict closed-world allowlists** derived directly from
+//! what `loader.rs` actually decodes so `native_gaps() == []` guarantees faithful native GPU
+//! rendering.
 
 use std::collections::BTreeSet;
 
@@ -19,8 +18,7 @@ use super::fields::{is_js_only_procedural_shape, is_native_procedural_shape, Flo
 use super::loader::{parse_hex_color, uncovered_image_backplates};
 use super::{default_depth_params, default_paint_style_params, DEFAULT_GLOW};
 
-/// Canonical native `Book { style { ... } }` surface property allowlist shared by the Rust
-/// runtime, `native_gaps()`, and server `brushwork.entity.transform` validation.
+/// Canonical native `Book { style { ... } }` surface property allowlist.
 pub const NATIVE_BOOK_STYLE_KEYS: &[&str] = &[
     "ground",
     "bg",
@@ -46,21 +44,51 @@ pub const NATIVE_BOOK_STYLE_KEYS: &[&str] = &[
     "vary",
 ];
 
+/// JS-only Studio surface dials that remain editable in `.pc` `Book { style { ... } }` while
+/// Studio still uses the JS preview, but ALWAYS emit `UnsupportedLookFeature` in `native_gaps()`
+/// when active (so export declares `brushwork-js` honestly).
+pub const JS_ONLY_BOOK_STYLE_NUMERIC_KEYS: &[&str] = &[
+    "fat",
+    "dry",
+    "dab",
+    "big",
+    "longest",
+    "bend",
+    "brushScale",
+    "glowWide",
+    "tone",
+    "rainbow",
+    "twinkle",
+    "snap",
+    "outlines",
+    "trail",
+    "painterly",
+    "accumulate",
+    "framed",
+    "pigmentMix",
+    "depthBrush",
+    "flowOrient",
+];
+
 /// Returns `true` when `key` is a valid concrete native Brushwork surface style key.
 pub fn is_native_book_style_key(key: &str) -> bool {
     NATIVE_BOOK_STYLE_KEYS.contains(&key)
 }
 
-/// Validates that `(key, val)` is a valid native Brushwork surface style key + value type.
-/// `null` is allowed for callers that interpret `null` as removing a declaration.
+/// Validates that `(key, val)` is an allowed `Book { style { ... } }` edit (either a native
+/// surface key or a known Studio JS surface dial, never a legacy `preset`/`style` or typo key,
+/// and never a boolean where a finite number is required). `null` removes the declaration.
 pub fn validate_native_book_style_entry(key: &str, val: &Value) -> Result<(), String> {
-    if !is_native_book_style_key(key) {
-        return Err(format!(
-            "unsupported Brushwork book style key \"{key}\" (legacy presets and JS-only filter keys are not allowed)"
-        ));
-    }
     if val.is_null() {
-        return Ok(());
+        if is_native_book_style_key(key)
+            || JS_ONLY_BOOK_STYLE_NUMERIC_KEYS.contains(&key)
+            || matches!(key, "mark" | "blend")
+        {
+            return Ok(());
+        }
+        return Err(format!(
+            "unsupported Brushwork book style key \"{key}\" (legacy presets and unknown keys are not allowed)"
+        ));
     }
     match key {
         "ground" | "bg" => {
@@ -69,15 +97,39 @@ pub fn validate_native_book_style_entry(key: &str, val: &Value) -> Result<(), St
                     "book style \"{key}\" must be a hex color string or [r, g, b] array"
                 ));
             }
+            Ok(())
         }
-        _ => {
-            let valid_num = val.as_f64().is_some_and(|n| n.is_finite()) || val.is_boolean();
-            if !valid_num {
+        "mark" => {
+            let ok = val.as_str().is_some_and(|s| {
+                matches!(
+                    s,
+                    "brush" | "stroke" | "grain" | "soft" | "chalk" | "star" | "ring" | "tile"
+                )
+            });
+            if !ok {
+                return Err("book style \"mark\" must be a valid mark kind".to_string());
+            }
+            Ok(())
+        }
+        "blend" => {
+            let ok = val
+                .as_str()
+                .is_some_and(|s| matches!(s, "paint" | "light" | "ink"));
+            if !ok {
+                return Err("book style \"blend\" must be \"paint\", \"light\", or \"ink\"".to_string());
+            }
+            Ok(())
+        }
+        k if is_native_book_style_key(k) || JS_ONLY_BOOK_STYLE_NUMERIC_KEYS.contains(&k) => {
+            if !val.as_f64().is_some_and(f64::is_finite) {
                 return Err(format!("book style \"{key}\" must be a finite number"));
             }
+            Ok(())
         }
+        _ => Err(format!(
+            "unsupported Brushwork book style key \"{key}\" (legacy presets and unknown keys are not allowed)"
+        )),
     }
-    Ok(())
 }
 
 /// One structured capability gap between a `BookDocument` and the pure-Rust native GPU renderer.
@@ -187,19 +239,17 @@ pub(super) fn parse_color_value(val: &Value) -> Option<[f32; 3]> {
 }
 
 fn num_from(obj: &Map<String, Value>, key: &str) -> Option<f32> {
-    match obj.get(key)? {
-        Value::Number(n) => n.as_f64().filter(|v| v.is_finite()).map(|v| v as f32),
-        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-        _ => None,
-    }
+    obj.get(key)?
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .map(|v| v as f32)
 }
 
 /// Resolves `book.look` / `book.style` strictly onto ONE native `PaintStyle` defaults table.
 ///
 /// Closed-world validation: every key in `book.look` must be a supported native surface knob with
-/// a valid type (or `"mark": "brush"`, `"blend": "paint"`, `"preset": "painted"|"brushed"`).
-/// Any unimplemented JS-only knob, legacy preset string, unknown typo key, or wrong value type
-/// emits a [`NativeGap`] so exports never claim `brushwork-gpu` for visually divergent books.
+/// a strict finite numeric or color value (no booleans for numbers; unknown keys are ALWAYS gaps,
+/// even if `0`/`false`).
 pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) -> ResolvedBookLook {
     let mut style16 = default_paint_style_params(transparent);
     let mut depth_params = default_depth_params();
@@ -236,8 +286,6 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
         };
     }
 
-    // Legacy string presets: only `painted` / `brushed` remain minimal base names; every other
-    // preset string is reported honestly as `UnsupportedLookPreset`.
     if let Some(raw) = look_val.as_str() {
         let trimmed = raw.trim();
         if !trimmed.is_empty()
@@ -276,7 +324,7 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
         };
     };
 
-    // Closed-world key & value type validation for every field in `book.look`.
+    // Strict closed-world key & type validation for every field in `book.look`.
     for (key, val) in obj {
         if val.is_null() {
             continue;
@@ -327,22 +375,18 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
                 }
             }
             other if is_native_book_style_key(other) => {
-                let valid = val.as_f64().is_some_and(|n| n.is_finite()) || val.is_boolean();
-                if !valid {
+                if !val.as_f64().is_some_and(f64::is_finite) {
                     gaps.push(NativeGap::UnsupportedLookFeature {
                         feature: key.clone(),
                         detail: "expected finite number".to_string(),
                     });
                 }
             }
-            _ => {
-                // Any non-native key (`fat`, `dry`, `dab`, `big`, `longest`, `bend`, `brushScale`,
-                // `framed`, `trail`, `accumulate`, `painterly`, `pigmentMix`, `depthBrush`,
-                // `flowOrient`, `tone`, `rainbow`, `twinkle`, `snap`, `outlines`, `glowWide`,
-                // `low`, `high`, or typos) is gapped if active/non-zero or non-numeric.
-                let is_inactive_zero =
-                    val.as_f64().is_some_and(|n| n == 0.0) || val == &Value::Bool(false);
-                if !is_inactive_zero {
+            other if JS_ONLY_BOOK_STYLE_NUMERIC_KEYS.contains(&other) => {
+                // Known JS-only dial: inactive `0` is a no-op; any non-zero or non-numeric value
+                // is an honest native capability gap.
+                let is_zero = val.as_f64().is_some_and(|n| n == 0.0);
+                if !is_zero {
                     gaps.push(NativeGap::UnsupportedLookFeature {
                         feature: key.clone(),
                         detail: match val {
@@ -353,6 +397,13 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
                         },
                     });
                 }
+            }
+            _ => {
+                // Unknown/typo key: ALWAYS a gap (even when `0` or `false`).
+                gaps.push(NativeGap::UnsupportedLookFeature {
+                    feature: key.clone(),
+                    detail: "unknown look key".to_string(),
+                });
             }
         }
     }
@@ -365,7 +416,6 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
     if let Some(v) = num_from(obj, "relief") {
         style16[0] = v.clamp(0.0, 2.0);
     }
-    // Canonical precedence matching Studio `style.ts`: `grain` wins over legacy `bristle`.
     if let Some(g) = num_from(obj, "grain") {
         if let Some(bristles) = num_from(obj, "bristles") {
             style16[1] = ((bristles.clamp(0.0, 24.0) / 12.0).clamp(0.0, 1.5) * g.clamp(0.0, 1.5))
@@ -384,7 +434,6 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
     if let Some(v) = num_from(obj, "matte") {
         style16[3] = v.clamp(0.0, 1.0);
     }
-    // Canonical precedence matching Studio `style.ts`: `vivid` wins over `saturation`.
     if let Some(v) = num_from(obj, "vivid").or_else(|| num_from(obj, "saturation")) {
         style16[6] = v.clamp(0.0, 2.0);
     }
@@ -446,16 +495,38 @@ fn default_form_name(forms: &Map<String, Value>) -> Option<&str> {
     }
 }
 
+/// Reachability scope for entity forms in a `BookDocument`:
+/// - `All` ONLY when `book.scenes` is absent/empty (legacy standalone books).
+/// - `Scoped(set)` whenever `book.scenes` is present — an empty `set` means ZERO visible holds
+///   exist in the scene graph (so unused/hidden entity forms are skipped, NOT treated as `All`).
+pub(super) enum ReachableForms {
+    All,
+    Scoped(BTreeSet<(String, String)>),
+}
+
+impl ReachableForms {
+    pub(super) fn contains(&self, eid: &str, fid: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Scoped(set) => set.contains(&(eid.to_string(), fid.to_string())),
+        }
+    }
+}
+
 /// Computes the exact set of `(entity_id, form_id)` pairs reachable from visible scene holds.
 ///
 /// Shared by both [`native_gaps`] and [`super::loader`] so unreachable/hidden entities never cause
 /// false-positive capability downgrades or unnecessary procedural cloud synthesis failures.
-pub(super) fn reachable_entity_forms(book: &Value) -> BTreeSet<(String, String)> {
-    let mut out = BTreeSet::new();
+pub(super) fn reachable_entity_forms(book: &Value) -> ReachableForms {
     let entities = book.get("entities").and_then(Value::as_object);
     let Some(scenes) = book.get("scenes").and_then(Value::as_array) else {
-        return out;
+        return ReachableForms::All;
     };
+    if scenes.is_empty() {
+        return ReachableForms::All;
+    }
+
+    let mut out = BTreeSet::new();
 
     fn collect_holds(
         holds: &Map<String, Value>,
@@ -469,7 +540,7 @@ pub(super) fn reachable_entity_forms(book: &Value) -> BTreeSet<(String, String)>
             if is_hidden {
                 continue;
             }
-            if h_obj.get("is").is_none() {
+            if h_obj.get("is").map_or(true, Value::is_null) {
                 let target_ent = h_obj.get("of").and_then(Value::as_str).unwrap_or(hid.as_str());
                 let form_name = h_obj
                     .get("as")
@@ -498,7 +569,7 @@ pub(super) fn reachable_entity_forms(book: &Value) -> BTreeSet<(String, String)>
             collect_holds(holds, entities, &mut out);
         }
     }
-    out
+    ReachableForms::Scoped(out)
 }
 
 /// Validates that a named painting entry in `book.paintings` will actually decode >= 1 dot in `loader.rs`.
@@ -528,27 +599,94 @@ fn painting_entry_is_natively_decodable<'a>(
     Ok(())
 }
 
-/// Unsupported hold-level fields that JS `said.js` supports but native `loader.rs` does not decode.
-const UNSUPPORTED_HOLD_FEATURES: &[&str] = &[
-    "is",
-    "stretch",
-    "through",
-    "faces",
-    "paintFrom",
-    "flows",
-    "runs",
-    "spin",
-    "swing",
-    "arrows",
-    "still",
-    "stroke",
-    "body",
-    "density",
-    "solid",
+/// Strict allowlist of scene keys decoded by `loader.rs`.
+const NATIVE_SCENE_KEYS: &[&str] = &[
+    "name",
+    "id",
+    "label",
+    "ground",
+    "bg",
+    "holds",
+    "transition",
+    "enter",
+    "exit",
+    "change",
+    "duration",
 ];
 
-/// Inspects a Brushwork `BookDocument` JSON value across its reachable visible graph and returns
-/// every native GPU capability gap (zero `Approximate` loopholes, closed-world look & hold checks).
+/// Strict allowlist of hold keys decoded by `loader.rs`.
+const NATIVE_HOLD_KEYS: &[&str] = &[
+    "of",
+    "as",
+    "at",
+    "size",
+    "depth",
+    "order",
+    "alpha",
+    "visible",
+    "dots",
+    "brush",
+    "palette",
+    "tint",
+    "turn",
+    "effects",
+    "follows",
+    "on",
+    "children",
+    "enter",
+    "exit",
+    "change",
+    "transition",
+    "id",
+    "name",
+    "label",
+];
+
+/// Strict allowlist of form keys decoded by `loader.rs`.
+const NATIVE_FORM_KEYS: &[&str] = &[
+    "painting",
+    "thread",
+    "swing",
+    "runs",
+    "arrows",
+    "flows",
+    "palette",
+    "brush",
+    "material",
+    "dots",
+    "density",
+    "name",
+    "label",
+];
+
+/// Strict allowlist of swing keys decoded by `decode_swing` in `loader.rs`.
+const NATIVE_SWING_KEYS: &[&str] = &[
+    "part",
+    "about",
+    "angle",
+    "duration",
+    "phase",
+    "lag",
+    "hinge",
+    "set",
+    "power",
+    "joints",
+];
+
+/// Strict allowlist of thread keys decoded by `ThreadSpec::decode` in `fields.rs`.
+const NATIVE_THREAD_KEYS: &[&str] = &[
+    "speed",
+    "shimmer",
+    "width",
+    "sparks",
+    "color",
+    "colour",
+    "dots",
+    "loop",
+];
+
+/// Inspects a Brushwork `BookDocument` JSON value across its reachable visible graph using strict
+/// closed-world allowlists derived directly from `loader.rs`.
 pub fn native_gaps<'a>(
     book: &Value,
     resolve_asset: impl Fn(&str) -> Option<&'a [u8]>,
@@ -580,16 +718,16 @@ pub fn native_gaps<'a>(
             if is_hidden {
                 continue;
             }
-            for feat in UNSUPPORTED_HOLD_FEATURES {
-                if h_obj.get(*feat).is_some_and(|v| !v.is_null()) {
+            for (k, v) in h_obj {
+                if !v.is_null() && !NATIVE_HOLD_KEYS.contains(&k.as_str()) {
                     gaps.push(NativeGap::UnsupportedHoldFeature {
                         scene: scene_name.to_string(),
                         hold: hid.clone(),
-                        feature: (*feat).to_string(),
+                        feature: k.clone(),
                     });
                 }
             }
-            if h_obj.get("is").is_none() {
+            if h_obj.get("is").map_or(true, Value::is_null) {
                 let target_ent = h_obj.get("of").and_then(Value::as_str).unwrap_or(hid.as_str());
                 let Some(e_obj) = entities
                     .and_then(|m| m.get(target_ent))
@@ -676,11 +814,11 @@ pub fn native_gaps<'a>(
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("scene-{idx}"));
-            for feat in ["after", "wide"] {
-                if sc_obj.get(feat).is_some_and(|v| !v.is_null()) {
+            for (k, v) in sc_obj {
+                if !v.is_null() && !NATIVE_SCENE_KEYS.contains(&k.as_str()) {
                     gaps.push(NativeGap::UnsupportedSceneFeature {
                         scene: sc_name.clone(),
-                        feature: feat.to_string(),
+                        feature: k.clone(),
                     });
                 }
             }
@@ -721,12 +859,45 @@ fn validate_entity_form<'a>(
         return;
     };
 
-    if f_obj.get("spin").is_some_and(|v| !v.is_null()) {
-        gaps.push(NativeGap::UnsupportedFormFeature {
-            entity: eid.to_string(),
-            form: fid.to_string(),
-            feature: "spin".to_string(),
-        });
+    // Strict closed-world form key allowlist (`spin`, `only`, `body`, `still`, etc. are caught).
+    for (k, v) in f_obj {
+        if !v.is_null() && !NATIVE_FORM_KEYS.contains(&k.as_str()) {
+            gaps.push(NativeGap::UnsupportedFormFeature {
+                entity: eid.to_string(),
+                form: fid.to_string(),
+                feature: k.clone(),
+            });
+        }
+    }
+
+    // Strict closed-world swing key allowlist (`axis`, `rides`, etc. are caught).
+    if let Some(swings) = f_obj.get("swing").and_then(Value::as_array) {
+        for sw in swings {
+            if let Some(sw_obj) = sw.as_object() {
+                for (k, v) in sw_obj {
+                    if !v.is_null() && !NATIVE_SWING_KEYS.contains(&k.as_str()) {
+                        gaps.push(NativeGap::UnsupportedFormFeature {
+                            entity: eid.to_string(),
+                            form: fid.to_string(),
+                            feature: format!("swing.{k}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Strict closed-world thread key allowlist (`thread.palette` etc. are caught).
+    if let Some(tobj) = f_obj.get("thread").and_then(Value::as_object) {
+        for (k, v) in tobj {
+            if !v.is_null() && !NATIVE_THREAD_KEYS.contains(&k.as_str()) {
+                gaps.push(NativeGap::UnsupportedFormFeature {
+                    entity: eid.to_string(),
+                    form: fid.to_string(),
+                    feature: format!("thread.{k}"),
+                });
+            }
+        }
     }
 
     let has_valid_thread = ThreadSpec::decode(e_obj, f_obj, parse_hex_color).is_some();

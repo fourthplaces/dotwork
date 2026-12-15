@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bookOf, createShow, PLAIN } from '@dotwork/particle-shapes';
+import { bookOf, createShow, PLAIN, styleOf } from '@dotwork/particle-shapes';
+import { resolveRenderStyle } from '../src/style.ts';
 import { DEFAULT_STYLE_KNOBS, exploreControls } from '../src/protocol.ts';
 import {
   buildEntityTransitionSection,
@@ -271,6 +272,24 @@ test('translateChange produces valid style and hold patches for dots, color, and
     label: 'Deckled frame on',
     overrides: { framed: 1 },
   });
+
+  // Native-only look keys (`matte`, `contrast`) emitted by AI recipes must NEVER throw in JS `styleOf()`.
+  const resolvedNative = styleOf(
+    resolveRenderStyle(DEFAULT_STYLE, {
+      ground: '#101420',
+      paper: 0.4,
+      relief: 0.7,
+      grain: 0.6,
+      matte: 0.3,
+      contrast: 1.1,
+      glow: 0.2,
+      vivid: 1.1,
+    }),
+  );
+  assert.deepEqual(resolvedNative.ground, [16, 20, 32]);
+  assert.equal(resolvedNative.paper, 0.4);
+  assert.equal(resolvedNative.grain, 0.6);
+  assert.equal(resolvedNative.vivid, 1.1);
 });
 
 test('multi-form entities expose entity.form picker and clear stale form-specific hold fields on switch', () => {

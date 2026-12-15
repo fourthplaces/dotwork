@@ -1178,4 +1178,61 @@ fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contr
     assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "world" && feature == "runs")));
     // Unreachable/unused entity must NOT cause a false positive!
     assert!(!gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedShape { entity, .. } if entity == "unused_earth")));
+
+    // 4. All-hidden scene graph with an unheld JS-only entity: `native_gaps()` returns [] AND
+    //    `BrushworkEngine::from_book_value` succeeds with 0 instances (zero ReachableForms mismatch).
+    let all_hidden = serde_json::json!({
+        "entities": {
+            "unused_earth": { "forms": { "main": { "painting": { "shape": "earth", "dots": 32 } } } }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "unused_earth": { "at": [0.0, 0.0], "size": 0.5, "visible": false }
+            }
+        }]
+    });
+    assert!(crate::native_gaps(&all_hidden, |_| None).is_empty());
+    let mut all_hidden_eng = BrushworkEngine::from_book_value(&all_hidden, 1024).expect("all-hidden scene graph must load");
+    all_hidden_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    assert_eq!(all_hidden_eng.instance_count(), 0);
+
+    // 5. Strict closed-world allowlists catch `glwo: 0`, boolean `glow: true`, `is: null` on missing
+    //    entity, form `body`/`still`, swing `axis`, and `thread.palette`.
+    let strict_cases = serde_json::json!({
+        "look": { "glwo": 0, "glow": true },
+        "entities": {
+            "e1": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32 },
+                        "still": true,
+                        "swing": [{ "about": [0, 0], "angle": 0.2, "duration": 2.0, "axis": [0, 1, 0] }]
+                    }
+                }
+            },
+            "t1": {
+                "forms": {
+                    "main": {
+                        "thread": { "palette": ["#ffffff"], "speed": 0.1 }
+                    }
+                }
+            }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "e1": { "at": [0, 0], "size": 0.5 },
+                "t1": { "at": [0, 0], "size": 0.5 },
+                "missing_ent": { "is": null, "at": [0, 0], "size": 0.5 }
+            }
+        }]
+    });
+    let sgaps = crate::native_gaps(&strict_cases, |_| None);
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "glwo")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "glow")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "still")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "swing.axis")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "thread.palette")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, .. } if entity == "missing_ent")));
 }

@@ -403,8 +403,7 @@ impl BrushworkEngine {
                         .unwrap_or(256);
                     for (fname, fval) in raw_forms {
                         let Some(f_obj) = fval.as_object() else { continue };
-                        let is_reachable =
-                            reachable.is_empty() || reachable.contains(&(eid.clone(), fname.clone()));
+                        let is_reachable = reachable.contains(eid, fname);
                         let painting_idx = if let Some(painting_key) =
                             f_obj.get("painting").and_then(Value::as_str)
                         {

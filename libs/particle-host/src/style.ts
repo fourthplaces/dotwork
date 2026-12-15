@@ -50,18 +50,14 @@ export function extractBookLookDefaults(bookLook: unknown): {
     overrides.ground = [rec.ground[0], rec.ground[1], rec.ground[2]];
   }
   // Map canonical native aliases onto JS shader fields (matching Rust `looks.rs` precedence:
-  // `grain` wins over `bristle`; `vivid` wins over `saturation`; preserve `matte` and `contrast`).
+  // `grain` wins over `bristle`; `vivid` wins over `saturation`). Native-only keys like `matte`
+  // and `contrast` are intentionally omitted here so JS `styleOf()` (which rejects keys outside
+  // `PLAIN`) never throws when previewing AI-generated or native-styled books.
   if (typeof rec.bristle === 'number' && Number.isFinite(rec.bristle) && rec.grain === undefined) {
     overrides.grain = rec.bristle;
   }
   if (typeof rec.saturation === 'number' && Number.isFinite(rec.saturation) && rec.vivid === undefined) {
     overrides.vivid = rec.saturation;
-  }
-  if (typeof rec.matte === 'number' && Number.isFinite(rec.matte)) {
-    overrides.matte = rec.matte;
-  }
-  if (typeof rec.contrast === 'number' && Number.isFinite(rec.contrast)) {
-    overrides.contrast = rec.contrast;
   }
   for (const key of BOOK_LOOK_NUMERIC_KEYS) {
     const val = rec[key];
