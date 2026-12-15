@@ -448,7 +448,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     assert.equal(history().length, 0, 'routed Brushwork edits must never write to the unsaved local op-log');
   });
 
-  it('leaves complex nested motion sub-controls (e.g. turn) on legacy fallback until dedicated AST ops exist', () => {
+  it('never writes unsaved shadow VariationBranch.history entries on .pc sessions for unrouted sub-controls', () => {
     const { machine, changes, history } = setup(true);
     machine.dispatch({
       type: 'ui/inspectorControlChanged',
@@ -458,7 +458,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     });
     assert.equal(changes.length, 0);
     assert.deepEqual(machine.getState().stage.pendingHoldTransforms, {});
-    assert.equal(history().length, 1);
+    assert.equal(history().length, 0, '.pc sessions must never fall back to shadow VariationBranch.history');
   });
 
   it('routes Layers-drawer depth, entity visibility, entity delete, and Book look straight to .pc (zero local op-log)', () => {

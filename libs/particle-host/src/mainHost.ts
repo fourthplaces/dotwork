@@ -130,7 +130,6 @@ import {
   type ParticleSavedVariant,
   type ParticleSurfaceSlot,
   type StyleDelta,
-  type SurfaceCheckpoint,
 } from "./hostHelpers.ts";
 
 export function createMainStageHost(
@@ -237,12 +236,13 @@ export function createMainStageHost(
   const transitionBySceneKey = new Map<string, ParticleTransitionConfig>();
   const behaviorBridge = createParticleBehaviorBridge();
   const lockedControls = new Set<string>();
-  const styleBySceneKey = new Map<string, RenderStyle>();
+  let canonicalStyle: RenderStyle = { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } };
   let savedVariants: ParticleSavedVariant[] = [];
   let comboOverrides: Record<string, StyleDelta> = {};
   let candidates: ParticleEphemeralCandidate[] = [];
   let previewCandidateId: string | null = null;
-  let previewBaselineStyle: RenderStyle | null = null;
+  /** Single transactional baseline for uncommitted style/Roll/Sweep previews (zero parallel undo stack). */
+  let ephemeralPreviewBaseline: RenderStyle | null = null;
 
   let activeSurfaceId: SurfaceId = '';
   const surfaces = new Map<SurfaceId, ParticleSurfaceSlot>();
@@ -258,7 +258,7 @@ export function createMainStageHost(
   }
 
   function composeStyleForSlot(slot: ParticleSurfaceSlot): RenderStyle {
-    let composed = cloneJson(slot.baseStyle);
+    let composed = cloneJson(canonicalStyle);
     const activeSet = new Set(slot.activeVariantIds);
     // 1. Apply individual checked variants in declaration order
     for (const sv of savedVariants) {
@@ -295,10 +295,6 @@ export function createMainStageHost(
       });
     }
     return out;
-  }
-
-  function rememberSceneStyle(slot: ParticleSurfaceSlot) {
-    styleBySceneKey.set(sceneKeyFor(slot.sceneIndex), cloneJson(slot.baseStyle));
   }
 
   function paintingNamed(name: string): unknown {
@@ -410,7 +406,6 @@ export function createMainStageHost(
 
   let userEditedTransition = false;
   let nativeFallbackReason: 'none' | 'transition' | 'role' | 'other' = 'none';
-  let jsPreviewStyleActive = false;
   let fallbackInFlight: Promise<boolean> | null = null;
   let fallbackQueue: Array<() => void> = [];
   let nativeTransitionWindow: {
@@ -732,8 +727,9 @@ export function createMainStageHost(
   const baselineThreadFrames = new Map<object, { x: number; y: number; z: number }>();
 
   function clearLivePreviewState() {
-    if (jsPreviewStyleActive) {
-      jsPreviewStyleActive = false;
+    if (ephemeralPreviewBaseline !== null) {
+      ephemeralPreviewBaseline = null;
+      previewCandidateId = null;
       for (const s of surfaces.values()) {
         s.style = composeStyleForSlot(s);
       }
@@ -1492,8 +1488,8 @@ export function createMainStageHost(
       variantCombos,
       previewVariantId: previewCandidateId,
       layers,
-      canUndo: slot.undoStack.length > 0,
-      canRedo: slot.redoStack.length > 0,
+      canUndo: ephemeralPreviewBaseline !== null,
+      canRedo: false,
     };
 
     emit({ kind: 'inspectorUpdated', sections });
@@ -1523,33 +1519,23 @@ export function createMainStageHost(
     });
     emit({
       kind: 'historySynced',
-      canUndo: slot.undoStack.length > 0,
-      canRedo: slot.redoStack.length > 0,
+      canUndo: ephemeralPreviewBaseline !== null,
+      canRedo: false,
     });
-  }
-
-  function pushUndo(slot: ParticleSurfaceSlot) {
-    slot.undoStack.push({
-      style: cloneJson(slot.style),
-      baseStyle: cloneJson(slot.baseStyle),
-      sceneIndex: slot.sceneIndex,
-      activeVariantIds: [...slot.activeVariantIds],
-      savedVariants: cloneJson(savedVariants),
-      comboOverrides: cloneJson(comboOverrides),
-    });
-    if (slot.undoStack.length > 50) slot.undoStack.shift();
-    slot.redoStack = [];
   }
 
   function clearPreview(restoreBaseline = true) {
     const slot = getActiveSurface();
-    if (previewCandidateId && restoreBaseline && previewBaselineStyle && slot) {
-      slot.style = cloneJson(previewBaselineStyle);
+    if (ephemeralPreviewBaseline && restoreBaseline && slot) {
+      slot.style = cloneJson(ephemeralPreviewBaseline);
+      ephemeralPreviewBaseline = null;
+      previewCandidateId = null;
       applyStyleToSurface(slot);
       paintSurface(slot);
+      return;
     }
     previewCandidateId = null;
-    previewBaselineStyle = null;
+    ephemeralPreviewBaseline = null;
   }
 
   function collectRollableControls(slot: ParticleSurfaceSlot, groupId?: string | null) {
@@ -1600,14 +1586,11 @@ export function createMainStageHost(
       height: opts.height,
       sceneIndex: opts.sceneIndex,
       style: cloneJson(opts.style),
-      baseStyle: cloneJson(opts.style),
       activeVariantId: opts.activeVariantId ?? String(opts.sceneIndex),
       activeVariantIds: [],
       canvas: null,
       painter: null,
       show: null,
-      undoStack: [],
-      redoStack: [],
     };
     surfaces.set(id, slot);
     const pendingKey = pendingElements.has(id)
@@ -1701,12 +1684,11 @@ export function createMainStageHost(
       activeBefore.sceneIndex === (multiScene ? clampedScene : 0)
     ) {
       if (nextStyle) {
-        styleBySceneKey.clear();
+        canonicalStyle = cloneJson(nextStyle);
+        ephemeralPreviewBaseline = null;
+        previewCandidateId = null;
         for (const s of surfaces.values()) {
-          s.style = cloneJson(nextStyle);
-          s.baseStyle = cloneJson(nextStyle);
-          s.undoStack = [];
-          s.redoStack = [];
+          s.style = composeStyleForSlot(s);
           applyStyleToSurface(s);
           paintSurface(s);
         }
@@ -1725,15 +1707,13 @@ export function createMainStageHost(
       compiled = null;
       lastCompileSig = nextCompileSig;
       clearLivePreviewState();
-      const resolvedInitialStyle: RenderStyle = nextStyle
-        ? cloneJson(nextStyle)
-        : { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } };
+      if (nextStyle) canonicalStyle = cloneJson(nextStyle);
+      const resolvedInitialStyle: RenderStyle = cloneJson(canonicalStyle);
       if (surfaces.size === 0) {
         const heroW = Math.max(480, Math.min(820, Math.round(stageWidth - 520)));
         const heroH = Math.max(360, Math.min(580, Math.round(stageHeight - 170)));
         const initialSceneIdx = multiScene ? clampedScene : 0;
         const initialKey = sceneKeyFor(initialSceneIdx, nextBook);
-        styleBySceneKey.set(initialKey, cloneJson(resolvedInitialStyle));
         const firstTitle =
           nextBook.scenes?.[clampedScene]?.name ||
           (multiScene ? `Scene ${clampedScene + 1}` : nextBook.name || 'Canvas 1');
@@ -1750,7 +1730,6 @@ export function createMainStageHost(
         });
         activeSurfaceId = first.id;
       } else {
-        if (nextStyle) styleBySceneKey.clear();
         for (const s of surfaces.values()) {
           if (s.id === activeSurfaceId) {
             const targetIdx = multiScene ? clampedScene : 0;
@@ -1760,12 +1739,9 @@ export function createMainStageHost(
               s.activeVariantId = targetKey;
               s.title = nextBook.scenes?.[targetIdx]?.name || s.title;
             }
-            if (nextStyle) {
-              s.style = cloneJson(nextStyle);
-              s.baseStyle = cloneJson(nextStyle);
-              s.undoStack = [];
-              s.redoStack = [];
-            }
+          }
+          if (nextStyle) {
+            s.style = composeStyleForSlot(s);
           }
         }
       }
@@ -1874,16 +1850,14 @@ export function createMainStageHost(
       lastCompileSig = nextCompileSig;
       if (!preserveLivePreview) clearLivePreviewState();
 
-      const resolvedInitialStyle: RenderStyle = nextStyle
-        ? cloneJson(nextStyle)
-        : { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } };
+      if (nextStyle) canonicalStyle = cloneJson(nextStyle);
+      const resolvedInitialStyle: RenderStyle = cloneJson(canonicalStyle);
 
       if (surfaces.size === 0) {
         const heroW = Math.max(480, Math.min(820, Math.round(stageWidth - 520)));
         const heroH = Math.max(360, Math.min(580, Math.round(stageHeight - 170)));
         const initialSceneIdx = multiScene ? clampedScene : 0;
         const initialKey = sceneKeyFor(initialSceneIdx, nextBook);
-        styleBySceneKey.set(initialKey, cloneJson(resolvedInitialStyle));
         const firstTitle =
           nextBook.scenes?.[clampedScene]?.name ||
           (multiScene ? `Scene ${clampedScene + 1}` : nextBook.name || 'Canvas 1');
@@ -1900,48 +1874,21 @@ export function createMainStageHost(
         });
         activeSurfaceId = first.id;
       } else {
-        if (nextStyle) {
-          // Canonical book-level style (from `.pc` reload or session undo) invalidates per-scene
-          // host cache so switching scenes never resurrects stale pre-edit styles.
-          styleBySceneKey.clear();
-        }
         for (const s of surfaces.values()) {
           if (s.id === activeSurfaceId) {
-            const prevKey = sceneKeyFor(s.sceneIndex, prevBook ?? nextBook);
-            if (!nextStyle) {
-              styleBySceneKey.set(prevKey, cloneJson(s.style));
-            }
             const targetIdx = multiScene ? clampedScene : 0;
             const targetKey = sceneKeyFor(targetIdx, nextBook);
-            if (!nextStyle && !styleBySceneKey.has(targetKey)) {
-              styleBySceneKey.set(targetKey, cloneJson(s.style));
-            }
             s.sceneIndex = targetIdx;
             if (!savedVariants.some((sv) => sv.id === s.activeVariantId)) {
               s.activeVariantId = targetKey;
               s.title = nextBook.scenes?.[targetIdx]?.name || s.title;
             }
-            if (nextStyle) {
-              s.style = cloneJson(nextStyle);
-              s.baseStyle = cloneJson(nextStyle);
-              s.undoStack = [];
-              s.redoStack = [];
-            } else {
-              const remembered = styleBySceneKey.get(targetKey);
-              if (remembered) {
-                s.style = cloneJson(remembered);
-                s.baseStyle = cloneJson(remembered);
-              }
-            }
           } else {
             if (!multiScene) s.sceneIndex = 0;
             else s.sceneIndex = Math.max(0, Math.min(s.sceneIndex, built.count - 1));
-            if (nextStyle) {
-              s.style = cloneJson(nextStyle);
-              s.baseStyle = cloneJson(nextStyle);
-              s.undoStack = [];
-              s.redoStack = [];
-            }
+          }
+          if (nextStyle) {
+            s.style = composeStyleForSlot(s);
           }
           if (s.canvas) mountCompiledOntoSurface(s);
         }
@@ -2259,12 +2206,12 @@ export function createMainStageHost(
   ) {
     const isNativeSlot = slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu';
     if (!isNativeSlot && (!compiled || !slot.show)) return;
-    if (jsPreviewStyleActive) {
+    if (ephemeralPreviewBaseline !== null) {
+      ephemeralPreviewBaseline = null;
+      previewCandidateId = null;
       slot.style = composeStyleForSlot(slot);
-      jsPreviewStyleActive = false;
       applyStyleToSurface(slot);
     }
-    rememberSceneStyle(slot);
     const totalScenes = compiled ? compiled.count : Math.max(1, book?.scenes?.length ?? 1);
     const clamped = Math.max(0, Math.min(targetIdx, totalScenes - 1));
     const prevIdx = slot.sceneIndex;
@@ -2281,14 +2228,6 @@ export function createMainStageHost(
     slot.sceneIndex = clamped;
     const nextKey = sceneKeyFor(clamped);
     slot.activeVariantId = variantIdOverride ?? nextKey;
-    if (!variantIdOverride) {
-      const remembered = styleBySceneKey.get(nextKey);
-      if (remembered) {
-        slot.baseStyle = cloneJson(remembered);
-        slot.style = composeStyleForSlot(slot);
-        applyStyleToSurface(slot);
-      }
-    }
     const scName = book?.scenes?.[clamped]?.name;
     if (!variantIdOverride && scName) slot.title = scName;
     if (slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
@@ -2409,7 +2348,7 @@ export function createMainStageHost(
         width: w,
         height: h,
         sceneIndex: targetIdx,
-        style: styleBySceneKey.get(scKey) ?? ref?.style ?? { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } },
+        style: ref?.style ?? cloneJson(canonicalStyle),
         activeVariantId: scKey,
       });
       activeSurfaceId = created.id;
@@ -2451,60 +2390,14 @@ export function createMainStageHost(
 
   const authoring: AuthoringHost = {
     undo() {
+      // Ephemeral Roll/Sweep/style preview cancellation only — durable history lives in `.pc` session undo.
       const slot = getActiveSurface();
-      if (!slot || slot.undoStack.length === 0) return;
-      clearPreview(false);
-      slot.redoStack.push({
-        style: cloneJson(slot.style),
-        baseStyle: cloneJson(slot.baseStyle),
-        sceneIndex: slot.sceneIndex,
-        activeVariantIds: [...slot.activeVariantIds],
-        savedVariants: cloneJson(savedVariants),
-        comboOverrides: cloneJson(comboOverrides),
-      });
-      const prev = slot.undoStack.pop()!;
-      slot.style = cloneJson(prev.style);
-      slot.baseStyle = cloneJson(prev.baseStyle);
-      slot.activeVariantIds = [...prev.activeVariantIds];
-      slot.activeVariantId = prev.activeVariantIds[0] ?? sceneKeyFor(prev.sceneIndex);
-      savedVariants = cloneJson(prev.savedVariants);
-      comboOverrides = cloneJson(prev.comboOverrides);
-      applyStyleToSurface(slot);
-      if (prev.sceneIndex !== slot.sceneIndex) {
-        goToSceneOnSlot(slot, prev.sceneIndex, 0.2);
-      } else {
-        paintSurface(slot);
-        emitBoard();
-        emitActiveState();
-      }
+      if (!slot || ephemeralPreviewBaseline === null) return;
+      clearPreview(true);
+      emitActiveState();
     },
     redo() {
-      const slot = getActiveSurface();
-      if (!slot || slot.redoStack.length === 0) return;
-      clearPreview(false);
-      slot.undoStack.push({
-        style: cloneJson(slot.style),
-        baseStyle: cloneJson(slot.baseStyle),
-        sceneIndex: slot.sceneIndex,
-        activeVariantIds: [...slot.activeVariantIds],
-        savedVariants: cloneJson(savedVariants),
-        comboOverrides: cloneJson(comboOverrides),
-      });
-      const next = slot.redoStack.pop()!;
-      slot.style = cloneJson(next.style);
-      slot.baseStyle = cloneJson(next.baseStyle);
-      slot.activeVariantIds = [...next.activeVariantIds];
-      slot.activeVariantId = next.activeVariantIds[0] ?? sceneKeyFor(next.sceneIndex);
-      savedVariants = cloneJson(next.savedVariants);
-      comboOverrides = cloneJson(next.comboOverrides);
-      applyStyleToSurface(slot);
-      if (next.sceneIndex !== slot.sceneIndex) {
-        goToSceneOnSlot(slot, next.sceneIndex, 0.2);
-      } else {
-        paintSurface(slot);
-        emitBoard();
-        emitActiveState();
-      }
+      // No parallel host-side history stack: durable redo lives in `.pc` session history.
     },
     setControl(controlId, value, targetEntityId) {
       if (controlId === 'render.scene') {
@@ -2562,12 +2455,11 @@ export function createMainStageHost(
       const slot = getActiveSurface();
       if (!slot || !book || !controlId.startsWith('style.')) return;
       clearPreview(false);
-      pushUndo(slot);
       const beforeStyle = cloneJson(slot.style);
       const afterStyle = applyStyleValuesMap(beforeStyle, { [controlId]: value }, book, slot.sceneIndex);
       const stepDelta = computeStyleDelta(beforeStyle, afterStyle);
       if (slot.activeVariantIds.length === 0) {
-        slot.baseStyle = cloneJson(afterStyle);
+        canonicalStyle = cloneJson(afterStyle);
         slot.style = cloneJson(afterStyle);
       } else if (slot.activeVariantIds.length === 1) {
         const vid = slot.activeVariantIds[0];
@@ -2585,7 +2477,6 @@ export function createMainStageHost(
         };
         slot.style = composeStyleForSlot(slot);
       }
-      rememberSceneStyle(slot);
       applyStyleToSurface(slot);
       paintSurface(slot);
       emitActiveState();
@@ -2628,7 +2519,7 @@ export function createMainStageHost(
         return false;
       }
       if (controlId.startsWith('style.')) {
-        jsPreviewStyleActive = true;
+        if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = cloneJson(slot.style);
         slot.style = applyStyleValuesMap(slot.style, { [controlId]: value }, book, slot.sceneIndex);
         applyStyleToSurface(slot);
         paintSurface(slot);
@@ -2818,9 +2709,12 @@ export function createMainStageHost(
         // Always flush JS painters immediately so hidden/fallback painters never retain stale remaps.
         syncRoleRemapsToSurfaces();
       }
-      const restoredStyle = Boolean(jsPreviewStyleActive && (!controlId || controlId.startsWith('style.')));
+      const restoredStyle = Boolean(
+        ephemeralPreviewBaseline !== null && (!controlId || controlId.startsWith('style.')),
+      );
       if (restoredStyle) {
-        jsPreviewStyleActive = false;
+        ephemeralPreviewBaseline = null;
+        previewCandidateId = null;
         for (const s of surfaces.values()) {
           s.style = composeStyleForSlot(s);
           applyStyleToSurface(s);
@@ -2903,8 +2797,8 @@ export function createMainStageHost(
     rollParams(mode, groupId) {
       const slot = getActiveSurface();
       if (!slot || !book) return;
-      clearPreview(false);
       if (mode) rollMode = mode;
+      const baseForRoll = ephemeralPreviewBaseline ? cloneJson(ephemeralPreviewBaseline) : cloneJson(slot.style);
       const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look);
       const sample = exploreControls(sections, lockedControls, {
         count: 1,
@@ -2913,9 +2807,9 @@ export function createMainStageHost(
         groupId: groupId ?? null,
       })[0];
       if (!sample) return;
-      pushUndo(slot);
+      if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = baseForRoll;
+      previewCandidateId = null;
       slot.style = applyStyleValuesMap(slot.style, sample.values, book, slot.sceneIndex);
-      rememberSceneStyle(slot);
       applyStyleToSurface(slot);
       paintSurface(slot);
       emitActiveState();
@@ -2965,9 +2859,9 @@ export function createMainStageHost(
       }
       const cand = candidates.find((c) => c.id === candidateId);
       if (!cand) return;
-      if (!previewBaselineStyle) previewBaselineStyle = cloneJson(slot.style);
+      if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = cloneJson(slot.style);
       previewCandidateId = cand.id;
-      slot.style = applyStyleValuesMap(previewBaselineStyle, cand.values, book, slot.sceneIndex);
+      slot.style = applyStyleValuesMap(ephemeralPreviewBaseline, cand.values, book, slot.sceneIndex);
       applyStyleToSurface(slot);
       paintSurface(slot);
       emitActiveState();
@@ -2978,10 +2872,10 @@ export function createMainStageHost(
       const from = candidates.find((c) => c.id === fromId);
       const to = candidates.find((c) => c.id === toId);
       if (!from || !to) return;
-      if (!previewBaselineStyle) previewBaselineStyle = cloneJson(slot.style);
+      if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = cloneJson(slot.style);
       previewCandidateId = to.id;
       const blended = interpolateControlMaps(from.values, to.values, t);
-      slot.style = applyStyleValuesMap(previewBaselineStyle, blended, book, slot.sceneIndex);
+      slot.style = applyStyleValuesMap(ephemeralPreviewBaseline, blended, book, slot.sceneIndex);
       applyStyleToSurface(slot);
       paintSurface(slot);
     },
@@ -2990,11 +2884,13 @@ export function createMainStageHost(
       if (!slot || !book) return;
       const cand = candidates.find((c) => c.id === candidateId);
       if (!cand) return;
-      const base = previewBaselineStyle ? cloneJson(previewBaselineStyle) : cloneJson(slot.style);
+      const base = ephemeralPreviewBaseline ? cloneJson(ephemeralPreviewBaseline) : cloneJson(slot.style);
       clearPreview(false);
-      pushUndo(slot);
-      slot.style = applyStyleValuesMap(base, cand.values, book, slot.sceneIndex, subset);
-      rememberSceneStyle(slot);
+      const afterStyle = applyStyleValuesMap(base, cand.values, book, slot.sceneIndex, subset);
+      if (slot.activeVariantIds.length === 0) {
+        canonicalStyle = cloneJson(afterStyle);
+      }
+      slot.style = afterStyle;
       applyStyleToSurface(slot);
       paintSurface(slot);
       emitActiveState();
@@ -3002,11 +2898,11 @@ export function createMainStageHost(
     saveCurrentVariant(label) {
       const slot = getActiveSurface();
       if (!slot) return;
-      pushUndo(slot);
+      clearPreview(false);
       const seq = variantSeq++;
       const id = `take-${seq}`;
       const cleanLabel = label?.trim() || `Variant ${seq}`;
-      const delta = computeStyleDelta(slot.baseStyle, slot.style);
+      const delta = computeStyleDelta(canonicalStyle, slot.style);
       savedVariants = [
         ...savedVariants,
         { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: cloneJson(slot.style), delta },
@@ -3025,14 +2921,13 @@ export function createMainStageHost(
       if (!slot || !book) return;
       const cand = candidates.find((c) => c.id === candidateId);
       if (!cand) return;
-      const base = previewBaselineStyle ? cloneJson(previewBaselineStyle) : cloneJson(slot.style);
+      const base = ephemeralPreviewBaseline ? cloneJson(ephemeralPreviewBaseline) : cloneJson(slot.style);
       const promotedStyle = applyStyleValuesMap(base, cand.values, book, slot.sceneIndex);
       clearPreview(false);
-      pushUndo(slot);
       const seq = variantSeq++;
       const id = `take-${seq}`;
       const cleanLabel = label?.trim() || `Variant ${seq}`;
-      const delta = computeStyleDelta(slot.baseStyle, promotedStyle);
+      const delta = computeStyleDelta(canonicalStyle, promotedStyle);
       savedVariants = [
         ...savedVariants,
         { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: promotedStyle, delta },
@@ -3067,7 +2962,7 @@ export function createMainStageHost(
     removeVariant(variantId) {
       const slot = getActiveSurface();
       if (!slot || !savedVariants.some((v) => v.id === variantId)) return;
-      pushUndo(slot);
+      clearPreview(false);
       savedVariants = savedVariants.filter((v) => v.id !== variantId);
       const nextCombos: Record<string, StyleDelta> = {};
       for (const [k, v] of Object.entries(comboOverrides)) {
@@ -3095,7 +2990,7 @@ export function createMainStageHost(
     removeVariantCombo(comboId) {
       const slot = getActiveSurface();
       if (!slot || !(comboId in comboOverrides)) return;
-      pushUndo(slot);
+      clearPreview(false);
       const nextCombos = { ...comboOverrides };
       delete nextCombos[comboId];
       comboOverrides = nextCombos;
@@ -3239,6 +3134,12 @@ export function createMainStageHost(
         return;
       case 'setBook':
         clearLivePreviewState();
+        canonicalStyle = cmd.style
+          ? cloneJson(cmd.style as RenderStyle)
+          : { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } };
+        for (const s of surfaces.values()) {
+          s.style = composeStyleForSlot(s);
+        }
         roleOverrides.clear();
         nativeForceJsForCurrentSession = false;
         nativeFallbackReason = 'none';
@@ -3272,11 +3173,12 @@ export function createMainStageHost(
         const slot = getActiveSurface();
         if (!slot) return;
         clearPreview(false);
-        slot.style = cloneJson(cmd.style as RenderStyle);
-        slot.baseStyle = cloneJson(cmd.style as RenderStyle);
-        rememberSceneStyle(slot);
-        applyStyleToSurface(slot);
-        paintSurface(slot);
+        canonicalStyle = cloneJson(cmd.style as RenderStyle);
+        for (const s of surfaces.values()) {
+          s.style = composeStyleForSlot(s);
+          applyStyleToSurface(s);
+          paintSurface(s);
+        }
         emitActiveState();
         return;
       }

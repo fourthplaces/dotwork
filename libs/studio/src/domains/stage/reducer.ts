@@ -145,6 +145,23 @@ function appendOpEntry(branch: VariationBranch, entry: OpEntry) {
   branch.cursor = branch.history.length;
 }
 
+function purgeSessionBranchOverrides(st: DotworkState['stage'], projectId: string | null | undefined) {
+  if (!projectId) return;
+  const ov = st.overridesByProject[projectId];
+  if (!ov) return;
+  ov.hiddenEntityIds = [];
+  ov.entityTints = {};
+  ov.entityTransforms = {};
+  ov.designerPatches = [];
+  if (ov.branches) {
+    for (const br of Object.values(ov.branches)) {
+      br.history = [];
+      br.cursor = 0;
+      br.styleOverrides = undefined;
+    }
+  }
+}
+
 export const stageReducer = (
   draft: DotworkState,
   event: Stamped<DotworkEvent>,
@@ -195,6 +212,11 @@ export const stageReducer = (
             st.renderBoardsByProject[pid] = snap;
           }
         }
+      }
+      if (st.holdTransformRoute?.projectId) {
+        purgeSessionBranchOverrides(st, st.holdTransformRoute.projectId);
+      } else if (selectIsSessionUndoDoc(draft) && draft.workspace.openProjectId) {
+        purgeSessionBranchOverrides(st, draft.workspace.openProjectId);
       }
       return;
     }
@@ -613,6 +635,7 @@ export const stageReducer = (
         st.sceneIndex = nextIdx;
         return;
       }
+      if (selectIsSessionUndoDoc(draft)) return;
       const ov = ensureOverrides(draft, pid);
       const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
       const localNextIdx = projected.scenes.length;
@@ -654,6 +677,7 @@ export const stageReducer = (
           return;
         }
       }
+      if (selectIsSessionUndoDoc(draft)) return;
       const ov = ensureOverrides(draft, pid);
       const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
       const exists = projected.scenes.some(
@@ -700,6 +724,7 @@ export const stageReducer = (
           return;
         }
       }
+      if (selectIsSessionUndoDoc(draft)) return;
       const ov = ensureOverrides(draft, pid);
       const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
       const matchIdx = projected.scenes.findIndex(
@@ -762,6 +787,7 @@ export const stageReducer = (
           return;
         }
       }
+      if (selectIsSessionUndoDoc(draft)) return;
       const ov = ensureOverrides(draft, pid);
       const { hiddenIds } = resolveBranchStateAtCursor(ov, st.sceneIndex);
       const nextHidden = !hiddenIds.has(event.entityId);
@@ -805,6 +831,7 @@ export const stageReducer = (
           return;
         }
       }
+      if (selectIsSessionUndoDoc(draft)) return;
       const br = ensureActiveBranch(draft, pid);
       appendOpEntry(br, {
         id: `op-${event.id}`,
@@ -847,6 +874,7 @@ export const stageReducer = (
           return;
         }
       }
+      if (selectIsSessionUndoDoc(draft)) return;
       const br = ensureActiveBranch(draft, pid);
       const coalesceKey = `layer-depth:${st.sceneIndex}:${event.layerId}`;
       const last = br.cursor > 0 ? br.history[br.cursor - 1] : null;
@@ -874,6 +902,9 @@ export const stageReducer = (
       st.renderInspectorSections = st.renderInspectorSections.filter(
         (sec) => sec.scope !== 'entity' && !sec.targetId,
       );
+      if (event.path && draft.workspace.openProjectId) {
+        purgeSessionBranchOverrides(st, draft.workspace.openProjectId);
+      }
       return;
     }
     case 'ui/sceneTapped': {
@@ -882,7 +913,13 @@ export const stageReducer = (
     }
     case 'stage/holdTransformRouteSynced': {
       st.holdTransformRoute = event.route;
-      if (!event.route) st.pendingHoldTransforms = {};
+      if (!event.route) {
+        st.pendingHoldTransforms = {};
+      } else {
+        // `.pc` session documents own one canonical server history: purge any stale persisted
+        // `VariationBranch.history` op-log entries so `projectBook` never overlays ghost edits.
+        purgeSessionBranchOverrides(st, event.route.projectId);
+      }
       return;
     }
     case 'stage/holdTransformSettled': {
@@ -910,16 +947,16 @@ export const stageReducer = (
       }
       const pid = draft.workspace.openProjectId;
       if (!pid || !st.baseBook) return;
+      const isSessionDoc = selectIsSessionUndoDoc(draft);
       const ov = ensureOverrides(draft, pid);
       const { branch, look, styleOverrides } = resolveBranchStateAtCursor(ov, st.sceneIndex);
       const routed = st.holdTransformRoute?.projectId === pid;
-      const projected = routed
-        ? applyHoldTransformPreviews(
-            projectBook(st.baseBook, st.sceneIndex, ov, null),
-            st.pendingHoldTransforms,
-            pid,
-          )
-        : projectBook(st.baseBook, st.sceneIndex, ov, null);
+      // On `.pc` session documents, `st.baseBook` IS the canonical compiled book — never overlay
+      // local `VariationBranch.history` via `projectBook`.
+      const projected =
+        routed || isSessionDoc
+          ? applyHoldTransformPreviews(st.baseBook, st.pendingHoldTransforms, pid)
+          : projectBook(st.baseBook, st.sceneIndex, ov, null);
 
       // Session-routed size of a selected Book-level backplate: same transient preview and
       // coalesced commit path as holds. A hold with this id in the current scene always wins.
@@ -1016,6 +1053,9 @@ export const stageReducer = (
         return;
       }
 
+      // `.pc`-backed session documents NEVER write shadow entries into `VariationBranch.history`.
+      if (isSessionDoc || routed) return;
+
       const toOp = (p: Exclude<typeof patch, { kind: 'batch' }>): PatchOp => {
         if (p.kind === 'style') {
           return {
@@ -1052,6 +1092,7 @@ export const stageReducer = (
           st.runtimePaintings[pName] = pData;
         }
       }
+      if (selectIsSessionUndoDoc(draft)) return;
       const br = ensureActiveBranch(draft, event.projectId);
       if (event.patch.ops.length > 0 || event.patch.look) {
         const firstOp = event.patch.ops[0];
@@ -1192,7 +1233,7 @@ export const stageReducer = (
       return;
     }
     case 'ui/historyScrubbed': {
-      if (st.sessionHistory.length > 0) return;
+      if (selectIsSessionUndoDoc(draft) || st.sessionHistory.length > 0) return;
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
       const br = ensureActiveBranch(draft, pid);

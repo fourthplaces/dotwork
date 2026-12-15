@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { createMachine } from '@fourthplaces/machine';
 import type { Stamped } from '@fourthplaces/machine';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
-import type { BookDocument, RenderedEntity } from '@dotwork/particle-host/protocol';
+import { DEFAULT_STYLE_KNOBS, type BookDocument, type RenderedEntity } from '@dotwork/particle-host/protocol';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
 import { initialState } from '../src/app/state.ts';
 
@@ -1201,22 +1201,66 @@ describe('Dotwork domains & reducers', () => {
     const cursorBefore = machine.getState().stage.overridesByProject['p-sess']?.branches?.crafted?.cursor;
     assert.equal(cursorBefore, 1);
 
-    // Activate `.pc` session routing with empty session undo/redo stacks (bottom of stack).
+    // Activate `.pc` session routing: Stage C purges stale local `VariationBranch.history` immediately
+    // and blocks any future shadow branch mutations on `.pc`-backed session documents!
     machine.dispatch({
       type: 'stage/holdTransformRouteSynced',
       route: { projectId: 'p-sess', path: 'brushwork.pc' },
     });
+    assert.equal(
+      machine.getState().stage.overridesByProject['p-sess']?.branches?.crafted?.history.length,
+      0,
+      'attaching a .pc session route must purge stale VariationBranch.history entries',
+    );
+    assert.equal(
+      machine.getState().stage.overridesByProject['p-sess']?.branches?.crafted?.cursor,
+      0,
+    );
     machine.dispatch({ type: 'ui/historyUndone' });
-    assert.equal(
-      machine.getState().stage.overridesByProject['p-sess']?.branches?.crafted?.cursor,
-      1,
-      'ui/historyUndone must NEVER fall through to VariationBranch.cursor on session docs',
-    );
     machine.dispatch({ type: 'ui/historyRedone' });
-    assert.equal(
-      machine.getState().stage.overridesByProject['p-sess']?.branches?.crafted?.cursor,
-      1,
-      'ui/historyRedone must NEVER fall through to VariationBranch.cursor on session docs',
-    );
+    // Unhandled/fallback edits and late `store/hydrated` MUST NOT resurrect VariationBranch.history on `.pc` sessions
+    machine.dispatch({ type: 'ui/entityVisibilityToggled', entityId: 'missing-id' });
+    machine.dispatch({ type: 'ui/entityDeleted', entityId: 'missing-id' });
+    machine.dispatch({ type: 'ui/layerDepthAdjusted', projectId: 'p-sess', layerId: 'missing-id', depth: 0.2 });
+    machine.dispatch({
+      type: 'designer/patchProposed',
+      callId: 'call-shadow-1',
+      projectId: 'p-sess',
+      patch: { summary: 'Shadow AI edit', ops: [{ op: 'remove_entity', entityId: 'sky' }] },
+    });
+    machine.dispatch({
+      type: 'store/hydrated',
+      customProjects: [],
+      overridesByProject: {
+        'p-sess': {
+          look: 'brushed',
+          knobs: { ...DEFAULT_STYLE_KNOBS },
+          hiddenEntityIds: ['sky'],
+          entityTints: {},
+          entityTransforms: {},
+          designerPatches: [],
+          canvasSource: 'crafted',
+          autoImageUrl: null,
+          autoImageLabel: null,
+          activeBranchId: 'crafted',
+          branches: {
+            crafted: {
+              id: 'crafted',
+              label: 'Crafted',
+              sourceImageUrl: null,
+              baseKind: 'crafted',
+              look: 'brushed',
+              knobs: { ...DEFAULT_STYLE_KNOBS },
+              history: [{ id: 'stale-1', at: '2026-01-01T00:00:00Z', by: 'user', label: 'Stale', ops: [{ op: 'remove_entity', entityId: 'sky' }] }],
+              cursor: 1,
+            },
+          },
+        },
+      },
+    });
+    const ovAfter = machine.getState().stage.overridesByProject['p-sess'];
+    assert.equal(ovAfter?.branches?.crafted?.history.length, 0, '.pc session must never accumulate or hydrate VariationBranch.history');
+    assert.equal(ovAfter?.branches?.crafted?.cursor, 0);
+    assert.deepEqual(ovAfter?.hiddenEntityIds ?? [], []);
   });
 });

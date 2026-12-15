@@ -1045,4 +1045,82 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       globalThis.cancelAnimationFrame = origCaf;
     }
   });
+
+  it('uses one canonicalStyle + ephemeralPreviewBaseline with zero host undoStack or styleBySceneKey resurrection', async () => {
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      const canvas = createFreshCanvas();
+      return {
+        backend: 'webgpu',
+        canvas,
+        draw() {},
+        dispose() {},
+      };
+    });
+
+    const bookTwoScenes = {
+      name: 'Stage C Authority Study',
+      entities: {
+        orb: { dots: 32, forms: { main: { painting: { shape: 'orb', colours: ['#ffffff'] } } } },
+      },
+      scenes: [
+        { name: 'S1', holds: { orb: { at: [0, 0], size: 0.4 } } },
+        { name: 'S2', holds: { orb: { at: [0.2, 0], size: 0.4 } } },
+      ],
+    } as unknown as BookDocument;
+
+    const plugin = createBrushworkEnginePlugin();
+    plugin.configureRuntime({
+      portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+    });
+    const host = plugin.createHost({
+      surfaceId: 'main',
+      initialPayload: bookTwoScenes,
+    } as unknown as Parameters<typeof plugin.createHost>[0]);
+
+    const facts: RendererFact[] = [];
+    host.subscribe((f) => facts.push(f));
+    host.authoring?.attachSurfaceElement?.('main', createMockContainer() as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
+    await flushMicrotasks();
+
+    const readGrain = () => {
+      const last = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
+      assert.ok(last && last.kind === 'inspectorUpdated');
+      const ctrl = last.sections.flatMap((s) => s.controls).find((c) => c.id === 'style.grain');
+      assert.ok(ctrl && 'value' in ctrl);
+      return ctrl.value;
+    };
+    const readHistory = () => {
+      const last = [...facts].reverse().find((f) => f.kind === 'historySynced');
+      assert.ok(last && last.kind === 'historySynced');
+      return { canUndo: last.canUndo, canRedo: last.canRedo };
+    };
+
+    // 1. Durable setControl('style.grain', 0.42) updates canonicalStyle WITHOUT pushing a parallel host undoStack!
+    host.authoring?.setControl?.('style.grain', 0.42);
+    assert.equal(readGrain(), 0.42);
+    assert.deepEqual(readHistory(), { canUndo: false, canRedo: false });
+
+    // 2. Switching scenes S1 -> S2 -> S1 keeps the single canonicalStyle (no stale styleBySceneKey!)
+    host.authoring?.setControl?.('render.scene', 'S2');
+    assert.equal(readGrain(), 0.42);
+    host.authoring?.setControl?.('render.scene', 'S1');
+    assert.equal(readGrain(), 0.42);
+
+    // 3. Multiple Roll previews capture ONE ephemeralPreviewBaseline, expose canUndo=true/canRedo=false,
+    //    and a single authoring.undo() cancels back to exact pre-roll grain=0.42!
+    host.authoring?.rollParams?.('explore15');
+    host.authoring?.rollParams?.('explore15');
+    assert.deepEqual(readHistory(), { canUndo: true, canRedo: false });
+    host.authoring?.undo?.();
+    assert.equal(readGrain(), 0.42, 'authoring.undo() must cancel ephemeral Roll preview back to exact baseline');
+    assert.deepEqual(readHistory(), { canUndo: false, canRedo: false });
+
+    // 4. Loading a fresh book via setBook resets canonicalStyle cleanly (no bleed from previous book!)
+    host.send({ kind: 'setBook', book: bookTwoScenes, sceneIndex: 0 });
+    await flushMicrotasks();
+    assert.notEqual(readGrain(), 0.42, 'setBook without style must reset canonicalStyle cleanly');
+
+    host.dispose();
+  });
 });
