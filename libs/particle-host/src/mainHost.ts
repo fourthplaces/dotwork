@@ -2815,29 +2815,16 @@ export function createMainStageHost(
         previewRoleOverrides.delete(controlId.slice('role.'.length));
       }
       if (hadPreviewRoles) {
-        if (
-          roleOverrides.size === 0 &&
-          previewRoleOverrides.size === 0 &&
-          activeEngineMode !== 'rust-wasm-gpu' &&
-          nativeFallbackReason === 'role' &&
-          !gpuPermanentlyUnavailable &&
-          book
-        ) {
-          nativeForceJsForCurrentSession = false;
-          nativeFallbackReason = 'none';
-          if (syncNativeBackend(book, slot ? slot.sceneIndex : 0)) return;
-        } else {
-          syncRoleRemapsToSurfaces();
-        }
+        // Always flush JS painters immediately so hidden/fallback painters never retain stale remaps.
+        syncRoleRemapsToSurfaces();
       }
-      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
-        nativeRenderer.clearPreviewControl(controlId ?? undefined, targetEntityId ?? undefined);
-        if (slot) {
-          nativeSnapNextFrame = !playing || calm;
-          paintSurface(slot);
-          emitFreshActiveRects(slot);
+      const restoredStyle = Boolean(jsPreviewStyleActive && (!controlId || controlId.startsWith('style.')));
+      if (restoredStyle) {
+        jsPreviewStyleActive = false;
+        for (const s of surfaces.values()) {
+          s.style = composeStyleForSlot(s);
+          applyStyleToSurface(s);
         }
-        return;
       }
       if (targetEntityId) {
         if (!controlId || controlId === 'entity.size') previewBackplateSizes.delete(targetEntityId);
@@ -2872,13 +2859,31 @@ export function createMainStageHost(
           tf.z = saved.z;
         }
       }
-      const restoredStyle = Boolean(jsPreviewStyleActive && (!controlId || controlId.startsWith('style.')));
-      if (restoredStyle) {
-        jsPreviewStyleActive = false;
-        for (const s of surfaces.values()) {
-          s.style = composeStyleForSlot(s);
-          applyStyleToSurface(s);
+      if (
+        hadPreviewRoles &&
+        roleOverrides.size === 0 &&
+        previewRoleOverrides.size === 0 &&
+        activeEngineMode !== 'rust-wasm-gpu' &&
+        nativeFallbackReason === 'role' &&
+        !gpuPermanentlyUnavailable &&
+        book
+      ) {
+        nativeForceJsForCurrentSession = false;
+        nativeFallbackReason = 'none';
+        if (syncNativeBackend(book, slot ? slot.sceneIndex : 0)) {
+          if (slot) emitActiveState();
+          return;
         }
+      }
+      if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+        nativeRenderer.clearPreviewControl(controlId ?? undefined, targetEntityId ?? undefined);
+        if (slot) {
+          nativeSnapNextFrame = !playing || calm;
+          paintSurface(slot);
+          emitFreshActiveRects(slot);
+          if (restoredStyle || hadPreviewRoles) emitActiveState();
+        }
+        return;
       }
       if (slot) {
         applyHighlightToSurface(slot);

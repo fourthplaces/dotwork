@@ -947,13 +947,19 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       assert.ok(roleCap === null || Boolean(roleCap?.dataUrl.startsWith('data:image/png')));
 
       // Now also activate a JS style preview while still in role fallback, then send an UNCHANGED-SIGNATURE
-      // `applyPayload` with the exact same `twoSceneBook`: MUST restore style AND recover native GPU!
+      // `applyPayload` with the exact same `twoSceneBook`: MUST restore style, emit a NEW canonical
+      // `inspectorUpdated` fact, AND recover native GPU!
       assert.equal(host.authoring?.previewControl?.('style.grain', 0.99), true);
       const drawsBeforeApplyPayload = drawnCounts.length;
+      const factCountBeforeApply = facts.length;
       host.send({ kind: 'applyPayload', payload: twoSceneBook });
       await flushMicrotasks();
-      const afterApply = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
-      assert.ok(afterApply && afterApply.kind === 'inspectorUpdated');
+      const postApplyFacts = facts.slice(factCountBeforeApply);
+      const afterApply = [...postApplyFacts].reverse().find((f) => f.kind === 'inspectorUpdated');
+      assert.ok(
+        afterApply && afterApply.kind === 'inspectorUpdated',
+        'unchanged-signature applyPayload must emit a fresh post-applyPayload inspectorUpdated fact',
+      );
       const applyGrain = afterApply.sections.flatMap((s) => s.controls).find((c) => c.id === 'style.grain');
       assert.ok(applyGrain && 'value' in applyGrain);
       assert.notEqual(applyGrain.value, 0.99, 'unchanged-signature applyPayload must restore style preview');
