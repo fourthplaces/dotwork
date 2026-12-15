@@ -1203,13 +1203,25 @@ export function createMainStageHost(
     });
   }
 
+  const STRICT_HEX_RE = /^\s*#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\s*$/;
+
+  function parseStrictHexRgbUnit(hex: string): [number, number, number] | null {
+    if (!STRICT_HEX_RE.test(hex)) return null;
+    return hexToRgbUnit(hex.trim());
+  }
+
   function colorValueToRgbUnit(val: unknown): [number, number, number] | null {
-    if (typeof val === 'string') return hexToRgbUnit(val);
+    if (typeof val === 'string') return parseStrictHexRgbUnit(val);
     if (Array.isArray(val) && val.length >= 3) {
-      const r = Number(val[0]);
-      const g = Number(val[1]);
-      const b = Number(val[2]);
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      const [r, g, b] = val;
+      if (
+        typeof r === 'number' &&
+        typeof g === 'number' &&
+        typeof b === 'number' &&
+        Number.isFinite(r) &&
+        Number.isFinite(g) &&
+        Number.isFinite(b)
+      ) {
         return [
           Math.max(0, Math.min(1, r / 255)),
           Math.max(0, Math.min(1, g / 255)),
@@ -1218,6 +1230,21 @@ export function createMainStageHost(
       }
     }
     return null;
+  }
+
+  // Unicode scalar value order (identical to Rust `str::cmp` UTF-8 byte order for all valid UTF-8,
+  // avoiding UTF-16 surrogate-pair inversions between U+E000..U+FFFF and U+10000+).
+  function compareUnicodeScalarOrder(a: string, b: string): number {
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      const ca = a.codePointAt(i)!;
+      const cb = b.codePointAt(j)!;
+      if (ca !== cb) return ca < cb ? -1 : 1;
+      i += ca > 0xffff ? 2 : 1;
+      j += cb > 0xffff ? 2 : 1;
+    }
+    return a.length - b.length;
   }
 
   function computeRoleRemapPairs(): Array<[[number, number, number], [number, number, number]]> {
@@ -1235,31 +1262,34 @@ export function createMainStageHost(
     for (const [role, hex] of previewRoleOverrides.entries()) {
       merged.set(role, hex);
     }
-    // Iterate in lexicographic key order matching Rust `serde_json::Map` / `BTreeMap` so the
+    // Iterate in Unicode scalar (UTF-8) order matching Rust `serde_json::Map` / `BTreeMap` so the
     // 8-role cap always selects the exact same remaps in both Rust WASM and JS fallback.
-    const sortedKeys = Object.keys(roleDefaults).sort();
+    const sortedKeys = Object.keys(roleDefaults).sort(compareUnicodeScalarOrder);
     const pairs: Array<[[number, number, number], [number, number, number]]> = [];
     for (const role of sortedKeys) {
       if (pairs.length >= 8) break;
       const targetHex = merged.get(role);
       if (targetHex === undefined) continue;
       const fromRgb = colorValueToRgbUnit(roleDefaults[role]);
-      const toRgb = hexToRgbUnit(targetHex);
+      const toRgb = parseStrictHexRgbUnit(targetHex);
       if (fromRgb && toRgb) pairs.push([fromRgb, toRgb]);
     }
     return pairs;
   }
 
-  function syncRoleRemapsToSurfaces() {
+  function syncRoleRemapsToSurfaces(): boolean {
+    let nativeOk = true;
     if (nativeRenderer?.isReady()) {
-      nativeRenderer.setBaseRoleOverrides(
+      nativeOk = nativeRenderer.setBaseRoleOverrides(
         roleOverrides.size > 0 ? Object.fromEntries(roleOverrides) : null,
       );
     }
+    if (!nativeOk) return false;
     const pairs = computeRoleRemapPairs();
     for (const s of surfaces.values()) {
       s.painter?.setRoleRemaps?.(pairs);
     }
+    return true;
   }
 
   function mountCompiledOntoSurface(slot: ParticleSurfaceSlot) {
@@ -2783,13 +2813,18 @@ export function createMainStageHost(
         const role = controlId.slice('role.'.length);
         if (!role) return;
         const hex = typeof value === 'string' ? value.trim() : '';
+        if (hex && !parseStrictHexRgbUnit(hex)) return;
+        const prev = roleOverrides.get(role);
         if (!hex) {
           roleOverrides.delete(role);
         } else {
-          if (!hexToRgbUnit(hex)) return;
           roleOverrides.set(role, hex);
         }
-        syncRoleRemapsToSurfaces();
+        if (!syncRoleRemapsToSurfaces()) {
+          if (prev === undefined) roleOverrides.delete(role);
+          else roleOverrides.set(role, prev);
+          return;
+        }
         const activeSlot = getActiveSurface();
         if (activeSlot) {
           if (activeEngineMode === 'rust-wasm-gpu') nativeSnapNextFrame = !playing || calm;
@@ -2812,7 +2847,7 @@ export function createMainStageHost(
         const role = controlId.slice('role.'.length);
         if (!role) return false;
         const hex = typeof value === 'string' ? value.trim() : '';
-        if (hex && !hexToRgbUnit(hex)) return false;
+        if (hex && !parseStrictHexRgbUnit(hex)) return false;
         const prev = previewRoleOverrides.get(role);
         if (!hex) {
           previewRoleOverrides.delete(role);

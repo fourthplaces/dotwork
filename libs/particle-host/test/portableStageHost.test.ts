@@ -1492,18 +1492,69 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       'applyPayload changing only painting color must reload active native Rust engine',
     );
 
-    // 3. applyPayload changing ONLY roleDefaults.accent (#ff0000 -> #0000ff) MUST update native anchor!
+    // 3. applyPayload changing ONLY roleDefaults.accent (#ff0000 -> #0000ff), palette, or transparent MUST reload!
     host.send({ kind: 'applyPayload', payload: makeBook('#0000ff', '#0000ff') });
     await flushMicrotasks();
+    // 8-digit hex (#00dd6680) must be rejected fail-closed identically on host & Rust!
+    host.authoring?.setControl?.('role.accent', '#00dd6680');
+    assert.deepEqual(drawnRgbs[drawnRgbs.length - 1], [0, 0, 255], '8-digit hex must be rejected fail-closed');
     host.authoring?.setControl?.('role.accent', '#00dd66');
     const remapped = drawnRgbs[drawnRgbs.length - 1]!;
     assert.ok(
       remapped[1] > 180 && remapped[2] < 120,
       `role.accent after applyPayload roleDefaults update must remap blue anchor to green, got ${remapped}`,
     );
+    // applyPayload changing ONLY `transparent` reloads native engine (`params[23]` flips 0 -> 1)
+    const transBook = { ...makeBook('#0000ff', '#0000ff'), transparent: true } as unknown as BookDocument;
+    host.send({ kind: 'applyPayload', payload: transBook });
+    await flushMicrotasks();
+    assert.equal(drawnParams[drawnParams.length - 1]![23], 1, 'applyPayload changing transparent must reload native engine');
+    // applyPayload changing ONLY `palette.ground` reloads native engine (`params[0..3]` updates ground)
+    const palBook = { ...makeBook('#0000ff', '#0000ff'), palette: { ground: '#00ff00' } } as unknown as BookDocument;
+    host.send({ kind: 'applyPayload', payload: palBook });
+    await flushMicrotasks();
+    assert.ok(drawnParams[drawnParams.length - 1]![1]! > 0.9, 'applyPayload changing palette.ground must reload native engine');
+
+    // 4. 9+ roles with supplementary Unicode (`😀` U+1F600 > `\uff00` U+FF00 in UTF-8/scalar order)
+    //    AND `[r, g, b]` numeric array anchor vs rejected non-numeric array:
+    //    first 8 in Unicode scalar order are `a..g` + `\uff00`; `😀` is 9th and excluded!
+    const nineRoleBook = {
+      name: 'Nine Roles',
+      roleDefaults: {
+        a: '#110000',
+        b: '#220000',
+        c: '#330000',
+        d: '#440000',
+        e: '#550000',
+        f: '#660000',
+        g: '#770000',
+        '\uff00': [0, 0, 255],
+        '\u{1f600}': '#00ff00',
+      },
+      paintings: {
+        dot: { width: 100, height: 100, palette: ['#0000ff', '#00ff00'], x: [40, 60], y: [50, 50], c: [0, 1] },
+      },
+      entities: { orb: { forms: { main: { painting: 'dot' } } } },
+      scenes: [{ name: 'S0', holds: { orb: { at: [0, 0], size: 0.5 } } }],
+    } as unknown as BookDocument;
+    host.send({ kind: 'setDocument', document: nineRoleBook, sceneIndex: 0 });
+    await flushMicrotasks();
+    // Apply 9 overrides in reverse order so insertion order differs from UTF-8 scalar order!
+    host.authoring?.setControl?.('role.\u{1f600}', '#ffffff');
+    host.authoring?.setControl?.('role.\uff00', '#ff00ff');
+    for (const r of ['g', 'f', 'e', 'd', 'c', 'b', 'a']) {
+      host.authoring?.setControl?.(`role.${r}`, '#123456');
+    }
+    // `\uff00` ([0, 0, 255] array anchor) is 8th in UTF-8 scalar order -> MUST remap blue dot to magenta!
+    const eighthRgb = drawnRgbs[drawnRgbs.length - 1]!;
+    assert.ok(
+      eighthRgb[0] > 180 && eighthRgb[2] > 180 && eighthRgb[1] < 80,
+      `8th Unicode-scalar role (\\uff00 array anchor) must remap blue to magenta, got ${eighthRgb}`,
+    );
     host.dispose();
 
-    // 4. Direct createPortableBrushworkRenderer.previewControl must roll back failed patches atomically!
+    // 5. Direct createPortableBrushworkRenderer: previewControl, setBaseLookOverrides, and setBaseRoleOverrides
+    //    all roll back internal caches atomically on Rust rejection!
     let rendererReady = false;
     const directParams: Float32Array[] = [];
     const renderer = createPortableBrushworkRenderer({
@@ -1526,9 +1577,11 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.equal(rendererReady, true);
     const b = makeBook('#ff0000', '#ff0000');
     assert.equal(renderer.loadBook(b, 0), true);
-    // Reject bad role hex fail-closed without poisoning cache
+    // Reject bad role hex in both previewControl AND setBaseRoleOverrides, plus bad base look knob:
     assert.equal(renderer.previewControl(b, 0, 'role.accent', 'not-a-color'), false);
-    // Subsequent valid style preview MUST succeed cleanly!
+    assert.equal(renderer.setBaseRoleOverrides({ accent: '#ff000080' }), false);
+    assert.equal(renderer.setBaseLookOverrides({ grain: 'bad' as unknown as number }), false);
+    // Subsequent valid style preview MUST succeed cleanly (zero poisoned cache)!
     assert.equal(renderer.previewControl(b, 0, 'style.grain', 0.82), true);
     renderer.drawFrame({
       timeSecs: 0,
@@ -1543,7 +1596,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     });
     assert.ok(
       Math.abs(directParams[directParams.length - 1]![9]! - 0.82) < 1e-3,
-      'valid preview after rejected role preview must succeed without poisoned cache',
+      'valid preview after rejected role/base overrides must succeed without poisoned cache',
     );
     renderer.dispose();
   });

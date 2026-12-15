@@ -342,8 +342,8 @@ export interface PortableBrushworkRenderer {
   drawFrame(args: PortableBrushworkDrawFrameArgs): number;
   readNormRects(): Record<string, Box>;
   pickEntity(xCss: number, yCss: number, dpr: number): string | null;
-  setBaseLookOverrides(look: Record<string, unknown> | null): void;
-  setBaseRoleOverrides(roles: Record<string, string> | null): void;
+  setBaseLookOverrides(look: Record<string, unknown> | null): boolean;
+  setBaseRoleOverrides(roles: Record<string, string> | null): boolean;
   setHighlight(entityIds: readonly string[] | null, mode?: 'dim' | 'isolate'): void;
   setTransition(mode: string, strength: number, fade: number, seed: number): boolean;
   previewControl(book: BookDocument, sceneIndex: number, controlId: string, value: unknown, targetEntityId?: string): boolean;
@@ -673,14 +673,18 @@ export function createPortableBrushworkRenderer(
       baseLookOverrides = look ? { ...look } : {};
       if (!syncCompositePatch()) {
         baseLookOverrides = prev;
+        return false;
       }
+      return true;
     },
     setBaseRoleOverrides(roles) {
       const prev = baseRoleOverrides;
       baseRoleOverrides = roles ? { ...roles } : {};
       if (!syncCompositePatch()) {
         baseRoleOverrides = prev;
+        return false;
       }
+      return true;
     },
     setHighlight(ids, mode = 'dim') {
       highlightIds = ids && ids.length > 0 ? [...ids] : null;
