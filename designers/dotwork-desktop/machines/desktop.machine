@@ -1,0 +1,184 @@
+context desktop (layer: domain, reaches: [desktopHost]) {
+  struct IngestingLabel {
+    label: string
+  }
+
+  in command(event: DesktopHostCommand)
+  in tabSelected(tabId: string)
+  in navFilterSelected(filter: "all" | "recents" | "local" | "archive")
+  in searchChanged(query: string)
+  in contextMenuOpened(menu: ContextMenuState)
+  in contextMenuClosed
+  in projectDrawerToggled(open: bool?)
+  in exportPopoverToggled(open: bool?)
+  in exportFormUpdated(patch: ExportFormState)
+  in exportJobDismissed
+  in dragStateChanged(target: "gallery" | "blank", dragging: bool)
+  in dropActionDismissed
+  in tabDirtyMarked(sessionId: string)
+  in tabRightTabChanged(sessionId: string, tab: "design" | "properties" | "chat")
+  in tabStyleApplied(updated: OpenedTab)
+  in tabReloadRequested(sessionId: string)
+  in exportProgressReported(progress: StudioExportProgress)
+  in noticeReported(text: string)
+  in errorReported(text: string)
+  in archiveContextCleared
+  in galleryLoaded(info: DesktopInfo, projects: GalleryProjectCard[])
+  in tabOpened(tab: OpenedTab)
+  in tabUpdated(sessionId: string, patch: OpenedTab, bumpReload: bool)
+  in tabClosed(sessionId: string)
+  in tabSaved(sessionId: string)
+  in customPluginsLoaded(sessionId: string, plugins: RenderEnginePlugin[])
+  in drawerRefreshed
+  in ingestingChanged(ingesting: IngestingLabel?)
+  in pendingMediaChanged(pending: CreatedFromMediaReply?)
+  in synthesisProgressChanged(progress: SynthesisProgressState?)
+  in mediaBusyChanged(busy: bool)
+  in pendingDropActionChanged(pending: PendingDropAction?)
+  in pipelineRunChanged(run: PipelineRunState?)
+  in exportJobExpired(exportId: string)
+  in noticeCleared(text: string)
+  in errorCleared
+
+  machine tabs {
+    data {
+      tabs: OpenedTab[] = []
+      activeTabId: string = "home"
+      dirtyByTab: Map<string, bool> = {}
+      rightTabByTab: Map<string, "design" | "properties" | "chat"> = {}
+      customPluginsBySession: Map<string, RenderEnginePlugin[]> = {}
+    }
+
+    states initial ready {
+      ready {
+        on tabSelected
+        on tabDirtyMarked
+        on tabRightTabChanged
+        on tabStyleApplied
+        on tabReloadRequested
+        on tabOpened
+        on tabUpdated
+        on tabClosed
+        on tabSaved
+        on customPluginsLoaded
+        on command
+        on hostBridge.fact
+      }
+    }
+
+    property "activeTabId is home or an open tab sessionId"
+  }
+
+  machine gallery {
+    data {
+      info: DesktopInfo? = null
+      projects: GalleryProjectCard[] = []
+      navFilter: "all" | "recents" | "local" | "archive" = "all"
+      search: string = ""
+      draggingOverGallery: bool = false
+      draggingOverBlank: bool = false
+    }
+
+    states initial ready {
+      ready {
+        on navFilterSelected
+        on searchChanged
+        on dragStateChanged
+        on galleryLoaded
+      }
+    }
+  }
+
+  machine overlays {
+    data {
+      contextMenu: ContextMenuState? = null
+      projectDrawerOpen: bool = false
+      exportOpen: bool = false
+      exportForm: ExportFormState? = null
+      drawerRefreshToken: u64 = 0
+      ingestingMedia: IngestingLabel? = null
+      pendingMedia: CreatedFromMediaReply? = null
+      synthesisProgress: SynthesisProgressState? = null
+      mediaBusy: bool = false
+      pendingDropAction: PendingDropAction? = null
+      pipelineRun: PipelineRunState? = null
+      error: string? = null
+    }
+
+    states initial ready {
+      ready {
+        on contextMenuOpened
+        on contextMenuClosed
+        on projectDrawerToggled
+        on exportPopoverToggled
+        on exportFormUpdated
+        on dropActionDismissed
+        on tabStyleApplied
+        on errorReported
+        on archiveContextCleared
+        on drawerRefreshed
+        on ingestingChanged
+        on pendingMediaChanged
+        on synthesisProgressChanged
+        on mediaBusyChanged
+        on pendingDropActionChanged
+        on pipelineRunChanged
+        on errorCleared
+        on runCommand.ok
+        on runCommand.fail
+      }
+    }
+
+    property "projectDrawerOpen and exportOpen are never both true"
+  }
+
+  machine notice {
+    states initial idle {
+      idle {
+        on noticeReported -> showing
+      }
+      showing(text: string = "") {
+        after 2800ms -> idle
+        on noticeReported -> showing
+        on noticeCleared -> idle | stay
+      }
+    }
+  }
+
+  machine exportJob {
+    data {
+      job: StudioExportProgress? = null
+    }
+
+    states initial idle {
+      idle {
+        on exportProgressReported -> running | finished
+      }
+      running {
+        on exportProgressReported -> running | finished
+        on exportJobDismissed -> idle
+        on exportJobExpired -> idle | stay
+      }
+      finished {
+        after 7s -> idle
+        on exportProgressReported -> running | finished
+        on exportJobDismissed -> idle
+        on exportJobExpired -> idle | stay
+      }
+    }
+  }
+
+  resource hostBridge (in: tabs.ready, uses: [desktopHost]) {
+    emits fact(event: DesktopHostCommand)
+  }
+
+  effect runCommand (in: overlays.ready, uses: [desktopHost]) {
+    on command
+    ok ()
+    fail (msg: string)
+  }
+
+  view state: DesktopState reads tabs, gallery, overlays, notice, exportJob
+  view activeTab: OpenedTab? reads tabs
+  view exportRunning: bool reads exportJob
+}

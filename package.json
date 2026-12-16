@@ -25,6 +25,8 @@
     "test:rust": "RUSTC_WRAPPER= cargo test --manifest-path libs/rust/Cargo.toml --workspace",
     "pc:build": "node scripts/pc-bin.mjs pc-react",
     "pc:check": "node scripts/pc-bin.mjs pc-react --check",
+    "machine:build": "node scripts/machine-build.mjs",
+    "machine:check": "node scripts/machine-build.mjs --check",
     "pc:fmt": "node scripts/pc-bin.mjs pc-fmt",
     "pc:fmt:check": "node scripts/pc-bin.mjs pc-fmt --check",
     "pc:tokens": "node scripts/pc-bin.mjs pc-tokens",

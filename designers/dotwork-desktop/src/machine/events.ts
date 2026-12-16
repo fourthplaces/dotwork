@@ -18,6 +18,7 @@ import type {
   SynthesisProgressState,
 } from './types';
 
+export type DesktopHostCommand = DesktopEvent;
 export type DesktopEvent =
   // Lifecycle & navigation intents
   | { type: 'ui/booted' }

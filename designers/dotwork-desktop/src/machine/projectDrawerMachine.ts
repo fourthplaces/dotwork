@@ -1,204 +1,36 @@
-// Scoped local state machine for Desktop's ProjectContextDrawer.
-// Pure Immer recipe owns all drawer UI state; `projectDrawerEngine` owns all HTTP fetches,
-// Tauri invokes, and the live Shadow DOM HTML StageHost lifecycle + disposal.
+// Scoped `.machine`-backed runtime for Desktop's ProjectContextDrawer.
+// Pure state transitions live in `src/machines/contexts/projectDrawer.pure.ts`;
+// `projectDrawerHostAdapter` owns all HTTP fetches, Tauri invokes, and the live Shadow DOM HTML StageHost lifecycle.
 
 import { invoke } from '@tauri-apps/api/core';
-import type { EngineCreator, Recipe } from '@fourthplaces/machine';
-import type { NodeRect, StageHost } from '@dotwork/stage-protocol';
+import type { StageHost } from '@dotwork/stage-protocol';
 import type { HtmlCssOutput, HtmlPatch } from '@dotwork/html-host';
+import {
+  createProjectDrawerContext,
+  type ProjectDrawerContextHandle,
+} from '../machines/contexts/projectDrawer.gen.ts';
+import {
+  projectDrawerIo,
+  type ProjectDrawerHostPort,
+} from '../machines/contexts/projectDrawer.io.ts';
+import { projectDrawerPure } from '../machines/contexts/projectDrawer.pure.ts';
+import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
 import { buildRegistryForSession } from './registry';
-import type {
-  ConversationMessage,
-  HistoryCheckpointItem,
-  OpenedTabInfo,
-  PcDiagnostic,
-  PcEntrypoint,
-  PcIndexSummary,
-  ProjectSourceItem,
-  SourceRole,
-  StyleSuggestionSet,
-} from '../ProjectMediaPanels.tsx';
+import type { ConversationMessage, OpenedTabInfo } from '../ProjectMediaPanels.tsx';
+import {
+  INITIAL_PROJECT_DRAWER_STATE,
+  selectActivePcTarget,
+  type ProjectDrawerEvent,
+  type ProjectDrawerSection,
+  type ProjectDrawerState,
+} from './projectDrawerTypes.ts';
 
-export type ProjectDrawerSection = 'sources' | 'pc' | 'log';
-
-export type ProjectDrawerState = {
-  section: ProjectDrawerSection;
-  sources: ProjectSourceItem[];
-  suggestions: StyleSuggestionSet | null;
-  pcEntries: PcEntrypoint[];
-  pcFiles: Record<string, string>;
-  pcIndex: PcIndexSummary | null;
-  activePcPath: string;
-  pcDraft: string;
-  pcDirty: boolean;
-  pcDiagnostics: PcDiagnostic[];
-  messages: ConversationMessage[];
-  historyEntries: HistoryCheckpointItem[];
-  historyCursor: number;
-  canUndo: boolean;
-  canRedo: boolean;
-  noteText: string;
-  busy: boolean;
-  htmlSurfaceMounted: boolean;
-  htmlRects: Record<string, NodeRect>;
-  htmlVariants: Record<string, boolean>;
-  htmlVariantNames: string[];
-  htmlPatchCount: number;
-};
-
-export const INITIAL_PROJECT_DRAWER_STATE: ProjectDrawerState = {
-  section: 'sources',
-  sources: [],
-  suggestions: null,
-  pcEntries: [],
-  pcFiles: {},
-  pcIndex: null,
-  activePcPath: '',
-  pcDraft: '',
-  pcDirty: false,
-  pcDiagnostics: [],
-  messages: [],
-  historyEntries: [],
-  historyCursor: 0,
-  canUndo: false,
-  canRedo: false,
-  noteText: '',
-  busy: false,
-  htmlSurfaceMounted: false,
-  htmlRects: {},
-  htmlVariants: {},
-  htmlVariantNames: [],
-  htmlPatchCount: 0,
-};
-
-export type ProjectDrawerEvent =
-  // UI intents
-  | { type: 'ui/sectionSelected'; section: ProjectDrawerSection }
-  | { type: 'ui/pcFileSelected'; path: string }
-  | { type: 'ui/pcDraftEdited'; draft: string }
-  | { type: 'ui/noteEdited'; text: string }
-  | { type: 'ui/htmlVariantToggled'; name: string }
-  | { type: 'ui/htmlSurfaceChanged'; mounted: boolean }
-  | { type: 'ui/refreshRequested' }
-  | { type: 'ui/addMediaRequested' }
-  | { type: 'ui/roleChangeRequested'; sourceId: string; role: SourceRole }
-  | { type: 'ui/pcSaveRequested' }
-  | { type: 'ui/noteSubmitted' }
-  | { type: 'ui/createCanvasRequested'; target: string }
-  | { type: 'ui/applyStyleRequested'; styleId: string }
-  | { type: 'ui/historyActionRequested'; action: 'undo' | 'redo' | 'restore'; checkpointId?: string }
-  // Engine facts
-  | { type: 'drawer/busyChanged'; busy: boolean }
-  | {
-      type: 'drawer/loaded';
-      sources?: ProjectSourceItem[];
-      suggestions?: StyleSuggestionSet | null;
-      pcEntries?: PcEntrypoint[];
-      pcFiles?: Record<string, string>;
-      pcIndex?: PcIndexSummary | null;
-      messages?: ConversationMessage[];
-      history?: {
-        entries: HistoryCheckpointItem[];
-        cursor: number;
-        canUndo: boolean;
-        canRedo: boolean;
-      };
-    }
-  | { type: 'drawer/pcSaved'; diagnostics: PcDiagnostic[]; patchesApplied: number }
-  | {
-      type: 'drawer/pcCanvasCreated';
-      path: string;
-      content: string;
-      diagnostics: PcDiagnostic[];
-    }
-  | { type: 'drawer/noteAppended' }
-  | {
-      type: 'drawer/htmlCompiled';
-      variantNames: string[];
-      diagnostics?: PcDiagnostic[];
-    }
-  | { type: 'drawer/htmlRectsUpdated'; rects: Record<string, NodeRect> };
-
-export function selectActivePcTarget(state: ProjectDrawerState): string {
-  return state.pcEntries.find((e) => e.path === state.activePcPath)?.target ?? 'any';
-}
-
-export const projectDrawerRecipe: Recipe<ProjectDrawerState, ProjectDrawerEvent> = (
-  draft,
-  event,
-) => {
-  switch (event.type) {
-    case 'ui/sectionSelected':
-      draft.section = event.section;
-      return;
-    case 'ui/pcFileSelected':
-      draft.activePcPath = event.path;
-      draft.pcDraft = draft.pcFiles[event.path] ?? '';
-      draft.pcDirty = false;
-      return;
-    case 'ui/pcDraftEdited':
-      draft.pcDraft = event.draft;
-      draft.pcDirty = true;
-      return;
-    case 'ui/noteEdited':
-      draft.noteText = event.text;
-      return;
-    case 'ui/htmlVariantToggled':
-      draft.htmlVariants[event.name] = !draft.htmlVariants[event.name];
-      return;
-    case 'ui/htmlSurfaceChanged':
-      draft.htmlSurfaceMounted = event.mounted;
-      return;
-    case 'drawer/busyChanged':
-      draft.busy = event.busy;
-      return;
-    case 'drawer/loaded': {
-      if (event.sources !== undefined) draft.sources = event.sources;
-      if (event.suggestions !== undefined) draft.suggestions = event.suggestions;
-      if (event.pcEntries !== undefined && event.pcFiles !== undefined) {
-        draft.pcEntries = event.pcEntries;
-        draft.pcFiles = event.pcFiles;
-        draft.pcIndex = event.pcIndex ?? null;
-        const keys = Object.keys(event.pcFiles);
-        if (keys.length > 0 && (!draft.activePcPath || !(draft.activePcPath in event.pcFiles))) {
-          const preferred = event.pcEntries.find((e) => e.active)?.path ?? keys[0];
-          draft.activePcPath = preferred;
-          draft.pcDraft = event.pcFiles[preferred] ?? '';
-          draft.pcDirty = false;
-        }
-      }
-      if (event.messages !== undefined) draft.messages = event.messages;
-      if (event.history) {
-        draft.historyEntries = event.history.entries;
-        draft.historyCursor = event.history.cursor;
-        draft.canUndo = event.history.canUndo;
-        draft.canRedo = event.history.canRedo;
-      }
-      return;
-    }
-    case 'drawer/pcSaved':
-      draft.pcDiagnostics = event.diagnostics;
-      draft.htmlPatchCount += event.patchesApplied;
-      draft.pcDirty = false;
-      return;
-    case 'drawer/pcCanvasCreated':
-      draft.activePcPath = event.path;
-      draft.pcDraft = event.content;
-      draft.pcDirty = false;
-      draft.pcDiagnostics = event.diagnostics;
-      return;
-    case 'drawer/noteAppended':
-      draft.noteText = '';
-      return;
-    case 'drawer/htmlCompiled':
-      draft.htmlVariantNames = event.variantNames;
-      draft.htmlPatchCount = 0;
-      if (event.diagnostics) draft.pcDiagnostics = event.diagnostics;
-      return;
-    case 'drawer/htmlRectsUpdated':
-      draft.htmlRects = event.rects;
-      return;
-  }
+export {
+  INITIAL_PROJECT_DRAWER_STATE,
+  selectActivePcTarget,
+  type ProjectDrawerEvent,
+  type ProjectDrawerSection,
+  type ProjectDrawerState,
 };
 
 export type ProjectDrawerEngineDeps = {
@@ -211,11 +43,87 @@ export type ProjectDrawerEngineDeps = {
   onError: (msg: string) => void;
 };
 
-export const projectDrawerEngine: EngineCreator<
-  ProjectDrawerState,
-  ProjectDrawerEvent,
-  ProjectDrawerEngineDeps
-> = ({ dispatch }, deps) => {
+export interface ProjectDrawerMachineHandle {
+  readonly context: ProjectDrawerContextHandle;
+  readonly group: MachineGroup;
+  readonly getState: () => ProjectDrawerState;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly dispatch: (event: ProjectDrawerEvent) => void;
+  readonly dispose: () => void;
+}
+
+export function dispatchProjectDrawerEvent(
+  ctx: ProjectDrawerContextHandle,
+  event: ProjectDrawerEvent,
+): void {
+  switch (event.type) {
+    case 'ui/sectionSelected':
+      ctx.in.sectionSelected({ section: event.section });
+      break;
+    case 'ui/pcFileSelected':
+      ctx.in.pcFileSelected({ path: event.path });
+      break;
+    case 'ui/pcDraftEdited':
+      ctx.in.pcDraftEdited({ draft: event.draft });
+      break;
+    case 'ui/noteEdited':
+      ctx.in.noteEdited({ text: event.text });
+      break;
+    case 'ui/htmlVariantToggled':
+      ctx.in.htmlVariantToggled({ name: event.name });
+      break;
+    case 'ui/htmlSurfaceChanged':
+      ctx.in.htmlSurfaceChanged({ mounted: event.mounted });
+      break;
+    case 'drawer/busyChanged':
+      ctx.in.busyChanged({ busy: event.busy });
+      break;
+    case 'drawer/loaded':
+      ctx.in.loaded({
+        sources: event.sources ?? null,
+        suggestions: event.suggestions ?? null,
+        pcEntries: event.pcEntries ?? null,
+        pcFiles: event.pcFiles ?? null,
+        pcIndex: event.pcIndex ?? null,
+        messages: event.messages ?? null,
+        history: event.history ?? null,
+      });
+      break;
+    case 'drawer/pcSaved':
+      ctx.in.pcSaved({
+        diagnostics: event.diagnostics,
+        patchesApplied: event.patchesApplied,
+      });
+      break;
+    case 'drawer/pcCanvasCreated':
+      ctx.in.pcCanvasCreated({
+        path: event.path,
+        content: event.content,
+        diagnostics: event.diagnostics,
+      });
+      break;
+    case 'drawer/noteAppended':
+      ctx.in.noteAppended();
+      break;
+    case 'drawer/htmlCompiled':
+      ctx.in.htmlCompiled({
+        variantNames: event.variantNames,
+        diagnostics: event.diagnostics ?? null,
+      });
+      break;
+    case 'drawer/htmlRectsUpdated':
+      ctx.in.htmlRectsUpdated({ rects: event.rects });
+      break;
+    default:
+      break;
+  }
+  ctx.in.command({ event });
+}
+
+function createProjectDrawerHostAdapter(
+  { dispatch }: { dispatch: (event: ProjectDrawerEvent) => void },
+  deps: ProjectDrawerEngineDeps,
+): { handleEvent: (event: ProjectDrawerEvent, state: ProjectDrawerState) => void; dispose: () => void } {
   let disposed = false;
   let htmlHost: StageHost | null = null;
   let htmlUnsub: (() => void) | null = null;
@@ -608,4 +516,53 @@ export const projectDrawerEngine: EngineCreator<
       disposeHtmlHost();
     },
   };
-};
+}
+
+export function createProjectDrawerMachine(
+  deps: ProjectDrawerEngineDeps,
+): ProjectDrawerMachineHandle {
+  const group = createMachineGroup();
+  let ctxRef: ProjectDrawerContextHandle | null = null;
+  let adapter: ReturnType<typeof createProjectDrawerHostAdapter> | null = null;
+
+  const drawerHost: ProjectDrawerHostPort = {
+    mount(_emitFact) {
+      const a = createProjectDrawerHostAdapter(
+        {
+          dispatch: (ev) => {
+            if (ctxRef) dispatchProjectDrawerEvent(ctxRef, ev);
+          },
+        },
+        deps,
+      );
+      adapter = a;
+      return () => {
+        a.dispose();
+        if (adapter === a) adapter = null;
+      };
+    },
+    handleEvent(event) {
+      if (adapter && ctxRef) {
+        adapter.handleEvent(event, ctxRef.views.state());
+      }
+    },
+  };
+
+  const context = createProjectDrawerContext({
+    pure: projectDrawerPure,
+    io: projectDrawerIo,
+    ports: { drawerHost },
+    group,
+    enforceProperties: false,
+  });
+  ctxRef = context;
+
+  return {
+    context,
+    group,
+    getState: () => context.views.state(),
+    subscribe: (listener) => context.subscribeView('state', listener),
+    dispatch: (event) => dispatchProjectDrawerEvent(context, event),
+    dispose: () => group.dispose(),
+  };
+}

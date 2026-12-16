@@ -1,0 +1,94 @@
+context projectDrawer (layer: ui, reaches: [drawerHost]) {
+  struct LoadedHistory {
+    entries: HistoryCheckpointItem[]
+    cursor: u64
+    canUndo: bool
+    canRedo: bool
+  }
+
+  in command(event: ProjectDrawerHostCommand)
+  in sectionSelected(section: "sources" | "pc" | "log")
+  in pcFileSelected(path: string)
+  in pcDraftEdited(draft: string)
+  in noteEdited(text: string)
+  in htmlVariantToggled(name: string)
+  in htmlSurfaceChanged(mounted: bool)
+  in busyChanged(busy: bool)
+  in loaded(
+    sources: ProjectSourceItem[]?,
+    suggestions: StyleSuggestionSet?,
+    pcEntries: PcEntrypoint[]?,
+    pcFiles: Map<string, string>?,
+    pcIndex: PcIndexSummary?,
+    messages: ConversationMessage[]?,
+    history: LoadedHistory?
+  )
+  in pcSaved(diagnostics: PcDiagnostic[], patchesApplied: u64)
+  in pcCanvasCreated(path: string, content: string, diagnostics: PcDiagnostic[])
+  in noteAppended
+  in htmlCompiled(variantNames: string[], diagnostics: PcDiagnostic[]?)
+  in htmlRectsUpdated(rects: Map<string, NodeRect>)
+
+  machine drawer {
+    data {
+      section: "sources" | "pc" | "log" = "sources"
+      sources: ProjectSourceItem[] = []
+      suggestions: StyleSuggestionSet? = null
+      pcEntries: PcEntrypoint[] = []
+      pcFiles: Map<string, string> = {}
+      pcIndex: PcIndexSummary? = null
+      activePcPath: string = ""
+      pcDraft: string = ""
+      pcDirty: bool = false
+      pcDiagnostics: PcDiagnostic[] = []
+      messages: ConversationMessage[] = []
+      historyEntries: HistoryCheckpointItem[] = []
+      historyCursor: u64 = 0
+      canUndo: bool = false
+      canRedo: bool = false
+      noteText: string = ""
+      busy: bool = false
+      htmlSurfaceMounted: bool = false
+      htmlRects: Map<string, NodeRect> = {}
+      htmlVariants: Map<string, bool> = {}
+      htmlVariantNames: string[] = []
+      htmlPatchCount: u64 = 0
+    }
+
+    states initial ready {
+      ready {
+        on sectionSelected
+        on pcFileSelected
+        on pcDraftEdited
+        on noteEdited
+        on htmlVariantToggled
+        on htmlSurfaceChanged
+        on busyChanged
+        on loaded
+        on pcSaved
+        on pcCanvasCreated
+        on noteAppended
+        on htmlCompiled
+        on htmlRectsUpdated
+        on command
+        on hostBridge.fact
+        on runCommand.ok
+        on runCommand.fail
+      }
+    }
+
+    property "save clears pcDirty and htmlCompiled resets htmlPatchCount"
+  }
+
+  resource hostBridge (in: drawer.ready, uses: [drawerHost]) {
+    emits fact(event: ProjectDrawerHostCommand)
+  }
+
+  effect runCommand (in: drawer.ready, uses: [drawerHost]) {
+    on command
+    ok ()
+    fail (msg: string)
+  }
+
+  view state: ProjectDrawerState reads drawer
+}

@@ -1,14 +1,13 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import type { EngineCapabilities } from '@dotwork/stage-protocol';
 import { htmlEnginePlugin } from '@dotwork/html-host';
 import { skinEnginePlugin } from '@dotwork/render-host';
 import { brushworkEnginePlugin } from '@dotwork/particle-host';
-import { useInlineMachine, useRecipe } from '@dotwork/studio';
 import {
-  INITIAL_PROJECT_DRAWER_STATE,
-  projectDrawerEngine,
-  projectDrawerRecipe,
+  createProjectDrawerMachine,
   selectActivePcTarget,
+  type ProjectDrawerEvent,
+  type ProjectDrawerMachineHandle,
 } from './machine/projectDrawerMachine.ts';
 
 export type SourceRole =
@@ -354,12 +353,13 @@ export const MediaStylePickerModal: React.FC<{
     styleSuggestions.options.find((o) => o.recommended)?.id ??
     styleSuggestions.options[0]?.id ??
     '';
-  const [pickerState, dispatchPicker] = useRecipe<
-    { pickedStyle: string | null },
-    { type: 'ui/stylePicked'; styleId: string }
-  >((draft, event) => {
-    if (event.type === 'ui/stylePicked') draft.pickedStyle = event.styleId;
-  }, { pickedStyle: null });
+  const [pickerState, dispatchPicker] = useReducer(
+    (
+      prev: { pickedStyle: string | null },
+      event: { type: 'ui/stylePicked'; styleId: string },
+    ) => (event.type === 'ui/stylePicked' ? { pickedStyle: event.styleId } : prev),
+    { pickedStyle: null },
+  );
 
   const selectedStyle =
     pickerState.pickedStyle &&
@@ -594,11 +594,8 @@ export const ProjectContextDrawer: React.FC<{
     onError,
   };
 
-  const [state, dispatch] = useInlineMachine({
-    recipe: projectDrawerRecipe,
-    engines: [projectDrawerEngine],
-    initialState: INITIAL_PROJECT_DRAWER_STATE,
-    deps: {
+  const makeDrawerMachine = () =>
+    createProjectDrawerMachine({
       getTab: () => propsRef.current.tab,
       getHtmlContainer: () => htmlContainerRef.current,
       onStyleApplied: (updated) => propsRef.current.onStyleApplied(updated),
@@ -606,8 +603,37 @@ export const ProjectContextDrawer: React.FC<{
       onPcHotReloaded: () => propsRef.current.onPcHotReloaded(),
       onNotify: (msg) => propsRef.current.onNotify(msg),
       onError: (msg) => propsRef.current.onError(msg),
-    },
-  });
+    });
+
+  const machineRef = useRef<ProjectDrawerMachineHandle | null>(null);
+  if (!machineRef.current) {
+    machineRef.current = makeDrawerMachine();
+  }
+  const disposedRef = useRef(false);
+  const [, bumpDrawerVersion] = useState(0);
+  useEffect(() => {
+    if (disposedRef.current) {
+      disposedRef.current = false;
+      machineRef.current = makeDrawerMachine();
+      bumpDrawerVersion((v) => v + 1);
+    }
+    const active = machineRef.current!;
+    return () => {
+      disposedRef.current = true;
+      active.dispose();
+    };
+  }, []);
+
+  const machine = machineRef.current;
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => machine.subscribe(onStoreChange),
+    [machine],
+  );
+  const getSnapshot = useCallback(() => machine.getState(), [machine]);
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const dispatch = useCallback((event: ProjectDrawerEvent) => {
+    machineRef.current?.dispatch(event);
+  }, []);
 
   // Forward external refresh signals from Desktop's global store into the scoped drawer machine.
   const mountedRefreshRef = useRef(refreshToken);

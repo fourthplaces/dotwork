@@ -1,26 +1,22 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '@fourthplaces/machine';
-import type { DesktopEvent } from '../src/machine/events.ts';
-import { desktopReducer } from '../src/machine/reducer.ts';
+import { createDesktopMachine } from '../src/machine/desktopRuntime.ts';
 import {
-  initialDesktopState,
   selectActiveProjects,
   selectActiveTab,
   selectArchivedProjects,
   selectExportRunning,
   selectFilteredProjects,
-  type DesktopState,
 } from '../src/machine/state.ts';
 import type { GalleryProjectCard, OpenedTab } from '../src/machine/types.ts';
+import { DesktopSpec } from '../src/machines/contexts/desktop.gen.ts';
+import { desktopPure } from '../src/machines/contexts/desktop.pure.ts';
+import { ProjectDrawerSpec } from '../src/machines/contexts/projectDrawer.gen.ts';
+import { projectDrawerPure } from '../src/machines/contexts/projectDrawer.pure.ts';
+import { autoVerifyContext, createFakeClock } from '../src/machines/runtime.ts';
 
-function makeMachine() {
-  return createMachine<DesktopState, DesktopEvent>({
-    reducer: desktopReducer,
-    engines: [],
-    initialState: initialDesktopState,
-    deps: {},
-  });
+function makeMachine(clock = createFakeClock(1000)) {
+  return createDesktopMachine({ clock, enforceProperties: true });
 }
 
 function sampleCard(overrides: Partial<GalleryProjectCard> = {}): GalleryProjectCard {
@@ -54,7 +50,7 @@ function sampleTab(overrides: Partial<OpenedTab> = {}): OpenedTab {
   };
 }
 
-describe('Dotwork Desktop pure state machine (@fourthplaces/machine)', () => {
+describe('Dotwork Desktop pure state machine (.machine)', () => {
   it('manages tab open, upsert reloadNonce, dirty tracking, save, and fallback on close', () => {
     const m = makeMachine();
     assert.equal(m.getState().activeTabId, 'home');
@@ -83,6 +79,7 @@ describe('Dotwork Desktop pure state machine (@fourthplaces/machine)', () => {
     assert.equal(m.getState().activeTabId, 's1');
     m.dispatch({ type: 'desktop/tabClosed', sessionId: 's1' });
     assert.equal(m.getState().activeTabId, 'home');
+    m.dispose();
   });
 
   it('filters gallery projects purely across all, recents, local, archive, and search', () => {
@@ -122,10 +119,12 @@ describe('Dotwork Desktop pure state machine (@fourthplaces/machine)', () => {
     m.dispatch({ type: 'ui/navFilterSelected', filter: 'all' });
     m.dispatch({ type: 'ui/searchChanged', query: 'waves' });
     assert.deepEqual(selectFilteredProjects(m.getState()).map((p) => p.id), ['2']);
+    m.dispose();
   });
 
-  it('keeps Project drawer & Export popover mutually exclusive and tracks export job lifecycle', () => {
-    const m = makeMachine();
+  it('keeps Project drawer & Export popover mutually exclusive and runs state-scoped timers for notices & exports', () => {
+    const clock = createFakeClock(1000);
+    const m = makeMachine(clock);
     m.dispatch({ type: 'ui/projectDrawerToggled', open: true });
     assert.equal(m.getState().projectDrawerOpen, true);
     assert.equal(m.getState().exportOpen, false);
@@ -138,6 +137,15 @@ describe('Dotwork Desktop pure state machine (@fourthplaces/machine)', () => {
     assert.equal(m.getState().exportForm.format, 'gif');
     assert.equal(m.getState().exportForm.fps, 30);
 
+    // State-scoped 2800ms notice timer
+    m.dispatch({ type: 'ui/noticeReported', text: 'Saved project' });
+    assert.equal(m.getState().notice, 'Saved project');
+    clock.advance(2799);
+    assert.equal(m.getState().notice, 'Saved project');
+    clock.advance(1);
+    assert.equal(m.getState().notice, null);
+
+    // State-scoped 7s exportJob auto-dismiss timer
     m.dispatch({
       type: 'ui/exportProgressReported',
       progress: {
@@ -152,6 +160,7 @@ describe('Dotwork Desktop pure state machine (@fourthplaces/machine)', () => {
       },
     });
     assert.equal(selectExportRunning(m.getState()), true);
+    assert.equal(m.context.views.exportRunning(), true);
 
     m.dispatch({
       type: 'ui/exportProgressReported',
@@ -166,8 +175,31 @@ describe('Dotwork Desktop pure state machine (@fourthplaces/machine)', () => {
     });
     assert.equal(selectExportRunning(m.getState()), false);
     assert.equal(m.getState().exportJob?.filename, 'soul.gif');
-
-    m.dispatch({ type: 'desktop/exportJobExpired', exportId: 'exp-1' });
+    clock.advance(7000);
     assert.equal(m.getState().exportJob, null);
+    m.dispose();
+  });
+
+  it('passes autoVerifyContext chaos fuzzing & anti-vacuity on desktop and projectDrawer', async () => {
+    const desktopReport = await autoVerifyContext(DesktopSpec, desktopPure, {
+      steps: 600,
+      seed: 101,
+    });
+    assert.ok(
+      desktopReport.propertyMutationCatches['projectDrawerOpen and exportOpen are never both true'] >= 1,
+    );
+    assert.ok(
+      desktopReport.propertyMutationCatches['activeTabId is home or an open tab sessionId'] >= 1,
+    );
+
+    const drawerReport = await autoVerifyContext(ProjectDrawerSpec, projectDrawerPure, {
+      steps: 400,
+      seed: 202,
+    });
+    assert.ok(
+      drawerReport.propertyMutationCatches[
+        'save clears pcDirty and htmlCompiled resets htmlPatchCount'
+      ] >= 1,
+    );
   });
 });

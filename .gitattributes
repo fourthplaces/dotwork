@@ -1,0 +1,2 @@
+*.gen.ts linguist-generated=true
+*_gen.rs linguist-generated=true

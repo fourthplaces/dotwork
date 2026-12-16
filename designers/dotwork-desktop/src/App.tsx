@@ -1,6 +1,4 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { createMachine } from '@fourthplaces/machine';
-import { MachineProvider } from '@fourthplaces/machine/react';
 import { DotworkStudio, type DotworkStudioHandle } from '@dotwork/studio';
 import { DesktopWindow } from '@dotwork/ui';
 import { DesktopOverlays } from './components/DesktopOverlays';
@@ -9,12 +7,10 @@ import { ExportPopover } from './components/ExportPopover';
 import { GalleryView } from './components/GalleryView';
 import { TabBar } from './components/TabBar';
 import { isStudioSelfHostPath, parseEmbedParams, resolveBrowserWindowIdentity } from './embedParams';
-import type { DesktopEvent } from './machine/events';
-import { useDesktop, useDesktopSend } from './machine/hooks';
-import { desktopReducer } from './machine/reducer';
+import { createDesktopMachine } from './machine/desktopRuntime';
+import { DesktopMachineProvider, useDesktop, useDesktopSend } from './machine/hooks';
 import { buildRegistryForSession, resolveTargetId, toStudioProject } from './machine/registry';
-import { initialDesktopState, type DesktopState } from './machine/state';
-import { tauriDesktopEngine, type DesktopEngineDeps } from './machine/tauriEngine';
+import { tauriDesktopEngine } from './machine/tauriEngine';
 
 const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -251,17 +247,15 @@ export function App(): React.ReactElement {
 
   const machine = useMemo(
     () =>
-      createMachine<DesktopState, DesktopEvent, DesktopEngineDeps>({
-        reducer: desktopReducer,
-        engines: [tauriDesktopEngine],
-        initialState: initialDesktopState,
-        deps: {
-          isTauri,
-          getStudioHandle: (sessionId) => studioRefs.current[sessionId] ?? null,
-          clearStudioHandle: (sessionId) => {
-            delete studioRefs.current[sessionId];
-          },
-        },
+      createDesktopMachine({
+        hostFactory: (ctx) =>
+          tauriDesktopEngine(ctx, {
+            isTauri,
+            getStudioHandle: (sessionId) => studioRefs.current[sessionId] ?? null,
+            clearStudioHandle: (sessionId) => {
+              delete studioRefs.current[sessionId];
+            },
+          }),
       }),
     [],
   );
@@ -276,7 +270,7 @@ export function App(): React.ReactElement {
   }
 
   return (
-    <MachineProvider machine={machine}>
+    <DesktopMachineProvider machine={machine}>
       <DesktopWindow
         root={{ className: 'desk-root' }}
         tabBar={<TabBar />}
@@ -284,6 +278,6 @@ export function App(): React.ReactElement {
         workspace={<WorkspacePanes isTauriEnv={tauriEnv} studioRefs={studioRefs} />}
         overlays={<DesktopOverlays />}
       />
-    </MachineProvider>
+    </DesktopMachineProvider>
   );
 }

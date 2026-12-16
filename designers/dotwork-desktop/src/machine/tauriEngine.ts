@@ -1,4 +1,3 @@
-import type { EngineCreator } from '@fourthplaces/machine';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -38,16 +37,20 @@ export interface DesktopEngineDeps {
   clearStudioHandle: (sessionId: string) => void;
 }
 
-export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, DesktopEngineDeps> = (
-  { dispatch, getState },
-  deps,
-) => {
+export interface DesktopHostContext {
+  dispatch: (event: DesktopEvent) => void;
+  getState: () => DesktopState;
+}
+
+export function tauriDesktopEngine(
+  { dispatch, getState }: DesktopHostContext,
+  deps: DesktopEngineDeps,
+): { handleEvent: (event: DesktopEvent) => void; dispose: () => void } {
   const invoke = deps.invoke ?? tauriInvoke;
   const doFetch = deps.fetchImpl ?? globalThis.fetch;
 
   let didAutoOpen = false;
   let didInitialDeepLink = false;
-  let exportClearTimer: ReturnType<typeof setTimeout> | null = null;
   const noticeTimers = new Set<ReturnType<typeof setTimeout>>();
   const cleanups: Array<() => void> = [];
   let lastCustomEngineKey = '';
@@ -1076,19 +1079,6 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
           })();
           return;
 
-        case 'ui/exportProgressReported':
-          if (exportClearTimer) {
-            clearTimeout(exportClearTimer);
-            exportClearTimer = null;
-          }
-          if (event.progress.phase === 'done') {
-            const expId = event.progress.exportId;
-            exportClearTimer = setTimeout(() => {
-              dispatch({ type: 'desktop/exportJobExpired', exportId: expId });
-            }, 7000);
-          }
-          return;
-
         case 'ui/archiveProjectRequested':
           void (async () => {
             try {
@@ -1154,26 +1144,15 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
           void invoke('reveal_in_finder', { path: event.path }).catch(() => {});
           return;
 
-        case 'ui/noticeReported': {
-          const text = event.text;
-          const t = setTimeout(() => {
-            noticeTimers.delete(t);
-            dispatch({ type: 'desktop/noticeCleared', text });
-          }, 2800);
-          noticeTimers.add(t);
-          return;
-        }
-
         default:
           return;
       }
     },
     dispose() {
-      if (exportClearTimer) clearTimeout(exportClearTimer);
       for (const t of noticeTimers) clearTimeout(t);
       noticeTimers.clear();
       for (const fn of cleanups) fn();
       cleanups.length = 0;
     },
   };
-};
+}
