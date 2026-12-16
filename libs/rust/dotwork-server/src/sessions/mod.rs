@@ -1519,6 +1519,9 @@ impl SessionStore {
                 }
                 let mut candidate_engines_roots: Vec<PathBuf> = Vec::new();
                 for anc in src_canon.ancestors().take(4) {
+                    if self.check_path_allowed(anc).is_err() {
+                        break;
+                    }
                     if anc.file_name().and_then(OsStr::to_str) == Some("engines") && anc.is_dir() {
                         candidate_engines_roots.push(anc.to_path_buf());
                         break;
@@ -1852,20 +1855,38 @@ impl SessionStore {
             room.load_from_dotproj_dir(sp);
             doodle.load_from_dotproj_dir(sp);
             let dw_cfg = paperclip::DotworkProjectConfig::load(sp);
+            let cfg_allowed = dw_cfg
+                .config_path
+                .as_ref()
+                .map(|p| self.check_path_allowed(p).is_ok())
+                .unwrap_or_else(|| self.check_path_allowed(&dw_cfg.root_dir).is_ok());
             if project_root.is_none() {
-                project_root = Some(dw_cfg.root_dir.clone());
+                if cfg_allowed && self.check_path_allowed(&dw_cfg.root_dir).is_ok() {
+                    project_root = Some(dw_cfg.root_dir.clone());
+                } else {
+                    let fallback = if sp.is_dir() {
+                        Some(sp.clone())
+                    } else {
+                        sp.parent().map(Path::to_path_buf)
+                    };
+                    if let Some(fb) = fallback.filter(|p| self.check_path_allowed(p).is_ok()) {
+                        project_root = Some(fb);
+                    }
+                }
             }
-            if project_fonts.is_empty() && !dw_cfg.paperclip.fonts.is_empty() {
-                project_fonts = dw_cfg.paperclip.fonts;
-            }
-            if project_global_styles.is_empty() && !dw_cfg.paperclip.global_styles.is_empty() {
-                project_global_styles = dw_cfg.paperclip.global_styles;
-            }
-            if project_assets_policy.is_none() && dw_cfg.config_path.is_some() {
-                project_assets_policy = Some(dw_cfg.paperclip.assets);
-            }
-            if project_targets.is_empty() && !dw_cfg.paperclip.targets.is_empty() {
-                project_targets = dw_cfg.paperclip.targets;
+            if cfg_allowed {
+                if project_fonts.is_empty() && !dw_cfg.paperclip.fonts.is_empty() {
+                    project_fonts = dw_cfg.paperclip.fonts;
+                }
+                if project_global_styles.is_empty() && !dw_cfg.paperclip.global_styles.is_empty() {
+                    project_global_styles = dw_cfg.paperclip.global_styles;
+                }
+                if project_assets_policy.is_none() && dw_cfg.config_path.is_some() {
+                    project_assets_policy = Some(dw_cfg.paperclip.assets);
+                }
+                if project_targets.is_empty() && !dw_cfg.paperclip.targets.is_empty() {
+                    project_targets = dw_cfg.paperclip.targets;
+                }
             }
         }
 
@@ -2156,7 +2177,10 @@ impl SessionStore {
             for cand_rel in [clean, stripped] {
                 let candidate = root_canon.join(cand_rel);
                 if let Ok(target) = std::fs::canonicalize(&candidate) {
-                    if target.starts_with(&root_canon) && target.is_file() {
+                    if target.starts_with(&root_canon)
+                        && target.is_file()
+                        && self.check_path_allowed(&target).is_ok()
+                    {
                         if let Ok(bytes) = std::fs::read(&target) {
                             return Ok(Some(bytes));
                         }

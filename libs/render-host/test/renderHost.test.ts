@@ -21,7 +21,7 @@ import {
 } from '../src/index.ts';
 import type { ModuleManifest } from '../src/playerWasm.ts';
 import { flatParamsFromPass } from '../src/runtime/utils.ts';
-import { PortableGpuWebGL2Runner } from '../src/gpu/index.ts';
+import { PortableGpuWebGL2Runner, resolvePassInstanceLayout } from '../src/gpu/index.ts';
 
 function ensureWasm(): Promise<void> {
   const bytes = readFileSync(new URL('../wasm/pkg-player/player_wasm_bg.wasm', import.meta.url));
@@ -282,5 +282,29 @@ describe('@dotwork/render-host', () => {
     assert.ok(deletedFbos.length >= 3, 'previous + partial FBOs must be deleted');
 
     runner.dispose();
+  });
+
+  it('resolvePassInstanceLayout unpacks nested dotwork-compiler instanceLayout and flat attributes', () => {
+    const nested = resolvePassInstanceLayout({
+      instanceLayout: {
+        strideBytes: 48,
+        metalBufferIndex: 1,
+        attributes: [
+          { name: 'pos', location: 0, format: 'f32x4', offsetBytes: 0 },
+          { name: 'color', location: 1, format: 'unorm8x4', offsetBytes: 16 },
+        ],
+      },
+    });
+    assert.ok(nested);
+    assert.equal(nested.strideBytes, 48);
+    assert.equal(nested.attributes.length, 2);
+
+    const flat = resolvePassInstanceLayout({
+      instanceStrideBytes: 32,
+      instanceAttributes: [{ name: 'a', location: 0, format: 'f32x2', offsetBytes: 0 }],
+    });
+    assert.ok(flat);
+    assert.equal(flat.strideBytes, 32);
+    assert.equal(resolvePassInstanceLayout({}), null);
   });
 });

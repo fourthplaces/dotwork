@@ -46,6 +46,15 @@ impl App {
         sessions.set_auto_trust(config.auto_trust);
         sessions.set_server_mode("standalone");
         sessions.set_studio_ui_dir(config.resolved_ui_dir());
+        if !config.allowed_hosts.is_empty() {
+            let mut sec = sessions.security_config();
+            for h in &config.allowed_hosts {
+                if !sec.allowed_hosts.iter().any(|e| e.eq_ignore_ascii_case(h)) {
+                    sec.allowed_hosts.push(h.clone());
+                }
+            }
+            sessions.set_security_config(sec);
+        }
         if config.bind.port() != 0 {
             sessions.set_http_base(format!("http://{}", config.bind));
         }

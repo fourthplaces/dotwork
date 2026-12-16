@@ -119,7 +119,22 @@ impl RemoteCreativeEngine {
         if !(base.starts_with("http://") || base.starts_with("https://")) {
             return Err("Remote engine endpoint must start with http:// or https://".to_string());
         }
+        // SSRF guard: refuse cloud metadata & link-local addresses and disable redirects so
+        // bearer tokens and probes cannot be bounced into internal metadata endpoints.
+        if let Ok(parsed_host) = crate::config::parse_origin_host(&base) {
+            let host_lc = parsed_host.to_ascii_lowercase();
+            let is_metadata_or_link_local = host_lc == "metadata.google.internal"
+                || host_lc == "metadata"
+                || host_lc.starts_with("169.254.")
+                || host_lc.starts_with("fe80:");
+            if is_metadata_or_link_local {
+                return Err(format!(
+                    "Refusing remote engine endpoint targeting link-local or metadata host \"{parsed_host}\"."
+                ));
+            }
+        }
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| format!("build HTTP client: {e}"))?;

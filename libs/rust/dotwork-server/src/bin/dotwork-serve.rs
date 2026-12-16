@@ -39,9 +39,7 @@ fn main() {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "none".to_string());
     let endpoint = format!("http://{}", server.local_addr());
-    let bearer_token = std::env::var("DOTWORK_SERVER_TOKEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let bearer_token = server.sessions().security_config().bearer_token;
     let _daemon_lock = dotwork_server::register_daemon_lockfiles(
         &endpoint,
         &server.config().roots,

@@ -423,22 +423,29 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     if (overlay) return overlay;
     if (!initPromise) {
       initPromise = (async () => {
-        const projectRoot = resolveProjectRoot(rootDir, options.project);
-        daemon = await connectOrSpawnDaemon({
-          projectRoot,
-          endpoint: options.endpoint ?? process.env.DOTWORK_SERVER_URL,
-          binaryPath: options.binaryPath,
-          token: options.token,
-          importGitHistory: options.importGitHistory ?? false,
-        });
-        overlay = new DraftOverlayController({
-          daemon,
-          refName: options.refName,
-          tokenPrefix: options.tokenPrefix,
-        });
-        await overlay.refreshManifest();
-        overlay.startEventStream();
-        return overlay;
+        try {
+          const projectRoot = resolveProjectRoot(rootDir, options.project);
+          const nextDaemon = await connectOrSpawnDaemon({
+            projectRoot,
+            endpoint: options.endpoint ?? process.env.DOTWORK_SERVER_URL,
+            binaryPath: options.binaryPath,
+            token: options.token,
+            importGitHistory: options.importGitHistory ?? false,
+          });
+          const nextOverlay = new DraftOverlayController({
+            daemon: nextDaemon,
+            refName: options.refName,
+            tokenPrefix: options.tokenPrefix,
+          });
+          await nextOverlay.refreshManifest();
+          nextOverlay.startEventStream();
+          daemon = nextDaemon;
+          overlay = nextOverlay;
+          return nextOverlay;
+        } catch (err) {
+          initPromise = null;
+          throw err;
+        }
       })();
     }
     return initPromise;
@@ -589,6 +596,11 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           const active = await ensureOverlay();
 
           if (pathname === '/config' && method === 'GET') {
+            const guard = validateLocalProxyRequest(req);
+            if (!guard.ok) {
+              sendJson(res, guard.status, { error: guard.error });
+              return;
+            }
             const manifest = await active.refreshManifest();
             let editorHandoff: EditorHandoffOption | null = null;
             if (options.editor === false) {
@@ -631,7 +643,15 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
               return;
             }
             const raw = await readRequestBody(req);
-            const parsed = raw.length > 0 ? (JSON.parse(raw.toString('utf8')) as { mode?: OverlayViewMode }) : {};
+            let parsed: { mode?: OverlayViewMode } = {};
+            if (raw.length > 0) {
+              try {
+                parsed = JSON.parse(raw.toString('utf8')) as { mode?: OverlayViewMode };
+              } catch {
+                sendJson(res, 400, { error: 'Invalid JSON body' });
+                return;
+              }
+            }
             const nextMode: OverlayViewMode =
               parsed.mode === 'disk' || parsed.mode === 'draft'
                 ? parsed.mode
@@ -887,11 +907,10 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       const takeOverride = queryParams?.get('take')?.trim() || undefined;
 
       // 1. Virtual CSS module emitted for direct `*.pc` imports (preserving `?take=` overrides).
+      // Query MUST end with `.css` (`?take=...&dotwork-pc.css`) so Vite 7 `isCSSRequest()` routes it through CSS!
       const virtualCssKey = VIRTUAL_PC_CSS_SUFFIX.slice(1); // 'dotwork-pc.css'
       if (id.endsWith(VIRTUAL_PC_CSS_SUFFIX) || Boolean(queryParams?.has(virtualCssKey))) {
-        const pcAbs = id.endsWith(VIRTUAL_PC_CSS_SUFFIX)
-          ? id.slice(0, -VIRTUAL_PC_CSS_SUFFIX.length)
-          : cleanId!;
+        const pcAbs = cleanId!;
         const target = activeOverlay.resolvePcTarget(pcAbs);
         if (!target) return null;
         const compiled = await activeOverlay.compilePc(target.pcRel, undefined, true, takeOverride);
@@ -906,8 +925,10 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       if (pcTarget) {
         const isDirectPc = cleanId!.endsWith('.pc');
         const cssImportPath = isDirectPc
-          ? `${cleanId}${VIRTUAL_PC_CSS_SUFFIX}${takeOverride ? `&take=${encodeURIComponent(takeOverride)}` : ''}`
-          : `./${path.basename(pcTarget.pcRel)}.css`;
+          ? takeOverride
+            ? `${cleanId}?take=${encodeURIComponent(takeOverride)}&${virtualCssKey}`
+            : `${cleanId}${VIRTUAL_PC_CSS_SUFFIX}`
+          : `./${path.basename(pcTarget.pcRel)}.css${takeOverride ? `?take=${encodeURIComponent(takeOverride)}` : ''}`;
         const compiled = await activeOverlay.compilePc(pcTarget.pcRel, cssImportPath, true, takeOverride);
         if (!compiled.ok) {
           // Red-screen immunity: fall back cleanly to disk if draft failed pre-flight.

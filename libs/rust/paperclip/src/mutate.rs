@@ -1866,7 +1866,10 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 .find(|c| c.name == inst_snapshot.tag)?
                 .clone();
             let mut expanded = comp.render?.clone();
+            let mut used_ids = crate::ast::collect_document_ids(doc);
             let detached_id = format!("detached:{}:{}", inst_snapshot.id, count_doc_elements(doc));
+            used_ids.insert(detached_id.clone());
+            crate::ast::reid_element_subtree(&mut expanded, "det", &mut used_ids);
             expanded.id = detached_id.clone();
             if inst_snapshot.name.is_some() {
                 expanded.name = inst_snapshot.name.clone();

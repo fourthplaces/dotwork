@@ -623,7 +623,7 @@ pub fn plan_custom_engine_scaffold(
         .map(str::to_string)
         .unwrap_or_else(|| title_from_slug(&slug));
     let target_id = format!("custom/{slug}");
-    let comp_name = label.replace(' ', "");
+    let comp_name = component_name_from_title(&label);
     let surface = spec
         .surface
         .unwrap_or(if spec.wrapper { "webgl2" } else { "2d" });
@@ -977,5 +977,23 @@ mod tests {
                 .any(|c| c.name == "LaunchPadScreen"),
             "missing lowered HTML component"
         );
+    }
+
+    #[test]
+    fn custom_engine_scaffold_sanitizes_punctuation_labels_and_parses_wrapper_pc() {
+        let plan = plan_custom_engine_scaffold(&CustomEngineScaffoldSpec {
+            name: "3d-glass",
+            label: Some("3D-Glass! FX"),
+            description: None,
+            surface: Some("webgl2"),
+            wrapper: true,
+            bleed: Some(12),
+        })
+        .expect("plan custom engine");
+        assert_eq!(plan.slug, "3d-glass");
+        assert_eq!(plan.target_id, "custom/3d-glass");
+        paperclip::parse_document(&plan.scene_pc, "scene.pc").expect("scene.pc must parse cleanly");
+        let wrapper_pc = plan.wrapper_pc.as_deref().expect("wrapper.pc generated");
+        paperclip::parse_document(wrapper_pc, "wrapper.pc").expect("wrapper.pc must parse cleanly");
     }
 }

@@ -379,6 +379,20 @@ describe('Brushwork JS vs Rust WASM parity', () => {
     assert.ok(gapped.some((g) => g.kind === 'unsupportedHoldFeature' && g.hold === 'c' && g.feature === 'runs'));
     assert.ok(!gapped.some((g) => g.kind === 'unsupportedShape' && g.entity === 'unheld_earth'));
 
+    for (const alias of ['halo', 'orb', 'disc', 'circle', 'spark', 'ribbon']) {
+      const aliasBook = {
+        name: `Alias ${alias}`,
+        entities: {
+          c: { dots: 64, forms: { main: { painting: { shape: alias, size: 0.7, dots: 64 } } } },
+        },
+        scenes: [{ name: 'S', holds: { c: { at: [0, 0], size: 0.5 } } }],
+      };
+      const eng = createBrushworkWasmEngine(aliasBook, null, 1024);
+      const count = eng.step(0, 1 / 60, 400, 400, 'S', null, false);
+      assert.ok(count > 0, `WASM alias "${alias}" must emit non-zero strokes`);
+      eng.free();
+    }
+
     for (const unsupported of ['earth', 'maple', 'curve', 'surface']) {
       const unsupportedBook = {
         name: `Fail Closed ${unsupported}`,

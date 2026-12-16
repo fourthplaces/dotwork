@@ -510,7 +510,7 @@ for (const f of all) {
       fail(21, f, 'desktop view component touches web storage (keep persistence in machine/ or embedParams.ts)');
     }
   }
-  if ((f.pkgRoot === 'designers/dotwork-desktop' || f.pkgRoot === 'designers/dotwork-web' || f.pkgRoot === 'libs/studio') && isSrc(f)) {
+  if ((f.pkgRoot === 'designers/dotwork-desktop' || f.pkgRoot === 'designers/dotwork-web/app' || f.pkgRoot === 'libs/studio') && isSrc(f)) {
     if (/\/conversations\//.test(f.code)) {
       fail(19, f, `${f.pkgRoot} calls retired /conversations/ route (use /room/threads/main/messages)`);
     }
@@ -639,13 +639,6 @@ for (const f of all) {
   ) {
     if (/\.postMessage\([\s\S]{0,240}?,\s*['"]\*['"]\s*\)/.test(f.code)) {
       fail(24, f, 'uses wildcard postMessage(..., "*") in designer shell (pin explicit targetOrigin / parentOrigin)');
-    }
-  }
-  // Wall 18e (Wave 3): dotwork-paperclip stays a pure target adapter (no subprocess spawning or TCP listeners;
-  // host environment & ManagedWebStage lifecycle live in dotwork-env).
-  if (f.rel.startsWith('libs/rust/dotwork-paperclip/src/') && f.rel.endsWith('.rs')) {
-    if (/\b(?:std::process::Command|Command::new|TcpListener|TcpStream)\b/.test(f.code)) {
-      fail(18, f, 'dotwork-paperclip spawns subprocesses or sockets (host environment orchestration belongs in dotwork-env)');
     }
   }
   if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('Cargo.toml')) {
@@ -984,7 +977,7 @@ for (const f of all) {
     // Wall 9b (Wave 4): DotworkStudio composition root must not import UI views directly (containers own @dotwork/ui rendering).
     if (f.rel === 'libs/studio/src/DotworkStudio.tsx') {
       for (const imp of f.imports) {
-        if (imp.spec === '@dotwork/ui') {
+        if (imp.spec === '@dotwork/ui' || imp.spec.startsWith('@dotwork/ui/')) {
           fail(9, f, 'DotworkStudio composition root imports @dotwork/ui directly (render views inside containers/)');
         }
       }

@@ -224,7 +224,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+[',
       when: 'workspace',
-      run: ({ dispatch }) => {
+      run: ({ state, dispatch }) => {
+        if (state.workspace.previewMode) return false;
         dispatch({ type: 'ui/panelToggled', side: 'left' });
         return true;
       },
@@ -235,7 +236,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+]',
       when: 'workspace',
-      run: ({ dispatch }) => {
+      run: ({ state, dispatch }) => {
+        if (state.workspace.previewMode) return false;
         dispatch({ type: 'ui/panelToggled', side: 'right' });
         return true;
       },
@@ -246,7 +248,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+\\',
       when: 'workspace',
-      run: ({ dispatch }) => {
+      run: ({ state, dispatch }) => {
+        if (state.workspace.previewMode) return false;
         dispatch({ type: 'ui/panelsAllToggled' });
         return true;
       },
@@ -269,7 +272,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: '?',
       aliases: ['Shift+?'],
       when: 'workspace',
-      run: ({ dispatch }) => {
+      run: ({ state, dispatch }) => {
+        if (state.workspace.previewMode) return false;
         dispatch({ type: 'ui/shortcutsToggled' });
         return true;
       },
@@ -314,7 +318,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+,',
       when: 'workspace',
-      run: ({ dispatch }) => {
+      run: ({ state, dispatch }) => {
+        if (state.workspace.previewMode) return false;
         dispatch({ type: 'ui/quickFindToggled', initialQuery: 'AI Standards' });
         return true;
       },

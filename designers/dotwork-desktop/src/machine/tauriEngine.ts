@@ -259,8 +259,13 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
         entryPath?: string | null;
       }>;
       const loaded: RenderEnginePlugin[] = [];
+      const isSafeRelativeEnginePath = (raw: string): boolean => {
+        const clean = raw.trim().replace(/^\/+/, '');
+        if (!clean || clean.includes('..') || clean.includes('\\') || /[\0\r\n]/.test(clean)) return false;
+        return /^[A-Za-z0-9._/-]+$/.test(clean);
+      };
       for (const item of customList) {
-        if (!item.entryPath) continue;
+        if (!item.entryPath || !isSafeRelativeEnginePath(item.entryPath)) continue;
         try {
           const esmUrl = `${activeTab.endpoint}/engines-esm/${encodeURI(item.entryPath)}`;
           const plugin = await loadCustomEnginePlugin(esmUrl, {
@@ -291,6 +296,8 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
           };
           const snap = snapBody.snapshot ?? snapBody;
           const pcPath = snap?.activePcPath ?? activeTab.activePcPath ?? null;
+          const isSkinOrBrushwork =
+            snap?.targetId === 'dotwork/skin' || snap?.targetId === 'dotwork/brushwork';
           if (snap?.surfaceRunner && pcPath) {
             const streamPlugin = createStreamSurfacePluginFromDescriptor(
               snap.surfaceRunner,
@@ -300,7 +307,7 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
             const idx = loaded.findIndex((p) => p.targetId === snap.surfaceRunner!.targetId);
             if (idx >= 0) loaded[idx] = streamPlugin;
             else loaded.push(streamPlugin);
-          } else if (snap?.surfaceWeb?.stageUrl && pcPath) {
+          } else if (snap?.surfaceWeb?.stageUrl && pcPath && !isSkinOrBrushwork) {
             const stageTargetId =
               snap.targetId && snap.targetId !== 'any' ? snap.targetId : 'html';
             const stageUrl = snap.surfaceWeb.stageUrl;

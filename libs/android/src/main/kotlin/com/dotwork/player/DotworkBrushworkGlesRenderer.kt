@@ -78,15 +78,20 @@ class DotworkBrushworkGlesRenderer(
                         if (nextParams.isEmpty()) {
                             eng.clearPreviewPatch()
                         } else {
+                            val lookObj = JSONObject()
                             for ((k, v) in nextParams) {
+                                if (k == "scene" || k == "storyboard" || k == "calm") continue
                                 if (v is Number || v is Boolean || v is String) {
-                                    val patch = JSONObject()
-                                        .put("replace", false)
-                                        .put("look", JSONObject().put(k, v))
-                                        .toString()
-                                        .toByteArray(Charsets.UTF_8)
-                                    eng.applyPreviewPatchJson(patch)
+                                    lookObj.put(k, v)
                                 }
+                            }
+                            if (lookObj.length() > 0) {
+                                val patch = JSONObject()
+                                    .put("replace", false)
+                                    .put("look", lookObj)
+                                    .toString()
+                                    .toByteArray(Charsets.UTF_8)
+                                eng.applyPreviewPatchJson(patch)
                             }
                         }
                         appliedParams = nextParams

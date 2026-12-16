@@ -873,6 +873,7 @@ private final class DotworkBrushworkMetalCoordinator {
             } else {
                 var lookMap: [String: Any] = [:]
                 for (key, value) in config.params {
+                    if key == "scene" || key == "storyboard" || key == "calm" { continue }
                     switch value {
                     case let .number(n): lookMap[key] = n
                     case let .bool(b): lookMap[key] = b
@@ -880,19 +881,25 @@ private final class DotworkBrushworkMetalCoordinator {
                     case .null, .array, .object: break
                     }
                 }
-                for (key, val) in lookMap {
-                    if let data = try? JSONSerialization.data(
-                        withJSONObject: ["replace": false, "look": [key: val]]
-                    ) {
-                        engine.applyPreviewPatchJSON(data)
-                    }
+                if !lookMap.isEmpty,
+                   let data = try? JSONSerialization.data(
+                       withJSONObject: ["replace": false, "look": lookMap]
+                   ) {
+                    engine.applyPreviewPatchJSON(data)
                 }
             }
             lastAppliedParams = config.params
         }
         if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
             lastCueNonce = cue.nonce
-            if let cmds = behavior?.dispatchEvent("cue", payloadJSON: "{\"id\":\"\(cue.id)\"}") {
+            let payloadJSON: String = {
+                guard let data = try? JSONSerialization.data(withJSONObject: ["id": cue.id]),
+                      let str = String(data: data, encoding: .utf8) else {
+                    return "{}"
+                }
+                return str
+            }()
+            if let cmds = behavior?.dispatchEvent("cue", payloadJSON: payloadJSON) {
                 applyBehaviorCommands(cmds, config: config)
             }
             config.onCue?(DotworkEvent(type: "cue", id: cue.id, source: "host"))

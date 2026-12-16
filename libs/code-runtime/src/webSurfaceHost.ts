@@ -186,6 +186,7 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
   let paused = true;
   let revision = 0;
   let lastRects: Record<string, Box> = {};
+  let supportsHotPatch = true;
 
   // Desired state snapshot replayed on every `ready` so an iframe reload never loses Studio state.
   let desiredPayload: { payload: unknown; revision: number } | null = null;
@@ -214,7 +215,7 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
 
   const replayDesiredState = () => {
     if (!ready || disposed) return;
-    if (desiredPayload) {
+    if (desiredPayload && supportsHotPatch) {
       postToSurface({
         type: 'applyPayload',
         payload: desiredPayload.payload,
@@ -282,6 +283,7 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
     switch (msg.type) {
       case 'ready': {
         ready = true;
+        supportsHotPatch = msg.capabilities?.supportsHotPatch !== false;
         postToSurface({ type: 'handshake', mode, paused });
         replayDesiredState();
         if (mode === 'preview') syncIframePointerMode(true);
@@ -335,6 +337,11 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
 
   const detachIframe = () => {
     ready = false;
+    supportsHotPatch = true;
+    if (Object.keys(lastRects).length > 0) {
+      lastRects = {};
+      emit({ kind: 'rectsUpdated', rects: {} });
+    }
     for (const [reqId, entry] of pendingHits.entries()) {
       if (entry.timer !== null) clearTimeout(entry.timer);
       entry.resolve({ requestId: reqId, revision, target: null, path: [] });
@@ -553,7 +560,10 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
                   nextUrl.searchParams.set('entry', cleanEntry);
                   ready = false;
                   desiredSelectedNodeId = null;
-                  lastRects = {};
+                  if (Object.keys(lastRects).length > 0) {
+                    lastRects = {};
+                    emit({ kind: 'rectsUpdated', rects: {} });
+                  }
                   for (const [reqId, pending] of pendingHits.entries()) {
                     if (pending.timer) clearTimeout(pending.timer);
                     pending.resolve({ requestId: reqId, revision, target: null, path: [] });

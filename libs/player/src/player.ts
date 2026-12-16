@@ -401,6 +401,8 @@ class PlayerImpl {
     } else if (ev.type === 'scene') {
       this.lastScene = ev.id;
       this.emit('scene', { scene: ev.id, layers: {}, transitioning: false } satisfies PlayerStateEvent);
+    } else if (ev.type === 'parts') {
+      this.emit('parts', ev.rects);
     } else if (ev.type === 'error') {
       this.emit('error', ev.error);
     }

@@ -8,11 +8,12 @@
 // - Zero per-frame pipeline/buffer reallocations on steady state
 
 import { acquireWebGPU, type SharedGpu } from './webgpu.ts';
-import type {
-  PortableGpuBlendMode,
-  PortableGpuDrawInput,
-  PortableGpuInstanceFormat,
-  PortableGpuPassSpec,
+import {
+  resolvePassInstanceLayout,
+  type PortableGpuBlendMode,
+  type PortableGpuDrawInput,
+  type PortableGpuInstanceFormat,
+  type PortableGpuPassSpec,
 } from './portableGpu.ts';
 
 const GPU_BUFFER_USAGE_VERTEX = 0x0020;
@@ -144,20 +145,20 @@ export class PortableGpuWebGPURunner {
 
   private async createPipeline(state: WebGpuPassState, blend: PortableGpuBlendMode): Promise<unknown> {
     const { spec } = state;
-    const buffers =
-      spec.instanceAttributes && spec.instanceAttributes.length > 0 && spec.instanceStrideBytes
-        ? [
-            {
-              arrayStride: spec.instanceStrideBytes,
-              stepMode: 'instance',
-              attributes: spec.instanceAttributes.map((a) => ({
-                shaderLocation: a.location,
-                offset: a.offsetBytes,
-                format: webgpuVertexFormat(a.format),
-              })),
-            },
-          ]
-        : [];
+    const instLayout = resolvePassInstanceLayout(spec);
+    const buffers = instLayout
+      ? [
+          {
+            arrayStride: instLayout.strideBytes,
+            stepMode: 'instance',
+            attributes: instLayout.attributes.map((a) => ({
+              shaderLocation: a.location,
+              offset: a.offsetBytes,
+              format: webgpuVertexFormat(a.format),
+            })),
+          },
+        ]
+      : [];
     return this.shared.device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: {
@@ -279,7 +280,7 @@ export class PortableGpuWebGPURunner {
 
       rp.setPipeline(pso);
       rp.setBindGroup(0, bindGroup);
-      if (pass.spec.instanceStrideBytes && !pass.spec.isFinalPresent) {
+      if (resolvePassInstanceLayout(pass.spec) && !pass.spec.isFinalPresent) {
         if (instBuf && (input.instanceCount ?? 0) > 0) {
           rp.setVertexBuffer(0, instBuf);
           const slices = input.passDraws?.[pass.spec.id];

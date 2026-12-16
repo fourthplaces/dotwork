@@ -1282,8 +1282,8 @@ fn execute_coding_tool_offline(
                 }
                 let compiled = dotwork_paperclip::slice::compile_ui_slice(
                     &spec,
-                    tokens_src_for_slices.as_deref(),
-                    target,
+                    tokens_src_for_slices.as_ref().map(|_| tokens_rel.as_str()),
+                    file,
                     &pc_context,
                 )?;
                 let existing = std::fs::read_to_string(&full_path)

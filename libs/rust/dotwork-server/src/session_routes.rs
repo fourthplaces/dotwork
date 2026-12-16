@@ -4320,9 +4320,18 @@ fn resolve_standards_root(store: &SessionStore, session_id: Option<&str>) -> Opt
 }
 
 fn read_standards_payload(root: &std::path::Path) -> Value {
-    let cfg = paperclip::DotworkProjectConfig::load(root);
+    let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut cfg = paperclip::DotworkProjectConfig::load(root);
+    let inside = cfg.config_path.as_ref().is_some_and(|p| {
+        let cp = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        cp.starts_with(&canon_root)
+    });
+    if !inside {
+        cfg.config_path = None;
+        cfg.paperclip.lint = Default::default();
+    }
     let standards = paperclip::AiStandardsConfig::from_lint_config(&cfg.paperclip.lint);
-    let toml_path = cfg.config_path.unwrap_or_else(|| root.join("dotwork.toml"));
+    let toml_path = cfg.config_path.unwrap_or_else(|| canon_root.join("dotwork.toml"));
     json!({
         "ok": true,
         "standards": standards,
@@ -5019,17 +5028,12 @@ fn resolve_exploration_http_principal(
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
     let sec = store.security_config();
-    if let Some(ref expected_token) = sec.bearer_token {
-        let provided = headers
+    if sec.bearer_token.is_some() {
+        let auth_hdr = headers
             .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
-            .map(str::trim);
-        if provided != Some(expected_token.as_str()) {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Unauthorized: valid Bearer token required." })),
-            ));
+            .and_then(|v| v.to_str().ok());
+        if let Err(err) = sec.verify_bearer(auth_hdr, None) {
+            return Err((StatusCode::UNAUTHORIZED, Json(json!({ "error": err }))));
         }
         let Some(principal) = headers
             .get("x-dotwork-principal")

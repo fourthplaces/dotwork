@@ -940,6 +940,7 @@ impl Default for ChannelSecurityConfig {
     fn default() -> Self {
         Self {
             bearer_token: std::env::var("DOTWORK_AUTH_TOKEN")
+                .or_else(|_| std::env::var("DOTWORK_SERVER_TOKEN"))
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),

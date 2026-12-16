@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import type { Box, Transform } from '@dotwork/stage-protocol';
 
 export type StageFrameHeader = {
@@ -42,6 +42,16 @@ type FrameHeadersLayerProps = {
  */
 function FrameHeadersLayerInner(props: FrameHeadersLayerProps) {
   const { frameHeaders, transform, viewportSize, draggingFrame, groupDragOffset } = props;
+  const dragRef = useRef<{
+    pointerId: number;
+    frame: StageFrameHeader;
+    startX: number;
+    startY: number;
+    scale: number;
+    moved: boolean;
+    latestDx: number;
+    latestDy: number;
+  } | null>(null);
   if (!frameHeaders || frameHeaders.length === 0) return null;
 
   const viewW = viewportSize && viewportSize.width > 0 ? viewportSize.width : 2400;
@@ -93,54 +103,78 @@ function FrameHeadersLayerInner(props: FrameHeadersLayerProps) {
             }}
             onPointerDown={(e) => {
               e.stopPropagation();
-            }}
-            onMouseDown={(e) => {
               if (e.button !== 0 || !props.onMoveFrame || e.shiftKey) return;
-              e.stopPropagation();
-              const startX = e.clientX;
-              const startY = e.clientY;
-              const scale = Math.max(0.1, z || 1);
-              let moved = false;
-              let latestDx = 0;
-              let latestDy = 0;
-
-              const onMove = (ev: MouseEvent) => {
-                const dxScreen = ev.clientX - startX;
-                const dyScreen = ev.clientY - startY;
-                if (!moved && Math.hypot(dxScreen, dyScreen) < 3) return;
-                moved = true;
-                latestDx = Math.round(dxScreen / scale);
-                latestDy = Math.round(dyScreen / scale);
-                props.onDraggingFrameChange({
-                  id: fh.id,
-                  label: fh.label,
-                  box: fh.box,
-                  dxWorld: latestDx,
-                  dyWorld: latestDy,
-                });
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // Synthetic test events may omit pointer capture
+              }
+              dragRef.current = {
+                pointerId: e.pointerId,
+                frame: fh,
+                startX: e.clientX,
+                startY: e.clientY,
+                scale: Math.max(0.1, z || 1),
+                moved: false,
+                latestDx: 0,
+                latestDy: 0,
               };
-
-              const onUp = () => {
-                window.removeEventListener('mousemove', onMove);
-                window.removeEventListener('mouseup', onUp);
-                props.onDraggingFrameChange(null);
-                props.onSelectFrame?.(fh.id, { additive: false });
-                if (moved && (latestDx !== 0 || latestDy !== 0)) {
-                  props.onMoveFrame?.(
-                    fh.id,
-                    {
-                      x: Math.round(fh.box.x + latestDx),
-                      y: Math.round(fh.box.y + latestDy),
-                      width: Math.max(80, Math.round(fh.box.width)),
-                      height: Math.max(40, Math.round(fh.box.height)),
-                    },
-                    fh.label,
-                  );
+            }}
+            onPointerMove={(e) => {
+              const drag = dragRef.current;
+              if (!drag || drag.pointerId !== e.pointerId || drag.frame.id !== fh.id) return;
+              const dxScreen = e.clientX - drag.startX;
+              const dyScreen = e.clientY - drag.startY;
+              if (!drag.moved && Math.hypot(dxScreen, dyScreen) < 3) return;
+              drag.moved = true;
+              drag.latestDx = Math.round(dxScreen / drag.scale);
+              drag.latestDy = Math.round(dyScreen / drag.scale);
+              props.onDraggingFrameChange({
+                id: fh.id,
+                label: fh.label,
+                box: fh.box,
+                dxWorld: drag.latestDx,
+                dyWorld: drag.latestDy,
+              });
+            }}
+            onPointerUp={(e) => {
+              const drag = dragRef.current;
+              if (!drag || drag.pointerId !== e.pointerId || drag.frame.id !== fh.id) return;
+              dragRef.current = null;
+              try {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
                 }
-              };
-
-              window.addEventListener('mousemove', onMove);
-              window.addEventListener('mouseup', onUp);
+              } catch {
+                // Ignore
+              }
+              props.onDraggingFrameChange(null);
+              props.onSelectFrame?.(fh.id, { additive: false });
+              if (drag.moved && (drag.latestDx !== 0 || drag.latestDy !== 0)) {
+                props.onMoveFrame?.(
+                  fh.id,
+                  {
+                    x: Math.round(fh.box.x + drag.latestDx),
+                    y: Math.round(fh.box.y + drag.latestDy),
+                    width: Math.max(80, Math.round(fh.box.width)),
+                    height: Math.max(40, Math.round(fh.box.height)),
+                  },
+                  fh.label,
+                );
+              }
+            }}
+            onPointerCancel={(e) => {
+              const drag = dragRef.current;
+              if (!drag || drag.pointerId !== e.pointerId) return;
+              dragRef.current = null;
+              props.onDraggingFrameChange(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && dragRef.current) {
+                e.stopPropagation();
+                dragRef.current = null;
+                props.onDraggingFrameChange(null);
+              }
             }}
             onClick={(e) => {
               e.stopPropagation();

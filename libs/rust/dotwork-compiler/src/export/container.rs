@@ -197,6 +197,7 @@ impl PackedBundle {
                 )));
             }
         }
+        bundle.scripts.sort_by(|a, b| a.entry.cmp(&b.entry));
         for script in &mut bundle.scripts {
             let src = self
                 .scripts
@@ -242,10 +243,17 @@ impl PackedBundle {
         for (key, asset) in &sealed.baked.assets {
             check_asset(key, asset, &self.assets[key], &sealed.runtime_class)?;
         }
+        let mut seen_scripts = std::collections::BTreeSet::new();
         for script in &sealed.scripts {
             if !is_safe_entry_path(&script.entry) {
                 return Err(ExportError::Container(format!(
                     "Script entry path \"{}\" isn't a safe relative path.",
+                    script.entry
+                )));
+            }
+            if !seen_scripts.insert(script.entry.as_str()) {
+                return Err(ExportError::Container(format!(
+                    "Duplicate script entry \"{}\" in bundle.scripts.",
                     script.entry
                 )));
             }
@@ -257,7 +265,13 @@ impl PackedBundle {
                         .then_some(self.behavior_js.as_ref())
                         .flatten()
                 })
-                .or(script.source.as_ref())
+                .or_else(|| {
+                    self.bundle
+                        .scripts
+                        .iter()
+                        .find(|s| s.entry == script.entry)
+                        .and_then(|s| s.source.as_ref())
+                })
                 .ok_or_else(|| {
                     ExportError::Container(format!("Script \"{}\" has no source.", script.entry))
                 })?;
@@ -268,6 +282,14 @@ impl PackedBundle {
                     script.entry, script.sha256
                 )));
             }
+        }
+        if self.behavior_js.is_some()
+            && !seen_scripts.contains(BEHAVIOR_ENTRY)
+            && sealed.runtime_class != RuntimeClass::WebFrame
+        {
+            return Err(ExportError::Container(format!(
+                "Undeclared legacy \"{BEHAVIOR_ENTRY}\" is only supported for web-frame bundles; declare it in bundle.scripts with sha256."
+            )));
         }
         Ok(())
     }
@@ -312,21 +334,40 @@ impl PackedBundle {
         // Sort script entries deterministically and check for path collisions against manifest & assets.
         let mut script_entries: BTreeMap<String, &[u8]> = BTreeMap::new();
         for script in &bundle.scripts {
-            if let Some(src) = self.scripts.get(&script.entry).or_else(|| {
-                (script.entry == BEHAVIOR_ENTRY)
-                    .then_some(self.behavior_js.as_ref())
-                    .flatten()
-            }) {
+            if let Some(src) = self
+                .scripts
+                .get(&script.entry)
+                .or_else(|| {
+                    (script.entry == BEHAVIOR_ENTRY)
+                        .then_some(self.behavior_js.as_ref())
+                        .flatten()
+                })
+                .or_else(|| {
+                    self.bundle
+                        .scripts
+                        .iter()
+                        .find(|s| s.entry == script.entry)
+                        .and_then(|s| s.source.as_ref())
+                })
+            {
                 if script.entry == BUNDLE_ENTRY || entries.contains_key(&script.entry) {
                     return Err(ExportError::Container(format!(
                         "Script entry \"{}\" collides with another ZIP entry.",
                         script.entry
                     )));
                 }
-                script_entries.insert(script.entry.clone(), src.as_bytes());
+                if script_entries
+                    .insert(script.entry.clone(), src.as_bytes())
+                    .is_some()
+                {
+                    return Err(ExportError::Container(format!(
+                        "Duplicate script entry \"{}\".",
+                        script.entry
+                    )));
+                }
             }
         }
-        if !script_entries.contains_key(BEHAVIOR_ENTRY) {
+        if !script_entries.contains_key(BEHAVIOR_ENTRY) && bundle.runtime_class == RuntimeClass::WebFrame {
             if let Some(ref js) = self.behavior_js {
                 if entries.contains_key(BEHAVIOR_ENTRY) {
                     return Err(ExportError::Container(format!(
@@ -535,6 +576,7 @@ impl PackedBundle {
         }
         let mut scripts = BTreeMap::new();
         let mut behavior_js = None;
+        bundle.scripts.sort_by(|a, b| a.entry.cmp(&b.entry));
         for script in &mut bundle.scripts {
             if let Some(src) = script.source.take() {
                 let actual = content_hash(src.as_bytes());

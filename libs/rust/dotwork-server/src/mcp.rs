@@ -3377,6 +3377,9 @@ pub async fn dispatch_session_tool(
                 format!("pc/{}.pc", plan.slug),
             ];
             if let Some(wrapper_pc) = plan.wrapper_pc {
+                let scene_local = format!("engines/{}/scene.pc", plan.slug);
+                ops.push(json!({ "op": "put_text", "path": scene_local, "content": plan.scene_pc }));
+                file_paths.push(scene_local);
                 let p = format!("engines/{}/wrapper.pc", plan.slug);
                 ops.push(json!({ "op": "put_text", "path": p, "content": wrapper_pc }));
                 file_paths.push(p);

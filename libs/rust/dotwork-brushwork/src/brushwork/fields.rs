@@ -582,11 +582,11 @@ pub const ALL_PROCEDURAL_PARAM_KEYS: &[&str] = &[
 /// Any extra parameter on an inline procedural painting object is honestly flagged by
 /// `native_gaps()` instead of silently ignored.
 pub(super) fn native_shape_param_keys(shape: &str) -> &'static [&'static str] {
-    match shape.trim().to_ascii_lowercase().as_str() {
-        "ball" | "sphere" => &["size"],
+    match canonical_procedural_shape(shape).unwrap_or("") {
+        "ball" => &["size"],
         "ring" | "torus" => &["size", "thick"],
-        "torus knot" | "torus_knot" => &["winds", "loops", "size", "thick"],
-        "double helix" | "double_helix" | "helix" => &["turns", "radius", "height"],
+        "torus knot" => &["winds", "loops", "size", "thick"],
+        "double helix" => &["turns", "radius", "height"],
         "galaxy" => &["arms", "twist", "size"],
         "whirlwind" | "shell" => &["turns"],
         _ => &[],
@@ -713,7 +713,7 @@ pub(super) fn synthesize_procedural_cloud(
                     1.0_f32,
                 )
             }
-            "ring" => {
+            "ring" | "halo" => {
                 let major = spec_f32("size", 0.85).clamp(0.1, 1.0) * 0.46;
                 let thick = spec_f32("thick", 0.03).clamp(0.005, 0.25) * 0.5;
                 let tube = r2 * tau;
@@ -991,14 +991,20 @@ mod tests {
         for shape in [
             "ball",
             "sphere",
+            "orb",
+            "disc",
+            "circle",
             "ring",
+            "halo",
             "torus",
             "torus knot",
             "double helix",
             "galaxy",
             "whirlwind",
             "atom",
+            "spark",
             "flock",
+            "ribbon",
             "shell",
             "star",
             "wave",

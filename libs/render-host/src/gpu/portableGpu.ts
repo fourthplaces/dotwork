@@ -24,6 +24,12 @@ export interface PortableGpuInstanceAttr {
   offsetBytes: number;
 }
 
+export interface PortableGpuInstanceLayout {
+  strideBytes: number;
+  metalBufferIndex?: number;
+  attributes: PortableGpuInstanceAttr[];
+}
+
 export interface PortableGpuPassSpec {
   id: string;
   wgsl?: string;
@@ -39,8 +45,43 @@ export interface PortableGpuPassSpec {
   scale?: number;
   inputs?: string[];
   drawMode?: 'instanced-quads' | 'indexed-triangles';
+  /** Flat instance layout (hand-authored specs). */
   instanceStrideBytes?: number;
   instanceAttributes?: PortableGpuInstanceAttr[];
+  /** Nested instance layout emitted by `dotwork-compiler` (`CompiledPortableGpuPass`). */
+  instanceLayout?: PortableGpuInstanceLayout | null;
+}
+
+/**
+ * Resolve per-instance vertex buffer layout from either nested `instanceLayout` (canonical
+ * `dotwork-compiler` JSON output) or flat `instanceStrideBytes` / `instanceAttributes`.
+ */
+export function resolvePassInstanceLayout(
+  spec: Pick<PortableGpuPassSpec, 'instanceLayout' | 'instanceStrideBytes' | 'instanceAttributes'>,
+): { strideBytes: number; attributes: PortableGpuInstanceAttr[] } | null {
+  if (
+    spec.instanceLayout &&
+    spec.instanceLayout.strideBytes > 0 &&
+    Array.isArray(spec.instanceLayout.attributes) &&
+    spec.instanceLayout.attributes.length > 0
+  ) {
+    return {
+      strideBytes: spec.instanceLayout.strideBytes,
+      attributes: spec.instanceLayout.attributes,
+    };
+  }
+  if (
+    spec.instanceStrideBytes &&
+    spec.instanceStrideBytes > 0 &&
+    Array.isArray(spec.instanceAttributes) &&
+    spec.instanceAttributes.length > 0
+  ) {
+    return {
+      strideBytes: spec.instanceStrideBytes,
+      attributes: spec.instanceAttributes,
+    };
+  }
+  return null;
 }
 
 export interface PortableGpuPassDrawSlice {
@@ -588,12 +629,13 @@ export class PortableGpuWebGL2Runner {
       if (!vao) throw new GpuRendererError('webgl2-init', `Failed to create VAO for ${spec.id}`);
       gl.bindVertexArray(vao);
 
-      if (spec.instanceAttributes && spec.instanceAttributes.length > 0 && spec.instanceStrideBytes) {
+      const instLayout = resolvePassInstanceLayout(spec);
+      if (instLayout) {
         instanceBuffer = gl.createBuffer();
         if (!instanceBuffer) throw new GpuRendererError('webgl2-init', `Failed to allocate instance VBO for ${spec.id}`);
         gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-        const stride = spec.instanceStrideBytes;
-        for (const attr of spec.instanceAttributes) {
+        const stride = instLayout.strideBytes;
+        for (const attr of instLayout.attributes) {
           gl.enableVertexAttribArray(attr.location);
           switch (attr.format) {
             case 'f32':

@@ -401,15 +401,15 @@ export class DraftOverlayController {
         }
         if (ctrl.signal.aborted) break;
         await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, backoffMs);
-          ctrl.signal.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(t);
-              resolve();
-            },
-            { once: true },
-          );
+          const onAbort = () => {
+            clearTimeout(t);
+            resolve();
+          };
+          const t = setTimeout(() => {
+            ctrl.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, backoffMs);
+          ctrl.signal.addEventListener('abort', onAbort, { once: true });
         });
         backoffMs = Math.min(backoffMs * 2, 5000);
       }

@@ -1095,7 +1095,7 @@ export function createMainStageHost(
     if (options.behaviorRunner && book && slot.id === activeSurfaceId) {
       behaviorBridge.setScene(book, slot.sceneIndex);
       const input = options.getBehaviorInput?.() ?? { time: tick / 60 };
-      behaviorBridge.step(options.behaviorRunner, 1 / 60, input, {
+      behaviorBridge.step(options.behaviorRunner, lastFrameDtSecs, input, {
         onGoToScene: (sceneName) => {
           if (!compiled) return;
           const idx = compiled.names.indexOf(sceneName);

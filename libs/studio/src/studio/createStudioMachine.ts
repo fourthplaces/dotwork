@@ -64,8 +64,10 @@ export type StudioMachine = ReturnType<
 
 export interface PcScrubQueue {
   inFlight: boolean;
+  inFlightPromise?: Promise<void> | null;
+  generation?: number;
   timer: ReturnType<typeof setTimeout> | null;
-  flush: (() => void) | null;
+  flush: (() => Promise<void> | void) | null;
   pending: Map<
     string,
     {
@@ -358,8 +360,9 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         };
       },
       onExportBundle: async (bundleJson, filename) => {
-        // Flush any active in-flight placement or PC scrub commits before exporting.
-        refs.pcScrubQueueRef.current.flush?.();
+        // Flush and await any active in-flight placement or PC scrub commits before exporting.
+        await refs.pcScrubQueueRef.current.flush?.();
+        await refs.pcScrubQueueRef.current.inFlightPromise?.catch(() => {});
         refs.holdTransformCommitterRef.current?.flush();
         await refs.holdTransformCommitterRef.current?.whenIdle();
         if (sessionClient) {
@@ -377,11 +380,18 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       sessionUndo: async () => {
         if (!sessionClient) return;
         const queue = refs.pcScrubQueueRef.current;
+        queue.generation = (queue.generation ?? 0) + 1;
         if (queue.timer) {
           clearTimeout(queue.timer);
           queue.timer = null;
         }
         queue.pending.clear();
+        if (refs.editSessionRef.current.active) {
+          refs.editSessionRef.current = transitionEditSessionCore(refs.editSessionRef.current, {
+            type: 'cancel',
+          }).state;
+        }
+        await queue.inFlightPromise?.catch(() => {});
         refs.holdTransformCommitterRef.current?.cancelAll();
         refs.hostRef.current?.authoring?.clearPreviewControl?.();
         const res = await sessionClient.undo();
@@ -394,11 +404,18 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       sessionRedo: async () => {
         if (!sessionClient) return;
         const queue = refs.pcScrubQueueRef.current;
+        queue.generation = (queue.generation ?? 0) + 1;
         if (queue.timer) {
           clearTimeout(queue.timer);
           queue.timer = null;
         }
         queue.pending.clear();
+        if (refs.editSessionRef.current.active) {
+          refs.editSessionRef.current = transitionEditSessionCore(refs.editSessionRef.current, {
+            type: 'cancel',
+          }).state;
+        }
+        await queue.inFlightPromise?.catch(() => {});
         refs.holdTransformCommitterRef.current?.cancelAll();
         refs.hostRef.current?.authoring?.clearPreviewControl?.();
         const res = await sessionClient.redo();
@@ -411,11 +428,18 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       sessionRestoreHistory: async (cursor) => {
         if (!sessionClient) return;
         const queue = refs.pcScrubQueueRef.current;
+        queue.generation = (queue.generation ?? 0) + 1;
         if (queue.timer) {
           clearTimeout(queue.timer);
           queue.timer = null;
         }
         queue.pending.clear();
+        if (refs.editSessionRef.current.active) {
+          refs.editSessionRef.current = transitionEditSessionCore(refs.editSessionRef.current, {
+            type: 'cancel',
+          }).state;
+        }
+        await queue.inFlightPromise?.catch(() => {});
         refs.holdTransformCommitterRef.current?.cancelAll();
         refs.hostRef.current?.authoring?.clearPreviewControl?.();
         const res = await sessionClient.restoreHistory({ cursor });
@@ -544,50 +568,67 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         const pendingKey = `${targetId ?? ''}::${controlId}`;
         const drainQueue = async () => {
           if (queue.inFlight) return;
+          const runGen = queue.generation ?? 0;
           queue.inFlight = true;
-          try {
-            while (queue.pending.size > 0) {
-              const batch = Array.from(queue.pending.values());
-              queue.pending.clear();
-              for (const next of batch) {
-                try {
-                  await executePcControlChange(
-                    next.targetId,
-                    next.controlId,
-                    next.value,
-                    next.seq,
-                  );
-                } catch (err) {
-                  // Revert transient live preview and surface write failure so Inspector never
-                  // stays pinned to an unpersisted value.
-                  const overrideKey = `${next.targetId ?? ''}|${next.controlId}`;
-                  refs.hostRef.current?.authoring?.clearPreviewControl?.(
-                    next.controlId,
-                    next.targetId,
-                  );
-                  if (typeof next.seq === 'number') {
+          const run = (async () => {
+            try {
+              while (queue.pending.size > 0) {
+                if ((queue.generation ?? 0) !== runGen) {
+                  queue.pending.clear();
+                  break;
+                }
+                const batch = Array.from(queue.pending.values());
+                queue.pending.clear();
+                for (const next of batch) {
+                  if ((queue.generation ?? 0) !== runGen) break;
+                  try {
+                    await executePcControlChange(
+                      next.targetId,
+                      next.controlId,
+                      next.value,
+                      next.seq,
+                    );
+                  } catch (err) {
+                    // Revert transient live preview and surface write failure so Inspector never
+                    // stays pinned to an unpersisted value.
+                    const overrideKey = `${next.targetId ?? ''}|${next.controlId}`;
+                    refs.hostRef.current?.authoring?.clearPreviewControl?.(
+                      next.controlId,
+                      next.targetId,
+                    );
+                    if (typeof next.seq === 'number') {
+                      refs.machineRef.current?.dispatch({
+                        type: 'stage/liveControlCommitted',
+                        key: overrideKey,
+                        seq: next.seq,
+                      });
+                    }
+                    const detail = err instanceof Error ? err.message : String(err);
                     refs.machineRef.current?.dispatch({
-                      type: 'stage/liveControlCommitted',
-                      key: overrideKey,
-                      seq: next.seq,
+                      type: 'store/noticeShown',
+                      kind: 'error',
+                      text: `Could not save ${next.controlId}: ${detail}`,
                     });
                   }
-                  const detail = err instanceof Error ? err.message : String(err);
-                  refs.machineRef.current?.dispatch({
-                    type: 'store/noticeShown',
-                    kind: 'error',
-                    text: `Could not save ${next.controlId}: ${detail}`,
-                  });
                 }
               }
+            } finally {
+              queue.inFlight = false;
+              queue.inFlightPromise = null;
             }
-          } finally {
-            queue.inFlight = false;
-          }
+          })();
+          queue.inFlightPromise = run;
+          await run;
         };
-        queue.flush = () => {
+        queue.flush = async () => {
+          if (queue.timer) {
+            clearTimeout(queue.timer);
+            queue.timer = null;
+          }
           if (queue.pending.size > 0 && !queue.inFlight) {
-            void drainQueue();
+            await drainQueue();
+          } else if (queue.inFlightPromise) {
+            await queue.inFlightPromise;
           }
         };
 

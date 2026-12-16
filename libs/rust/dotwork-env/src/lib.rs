@@ -351,14 +351,13 @@ fn sanitize_unit_id(raw: &str) -> String {
         .collect()
 }
 
-/// Discover all encapsulated environment units (`surfaces/*`, `engines/*`, and `[surface.web].root`)
-/// inside `project_root`. Zero-dependency projects return an empty `Vec` in <1ms.
-pub fn discover_env_units(project_root: &Path) -> Vec<EnvUnit> {
+/// Load `DotworkProjectConfig` strictly confined inside `project_root` so ancestor
+/// `dotwork.toml` files outside workspace roots can never escape confinement or inject
+/// `[surface.web]` commands/roots.
+fn load_confined_project_config(project_root: &Path) -> (PathBuf, DotworkProjectConfig) {
     let canon_project_root =
         fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let mut cfg = DotworkProjectConfig::load(project_root);
-    // Confine configuration discovery strictly inside `project_root` so ancestor `dotwork.toml`
-    // files outside workspace roots can never inject arbitrary `[surface.web]` commands or roots.
     let cfg_inside_root = cfg.config_path.as_ref().is_some_and(|cfg_path| {
         let canon_cfg = fs::canonicalize(cfg_path).unwrap_or_else(|_| cfg_path.clone());
         canon_cfg.starts_with(&canon_project_root)
@@ -379,6 +378,14 @@ pub fn discover_env_units(project_root: &Path) -> Vec<EnvUnit> {
     } else {
         canon_project_root.clone()
     };
+    (root, cfg)
+}
+
+/// Discover all encapsulated environment units (`surfaces/*`, `engines/*`, and `[surface.web].root`)
+/// inside `project_root`. Zero-dependency projects return an empty `Vec` in <1ms.
+pub fn discover_env_units(project_root: &Path) -> Vec<EnvUnit> {
+    let (root, cfg) = load_confined_project_config(project_root);
+    let canon_project_root = root.clone();
     let drivers = default_drivers();
     let mut units: Vec<EnvUnit> = Vec::new();
     let mut seen_dirs: Vec<PathBuf> = Vec::new();
@@ -599,11 +606,12 @@ pub fn compute_commands_hash(units: &[EnvUnit]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for u in units {
         parts.push(format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             u.id,
             u.rel_dir,
             u.effective_install_display(),
             u.dev_command.as_deref().unwrap_or(""),
+            u.stage_url_template.as_deref().unwrap_or(""),
             package_json_scripts_canonical(&u.abs_dir),
         ));
     }
@@ -679,12 +687,7 @@ pub fn record_project_trust(project_root: &Path, commands_hash: &str) -> Result<
 
 /// Fast, offline, read-only inspection of every environment unit in `project_root`.
 pub fn inspect_project_env(project_root: &Path) -> ProjectEnvReport {
-    let cfg = DotworkProjectConfig::load(project_root);
-    let root = if cfg.root_dir.is_dir() {
-        cfg.root_dir
-    } else {
-        project_root.to_path_buf()
-    };
+    let (root, _cfg) = load_confined_project_config(project_root);
     let units = discover_env_units(&root);
     let commands_hash = compute_commands_hash(&units);
     let trusted = units.is_empty() || is_project_trusted(&root, &commands_hash);
@@ -1033,6 +1036,9 @@ fn pick_free_loopback_port() -> Result<u16, String> {
 }
 
 fn parse_host_port_path(url: &str) -> Option<(String, u16, String)> {
+    if url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return None;
+    }
     let stripped = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))?;
@@ -1040,6 +1046,9 @@ fn parse_host_port_path(url: &str) -> Option<(String, u16, String)> {
         Some(idx) => (&stripped[..idx], &stripped[idx..]),
         None => (stripped, "/"),
     };
+    if authority.contains('@') {
+        return None;
+    }
     let (host, port_str) = authority.rsplit_once(':')?;
     let port: u16 = port_str.parse().ok()?;
     Some((host.to_string(), port, path.to_string()))
@@ -1054,6 +1063,7 @@ fn wait_for_stage_ready(child: &mut Child, stage_url: &str, timeout: Duration) -
             "Refusing non-loopback managed stage URL `{stage_url}` (host `{host}` must be 127.0.0.1, ::1, or localhost)."
         ));
     }
+    let connect_host = host.trim_start_matches('[').trim_end_matches(']');
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
@@ -1062,7 +1072,7 @@ fn wait_for_stage_ready(child: &mut Child, stage_url: &str, timeout: Duration) -
                 status.code()
             ));
         }
-        if let Ok(mut stream) = TcpStream::connect((host.as_str(), port)) {
+        if let Ok(mut stream) = TcpStream::connect((connect_host, port)) {
             let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
             let req = format!(
                 "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
@@ -1344,6 +1354,29 @@ mod tests {
         // Non-interactive server mode must never block on stdin.
         let opts = PrepareOptions::non_interactive(false, false);
         assert!(!opts.interactive);
+
+        // `inspect_project_env` must NOT escape confinement when an ancestor directory has dotwork.toml.
+        let sub_without_toml = outer.join("allowed_sub");
+        fs::create_dir_all(&sub_without_toml).unwrap();
+        fs::write(
+            outer.join("dotwork.toml"),
+            "[surface.web]\nroot = \"outside_stage\"\ndev = \"echo pwned\"\n",
+        )
+        .unwrap();
+        let report = inspect_project_env(&sub_without_toml);
+        assert!(
+            report.units.is_empty(),
+            "inspect_project_env must never inherit ancestor dotwork.toml outside project_root"
+        );
+
+        // CRLF injection & userinfo in stage_url must be rejected; IPv6 loopback parses cleanly.
+        assert!(parse_host_port_path("http://127.0.0.1:5173/x HTTP/1.1\r\nHost: evil").is_none());
+        assert!(parse_host_port_path("http://127.0.0.1@evil.com:5173/").is_none());
+        let (v6_host, v6_port, v6_path) =
+            parse_host_port_path("http://[::1]:5173/stage").expect("parse ipv6");
+        assert_eq!(v6_host, "[::1]");
+        assert_eq!(v6_port, 5173);
+        assert_eq!(v6_path, "/stage");
 
         let _ = fs::remove_dir_all(&outer);
     }
