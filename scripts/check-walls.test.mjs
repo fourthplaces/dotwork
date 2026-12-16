@@ -113,7 +113,7 @@ test('wall 2 + wall 7b + wall 9 ban legacy dual systems, legacy event buses, in 
     'libs/studio/src/domains/stage/reducer.ts': 'export function stageReducer() {}\n',
     'libs/studio/src/domains/stage/engine.ts': 'export function stageEngine() {}\n',
     'designers/dotwork-desktop/src/machine/events.ts': 'export type DesktopEvent = { type: "desktop/noop" };\n',
-    'designers/dotwork-desktop/src/App.tsx': 'export const x = useDesktopSend();\n',
+    'designers/dotwork-desktop/src/App.tsx': 'export const x = useDesktopSend();\nexport function route(event: { type: string }) { switch (event.type) { default: return; } }\nexport const sub = subscribeHostFocus;\n',
     'libs/studio/src/containers/Bad.tsx': "import '../domains/stage/hostPort.ts';\nexport const send = useSend();\nexport const m = createMachine({ initialState: {} });\n",
     'libs/studio/machines/bad.machine': 'context bad (layer: domain) { in command(kind: string) }\n',
     'libs/studio/src/machines/contexts/bad.pure.ts': 'export const bad = () => Date.now();\n',
@@ -128,6 +128,8 @@ test('wall 2 + wall 7b + wall 9 ban legacy dual systems, legacy event buses, in 
   assert.match(run.output, /wall 2 .*domains\/stage\/engine\.ts/, run.output);
   assert.match(run.output, /wall 2 .*machine\/events\.ts/, run.output);
   assert.match(run.output, /wall 2 .*App\.tsx.*useDesktopSend/, run.output);
+  assert.match(run.output, /wall 2 .*App\.tsx.*switch \(event\.type\)/, run.output);
+  assert.match(run.output, /wall 2 .*App\.tsx.*subscribeHostFocus/, run.output);
   assert.match(run.output, /wall 2 .*containers\/Bad\.tsx.*useSend/, run.output);
   assert.match(run.output, /wall 2 .*containers\/Bad\.tsx.*createMachine/, run.output);
   assert.match(run.output, /wall 9 .*containers\/Bad\.tsx/, run.output);

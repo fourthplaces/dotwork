@@ -784,10 +784,17 @@ for (const f of all) {
       ['legacy ProjectDrawerEvent', /\bProjectDrawerEvent\b/],
       ['legacy useSend', /\buseSend\b/],
       ['legacy useDesktopSend', /\buseDesktopSend\b/],
+      ['legacy subscribeHostFocus shim', /\bsubscribeHostFocus\b/],
     ]) {
       if (re.test(codeNoComments)) {
         fail(2, f, `uses retired ${label} (zero dual systems & zero legacy event bus: use .machine contexts directly)`);
       }
+    }
+    if (
+      (f.rel.startsWith('libs/studio/src/') || f.rel.startsWith('designers/')) &&
+      /\bswitch\s*\(\s*event\.type\s*\)/.test(codeNoComments)
+    ) {
+      fail(2, f, 'uses retired legacy switch (event.type) router (zero dual systems & zero legacy event bus: use .machine contexts directly)');
     }
   }
   // Wall 7b: ALL `.machine` pure handlers (`*.pure.ts`) & `kernels.ts` across Studio & Desktop must remain 100% pure
