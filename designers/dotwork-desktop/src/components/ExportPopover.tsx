@@ -1,11 +1,11 @@
 import React from 'react';
 import { DesktopActionBtn, ExportFormatChip, ExportPopoverCard } from '@dotwork/ui';
-import { useDesktop, useDesktopSend } from '../machine/hooks';
+import { useDesktop, useDesktopMachine } from '../machine/hooks';
 import { selectActiveTab, selectExportRunning } from '../machine/state';
 import { EXPORT_FORMATS } from '../machine/types';
 
 export function ExportPopover(): React.ReactElement | null {
-  const send = useDesktopSend();
+  const { desktop } = useDesktopMachine();
   const exportOpen = useDesktop((s) => s.exportOpen);
   const activeTab = useDesktop(selectActiveTab);
   const form = useDesktop((s) => s.exportForm);
@@ -16,7 +16,7 @@ export function ExportPopover(): React.ReactElement | null {
   return (
     <div
       className="desk-export-backdrop"
-      onClick={() => send({ type: 'ui/exportPopoverToggled', open: false })}
+      onClick={() => desktop.in.exportPopoverToggled({ open: false })}
     >
       <ExportPopoverCard
         root={{
@@ -41,7 +41,8 @@ export function ExportPopover(): React.ReactElement | null {
                   active={form.format === fmt.id}
                   root={{
                     className: `desk-export-fmt ${form.format === fmt.id ? 'active' : ''}`,
-                    onClick: () => send({ type: 'ui/exportFormUpdated', patch: { format: fmt.id } }),
+                    onClick: () =>
+                      desktop.in.exportFormUpdated({ patch: { ...form, format: fmt.id } }),
                     title: fmt.hint,
                   }}
                 >
@@ -69,7 +70,9 @@ export function ExportPopover(): React.ReactElement | null {
                     key={sec}
                     type="button"
                     className={`desk-mini-pill ${form.duration === sec ? 'active' : ''}`}
-                    onClick={() => send({ type: 'ui/exportFormUpdated', patch: { duration: sec } })}
+                    onClick={() =>
+                      desktop.in.exportFormUpdated({ patch: { ...form, duration: sec } })
+                    }
                   >
                     {sec}s
                   </button>
@@ -84,7 +87,9 @@ export function ExportPopover(): React.ReactElement | null {
                     key={fps}
                     type="button"
                     className={`desk-mini-pill ${form.fps === fps ? 'active' : ''}`}
-                    onClick={() => send({ type: 'ui/exportFormUpdated', patch: { fps } })}
+                    onClick={() =>
+                      desktop.in.exportFormUpdated({ patch: { ...form, fps } })
+                    }
                   >
                     {fps}
                   </button>
@@ -99,9 +104,8 @@ export function ExportPopover(): React.ReactElement | null {
                 role="switch"
                 aria-checked={form.loopEnabled}
                 onClick={() =>
-                  send({
-                    type: 'ui/exportFormUpdated',
-                    patch: { loopEnabled: !form.loopEnabled },
+                  desktop.in.exportFormUpdated({
+                    patch: { ...form, loopEnabled: !form.loopEnabled },
                   })
                 }
               >
@@ -124,7 +128,7 @@ export function ExportPopover(): React.ReactElement | null {
                       type="button"
                       className={`desk-mini-pill ${form.loopKind === id ? 'active' : ''}`}
                       onClick={() =>
-                        send({ type: 'ui/exportFormUpdated', patch: { loopKind: id } })
+                        desktop.in.exportFormUpdated({ patch: { ...form, loopKind: id } })
                       }
                     >
                       {lbl}
@@ -146,9 +150,8 @@ export function ExportPopover(): React.ReactElement | null {
                 role="switch"
                 aria-checked={form.includeControls}
                 onClick={() =>
-                  send({
-                    type: 'ui/exportFormUpdated',
-                    patch: { includeControls: !form.includeControls },
+                  desktop.in.exportFormUpdated({
+                    patch: { ...form, includeControls: !form.includeControls },
                   })
                 }
               >
@@ -169,9 +172,8 @@ export function ExportPopover(): React.ReactElement | null {
                 step={0.05}
                 value={form.glyphThreshold}
                 onChange={(e) =>
-                  send({
-                    type: 'ui/exportFormUpdated',
-                    patch: { glyphThreshold: Number(e.target.value) },
+                  desktop.in.exportFormUpdated({
+                    patch: { ...form, glyphThreshold: Number(e.target.value) },
                   })
                 }
                 className="desk-export-slider"
@@ -185,7 +187,7 @@ export function ExportPopover(): React.ReactElement | null {
           root={{
             className: 'desk-export-go',
             disabled: exportRunning,
-            onClick: () => send({ type: 'ui/exportRunRequested' }),
+            onClick: () => desktop.in.exportRunRequested(),
           }}
         >
           {exportRunning

@@ -1,5 +1,5 @@
 import React from 'react';
-import { useDesktop, useDesktopSend } from '../machine/hooks';
+import { useDesktop, useDesktopMachine } from '../machine/hooks';
 import {
   selectActiveProjects,
   selectArchivedProjects,
@@ -7,7 +7,7 @@ import {
 } from '../machine/state';
 
 export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement {
-  const send = useDesktopSend();
+  const { desktop, media } = useDesktopMachine();
   const info = useDesktop((s) => s.info);
   const projects = useDesktop((s) => s.projects);
   const tabs = useDesktop((s) => s.tabs);
@@ -23,19 +23,19 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
       className={`desk-home ${draggingOverGallery ? 'dragging' : ''}`}
       onDragOver={(e) => {
         e.preventDefault();
-        send({ type: 'ui/dragStateChanged', target: 'gallery', dragging: true });
+        desktop.in.dragStateChanged({ target: 'gallery', dragging: true });
       }}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) {
-          send({ type: 'ui/dragStateChanged', target: 'gallery', dragging: false });
+          desktop.in.dragStateChanged({ target: 'gallery', dragging: false });
         }
       }}
       onDrop={(e) => {
         e.preventDefault();
-        send({ type: 'ui/dragStateChanged', target: 'gallery', dragging: false });
+        desktop.in.dragStateChanged({ target: 'gallery', dragging: false });
         if (props.isTauriEnv) return;
         const dropped = Array.from(e.dataTransfer.files);
-        if (dropped.length > 0) send({ type: 'ui/droppedMediaReceived', files: dropped });
+        if (dropped.length > 0) media.in.droppedMediaReceived({ files: dropped });
       }}
     >
       <aside className="desk-sidebar">
@@ -58,7 +58,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
           <button
             type="button"
             className={`desk-nav-item ${navFilter === 'all' ? 'active' : ''}`}
-            onClick={() => send({ type: 'ui/navFilterSelected', filter: 'all' })}
+            onClick={() => desktop.in.navFilterSelected({ filter: 'all' })}
           >
             <span>All Projects</span>
             <span className="desk-nav-count">{activeProjects.length}</span>
@@ -66,7 +66,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
           <button
             type="button"
             className={`desk-nav-item ${navFilter === 'recents' ? 'active' : ''}`}
-            onClick={() => send({ type: 'ui/navFilterSelected', filter: 'recents' })}
+            onClick={() => desktop.in.navFilterSelected({ filter: 'recents' })}
           >
             <span>Recents</span>
             <span className="desk-nav-count">
@@ -76,7 +76,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
           <button
             type="button"
             className={`desk-nav-item ${navFilter === 'local' ? 'active' : ''}`}
-            onClick={() => send({ type: 'ui/navFilterSelected', filter: 'local' })}
+            onClick={() => desktop.in.navFilterSelected({ filter: 'local' })}
           >
             <span>Local Folder</span>
             <span className="desk-nav-count">
@@ -86,7 +86,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
           <button
             type="button"
             className={`desk-nav-item ${navFilter === 'archive' ? 'active' : ''}`}
-            onClick={() => send({ type: 'ui/navFilterSelected', filter: 'archive' })}
+            onClick={() => desktop.in.navFilterSelected({ filter: 'archive' })}
           >
             <span>Archive</span>
             <span className="desk-nav-count">{archivedProjects.length}</span>
@@ -99,7 +99,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
           <button
             type="button"
             className="desk-nav-item"
-            onClick={() => send({ type: 'ui/createFromMediaDialogRequested' })}
+            onClick={() => media.in.createFromMediaDialogRequested()}
           >
             <span>From Media…</span>
             <span className="desk-kbd">⇧⌘N</span>
@@ -107,7 +107,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
           <button
             type="button"
             className="desk-nav-item"
-            onClick={() => send({ type: 'ui/openFromDiskRequested' })}
+            onClick={() => desktop.in.openFromDiskRequested()}
           >
             <span>Open…</span>
             <span className="desk-kbd">⌘O</span>
@@ -115,7 +115,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
           <button
             type="button"
             className="desk-nav-item"
-            onClick={() => send({ type: 'ui/importDotworkRequested' })}
+            onClick={() => desktop.in.importDotworkRequested()}
           >
             <span>Import .dotwork…</span>
             <span className="desk-kbd">⌘I</span>
@@ -169,7 +169,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
                 className="desk-search"
                 placeholder="Search"
                 value={search}
-                onChange={(e) => send({ type: 'ui/searchChanged', query: e.target.value })}
+                onChange={(e) => desktop.in.searchChanged({ query: e.target.value })}
               />
             </div>
             {navFilter === 'archive' ? (
@@ -177,7 +177,9 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
                 <button
                   type="button"
                   className="desk-btn-danger-ghost"
-                  onClick={() => send({ type: 'ui/emptyArchiveRequested' })}
+                  onClick={() =>
+                    desktop.in.emptyArchiveRequested({ queueKey: 'gallery', kind: 'emptyArchive' })
+                  }
                 >
                   Empty Archive
                 </button>
@@ -192,8 +194,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
                     title={starter.description}
                     data-testid={`gallery-starter-${starter.id}`}
                     onClick={() =>
-                      send({
-                        type: 'ui/projectCreateRequested',
+                      desktop.in.projectCreateRequested({
                         title: `${starter.categoryBadge} App ${projects.length + 1}`,
                         starter: starter.id,
                       })
@@ -206,8 +207,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
                   type="button"
                   className="desk-btn-primary"
                   onClick={() =>
-                    send({
-                      type: 'ui/projectCreateRequested',
+                    desktop.in.projectCreateRequested({
                       title: `Untitled ${projects.length + 1}`,
                       starter: 'blank',
                     })
@@ -248,7 +248,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
                   type="button"
                   className={`dw-project-card${proj.isArchived ? ' archived' : ''}`}
                   onClick={() => {
-                    if (!proj.isArchived) send({ type: 'ui/projectOpenRequested', path: proj.path });
+                    if (!proj.isArchived) desktop.in.projectOpenRequested({ path: proj.path });
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -256,8 +256,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
                     const menuH = proj.isArchived ? 148 : 184;
                     const x = Math.min(e.clientX, window.innerWidth - menuW - 12);
                     const y = Math.min(e.clientY, window.innerHeight - menuH - 12);
-                    send({
-                      type: 'ui/contextMenuOpened',
+                    desktop.in.contextMenuOpened({
                       menu: { project: proj, x: Math.max(8, x), y: Math.max(8, y) },
                     });
                   }}

@@ -2,12 +2,12 @@ import React from 'react';
 import type { StudioSessionSnapshot } from '@dotwork/studio';
 import { MenuDivider, MenuRow, PopoverSurface } from '@dotwork/ui';
 import { MediaStylePickerModal, ProjectContextDrawer } from '../ProjectMediaPanels';
-import { useDesktop, useDesktopSend } from '../machine/hooks';
+import { useDesktop, useDesktopMachine } from '../machine/hooks';
 import { buildRegistryForSession } from '../machine/registry';
 import { selectActiveTab } from '../machine/state';
 
 export function DesktopOverlays(): React.ReactElement {
-  const send = useDesktopSend();
+  const { desktop, media } = useDesktopMachine();
   const contextMenu = useDesktop((s) => s.contextMenu);
   const ingestingMedia = useDesktop((s) => s.ingestingMedia);
   const pendingMedia = useDesktop((s) => s.pendingMedia);
@@ -26,7 +26,7 @@ export function DesktopOverlays(): React.ReactElement {
           <div
             aria-hidden="true"
             style={{ position: 'fixed', inset: 0, zIndex: 119 }}
-            onMouseDown={() => send({ type: 'ui/contextMenuClosed' })}
+            onMouseDown={() => desktop.in.contextMenuClosed()}
           />
           <PopoverSurface
             ref={(el) => {
@@ -42,7 +42,7 @@ export function DesktopOverlays(): React.ReactElement {
               onKeyDown: (e) => {
                 if (e.key === 'Escape') {
                   e.stopPropagation();
-                  send({ type: 'ui/contextMenuClosed' });
+                  desktop.in.contextMenuClosed();
                 }
               },
             }}
@@ -54,7 +54,13 @@ export function DesktopOverlays(): React.ReactElement {
                   className: 'desk-context-item',
                   role: 'menuitem',
                   onClick: () =>
-                    send({ type: 'ui/restoreProjectRequested', project: contextMenu.project }),
+                    desktop.in.restoreProjectRequested({
+                      queueKey: 'gallery',
+                      kind: 'restore',
+                      project: contextMenu.project,
+                      path: contextMenu.project.path,
+                      title: contextMenu.project.title,
+                    }),
                 }}
               >
                 Restore to Projects
@@ -65,8 +71,12 @@ export function DesktopOverlays(): React.ReactElement {
                   role: 'menuitem',
                   onClick: () => {
                     const p = contextMenu.project.path;
-                    send({ type: 'ui/contextMenuClosed' });
-                    send({ type: 'ui/revealInFinderRequested', path: p });
+                    desktop.in.contextMenuClosed();
+                    desktop.in.revealInFinderRequested({
+                      queueKey: 'gallery',
+                      kind: 'revealInFinder',
+                      path: p,
+                    });
                   },
                 }}
               >
@@ -79,9 +89,12 @@ export function DesktopOverlays(): React.ReactElement {
                   className: 'desk-context-item danger',
                   role: 'menuitem',
                   onClick: () =>
-                    send({
-                      type: 'ui/deleteProjectPermanentRequested',
+                    desktop.in.deleteProjectPermanentRequested({
+                      queueKey: 'gallery',
+                      kind: 'deletePermanent',
                       project: contextMenu.project,
+                      path: contextMenu.project.path,
+                      title: contextMenu.project.title,
                     }),
                 }}
               >
@@ -96,8 +109,8 @@ export function DesktopOverlays(): React.ReactElement {
                   role: 'menuitem',
                   onClick: () => {
                     const p = contextMenu.project.path;
-                    send({ type: 'ui/contextMenuClosed' });
-                    send({ type: 'ui/projectOpenRequested', path: p });
+                    desktop.in.contextMenuClosed();
+                    desktop.in.projectOpenRequested({ path: p });
                   },
                 }}
               >
@@ -109,8 +122,12 @@ export function DesktopOverlays(): React.ReactElement {
                   role: 'menuitem',
                   onClick: () => {
                     const p = contextMenu.project.path;
-                    send({ type: 'ui/contextMenuClosed' });
-                    send({ type: 'ui/revealInFinderRequested', path: p });
+                    desktop.in.contextMenuClosed();
+                    desktop.in.revealInFinderRequested({
+                      queueKey: 'gallery',
+                      kind: 'revealInFinder',
+                      path: p,
+                    });
                   },
                 }}
               >
@@ -122,7 +139,13 @@ export function DesktopOverlays(): React.ReactElement {
                   className: 'desk-context-item',
                   role: 'menuitem',
                   onClick: () =>
-                    send({ type: 'ui/archiveProjectRequested', project: contextMenu.project }),
+                    desktop.in.archiveProjectRequested({
+                      queueKey: 'gallery',
+                      kind: 'archive',
+                      project: contextMenu.project,
+                      path: contextMenu.project.path,
+                      title: contextMenu.project.title,
+                    }),
                 }}
               >
                 Archive
@@ -133,9 +156,12 @@ export function DesktopOverlays(): React.ReactElement {
                   className: 'desk-context-item danger',
                   role: 'menuitem',
                   onClick: () =>
-                    send({
-                      type: 'ui/deleteProjectPermanentRequested',
+                    desktop.in.deleteProjectPermanentRequested({
+                      queueKey: 'gallery',
+                      kind: 'deletePermanent',
                       project: contextMenu.project,
+                      path: contextMenu.project.path,
+                      title: contextMenu.project.title,
                     }),
                 }}
               >
@@ -162,9 +188,11 @@ export function DesktopOverlays(): React.ReactElement {
           pending={pendingMedia}
           busy={mediaBusy}
           synthesisProgress={synthesisProgress}
-          onApplyStyle={(styleId) => send({ type: 'ui/pendingStyleApplyRequested', styleId })}
-          onBack={() => send({ type: 'ui/pendingMediaClosed' })}
-          onClose={() => send({ type: 'ui/pendingMediaClosed' })}
+          onApplyStyle={(styleId) =>
+            media.in.pendingStyleApplyRequested({ styleId, artDirection: null })
+          }
+          onBack={() => media.in.pendingMediaClosed()}
+          onClose={() => media.in.pendingMediaClosed()}
         />
       ) : null}
 
@@ -175,21 +203,23 @@ export function DesktopOverlays(): React.ReactElement {
           engines={buildRegistryForSession(customPluginsBySession, activeTab.sessionId).capabilities()}
           customPlugins={customPluginsBySession[activeTab.sessionId] ?? []}
           refreshToken={drawerRefreshToken}
-          onStyleApplied={(updated) => send({ type: 'ui/tabStyleApplied', updated })}
+          onStyleApplied={(updated) =>
+            desktop.in.tabStyleApplied({ updated, sessionId: updated.sessionId })
+          }
           onHistoryRestored={(snap) =>
-            send({
-              type: 'ui/sessionMutated',
+            desktop.in.sessionMutated({
               tab: activeTab,
+              sessionId: activeTab.sessionId,
               snapshot: snap as unknown as StudioSessionSnapshot,
               reason: 'restored',
             })
           }
           onPcHotReloaded={() =>
-            send({ type: 'ui/tabReloadRequested', sessionId: activeTab.sessionId })
+            desktop.in.tabReloadRequested({ sessionId: activeTab.sessionId })
           }
-          onNotify={(text) => send({ type: 'ui/noticeReported', text })}
-          onError={(text) => send({ type: 'ui/errorReported', text })}
-          onClose={() => send({ type: 'ui/projectDrawerToggled', open: false })}
+          onNotify={(text) => desktop.in.noticeReported({ text })}
+          onError={(text) => desktop.in.errorReported({ text })}
+          onClose={() => desktop.in.projectDrawerToggled({ open: false })}
         />
       ) : null}
 
@@ -233,7 +263,11 @@ export function DesktopOverlays(): React.ReactElement {
                   type="button"
                   className="desk-export-reveal"
                   onClick={() =>
-                    send({ type: 'ui/revealInFinderRequested', path: exportJob.path! })
+                    desktop.in.revealInFinderRequested({
+                      queueKey: 'gallery',
+                      kind: 'revealInFinder',
+                      path: exportJob.path!,
+                    })
                   }
                 >
                   Reveal
@@ -243,7 +277,7 @@ export function DesktopOverlays(): React.ReactElement {
                 type="button"
                 className="desk-export-dismiss"
                 aria-label="Dismiss export status"
-                onClick={() => send({ type: 'ui/exportJobDismissed' })}
+                onClick={() => desktop.in.exportJobDismissed()}
               >
                 ×
               </button>

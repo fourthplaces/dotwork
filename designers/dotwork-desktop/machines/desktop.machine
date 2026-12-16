@@ -18,7 +18,6 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
 
   // Lifecycle & gallery navigation
   in booted
-  in galleryRefreshRequested
   in navFilterSelected(filter: "all" | "recents" | "local" | "archive")
   in searchChanged(query: string)
   in dragStateChanged(target: "gallery" | "blank", dragging: bool)
@@ -93,7 +92,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
     on deleteProjectPermanentRequested
     on emptyArchiveRequested
     on revealInFinderRequested
-    on galleryRefreshRequested | nativeEvents.windowFocused -> loading
+    on nativeEvents.windowFocused -> loading
     on runGalleryAction.ok -> loading set { pendingAction: null }
     on runGalleryAction.fail set { pendingAction: null }
 

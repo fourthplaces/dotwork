@@ -7,7 +7,6 @@ import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import {
   createProjectDrawerMachine,
   selectActivePcTarget,
-  type ProjectDrawerEvent,
   type ProjectDrawerMachineHandle,
 } from './machine/projectDrawerMachine.ts';
 
@@ -619,32 +618,26 @@ export const ProjectContextDrawer: React.FC<{
       machineRef.current = active;
       active.boot();
       if (htmlContainerRef.current) {
-        active.dispatch({ type: 'ui/htmlSurfaceChanged', mounted: true });
+        active.context.in.htmlSurfaceChanged({ mounted: true });
       }
     },
   );
 
   const state = useMachineView(machine.context, 'state');
-  const dispatch = useCallback((event: ProjectDrawerEvent) => {
-    machineRef.current?.dispatch(event);
-  }, []);
 
   // Forward external refresh signals from Desktop's global store into the scoped drawer machine.
   const mountedRefreshRef = useRef(refreshToken);
   useEffect(() => {
     if (mountedRefreshRef.current === refreshToken) return;
     mountedRefreshRef.current = refreshToken;
-    dispatch({ type: 'ui/refreshRequested' });
-  }, [refreshToken, dispatch]);
+    machineRef.current?.context.in.refreshRequested();
+  }, [refreshToken]);
 
-  const setHtmlContainer = useCallback(
-    (el: HTMLDivElement | null) => {
-      if (htmlContainerRef.current === el) return;
-      htmlContainerRef.current = el;
-      dispatch({ type: 'ui/htmlSurfaceChanged', mounted: Boolean(el) });
-    },
-    [dispatch],
-  );
+  const setHtmlContainer = useCallback((el: HTMLDivElement | null) => {
+    if (htmlContainerRef.current === el) return;
+    htmlContainerRef.current = el;
+    machineRef.current?.context.in.htmlSurfaceChanged({ mounted: Boolean(el) });
+  }, []);
 
   const activePcTarget = selectActivePcTarget(state);
   const {
@@ -706,21 +699,21 @@ export const ProjectContextDrawer: React.FC<{
           <button
             type="button"
             className={`desk-drawer-tab ${section === 'sources' ? 'active' : ''}`}
-            onClick={() => dispatch({ type: 'ui/sectionSelected', section: 'sources' })}
+            onClick={() => machine.context.in.sectionSelected({ section: 'sources' })}
           >
             Sources ({sources.length})
           </button>
           <button
             type="button"
             className={`desk-drawer-tab ${section === 'pc' ? 'active' : ''}`}
-            onClick={() => dispatch({ type: 'ui/sectionSelected', section: 'pc' })}
+            onClick={() => machine.context.in.sectionSelected({ section: 'pc' })}
           >
             Paperclip ({Object.keys(pcFiles).length})
           </button>
           <button
             type="button"
             className={`desk-drawer-tab ${section === 'log' ? 'active' : ''}`}
-            onClick={() => dispatch({ type: 'ui/sectionSelected', section: 'log' })}
+            onClick={() => machine.context.in.sectionSelected({ section: 'log' })}
           >
             History & Log ({Math.max(0, historyEntries.length - 1)})
           </button>
@@ -734,7 +727,9 @@ export const ProjectContextDrawer: React.FC<{
                 type="button"
                 className="desk-mini-pill active"
                 disabled={busy}
-                onClick={() => dispatch({ type: 'ui/addMediaRequested' })}
+                onClick={() =>
+                  machine.context.in.mutationRequested({ mutation: { kind: 'addMedia' } })
+                }
               >
                 + Add Media…
               </button>
@@ -773,10 +768,12 @@ export const ProjectContextDrawer: React.FC<{
                             className="desk-role-select"
                             value={src.role}
                             onChange={(e) =>
-                              dispatch({
-                                type: 'ui/roleChangeRequested',
-                                sourceId: src.id,
-                                role: e.target.value as SourceRole,
+                              machine.context.in.mutationRequested({
+                                mutation: {
+                                  kind: 'setRole',
+                                  sourceId: src.id,
+                                  role: e.target.value as SourceRole,
+                                },
                               })
                             }
                           >
@@ -804,7 +801,11 @@ export const ProjectContextDrawer: React.FC<{
                       type="button"
                       className="desk-export-fmt"
                       disabled={busy}
-                      onClick={() => dispatch({ type: 'ui/applyStyleRequested', styleId: opt.id })}
+                      onClick={() =>
+                        machine.context.in.mutationRequested({
+                          mutation: { kind: 'applyStyle', styleId: opt.id },
+                        })
+                      }
                       title={opt.description}
                     >
                       {opt.label}
@@ -832,7 +833,9 @@ export const ProjectContextDrawer: React.FC<{
                     className="desk-mini-pill"
                     disabled={busy}
                     onClick={() =>
-                      dispatch({ type: 'ui/createCanvasRequested', target: eng.targetId })
+                      machine.context.in.mutationRequested({
+                        mutation: { kind: 'createCanvas', target: eng.targetId },
+                      })
                     }
                   >
                     + {eng.categoryLabel ?? eng.label}
@@ -860,7 +863,7 @@ export const ProjectContextDrawer: React.FC<{
                         key={p}
                         type="button"
                         className={`desk-mini-pill ${activePcPath === p ? 'active' : ''}`}
-                        onClick={() => dispatch({ type: 'ui/pcFileSelected', path: p })}
+                        onClick={() => machine.context.in.pcFileSelected({ path: p })}
                       >
                         {p}
                         {badge ? <span className="desk-pc-target-tag">{badge}</span> : null}
@@ -883,7 +886,9 @@ export const ProjectContextDrawer: React.FC<{
                               key={v}
                               type="button"
                               className={`desk-mini-pill ${on ? 'active' : ''}`}
-                              onClick={() => dispatch({ type: 'ui/htmlVariantToggled', name: v })}
+                              onClick={() =>
+                                machine.context.in.htmlVariantToggled({ name: v })
+                              }
                             >
                               {v}
                             </button>
@@ -898,7 +903,9 @@ export const ProjectContextDrawer: React.FC<{
                   className="desk-pc-editor"
                   value={pcDraft}
                   spellCheck={false}
-                  onChange={(e) => dispatch({ type: 'ui/pcDraftEdited', draft: e.target.value })}
+                  onChange={(e) =>
+                    machine.context.in.pcDraftEdited({ draft: e.target.value })
+                  }
                 />
                 {pcDiagnostics.length > 0 ? (
                   <div className="desk-pc-diags">
@@ -921,7 +928,7 @@ export const ProjectContextDrawer: React.FC<{
                     type="button"
                     className="desk-btn-primary"
                     disabled={!pcDirty || busy}
-                    onClick={() => dispatch({ type: 'ui/pcSaveRequested' })}
+                    onClick={() => machine.context.in.pcSaveRequested()}
                   >
                     Save pc/{activePcPath}
                   </button>
@@ -942,7 +949,11 @@ export const ProjectContextDrawer: React.FC<{
                   type="button"
                   className="desk-mini-pill"
                   disabled={!canUndo || busy}
-                  onClick={() => dispatch({ type: 'ui/historyActionRequested', action: 'undo' })}
+                  onClick={() =>
+                    machine.context.in.mutationRequested({
+                      mutation: { kind: 'historyAction', action: 'undo', checkpointId: null },
+                    })
+                  }
                 >
                   Undo
                 </button>
@@ -950,7 +961,11 @@ export const ProjectContextDrawer: React.FC<{
                   type="button"
                   className="desk-mini-pill"
                   disabled={!canRedo || busy}
-                  onClick={() => dispatch({ type: 'ui/historyActionRequested', action: 'redo' })}
+                  onClick={() =>
+                    machine.context.in.mutationRequested({
+                      mutation: { kind: 'historyAction', action: 'redo', checkpointId: null },
+                    })
+                  }
                 >
                   Redo
                 </button>
@@ -978,10 +993,12 @@ export const ProjectContextDrawer: React.FC<{
                           className="desk-mini-pill"
                           disabled={busy}
                           onClick={() =>
-                            dispatch({
-                              type: 'ui/historyActionRequested',
-                              action: 'restore',
-                              checkpointId: cp.id,
+                            machine.context.in.mutationRequested({
+                              mutation: {
+                                kind: 'historyAction',
+                                action: 'restore',
+                                checkpointId: cp.id,
+                              },
                             })
                           }
                         >
@@ -1024,7 +1041,9 @@ export const ProjectContextDrawer: React.FC<{
               className="desk-log-form"
               onSubmit={(e) => {
                 e.preventDefault();
-                dispatch({ type: 'ui/noteSubmitted' });
+                machine.context.in.mutationRequested({
+                  mutation: { kind: 'submitNote', text: noteText },
+                });
               }}
             >
               <input
@@ -1032,7 +1051,7 @@ export const ProjectContextDrawer: React.FC<{
                 className="desk-search"
                 placeholder="Add note to project log…"
                 value={noteText}
-                onChange={(e) => dispatch({ type: 'ui/noteEdited', text: e.target.value })}
+                onChange={(e) => machine.context.in.noteEdited({ text: e.target.value })}
               />
               <button type="submit" className="desk-mini-pill active">
                 Log

@@ -1,10 +1,10 @@
 import React from 'react';
 import { DesktopActionBtn, DesktopTab, DesktopTabBar } from '@dotwork/ui';
-import { useDesktop, useDesktopSend } from '../machine/hooks';
+import { useDesktop, useDesktopMachine } from '../machine/hooks';
 import { selectActiveTab, selectExportRunning } from '../machine/state';
 
 export function TabBar(): React.ReactElement {
-  const send = useDesktopSend();
+  const { desktop } = useDesktopMachine();
   const tabs = useDesktop((s) => s.tabs);
   const activeTabId = useDesktop((s) => s.activeTabId);
   const dirtyByTab = useDesktop((s) => s.dirtyByTab);
@@ -26,7 +26,7 @@ export function TabBar(): React.ReactElement {
         className={`desk-tab desk-tab-home ${activeTabId === 'home' ? 'active' : ''}`}
         title="Home (⌘1)"
         aria-label="Home"
-        onClick={() => send({ type: 'ui/tabSelected', tabId: 'home' })}
+        onClick={() => desktop.in.tabSelected({ tabId: 'home' })}
       >
         <svg
           width="14"
@@ -57,7 +57,7 @@ export function TabBar(): React.ReactElement {
                 role: 'tab',
                 'aria-selected': isActive,
                 className: `desk-tab desk-tab-doc ${isActive ? 'active' : ''} ${isDirty ? 'dirty' : ''}`,
-                onClick: () => send({ type: 'ui/tabSelected', tabId: tab.sessionId }),
+                onClick: () => desktop.in.tabSelected({ tabId: tab.sessionId }),
               }}
               close={
                 <button
@@ -67,7 +67,7 @@ export function TabBar(): React.ReactElement {
                   aria-label={`Close ${tab.title}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    send({ type: 'ui/tabCloseRequested', sessionId: tab.sessionId });
+                    desktop.in.tabCloseRequested({ sessionId: tab.sessionId });
                   }}
                 >
                   {isDirty ? <span className="desk-tab-dirty-dot" aria-hidden="true" /> : null}
@@ -97,8 +97,7 @@ export function TabBar(): React.ReactElement {
           title="New Project (⌘N)"
           aria-label="New Project"
           onClick={() =>
-            send({
-              type: 'ui/projectCreateRequested',
+            desktop.in.projectCreateRequested({
               title: `Untitled ${projectCount + 1}`,
               starter: 'blank',
             })
@@ -126,7 +125,7 @@ export function TabBar(): React.ReactElement {
             active={exportOpen}
             root={{
               className: `desk-chrome-action ${exportOpen ? 'active' : ''}`,
-              onClick: () => send({ type: 'ui/exportPopoverToggled' }),
+              onClick: () => desktop.in.exportPopoverToggled({ open: null }),
               title: 'Export in progress (File → Export… ⇧⌘E)',
               'aria-expanded': exportOpen,
             }}

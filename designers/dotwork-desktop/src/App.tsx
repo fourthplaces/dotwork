@@ -12,7 +12,7 @@ import { createDesktopMachine, type DesktopMachineHandle } from './machine/deskt
 import {
   DesktopMachineProvider,
   useDesktop,
-  useDesktopSend,
+  useDesktopMachine,
   useOwnedDisposable,
 } from './machine/hooks';
 import { buildRegistryForSession, resolveTargetId, toStudioProject } from './machine/registry';
@@ -23,7 +23,7 @@ function WorkspacePanes(props: {
   isTauriEnv: boolean;
   studioRefs: React.MutableRefObject<Record<string, DotworkStudioHandle | null>>;
 }): React.ReactElement {
-  const send = useDesktopSend();
+  const { desktop, media } = useDesktopMachine();
   const tabs = useDesktop((s) => s.tabs);
   const activeTabId = useDesktop((s) => s.activeTabId);
   const customPluginsBySession = useDesktop((s) => s.customPluginsBySession);
@@ -61,23 +61,23 @@ function WorkspacePanes(props: {
               if (e.dataTransfer.types.includes('Files')) {
                 e.preventDefault();
                 if (tab.isBlank) {
-                  send({ type: 'ui/dragStateChanged', target: 'blank', dragging: true });
+                  desktop.in.dragStateChanged({ target: 'blank', dragging: true });
                 }
               }
             }}
             onDragLeave={(e) => {
               if (e.currentTarget === e.target) {
-                send({ type: 'ui/dragStateChanged', target: 'blank', dragging: false });
+                desktop.in.dragStateChanged({ target: 'blank', dragging: false });
               }
             }}
             onDrop={(e) => {
-              send({ type: 'ui/dragStateChanged', target: 'blank', dragging: false });
+              desktop.in.dragStateChanged({ target: 'blank', dragging: false });
               if (props.isTauriEnv) return;
               const dropped = Array.from(e.dataTransfer.files);
               const nonDotwork = dropped.filter((f) => !f.name.toLowerCase().endsWith('.dotwork'));
               if (nonDotwork.length > 0) {
                 e.preventDefault();
-                send({ type: 'ui/tabFilesDropped', tab, files: nonDotwork });
+                media.in.tabFilesDropped({ tab, files: nonDotwork });
               }
             }}
           >
@@ -114,7 +114,7 @@ function WorkspacePanes(props: {
                       <button
                         type="button"
                         className="desk-btn-light"
-                        onClick={() => send({ type: 'ui/tabMediaPickRequested', tab })}
+                        onClick={() => media.in.tabMediaPickRequested({ tab })}
                       >
                         <svg
                           width="13"
@@ -156,26 +156,48 @@ function WorkspacePanes(props: {
                     activeEngineId={currentTargetId}
                     onSelectEngine={(targetId) => {
                       if (targetId !== currentTargetId) {
-                        send({ type: 'ui/tabTargetSwitchRequested', tab, targetId });
+                        desktop.in.tabTargetSwitchRequested({
+                          tab,
+                          sessionId: tab.sessionId,
+                          targetId,
+                        });
                       }
                     }}
                     initialRightTab={rightTabByTab[tab.sessionId]}
                     enableSelfHostHmr={isStudioSelfHostPath(tab.path)}
                     onRightTabChange={(nextTab) =>
-                      send({ type: 'ui/tabRightTabChanged', sessionId: tab.sessionId, tab: nextTab })
+                      desktop.in.tabRightTabChanged({ sessionId: tab.sessionId, tab: nextTab })
                     }
-                    onDirty={() => send({ type: 'ui/tabDirtyMarked', sessionId: tab.sessionId })}
+                    onDirty={() => desktop.in.tabDirtyMarked({ sessionId: tab.sessionId })}
                     onExportDotwork={(result) =>
-                      send({ type: 'ui/dotworkBundleExported', result })
+                      desktop.in.dotworkBundleExported({ result })
                     }
-                    onExportProgress={(progress) =>
-                      send({ type: 'ui/exportProgressReported', progress })
-                    }
+                    onExportProgress={(progress) => {
+                      const rawPhase = progress.phase;
+                      const phase: 'preparing' | 'rendering' | 'encoding' | 'done' | 'error' =
+                        rawPhase === 'preparing' ||
+                        rawPhase === 'rendering' ||
+                        rawPhase === 'encoding' ||
+                        rawPhase === 'done' ||
+                        rawPhase === 'error'
+                          ? rawPhase
+                          : 'preparing';
+                      desktop.in.exportProgressReported({
+                        exportId: progress.exportId,
+                        phase,
+                        progress,
+                      });
+                    }}
                     onImportDotworkFile={(file) =>
-                      send({ type: 'ui/droppedDotworkReceived', file })
+                      desktop.in.droppedDotworkReceived({ file })
                     }
                     onSessionMutated={(snapshot, reason) =>
-                      send({ type: 'ui/sessionMutated', tab, snapshot, reason })
+                      desktop.in.sessionMutated({
+                        tab,
+                        sessionId: tab.sessionId,
+                        snapshot,
+                        reason,
+                      })
                     }
                   />
 
@@ -193,7 +215,7 @@ function WorkspacePanes(props: {
                         <button
                           type="button"
                           className="desk-mini-pill"
-                          onClick={() => send({ type: 'ui/dropActionDismissed' })}
+                          onClick={() => media.in.dropActionDismissed()}
                         >
                           Dismiss
                         </button>
@@ -205,7 +227,13 @@ function WorkspacePanes(props: {
                             type="button"
                             className={`desk-drop-action-btn${act.defaultAction ? ' primary' : ''}`}
                             onClick={() =>
-                              send({ type: 'ui/dropActionExecuted', tab, action: act })
+                              media.in.dropActionExecuted({
+                                tab,
+                                sessionId: tab.sessionId,
+                                action: act,
+                                label: act.label,
+                                stages: act.pipelineStages ?? [],
+                              })
                             }
                           >
                             <span className="desk-drop-action-label">{act.label}</span>
@@ -268,7 +296,7 @@ function DesktopShell(): React.ReactElement {
     },
     (active) => {
       machineRef.current = active;
-      active.dispatch({ type: 'ui/booted' });
+      active.desktop.in.booted();
     },
   );
 

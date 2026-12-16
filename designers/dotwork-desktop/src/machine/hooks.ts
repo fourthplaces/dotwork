@@ -7,7 +7,6 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { createMachineReactHooks, shallowEqual } from '@dotwork/studio';
-import type { DesktopEvent } from './events.ts';
 import type { DesktopMachineHandle } from './desktopRuntime.ts';
 import type { DesktopState } from './state.ts';
 
@@ -67,7 +66,7 @@ export function DesktopMachineProvider(props: {
   );
 }
 
-function useDesktopMachine(): DesktopMachineHandle {
+export function useDesktopMachine(): DesktopMachineHandle {
   const machine = useContext(DesktopMachineContext);
   if (!machine) {
     throw new Error('DesktopMachineProvider missing in component tree');
@@ -94,5 +93,3 @@ export const useDesktop = <T>(
   };
   return useSyncExternalStore(machine.subscribe, getSnapshot, getSnapshot);
 };
-
-export const useDesktopSend = (): ((event: DesktopEvent) => void) => useDesktopMachine().dispatch;

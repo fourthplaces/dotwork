@@ -133,24 +133,24 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(nativeMounted, 0);
     assert.equal(m.getState().activeTabId, 'home');
 
-    m.dispatch({ type: 'ui/booted' });
+    m.desktop.in.booted();
     assert.equal(nativeMounted, 1);
     await tick();
 
     assert.equal(selectActiveProjects(m.getState()).length, 2);
     assert.equal(selectArchivedProjects(m.getState()).length, 1);
-    m.dispatch({ type: 'ui/navFilterSelected', filter: 'recents' });
+    m.desktop.in.navFilterSelected({ filter: 'recents' });
     assert.deepEqual(selectFilteredProjects(m.getState()).map((p) => p.id), ['1']);
-    m.dispatch({ type: 'ui/navFilterSelected', filter: 'archive' });
+    m.desktop.in.navFilterSelected({ filter: 'archive' });
     assert.deepEqual(selectFilteredProjects(m.getState()).map((p) => p.id), ['3']);
-    m.dispatch({ type: 'ui/navFilterSelected', filter: 'all' });
-    m.dispatch({ type: 'ui/searchChanged', query: 'waves' });
+    m.desktop.in.navFilterSelected({ filter: 'all' });
+    m.desktop.in.searchChanged({ query: 'waves' });
     assert.deepEqual(selectFilteredProjects(m.getState()).map((p) => p.id), ['2']);
 
     // Open two tabs
-    m.dispatch({ type: 'ui/projectOpenRequested', path: '/a.dotproj' });
+    m.desktop.in.projectOpenRequested({ path: '/a.dotproj' });
     await tick();
-    m.dispatch({ type: 'ui/projectOpenRequested', path: '/b.dotproj' });
+    m.desktop.in.projectOpenRequested({ path: '/b.dotproj' });
     await tick();
     await tick();
     assert.equal(m.getState().tabs.length, 2);
@@ -159,16 +159,17 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(m.getState().customPluginsBySession['s2']?.length, 1);
 
     // Dirty, rightTab, and save lifecycle
-    m.dispatch({ type: 'ui/tabDirtyMarked', sessionId: 's2' });
-    m.dispatch({ type: 'ui/tabRightTabChanged', sessionId: 's2', tab: 'chat' });
+    m.desktop.in.tabDirtyMarked({ sessionId: 's2' });
+    m.desktop.in.tabRightTabChanged({ sessionId: 's2', tab: 'chat' });
     assert.equal(m.getState().dirtyByTab['s2'], true);
-    m.dispatch({ type: 'ui/tabSaveRequested', tab: selectActiveTab(m.getState())! });
+    const activeForSave = selectActiveTab(m.getState())!;
+    m.desktop.in.tabSaveRequested({ tab: activeForSave, sessionId: activeForSave.sessionId });
     await tick();
     assert.equal(m.getState().dirtyByTab['s2'], undefined);
     assert.equal(m.getState().notice, 'Saved b.dotproj');
 
     // Closing tab s2 cleans up dirtyByTab, rightTabByTab, AND customPluginsBySession
-    m.dispatch({ type: 'ui/tabCloseRequested', sessionId: 's2' });
+    m.desktop.in.tabCloseRequested({ sessionId: 's2' });
     await tick();
     assert.equal(m.getState().activeTabId, 's1');
     assert.equal('s2' in m.getState().dirtyByTab, false);
@@ -183,16 +184,16 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     const clock = createFakeClock(1000);
     const m = createDesktopMachine({ clock, enforceProperties: true });
 
-    m.dispatch({ type: 'ui/projectDrawerToggled', open: true });
+    m.desktop.in.projectDrawerToggled({ open: true });
     assert.equal(m.getState().projectDrawerOpen, true);
     assert.equal(m.getState().exportOpen, false);
 
-    m.dispatch({ type: 'ui/exportPopoverToggled', open: true });
+    m.desktop.in.exportPopoverToggled({ open: true });
     assert.equal(m.getState().exportOpen, true);
     assert.equal(m.getState().projectDrawerOpen, false);
 
     // State-scoped 2800ms notice timer
-    m.dispatch({ type: 'ui/noticeReported', text: 'Saved project' });
+    m.desktop.in.noticeReported({ text: 'Saved project' });
     assert.equal(m.getState().notice, 'Saved project');
     clock.advance(2799);
     assert.equal(m.getState().notice, 'Saved project');
@@ -200,8 +201,9 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(m.getState().notice, null);
 
     // Export #1 -> done, then Export #2 must NOT inherit Export #1's filename/path
-    m.dispatch({
-      type: 'ui/exportProgressReported',
+    m.desktop.in.exportProgressReported({
+      exportId: 'exp-1',
+      phase: 'encoding',
       progress: {
         exportId: 'exp-1',
         sessionId: 'sess-1',
@@ -216,8 +218,9 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(selectExportRunning(m.getState()), true);
     assert.equal(m.desktop.views.exportRunning(), true);
 
-    m.dispatch({
-      type: 'ui/exportProgressReported',
+    m.desktop.in.exportProgressReported({
+      exportId: 'exp-1',
+      phase: 'done',
       progress: {
         exportId: 'exp-1',
         sessionId: 'sess-1',
@@ -231,8 +234,9 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(m.getState().exportJob?.path, '/tmp/soul.gif');
 
     // Distinct exportId within 7s window must NOT inherit exp-1's filename/path!
-    m.dispatch({
-      type: 'ui/exportProgressReported',
+    m.desktop.in.exportProgressReported({
+      exportId: 'exp-2',
+      phase: 'preparing',
       progress: {
         exportId: 'exp-2',
         sessionId: 'sess-1',
@@ -246,8 +250,9 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(m.getState().exportJob?.filename, undefined);
     assert.equal(m.getState().exportJob?.path, undefined);
 
-    m.dispatch({
-      type: 'ui/exportProgressReported',
+    m.desktop.in.exportProgressReported({
+      exportId: 'exp-2',
+      phase: 'done',
       progress: {
         exportId: 'exp-2',
         sessionId: 'sess-1',
@@ -320,12 +325,12 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     };
 
     const m = createDesktopMachine({ host, clock, enforceProperties: true });
-    m.dispatch({ type: 'ui/createFromMediaDialogRequested' });
+    m.media.in.createFromMediaDialogRequested();
     await tick();
     assert.equal(m.getState().pendingMedia?.opened.sessionId, 'media-1');
     assert.equal(m.getState().mediaBusy, false);
 
-    m.dispatch({ type: 'ui/pendingStyleApplyRequested', styleId: 'ink' });
+    m.media.in.pendingStyleApplyRequested({ styleId: 'ink', artDirection: null });
     assert.equal(sseMounted, 1);
     assert.equal(m.getState().mediaBusy, true);
     streamSink.push?.({
@@ -354,15 +359,17 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(m.getState().notice, 'Synthesized "Poster"');
 
     // Composite runningPipeline.stepping ticks every 700ms without cancelling executeDropAction
-    m.dispatch({
-      type: 'ui/dropActionExecuted',
+    m.media.in.dropActionExecuted({
       tab: pendingTab,
+      sessionId: pendingTab.sessionId,
       action: {
         id: 'synth',
         label: 'Restyle',
         styleId: 'ink',
         pipelineStages: ['Scan', 'Compose', 'Render'],
       },
+      label: 'Restyle',
+      stages: ['Scan', 'Compose', 'Render'],
     });
     assert.equal(m.getState().pipelineRun?.activeIdx, 0);
     clock.advance(700);
@@ -646,11 +653,18 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     );
   });
 
-  it('Adversarial P1 #7: galleryRefreshRequested launches loadGallery exactly once without self-aborting', async () => {
+  it('Adversarial P1 #7: windowFocused gallery refresh launches loadGallery exactly once without self-aborting', async () => {
     let loadGalleryCalls = 0;
     let abortedCalls = 0;
+    let onWindowFocused: (() => void) | null = null;
     const host: DesktopCombinedHostPort = {
       ...noopDesktopHostPort,
+      subscribeNativeEvents(cbs) {
+        onWindowFocused = cbs.onWindowFocused;
+        return () => {
+          onWindowFocused = null;
+        };
+      },
       async loadGallery(signal) {
         loadGalleryCalls += 1;
         signal.addEventListener('abort', () => {
@@ -661,12 +675,12 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
       },
     };
     const m = createDesktopMachine({ host });
-    m.dispatch({ type: 'ui/booted' });
+    m.desktop.in.booted();
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(loadGalleryCalls, 1);
     assert.equal(abortedCalls, 0);
 
-    m.dispatch({ type: 'ui/galleryRefreshRequested' });
+    (onWindowFocused as (() => void) | null)?.();
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(loadGalleryCalls, 2, 'single refresh must launch loadGallery exactly once');
     assert.equal(abortedCalls, 0, 'single refresh must never self-abort');
@@ -728,12 +742,12 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     };
 
     const m = createDesktopMachine({ host, enforceProperties: true });
-    m.dispatch({ type: 'ui/booted' });
+    m.desktop.in.booted();
     await tick();
-    m.dispatch({ type: 'ui/projectOpenRequested', path: '/tmp/demo.dotproj' });
+    m.desktop.in.projectOpenRequested({ path: '/tmp/demo.dotproj' });
     await tick();
     await tick();
-    m.dispatch({ type: 'ui/projectDrawerToggled', open: true });
+    m.desktop.in.projectDrawerToggled({ open: true });
     assert.equal(m.getState().projectDrawerOpen, true);
 
     const galleryBefore = loadGalleryCalls;
@@ -802,16 +816,16 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     };
 
     const m = createDesktopMachine({ host, enforceProperties: true });
-    m.dispatch({ type: 'ui/booted' });
+    m.desktop.in.booted();
     await tick();
-    m.dispatch({ type: 'ui/projectOpenRequested', path: '/tmp/rev.dotproj' });
+    m.desktop.in.projectOpenRequested({ path: '/tmp/rev.dotproj' });
     await tick();
 
     // Edit #1 -> start save #1 -> Edit #2 arrives while save #1 is in flight!
-    m.dispatch({ type: 'ui/tabDirtyMarked', sessionId: tab.sessionId });
-    m.dispatch({ type: 'ui/tabSaveRequested', tab });
+    m.desktop.in.tabDirtyMarked({ sessionId: tab.sessionId });
+    m.desktop.in.tabSaveRequested({ tab, sessionId: tab.sessionId });
     assert.equal(saveResolvers.length, 1);
-    m.dispatch({ type: 'ui/tabDirtyMarked', sessionId: tab.sessionId });
+    m.desktop.in.tabDirtyMarked({ sessionId: tab.sessionId });
 
     // Resolve save #1 -> tab MUST remain dirty because Edit #2 occurred after save #1 launched!
     saveResolvers.shift()!();
@@ -823,7 +837,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     );
 
     // Save #2 persists Edit #2 -> clears dirty cleanly.
-    m.dispatch({ type: 'ui/tabSaveRequested', tab });
+    m.desktop.in.tabSaveRequested({ tab, sessionId: tab.sessionId });
     saveResolvers.shift()!();
     await tick();
     assert.equal(m.getState().dirtyByTab[tab.sessionId], undefined);
@@ -831,8 +845,20 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     // Rapid gallery actions serialize FIFO without dropping the second action!
     const p1 = { path: '/tmp/a.dotproj', title: 'A', isArchived: false } as never;
     const p2 = { path: '/tmp/b.dotproj', title: 'B', isArchived: true } as never;
-    m.dispatch({ type: 'ui/archiveProjectRequested', project: p1 });
-    m.dispatch({ type: 'ui/deleteProjectPermanentRequested', project: p2 });
+    m.desktop.in.archiveProjectRequested({
+      queueKey: 'gallery',
+      kind: 'archive',
+      project: p1,
+      path: '/tmp/a.dotproj',
+      title: 'A',
+    });
+    m.desktop.in.deleteProjectPermanentRequested({
+      queueKey: 'gallery',
+      kind: 'deletePermanent',
+      project: p2,
+      path: '/tmp/b.dotproj',
+      title: 'B',
+    });
     assert.deepEqual(galleryActions, ['archive:/tmp/a.dotproj']);
     galleryResolvers.shift()!();
     await tick();

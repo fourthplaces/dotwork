@@ -18,14 +18,12 @@ import { buildRegistryForSession } from './registry';
 import type { ConversationMessage, OpenedTabInfo, PcEntrypoint } from '../ProjectMediaPanels.tsx';
 import {
   selectActivePcTarget,
-  type ProjectDrawerEvent,
   type ProjectDrawerSection,
   type ProjectDrawerState,
 } from './projectDrawerTypes.ts';
 
 export {
   selectActivePcTarget,
-  type ProjectDrawerEvent,
   type ProjectDrawerSection,
   type ProjectDrawerState,
 };
@@ -47,7 +45,6 @@ export interface ProjectDrawerMachineHandle {
   readonly getState: () => ProjectDrawerState;
   readonly subscribe: (listener: () => void) => () => void;
   readonly boot: () => void;
-  readonly dispatch: (event: ProjectDrawerEvent) => void;
   readonly dispose: () => void;
 }
 
@@ -462,74 +459,12 @@ export function createProjectDrawerMachine(
     },
   });
 
-  const dispatch = (event: ProjectDrawerEvent): void => {
-    switch (event.type) {
-      case 'ui/sectionSelected':
-        context.in.sectionSelected({ section: event.section });
-        return;
-      case 'ui/pcFileSelected':
-        context.in.pcFileSelected({ path: event.path });
-        return;
-      case 'ui/pcDraftEdited':
-        context.in.pcDraftEdited({ draft: event.draft });
-        return;
-      case 'ui/noteEdited':
-        context.in.noteEdited({ text: event.text });
-        return;
-      case 'ui/htmlVariantToggled':
-        context.in.htmlVariantToggled({ name: event.name });
-        return;
-      case 'ui/htmlSurfaceChanged':
-        context.in.htmlSurfaceChanged({ mounted: event.mounted });
-        return;
-      case 'ui/refreshRequested':
-        context.in.refreshRequested();
-        return;
-      case 'ui/pcSaveRequested':
-        context.in.pcSaveRequested();
-        return;
-      case 'ui/addMediaRequested':
-        context.in.mutationRequested({ mutation: { kind: 'addMedia' } });
-        return;
-      case 'ui/roleChangeRequested':
-        context.in.mutationRequested({
-          mutation: { kind: 'setRole', sourceId: event.sourceId, role: event.role },
-        });
-        return;
-      case 'ui/noteSubmitted':
-        context.in.mutationRequested({
-          mutation: { kind: 'submitNote', text: context.views.state().noteText },
-        });
-        return;
-      case 'ui/createCanvasRequested':
-        context.in.mutationRequested({
-          mutation: { kind: 'createCanvas', target: event.target },
-        });
-        return;
-      case 'ui/applyStyleRequested':
-        context.in.mutationRequested({
-          mutation: { kind: 'applyStyle', styleId: event.styleId },
-        });
-        return;
-      case 'ui/historyActionRequested':
-        context.in.mutationRequested({
-          mutation: {
-            kind: 'historyAction',
-            action: event.action,
-            checkpointId: event.checkpointId ?? null,
-          },
-        });
-        return;
-    }
-  };
-
   return {
     context,
     group,
     getState: () => context.views.state(),
     subscribe: (listener) => context.subscribeView('state', listener),
     boot: () => context.in.booted(),
-    dispatch,
     dispose: () => group.dispose(),
   };
 }
