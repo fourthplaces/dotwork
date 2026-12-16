@@ -24,9 +24,6 @@ import type {
   DotworkStudioProps,
   StudioSelectionContext,
 } from './studio/studioTypes.ts';
-import {
-  ShortcutsModal,
-} from '@dotwork/ui';
 import { useHistoryReel } from './session/useHistoryReel.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import {
@@ -209,8 +206,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     }, [enableSelfHostHmr]);
 
     const [shell, dispatchShell] = useReducer(studioShellReducer, INITIAL_STUDIO_SHELL);
-    const shortcutsOpenRef = useRef(shell.shortcutsOpen);
-    shortcutsOpenRef.current = shell.shortcutsOpen;
     const commandRegistry = useMemo(() => createStudioCommandRegistry(), []);
     const isMacPlatform = useMemo(
       () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
@@ -1006,15 +1001,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const hr = historyReelRef.current;
             const decision = decideEscapeCore(
               buildEscapeContext(machine.getState(), {
-                shortcutsOpen: shortcutsOpenRef.current,
                 historyActive: hr.isActiveRef.current,
                 historyPrepared: Boolean(hr.state.prepared || hr.state.preparing),
               }),
             );
-            if (decision.kind === 'closeShortcutsModal') {
-              dispatchShell({ type: 'setShortcutsOpen', open: false });
-              return;
-            }
             if (decision.kind === 'dismissHistoryPrepared') {
               hr.actions.dismissPrepared();
               return;
@@ -1026,10 +1016,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           }
           machine.dispatch(ev);
         },
-        toggleShortcuts: () => dispatchShell({ type: 'toggleShortcuts' }),
         createComponentFromSelection,
-        focusFilesSearch: () => dispatchShell({ type: 'bumpFocusFilesSearch' }),
-        focusDirectPrompt: () => dispatchShell({ type: 'bumpDirectPromptFocus' }),
         centerSelectedInCanvas,
         deleteSelectedPcNode,
         duplicateSelectedPcNode,
@@ -1084,15 +1071,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 const hr = historyReelRef.current;
                 const decision = decideEscapeCore(
                   buildEscapeContext(machine.getState(), {
-                    shortcutsOpen: shortcutsOpenRef.current,
                     historyActive: hr.isActiveRef.current,
                     historyPrepared: Boolean(hr.state.prepared || hr.state.preparing),
                   }),
                 );
-                if (decision.kind === 'closeShortcutsModal') {
-                  dispatchShell({ type: 'setShortcutsOpen', open: false });
-                  return;
-                }
                 if (decision.kind === 'dismissHistoryPrepared') {
                   hr.actions.dismissPrepared();
                   return;
@@ -1104,10 +1086,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               }
               machine.dispatch(ev);
             },
-            toggleShortcuts: () => dispatchShell({ type: 'toggleShortcuts' }),
             createComponentFromSelection,
-            focusFilesSearch: () => dispatchShell({ type: 'bumpFocusFilesSearch' }),
-            focusDirectPrompt: () => dispatchShell({ type: 'bumpDirectPromptFocus' }),
             centerSelectedInCanvas,
             deleteSelectedPcNode,
             duplicateSelectedPcNode,
@@ -1617,8 +1596,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onPcLayerMutate={sessionClient ? handlePcLayerMutate : undefined}
             onPcRefactor={sessionClient ? handlePcRefactor : undefined}
             onOverridePcSlot={sessionClient ? handleOverridePcSlot : undefined}
-            focusFilesSearchNonce={shell.focusFilesSearchNonce}
-            directPromptFocusNonce={shell.directPromptFocusNonce}
+            commandRegistry={commandRegistry}
+            isMacPlatform={isMacPlatform}
             onSelectPcPage={sessionClient ? handleSelectPcPage : undefined}
             onCreatePcPage={sessionClient ? handleCreatePcPage : undefined}
             onSaveColorToken={sessionClient ? handleSaveColorToken : undefined}
@@ -1652,12 +1631,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             <div className="dw-studio-drop-pill">Drop .dotwork file to import into this project</div>
           </div>
         ) : null}
-
-        <ShortcutsModal
-          open={shell.shortcutsOpen}
-          commands={shell.shortcutsOpen ? commandRegistry.list(machine.getState(), isMacPlatform) : []}
-          onClose={() => dispatchShell({ type: 'setShortcutsOpen', open: false })}
-        />
       </div>
     );
   },

@@ -61,6 +61,8 @@ function stripCommentsPreservingStrings(text) {
 const TARGET_ROOTS = [
   'libs/stage-protocol',
   'libs/a2ui',
+  'libs/bundler-core',
+  'libs/vite',
   'libs/particle-shapes',
   'libs/particle-host',
   'libs/render-host',
@@ -498,11 +500,14 @@ for (const f of all) {
       fail(15, f, 'DotworkPlayer imports WebKit (must stay pure Metal + JSC; WebKit lives in optional DotworkBrushworkWeb)');
     }
   }
-  // Wall 5 + Wall 19 (Wave 5 + Wave 3): designers/dotwork-desktop stays thin (zero CSS outside libs/ui);
-  // retired /conversations/ HTTP route is forbidden across designers/* and libs/studio/*.
+  // Wall 5 + Wall 19 + Wall 21c (Wave 5 + Wave 3 + Wave 4): designers/dotwork-desktop stays thin (zero CSS outside libs/ui;
+  // zero localStorage/sessionStorage in desktop view components); retired /conversations/ HTTP route is forbidden across designers/* and libs/studio/*.
   if (f.pkgRoot === 'designers/dotwork-desktop' && isSrc(f)) {
     if (f.rel.endsWith('.css')) {
       fail(5, f, 'designers/dotwork-desktop has CSS of its own; all styling belongs in libs/ui');
+    }
+    if (f.rel.startsWith('designers/dotwork-desktop/src/components/') && /\b(?:local|session)Storage\b/.test(f.code)) {
+      fail(21, f, 'desktop view component touches web storage (keep persistence in machine/ or embedParams.ts)');
     }
   }
   if ((f.pkgRoot === 'designers/dotwork-desktop' || f.pkgRoot === 'designers/dotwork-web' || f.pkgRoot === 'libs/studio') && isSrc(f)) {
@@ -862,6 +867,19 @@ for (const f of all) {
           );
         }
       }
+      // Wall 21b (Wave 4 — Pure dumb UI views): zero network/storage/clipboard/URL/root-DOM scraping in libs/ui/src/.
+      for (const [label, re] of [
+        ['fetch()', /\bfetch\(/],
+        ['localStorage/sessionStorage', /\b(?:local|session)Storage\b/],
+        ['navigator.clipboard', /\bnavigator\.clipboard\b/],
+        ['WebSocket', /\bnew\s+WebSocket\b/],
+        ['window.location/history', /\bwindow\.(?:location|history)\b/],
+        ['document.documentElement', /\bdocument\.documentElement\b/],
+      ]) {
+        if (re.test(f.code)) {
+          fail(21, f, `libs/ui view touches ${label} (side effects & theme/host reads belong in Studio engines)`);
+        }
+      }
     }
   }
 
@@ -949,9 +967,25 @@ for (const f of all) {
         fail(9, f, `container uses ${m[0]}`);
       }
       if (/\bfetch\(/.test(f.code)) fail(9, f, 'container calls fetch()');
+      for (const [label, re] of [
+        ['window/document listener', /\b(?:window|document)\.addEventListener\(/],
+        ['localStorage/sessionStorage', /\b(?:local|session)Storage\b/],
+        ['navigator.clipboard', /\bnavigator\.clipboard\b/],
+        ['document.documentElement', /\bdocument\.documentElement\b/],
+      ]) {
+        if (re.test(f.code)) fail(9, f, `container touches ${label} (move into a domain engine)`);
+      }
       for (const imp of f.imports) {
         if (/domains\/[^/]+\/engine\.ts$/.test(imp.target)) {
           fail(9, f, `container imports engine ${imp.target}`);
+        }
+      }
+    }
+    // Wall 9b (Wave 4): DotworkStudio composition root must not import UI views directly (containers own @dotwork/ui rendering).
+    if (f.rel === 'libs/studio/src/DotworkStudio.tsx') {
+      for (const imp of f.imports) {
+        if (imp.spec === '@dotwork/ui') {
+          fail(9, f, 'DotworkStudio composition root imports @dotwork/ui directly (render views inside containers/)');
         }
       }
     }

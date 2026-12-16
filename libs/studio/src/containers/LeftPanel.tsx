@@ -67,7 +67,6 @@ type LeftPanelProps = {
   pcPages?: LeftPcPageEntry[];
   activePcPagePath?: string | null;
   pcSearchSymbols?: LeftPcSearchSymbol[];
-  focusFilesSearchNonce?: number;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
   onOpenQuickFind?: () => void;
@@ -504,7 +503,6 @@ function LeftPanelOpen(props: LeftPanelProps) {
       activePcPagePath={effectiveActivePcPath}
       pcSearchSymbols={effectivePcSearchSymbols}
       sections={styleSections.length > 0 ? styleSections : undefined}
-      focusFilesSearchNonce={props.focusFilesSearchNonce}
       onSelectPcPage={props.onSelectPcPage}
       onSelectStyleMixin={(mixin) => send({ type: 'ui/styleMixinSelected', mixin })}
       onCreatePcPage={props.onCreatePcPage}

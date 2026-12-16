@@ -292,4 +292,74 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
 
     m.dispose();
   });
+
+  it('Stage P2: shortcuts modal, focus nonces, and preview Mod+Arrow stepping live purely in Studio machine & CommandRegistry', () => {
+    const reg = createStudioCommandRegistry();
+    const m = createMachine<DotworkState, DotworkEvent>({
+      reducer: rootReducer,
+      engines: [],
+      initialState: {
+        ...initialState,
+        workspace: { ...initialState.workspace, screen: 'workspace' },
+        stage: {
+          ...initialState.stage,
+          sceneIndex: 0,
+          playtest: {
+            scenes: [],
+            activeSceneIndex: 0,
+            cues: [],
+            drivers: [],
+            calm: false,
+            supportsCutout: false,
+            supportsExportBundle: false,
+            candidates: [],
+            previewCandidateId: null,
+            variants: [
+              { id: 'v0', label: 'Intro', active: true, lifecycle: 'builtIn' },
+              { id: 'v1', label: 'Harbor', active: false, lifecycle: 'builtIn' },
+              { id: 'v2', label: 'Storm', active: false, lifecycle: 'builtIn' },
+            ],
+          },
+        },
+      },
+    });
+
+    // `?` command toggles modals.shortcuts purely via ui/shortcutsToggled; Escape unwinds it cleanly via designerCore.
+    assert.equal(m.getState().modals.shortcuts, false);
+    assert.equal(reg.execute('view.shortcuts', { state: m.getState(), dispatch: m.dispatch }), true);
+    assert.equal(m.getState().modals.shortcuts, true);
+    m.dispatch({ type: 'ui/escapePressed' });
+    assert.equal(m.getState().modals.shortcuts, false);
+
+    // Mod+J increments workspace.directPromptFocusNonce purely via ui/focusDirectPromptRequested.
+    assert.equal(m.getState().workspace.directPromptFocusNonce, 0);
+    assert.equal(reg.execute('ai.direct_selection', { state: m.getState(), dispatch: m.dispatch }), true);
+    assert.equal(m.getState().workspace.directPromptFocusNonce, 1);
+
+    // Preview Mod+ArrowLeft / Mod+ArrowRight no-op outside preview mode and wrap cleanly inside preview mode.
+    const tappedScenes: number[] = [];
+    const dispatchAndTrack = (ev: DotworkEvent) => {
+      if (ev.type === 'ui/sceneTapped') {
+        tappedScenes.push(ev.sceneIndex);
+        m.dispatch(ev);
+        const curPlaytest = m.getState().stage.playtest;
+        if (curPlaytest) {
+          m.dispatch({
+            type: 'stage/playtestSynced',
+            playtest: { ...curPlaytest, activeSceneIndex: ev.sceneIndex },
+          });
+        }
+        return;
+      }
+      m.dispatch(ev);
+    };
+    assert.equal(reg.execute('preview.next_canvas', { state: m.getState(), dispatch: dispatchAndTrack }), false);
+    m.dispatch({ type: 'ui/previewToggled', active: true });
+    assert.equal(reg.execute('preview.next_canvas', { state: m.getState(), dispatch: dispatchAndTrack }), true);
+    assert.equal(reg.execute('preview.prev_canvas', { state: m.getState(), dispatch: dispatchAndTrack }), true);
+    assert.equal(reg.execute('preview.prev_canvas', { state: m.getState(), dispatch: dispatchAndTrack }), true);
+    assert.deepEqual(tappedScenes, [1, 0, 2]);
+
+    m.dispose();
+  });
 });

@@ -1,10 +1,15 @@
-import { DoodleOverlay, NewProjectModal } from '@dotwork/ui';
+import { DoodleOverlay, NewProjectModal, ShortcutsModal } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
+import type { CommandRegistry } from '../commands/registry.ts';
 
-export function Modals() {
+export function Modals(props: {
+  commandRegistry?: CommandRegistry;
+  isMacPlatform?: boolean;
+}) {
   const send = useSend();
   const modals = useDotwork((s) => s.modals);
   const openProjectId = useDotwork((s) => s.workspace.openProjectId);
+  const fullState = useDotwork((s) => (s.modals.shortcuts ? s : null));
 
   return (
     <>
@@ -21,6 +26,18 @@ export function Modals() {
         <NewProjectModal
           onSubmit={(title) => send({ type: 'ui/newProjectSubmitted', title })}
           onClose={() => send({ type: 'ui/modalClosed', modal: 'newProject' })}
+        />
+      ) : null}
+
+      {props.commandRegistry ? (
+        <ShortcutsModal
+          open={modals.shortcuts}
+          commands={
+            modals.shortcuts && fullState
+              ? props.commandRegistry.list(fullState, props.isMacPlatform ?? true)
+              : []
+          }
+          onClose={() => send({ type: 'ui/modalClosed', modal: 'shortcuts' })}
         />
       ) : null}
     </>

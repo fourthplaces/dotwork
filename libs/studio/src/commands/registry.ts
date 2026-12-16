@@ -34,10 +34,7 @@ export type CommandWhen =
 export type StudioCommandContext = {
   state: DotworkState;
   dispatch: (event: DotworkEvent) => void;
-  toggleShortcuts?: () => void;
   createComponentFromSelection?: () => boolean | void;
-  focusFilesSearch?: () => void;
-  focusDirectPrompt?: () => void;
   centerSelectedInCanvas?: () => boolean | void;
   deleteSelectedPcNode?: () => boolean | void;
   duplicateSelectedPcNode?: () => boolean | void;
@@ -94,7 +91,8 @@ export function isWhenContextActive(when: CommandWhen, state: DotworkState): boo
         !inPreview &&
         !state.modals.doodle &&
         !state.modals.newProject &&
-        !state.modals.quickFind
+        !state.modals.quickFind &&
+        !state.modals.shortcuts
       );
     case 'selection.entity':
       return (
@@ -103,7 +101,8 @@ export function isWhenContextActive(when: CommandWhen, state: DotworkState): boo
         Boolean(state.selection.entityId) &&
         !state.modals.doodle &&
         !state.modals.newProject &&
-        !state.modals.quickFind
+        !state.modals.quickFind &&
+        !state.modals.shortcuts
       );
     case 'panel.chat':
       return inWorkspace && !inPreview && state.workspace.rightPanelOpen && state.workspace.rightPanelTab === 'chat';
@@ -116,12 +115,37 @@ export function formatShortcutLabel(shortcut: string, isMac = true, hold = false
   return formatShortcutLabelCore(shortcut, isMac, hold);
 }
 
+function listPreviewSceneIndices(state: DotworkState): number[] {
+  const pcNodes = state.session.pcTree?.nodes;
+  if (pcNodes && pcNodes.length > 0) {
+    const out: number[] = [];
+    const walk = (nodes: typeof pcNodes) => {
+      for (const n of nodes) {
+        if (typeof n.sceneIndex === 'number' && !out.includes(n.sceneIndex)) {
+          out.push(n.sceneIndex);
+        }
+        if (n.children?.length) walk(n.children);
+      }
+    };
+    walk(pcNodes);
+    if (out.length > 0) return out;
+  }
+  const variants = (state.stage.playtest?.variants ?? []).filter(
+    (v) =>
+      v.lifecycle !== 'ephemeral' &&
+      v.kind !== 'flag' &&
+      !v.group &&
+      v.lifecycle !== 'saved',
+  );
+  return variants.map((_v, idx) => idx);
+}
+
 function buildCommandEnv(state: DotworkState): CoreCommandEnv {
   return {
     inWorkspace: state.workspace.screen === 'workspace',
     inPreview: Boolean(state.workspace.previewMode),
     modalDoodle: Boolean(state.modals.doodle),
-    modalNewProject: Boolean(state.modals.newProject || state.modals.quickFind),
+    modalNewProject: Boolean(state.modals.newProject || state.modals.quickFind || state.modals.shortcuts),
     hasSelectedEntity: Boolean(state.selection.entityId),
     rightPanelOpen: Boolean(state.workspace.rightPanelOpen),
     rightPanelTab: state.workspace.rightPanelTab,
@@ -245,8 +269,42 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: '?',
       aliases: ['Shift+?'],
       when: 'workspace',
-      run: ({ toggleShortcuts }) => {
-        toggleShortcuts?.();
+      run: ({ dispatch }) => {
+        dispatch({ type: 'ui/shortcutsToggled' });
+        return true;
+      },
+    },
+    {
+      id: 'preview.prev_canvas',
+      label: 'Previous Preview Canvas',
+      category: 'Playback',
+      shortcut: 'Mod+ArrowLeft',
+      when: 'workspace',
+      whenLabel: 'Preview mode',
+      run: ({ state, dispatch }) => {
+        if (!state.workspace.previewMode) return false;
+        const scenes = listPreviewSceneIndices(state);
+        if (scenes.length <= 1) return false;
+        const idx = Math.max(0, scenes.indexOf(state.stage.sceneIndex));
+        const prev = (idx - 1 + scenes.length) % scenes.length;
+        dispatch({ type: 'ui/sceneTapped', sceneIndex: scenes[prev]! });
+        return true;
+      },
+    },
+    {
+      id: 'preview.next_canvas',
+      label: 'Next Preview Canvas',
+      category: 'Playback',
+      shortcut: 'Mod+ArrowRight',
+      when: 'workspace',
+      whenLabel: 'Preview mode',
+      run: ({ state, dispatch }) => {
+        if (!state.workspace.previewMode) return false;
+        const scenes = listPreviewSceneIndices(state);
+        if (scenes.length <= 1) return false;
+        const idx = Math.max(0, scenes.indexOf(state.stage.sceneIndex));
+        const next = (idx + 1) % scenes.length;
+        dispatch({ type: 'ui/sceneTapped', sceneIndex: scenes[next]! });
         return true;
       },
     },
@@ -435,8 +493,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'Panels & Tools',
       shortcut: 'Mod+J',
       when: 'canvas',
-      run: ({ focusDirectPrompt }) => {
-        focusDirectPrompt?.();
+      run: ({ dispatch }) => {
+        dispatch({ type: 'ui/focusDirectPromptRequested' });
         return true;
       },
     },

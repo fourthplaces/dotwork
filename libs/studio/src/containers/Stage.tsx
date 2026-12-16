@@ -2228,7 +2228,6 @@ type StageBottomBarProps = {
   sessionClient?: DotworkSessionClient | null;
   onRecordRecentEdit?: (entry: Omit<StudioRecentEdit, 'at'>) => void;
   onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
-  directPromptFocusNonce?: number;
   selectedCanvasToolId?: string;
   onSelectCanvasTool?: (toolId: string) => void;
   canMutateCanvas?: boolean;
@@ -2252,6 +2251,7 @@ export function StageBottomBar(props: StageBottomBarProps) {
 
 function StageBottomBarOpen(props: StageBottomBarProps) {
   const send = useSend();
+  const directPromptFocusNonce = useDotwork((s) => s.workspace.directPromptFocusNonce);
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
   const staging = useDotwork((s) => s.session.staging);
@@ -2610,7 +2610,7 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
       onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
       directPromptTargetLabel={directPromptTargetLabel}
       directPromptBusy={designerTurn !== null}
-      directPromptFocusNonce={props.directPromptFocusNonce}
+      directPromptFocusNonce={directPromptFocusNonce}
       onSubmitDirectPrompt={
         project
           ? (text) => {

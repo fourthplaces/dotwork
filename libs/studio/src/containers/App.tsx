@@ -19,6 +19,7 @@ import type {
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
+import type { CommandRegistry } from '../commands/registry.ts';
 import type { UseHistoryReelResult } from '../session/useHistoryReel.ts';
 import { resolveHistoryElementTarget } from '../session/pcLayerTree.ts';
 import type {
@@ -152,8 +153,8 @@ export function App(props: {
   activePcPagePath?: string | null;
   pcSearchSymbols?: LeftPcSearchSymbol[];
   pcProjectIndex?: PcProjectIndex | null;
-  focusFilesSearchNonce?: number;
-  directPromptFocusNonce?: number;
+  commandRegistry?: CommandRegistry;
+  isMacPlatform?: boolean;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
   onSaveColorToken?: (
@@ -276,7 +277,6 @@ export function App(props: {
                 sessionClient={props.sessionClient}
                 onRecordRecentEdit={props.onRecordRecentEdit}
                 onPcLayerMutate={props.onPcLayerMutate}
-                directPromptFocusNonce={props.directPromptFocusNonce}
                 selectedCanvasToolId={selectedCanvasToolId}
                 onSelectCanvasTool={setSelectedCanvasToolId}
                 canMutateCanvas={Boolean(props.onPcLayerMutate)}
@@ -340,7 +340,6 @@ export function App(props: {
                 pcPages={props.pcPages}
                 activePcPagePath={props.activePcPagePath}
                 pcSearchSymbols={props.pcSearchSymbols}
-                focusFilesSearchNonce={props.focusFilesSearchNonce}
                 onSelectPcPage={props.onSelectPcPage}
                 onCreatePcPage={props.onCreatePcPage}
                 onOpenQuickFind={() => send({ type: 'ui/quickFindOpened' })}
@@ -414,7 +413,7 @@ export function App(props: {
         onComponentDragEnd={props.onComponentDragEnd}
       />
 
-      <Modals />
+      <Modals commandRegistry={props.commandRegistry} isMacPlatform={props.isMacPlatform} />
     </>
   );
 }

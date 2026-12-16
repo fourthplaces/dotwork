@@ -132,6 +132,7 @@ export type WorkspaceState = {
   studioTheme: StudioTheme;
   studioDensity: StudioDensity;
   aiStandards: WorkspaceAiStandardsState;
+  directPromptFocusNonce: number;
   now: string | null;
 };
 
@@ -158,5 +159,6 @@ export const initialWorkspaceState: WorkspaceState = {
     saving: false,
     syncedToDisk: false,
   },
+  directPromptFocusNonce: 0,
   now: null,
 };

@@ -9,7 +9,7 @@ const checker = join(import.meta.dirname, 'check-walls.mjs');
 function check(files) {
   const root = mkdtempSync(join(tmpdir(), 'dotwork-walls-'));
   try {
-    for (const folder of ['libs/stage-protocol', 'libs/a2ui', 'libs/particle-shapes', 'libs/particle-host', 'libs/render-host', 'libs/player', 'libs/code-runtime', 'libs/html-host', 'libs/ui', 'libs/studio', 'designers/dotwork-web/app', 'designers/dotwork-desktop']) {
+    for (const folder of ['libs/stage-protocol', 'libs/a2ui', 'libs/bundler-core', 'libs/vite', 'libs/particle-shapes', 'libs/particle-host', 'libs/render-host', 'libs/player', 'libs/code-runtime', 'libs/html-host', 'libs/ui', 'libs/studio', 'designers/dotwork-web/app', 'designers/dotwork-desktop']) {
       mkdirSync(join(root, folder), { recursive: true });
     }
     for (const [path, text] of Object.entries(files)) {
@@ -138,6 +138,24 @@ test('wall 5 rejects deep imports into any shared library internal src/ or wasm/
   });
   assert.equal(run.status, 1, run.output);
   assert.equal((run.output.match(/wall 5 /g) ?? []).length, 2, run.output);
+});
+
+test('wall 21b + wall 9b + wall 13 enforce dumb-UI browser API purity, container purity, and vite/bundler-core coverage', () => {
+  const run = check({
+    'libs/ui/src/views/BadTile.tsx': 'export const Bad = () => document.documentElement.getAttribute("data-pc-variant");\n',
+    'libs/ui/src/views/BadNet.tsx': 'export const go = () => fetch("/api/x");\n',
+    'libs/studio/src/containers/BadContainer.tsx': 'export const Bad = () => { window.addEventListener("keydown", () => {}); return null; };\n',
+    'libs/studio/src/DotworkStudio.tsx': 'import { ShortcutsModal } from "@dotwork/ui"; export const x = ShortcutsModal;\n',
+    'designers/dotwork-desktop/src/components/BadView.tsx': 'export const x = () => localStorage.getItem("k");\n',
+    'libs/vite/src/badImport.ts': 'import "../../../designers/dotwork-web/app/main.ts";\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 21 .*libs\/ui\/src\/views\/BadTile\.tsx/, run.output);
+  assert.match(run.output, /wall 21 .*libs\/ui\/src\/views\/BadNet\.tsx/, run.output);
+  assert.match(run.output, /wall 9 .*libs\/studio\/src\/containers\/BadContainer\.tsx/, run.output);
+  assert.match(run.output, /wall 9 .*libs\/studio\/src\/DotworkStudio\.tsx/, run.output);
+  assert.match(run.output, /wall 21 .*designers\/dotwork-desktop\/src\/components\/BadView\.tsx/, run.output);
+  assert.match(run.output, /wall 13 .*libs\/vite\/src\/badImport\.ts/, run.output);
 });
 
 test('wall 21 rejects useEffect in non-allowlisted libs/ui views and allows pure useReducer', () => {

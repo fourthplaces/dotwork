@@ -24,6 +24,10 @@ export const modalsReducer = (
       }
       return;
     }
+    case 'ui/shortcutsToggled': {
+      md.shortcuts = !md.shortcuts;
+      return;
+    }
     case 'ui/quickFindOpened': {
       md.quickFind = true;
       md.quickFindInitialQuery = event.initialQuery ?? '';
@@ -61,11 +65,14 @@ export const modalsReducer = (
       md.newProject = false;
       md.quickFind = false;
       md.quickFindInitialQuery = '';
+      md.shortcuts = false;
       return;
     }
     case 'ui/escapePressed': {
       const decision = escapeDecision ?? decideEscapeCore(buildEscapeContext(draft));
-      if (decision.kind === 'closeBlockingModal') {
+      if (decision.kind === 'closeShortcutsModal') {
+        md.shortcuts = false;
+      } else if (decision.kind === 'closeBlockingModal') {
         md.doodle = false;
         md.newProject = false;
         md.quickFind = false;

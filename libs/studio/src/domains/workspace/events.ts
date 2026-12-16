@@ -38,4 +38,5 @@ export type WorkspaceEvent =
   | { type: 'workspace/aiStandardsSaved'; tomlSnippet?: string | null; syncedToDisk?: boolean }
   | { type: 'workspace/aiStandardsSaveFailed' }
   | { type: 'ui/textCopied'; text: string }
+  | { type: 'ui/focusDirectPromptRequested' }
   | { type: 'ui/newProjectSubmitted'; title: string; imageDataUrl?: string | null };

@@ -175,6 +175,10 @@ export const workspaceReducer = (
       ws.aiStandards.saving = false;
       return;
     }
+    case 'ui/focusDirectPromptRequested': {
+      ws.directPromptFocusNonce += 1;
+      return;
+    }
     case 'ui/canvasResized': {
       const prevWidth = ws.viewportWidth;
       const nextWidth = event.viewportWidth ?? event.size.width;

@@ -159,20 +159,19 @@ test('buildStagePlaytestPills surfaces cues/variants when >= 2 exist and Mod+J c
     [],
   );
 
-  // Mod+J command (`ai.direct_selection`) triggers focusDirectPrompt in canvas context
+  // Mod+J command (`ai.direct_selection`) dispatches ui/focusDirectPromptRequested in canvas context
   const reg = createStudioCommandRegistry();
   const cmd = reg.get('ai.direct_selection');
   assert.ok(cmd);
   assert.equal(cmd.shortcut, 'Mod+J');
-  let focused = 0;
+  const dispatched: string[] = [];
   cmd.run({
     state: initialState,
-    dispatch: () => {},
-    focusDirectPrompt: () => {
-      focused += 1;
+    dispatch: (ev) => {
+      dispatched.push(ev.type);
     },
   });
-  assert.equal(focused, 1);
+  assert.deepEqual(dispatched, ['ui/focusDirectPromptRequested']);
 });
 
 test('peerNameColor derives deterministic, distinct hex colors from participant names', () => {

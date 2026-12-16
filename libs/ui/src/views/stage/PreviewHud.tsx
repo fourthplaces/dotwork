@@ -83,25 +83,6 @@ export function PreviewHud(props: PreviewHudProps) {
     return () => window.removeEventListener('mousedown', onPointerDown);
   }, [menuOpen]);
 
-  // Cmd+Left / Cmd+Right steps between Canvases without stealing plain arrow/WASD/Space keys from games
-  useEffect(() => {
-    if (count <= 1) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
-      if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        const next = (currentIdx + 1) % count;
-        props.onSelectCanvas(props.canvases[next]!.sceneIndex);
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        const prev = (currentIdx - 1 + count) % count;
-        props.onSelectCanvas(props.canvases[prev]!.sceneIndex);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [count, currentIdx, props]);
-
   const stepPrev = () => {
     if (count <= 1) return;
     const prev = (currentIdx - 1 + count) % count;

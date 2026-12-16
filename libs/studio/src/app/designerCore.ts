@@ -175,7 +175,7 @@ export function buildEscapeContext(
   const selectionCount = sel.entityIds.length > 0 ? sel.entityIds.length : sel.entityId ? 1 : 0;
   return {
     activeGesture: false,
-    shortcutsOpen: Boolean(shell?.shortcutsOpen),
+    shortcutsOpen: Boolean(state.modals.shortcuts || shell?.shortcutsOpen),
     historyActive: Boolean(shell?.historyActive),
     historyPrepared: Boolean(shell?.historyPrepared),
     modalDoodle: Boolean(state.modals.doodle),
