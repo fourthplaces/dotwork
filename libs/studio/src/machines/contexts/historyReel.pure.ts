@@ -2,7 +2,26 @@ import {
   defineHistoryReelPure,
   type HistoryReelReelData,
 } from './historyReel.gen.ts';
-import type { GraftStrategy, HistoryPlaybackSpeed, HistoryReelState } from './types.gen.ts';
+import type {
+  ActiveHistoryTakeSummary,
+  GraftStrategy,
+  HistoryBeat,
+  HistoryPlaybackSpeed,
+  HistoryReelState,
+} from './types.gen.ts';
+
+function deriveTakesFromRefs(
+  refs: Readonly<Record<string, string>>,
+  beats: ReadonlyArray<HistoryBeat>,
+): ActiveHistoryTakeSummary[] {
+  const byId = new Map(beats.map((b) => [b.id, b]));
+  return Object.entries(refs)
+    .filter(([name]) => name !== 'main')
+    .map(([refName, beatId]) => {
+      const b = byId.get(beatId);
+      return { refName, beatId, label: b?.label, author: b?.author };
+    });
+}
 
 const DEFAULT_STRATEGY: GraftStrategy = Object.freeze({ kind: 'detach', preserveHeadProps: true });
 
@@ -72,10 +91,33 @@ export const historyReelPure = defineHistoryReelPure({
         data.refs = ev.refs;
         if (ev.activeRef !== null) data.activeRef = ev.activeRef;
       },
+      activeTakesSynced(_st, ev, data) {
+        data.activeTakes = [...ev.takes];
+        data.refs = ev.refs;
+      },
+      'seedTakes.ok'(_st, ev, data) {
+        data.activeTakes = [...ev.takes];
+        data.refs = ev.refs;
+      },
       beatBookmarkToggled(_st, ev, data) {
         data.beats = data.beats.map((b) =>
           b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
         );
+      },
+      'bookmarkBeat.ok'(_st, ev, data) {
+        data.beats = data.beats.map((b) =>
+          b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
+        );
+      },
+      'createTake.ok'(_st, ev, data) {
+        data.refs = ev.refs;
+        data.activeRef = ev.refName;
+        data.activeTakes = deriveTakesFromRefs(ev.refs, data.beats);
+      },
+      'deleteTake.ok'(_st, ev, data) {
+        data.refs = ev.refs;
+        if (data.activeRef === ev.refName) data.activeRef = 'main';
+        data.activeTakes = deriveTakesFromRefs(ev.refs, data.beats);
       },
     },
 
@@ -321,5 +363,6 @@ export const historyReelPure = defineHistoryReelPure({
       };
     },
     isActive: (st) => st.state.startsWith('active') || st.state === 'loading',
+    activeTakes: (_st, data) => data.activeTakes,
   },
 });

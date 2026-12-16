@@ -110,6 +110,7 @@ function snapshotToTab(resolved: EmbedResolvedSession, engineOverride?: string |
 
 function createBrowserEmbedHostPort(
   studioRef: React.MutableRefObject<DotworkStudioHandle | null>,
+  target: ReturnType<typeof readEmbedTarget>,
 ): EmbedSessionHostPort {
   return {
     async listSessions(server, signal) {
@@ -308,6 +309,21 @@ function createBrowserEmbedHostPort(
         studioRef.current?.followPrincipal(followPrincipalId);
       }
     },
+
+    engage() {
+      postSurfacePort(target, {
+        type: 'engagement',
+        v: SURFACE_PORT_VERSION,
+        engaged: true,
+      });
+      return () => {
+        postSurfacePort(target, {
+          type: 'engagement',
+          v: SURFACE_PORT_VERSION,
+          engaged: false,
+        });
+      };
+    },
   };
 }
 
@@ -346,7 +362,7 @@ export function EmbedStudioView(): React.ReactElement {
       const ctx = createEmbedSessionContext({
         pure: embedSessionPure,
         io: embedSessionIo,
-        ports: { embedHost: createBrowserEmbedHostPort(studioRef) },
+        ports: { embedHost: createBrowserEmbedHostPort(studioRef, target) },
         group,
         enforceProperties:
           typeof process === 'undefined' || process.env?.NODE_ENV !== 'production',
@@ -419,23 +435,13 @@ export function EmbedStudioView(): React.ReactElement {
   }, [resolved?.sessionId, target]);
 
   // Track active user engagement (pointerdown/focus -> engaged, window blur -> disengaged)
-  // so host canvases hand off board cursors into card-header presence without double cursors.
+  // via `embedSession.machine` (`engagement` FSM + `engagementPort` resource cleanup).
   useEffect(() => {
     const el = rootRef.current;
     if (!el || typeof window === 'undefined') return;
-    let engaged = false;
-    const setEngaged = (next: boolean) => {
-      if (engaged === next) return;
-      engaged = next;
-      postSurfacePort(target, {
-        type: 'engagement',
-        v: SURFACE_PORT_VERSION,
-        engaged: next,
-      });
-    };
-    const onPointerDown = () => setEngaged(true);
-    const onFocusIn = () => setEngaged(true);
-    const onWindowBlur = () => setEngaged(false);
+    const onPointerDown = () => ctxRef.current?.in.engagementChanged({ engaged: true });
+    const onFocusIn = () => ctxRef.current?.in.engagementChanged({ engaged: true });
+    const onWindowBlur = () => ctxRef.current?.in.engagementChanged({ engaged: false });
     el.addEventListener('pointerdown', onPointerDown, true);
     el.addEventListener('focusin', onFocusIn, true);
     window.addEventListener('blur', onWindowBlur);
@@ -443,13 +449,7 @@ export function EmbedStudioView(): React.ReactElement {
       el.removeEventListener('pointerdown', onPointerDown, true);
       el.removeEventListener('focusin', onFocusIn, true);
       window.removeEventListener('blur', onWindowBlur);
-      if (engaged) {
-        postSurfacePort(target, {
-          type: 'engagement',
-          v: SURFACE_PORT_VERSION,
-          engaged: false,
-        });
-      }
+      ctxRef.current?.in.engagementChanged({ engaged: false });
     };
   }, [resolved?.sessionId, target]);
 

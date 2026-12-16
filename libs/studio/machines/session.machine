@@ -201,8 +201,6 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       liveAgentSteps: SessionAgentStepItem[] = []
       activeSwarm: SessionSwarmState? = null
       pendingArtboards: SessionPendingArtboard[] = []
-      filmstripFrames: SessionFilmstripFrame[] = []
-      filmstripLoading: bool = false
       doodleStrokes: DoodleStroke[] = []
       doodleMode: "off" | "stroke" | "arrow" = "off"
       doodleColor: string = "#6ee7b7"
@@ -238,9 +236,6 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     on pendingArtboardSettled
     on pendingArtboardRemoved
     on pcTreeUpdated
-    on filmstripCaptureStarted set { filmstripLoading: true }
-    on filmstripCaptured set { filmstripFrames: ev.frames, filmstripLoading: false }
-    on filmstripCleared set { filmstripFrames: [], filmstripLoading: false }
     on doodleStrokeUpserted
     on doodleCleared
     on doodleModeChanged
@@ -303,6 +298,31 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     property "pendingArtboardRemoved always returns instance to idle"
   }
 
+  machine filmstrip {
+    data {
+      frames: SessionFilmstripFrame[] = []
+    }
+
+    states initial idle {
+      idle {
+        on filmstripCaptureStarted -> capturing
+        on filmstripCaptured set { frames: ev.frames }
+        on filmstripCleared set { frames: [] }
+      }
+
+      capturing {
+        after 6s -> idle
+        on filmstripCaptureStarted -> capturing
+        on captureFilmstrip.ok -> idle set { frames: ev.frames }
+        on captureFilmstrip.fail -> idle
+        on filmstripCaptured -> idle set { frames: ev.frames }
+        on filmstripCleared -> idle set { frames: [] }
+      }
+    }
+
+    property "filmstripCleared always clears frames and returns filmstrip to idle"
+  }
+
   resource stagingStream (in: streams.active, uses: [sessionHost]) {
     emits updated(staging: StagingSet)
   }
@@ -352,7 +372,13 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     fail ()
   }
 
+  effect captureFilmstrip (in: filmstrip.capturing, concurrency: latest, uses: [sessionHost]) {
+    on enter filmstrip.capturing
+    ok (frames: SessionFilmstripFrame[])
+    fail ()
+  }
+
   view pcTreeKeys: string[] reads streams
   pub view ui: SessionUiView reads streams, pagesRefresh, presenceSync, channel, pendingArtboard
-  pub view slice: SessionSliceView reads streams, pagesRefresh, channel
+  pub view slice: SessionSliceView reads streams, pagesRefresh, channel, filmstrip
 }

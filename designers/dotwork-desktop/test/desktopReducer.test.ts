@@ -688,7 +688,6 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
       path: '/tmp/demo.dotproj',
       engine: 'brushwork',
       targetId: 'dotwork/brushwork',
-      snapshot: {} as never,
     };
 
     const host: DesktopCombinedHostPort = {
@@ -740,7 +739,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     const pluginsBefore = loadPluginsCalls;
 
     // Cmd+Z (edit.undo) must only invoke executeStudioCommand
-    menuCb?.('edit.undo');
+    (menuCb as ((action: string) => void) | null)?.('edit.undo');
     await tick();
     await tick();
     assert.deepEqual(studioCommands, ['edit.undo']);
@@ -750,7 +749,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(loadPluginsCalls, pluginsBefore, 'Cmd+Z must not refetch custom plugins');
 
     // Cmd+S (file.save) must save without closing drawer or refetching plugins
-    menuCb?.('file.save');
+    (menuCb as ((action: string) => void) | null)?.('file.save');
     await tick();
     await tick();
     assert.equal(saveTabCalls, 1);
@@ -769,7 +768,6 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
       path: '/tmp/rev.dotproj',
       engine: 'brushwork',
       targetId: 'dotwork/brushwork',
-      snapshot: {} as never,
     };
     const saveResolvers: Array<() => void> = [];
     const galleryActions: string[] = [];
@@ -895,7 +893,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     ctx.in.pcSaveRequested();
     // User keeps typing v3 while v2 is being saved!
     ctx.in.pcDraftEdited({ draft: 'v3' });
-    resolveSave?.();
+    (resolveSave as (() => void) | null)?.();
     await tick();
 
     assert.equal(ctx.views.state().pcFiles['main.pc'], 'v2');

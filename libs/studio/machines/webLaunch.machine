@@ -1,0 +1,55 @@
+// Web Studio Launch `.machine`: owns initial session resolution for the browser shell
+// (`designers/dotwork-web`) with explicit loading/ready/failed states, 30s deadline,
+// and abort-fenced retry (zero raw React `useState` / `let cancelled` closures).
+
+context webLaunch (layer: ui, reaches: [launchHost]) {
+  struct WebSessionPayload {
+    project: ProjectSummary,
+    sessionId: string?,
+    endpoint: string?,
+    enginePlugins: RenderEnginePlugin[],
+  }
+
+  struct WebLaunchUiView {
+    phase: "loading" | "ready" | "failed",
+    session: WebSessionPayload?,
+    error: string?,
+  }
+
+  in started
+  in retryRequested
+
+  machine boot {
+    data {
+      session: WebSessionPayload? = null
+      error: string? = null
+    }
+
+    states initial loading {
+      loading {
+        after 30s -> failed set { session: null, error: "Timed out loading Dotwork Studio." }
+        on started | retryRequested -> loading set { error: null }
+        on resolveSession.ok -> ready set { session: ev.session, error: null }
+        on resolveSession.fail -> failed set { session: null, error: ev.said }
+      }
+
+      ready {
+        on retryRequested -> loading set { session: null, error: null }
+      }
+
+      failed {
+        on started | retryRequested -> loading set { session: null, error: null }
+      }
+    }
+
+    property "ready always holds a resolved session and failed always carries an error"
+  }
+
+  effect resolveSession (in: boot.loading, concurrency: latest, uses: [launchHost]) {
+    on enter boot.loading
+    ok (session: WebSessionPayload)
+    fail (said: string)
+  }
+
+  pub view ui: WebLaunchUiView reads boot
+}

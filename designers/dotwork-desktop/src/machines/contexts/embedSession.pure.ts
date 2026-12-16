@@ -257,6 +257,26 @@ export const embedSessionPure = defineEmbedSessionPure({
     },
   },
   },
+  engagement: {
+    disengaged: {
+      engagementChanged(_s, ev, next) {
+        return ev.engaged ? next.engaged() : next.stay();
+      },
+    },
+    engaged: {
+      engagementChanged(_s, ev, next) {
+        return ev.engaged ? next.stay() : next.disengaged();
+      },
+    },
+    properties: {
+      'engagementChanged(false) always returns engagement to disengaged'(_before, after, ev) {
+        if (ev.type === 'engagementChanged' && !ev.engaged) {
+          return after.engagement.state === 'disengaged';
+        }
+        return true;
+      },
+    },
+  },
 
   views: {
     ui(state, data): EmbedView {

@@ -6,6 +6,7 @@ import type {
   PcLayerTree,
   PcProjectIndex,
   RoomMessage,
+  SessionFilmstripFrame,
   SessionPendingArtboard,
   SessionSynthesisProgress,
   StagingSet,
@@ -31,6 +32,9 @@ export interface SessionHostPort {
     signal: AbortSignal,
   ) => Promise<boolean> | boolean;
   readonly switchFollowPcPage: (path: string, targetNodeId?: string) => void;
+  readonly captureFilmstrip?: (
+    signal: AbortSignal,
+  ) => Promise<ReadonlyArray<SessionFilmstripFrame>>;
   readonly connectWorkspaceChannel: (emit: {
     readonly welcome: () => void;
     readonly collaboratorsUpdated: (collaborators: ReadonlyArray<ParticipantPresence>) => void;
@@ -100,6 +104,15 @@ export const sessionIo = defineSessionIo<{ readonly sessionHost: SessionHostPort
           ctx.data.channel.pendingSwitchTarget ?? undefined,
         );
         return ctx.ok();
+      } catch {
+        return ctx.fail();
+      }
+    },
+    async captureFilmstrip(_input, ctx) {
+      if (!ctx.sessionHost.captureFilmstrip) return ctx.fail();
+      try {
+        const frames = await ctx.sessionHost.captureFilmstrip(ctx.signal);
+        return ctx.ok(frames);
       } catch {
         return ctx.fail();
       }

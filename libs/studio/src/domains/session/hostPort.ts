@@ -2,6 +2,8 @@
 // Owns LiveView subscriptions (staging, keyed pcTree), `/pc/files` listing, presence sync,
 // and Two-Lane WorkspaceChannel WebSocket in ONE port for the ONE `session` context.
 
+import type { StageHost } from '@dotwork/stage-protocol';
+import { buildFilmstripTimes } from '../../session/motionChoreography.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
 import {
@@ -21,6 +23,7 @@ import type { SessionHostPort } from '../../machines/contexts/session.io.ts';
 
 export type SessionHostOptions = {
   sessionClient?: DotworkSessionClient | null;
+  getStageHost?: () => StageHost | null;
   getFallbackPcPath?: () => string | null;
   buildFocusContext?: (state: DotworkState, opts?: { includeLiveUi?: boolean }) => StudioFocus;
   capturePresencePng?: (state: DotworkState) => Promise<string | null> | string | null;
@@ -122,6 +125,36 @@ export function createSessionHostPort(
     },
     switchFollowPcPage(path, targetNodeId) {
       opts.onFollowSwitchPcPage?.(path, targetNodeId);
+    },
+    captureFilmstrip(signal) {
+      const host = opts.getStageHost?.() ?? null;
+      if (!host || signal.aborted) return Promise.reject(new Error('No active StageHost'));
+      const times = buildFilmstripTimes(2.4, 6);
+      const reqId = `filmstrip-${Date.now()}`;
+      return new Promise((resolve, reject) => {
+        const unsub = host.subscribe((fact) => {
+          if (fact.kind === 'framesCaptured' && fact.requestId === reqId) {
+            signal.removeEventListener('abort', onAbort);
+            unsub();
+            resolve(
+              fact.frames.map((url, idx) => ({
+                time: times[idx] ?? idx * 0.4,
+                url,
+              })),
+            );
+          } else if (fact.kind === 'exportFailed' && fact.requestId === reqId) {
+            signal.removeEventListener('abort', onAbort);
+            unsub();
+            reject(new Error('Filmstrip capture failed'));
+          }
+        });
+        const onAbort = () => {
+          unsub();
+          reject(new Error('Filmstrip capture aborted'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        host.send({ kind: 'captureFrames', requestId: reqId, times });
+      });
     },
     connectWorkspaceChannel(emit) {
       if (!client || !channelUrl || !workspaceId) return () => {};

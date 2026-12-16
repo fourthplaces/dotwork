@@ -1,5 +1,6 @@
 import { defineHistoryReelIo, type HistoryReelPorts } from './historyReel.gen.ts';
 import type {
+  ActiveHistoryTakeSummary,
   ElementTimeMachineScope,
   GraftStrategy,
   HistoryBeat,
@@ -58,7 +59,7 @@ export interface HistoryReelPort {
     },
     signal: AbortSignal,
   ): Promise<PreparedHistoryCommit>;
-  applyPrepared(
+  readonly applyPrepared: (
     opts: {
       canvasPath: string | null;
       elementScope: ElementTimeMachineScope | null;
@@ -71,7 +72,34 @@ export interface HistoryReelPort {
       allowWarnings: boolean;
     },
     signal: AbortSignal,
-  ): Promise<void>;
+  ) => Promise<void>;
+  readonly bookmarkBeat?: (
+    beatId: string,
+    bookmarked: boolean,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  readonly addBeatNote?: (
+    req: {
+      readonly beatId: string;
+      readonly text: string;
+      readonly sourceId: string | null;
+      readonly path: string | null;
+    },
+    signal: AbortSignal,
+  ) => Promise<void>;
+  readonly createTake?: (
+    refName: string,
+    fromBeatId: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<{ readonly refName: string; readonly refs: Record<string, string> }>;
+  readonly deleteTake?: (
+    refName: string,
+    signal: AbortSignal,
+  ) => Promise<{ readonly refs: Record<string, string> }>;
+  readonly seedTakes?: (signal: AbortSignal) => Promise<{
+    readonly takes: ReadonlyArray<ActiveHistoryTakeSummary>;
+    readonly refs: Record<string, string>;
+  }>;
 }
 
 export interface HistoryReelIoPorts extends HistoryReelPorts {
@@ -180,6 +208,73 @@ export const historyReelIo = defineHistoryReelIo<HistoryReelIoPorts>({
         return ok();
       } catch (err) {
         return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+
+    async bookmarkBeat(input, { historyPort, signal, data, ok, fail }) {
+      const targetId = input.beatId ?? data.timelineBeatIds[data.playheadIndex] ?? null;
+      if (!targetId || !historyPort.bookmarkBeat) return fail('No target beat.');
+      const existing = data.beats.find((b) => b.id === targetId);
+      const nextBookmarked = !existing?.bookmarked;
+      try {
+        await historyPort.bookmarkBeat(targetId, nextBookmarked, signal);
+        return ok(targetId, nextBookmarked);
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+
+    async addBeatNote(input, { historyPort, signal, data, ok, fail }) {
+      const targetId = input.beatId ?? data.timelineBeatIds[data.playheadIndex] ?? null;
+      const trimmed = input.text.trim();
+      if (!targetId || !trimmed || !historyPort.addBeatNote) return ok();
+      try {
+        await historyPort.addBeatNote(
+          {
+            beatId: targetId,
+            text: trimmed,
+            sourceId: input.sourceId,
+            path: input.path ?? data.canvasPath,
+          },
+          signal,
+        );
+        return ok();
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+
+    async createTake(input, { historyPort, signal, ok, fail }) {
+      if (!historyPort.createTake) return fail('No active session.');
+      try {
+        const res = await historyPort.createTake(
+          input.refName,
+          input.fromBeatId ?? undefined,
+          signal,
+        );
+        return ok(res.refName, res.refs);
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : 'Failed to create take.');
+      }
+    },
+
+    async deleteTake(input, { historyPort, signal, ok, fail }) {
+      if (!historyPort.deleteTake || input.refName === 'main') return fail('Cannot delete main take.');
+      try {
+        const res = await historyPort.deleteTake(input.refName, signal);
+        return ok(input.refName, res.refs);
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : 'Failed to delete take.');
+      }
+    },
+
+    async seedTakes(_input, { historyPort, signal, ok, fail }) {
+      if (!historyPort.seedTakes) return ok([], {});
+      try {
+        const res = await historyPort.seedTakes(signal);
+        return ok(res.takes, res.refs);
+      } catch {
+        return fail();
       }
     },
   },

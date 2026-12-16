@@ -1435,7 +1435,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           event.type === 'ui/previewToggled' ||
           event.type === 'ui/playToggled' ||
           event.type === 'ui/doodleStrokeCommitted' ||
-          event.type === 'ui/doodleStrokeErased' ||
+          event.type === 'ui/doodleUndoRequested' ||
+          event.type === 'ui/doodleClearRequested' ||
           event.type === 'session/doodleCleared' ||
           event.type === 'ui/pinSelected'
         ) {

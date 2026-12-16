@@ -131,7 +131,6 @@ export function useHistoryReel(deps: {
   const depsRef = useRef(deps);
   depsRef.current = deps;
 
-  const [activeTakes, setActiveTakes] = useState<ActiveHistoryTakeSummary[]>([]);
   const renderedTapeIndexRef = useRef<number | null>(null);
   const beatPayloadCacheRef = useRef<
     Map<string, { payload: unknown; mountedArtifacts?: Record<string, CompiledMountArtifact> }>
@@ -411,6 +410,55 @@ export function useHistoryReel(deps: {
         await hydrateLiveCommitted(opts.canvasPath, signal);
         depsRef.current.onNotice?.('info', `${label} · 1× Undo`);
       },
+
+      async bookmarkBeat(beatId, bookmarked, signal) {
+        const client = depsRef.current.sessionClient;
+        if (!client || signal.aborted) return;
+        await client.bookmarkHistoryBeat(beatId, bookmarked);
+      },
+
+      async addBeatNote(req, signal) {
+        const client = depsRef.current.sessionClient;
+        if (!client || signal.aborted) return;
+        await client.addHistoryBeatNote(req.beatId, req.text, {
+          sourceId: req.sourceId,
+          path: req.path,
+        });
+      },
+
+      async createTake(refName, fromBeatId, signal) {
+        const client = depsRef.current.sessionClient;
+        if (!client || signal.aborted) throw new Error('No active session.');
+        const created = await client.createHistoryTake(refName, fromBeatId);
+        if (!signal.aborted) {
+          depsRef.current.onNotice?.('info', `Created take "${created.refName}".`);
+        }
+        return { refName: created.refName, refs: created.refs };
+      },
+
+      async deleteTake(refName, signal) {
+        const client = depsRef.current.sessionClient;
+        if (!client || signal.aborted) throw new Error('No active session.');
+        const res = await client.deleteHistoryTake(refName);
+        if (!signal.aborted) {
+          depsRef.current.onNotice?.('info', `Deleted take "${refName}".`);
+        }
+        return { refs: res.refs };
+      },
+
+      async seedTakes(signal) {
+        const client = depsRef.current.sessionClient;
+        if (!client || signal.aborted) return { takes: [], refs: {} };
+        const dag = await client.getHistoryBeats();
+        const byId = new Map(dag.beats.map((b) => [b.id, b]));
+        const takes: ActiveHistoryTakeSummary[] = Object.entries(dag.refs)
+          .filter(([name]) => name !== 'main')
+          .map(([refName, beatId]) => {
+            const b = byId.get(beatId);
+            return { refName, beatId, label: b?.label, author: b?.author };
+          });
+        return { takes, refs: dag.refs };
+      },
     };
 
     return createHistoryReelContext({
@@ -418,7 +466,13 @@ export function useHistoryReel(deps: {
       io: historyReelIo,
       ports: { historyPort },
       group,
-      enforceProperties: false,
+      enforceProperties:
+        typeof process === 'undefined' || process.env?.NODE_ENV !== 'production',
+      onEvent(ev) {
+        if (ev.type === 'bookmarkBeat.fail' || ev.type === 'createTake.fail' || ev.type === 'deleteTake.fail') {
+          depsRef.current.onNotice?.('error', ev.msg);
+        }
+      },
     });
   };
 
@@ -442,35 +496,18 @@ export function useHistoryReel(deps: {
 
   const ctx = ctxRef.current;
   const state = machineHooks.useMachineView(ctx, 'state');
+  const activeTakes = machineHooks.useMachineView(ctx, 'activeTakes');
 
   const isActiveRef = useRef<boolean>(false);
   isActiveRef.current = state.active;
 
-  // Seed active Takes badge on session mount so pre-existing AI Takes appear immediately in Top Bar.
+  // Seed active Takes badge on session mount via `historyReel.machine` (`seedTakes` latest-fenced effect).
   useEffect(() => {
-    const client = deps.sessionClient;
-    if (!client) {
-      setActiveTakes([]);
+    if (!deps.sessionClient) {
+      ctxRef.current?.in.activeTakesSynced({ takes: [], refs: {} });
       return;
     }
-    let cancelled = false;
-    void client
-      .getHistoryBeats()
-      .then((dag) => {
-        if (cancelled) return;
-        const byId = new Map(dag.beats.map((b) => [b.id, b]));
-        const takes: ActiveHistoryTakeSummary[] = Object.entries(dag.refs)
-          .filter(([name]) => name !== 'main')
-          .map(([refName, beatId]) => {
-            const b = byId.get(beatId);
-            return { refName, beatId, label: b?.label, author: b?.author };
-          });
-        setActiveTakes(takes);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    ctxRef.current?.in.seedTakesRequested();
   }, [deps.sessionClient]);
 
   const enterHistoryMode = useCallback(
@@ -534,19 +571,7 @@ export function useHistoryReel(deps: {
   }, []);
 
   const toggleBookmark = useCallback(async (beatIdOverride?: string) => {
-    const client = depsRef.current.sessionClient;
-    const cur = ctxRef.current?.views.state();
-    if (!client || !cur) return;
-    const targetId = beatIdOverride ?? cur.timelineBeatIds[cur.playheadIndex] ?? null;
-    if (!targetId) return;
-    const existing = cur.beats.find((b) => b.id === targetId);
-    const nextBookmarked = !existing?.bookmarked;
-    try {
-      await client.bookmarkHistoryBeat(targetId, nextBookmarked);
-      ctxRef.current?.in.beatBookmarkToggled({ beatId: targetId, bookmarked: nextBookmarked });
-    } catch (err) {
-      depsRef.current.onNotice?.('error', err instanceof Error ? err.message : String(err));
-    }
+    ctxRef.current?.in.bookmarkRequested({ beatId: beatIdOverride ?? null });
   }, []);
 
   const prepareCommit = useCallback(
@@ -586,26 +611,19 @@ export function useHistoryReel(deps: {
       text: string,
       opts?: { beatId?: string; sourceId?: string | null; path?: string | null },
     ) => {
-      const client = depsRef.current.sessionClient;
-      const cur = ctxRef.current?.views.state();
-      const targetId = opts?.beatId ?? cur?.timelineBeatIds[cur.playheadIndex] ?? null;
-      if (!client || !targetId || !text.trim()) return;
-      try {
-        await client.addHistoryBeatNote(targetId, text.trim(), {
-          sourceId: opts?.sourceId ?? null,
-          path: opts?.path ?? cur?.canvasPath ?? null,
-        });
-      } catch {
-        // Non-fatal: Room pin still persists the comment
-      }
+      ctxRef.current?.in.beatNoteRequested({
+        text,
+        beatId: opts?.beatId ?? null,
+        sourceId: opts?.sourceId ?? null,
+        path: opts?.path ?? null,
+      });
     },
     [],
   );
 
   const syncActiveTakes = useCallback(
     (takes: ActiveHistoryTakeSummary[], refs: Record<string, string>) => {
-      setActiveTakes(takes);
-      ctxRef.current?.in.refsUpdated({ refs, activeRef: null });
+      ctxRef.current?.in.activeTakesSynced({ takes, refs });
     },
     [],
   );
@@ -615,48 +633,11 @@ export function useHistoryReel(deps: {
   }, []);
 
   const createTake = useCallback(async (refName: string, fromBeatId?: string) => {
-    const client = depsRef.current.sessionClient;
-    if (!client) return;
-    try {
-      const created = await client.createHistoryTake(refName, fromBeatId);
-      const beats = ctxRef.current?.views.state().beats ?? [];
-      const byId = new Map(beats.map((b) => [b.id, b]));
-      const nextTakes: ActiveHistoryTakeSummary[] = Object.entries(created.refs)
-        .filter(([name]) => name !== 'main')
-        .map(([r, beatId]) => {
-          const b = byId.get(beatId);
-          return { refName: r, beatId, label: b?.label, author: b?.author };
-        });
-      setActiveTakes(nextTakes);
-      ctxRef.current?.in.refsUpdated({ refs: created.refs, activeRef: created.refName });
-      depsRef.current.onNotice?.('info', `Created take "${created.refName}".`);
-    } catch (err) {
-      depsRef.current.onNotice?.('error', err instanceof Error ? err.message : 'Failed to create take.');
-    }
+    ctxRef.current?.in.takeCreateRequested({ refName, fromBeatId: fromBeatId ?? null });
   }, []);
 
   const deleteTake = useCallback(async (refName: string) => {
-    const client = depsRef.current.sessionClient;
-    if (!client || refName === 'main') return;
-    try {
-      const res = await client.deleteHistoryTake(refName);
-      const cur = ctxRef.current?.views.state();
-      const byId = new Map((cur?.beats ?? []).map((b) => [b.id, b]));
-      const nextTakes: ActiveHistoryTakeSummary[] = Object.entries(res.refs)
-        .filter(([name]) => name !== 'main')
-        .map(([r, beatId]) => {
-          const b = byId.get(beatId);
-          return { refName: r, beatId, label: b?.label, author: b?.author };
-        });
-      setActiveTakes(nextTakes);
-      ctxRef.current?.in.refsUpdated({
-        refs: res.refs,
-        activeRef: cur?.activeRef === refName ? 'main' : null,
-      });
-      depsRef.current.onNotice?.('info', `Deleted take "${refName}".`);
-    } catch (err) {
-      depsRef.current.onNotice?.('error', err instanceof Error ? err.message : 'Failed to delete take.');
-    }
+    ctxRef.current?.in.takeDeleteRequested({ refName });
   }, []);
 
   const beatById = useMemo(() => {
@@ -748,7 +729,7 @@ export function useHistoryReel(deps: {
     state,
     actions,
     activeBeat,
-    activeTakes,
+    activeTakes: [...activeTakes],
     timelineBeats,
     beatMagnitudes,
     galleryCards,

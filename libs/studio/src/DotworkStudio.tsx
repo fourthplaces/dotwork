@@ -35,7 +35,6 @@ import {
   createLiveCssOverlayController,
   type LiveCssOverlayController,
 } from './session/pcSelfHostHmr.ts';
-import { buildFilmstripTimes } from './session/motionChoreography.ts';
 import {
   bindStudioKeymap,
   createStudioCommandRegistry,
@@ -1297,39 +1296,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
 
     const handleCaptureFilmstrip = useCallback(() => {
-      const host = hostRef.current;
-      if (!host) return;
-      const times = buildFilmstripTimes(2.4, 6);
-      const reqId = `filmstrip-${Date.now()}`;
+      if (!hostRef.current) return;
       machine.dispatch({ type: 'ui/filmstripCaptureStarted' });
-      const timer = setTimeout(() => {
-        unsub();
-        machine.dispatch({
-          type: 'session/filmstripCaptured',
-          frames: machine.getState().session.filmstripFrames,
-        });
-      }, 6000);
-      const unsub = host.subscribe((fact) => {
-        if (fact.kind === 'framesCaptured' && fact.requestId === reqId) {
-          clearTimeout(timer);
-          unsub();
-          machine.dispatch({
-            type: 'session/filmstripCaptured',
-            frames: fact.frames.map((url, idx) => ({
-              time: times[idx] ?? idx * 0.4,
-              url,
-            })),
-          });
-        } else if (fact.kind === 'exportFailed' && fact.requestId === reqId) {
-          clearTimeout(timer);
-          unsub();
-          machine.dispatch({
-            type: 'session/filmstripCaptured',
-            frames: machine.getState().session.filmstripFrames,
-          });
-        }
-      });
-      host.send({ kind: 'captureFrames', requestId: reqId, times });
     }, [machine]);
 
     const handleScrubFilmstripTime = useCallback((timeSecs: number) => {

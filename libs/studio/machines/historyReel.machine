@@ -13,6 +13,12 @@ context historyReel (layer: domain, reaches: [historyPort]) {
   in preparedDismissed
   in applyRequested(allowWarnings: bool)
   in refsUpdated(refs: Map<string, string>, activeRef: string?)
+  in activeTakesSynced(takes: ActiveHistoryTakeSummary[], refs: Map<string, string>)
+  in seedTakesRequested
+  in bookmarkRequested(beatId: string?)
+  in beatNoteRequested(text: string, beatId: string?, sourceId: string?, path: string?)
+  in takeCreateRequested(refName: string, fromBeatId: string?)
+  in takeDeleteRequested(refName: string)
   in beatBookmarkToggled(beatId: string, bookmarked: bool)
   in errorReported(msg: string)
 
@@ -21,6 +27,7 @@ context historyReel (layer: domain, reaches: [historyPort]) {
       canvasPath: string? = null
       beats: HistoryBeat[] = []
       refs: Map<string, string> = {}
+      activeTakes: ActiveHistoryTakeSummary[] = []
       activeRef: string = "main"
       liveBeatId: string? = null
       timelineBeatIds: string[] = []
@@ -43,7 +50,17 @@ context historyReel (layer: domain, reaches: [historyPort]) {
     on blinkToggled
     on prepareStrategySet set { prepareStrategy: ev.strategy }
     on refsUpdated
+    on activeTakesSynced
+    on seedTakes.ok
+    on seedTakes.fail -> stay
     on beatBookmarkToggled
+    on bookmarkBeat.ok
+    on bookmarkBeat.fail set { error: ev.msg }
+    on addBeatNote.ok | addBeatNote.fail -> stay
+    on createTake.ok
+    on createTake.fail set { error: ev.msg }
+    on deleteTake.ok
+    on deleteTake.fail set { error: ev.msg }
     on errorReported set { error: ev.msg }
 
     states initial inactive {
@@ -218,6 +235,37 @@ context historyReel (layer: domain, reaches: [historyPort]) {
     fail (msg: string)
   }
 
+  effect bookmarkBeat (concurrency: queue_by beatId, uses: [historyPort]) {
+    on bookmarkRequested
+    ok (beatId: string, bookmarked: bool)
+    fail (msg: string)
+  }
+
+  effect addBeatNote (concurrency: queue_by beatId, uses: [historyPort]) {
+    on beatNoteRequested
+    ok ()
+    fail (msg: string)
+  }
+
+  effect createTake (concurrency: queue_by refName, uses: [historyPort]) {
+    on takeCreateRequested
+    ok (refName: string, refs: Map<string, string>)
+    fail (msg: string)
+  }
+
+  effect deleteTake (concurrency: queue_by refName, uses: [historyPort]) {
+    on takeDeleteRequested
+    ok (refName: string, refs: Map<string, string>)
+    fail (msg: string)
+  }
+
+  effect seedTakes (concurrency: latest, uses: [historyPort]) {
+    on seedTakesRequested
+    ok (takes: ActiveHistoryTakeSummary[], refs: Map<string, string>)
+    fail ()
+  }
+
   pub view state: HistoryReelState reads reel
   pub view isActive: bool reads reel
+  pub view activeTakes: ActiveHistoryTakeSummary[] reads reel
 }

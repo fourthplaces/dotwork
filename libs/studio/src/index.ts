@@ -38,6 +38,14 @@ export {
   type MachineGroup,
 } from './machines/runtime.ts';
 export { createMachineReactHooks } from './machines/react.ts';
+export {
+  createWebLaunchContext,
+  type WebLaunchContextHandle,
+  type WebLaunchUiView,
+  type WebSessionPayload,
+} from './machines/contexts/webLaunch.gen.ts';
+export { webLaunchPure } from './machines/contexts/webLaunch.pure.ts';
+export { webLaunchIo, type WebLaunchHostPort } from './machines/contexts/webLaunch.io.ts';
 
 export { DotworkSessionClient } from './session/client.ts';
 export {

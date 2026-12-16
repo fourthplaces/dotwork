@@ -42,6 +42,7 @@ export interface EmbedSessionHostPort {
     readonly followPrincipalId: string | null;
     readonly hasFollow: boolean;
   }): void;
+  engage?: () => () => void;
 }
 
 export interface TypedEmbedSessionPorts extends EmbedSessionPorts {
@@ -111,20 +112,26 @@ export const embedSessionIo = defineEmbedSessionIo<TypedEmbedSessionPorts>({
 
     async flushHostHandoff(_input, ctx) {
       try {
-        const resolved = ctx.data.resolved;
+        const sdata = ctx.data.session;
+        const resolved = sdata.resolved;
         if (!resolved) return ctx.ok();
-        if (ctx.data.pendingFocusUri !== null || ctx.data.hasPendingFollow) {
+        if (sdata.pendingFocusUri !== null || sdata.hasPendingFollow) {
           ctx.embedHost.flushHostHandoff({
             sessionId: resolved.sessionId,
-            focusUri: ctx.data.pendingFocusUri,
-            followPrincipalId: ctx.data.pendingFollowPrincipalId,
-            hasFollow: ctx.data.hasPendingFollow,
+            focusUri: sdata.pendingFocusUri,
+            followPrincipalId: sdata.pendingFollowPrincipalId,
+            hasFollow: sdata.hasPendingFollow,
           });
         }
         return ctx.ok();
       } catch (err) {
         return ctx.fail(err instanceof Error ? err.message : String(err));
       }
+    },
+  },
+  resources: {
+    engagementPort(_item, ctx) {
+      return ctx.embedHost.engage?.() ?? (() => {});
     },
   },
 });

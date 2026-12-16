@@ -2,7 +2,7 @@
 // Mounts `<DotworkStudio />` directly against `dotwork-server` (`/api/dotwork/projects` +
 // `/api/dotwork/sessions` + `/ws`) with zero legacy board/WasmRenderStudio wiring.
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@dotwork/ui/styles.css';
 import {
@@ -21,10 +21,15 @@ import {
 import {
   createBrushworkProject,
   createHtmlProject,
+  createMachineGroup,
+  createMachineReactHooks,
   createRenderProject,
   createTargetProject,
+  createWebLaunchContext,
   DotworkStudio,
   loadCustomEnginePlugin,
+  webLaunchIo,
+  webLaunchPure,
   type StudioProject,
 } from '@dotwork/studio';
 
@@ -337,21 +342,70 @@ function resolveWebWindowIdentity(): { windowId: string | null; windowBound: boo
   }
 }
 
+const { useMachineView } = createMachineReactHooks(useSyncExternalStore);
+
 function WebStudioApp(): React.ReactElement {
-  const [active, setActive] = useState<ActiveSession | null>(null);
-  const [windowIdentity] = useState(resolveWebWindowIdentity);
+  const windowIdentity = useMemo(resolveWebWindowIdentity, []);
+  const ownedRef = useRef<{
+    ctx: ReturnType<typeof createWebLaunchContext>;
+    group: ReturnType<typeof createMachineGroup>;
+  } | null>(null);
+  if (!ownedRef.current || ownedRef.current.ctx.inspect().disposed) {
+    const group = createMachineGroup();
+    const ctx = createWebLaunchContext({
+      pure: webLaunchPure,
+      io: webLaunchIo,
+      ports: {
+        launchHost: {
+          async resolveSession() {
+            const res = await resolveInitialSession();
+            return {
+              project: res.project,
+              sessionId: res.sessionId ?? null,
+              endpoint: res.endpoint ?? null,
+              enginePlugins: res.enginePlugins ?? [],
+            };
+          },
+        },
+      },
+      group,
+      enforceProperties:
+        typeof process === 'undefined' || process.env?.NODE_ENV !== 'production',
+    });
+    ownedRef.current = { ctx, group };
+  }
 
   useEffect(() => {
-    let cancelled = false;
-    void resolveInitialSession().then((res) => {
-      if (!cancelled) setActive(res);
-    });
+    const owned = ownedRef.current;
     return () => {
-      cancelled = true;
+      if (ownedRef.current === owned) ownedRef.current = null;
+      owned?.group.dispose();
     };
   }, []);
 
-  if (!active) {
+  const ui = useMachineView(ownedRef.current.ctx, 'ui');
+
+  if (ui.phase === 'failed') {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 12,
+          height: '100vh',
+        }}
+      >
+        <div>{ui.error ?? 'Failed to load Dotwork Studio.'}</div>
+        <button type="button" onClick={() => ownedRef.current?.ctx.in.retryRequested()}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (ui.phase !== 'ready' || !ui.session) {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh' }}>
         Loading Dotwork Studio…
@@ -362,12 +416,12 @@ function WebStudioApp(): React.ReactElement {
   return (
     <div style={{ display: 'flex', height: '100vh', width: '100vw' }}>
       <DotworkStudio
-        project={active.project}
-        sessionId={active.sessionId}
-        endpoint={active.endpoint}
+        project={ui.session.project}
+        sessionId={ui.session.sessionId ?? undefined}
+        endpoint={ui.session.endpoint ?? undefined}
         windowId={windowIdentity.windowId}
         windowBound={windowIdentity.windowBound}
-        enginePlugins={active.enginePlugins}
+        enginePlugins={[...ui.session.enginePlugins]}
         initialRightTab="design"
       />
     </div>

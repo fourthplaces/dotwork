@@ -12,6 +12,8 @@ import {
 } from '../src/machines/contexts/historyReel.gen.ts';
 import { historyReelIo } from '../src/machines/contexts/historyReel.io.ts';
 import { historyReelPure } from '../src/machines/contexts/historyReel.pure.ts';
+import { WebLaunchSpec } from '../src/machines/contexts/webLaunch.gen.ts';
+import { webLaunchPure } from '../src/machines/contexts/webLaunch.pure.ts';
 import { CatalogSpec } from '../src/machines/contexts/catalog.gen.ts';
 import { catalogPure } from '../src/machines/contexts/catalog.pure.ts';
 import { PipelineSpec } from '../src/machines/contexts/pipeline.gen.ts';
@@ -341,8 +343,8 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     );
 
     const reelReport = await autoVerifyContext(HistoryReelSpec, historyReelPure, {
-      steps: 6000,
-      seed: 888,
+      steps: 10000,
+      seed: 891,
       requiredStates: [
         'reel.inactive',
         'reel.loading',
@@ -356,6 +358,17 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.ok(
       reelReport.propertyMutationCatches[
         'inactive clears tape and prepared, playing implies timeline has beats, and playheadIndex stays bounded'
+      ] >= 1,
+    );
+
+    const webLaunchReport = await autoVerifyContext(WebLaunchSpec, webLaunchPure, {
+      steps: 1000,
+      seed: 901,
+      requiredStates: ['boot.loading', 'boot.ready', 'boot.failed'],
+    });
+    assert.ok(
+      webLaunchReport.propertyMutationCatches[
+        'ready always holds a resolved session and failed always carries an error'
       ] >= 1,
     );
   });
@@ -880,7 +893,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       bookId: 'proj-a',
       sceneIndex: 0,
       defaultLook: 'brushed',
-      pipeline: [],
+      pipeline: { canvas: true },
       engine: 'render-module' as const,
     };
     const projB = {
@@ -890,7 +903,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       bookId: 'proj-b',
       sceneIndex: 0,
       defaultLook: 'brushed',
-      pipeline: [],
+      pipeline: { canvas: true },
       engine: 'render-module' as const,
     };
     rt.dispatch({ type: 'ui/appOpened', projectId: 'proj-a', projects: [projA, projB] });
@@ -988,7 +1001,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       bookId: 'proj-a',
       sceneIndex: 0,
       defaultLook: 'brushed',
-      pipeline: [],
+      pipeline: { canvas: true },
       engine: 'render-module' as const,
     };
     const projB = {
@@ -998,7 +1011,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       bookId: 'proj-b',
       sceneIndex: 0,
       defaultLook: 'brushed',
-      pipeline: [],
+      pipeline: { canvas: true },
       engine: 'render-module' as const,
     };
     rt.dispatch({ type: 'ui/appOpened', projectId: 'proj-a', projects: [projA, projB] });
@@ -1101,7 +1114,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
           bookId: 'builtin-1',
           sceneIndex: 0,
           defaultLook: 'brushed',
-          pipeline: [],
+          pipeline: { canvas: true },
         },
       ],
     });

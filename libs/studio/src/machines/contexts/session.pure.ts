@@ -517,6 +517,18 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       },
     },
   },
+  filmstrip: {
+    properties: {
+      'filmstripCleared always clears frames and returns filmstrip to idle'(
+        _before,
+        after: SessionSnapshot,
+        ev,
+      ) {
+        if (ev.type !== 'filmstripCleared') return true;
+        return after.filmstrip.state === 'idle' && after.filmstripData.frames.length === 0;
+      },
+    },
+  },
   views: {
     pcTreeKeys(st: SessionStreamsState, data: SessionStreamsData) {
       if (st.state !== 'active') return [];
@@ -565,8 +577,8 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         liveAgentSteps: c.liveAgentSteps,
         activeSwarm: c.activeSwarm,
         pendingArtboards: c.pendingArtboards,
-        filmstripFrames: c.filmstripFrames,
-        filmstripLoading: c.filmstripLoading,
+        filmstripFrames: reads.filmstrip.data.frames,
+        filmstripLoading: reads.filmstrip.state.state === 'capturing',
         doodleStrokes: c.doodleStrokes,
         doodleMode: c.doodleMode,
         doodleColor: c.doodleColor,
