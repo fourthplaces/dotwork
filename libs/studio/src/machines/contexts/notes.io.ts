@@ -10,6 +10,7 @@ import type {
 } from './types.gen.ts';
 
 export interface RoomHostPort {
+  readonly scheduleDeadline?: (ms: number, onTimeout: () => void) => () => void;
   readonly subscribeRoomLiveViews: (
     onSynced: (threads: ReadonlyArray<RoomThread>, messages: ReadonlyArray<RoomMessage>) => void,
   ) => () => void;
@@ -118,10 +119,12 @@ function errMsg(err: unknown, fallback: string): string {
 }
 
 /**
- * Ensures every unscoped `queue_by`/`latest` room effect has a bounded deadline and honors
- * `ctx.signal` so a never-settling host promise can never wedge a queue key permanently.
+ * Ensures every unscoped `queue_by`/`latest` room effect has a real, clearable deadline
+ * (via `roomHost.scheduleDeadline`, independent of `AbortSignal.timeout`/`AbortSignal.any`)
+ * and honors `ctx.signal` so a never-settling host promise can never wedge a queue key.
  */
 async function withBoundedSignal(
+  roomHost: RoomHostPort,
   run: (signal: AbortSignal) => Promise<void> | void,
   parentSignal: AbortSignal,
   label: string,
@@ -132,15 +135,22 @@ async function withBoundedSignal(
   let timedOut = false; // @wall-allow: scheduler
   const onParentAbort = () => ctl.abort();
   parentSignal.addEventListener('abort', onParentAbort, { once: true });
-  const timeoutSig = AbortSignal.timeout(deadlineMs);
   const onTimeoutAbort = () => {
     timedOut = true;
     ctl.abort();
   };
-  timeoutSig.addEventListener('abort', onTimeoutAbort, { once: true });
+  let cancelDeadline: (() => void) | null = null; // @wall-allow: scheduler
+  let timeoutSig: AbortSignal | null = null; // @wall-allow: scheduler
+  if (typeof roomHost.scheduleDeadline === 'function') {
+    cancelDeadline = roomHost.scheduleDeadline(deadlineMs, onTimeoutAbort);
+  } else if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    timeoutSig = AbortSignal.timeout(deadlineMs);
+    timeoutSig.addEventListener('abort', onTimeoutAbort, { once: true });
+  }
   const cleanup = () => {
     parentSignal.removeEventListener('abort', onParentAbort);
-    timeoutSig.removeEventListener('abort', onTimeoutAbort);
+    cancelDeadline?.();
+    if (timeoutSig) timeoutSig.removeEventListener('abort', onTimeoutAbort);
   };
   try {
     const result = run(ctl.signal);
@@ -181,6 +191,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async sendTypingTrue(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.sendTyping(input.threadId, true, sig),
           ctx.signal,
           'sendTyping',
@@ -194,6 +205,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async sendTypingFalse(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.sendTyping(input.threadId, false, sig),
           ctx.signal,
           'sendTyping',
@@ -207,6 +219,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async createThread(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.createThread(input, sig),
           ctx.signal,
           'createThread',
@@ -219,6 +232,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async postMessage(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.postMessage(input, sig),
           ctx.signal,
           'postMessage',
@@ -231,6 +245,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async resolveThread(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.resolveThread(input, sig),
           ctx.signal,
           'resolveThread',
@@ -243,6 +258,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async cancelThread(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.cancelThread(input.threadId, sig),
           ctx.signal,
           'cancelThread',
@@ -255,6 +271,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async revertTx(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.revertTx(input, sig),
           ctx.signal,
           'revertTx',
@@ -267,6 +284,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async answerPrompt(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) =>
             ctx.roomHost.answerPrompt(
               {
@@ -289,6 +307,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async selectGallery(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.selectGallery(input, sig),
           ctx.signal,
           'selectGallery',
@@ -301,6 +320,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async reactEntry(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.reactEntry(input, sig),
           ctx.signal,
           'reactEntry',
@@ -313,6 +333,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async markRead(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.markRead(input, sig),
           ctx.signal,
           'markRead',
@@ -325,6 +346,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async uploadFile(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.uploadFile(input, sig),
           ctx.signal,
           'uploadFile',
@@ -338,6 +360,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async publishLiveStroke(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.publishLiveStroke(input.stroke, sig),
           ctx.signal,
           'publishLiveStroke',
@@ -351,6 +374,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async commitDoodleStroke(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.commitDoodleStroke(input, sig),
           ctx.signal,
           'commitDoodleStroke',
@@ -363,6 +387,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async eraseDoodleStroke(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.eraseDoodleStroke(input.strokeId, sig),
           ctx.signal,
           'eraseDoodleStroke',
@@ -375,6 +400,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     async clearDoodle(input, ctx) {
       try {
         await withBoundedSignal(
+          ctx.roomHost,
           (sig) => ctx.roomHost.clearDoodle(input.docPath, sig),
           ctx.signal,
           'clearDoodle',

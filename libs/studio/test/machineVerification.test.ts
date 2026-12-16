@@ -1345,5 +1345,67 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.equal(capturedSignals[0]!.aborted, false);
     rt.dispose();
     assert.equal(capturedSignals[0]!.aborted, true, 'disposing runtime must abort Notes AbortSignal');
+
+    // 5. Real clearable deadline works even when AbortSignal.timeout & AbortSignal.any are unavailable,
+    //    aborts the hung callback's signal, and unblocks the queue_by key for the next call!
+    const savedTimeout = AbortSignal.timeout;
+    const savedAny = (AbortSignal as { any?: typeof AbortSignal.any }).any;
+    try {
+      Object.defineProperty(AbortSignal, 'timeout', { value: undefined, configurable: true, writable: true });
+      Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+
+      const { createNotesHostPort } = await import('../src/domains/notes/hostPort.ts');
+      const { createMachineGroup } = await import('../src/machines/runtime.ts');
+      const threadCalls: Array<{ id: string; signal?: AbortSignal }> = [];
+      let clearedCount = 0;
+      const roomHost = createNotesHostPort({
+        scheduleDeadline(_ms, onTimeout) {
+          // Use a short 25ms real timer to verify real deadline expiry & cleanup
+          const t = setTimeout(onTimeout, 25);
+          return () => {
+            clearedCount += 1;
+            clearTimeout(t);
+          };
+        },
+        onRoomCreateThread: async (req, signal) => {
+          threadCalls.push({ id: req.id, signal });
+          if (threadCalls.length === 1) {
+            // Never resolves — MUST be aborted by the 25ms deadline!
+            await new Promise<void>(() => {});
+          }
+        },
+      });
+      const notesGroup = createMachineGroup();
+      const notesCtx = createNotesContext({
+        pure: notesPure,
+        io: notesIo,
+        kernels: { notesKernel: studioNotesKernel },
+        ports: { roomHost },
+        group: notesGroup,
+        enforceProperties: true,
+      });
+      notesCtx.in.threadCreateRequested({
+        id: 't-hung',
+        anchor: null,
+        text: 'First (hangs)',
+        messageId: 'm-1',
+      });
+      // Queue a second call on the same queue_by key while the first is hung
+      notesCtx.in.threadCreateRequested({
+        id: 't-hung',
+        anchor: null,
+        text: 'Second (runs after deadline)',
+        messageId: 'm-2',
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(threadCalls.length, 2, 'deadline expiry must unblock queue_by for the second call');
+      assert.equal(threadCalls[0]!.signal?.aborted, true, 'first hung call signal must be aborted on deadline');
+      assert.equal(threadCalls[1]!.signal?.aborted, false, 'second call must complete cleanly before deadline');
+      assert.ok(clearedCount >= 2, 'both deadline timers must be cleared in finally');
+      notesCtx.dispose();
+    } finally {
+      Object.defineProperty(AbortSignal, 'timeout', { value: savedTimeout, configurable: true, writable: true });
+      Object.defineProperty(AbortSignal, 'any', { value: savedAny, configurable: true, writable: true });
+    }
   });
 });
