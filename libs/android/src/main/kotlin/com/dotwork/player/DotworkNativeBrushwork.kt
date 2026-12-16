@@ -76,6 +76,18 @@ class DotworkNativeBrushwork(
 
         @JvmStatic
         private external fun nativeCopyParams(handle: Long, outParams: FloatArray): Int
+
+        @JvmStatic
+        private external fun nativeSetRoleOverride(handle: Long, role: String, hexOrNull: String?): Boolean
+
+        @JvmStatic
+        private external fun nativeClearRoleOverrides(handle: Long)
+
+        @JvmStatic
+        private external fun nativeApplyPreviewPatchJson(handle: Long, jsonBytes: ByteArray): Boolean
+
+        @JvmStatic
+        private external fun nativeClearPreviewPatch(handle: Long)
     }
 
     private var handle: Long
@@ -125,6 +137,30 @@ class DotworkNativeBrushwork(
         if (h != 0L) {
             nativeSetPointer(h, xNorm, yNorm, active, down)
         }
+    }
+
+    @Synchronized
+    fun setRoleOverride(role: String, hex: String?): Boolean {
+        val h = handle
+        return if (h != 0L) nativeSetRoleOverride(h, role, hex) else false
+    }
+
+    @Synchronized
+    fun clearRoleOverrides() {
+        val h = handle
+        if (h != 0L) nativeClearRoleOverrides(h)
+    }
+
+    @Synchronized
+    fun applyPreviewPatchJson(jsonBytes: ByteArray): Boolean {
+        val h = handle
+        return if (h != 0L && jsonBytes.isNotEmpty()) nativeApplyPreviewPatchJson(h, jsonBytes) else false
+    }
+
+    @Synchronized
+    fun clearPreviewPatch() {
+        val h = handle
+        if (h != 0L) nativeClearPreviewPatch(h)
     }
 
     /**

@@ -820,3 +820,85 @@ Java_com_dotwork_player_DotworkNativeBrushwork_nativeCopyParams(
     (*env)->SetFloatArrayRegion(env, out_params, 0, (jsize)float_count, src);
     return (jint)float_count;
 }
+
+JNIEXPORT jboolean JNICALL
+Java_com_dotwork_player_DotworkNativeBrushwork_nativeSetRoleOverride(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle_raw,
+    jstring role_j,
+    jstring hex_or_null
+) {
+    (void)clazz;
+    DotworkBrushworkHandle *handle = brushwork_from_jlong(handle_raw);
+    if (handle == NULL || role_j == NULL) {
+        return JNI_FALSE;
+    }
+    const char *role_c = (*env)->GetStringUTFChars(env, role_j, NULL);
+    if (role_c == NULL) {
+        return JNI_FALSE;
+    }
+    const char *hex_c = NULL;
+    if (hex_or_null != NULL) {
+        hex_c = (*env)->GetStringUTFChars(env, hex_or_null, NULL);
+    }
+    bool ok = dotwork_brushwork_set_role_override(handle, role_c, hex_c);
+    if (hex_c != NULL) {
+        (*env)->ReleaseStringUTFChars(env, hex_or_null, hex_c);
+    }
+    (*env)->ReleaseStringUTFChars(env, role_j, role_c);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_dotwork_player_DotworkNativeBrushwork_nativeClearRoleOverrides(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle_raw
+) {
+    (void)env;
+    (void)clazz;
+    DotworkBrushworkHandle *handle = brushwork_from_jlong(handle_raw);
+    if (handle != NULL) {
+        dotwork_brushwork_clear_role_overrides(handle);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_dotwork_player_DotworkNativeBrushwork_nativeApplyPreviewPatchJson(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle_raw,
+    jbyteArray json_bytes
+) {
+    (void)clazz;
+    DotworkBrushworkHandle *handle = brushwork_from_jlong(handle_raw);
+    if (handle == NULL || json_bytes == NULL) {
+        return JNI_FALSE;
+    }
+    jsize len = (*env)->GetArrayLength(env, json_bytes);
+    if (len <= 0) {
+        return JNI_FALSE;
+    }
+    jbyte *buf = (*env)->GetByteArrayElements(env, json_bytes, NULL);
+    if (buf == NULL) {
+        return JNI_FALSE;
+    }
+    bool ok = dotwork_brushwork_apply_preview_patch_json(handle, (const uint8_t *)buf, (size_t)len);
+    (*env)->ReleaseByteArrayElements(env, json_bytes, buf, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_dotwork_player_DotworkNativeBrushwork_nativeClearPreviewPatch(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle_raw
+) {
+    (void)env;
+    (void)clazz;
+    DotworkBrushworkHandle *handle = brushwork_from_jlong(handle_raw);
+    if (handle != NULL) {
+        dotwork_brushwork_clear_preview_patch(handle);
+    }
+}

@@ -2,6 +2,7 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 
 use dotwork_player_ffi::cabi::{
+    dotwork_brushwork_apply_preview_patch_json, dotwork_brushwork_clear_preview_patch,
     dotwork_brushwork_clear_role_overrides, dotwork_brushwork_create_from_json,
     dotwork_brushwork_destroy, dotwork_brushwork_instance_stride_bytes,
     dotwork_brushwork_instances_ptr, dotwork_brushwork_params_f32_count,
@@ -137,6 +138,27 @@ fn brushwork_cabi_roundtrips_instances_and_params_from_single_source_rust_engine
         assert!(!dotwork_brushwork_set_role_override(ptr::null_mut(), role_c.as_ptr(), hex_c.as_ptr()));
         dotwork_brushwork_clear_role_overrides(handle);
         dotwork_brushwork_clear_role_overrides(ptr::null_mut());
+
+        // Exercise transactional preview patch JSON C-ABI (look override + invalid rejection + clear).
+        let valid_patch = br#"{"replace":false,"look":{"glow":0.85}}"#;
+        assert!(dotwork_brushwork_apply_preview_patch_json(
+            handle,
+            valid_patch.as_ptr(),
+            valid_patch.len()
+        ));
+        let invalid_patch = br#"{"unknownKey":true}"#;
+        assert!(!dotwork_brushwork_apply_preview_patch_json(
+            handle,
+            invalid_patch.as_ptr(),
+            invalid_patch.len()
+        ));
+        assert!(!dotwork_brushwork_apply_preview_patch_json(
+            ptr::null_mut(),
+            valid_patch.as_ptr(),
+            valid_patch.len()
+        ));
+        dotwork_brushwork_clear_preview_patch(handle);
+        dotwork_brushwork_clear_preview_patch(ptr::null_mut());
 
         // Verify null-handle safety.
         assert_eq!(dotwork_brushwork_total_dots(ptr::null()), 0);

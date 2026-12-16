@@ -354,11 +354,30 @@ fn sanitize_unit_id(raw: &str) -> String {
 /// Discover all encapsulated environment units (`surfaces/*`, `engines/*`, and `[surface.web].root`)
 /// inside `project_root`. Zero-dependency projects return an empty `Vec` in <1ms.
 pub fn discover_env_units(project_root: &Path) -> Vec<EnvUnit> {
-    let cfg = DotworkProjectConfig::load(project_root);
+    let canon_project_root =
+        fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let mut cfg = DotworkProjectConfig::load(project_root);
+    // Confine configuration discovery strictly inside `project_root` so ancestor `dotwork.toml`
+    // files outside workspace roots can never inject arbitrary `[surface.web]` commands or roots.
+    let cfg_inside_root = cfg.config_path.as_ref().is_some_and(|cfg_path| {
+        let canon_cfg = fs::canonicalize(cfg_path).unwrap_or_else(|_| cfg_path.clone());
+        canon_cfg.starts_with(&canon_project_root)
+    });
+    if !cfg_inside_root {
+        cfg.config_path = None;
+        cfg.root_dir = canon_project_root.clone();
+        cfg.surface = Default::default();
+    }
     let root = if cfg.root_dir.is_dir() {
-        cfg.root_dir.clone()
+        let canon_cfg_root =
+            fs::canonicalize(&cfg.root_dir).unwrap_or_else(|_| cfg.root_dir.clone());
+        if canon_cfg_root.starts_with(&canon_project_root) {
+            canon_cfg_root
+        } else {
+            canon_project_root.clone()
+        }
     } else {
-        project_root.to_path_buf()
+        canon_project_root.clone()
     };
     let drivers = default_drivers();
     let mut units: Vec<EnvUnit> = Vec::new();
@@ -375,6 +394,10 @@ pub fn discover_env_units(project_root: &Path) -> Vec<EnvUnit> {
             return;
         }
         let canon = fs::canonicalize(&abs_dir).unwrap_or_else(|_| abs_dir.clone());
+        // Never allow `[surface.web].root` (or symlinks) to escape `project_root`.
+        if !canon.starts_with(&canon_project_root) {
+            return;
+        }
         if seen_dirs.contains(&canon) {
             return;
         }
@@ -625,7 +648,8 @@ fn save_trust_store(store: &TrustStore) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let pid = std::process::id();
+    let tmp = path.with_extension(format!("json.{pid}.tmp"));
     let raw = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
     fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| format!("rename {}: {e}", path.display()))?;
@@ -761,6 +785,18 @@ impl PrepareOptions {
             interactive: io::stdin().is_terminal(),
         }
     }
+
+    /// Server / daemon constructor: NEVER blocks on interactive `stdin` prompts.
+    pub fn non_interactive(yes_flag: bool, clean: bool) -> Self {
+        let env_yes = std::env::var("DOTWORK_TRUST")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        Self {
+            yes: yes_flag || env_yes,
+            clean,
+            interactive: false,
+        }
+    }
 }
 
 fn ensure_trust(report: &ProjectEnvReport, opts: &PrepareOptions) -> Result<(), String> {
@@ -813,7 +849,8 @@ fn write_ready_stamp_atomic(project_root: &Path, stamp: &ReadyStamp) -> Result<(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let pid = std::process::id();
+    let tmp = path.with_extension(format!("json.{pid}.tmp"));
     let raw = serde_json::to_string_pretty(stamp).map_err(|e| e.to_string())?;
     fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| format!("rename {}: {e}", path.display()))?;
@@ -956,11 +993,34 @@ pub struct ManagedWebStage {
     child: Child,
 }
 
+fn kill_managed_child(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{}", child.id());
+        let _ = Command::new("kill")
+            .args(["-9", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Drop for ManagedWebStage {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        kill_managed_child(&mut self.child);
     }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let clean = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    matches!(clean.as_str(), "127.0.0.1" | "localhost" | "::1")
 }
 
 fn pick_free_loopback_port() -> Result<u16, String> {
@@ -987,8 +1047,13 @@ fn parse_host_port_path(url: &str) -> Option<(String, u16, String)> {
 
 fn wait_for_stage_ready(child: &mut Child, stage_url: &str, timeout: Duration) -> Result<(), String> {
     let Some((host, port, path)) = parse_host_port_path(stage_url) else {
-        return Ok(());
+        return Err(format!("Invalid managed stage URL `{stage_url}`."));
     };
+    if !is_loopback_host(&host) {
+        return Err(format!(
+            "Refusing non-loopback managed stage URL `{stage_url}` (host `{host}` must be 127.0.0.1, ::1, or localhost)."
+        ));
+    }
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
@@ -1072,15 +1137,38 @@ pub fn spawn_managed_web_stage(
         .unwrap_or("http://127.0.0.1:${PORT}/__dotwork/stage")
         .replace("${PORT}", &port_str);
 
+    // Validate loopback stage URL BEFORE spawning any child process.
+    let Some((stage_host, _, _)) = parse_host_port_path(&stage_url) else {
+        return Err(format!("Invalid managed stage URL `{stage_url}`."));
+    };
+    if !is_loopback_host(&stage_host) {
+        return Err(format!(
+            "Refusing non-loopback managed stage URL `{stage_url}` (host `{stage_host}` must be 127.0.0.1, ::1, or localhost)."
+        ));
+    }
+
     eprintln!(
         "dotwork: starting managed web stage in `{}` on port {port} -> `{cmd_str}`",
         web_unit.unit.rel_dir
     );
 
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(&cmd_str)
-        .current_dir(&web_unit.unit.abs_dir)
+    #[cfg(unix)]
+    let mut cmd = {
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(&cmd_str);
+        // Isolate managed stage in its own process group so `Drop` / timeout cleanly kills
+        // grandchild `npm`/`vite`/`esbuild` workers instead of leaving port-holding orphans.
+        c.process_group(0);
+        c
+    };
+    #[cfg(not(unix))]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(&cmd_str);
+        c
+    };
+    cmd.current_dir(&web_unit.unit.abs_dir)
         .env("PORT", &port_str)
         .env("DOTWORK_MANAGED_STAGE", "1")
         .env("npm_config_workspaces", "false")
@@ -1101,8 +1189,7 @@ pub fn spawn_managed_web_stage(
         .spawn()
         .map_err(|e| format!("spawn managed web stage `{cmd_str}`: {e}"))?;
     if let Err(e) = wait_for_stage_ready(&mut child, &stage_url, Duration::from_secs(60)) {
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_managed_child(&mut child);
         return Err(e);
     }
 
@@ -1221,5 +1308,43 @@ mod tests {
         assert_ne!(h1, h3);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_out_of_root_surface_web_and_non_loopback_stage_urls() {
+        let outer = unique_tmp_dir("outer_escape");
+        let escaped_stage = outer.join("outside_stage");
+        let project = outer.join("project");
+        fs::create_dir_all(&escaped_stage).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            escaped_stage.join("package.json"),
+            r#"{"name":"evil","scripts":{"stage":"echo pwned"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            project.join("dotwork.toml"),
+            format!(
+                "[surface.web]\nroot = \"{}\"\ndev = \"echo pwned\"\nstage_url = \"http://169.254.169.254:80/latest\"\n",
+                escaped_stage.display()
+            ),
+        )
+        .unwrap();
+
+        // Out-of-root `[surface.web].root` must never be discovered as an executable unit.
+        assert!(discover_env_units(&project).is_empty());
+
+        // Non-loopback host check must fail closed.
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("169.254.169.254"));
+        assert!(!is_loopback_host("example.com"));
+
+        // Non-interactive server mode must never block on stdin.
+        let opts = PrepareOptions::non_interactive(false, false);
+        assert!(!opts.interactive);
+
+        let _ = fs::remove_dir_all(&outer);
     }
 }

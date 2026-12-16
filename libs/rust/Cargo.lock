@@ -768,6 +768,7 @@ dependencies = [
  "paperclip-native",
  "serde",
  "serde_json",
+ "sha2",
  "zip",
 ]
 

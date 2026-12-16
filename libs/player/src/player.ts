@@ -111,7 +111,7 @@ const ENGINE_LOADERS: Record<string, EngineLoader> = {
   'web-frame': () => import('./engines/web-frame.ts').then((m) => m.createEngine),
 };
 
-const SUPPORTED = ['wgsl', 'brushwork-gpu', 'web-frame'];
+const SUPPORTED = ['wgsl', 'brushwork-gpu', 'brushwork-js', 'web-frame'];
 
 /** Check whether a bundle's `behavior.js` is permitted under the caller's `ScriptTrustPolicy`. */
 export function isBehaviorScriptAllowed(

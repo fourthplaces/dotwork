@@ -248,6 +248,14 @@ bool dotwork_brushwork_set_role_override(
 void dotwork_brushwork_clear_role_overrides(
     DotworkBrushworkHandle *handle
 );
+bool dotwork_brushwork_apply_preview_patch_json(
+    DotworkBrushworkHandle *handle,
+    const uint8_t *json_bytes,
+    size_t json_len
+);
+void dotwork_brushwork_clear_preview_patch(
+    DotworkBrushworkHandle *handle
+);
 
 #ifdef __cplusplus
 }

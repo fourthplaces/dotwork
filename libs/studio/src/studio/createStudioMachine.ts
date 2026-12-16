@@ -376,6 +376,12 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       sessionUndo: async () => {
         if (!sessionClient) return;
+        const queue = refs.pcScrubQueueRef.current;
+        if (queue.timer) {
+          clearTimeout(queue.timer);
+          queue.timer = null;
+        }
+        queue.pending.clear();
         refs.holdTransformCommitterRef.current?.cancelAll();
         refs.hostRef.current?.authoring?.clearPreviewControl?.();
         const res = await sessionClient.undo();
@@ -387,6 +393,12 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       sessionRedo: async () => {
         if (!sessionClient) return;
+        const queue = refs.pcScrubQueueRef.current;
+        if (queue.timer) {
+          clearTimeout(queue.timer);
+          queue.timer = null;
+        }
+        queue.pending.clear();
         refs.holdTransformCommitterRef.current?.cancelAll();
         refs.hostRef.current?.authoring?.clearPreviewControl?.();
         const res = await sessionClient.redo();
@@ -398,6 +410,12 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       sessionRestoreHistory: async (cursor) => {
         if (!sessionClient) return;
+        const queue = refs.pcScrubQueueRef.current;
+        if (queue.timer) {
+          clearTimeout(queue.timer);
+          queue.timer = null;
+        }
+        queue.pending.clear();
         refs.holdTransformCommitterRef.current?.cancelAll();
         refs.hostRef.current?.authoring?.clearPreviewControl?.();
         const res = await sessionClient.restoreHistory({ cursor });
@@ -539,8 +557,27 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
                     next.value,
                     next.seq,
                   );
-                } catch {
-                  // Isolate single control write failures so remaining queued controls still flush
+                } catch (err) {
+                  // Revert transient live preview and surface write failure so Inspector never
+                  // stays pinned to an unpersisted value.
+                  const overrideKey = `${next.targetId ?? ''}|${next.controlId}`;
+                  refs.hostRef.current?.authoring?.clearPreviewControl?.(
+                    next.controlId,
+                    next.targetId,
+                  );
+                  if (typeof next.seq === 'number') {
+                    refs.machineRef.current?.dispatch({
+                      type: 'stage/liveControlCommitted',
+                      key: overrideKey,
+                      seq: next.seq,
+                    });
+                  }
+                  const detail = err instanceof Error ? err.message : String(err);
+                  refs.machineRef.current?.dispatch({
+                    type: 'store/noticeShown',
+                    kind: 'error',
+                    text: `Could not save ${next.controlId}: ${detail}`,
+                  });
                 }
               }
             }

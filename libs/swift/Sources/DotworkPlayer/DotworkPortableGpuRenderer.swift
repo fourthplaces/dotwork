@@ -542,12 +542,14 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
                 texSlot += 1
             }
 
-            if !desc.isFinalPresent, let ib = instBuffer, instanceCount > 0, compiled.vertexDescriptor != nil, desc.instanceStrideBytes > 0 {
-                let maxSafeInstances = min(ib.length, instByteCount) / desc.instanceStrideBytes
-                let safeCount = min(instanceCount, maxSafeInstances)
-                if safeCount > 0 {
-                    enc.setVertexBuffer(ib, offset: 0, index: Self.instanceBufferIndex)
-                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: safeCount)
+            if !desc.isFinalPresent, compiled.vertexDescriptor != nil, desc.instanceStrideBytes > 0 {
+                if let ib = instBuffer, instanceCount > 0 {
+                    let maxSafeInstances = min(ib.length, instByteCount) / desc.instanceStrideBytes
+                    let safeCount = min(instanceCount, maxSafeInstances)
+                    if safeCount > 0 {
+                        enc.setVertexBuffer(ib, offset: 0, index: Self.instanceBufferIndex)
+                        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: safeCount)
+                    }
                 }
             } else {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)

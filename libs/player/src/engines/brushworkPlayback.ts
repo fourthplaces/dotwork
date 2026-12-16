@@ -59,11 +59,13 @@ function standsFor(book: Json, plate: Json, painting: unknown, hasAsset?: (key: 
   return (bound === undefined || painting === bound) && realPainting(book, painting, hasAsset);
 }
 
-/** `some` over a scene's holds and, recursively, their `children`. */
+/** `some` over a scene's visible holds and, recursively, their `children`. */
 function someHold(holds: unknown, pred: (key: string, hold: Json) => boolean): boolean {
   if (!isObj(holds)) return false;
   for (const [key, hold] of Object.entries(holds)) {
     if (!isObj(hold)) continue;
+    if (hold.visible === false) continue;
+    if (typeof hold.alpha === 'number' && hold.alpha <= 0) continue;
     if (pred(key, hold) || someHold(hold.children, pred)) return true;
   }
   return false;

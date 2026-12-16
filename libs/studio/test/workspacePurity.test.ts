@@ -173,6 +173,42 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
     });
   });
 
+  it('workspaceEngine performs zero redundant DOM writes on 120Hz events when !enableSelfHostHmr', () => {
+    let writeCount = 0;
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = {
+      documentElement: {
+        getAttribute: () => null,
+        setAttribute: () => {
+          writeCount += 1;
+        },
+        removeAttribute: () => {
+          writeCount += 1;
+        },
+      },
+    };
+    try {
+      const m = createMachine<DotworkState, DotworkEvent, WorkspaceEngineDeps>({
+        reducer: rootReducer,
+        engines: [workspaceEngine],
+        initialState,
+        deps: {
+          enableSelfHostHmr: false,
+          standardsEndpoint: null,
+        },
+      });
+      const baselineWrites = writeCount;
+      for (let i = 0; i < 20; i += 1) {
+        m.dispatch({ type: 'ui/entityHovered', entityId: i % 2 === 0 ? 'a' : 'b' });
+      }
+      assert.equal(writeCount, baselineWrites, '120Hz non-appearance events must not thrash documentElement');
+      m.dispose();
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = prevDoc;
+    }
+  });
+
   it('workspaceEngine syncs AI Standards over HTTP, guards against stale GET races, and owns clipboard copy', async () => {
     const calls: Array<{ url: string; method: string; body?: string }> = [];
     const copied: string[] = [];

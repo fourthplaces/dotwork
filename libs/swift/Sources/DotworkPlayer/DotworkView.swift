@@ -834,17 +834,18 @@ private final class DotworkBrushworkMetalCoordinator {
     private var behavior: DotworkBehaviorRuntime?
     private var behaviorSceneOverride: String?
     private var lastCueNonce: Int = -1
+    private var lastAppliedRoles: [String: String] = [:]
+    private var lastAppliedParams: [String: DotworkValue] = [:]
     private var lastPointerX: Double = 0.5
     private var lastPointerY: Double = 0.5
     private var pointerDown: Bool = false
     private(set) var simTime: Double = 0
+    let isTransparent: Bool
 
     init(bundle: DotworkBundle, spec: DotworkPortableGpuBundleSpec, bookData: Data) throws {
         self.bundle = bundle
         self.renderer = try DotworkPortableGpuRenderer(passes: spec.passes)
-        // `bookData` is `bundle.brushworkBookJSON` at the only call site; the shared bundle
-        // constructor owns book + DWPT asset + maxInstances resolution.
-        _ = bookData
+        self.isTransparent = ((try? JSONSerialization.jsonObject(with: bookData) as? [String: Any])?["transparent"] as? Bool) ?? false
         self.engine = try DotworkBrushworkMetalEngine(bundle: bundle, maxInstances: spec.maxInstances)
         if let js = bundle.behaviorJS, !js.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             self.behavior = DotworkBehaviorRuntime(scriptSource: js)
@@ -859,6 +860,36 @@ private final class DotworkBrushworkMetalCoordinator {
     }
 
     func apply(config: DotworkViewConfig) {
+        if config.roles != lastAppliedRoles {
+            engine.clearRoleOverrides()
+            for (role, hex) in config.roles {
+                engine.setRoleOverride(role: role, hex: hex)
+            }
+            lastAppliedRoles = config.roles
+        }
+        if config.params != lastAppliedParams {
+            if config.params.isEmpty {
+                engine.clearPreviewPatch()
+            } else {
+                var lookMap: [String: Any] = [:]
+                for (key, value) in config.params {
+                    switch value {
+                    case let .number(n): lookMap[key] = n
+                    case let .bool(b): lookMap[key] = b
+                    case let .string(s): lookMap[key] = s
+                    case .null, .array, .object: break
+                    }
+                }
+                for (key, val) in lookMap {
+                    if let data = try? JSONSerialization.data(
+                        withJSONObject: ["replace": false, "look": [key: val]]
+                    ) {
+                        engine.applyPreviewPatchJSON(data)
+                    }
+                }
+            }
+            lastAppliedParams = config.params
+        }
         if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
             lastCueNonce = cue.nonce
             if let cmds = behavior?.dispatchEvent("cue", payloadJSON: "{\"id\":\"\(cue.id)\"}") {
@@ -1018,6 +1049,7 @@ private final class DotworkBrushworkMetalUIView: UIView {
         do {
             let coord = try DotworkBrushworkMetalCoordinator(bundle: bundle, spec: spec, bookData: bookData)
             metalLayer.device = coord.renderer.device
+            metalLayer.isOpaque = !coord.isTransparent
             coordinator = coord
         } catch {
             onInitFailed(error)
@@ -1136,9 +1168,30 @@ private struct DotworkBrushworkMetalRepresentable: NSViewRepresentable {
 
 @MainActor
 private final class DotworkBrushworkMetalNSView: NSView {
+    private final class DisplayLinkProxy: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var view: DotworkBrushworkMetalNSView?
+        init(_ view: DotworkBrushworkMetalNSView) { self.view = view }
+        func invalidate() {
+            lock.lock()
+            view = nil
+            lock.unlock()
+        }
+        func tick() {
+            lock.lock()
+            let target = view
+            lock.unlock()
+            guard let target else { return }
+            DispatchQueue.main.async { [weak target] in
+                target?.handleDisplayLinkTick()
+            }
+        }
+    }
+
     private let metalLayer = CAMetalLayer()
     private var coordinator: DotworkBrushworkMetalCoordinator?
     nonisolated(unsafe) private var displayLink: CVDisplayLink?
+    nonisolated(unsafe) private var displayLinkProxy: Unmanaged<DisplayLinkProxy>?
     private var lastFrameTimestamp: CFTimeInterval = 0
     private var latestConfig: DotworkViewConfig?
     private var playing = true
@@ -1159,6 +1212,7 @@ private final class DotworkBrushworkMetalNSView: NSView {
         do {
             let coord = try DotworkBrushworkMetalCoordinator(bundle: bundle, spec: spec, bookData: bookData)
             metalLayer.device = coord.renderer.device
+            metalLayer.isOpaque = !coord.isTransparent
             coordinator = coord
         } catch {
             onInitFailed(error)
@@ -1170,6 +1224,11 @@ private final class DotworkBrushworkMetalNSView: NSView {
     deinit {
         if let link = displayLink {
             CVDisplayLinkStop(link)
+        }
+        if let proxy = displayLinkProxy {
+            proxy.takeUnretainedValue().invalidate()
+            proxy.release()
+            displayLinkProxy = nil
         }
     }
 
@@ -1267,6 +1326,11 @@ private final class DotworkBrushworkMetalNSView: NSView {
             CVDisplayLinkStop(link)
             displayLink = nil
         }
+        if let proxy = displayLinkProxy {
+            proxy.takeUnretainedValue().invalidate()
+            proxy.release()
+            displayLinkProxy = nil
+        }
         lastFrameTimestamp = 0
     }
 
@@ -1276,15 +1340,14 @@ private final class DotworkBrushworkMetalNSView: NSView {
         guard CVDisplayLinkCreateWithActiveCGDisplays(&link) == kCVReturnSuccess, let link else {
             return
         }
-        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+        let proxy = Unmanaged.passRetained(DisplayLinkProxy(self))
+        displayLinkProxy = proxy
         CVDisplayLinkSetOutputCallback(link, { _, _, _, _, _, userInfo -> CVReturn in
             guard let userInfo else { return kCVReturnSuccess }
-            let view = Unmanaged<DotworkBrushworkMetalNSView>.fromOpaque(userInfo).takeUnretainedValue()
-            DispatchQueue.main.async { [weak view] in
-                view?.handleDisplayLinkTick()
-            }
+            let box = Unmanaged<DisplayLinkProxy>.fromOpaque(userInfo).takeUnretainedValue()
+            box.tick()
             return kCVReturnSuccess
-        }, userInfo)
+        }, proxy.toOpaque())
         CVDisplayLinkStart(link)
         displayLink = link
     }

@@ -557,3 +557,52 @@ pub unsafe extern "C" fn dotwork_brushwork_clear_role_overrides(
         }
     }));
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_apply_preview_patch_json(
+    handle: *mut DotworkBrushworkHandle,
+    json_bytes: *const u8,
+    json_len: usize,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        let Some(h) = handle.as_mut() else {
+            set_last_error("Null Brushwork handle.".to_string());
+            return false;
+        };
+        if json_bytes.is_null() || json_len == 0 {
+            set_last_error("Empty Brushwork preview patch JSON.".to_string());
+            return false;
+        }
+        let bytes = slice::from_raw_parts(json_bytes, json_len);
+        let value: serde_json::Value = match serde_json::from_slice(bytes) {
+            Ok(v) => v,
+            Err(err) => {
+                set_last_error(format!("Invalid Brushwork preview patch JSON: {err}"));
+                return false;
+            }
+        };
+        match h.engine.apply_preview_patch(&value) {
+            Ok(()) => true,
+            Err(msg) => {
+                set_last_error(msg);
+                false
+            }
+        }
+    }))
+    .unwrap_or_else(|payload| {
+        set_last_error(panic_message(payload));
+        false
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_clear_preview_patch(
+    handle: *mut DotworkBrushworkHandle,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(h) = handle.as_mut() {
+            h.engine.clear_preview_patch();
+        }
+    }));
+}

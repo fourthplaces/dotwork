@@ -282,9 +282,20 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           editId: activeEdit.editId,
           docGeneration: docGen,
         });
-        editSessionRef.current = commitRes.state;
-        // Only flush AST commit when Rust EditSession confirms dirty release for this docGeneration.
-        shouldFlush = commitRes.effects.some((e) => e.kind === 'commitWorkspaceTransaction');
+        if (commitRes.changed) {
+          editSessionRef.current = commitRes.state;
+          shouldFlush = commitRes.effects.some((e) => e.kind === 'commitWorkspaceTransaction');
+        } else {
+          // A mid-drag debounced commit or external update advanced `pcTree.revision`:
+          // cleanly close the stale EditSession so it never wedges, and flush any newer pending
+          // slider value the user dragged before releasing.
+          const cancelRes = transitionEditSessionCore(editSessionRef.current, {
+            type: 'cancel',
+            editId: activeEdit.editId,
+          });
+          editSessionRef.current = cancelRes.state;
+          shouldFlush = queue.pending.size > 0;
+        }
         if (!shouldFlush) {
           queue.pending.clear();
         }

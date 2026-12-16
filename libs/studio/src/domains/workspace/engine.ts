@@ -27,6 +27,7 @@ export type WorkspaceEngineDeps = {
 };
 
 const APPEARANCE_TOKENS = new Set(['light', 'atelier', 'compact']);
+const EMPTY_DOC_VARIANTS: readonly string[] = [];
 
 function resolveDefaultStandardsEndpoint(): string | null {
   if (typeof window === 'undefined' || !window.location) return null;
@@ -124,7 +125,7 @@ export const workspaceEngine: EngineCreator<DotworkState, DotworkEvent, Workspac
     if (typeof document === 'undefined' || !document.documentElement) return;
     const theme = state.workspace.studioTheme;
     const density = state.workspace.studioDensity;
-    const docVariants = enableSelfHostHmr ? state.stage.activeDocVariants : [];
+    const docVariants = enableSelfHostHmr ? state.stage.activeDocVariants : EMPTY_DOC_VARIANTS;
     if (theme === lastTheme && density === lastDensity && docVariants === lastDocVariants) return;
     lastTheme = theme;
     lastDensity = density;

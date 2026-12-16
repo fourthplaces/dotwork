@@ -4365,15 +4365,33 @@ fn upsert_paperclip_lint_toml_section(existing: &str, new_section: &str) -> Stri
     result
 }
 
-fn write_standards_for_root(root: &std::path::Path, body: &Bytes) -> Response {
+fn write_standards_for_root(
+    store: &SessionStore,
+    root: &std::path::Path,
+    body: &Bytes,
+) -> Response {
     let standards: paperclip::AiStandardsConfig = match serde_json::from_slice(body) {
         Ok(s) => s,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid AI Standards JSON: {e}")),
     };
+    let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let existing_cfg = paperclip::DotworkProjectConfig::load(root);
-    let toml_path = existing_cfg
-        .config_path
-        .unwrap_or_else(|| root.join("dotwork.toml"));
+    // Confine writes strictly inside `root` AND `store.allowed_roots`: never overwrite a walked
+    // ancestor `dotwork.toml` outside the workspace root.
+    let toml_path = match existing_cfg.config_path {
+        Some(p) => {
+            let canon_p = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            if canon_p.starts_with(&canon_root) {
+                p
+            } else {
+                root.join("dotwork.toml")
+            }
+        }
+        None => root.join("dotwork.toml"),
+    };
+    if let Err(msg) = store.check_path_allowed(&toml_path) {
+        return err_json(StatusCode::FORBIDDEN, msg);
+    }
     let existing_text = std::fs::read_to_string(&toml_path).unwrap_or_default();
     let snippet = standards.to_toml_snippet();
     let updated_text = upsert_paperclip_lint_toml_section(&existing_text, &snippet);
@@ -4402,7 +4420,7 @@ async fn update_session_standards(
     body: Bytes,
 ) -> Response {
     match resolve_standards_root(&store, Some(&id)) {
-        Some(root) => write_standards_for_root(&root, &body),
+        Some(root) => write_standards_for_root(&store, &root, &body),
         None => err_json(StatusCode::NOT_FOUND, format!("No workspace root for session `{id}`.")),
     }
 }
@@ -4425,7 +4443,7 @@ async fn update_workspace_standards(
     body: Bytes,
 ) -> Response {
     match resolve_standards_root(&store, None) {
-        Some(root) => write_standards_for_root(&root, &body),
+        Some(root) => write_standards_for_root(&store, &root, &body),
         None => err_json(StatusCode::BAD_REQUEST, "No writable workspace root configured."),
     }
 }

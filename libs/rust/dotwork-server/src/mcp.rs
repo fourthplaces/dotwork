@@ -1750,6 +1750,16 @@ pub async fn handle_rpc_with_context(store: Arc<SessionStore>, ctx: CallContext,
     }
 }
 
+fn run_blocking_store_op<T>(f: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(f)
+    } else {
+        f()
+    }
+}
+
 /// Canonical, transport-agnostic tool dispatcher shared identically by `/mcp`, in-app Studio Chat
 /// (`agent:chat#<turnId>`), and future remote rooms. Caller identity (`ctx.actor`) and capability
 /// tier (`ctx.policy`) ALWAYS come from the transport/session boundary, never from tool arguments.
@@ -1798,7 +1808,7 @@ pub async fn dispatch_session_tool(
                 session_id: text("sessionId"),
                 ..Default::default()
             };
-            let (session_id, rev, snapshot) = store.open_session(input)?;
+            let (session_id, rev, snapshot) = run_blocking_store_op(|| store.open_session(input))?;
             let endpoint = store
                 .session_endpoint_for(&session_id)
                 .unwrap_or_else(|| format!("/api/dotwork/sessions/{session_id}"));
@@ -2832,9 +2842,11 @@ pub async fn dispatch_session_tool(
                 .collect();
 
             let author = mcp_client_name.clone();
-            let (sid, _, _) = store.open_session(OpenSessionInput {
-                title: Some(title),
-                ..Default::default()
+            let (sid, _, _) = run_blocking_store_op(|| {
+                store.open_session(OpenSessionInput {
+                    title: Some(title),
+                    ..Default::default()
+                })
             })?;
             let (added, suggestions, mut snap) = store.ingest_attachments(&sid, inputs, &author)?;
             let listing = store.list_sources(&sid)?;

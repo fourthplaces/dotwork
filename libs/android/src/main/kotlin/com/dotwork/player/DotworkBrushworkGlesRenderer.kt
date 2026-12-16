@@ -1,6 +1,7 @@
 package com.dotwork.player
 
 import android.opengl.GLSurfaceView
+import org.json.JSONObject
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -25,6 +26,11 @@ class DotworkBrushworkGlesRenderer(
     @Volatile var storyboard: Float? = null
     @Volatile var playing: Boolean = true
     @Volatile var calm: Boolean = false
+    @Volatile var roles: Map<String, String> = emptyMap()
+    @Volatile var params: Map<String, Any?> = emptyMap()
+
+    private var appliedRoles: Map<String, String> = emptyMap()
+    private var appliedParams: Map<String, Any?> = emptyMap()
 
     @Volatile private var pointerX: Double = 0.5
     @Volatile private var pointerY: Double = 0.5
@@ -59,6 +65,32 @@ class DotworkBrushworkGlesRenderer(
                 spec = spec,
                 frameProvider = DotworkPortableGpuFrameProvider { widthPx, heightPx, timeSecs, dtSecs ->
                     val eng = engine ?: return@DotworkPortableGpuFrameProvider null
+                    val nextRoles = roles
+                    if (nextRoles != appliedRoles) {
+                        eng.clearRoleOverrides()
+                        for ((role, hex) in nextRoles) {
+                            eng.setRoleOverride(role, hex)
+                        }
+                        appliedRoles = nextRoles
+                    }
+                    val nextParams = params
+                    if (nextParams != appliedParams) {
+                        if (nextParams.isEmpty()) {
+                            eng.clearPreviewPatch()
+                        } else {
+                            for ((k, v) in nextParams) {
+                                if (v is Number || v is Boolean || v is String) {
+                                    val patch = JSONObject()
+                                        .put("replace", false)
+                                        .put("look", JSONObject().put(k, v))
+                                        .toString()
+                                        .toByteArray(Charsets.UTF_8)
+                                    eng.applyPreviewPatchJson(patch)
+                                }
+                            }
+                        }
+                        appliedParams = nextParams
+                    }
                     eng.setPointer(pointerX, pointerY, pointerActive, pointerDown)
                     val ok = eng.step(
                         timeSecs = timeSecs,

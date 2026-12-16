@@ -358,6 +358,39 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
     listeners.clear();
   };
 
+  const applyControlValue = (controlId: string, value: InspectorControlValue) => {
+    if (controlId === 'docVariants') {
+      const raw = typeof value === 'string' ? value : '';
+      const nextVariants: Record<string, boolean> = {};
+      for (const token of raw.trim().split(/\s+/)) {
+        if (token) nextVariants[token] = true;
+      }
+      desiredVariants = nextVariants;
+      postToSurface({ type: 'setVariants', variants: nextVariants });
+      return;
+    }
+    if (controlId.startsWith('var.') && (typeof value === 'string' || typeof value === 'number')) {
+      const key = controlId.slice('var.'.length);
+      desiredVars[key] = value;
+      postToSurface({ type: 'patchVars', vars: { [key]: value } });
+      return;
+    }
+    const sepIdx = controlId.indexOf('::');
+    const targetNodeId = sepIdx > 0 ? controlId.slice(0, sepIdx) : desiredSelectedNodeId;
+    const propName = sepIdx > 0 ? controlId.slice(sepIdx + 2) : controlId;
+    if (targetNodeId && propName) {
+      desiredNodeOverrides[targetNodeId] = {
+        ...(desiredNodeOverrides[targetNodeId] ?? {}),
+        [propName]: value,
+      };
+      postToSurface({
+        type: 'patchNodeOverrides',
+        nodeId: targetNodeId,
+        overrides: { [propName]: value },
+      });
+    }
+  };
+
   const authoring: AuthoringHost = {
     attachSurfaceElement(_surfaceId: SurfaceId, container: HTMLElement | null) {
       detachIframe();
@@ -401,36 +434,7 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
       }
     },
     setControl(controlId: string, value: InspectorControlValue) {
-      if (controlId === 'docVariants') {
-        const raw = typeof value === 'string' ? value : '';
-        const nextVariants: Record<string, boolean> = {};
-        for (const token of raw.trim().split(/\s+/)) {
-          if (token) nextVariants[token] = true;
-        }
-        desiredVariants = nextVariants;
-        postToSurface({ type: 'setVariants', variants: nextVariants });
-        return;
-      }
-      if (controlId.startsWith('var.') && (typeof value === 'string' || typeof value === 'number')) {
-        const key = controlId.slice('var.'.length);
-        desiredVars[key] = value;
-        postToSurface({ type: 'patchVars', vars: { [key]: value } });
-        return;
-      }
-      const sepIdx = controlId.indexOf('::');
-      const targetNodeId = sepIdx > 0 ? controlId.slice(0, sepIdx) : desiredSelectedNodeId;
-      const propName = sepIdx > 0 ? controlId.slice(sepIdx + 2) : controlId;
-      if (targetNodeId && propName) {
-        desiredNodeOverrides[targetNodeId] = {
-          ...(desiredNodeOverrides[targetNodeId] ?? {}),
-          [propName]: value,
-        };
-        postToSurface({
-          type: 'patchNodeOverrides',
-          nodeId: targetNodeId,
-          overrides: { [propName]: value },
-        });
-      }
+      applyControlValue(controlId, value);
     },
   };
 
@@ -549,6 +553,12 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
                   nextUrl.searchParams.set('entry', cleanEntry);
                   ready = false;
                   desiredSelectedNodeId = null;
+                  lastRects = {};
+                  for (const [reqId, pending] of pendingHits.entries()) {
+                    if (pending.timer) clearTimeout(pending.timer);
+                    pending.resolve({ requestId: reqId, revision, target: null, path: [] });
+                  }
+                  pendingHits.clear();
                   for (const k of Object.keys(desiredNodeOverrides)) delete desiredNodeOverrides[k];
                   iframe.src = nextUrl.toString();
                   break;
@@ -577,32 +587,7 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
           break;
         }
         case 'setControl': {
-          if (command.controlId === 'docVariants') {
-            const raw = typeof command.value === 'string' ? command.value : '';
-            const nextVariants: Record<string, boolean> = {};
-            for (const token of raw.trim().split(/\s+/)) {
-              if (token) nextVariants[token] = true;
-            }
-            desiredVariants = nextVariants;
-            postToSurface({ type: 'setVariants', variants: nextVariants });
-            break;
-          }
-          const sepIdx = command.controlId.indexOf('::');
-          const targetNodeId =
-            sepIdx > 0 ? command.controlId.slice(0, sepIdx) : desiredSelectedNodeId;
-          const propName =
-            sepIdx > 0 ? command.controlId.slice(sepIdx + 2) : command.controlId;
-          if (targetNodeId && propName) {
-            desiredNodeOverrides[targetNodeId] = {
-              ...(desiredNodeOverrides[targetNodeId] ?? {}),
-              [propName]: command.value,
-            };
-            postToSurface({
-              type: 'patchNodeOverrides',
-              nodeId: targetNodeId,
-              overrides: { [propName]: command.value },
-            });
-          }
+          applyControlValue(command.controlId, command.value);
           break;
         }
         case 'resetSim': {

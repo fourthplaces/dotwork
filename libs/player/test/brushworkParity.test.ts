@@ -477,4 +477,17 @@ describe('Studio <-> Exported @dotwork/player Brushwork parity (JS & GPU routes)
       playerEng.free();
     }
   });
+
+  it('portablePlaneCoverage treats hidden (visible:false) or zero-alpha holds as uncovered so player falls back to JS honestly', async () => {
+    const { portablePlaneCoverage } = await import('../src/engines/brushworkPlayback.ts');
+    const bookWithHiddenHold: Record<string, unknown> = {
+      paintings: { sky: makeSampledPainting(['#112233'], 8, 8) },
+      backplates: [{ id: 'sky', asset: 'sky.png', painting: 'sky', visible: true }],
+      entities: { sky: { forms: { main: { painting: 'sky' } } } },
+      scenes: [{ name: 'Hidden', holds: { sky: { visible: false } } }],
+    };
+    const res = portablePlaneCoverage(bookWithHiddenHold);
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.uncovered, ['sky']);
+  });
 });

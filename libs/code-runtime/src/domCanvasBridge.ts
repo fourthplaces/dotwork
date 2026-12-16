@@ -9,6 +9,7 @@ import {
   type Box,
   type CanvasLogLevel,
   type CanvasSurfaceDiagnostic,
+  type CanvasUpdateOutcome,
   type HitCandidate,
   type HitCandidateRole,
   type HitIntent,
@@ -376,6 +377,8 @@ export interface DomCanvasBridgeOptions {
   onPatchNodeOverrides?: (nodeId: string, overrides: Record<string, unknown>) => void;
   /** Called when Studio selects or clears a node (`selectNode` -> drives `@reveal` disclosure!). */
   onSelectNode?: (nodeId: string | null) => void;
+  /** Optional hot-payload handler. `supportsHotPatch` is advertised true ONLY when provided. */
+  onApplyPayload?: (payload: unknown, revision: number) => CanvasUpdateOutcome | void;
   /** Called when Studio requests resetting transient stage state. */
   onReset?: () => void;
 }
@@ -589,11 +592,24 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
         options.onVariantsChange?.(msg.variants);
         scheduleRects();
         break;
-      case 'applyPayload':
+      case 'applyPayload': {
         revision = Math.max(revision, msg.revision);
-        postToParent({ type: 'updated', revision, outcome: 'hot' });
-        scheduleRects();
+        if (options.onApplyPayload) {
+          let outcome: CanvasUpdateOutcome = 'hot';
+          try {
+            const res = options.onApplyPayload(msg.payload, revision);
+            if (res) outcome = res;
+          } catch {
+            outcome = 'failed';
+          }
+          postToParent({ type: 'updated', revision, outcome });
+          scheduleRects();
+        } else {
+          // Never falsely report `'hot'` when no payload handler is attached.
+          postToParent({ type: 'updated', revision, outcome: 'failed' });
+        }
         break;
+      }
       case 'reset':
         options.onReset?.();
         scheduleRects();
@@ -664,8 +680,11 @@ export function attachDomCanvasBridge(options: DomCanvasBridgeOptions = {}): Dom
     }
   }
 
-  // Announce readiness to Studio so it replays handshake/variants/selection state immediately.
-  postToParent({ type: 'ready', capabilities: { supportsHotPatch: true } });
+  // Announce readiness to Studio with truthful hot-patch capability.
+  postToParent({
+    type: 'ready',
+    capabilities: { supportsHotPatch: Boolean(options.onApplyPayload) },
+  });
   scheduleRects();
 
   return {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  attachDomCanvasBridge,
   buildExternalStageUrl,
   collectPcNodeRects,
   computeRevealOverrides,
@@ -285,7 +286,7 @@ test('computeRevealOverrides opens ancestor @reveal overlays when selecting nest
   );
 });
 
-test('createWebSurfaceHost forwards inspectNodes -> selectNode and setControl -> patchNodeOverrides and replays on ready', () => {
+test('createWebSurfaceHost forwards inspectNodes -> selectNode and setControl -> patchNodeOverrides and replays on ready', async () => {
   const posted: Array<{ data: unknown; origin: string }> = [];
   const winListeners = new Map<string, Set<(ev: unknown) => void>>();
 
@@ -377,7 +378,148 @@ test('createWebSurfaceHost forwards inspectNodes -> selectNode and setControl ->
     )!.data as { message: { variants: Record<string, boolean> } };
     assert.deepEqual(variantsMsg.message.variants, { dark: true, 'page-sage': true });
 
+    // `send('setControl', 'var.accent', ...)` must route to `patchVars` identically to `authoring.setControl`.
+    host.send({ kind: 'setControl', controlId: 'var.accent', value: '#ff6600' });
+    const varsMsg = posted.find(
+      (p) => (p.data as { message: { type: string } }).message.type === 'patchVars',
+    )?.data as { message: { vars: Record<string, string | number> } } | undefined;
+    assert.deepEqual(varsMsg?.message.vars, { accent: '#ff6600' });
+
+    // Populate rects, then switch `.pc` entry: stale rects from previous file must NOT answer hitTest!
+    for (const fn of winListeners.get('message') ?? []) {
+      fn({
+        source: fakeContentWindow,
+        origin: 'http://localhost:5173',
+        data: {
+          channel: 'dotwork.canvas-bridge/v1',
+          sessionId: 's1',
+          revision: 1,
+          token: 'tok-99',
+          message: {
+            type: 'rectsUpdated',
+            revision: 1,
+            rects: { old_card: { x: 0, y: 0, width: 200, height: 100 } },
+          },
+        },
+      });
+    }
+    host.send({ kind: 'applyPayload', payload: { pcPath: 'pc/SecondPage.pc' } });
+    const staleHit = await host.interaction!.hitTest({
+      requestId: 77,
+      surfaceId: 'main',
+      point: { x: 20, y: 20 },
+      intent: 'select',
+      deep: false,
+    });
+    assert.equal(staleHit.target, null);
+    assert.equal(staleHit.path.length, 0);
+
     host.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('attachDomCanvasBridge reports truthful supportsHotPatch and applyPayload outcome', () => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const posted: Array<{ data: unknown; origin: string }> = [];
+  const winListeners = new Map<string, Array<(ev: unknown) => void>>();
+  const fakeParent = {
+    postMessage: (data: unknown, origin: string) => posted.push({ data, origin }),
+  };
+  const fakeWindow = {
+    parent: fakeParent,
+    location: {
+      search: '?session=s1&parentOrigin=http%3A%2F%2Flocalhost%3A4173&token=tok-1',
+      origin: 'http://localhost:5173',
+    },
+    addEventListener: (type: string, fn: (ev: unknown) => void) => {
+      const list = winListeners.get(type) ?? [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener: () => {},
+  };
+  const fakeDoc = {
+    body: {
+      setAttribute: () => {},
+      getAttribute: () => null,
+      querySelectorAll: () => [],
+      inert: false,
+    },
+    head: { appendChild: () => {} },
+    getElementById: () => null,
+    createElement: () => ({ id: '', textContent: '', remove: () => {} }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  (globalThis as Record<string, unknown>).window = fakeWindow;
+  (globalThis as Record<string, unknown>).document = fakeDoc;
+
+  try {
+    // 1. Without `onApplyPayload`: must advertise `supportsHotPatch: false` and reply `outcome: 'failed'`.
+    const bridgeNoHandler = attachDomCanvasBridge({ targetId: 'html' });
+    const readyNoHandler = posted[0]!.data as {
+      message: { type: string; capabilities?: { supportsHotPatch?: boolean } };
+    };
+    assert.equal(readyNoHandler.message.type, 'ready');
+    assert.equal(readyNoHandler.message.capabilities?.supportsHotPatch, false);
+
+    for (const fn of winListeners.get('message') ?? []) {
+      fn({
+        source: fakeParent,
+        origin: 'http://localhost:4173',
+        data: {
+          channel: 'dotwork.canvas-bridge/v1',
+          sessionId: 's1',
+          revision: 5,
+          token: 'tok-1',
+          message: { type: 'applyPayload', payload: { pcPath: 'a.pc' }, revision: 5 },
+        },
+      });
+    }
+    const updNoHandler = posted.find(
+      (p) => (p.data as { message: { type: string } }).message.type === 'updated',
+    )?.data as { message: { outcome: string; revision: number } } | undefined;
+    assert.equal(updNoHandler?.message.outcome, 'failed');
+    bridgeNoHandler.dispose();
+
+    // 2. With `onApplyPayload`: advertises `supportsHotPatch: true` and replies handler outcome.
+    posted.length = 0;
+    winListeners.clear();
+    let seenPayload: unknown = null;
+    const bridgeWithHandler = attachDomCanvasBridge({
+      targetId: 'html',
+      onApplyPayload: (payload: unknown) => {
+        seenPayload = payload;
+        return 'hot';
+      },
+    });
+    const readyWithHandler = posted[0]!.data as {
+      message: { type: string; capabilities?: { supportsHotPatch?: boolean } };
+    };
+    assert.equal(readyWithHandler.message.capabilities?.supportsHotPatch, true);
+    for (const fn of winListeners.get('message') ?? []) {
+      fn({
+        source: fakeParent,
+        origin: 'http://localhost:4173',
+        data: {
+          channel: 'dotwork.canvas-bridge/v1',
+          sessionId: 's1',
+          revision: 6,
+          token: 'tok-1',
+          message: { type: 'applyPayload', payload: { ok: 1 }, revision: 6 },
+        },
+      });
+    }
+    assert.deepEqual(seenPayload, { ok: 1 });
+    const updWithHandler = posted.find(
+      (p) => (p.data as { message: { type: string } }).message.type === 'updated',
+    )?.data as { message: { outcome: string; revision: number } } | undefined;
+    assert.equal(updWithHandler?.message.outcome, 'hot');
+    bridgeWithHandler.dispose();
   } finally {
     (globalThis as Record<string, unknown>).window = prevWindow;
     (globalThis as Record<string, unknown>).document = prevDoc;

@@ -1,11 +1,11 @@
 import CDotworkPlayerFFI
 import Foundation
 
-/// Thin Apple Swift/Metal wrapper over the single-source Rust Brushwork engine (`dotwork-runtime`).
+/// Thin Apple Swift/Metal wrapper over the single-source Rust Brushwork engine (`dotwork-brushwork`).
 ///
 /// Zero duplicated simulation logic: choreography, articulated wingbeats, wave parallax, sky swirls,
 /// and storyboard morphing all execute in Rust via `dotwork-player-ffi` (shared across Apple Metal,
-/// Android GLES3, and Web WASM) and emit 32-byte instanced brushstroke records directly into
+/// Android GLES3, and Web WASM) and emit 48-byte instanced brushstroke records directly into
 /// `DotworkPortableGpuRenderer`'s Naga-compiled Metal shaders. Zero `WebKit`.
 public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
     public static var instanceStrideBytes: Int { Int(dotwork_brushwork_instance_stride_bytes()) }
@@ -361,6 +361,50 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         defer { lock.unlock() }
         guard let h = handle else { return }
         dotwork_brushwork_clear_all_entity_overrides(h)
+    }
+
+    /// Overrides a palette role color (e.g. `"ink"`, `"accent"`) or clears it when `hex` is `nil`.
+    @discardableResult
+    public func setRoleOverride(role: String, hex: String?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return false }
+        return role.withCString { cRole in
+            if let hex {
+                return hex.withCString { cHex in
+                    dotwork_brushwork_set_role_override(h, cRole, cHex)
+                }
+            }
+            return dotwork_brushwork_set_role_override(h, cRole, nil)
+        }
+    }
+
+    /// Clears all palette role color overrides, restoring authored book colors.
+    public func clearRoleOverrides() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return }
+        dotwork_brushwork_clear_role_overrides(h)
+    }
+
+    /// Transactionally applies a JSON preview patch (`look`, `roles`, `entities`) onto the live engine.
+    @discardableResult
+    public func applyPreviewPatchJSON(_ data: Data) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle, !data.isEmpty else { return false }
+        return data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
+            return dotwork_brushwork_apply_preview_patch_json(h, base, raw.count)
+        }
+    }
+
+    /// Clears all preview patches (`look`, `roles`, `entities`), restoring exact authored book state.
+    public func clearPreviewPatch() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return }
+        dotwork_brushwork_clear_preview_patch(h)
     }
 
     /// Zero-copy hot-path frame evaluation: steps the shared Rust engine and exposes its packed

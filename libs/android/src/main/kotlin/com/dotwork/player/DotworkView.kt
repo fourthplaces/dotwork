@@ -98,6 +98,8 @@ fun DotworkView(
                 DotworkBrushworkView(
                     bundle = bundle,
                     params = params,
+                    roles = roles,
+                    drivers = drivers,
                     sceneId = sceneId,
                     storyboard = storyboard,
                     playing = playing,
@@ -208,6 +210,8 @@ private fun DotworkSkinView(
 private fun DotworkBrushworkView(
     bundle: DotworkBundle,
     params: Map<String, Any?>,
+    roles: Map<String, String>,
+    drivers: Map<String, Double>,
     sceneId: String?,
     storyboard: Float?,
     playing: Boolean,
@@ -218,7 +222,10 @@ private fun DotworkBrushworkView(
     val renderer = remember(bundle) { DotworkBrushworkGlesRenderer(bundle) }
 
     val resolvedSceneId = sceneId ?: (params["scene"] as? String) ?: (params["sceneId"] as? String)
-    val resolvedStoryboard = storyboard ?: (params["storyboard"] as? Number)?.toFloat()
+    val resolvedStoryboard =
+        storyboard
+            ?: (drivers["storyboard"] ?: drivers["scroll"])?.toFloat()
+            ?: (params["storyboard"] as? Number)?.toFloat()
     val resolvedCalm = calm || (params["calm"] as? Boolean == true)
 
     DisposableEffect(renderer) {
@@ -263,6 +270,8 @@ private fun DotworkBrushworkView(
             renderer.onError = onError
             renderer.sceneId = resolvedSceneId
             renderer.storyboard = resolvedStoryboard
+            renderer.roles = roles
+            renderer.params = params
             renderer.playing = playing
             renderer.calm = resolvedCalm
             val targetMode = if (playing) {

@@ -347,35 +347,38 @@ export class PortableGpuWebGL2Runner {
         }
       }
 
-      if (pass.spec.drawMode === 'indexed-triangles' && input.triangleVertices && input.triangleIndices) {
-        if (pass.triVertexBuffer && pass.triIndexBuffer && input.triangleIndices.length > 0) {
+      if (pass.spec.drawMode === 'indexed-triangles') {
+        if (
+          pass.triVertexBuffer &&
+          pass.triIndexBuffer &&
+          input.triangleVertices &&
+          input.triangleIndices &&
+          input.triangleIndices.length > 0
+        ) {
           gl.bindBuffer(gl.ARRAY_BUFFER, pass.triVertexBuffer);
           gl.bufferData(gl.ARRAY_BUFFER, input.triangleVertices, gl.DYNAMIC_DRAW);
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pass.triIndexBuffer);
           gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, input.triangleIndices, gl.DYNAMIC_DRAW);
           gl.drawElements(gl.TRIANGLES, input.triangleIndices.length, gl.UNSIGNED_SHORT, 0);
         }
-      } else if (
-        pass.instanceBuffer &&
-        input.instanceBytes &&
-        (input.instanceCount ?? 0) > 0 &&
-        !pass.spec.isFinalPresent
-      ) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, pass.instanceBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, input.instanceBytes, gl.DYNAMIC_DRAW);
-        const slices = input.passDraws?.[pass.spec.id];
-        if (slices && slices.length > 0 && pass.spec.instanceStrideBytes) {
-          const stride = pass.spec.instanceStrideBytes;
-          for (const sl of slices) {
-            if (sl.instanceCount <= 0) continue;
-            if (sl.blend) this.applyBlendMode(sl.blend);
-            const startByte = sl.firstInstance * stride;
-            const endByte = startByte + sl.instanceCount * stride;
-            gl.bufferSubData(gl.ARRAY_BUFFER, 0, input.instanceBytes.subarray(startByte, endByte));
-            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, sl.instanceCount);
+      } else if (pass.instanceBuffer && !pass.spec.isFinalPresent) {
+        if (input.instanceBytes && (input.instanceCount ?? 0) > 0) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, pass.instanceBuffer);
+          gl.bufferData(gl.ARRAY_BUFFER, input.instanceBytes, gl.DYNAMIC_DRAW);
+          const slices = input.passDraws?.[pass.spec.id];
+          if (slices && slices.length > 0 && pass.spec.instanceStrideBytes) {
+            const stride = pass.spec.instanceStrideBytes;
+            for (const sl of slices) {
+              if (sl.instanceCount <= 0) continue;
+              if (sl.blend) this.applyBlendMode(sl.blend);
+              const startByte = sl.firstInstance * stride;
+              const endByte = startByte + sl.instanceCount * stride;
+              gl.bufferSubData(gl.ARRAY_BUFFER, 0, input.instanceBytes.subarray(startByte, endByte));
+              gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, sl.instanceCount);
+            }
+          } else {
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, input.instanceCount ?? 0);
           }
-        } else {
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, input.instanceCount ?? 0);
         }
       } else {
         gl.drawArrays(gl.TRIANGLES, 0, 3);

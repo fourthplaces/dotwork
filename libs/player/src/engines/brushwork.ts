@@ -11,10 +11,13 @@
 
 import { createMainStageHost, DEFAULT_STYLE_KNOBS, type BookDocument, type RendererFact, type StyleKnobs } from '@dotwork/particle-host';
 import {
+  applyBrushworkPreviewPatch,
+  clearBrushworkPreviewPatch,
   createBrushworkWasmEngine,
   loadBrushworkWasm,
   viewBrushworkInstances,
   viewBrushworkParams,
+  type BrushworkEntityPreviewPatch,
   type WasmBrushworkEngine,
 } from '@dotwork/particle-host/brushwork-wasm';
 import {
@@ -137,7 +140,9 @@ export const createEngine: CreateEngine = async (ctx) => {
 
 async function createPortableEngine(ctx: EngineContext, rawBook: Record<string, unknown>, pg: PortableGpuPayload): Promise<Engine> {
   const dwptAssets = await loadDwptAssetMap(ctx, rawBook);
-  const bookJson = JSON.stringify(rawBook);
+  const effectiveBook =
+    ctx.transparent && !rawBook['transparent'] ? { ...rawBook, transparent: true } : rawBook;
+  const bookJson = JSON.stringify(effectiveBook);
   const maxInstances = pg.maxInstances ?? 65_536;
   const passes = pg.passes!;
   const config = ctx.bundle.config ?? {};
@@ -145,6 +150,18 @@ async function createPortableEngine(ctx: EngineContext, rawBook: Record<string, 
   const docScenes = (ctx.bundle.skin.document.scenes ?? []).map((s) => String((s as { id: unknown }).id));
   const allSceneIds = sceneIds.length ? sceneIds : docScenes;
   const authored = authoredPassages(rawBook);
+  const initialLookParams: Record<string, unknown> = {};
+  for (const values of Object.values(config.params ?? {})) {
+    for (const [k, v] of Object.entries(values)) {
+      if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') {
+        initialLookParams[k] = v;
+      }
+    }
+  }
+  const rawCues =
+    rawBook.cues && typeof rawBook.cues === 'object' && !Array.isArray(rawBook.cues)
+      ? (rawBook.cues as Record<string, Record<string, unknown>>)
+      : {};
 
   // No GPU at all: the JS host plays the book instead of a blank canvas.
   let jsEngine: Promise<Engine> | null = null;
@@ -179,6 +196,29 @@ async function createPortableEngine(ctx: EngineContext, rawBook: Record<string, 
       console.warn(`[dotwork/player] Brushwork is using ${opened.backend} after: ${opened.failures.join('; ')}`);
     }
     const { canvas, runner, engine, backend } = opened;
+    const entityIds: string[] = (() => {
+      try {
+        const parsed = JSON.parse(engine.entityIdsJson());
+        return Array.isArray(parsed) ? parsed.map(String) : [];
+      } catch {
+        return [];
+      }
+    })();
+    const activeLookOverrides: Record<string, unknown> = {};
+    const applyLookKey = (id: string, value: unknown) => {
+      try {
+        applyBrushworkPreviewPatch(engine, {
+          replace: false,
+          look: { ...activeLookOverrides, [id]: value },
+        });
+        activeLookOverrides[id] = value;
+      } catch {
+        // Ignore non-native/JS-only look keys on the portable GPU path.
+      }
+    };
+    for (const [k, v] of Object.entries(initialLookParams)) {
+      applyLookKey(k, v);
+    }
 
     const frameUniformBuf = new ArrayBuffer(16);
     const frameUniformView = new Float32Array(frameUniformBuf);
@@ -190,6 +230,7 @@ async function createPortableEngine(ctx: EngineContext, rawBook: Record<string, 
     let instanceCount = 0;
     let stepTime = 0;
     let stepDt = 0;
+    let lastPartsSig = '';
     let disposed = false;
 
     const onPointer = (ev: PointerEvent) => {
@@ -219,15 +260,76 @@ async function createPortableEngine(ctx: EngineContext, rawBook: Record<string, 
             // The passage runs on the transition clock from the moment it was asked for.
             stepper.anchor(clock);
             break;
+          case 'role':
+            try {
+              engine.setRoleOverride(control.role, control.color ?? undefined);
+              stepper.invalidate();
+            } catch {
+              // Ignore malformed role color on portable path.
+            }
+            break;
+          case 'param':
+            applyLookKey(control.id, control.value);
+            stepper.invalidate();
+            break;
+          case 'highlight': {
+            const keepSet = new Set(control.ids ?? []);
+            const entities: Record<string, BrushworkEntityPreviewPatch> = {};
+            for (const eid of entityIds) {
+              if (keepSet.size === 0) {
+                entities[eid] = { highlightKeep: false, highlightDim: false, highlightHide: false };
+              } else if (keepSet.has(eid)) {
+                entities[eid] = { highlightKeep: true, highlightDim: false, highlightHide: false };
+              } else {
+                entities[eid] = { highlightKeep: false, highlightDim: true, highlightHide: false };
+              }
+            }
+            if (entityIds.length > 0) {
+              try {
+                applyBrushworkPreviewPatch(engine, { replace: false, entities });
+                stepper.invalidate();
+              } catch {
+                // Ignore if entity list changed.
+              }
+            }
+            break;
+          }
+          case 'cue': {
+            const cueDef = rawCues[control.id];
+            if (cueDef) {
+              const target =
+                typeof cueDef.scene === 'number'
+                  ? allSceneIds[cueDef.scene]
+                  : typeof cueDef.scene === 'string'
+                    ? cueDef.scene
+                    : undefined;
+              if (target) {
+                storyboardProgress = null;
+                targetSceneId = target;
+                transitions.scene(undefined);
+                stepper.anchor(clock);
+              }
+            }
+            if (!offscreen) {
+              ctx.emit({ type: 'cue', id: control.id, source: 'host' });
+            }
+            break;
+          }
           case 'driver':
-            if (control.id === 'storyboard' && typeof control.value === 'number') {
+            if (
+              (control.id === 'storyboard' || control.id === 'scroll') &&
+              typeof control.value === 'number'
+            ) {
               storyboardProgress = Math.max(0, Math.min(1, control.value));
               stepper.invalidate();
             }
             break;
           case 'reset':
             storyboardProgress = null;
+            for (const k of Object.keys(activeLookOverrides)) delete activeLookOverrides[k];
             engine.clearAllEntityOverrides();
+            engine.clearRoleOverrides();
+            clearBrushworkPreviewPatch(engine);
             transitions.reset();
             stepper.anchor(clock);
             break;
@@ -255,6 +357,36 @@ async function createPortableEngine(ctx: EngineContext, rawBook: Record<string, 
           );
           stepTime = tick.time;
           stepDt = tick.dt;
+          if (!offscreen) {
+            try {
+              const rawBounds = JSON.parse(engine.entityBoundsJson()) as Array<{
+                id?: string;
+                visible?: boolean;
+                minX?: number;
+                minY?: number;
+                maxX?: number;
+                maxY?: number;
+              }>;
+              const nextRects: Record<string, { x: number; y: number; width: number; height: number }> = {};
+              const sigParts: string[] = [];
+              for (const b of rawBounds) {
+                if (!b?.id || !b.visible) continue;
+                const x = (b.minX ?? 0) / w;
+                const y = (b.minY ?? 0) / h;
+                const width = Math.max(0, ((b.maxX ?? 0) - (b.minX ?? 0)) / w);
+                const height = Math.max(0, ((b.maxY ?? 0) - (b.minY ?? 0)) / h);
+                nextRects[b.id] = { x, y, width, height };
+                sigParts.push(`${b.id}:${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(width * 1000)},${Math.round(height * 1000)}`);
+              }
+              const sig = sigParts.join('|');
+              if (sig !== lastPartsSig) {
+                lastPartsSig = sig;
+                ctx.emit({ type: 'parts', rects: nextRects });
+              }
+            } catch {
+              // Ignore bounds parse errors on non-standard engines.
+            }
+          }
         }
         frameUniformView[0] = w;
         frameUniformView[1] = h;
