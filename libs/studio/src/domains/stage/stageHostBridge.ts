@@ -716,7 +716,11 @@ export function createStageHostBridge(args: {
         syncHighlightToHost(host, state);
       }
 
-      if (host && state.selection.entityId !== before.selection.entityId) {
+      if (
+        host &&
+        (state.selection.entityId !== before.selection.entityId ||
+          state.selection.entityIds !== before.selection.entityIds)
+      ) {
         syncInspectedNodeToHost(host, state);
       }
 

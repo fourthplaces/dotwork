@@ -3,7 +3,6 @@
 // Zero `in command` escape hatch, zero `ctxRef` mount race, zero legacy engine glue.
 
 import {
-  createContextBus,
   createMachineGroup,
   type ClockPort,
   type ContextBus,
@@ -102,8 +101,8 @@ export function createDesktopMachine(opts?: {
   readonly clock?: ClockPort;
   readonly enforceProperties?: boolean;
 }): DesktopMachineHandle {
-  const bus = createContextBus();
-  const group = createMachineGroup({ bus, clock: opts?.clock });
+  const group = createMachineGroup({ clock: opts?.clock });
+  const bus = group.bus;
   const host = opts?.host ?? noopDesktopHostPort;
   const enforce = opts?.enforceProperties ?? false;
 

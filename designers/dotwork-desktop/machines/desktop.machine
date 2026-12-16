@@ -105,9 +105,10 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
       }
 
       loading {
+        after 30s -> ready
         on booted
-        on galleryRefreshRequested
-        on nativeEvents.windowFocused
+        on galleryRefreshRequested -> loading
+        on nativeEvents.windowFocused -> loading
         on loadGallery.ok -> ready
         on loadGallery.fail -> ready
       }
@@ -151,6 +152,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
       }
 
       launching(openPath: string?, deepLink: string?) {
+        after 30s -> done
         on launchInitial.ok -> done
         on launchInitial.fail -> done
       }
@@ -236,6 +238,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
       }
 
       firing(url: string, sessionId: string) {
+        after 30s -> idle
         on dispatchDeepLink.ok -> idle
         on dispatchDeepLink.fail -> idle
       }
@@ -347,6 +350,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
       }
 
       running(exportId: string, job: StudioExportProgress) {
+        after 120s -> idle
         on exportProgressReported -> running | finished
         on startExport.ok -> running | stay
         on exportJobDismissed -> idle
@@ -377,7 +381,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
 
   // ---- Typed Launch-Fenced Effects (zero `in command` escape hatch) ----
   effect loadGallery (concurrency: latest, uses: [desktopHost]) {
-    on enter gallery.loading | galleryRefreshRequested | nativeEvents.windowFocused
+    on enter gallery.loading
     ok (info: DesktopInfo, projects: GalleryProjectCard[], initialOpenPath: string?, initialDeepLink: string?)
     fail (msg: string)
   }
@@ -413,7 +417,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
   }
 
   effect loadCustomPlugins (in: tabs.viewingTab, concurrency: latest, uses: [desktopHost]) {
-    on enter tabs.viewingTab | syncSessionMutation.ok | switchTabTarget.ok | tabStyleApplied | desktopMedia/tabReady | desktopMedia/tabSynthesized | desktopMedia/drawerRefreshed
+    on enter tabs.viewingTab | syncSessionMutation.ok | switchTabTarget.ok | desktopMedia/tabSynthesized | desktopMedia/drawerRefreshed
     ok (sessionId: string, plugins: RenderEnginePlugin[])
     fail (msg: string)
   }

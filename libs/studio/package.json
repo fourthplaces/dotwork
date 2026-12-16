@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./machine-runtime": "./src/machines/runtime.ts",
-    "./machine-react": "./src/machines/react.ts"
+    "./machine-react": "./src/machines/react.ts",
+    "./machine-testing": "./src/machines/testing.ts"
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts"

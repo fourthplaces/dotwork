@@ -118,10 +118,9 @@ export function createSessionHostPort(
     },
     async syncFollowTarget(target) {
       if (target === lastSentFollowTarget) return;
+      if (!channel?.currentSessionId) return;
+      await channel.follow(target);
       lastSentFollowTarget = target;
-      if (channel?.currentSessionId) {
-        await channel.follow(target);
-      }
     },
     switchFollowPcPage(path, targetNodeId) {
       opts.onFollowSwitchPcPage?.(path, targetNodeId);

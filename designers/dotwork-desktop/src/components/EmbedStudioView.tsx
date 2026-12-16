@@ -340,7 +340,7 @@ export function EmbedStudioView(): React.ReactElement {
   );
   const [pathInput, setPathInput] = useState('');
 
-  const sessionCtx = useOwnedDisposable(
+  const ownedSession = useOwnedDisposable(
     () => {
       const group = createMachineGroup();
       const ctx = createEmbedSessionContext({
@@ -351,11 +351,17 @@ export function EmbedStudioView(): React.ReactElement {
         enforceProperties: false,
       });
       ctxRef.current = ctx;
-      return ctx;
+      return {
+        ctx,
+        dispose() {
+          if (ctxRef.current === ctx) ctxRef.current = null;
+          group.dispose();
+        },
+      };
     },
     (active) => {
-      ctxRef.current = active;
-      active.in.started({
+      ctxRef.current = active.ctx;
+      active.ctx.in.started({
         server: params.server,
         openPath: params.openPath ?? null,
         sessionId: params.sessionId ?? null,
@@ -363,6 +369,7 @@ export function EmbedStudioView(): React.ReactElement {
       });
     },
   );
+  const sessionCtx = ownedSession.ctx;
 
   const ui = useMachineView(sessionCtx, 'ui');
   const { resolved, error, waitingMessage, loading, sessions, engineOverride } = ui;

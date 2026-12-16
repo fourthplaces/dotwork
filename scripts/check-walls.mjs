@@ -85,7 +85,7 @@ function walkFiles(dir) {
     if (['node_modules', 'dist', '.git', '.build', 'build', 'target'].includes(name) || name.endsWith('.xcodeproj') || name.endsWith('.xcframework')) return [];
     const full = join(dir, name);
     if (statSync(full).isDirectory()) return walkFiles(full);
-    return /\.(ts|tsx|js|mjs|cjs|css|rs|swift|toml|json|yml|yaml|h|c|cpp|m|mm|metal|wgsl|html)$/.test(name) ? [full] : [];
+    return /\.(ts|tsx|js|mjs|cjs|css|rs|swift|toml|json|yml|yaml|h|c|cpp|m|mm|metal|wgsl|html|machine)$/.test(name) ? [full] : [];
   });
 }
 
@@ -747,14 +747,15 @@ for (const f of all) {
   }
 
   // Wall 2: zero dual state systems — ban immer, legacy @fourthplaces/machine, cow.ts / produceCow,
-  // legacy rootReducer, legacy createMachine(), and legacy domains/*/reducer.ts across libs/ and designers/
+  // legacy rootReducer, legacy createMachine(), legacy domains/*/reducer.ts, legacy domains/*/[Ee]ngine.ts,
+  // and `in command` escape hatches in `.machine` files across libs/ and designers/
   // (100% of FE state management lives in Tinkertank `.machine` contexts + pure Layer 1 kernels)
   if (
     f.rel === 'libs/studio/src/app/cow.ts' ||
     f.rel === 'libs/studio/src/app/reducer.ts' ||
-    /^libs\/studio\/src\/domains\/[^/]+\/reducer\.ts$/.test(f.rel)
+    /^libs\/studio\/src\/domains\/[^/]+\/(?:reducer|[a-zA-Z]*[Ee]ngine)\.ts$/.test(f.rel)
   ) {
-    fail(2, f, 'legacy CoW/reducer file is retired (zero dual systems: use .machine contexts instead)');
+    fail(2, f, 'legacy CoW/reducer/engine file is retired (zero dual systems: use .machine contexts & hostPort.ts)');
   }
   for (const imp of f.imports) {
     if (imp.spec === 'immer') {
@@ -774,6 +775,23 @@ for (const f of all) {
   ]) {
     if (re.test(f.code)) {
       fail(2, f, `uses retired ${label} (zero dual systems: use .machine contexts & StudioMachineGroup)`);
+    }
+  }
+  // Wall 7b: ALL `.machine` pure handlers (`*.pure.ts`) & `kernels.ts` across Studio & Desktop must remain 100% pure
+  if (
+    /\/src\/machines\/contexts\/[^/]+\.pure\.ts$/.test(f.rel) ||
+    f.rel === 'libs/studio/src/machines/kernels.ts'
+  ) {
+    for (const [label, re] of [
+      ['fetch', /\bfetch\(/],
+      ['storage', /\b(local|session)Storage\b/],
+      ['timer', /\bset(Timeout|Interval)\(|\brequestAnimationFrame\(/],
+      ['DOM', /\bwindow\.|\bdocument\./],
+      ['clock', /\bDate\.now\(|new Date\(\s*\)|\bperformance\.now\(/],
+      ['random', /\bMath\.random\(|randomUUID/],
+      ['async', /\basync\b|\bawait\b|\.then\(/],
+    ]) {
+      if (re.test(f.code)) fail(7, f, `pure .machine handler/kernel uses ${label}`);
     }
   }
 
@@ -995,8 +1013,11 @@ for (const f of all) {
         if (re.test(f.code)) fail(9, f, `container touches ${label} (move into a domain engine)`);
       }
       for (const imp of f.imports) {
-        if (/domains\/[^/]+\/engine\.ts$/.test(imp.target)) {
-          fail(9, f, `container imports engine ${imp.target}`);
+        if (
+          /domains\/[^/]+\/(?:[a-zA-Z]*(?:hostPort|HostBridge|[Ee]ngine))\.ts$/.test(imp.target) ||
+          /machines\/contexts\/[^/]+\.io\.ts$/.test(imp.target)
+        ) {
+          fail(9, f, `container imports side-effecting host adapter ${imp.target}`);
         }
       }
     }
@@ -1020,14 +1041,13 @@ for (const f of all) {
       if (/\.catch\(\s*\(\s*\)\s*=>\s*(\{\s*\}|undefined|void 0)\s*\)|catch\s*(\([^)]*\))?\s*\{\s*\}/.test(f.code)) {
         fail(10, f, 'swallows error in empty catch (Unplug Rule 5)');
       }
-      // Wall 12 (SRP & Truth-of-Origin): an engine may ONLY dispatch events in its own domain namespace
-      // (window engine may also dispatch ui/* for physical keyboard acts)
-      if (/[Ee]ngine\.ts$/.test(f.rel) && domainName) {
+      // Wall 12 (SRP & Truth-of-Origin): a domain host adapter may ONLY dispatch events in its own domain namespace
+      if (/(?:hostPort|HostBridge|[Ee]ngine)\.ts$/.test(f.rel) && domainName) {
         for (const m of f.code.matchAll(/dispatch\(\s*\{[\s\S]{0,160}?\btype:\s*['"]([a-z]+)\/([A-Za-z]+)['"]/g)) {
           const ns = m[1];
           const allowed = ns === domainName || (domainName === 'window' && ns === 'ui');
           if (!allowed) {
-            fail(12, f, `engine '${domainName}' dispatches '${ns}/${m[2]}' (must only dispatch '${domainName}/*')`);
+            fail(12, f, `host adapter '${domainName}' dispatches '${ns}/${m[2]}' (must only dispatch '${domainName}/*')`);
           }
         }
       }
@@ -1065,6 +1085,18 @@ for (const ef of eventFiles) {
     );
     if (!dispatched) fail(11, ef, `event ${t} is declared but never dispatched anywhere in studio`);
     if (!read) fail(11, ef, `event ${t} is declared but never read by StudioRuntime or stageHostBridge`);
+  }
+}
+
+// Wall 2b: Zero `in command` pass-through escape hatches in any `.machine` specification file
+for (const dir of ['libs', 'designers']) {
+  for (const mFile of walkFiles(join(root, dir))) {
+    if (!mFile.endsWith('.machine')) continue;
+    const rel = relative(root, mFile);
+    const code = stripCommentsPreservingStrings(readFileSync(mFile, 'utf8'));
+    if (/\bin\s+command\b/.test(code)) {
+      fail(2, { rel }, '`.machine` uses forbidden `in command` pass-through escape hatch (declare typed input facts instead)');
+    }
   }
 }
 

@@ -54,6 +54,7 @@ context historyReel (layer: domain, reaches: [historyPort]) {
       }
 
       loading {
+        after 30s -> inactive
         on exitRequested -> inactive
         on enterRequested -> loading
         on refSelected -> loading
@@ -100,6 +101,7 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         }
 
         preparing {
+          after 30s -> scrubbing
           on exitRequested -> inactive
           on enterRequested -> loading
           on refSelected -> loading
@@ -129,6 +131,7 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         }
 
         applying {
+          after 30s -> prepared
           on blinkToggled
           on speedSet
           on applyPrepared.ok -> inactive

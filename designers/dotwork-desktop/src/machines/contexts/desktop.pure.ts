@@ -193,8 +193,12 @@ export const desktopPure = defineDesktopPure({
 
     loading: {
       booted() {},
-      galleryRefreshRequested() {},
-      'nativeEvents.windowFocused'() {},
+      galleryRefreshRequested(_s, _ev, next) {
+        return next.loading();
+      },
+      'nativeEvents.windowFocused'(_s, _ev, next) {
+        return next.loading();
+      },
       'loadGallery.ok'(_s, ev, next, data) {
         data.info = ev.info;
         data.projects = ev.projects;

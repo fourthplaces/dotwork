@@ -63,7 +63,8 @@ function beginReload(
 }
 
 export const historyReelPure = defineHistoryReelPure({
-  inactive: {
+  reel: {
+    inactive: {
     enterRequested(_st, ev, next, data) {
       beginReload(data, ev);
       return next.loading();
@@ -99,6 +100,11 @@ export const historyReelPure = defineHistoryReelPure({
   },
 
   loading: {
+    'after:30s'(_st, _ev, next, data) {
+      clearReelMemory(data, true);
+      data.error = 'History load timed out.';
+      return next.inactive();
+    },
     exitRequested(_st, _ev, next, data) {
       clearReelMemory(data, true);
       return next.inactive();
@@ -423,6 +429,10 @@ export const historyReelPure = defineHistoryReelPure({
   },
 
   'active.applying': {
+    'after:30s'(_st, _ev, next, data) {
+      data.error = 'History apply timed out.';
+      return next.prepared();
+    },
     blinkToggled(_st, _ev, data) {
       data.blinkCommitted = !data.blinkCommitted;
     },
@@ -457,24 +467,25 @@ export const historyReelPure = defineHistoryReelPure({
     ) {
       const s = after.reel.state;
       if (s === 'inactive') {
-        if (after.data.prepared !== null) return false;
-        if (after.data.tape !== null) return false;
-        if (after.data.timelineBeatIds.length !== 0) return false;
+        if (after.reelData.prepared !== null) return false;
+        if (after.reelData.tape !== null) return false;
+        if (after.reelData.timelineBeatIds.length !== 0) return false;
       }
-      if (s === 'active.playing' && after.data.timelineBeatIds.length <= 1) {
+      if (s === 'active.playing' && after.reelData.timelineBeatIds.length <= 1) {
         return false;
       }
       if (
-        after.data.timelineBeatIds.length > 0 &&
-        after.data.playheadIndex >= after.data.timelineBeatIds.length
+        after.reelData.timelineBeatIds.length > 0 &&
+        after.reelData.playheadIndex >= after.reelData.timelineBeatIds.length
       ) {
         return false;
       }
-      if (after.data.timelineBeatIds.length === 0 && after.data.playheadIndex !== 0) {
+      if (after.reelData.timelineBeatIds.length === 0 && after.reelData.playheadIndex !== 0) {
         return false;
       }
       return true;
     },
+  },
   },
 
   views: {

@@ -43,7 +43,7 @@ import {
   studioStageKernel,
   studioWorkspaceKernel,
 } from '../src/machines/kernels.ts';
-import { autoVerifyContext, createFakeClock } from '../src/machines/runtime.ts';
+import { autoVerifyContext, createFakeClock } from '../src/machines/testing.ts';
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
 
@@ -712,5 +712,103 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
         'pcInspectCleared always returns pcInspectSync to idle and clears inspected node'
       ] >= 1,
     );
+  });
+
+  it('Adversarial P0 #1: editCommit.machine drains back-to-back immediate commits without deadlocking', async () => {
+    const calls: string[] = [];
+    let releaseFirst!: () => void;
+    const ctrl = createEditCommitController();
+    ctrl.setExecutor(async (next) => {
+      calls.push(`${next.controlId}=${String(next.value)}`);
+      if (calls.length === 1) {
+        await new Promise<void>((r) => {
+          releaseFirst = r;
+        });
+      }
+    });
+
+    const p1 = ctrl.enqueue({ key: 'k1', targetId: 't1', controlId: 'a', value: 1, mode: 'immediate' });
+    // Queue second immediate edit while batch #1 is still in flight
+    const p2 = ctrl.enqueue({ key: 'k2', targetId: 't1', controlId: 'b', value: 2, mode: 'immediate' });
+    releaseFirst();
+    await Promise.all([p1, p2]);
+    await ctrl.drainForExport();
+
+    assert.deepEqual(calls, ['a=1', 'b=2']);
+    assert.equal(ctrl.isCommitting(), false);
+    assert.equal(ctrl.hasPending(), false);
+    ctrl.dispose();
+  });
+
+  it('Adversarial P1 #3/#4/#5: drained queued designer turn commits to chat, clears pending, single-notifies subscribers, and panelToggled never dirties store', async () => {
+    let releaseFirstTurn!: () => void;
+    const seenPrompts: string[] = [];
+    let notifyCount = 0;
+
+    const rt = createStudioRuntime({
+      storeEnabled: true,
+      standardsEndpoint: null,
+      fetchFn: (async () => ({ ok: true, json: async () => ({}) })) as unknown as typeof fetch,
+      supportsFrameCapture: () => false,
+      sessionTurn: async (prompt) => {
+        seenPrompts.push(prompt);
+        if (seenPrompts.length === 1) {
+          await new Promise<void>((r) => {
+            releaseFirstTurn = r;
+          });
+        }
+        return { reply: `Reply to ${prompt}`, provider: 'test', model: 'test' };
+      },
+    });
+    const unsub = rt.subscribe(() => {
+      notifyCount += 1;
+    });
+
+    // P1 #4 & #5: ui/panelToggled must notify subscribers ONCE and must NOT dirty persistence!
+    notifyCount = 0;
+    const prevProjects = rt.getState().workspace.projects;
+    rt.dispatch({ type: 'ui/panelToggled', side: 'left' });
+    assert.equal(notifyCount, 1, 'ui/panelToggled must emit exactly 1 subscriber notification');
+    assert.equal(rt.getState().workspace.projects, prevProjects, 'panelToggled must keep projects === identity');
+    assert.notEqual(
+      rt.contexts.studioShell.getSnapshot().persistence.state,
+      'ready.dirty',
+      'panelToggled must never dirty studio persistence',
+    );
+
+    // P1 #3: Submit turn #1, queue turn #2 while turn #1 is running, then resolve turn #1
+    rt.dispatch({
+      type: 'ui/messageSubmitted',
+      projectId: 'p1',
+      text: 'First turn',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
+    });
+    rt.dispatch({
+      type: 'ui/messageQueued',
+      projectId: 'p1',
+      text: 'Second queued turn',
+      entityId: null,
+      pinId: null,
+      attachments: [],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    releaseFirstTurn();
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.deepEqual(seenPrompts, ['First turn', 'Second queued turn']);
+    assert.deepEqual(
+      Object.keys(rt.getState().store.pending),
+      [],
+      'completed turn #1 must clear its pending entry even when draining turn #2',
+    );
+    assert.ok(
+      rt.getState().notes.items.some((n) => n.text === 'Second queued turn'),
+      'drained queued turn #2 must be committed to notes ledger',
+    );
+    unsub();
+    rt.dispose();
   });
 });

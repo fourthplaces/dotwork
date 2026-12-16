@@ -96,25 +96,32 @@ test('walls cover stylesheet imports and C headers', () => {
 test('moved studio domains still enforce sibling imports, purity and dispatch ownership', () => {
   const run = check({
     'libs/studio/src/domains/stage/stageLogic.ts': "import '../canvas/state.ts';\nconst t = Date.now();",
-    'libs/studio/src/domains/stage/engine.ts': "dispatch({ type: 'canvas/Changed' });",
+    'libs/studio/src/domains/stage/hostPort.ts': "dispatch({ type: 'canvas/Changed' });",
     'libs/particle-shapes/src/bad.js': "import '../../render-host/src/index.ts';",
   });
   assert.equal(run.status, 1, run.output);
   for (const wall of [1, 6, 7, 12]) assert.match(run.output, new RegExp(`wall ${wall} `));
 });
 
-test('wall 2 permanently bans legacy cow.ts, produceCow, rootReducer, createMachine, and domains/*/reducer.ts', () => {
+test('wall 2 + wall 7b + wall 9 ban legacy dual systems, in command escape hatches, impure .pure.ts, and container hostPort imports', () => {
   const run = check({
     'libs/studio/src/app/cow.ts': 'export function produceCow(x: unknown) { return x; }\n',
     'libs/studio/src/app/reducer.ts': 'export const rootReducer = (s: unknown) => s;\n',
     'libs/studio/src/domains/stage/reducer.ts': 'export function stageReducer() {}\n',
-    'libs/studio/src/containers/Bad.tsx': 'export const m = createMachine({ initialState: {} });\n',
+    'libs/studio/src/domains/stage/engine.ts': 'export function stageEngine() {}\n',
+    'libs/studio/src/containers/Bad.tsx': "import '../domains/stage/hostPort.ts';\nexport const m = createMachine({ initialState: {} });\n",
+    'libs/studio/machines/bad.machine': 'context bad (layer: domain) { in command(kind: string) }\n',
+    'libs/studio/src/machines/contexts/bad.pure.ts': 'export const bad = () => Date.now();\n',
   });
   assert.equal(run.status, 1, run.output);
   assert.match(run.output, /wall 2 .*app\/cow\.ts/, run.output);
   assert.match(run.output, /wall 2 .*app\/reducer\.ts/, run.output);
   assert.match(run.output, /wall 2 .*domains\/stage\/reducer\.ts/, run.output);
+  assert.match(run.output, /wall 2 .*domains\/stage\/engine\.ts/, run.output);
   assert.match(run.output, /wall 2 .*containers\/Bad\.tsx/, run.output);
+  assert.match(run.output, /wall 9 .*containers\/Bad\.tsx/, run.output);
+  assert.match(run.output, /wall 2 .*machines\/bad\.machine/, run.output);
+  assert.match(run.output, /wall 7 .*contexts\/bad\.pure\.ts/, run.output);
 });
 
 test('wall 15 keeps libs/rust/dotwork-runtime pure and zero-I/O and forbids dotwork-player-ffi in dotwork-wasm', () => {

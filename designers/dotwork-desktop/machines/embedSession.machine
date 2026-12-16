@@ -51,6 +51,7 @@ context embedSession (layer: ui, reaches: [embedHost]) {
       }
 
       opening {
+        after 30s -> failed
         on started -> launcher | opening | polling
         on retryRequested -> opening
         on openSession.ok -> loadingPlugins | polling
@@ -61,6 +62,7 @@ context embedSession (layer: ui, reaches: [embedHost]) {
         initial fetching
 
         fetching {
+          after 30s -> failed
           on fetchSession.ok -> loadingPlugins | polling.backoff
           on fetchSession.fail -> failed
         }
@@ -79,6 +81,7 @@ context embedSession (layer: ui, reaches: [embedHost]) {
         snapshot: StudioSessionSnapshot,
         sourcePath: string
       ) {
+        after 30s -> ready.active
         on started -> launcher | opening | polling
         on retryRequested -> opening | polling
         on loadPlugins.ok -> ready.settling | ready.active

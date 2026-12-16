@@ -41,7 +41,8 @@ function canStartMutation(mutation: DrawerMutation): boolean {
 }
 
 export const projectDrawerPure = defineProjectDrawerPure({
-  root: {
+  drawer: {
+    root: {
     sectionSelected(_s, ev, data) {
       data.section = ev.section;
     },
@@ -239,16 +240,17 @@ export const projectDrawerPure = defineProjectDrawerPure({
   properties: {
     'save clears pcDirty and htmlCompiled resets htmlPatchCount'(_before, after, ev) {
       if (ev.type === 'savePc.ok') {
-        return !after.data.pcDirty && after.drawer.state === 'loading';
+        return !after.drawerData.pcDirty && after.drawer.state === 'loading';
       }
       if (ev.type === 'htmlStage.compiled') {
-        return after.data.htmlPatchCount === 0;
+        return after.drawerData.htmlPatchCount === 0;
       }
       if (ev.type === 'pcFileSelected') {
-        return after.data.activePcPath === ev.path && !after.data.pcDirty;
+        return after.drawerData.activePcPath === ev.path && !after.drawerData.pcDirty;
       }
       return true;
     },
+  },
   },
 
   views: {

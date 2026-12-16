@@ -22,15 +22,17 @@ export interface WorkspaceKernel {
 function mergeUniqueProjects(
   base: ReadonlyArray<ProjectSummary>,
   customProjects: ReadonlyArray<ProjectSummary>,
-): ProjectSummary[] {
-  if (customProjects.length === 0) return [...base];
-  const merged = [...base];
+): ReadonlyArray<ProjectSummary> {
+  if (customProjects.length === 0) return base;
+  let merged: ProjectSummary[] | null = null;
   for (const cp of customProjects) {
-    if (!merged.some((p) => p.id === cp.id)) {
+    const target = merged ?? base;
+    if (!target.some((p) => p.id === cp.id)) {
+      if (!merged) merged = [...base];
       merged.unshift(cp);
     }
   }
-  return merged;
+  return merged ?? base;
 }
 
 function upsertSourceItem(items: ReadonlyArray<SourceItem>, source: SourceItem): SourceItem[] {

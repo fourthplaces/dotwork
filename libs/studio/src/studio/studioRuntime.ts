@@ -93,7 +93,6 @@ import {
   studioWorkspaceKernel,
 } from '../machines/kernels.ts';
 import {
-  createContextBus,
   createMachineGroup,
   realClock,
   type ClockPort,
@@ -126,6 +125,7 @@ export interface StudioRuntimeOptions
   readonly ids?: () => string;
   readonly nowIso?: () => string;
   readonly enforceProperties?: boolean;
+  readonly maxTraceEvents?: number;
   /** Optional initial seed for embedded Studio startup (applied via explicit `.machine` events). */
   readonly seed?: {
     readonly projects?: DotworkState['workspace']['projects'];
@@ -379,20 +379,40 @@ function buildBatchFallbackRefs(
   };
 }
 
-function buildCanvasClampCtx(state: DotworkState): CanvasClampContext {
-  const proj = state.workspace.projects.find((p) => p.id === state.workspace.openProjectId);
-  const usesPixelStageRects = !proj || isDomSurfaceProject(proj);
-  return {
-    contentBounds: computeContentBounds(
-      state.stage.rects,
-      state.canvas.frames,
-      state.canvas.size,
-      usesPixelStageRects,
-    ),
-    leftPanelOpen: state.workspace.leftPanelOpen,
-    rightPanelOpen: state.workspace.rightPanelOpen,
-    leftPanelWidth: state.workspace.leftPanelWidth,
-    rightPanelWidth: state.workspace.rightPanelWidth,
+function createCanvasClampCtxBuilder() {
+  let lastRects: DotworkState['stage']['rects'] | null = null;
+  let lastFrames: DotworkState['canvas']['frames'] | null = null;
+  let lastSize: DotworkState['canvas']['size'] | null = null;
+  let lastUsesPixel: boolean | null = null;
+  let lastBounds: CanvasClampContext['contentBounds'] = null;
+
+  return function buildCanvasClampCtx(state: DotworkState): CanvasClampContext {
+    const proj = state.workspace.projects.find((p) => p.id === state.workspace.openProjectId);
+    const usesPixelStageRects = !proj || isDomSurfaceProject(proj);
+    if (
+      state.stage.rects !== lastRects ||
+      state.canvas.frames !== lastFrames ||
+      state.canvas.size !== lastSize ||
+      usesPixelStageRects !== lastUsesPixel
+    ) {
+      lastRects = state.stage.rects;
+      lastFrames = state.canvas.frames;
+      lastSize = state.canvas.size;
+      lastUsesPixel = usesPixelStageRects;
+      lastBounds = computeContentBounds(
+        state.stage.rects,
+        state.canvas.frames,
+        state.canvas.size,
+        usesPixelStageRects,
+      );
+    }
+    return {
+      contentBounds: lastBounds,
+      leftPanelOpen: state.workspace.leftPanelOpen,
+      rightPanelOpen: state.workspace.rightPanelOpen,
+      leftPanelWidth: state.workspace.leftPanelWidth,
+      rightPanelWidth: state.workspace.rightPanelWidth,
+    };
   };
 }
 
@@ -434,8 +454,12 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   const clock = opts.clock ?? realClock;
   const nextId = opts.ids ?? (() => `ev-${++fallbackEventSeq}`);
   const nowIso = opts.nowIso ?? (() => new Date(clock.now()).toISOString());
-  const bus = createContextBus();
-  const group = createMachineGroup({ bus, clock });
+  const enforceProperties = opts.enforceProperties ?? false;
+  const buildCanvasClampCtx = createCanvasClampCtxBuilder();
+  const group = createMachineGroup({
+    clock,
+    maxTraceEvents: opts.maxTraceEvents ?? 0,
+  });
   const autoStart = opts.autoStartHostEffects ?? true;
   const enableSelfHostHmr = Boolean(opts.enableSelfHostHmr);
   const pipelineEnabled = Boolean(opts.enabled ?? Boolean(opts.fetchPipeline));
@@ -473,7 +497,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     io: studioShellIo,
     ports: { workspaceHost: shellHostBundle.port },
     group,
-    enforceProperties: opts.enforceProperties,
+    enforceProperties,
     initialData: {
       shell: {
         studioTheme: domInitial.theme,
@@ -516,7 +540,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     io: catalogIo,
     ports: { catalogHost },
     group,
-    enforceProperties: opts.enforceProperties,
+    enforceProperties,
     onEvent(ev, snap) {
       if (disposed) return;
       if (
@@ -556,6 +580,12 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           projectId: ev.projectId,
           said: ev.said,
         });
+      } else if (ev.type === 'after:60s' && snap.bookLoad.state === 'failed') {
+        dispatchImpl({
+          type: 'catalog/bookLoadFailed',
+          projectId: snap.bookLoad.projectId,
+          said: 'Book load timed out.',
+        });
       } else if (ev.type === 'thumbStream.ready') {
         dispatchImpl({
           type: 'catalog/thumbnailReady',
@@ -571,7 +601,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     io: pipelineIo,
     ports: { pipelineHost },
     group,
-    enforceProperties: opts.enforceProperties,
+    enforceProperties,
     onEvent(ev) {
       if (disposed) return;
       if (ev.type === 'runRechoreograph.ok') {
@@ -587,26 +617,23 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     io: designerIo,
     ports: { designerHost },
     group,
-    enforceProperties: opts.enforceProperties,
+    enforceProperties,
     onEvent(ev, snap) {
       if (disposed) return;
-      if (snap.turn.state === 'running' || snap.turn.state === 'capturingFrames') {
-        lastDesignerCallId = snap.turn.callId;
-      }
+      const completedCallId = lastDesignerCallId;
       if (ev.type === 'executeTurn.patchProposed') {
         dispatchImpl({
           type: 'designer/patchProposed',
-          callId: lastDesignerCallId,
+          callId: completedCallId,
           projectId: ev.projectId,
           patch: ev.patch,
         });
       } else if (ev.type === 'executeTurn.ok') {
-        const callId = lastDesignerCallId;
         group.batch(() => {
           notes.in.turnReplyMerged({ noteId: ev.noteId, reply: ev.reply });
-          studioShell.in.pendingCleared({ callId });
+          if (completedCallId) studioShell.in.pendingCleared({ callId: completedCallId });
           session.in.turnFinishedDimDoodles();
-          if (snap.turn.state === 'capturingFrames' && snap.turn.callId !== callId) {
+          if (snap.turn.state === 'capturingFrames' && snap.turn.callId !== completedCallId) {
             notes.in.messageCommitted({
               id: snap.turn.callId,
               projectId: snap.turn.projectId,
@@ -621,10 +648,9 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           }
         });
       } else if (ev.type === 'executeTurn.fail') {
-        const callId = lastDesignerCallId;
         group.batch(() => {
-          studioShell.in.pendingFailed({ callId, said: ev.said });
-          if (snap.turn.state === 'capturingFrames' && snap.turn.callId !== callId) {
+          if (completedCallId) studioShell.in.pendingFailed({ callId: completedCallId, said: ev.said });
+          if (snap.turn.state === 'capturingFrames' && snap.turn.callId !== completedCallId) {
             notes.in.messageCommitted({
               id: snap.turn.callId,
               projectId: snap.turn.projectId,
@@ -638,6 +664,13 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
             });
           }
         });
+      } else if (ev.type === 'after:180s' && completedCallId) {
+        studioShell.in.pendingFailed({ callId: completedCallId, said: 'Designer turn timed out.' });
+      }
+      if (snap.turn.state === 'running' || snap.turn.state === 'capturingFrames') {
+        lastDesignerCallId = snap.turn.callId;
+      } else if (snap.turn.state === 'idle') {
+        lastDesignerCallId = '';
       }
     },
   });
@@ -648,7 +681,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     io: sessionIo,
     ports: { sessionHost: sessionHostBundle.port },
     group,
-    enforceProperties: opts.enforceProperties,
+    enforceProperties,
     onEvent(ev) {
       if (disposed) return;
       if (ev.type === 'refreshPcPages.ok' && ev.entries.length > 0) {
@@ -675,7 +708,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     io: notesIo,
     ports: { roomHost: notesHost },
     group,
-    enforceProperties: opts.enforceProperties,
+    enforceProperties,
     onEvent(ev) {
       if (disposed) return;
       if (ev.type === 'roomLiveViews.synced') {
@@ -704,8 +737,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     io: stageIo,
     ports: { stageHost },
     group,
-    enforceProperties: opts.enforceProperties,
-    onEvent(ev) {
+    enforceProperties,
+    onEvent(ev, snap) {
       if (disposed) return;
       if (ev.type === 'runCutout.ok') {
         studioShell.in.noticeShown({ kind: 'info', text: ev.text });
@@ -715,6 +748,14 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         studioShell.in.noticeShown({ kind: 'info', text: ev.text });
       } else if (ev.type === 'runExport.fail') {
         studioShell.in.noticeShown({ kind: 'error', text: ev.text });
+      } else if (ev.type === 'after:60s') {
+        const msg =
+          snap.cutout.state === 'idle' && snap.cutoutData.lastText
+            ? snap.cutoutData.lastText
+            : snap.exportJob.state === 'idle' && snap.exportJobData.lastText
+              ? snap.exportJobData.lastText
+              : null;
+        if (msg) studioShell.in.noticeShown({ kind: 'error', text: msg });
       } else if (ev.type === 'loadInitialSnapshot.ok' && opts.sessionClient) {
         const syncEv = buildStageSessionSyncEvent(ev.snapshot, opts.sessionClient.endpoint);
         stage.in.sessionSynced({
@@ -732,14 +773,14 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     pure: selectionPure,
     kernels: { designerCoreKernel: studioSelectionKernel },
     group,
-    enforceProperties: opts.enforceProperties,
+    enforceProperties,
   });
 
   const canvas = createCanvasContext({
     pure: canvasPure,
     kernels: { canvasKernel: studioCanvasKernel },
     group,
-    enforceProperties: opts.enforceProperties,
+    enforceProperties,
   });
 
   // ── Memoized O(1) DotworkState assembly (exact === identity on untouched slices) ─────
@@ -1212,7 +1253,11 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
       state.stage.sessionHistory.length !== before.stage.sessionHistory.length
     ) {
-      stage.in.pcInterfaceRequested({ entry, rev });
+      const effectiveRev =
+        rev * 100000 +
+        state.stage.sessionHistory.length * 100 +
+        Math.max(0, state.stage.sessionHistoryCursor);
+      stage.in.pcInterfaceRequested({ entry, rev: effectiveRev });
     }
 
     if (
@@ -1447,10 +1492,15 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         const targetProj = prev.workspace.projects.find((p) => p.id === event.projectId) ?? null;
         studioShell.in.projectOpened({ projectId: event.projectId, now: event.at });
         if (!targetProj && prev.workspace.projects.length > 0) return;
+        const nextIsSessionDoc = Boolean(
+          targetProj?.pcPath ||
+            prev.session.pcPages.length > 0 ||
+            prev.stage.sessionHistory.length > 0,
+        );
         pipeline.in.resetToCanvas();
         selection.in.selectionReset();
         canvas.in.projectOpened();
-        stage.in.projectOpened({ projectId: event.projectId, isSessionDoc });
+        stage.in.projectOpened({ projectId: event.projectId, isSessionDoc: nextIsSessionDoc });
         if (targetProj) {
           notes.in.seedEnsured({ project: targetProj, at: event.at });
         }
@@ -1465,13 +1515,17 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         return;
       }
       case 'ui/newProjectSubmitted': {
+        const newId = `custom-${event.id}`;
         studioShell.in.newProjectSubmitted({
           id: event.id,
           title: event.title,
           imageDataUrl: event.imageDataUrl ?? null,
           now: event.at,
         });
+        pipeline.in.resetToCanvas();
         selection.in.selectionReset();
+        canvas.in.projectOpened();
+        stage.in.projectOpened({ projectId: newId, isSessionDoc: false });
         return;
       }
       case 'ui/doodleSaved': {
@@ -1887,9 +1941,6 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           at: event.at,
         });
         session.in.roomThreadsReadCursorsSynced({ threads: event.threads });
-        return;
-      case 'notes/roomEntryUpdated':
-        notes.in.roomEntryUpdated({ message: event.message });
         return;
       case 'notes/chatDeltaReceived':
         notes.in.chatDeltaReceived({
@@ -2906,34 +2957,39 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         };
         const prevState = assembleState();
         currentEvent = stamped;
+        let finalState: DotworkState;
         suppressGroupBroadcast = true;
         try {
           group.batch(() => {
             routeStampedEvent(stamped, prevState);
           });
+          const postRouteState = assembleState();
+
+          // Trigger declarative post-commit `.machine` reactions & StageHost commands
+          // while still suppressing duplicate `group.subscribe` notifications.
+          group.batch(() => {
+            if (
+              stamped.type === 'ui/appOpened' ||
+              stamped.type === 'ui/projectOpened' ||
+              stamped.type === 'ui/homePressed' ||
+              stamped.type === 'ui/variationPicked' ||
+              stamped.type === 'ui/layerRenderModeChanged' ||
+              stamped.type === 'store/hydrated'
+            ) {
+              triggerBookLoadIfNeeded(postRouteState, false);
+            }
+            syncPaperclipInspection(postRouteState, prevState);
+            syncSessionFollowAndPresence(stamped, postRouteState, prevState);
+          });
+          finalState = assembleState();
+          stageBridgeRef?.handleEvent(stamped, finalState, prevState);
+          hostBridgeObserver(finalState);
         } finally {
           suppressGroupBroadcast = false;
         }
-        const nextState = assembleState();
-
-        // Trigger declarative post-commit `.machine` reactions & StageHost commands
-        if (
-          stamped.type === 'ui/appOpened' ||
-          stamped.type === 'ui/projectOpened' ||
-          stamped.type === 'ui/homePressed' ||
-          stamped.type === 'ui/variationPicked' ||
-          stamped.type === 'ui/layerRenderModeChanged' ||
-          stamped.type === 'store/hydrated'
-        ) {
-          triggerBookLoadIfNeeded(nextState, false);
-        }
-        syncPaperclipInspection(nextState, prevState);
-        syncSessionFollowAndPresence(stamped, nextState, prevState);
-        stageBridgeRef?.handleEvent(stamped, nextState, prevState);
-        hostBridgeObserver(nextState);
 
         for (const listener of Array.from(listeners)) {
-          listener(nextState, stamped);
+          listener(finalState, stamped);
         }
         currentEvent = null;
       }

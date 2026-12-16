@@ -139,6 +139,7 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
         }
 
         on dropActionDismissed -> idle.ready
+        after 120s -> idle.ready
         on executeDropAction.ok -> idle.synthesized | idle.notified
         on executeDropAction.fail -> idle.ready emit pub errorEmitted(msg)
       }

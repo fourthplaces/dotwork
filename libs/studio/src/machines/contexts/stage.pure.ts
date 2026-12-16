@@ -150,8 +150,10 @@ export interface StageKernel {
   ) => T[];
 }
 
+const EMPTY_PAINTINGS: RuntimePaintingMap = Object.freeze({});
+
 function emptyPaintings(): RuntimePaintingMap {
-  return {};
+  return EMPTY_PAINTINGS;
 }
 
 function toMutationSlice(data: StageBoardData): StageMutationSlice {

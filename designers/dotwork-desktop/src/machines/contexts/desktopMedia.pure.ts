@@ -18,7 +18,8 @@ function isIdleState(state: DesktopMediaPipelineState['state']): boolean {
 }
 
 export const desktopMediaPure = defineDesktopMediaPure({
-  idle: {
+  pipeline: {
+    idle: {
     createFromMediaDialogRequested(_s, _ev, next) {
       return next.ingesting({
         label: 'media',
@@ -209,6 +210,7 @@ export const desktopMediaPure = defineDesktopMediaPure({
       }
       return true;
     },
+  },
   },
 
   views: {

@@ -139,7 +139,8 @@ function phaseForState(state: EmbedSessionSessionState['state']): EmbedView['pha
 }
 
 export const embedSessionPure = defineEmbedSessionPure({
-  root: {
+  session: {
+    root: {
     hostFocusReceived(_s, ev, data) {
       data.pendingFocusUri = ev.uri;
     },
@@ -180,6 +181,12 @@ export const embedSessionPure = defineEmbedSessionPure({
   },
 
   opening: {
+    'after:30s'(_s, _ev, next, data) {
+      data.resolved = null;
+      data.waitingMessage = null;
+      data.error = 'Timed out opening Dotwork session.';
+      return next.failed();
+    },
     started(_s, ev, next, data) {
       return routeStart(ev, next, data);
     },
@@ -213,6 +220,12 @@ export const embedSessionPure = defineEmbedSessionPure({
   },
 
   'polling.fetching': {
+    'after:30s'(_s, _ev, next, data) {
+      data.resolved = null;
+      data.waitingMessage = null;
+      data.error = 'Timed out loading Dotwork session.';
+      return next.failed();
+    },
     'fetchSession.ok'(s, ev, next, data) {
       if (ev.found && ev.snapshot) {
         data.waitingMessage = null;
@@ -236,6 +249,22 @@ export const embedSessionPure = defineEmbedSessionPure({
   },
 
   loadingPlugins: {
+    'after:30s'(s, _ev, next, data) {
+      data.resolved = {
+        sessionId: s.sessionId,
+        endpoint: s.endpoint,
+        snapshot: s.snapshot,
+        sourcePath: s.sourcePath,
+        customPlugins: [],
+      };
+      data.waitingMessage = null;
+      data.error = null;
+      return next['ready.active']({
+        sessionId: s.sessionId,
+        endpoint: s.endpoint,
+        sourcePath: s.sourcePath,
+      });
+    },
     started(_s, ev, next, data) {
       return routeStart(ev, next, data);
     },
@@ -289,23 +318,24 @@ export const embedSessionPure = defineEmbedSessionPure({
     ) {
       if (after.session.state === 'ready.settling' || after.session.state === 'ready.active') {
         return (
-          after.data.resolved !== null &&
-          after.data.resolved.sessionId === after.session.sessionId &&
-          after.data.error === null
+          after.sessionData.resolved !== null &&
+          after.sessionData.resolved.sessionId === after.session.sessionId &&
+          after.sessionData.error === null
         );
       }
       if (after.session.state === 'failed') {
         return (
-          after.data.resolved === null &&
-          typeof after.data.error === 'string' &&
-          after.data.error.length > 0
+          after.sessionData.resolved === null &&
+          typeof after.sessionData.error === 'string' &&
+          after.sessionData.error.length > 0
         );
       }
       if (after.session.state === 'idle' || after.session.state === 'launcher') {
-        return after.data.resolved === null;
+        return after.sessionData.resolved === null;
       }
       return true;
     },
+  },
   },
 
   views: {

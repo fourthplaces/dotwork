@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import {
-  autoVerifyContext,
-  createFakeClock,
-  createMachineGroup,
-} from '@dotwork/studio/machine-runtime';
+import { createMachineGroup } from '@dotwork/studio/machine-runtime';
+import { autoVerifyContext, createFakeClock } from '@dotwork/studio/machine-testing';
 import {
   createDesktopMachine,
   noopDesktopHostPort,
@@ -482,9 +479,9 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
 
     // Clicking save while loading is NOT dropped
     ctx.in.refreshRequested();
-    assert.equal(ctx.getState().drawer.state, 'loading');
+    assert.equal(ctx.getSnapshot().drawer.state, 'loading');
     ctx.in.pcSaveRequested();
-    assert.equal(ctx.getState().drawer.state, 'saving');
+    assert.equal(ctx.getSnapshot().drawer.state, 'saving');
     ctx.in.pcDraftEdited({ draft: 'component Web { text "typing while saving" }' });
     assert.equal(ctx.views.state().pcDraft, 'component Web { text "typing while saving" }');
 
@@ -539,18 +536,18 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
       surface: 'inline',
     });
     await tick();
-    assert.equal(ctx.getState().session.state, 'polling.backoff');
+    assert.equal(ctx.getSnapshot().session.state, 'polling.backoff');
     assert.match(ctx.views.ui().waitingMessage ?? '', /Waiting for session/);
 
     clock.advance(1000);
     await tick(); // fetchSession attempt 2 -> loadingPlugins
     await tick(); // loadPlugins -> ready.settling (because focusUri was queued!)
-    assert.equal(ctx.getState().session.state, 'ready.settling');
+    assert.equal(ctx.getSnapshot().session.state, 'ready.settling');
     assert.equal(flushed.length, 0);
 
     clock.advance(50);
     await tick();
-    assert.equal(ctx.getState().session.state, 'ready.active');
+    assert.equal(ctx.getSnapshot().session.state, 'ready.active');
     assert.equal(flushed.length, 1);
     assert.equal(flushed[0]?.focusUri, 'dotwork://session/s9?select=n1');
 
@@ -647,5 +644,32 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
         'ready always holds a resolved session and error phase always carries an error message'
       ] >= 1,
     );
+  });
+
+  it('Adversarial P1 #7: galleryRefreshRequested launches loadGallery exactly once without self-aborting', async () => {
+    let loadGalleryCalls = 0;
+    let abortedCalls = 0;
+    const host: DesktopCombinedHostPort = {
+      ...noopDesktopHostPort,
+      async loadGallery(signal) {
+        loadGalleryCalls += 1;
+        signal.addEventListener('abort', () => {
+          abortedCalls += 1;
+        });
+        await new Promise((r) => setTimeout(r, 15));
+        return noopDesktopHostPort.loadGallery(signal);
+      },
+    };
+    const m = createDesktopMachine({ host });
+    m.dispatch({ type: 'ui/booted' });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(loadGalleryCalls, 1);
+    assert.equal(abortedCalls, 0);
+
+    m.dispatch({ type: 'ui/galleryRefreshRequested' });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(loadGalleryCalls, 2, 'single refresh must launch loadGallery exactly once');
+    assert.equal(abortedCalls, 0, 'single refresh must never self-abort');
+    m.dispose();
   });
 });

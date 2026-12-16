@@ -112,11 +112,6 @@ export type NotesEvent =
       messages: RoomMessage[];
     }
   | {
-      type: 'notes/roomEntryUpdated';
-      projectId: string;
-      message: RoomMessage;
-    }
-  | {
       type: 'notes/chatDeltaReceived';
       turnId: string;
       threadId?: string | null;

@@ -170,16 +170,6 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       onPresenceChange: (peers) => {
         refs.onPresenceChangeRef.current?.(peers);
       },
-      onRoomEntryUpdated: (message) => {
-        const pid = refs.projectRef.current?.id ?? '';
-        if (pid) {
-          refs.machineDispatchRef.current?.({
-            type: 'notes/roomEntryUpdated',
-            projectId: pid,
-            message,
-          });
-        }
-      },
       onSnapshotRefreshRequested: () => {
         if (!sessionClient) return;
         void sessionClient

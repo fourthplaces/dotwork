@@ -37,12 +37,19 @@ export interface SessionKernel {
   ) => T[];
 }
 
+const EMPTY_STAGING: StagingSet = Object.freeze({
+  proposals: [],
+  previewingId: null,
+});
+
+const OFF_FOLLOW_MODE: FollowModeState = Object.freeze({ kind: 'off' as const });
+
 function emptyStaging(): StagingSet {
-  return { proposals: [], previewingId: null };
+  return EMPTY_STAGING;
 }
 
 function offFollowMode(): FollowModeState {
-  return { kind: 'off' };
+  return OFF_FOLLOW_MODE;
 }
 
 function applyFollowPageSwitch(

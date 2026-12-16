@@ -56,6 +56,7 @@ context editCommit (layer: core, reaches: [commitPort]) {
         initial committing
 
         committing {
+          after 30s -> idle
           on enqueued
           on flushRequested
           on resetRequested -> cancelling

@@ -167,8 +167,15 @@ function main() {
       copyIfChanged(
         join(v0Dir, 'runtime/react.ts'),
         join(target.runtimeDir, 'react.ts'),
-        (s) => s.replace("from './index'", "from './runtime.ts'"),
+        (s) => s.replace(/from '\.\/index(?:\.ts)?'/g, "from './runtime.ts'"),
       );
+      if (existsSync(join(v0Dir, 'runtime/testing.ts'))) {
+        copyIfChanged(
+          join(v0Dir, 'runtime/testing.ts'),
+          join(target.runtimeDir, 'testing.ts'),
+          (s) => s.replace(/from '\.\/index(?:\.ts)?'/g, "from './runtime.ts'"),
+        );
+      }
     }
     mkdirSync(target.outDir, { recursive: true });
     runSync(bin, [

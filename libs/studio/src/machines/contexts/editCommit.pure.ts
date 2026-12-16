@@ -86,7 +86,8 @@ function clearPending(data: EditCommitQueueData): void {
 }
 
 export const editCommitPure = defineEditCommitPure({
-  idle: {
+  queue: {
+    idle: {
     enqueued(_st, ev, next, data) {
       data.lastError = null;
       data.pendingFlush = false;
@@ -190,6 +191,13 @@ export const editCommitPure = defineEditCommitPure({
   },
 
   'busy.committing': {
+    'after:30s'(_st, _ev, next, data) {
+      clearPending(data);
+      data.activeBatch = [];
+      data.pendingFlush = false;
+      data.lastError = 'Edit commit timed out.';
+      return next.idle();
+    },
     enqueued(_st, ev, data) {
       recordPending(data, ev);
     },
@@ -227,21 +235,22 @@ export const editCommitPure = defineEditCommitPure({
       after,
       ev,
     ) {
-      if (after.data.generation < before.data.generation) return false;
-      if (Object.keys(after.data.pending).length !== after.data.pendingKeys.length) return false;
-      for (const k of after.data.pendingKeys) {
-        if (!(k in after.data.pending)) return false;
+      if (after.queueData.generation < before.queueData.generation) return false;
+      if (Object.keys(after.queueData.pending).length !== after.queueData.pendingKeys.length) return false;
+      for (const k of after.queueData.pendingKeys) {
+        if (!(k in after.queueData.pending)) return false;
       }
       if (after.queue.state === 'idle') {
-        if (after.data.pendingKeys.length !== 0) return false;
-        if (after.data.activeBatch.length !== 0) return false;
+        if (after.queueData.pendingKeys.length !== 0) return false;
+        if (after.queueData.activeBatch.length !== 0) return false;
       }
       if (ev.type === 'resetRequested') {
-        if (after.data.pendingKeys.length !== 0) return false;
+        if (after.queueData.pendingKeys.length !== 0) return false;
         if (after.queue.state !== 'idle' && after.queue.state !== 'busy.cancelling') return false;
       }
       return true;
     },
+  },
   },
 
   views: {
