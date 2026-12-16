@@ -688,6 +688,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
       path: '/tmp/demo.dotproj',
       engine: 'brushwork',
       targetId: 'dotwork/brushwork',
+      renderModuleId: null,
     };
 
     const host: DesktopCombinedHostPort = {
@@ -768,6 +769,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
       path: '/tmp/rev.dotproj',
       engine: 'brushwork',
       targetId: 'dotwork/brushwork',
+      renderModuleId: null,
     };
     const saveResolvers: Array<() => void> = [];
     const galleryActions: string[] = [];
