@@ -55,6 +55,8 @@ export type QueuedMessage = {
   queuedAt: string;
 };
 
+export type ChatRunSettingsPatch = Partial<ChatRunSettings>;
+
 export const DEFAULT_CHAT_RUN_SETTINGS: ChatRunSettings = {
   mode: 'auto',
   count: 2,
@@ -62,6 +64,18 @@ export const DEFAULT_CHAT_RUN_SETTINGS: ChatRunSettings = {
   workerModels: [],
   experimentBold: false,
 };
+
+export function mergeChatRunSettings(
+  current: ChatRunSettings,
+  patch: ChatRunSettingsPatch,
+): ChatRunSettings {
+  return {
+    ...current,
+    ...patch,
+    count: Math.max(1, Math.min(6, patch.count ?? current.count)),
+    workerModels: patch.workerModels ? [...patch.workerModels] : current.workerModels,
+  };
+}
 
 export type DesignerState = {
   ready: boolean;

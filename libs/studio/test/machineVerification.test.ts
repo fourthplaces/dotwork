@@ -39,11 +39,16 @@ import { transitionSelectionCore } from '../src/app/designerCore.ts';
 import { initialSelectionState } from '../src/domains/selection/state.ts';
 import { centerTransformZoom } from '@dotwork/stage-protocol';
 import {
+  DEFAULT_WORKSPACE_AI_STANDARDS,
   formatWorkspaceStandardsToml,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
 } from '../src/domains/workspace/state.ts';
-import { shouldBuiltInDesignerHandle } from '../src/domains/designer/state.ts';
+import {
+  DEFAULT_CHAT_RUN_SETTINGS,
+  mergeChatRunSettings,
+  shouldBuiltInDesignerHandle,
+} from '../src/domains/designer/state.ts';
 import { coalesceNextQueuedBatch } from '../src/domains/designer/queue.ts';
 import { autoVerifyContext, createFakeClock } from '../src/machines/runtime.ts';
 
@@ -404,16 +409,19 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       formatStandardsToml: formatWorkspaceStandardsToml,
       minSidebarWidth: MIN_SIDEBAR_WIDTH,
       maxSidebarWidth: MAX_SIDEBAR_WIDTH,
+      defaultAiStandards: DEFAULT_WORKSPACE_AI_STANDARDS,
     };
     const shellReport = await autoVerifyContext(StudioShellSpec, studioShellPure, {
       steps: 2500,
-      seed: 303,
+      seed: 305,
       kernels: { workspaceKernel },
       requiredStates: [
         'shell.home',
         'shell.workspace',
         'preview.editing',
         'preview.previewing',
+        'modals.closed',
+        'modals.open',
         'aiStandards.idle',
         'aiStandards.loading',
         'aiStandards.saving',
@@ -429,15 +437,22 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
         'persistence never enters dirty or flushing while unhydrated'
       ] >= 1,
     );
+    assert.ok(
+      shellReport.propertyMutationCatches[
+        'modals closed state iff all modal flags are false'
+      ] >= 1,
+    );
 
     const designerKernel: DesignerKernel = {
       shouldBuiltInHandle: shouldBuiltInDesignerHandle,
       coalesceNextBatch: (queue, activeProjectId) =>
         coalesceNextQueuedBatch([...queue], activeProjectId),
+      defaultRunSettings: DEFAULT_CHAT_RUN_SETTINGS,
+      mergeRunSettings: mergeChatRunSettings,
     };
     const designerReport = await autoVerifyContext(DesignerSpec, designerPure, {
       steps: 2500,
-      seed: 304,
+      seed: 307,
       kernels: { designerKernel },
       requiredStates: [
         'status.unknown',

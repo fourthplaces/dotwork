@@ -571,25 +571,25 @@ export const DesktopMediaSpec: RuntimeSpec = {
   schemas: {
     inFacts: {
       'createFromMediaDialogRequested': {  },
-      'droppedMediaReceived': { files: { kind: 'list', inner: { kind: 'opaque' } } },
-      'tabFilesDropped': { tab: { kind: 'opaque' }, files: { kind: 'list', inner: { kind: 'opaque' } } },
-      'tabMediaPickRequested': { tab: { kind: 'opaque' } },
-      'nativeFilesDropped': { paths: { kind: 'list', inner: { kind: 'string' } }, activeTab: { kind: 'optional', inner: { kind: 'opaque' } } },
+      'droppedMediaReceived': { files: { kind: 'list', inner: { kind: 'opaque', name: "BrowserFile" } } },
+      'tabFilesDropped': { tab: { kind: 'opaque', name: "OpenedTab" }, files: { kind: 'list', inner: { kind: 'opaque', name: "BrowserFile" } } },
+      'tabMediaPickRequested': { tab: { kind: 'opaque', name: "OpenedTab" } },
+      'nativeFilesDropped': { paths: { kind: 'list', inner: { kind: 'string' } }, activeTab: { kind: 'optional', inner: { kind: 'opaque', name: "OpenedTab" } } },
       'pendingStyleApplyRequested': { styleId: { kind: 'string' }, artDirection: { kind: 'optional', inner: { kind: 'string' } } },
       'pendingMediaClosed': {  },
-      'dropActionExecuted': { tab: { kind: 'opaque' }, sessionId: { kind: 'string' }, action: { kind: 'opaque' }, label: { kind: 'string' }, stages: { kind: 'list', inner: { kind: 'string' } } },
+      'dropActionExecuted': { tab: { kind: 'opaque', name: "OpenedTab" }, sessionId: { kind: 'string' }, action: { kind: 'opaque', name: "DropActionSpec" }, label: { kind: 'string' }, stages: { kind: 'list', inner: { kind: 'string' } } },
       'dropActionDismissed': {  },
     },
     crossFacts: {
     },
     effects: {
-      'ingestMedia': { ok: { outcome: { kind: 'union', parts: [{ kind: 'literal', value: "cancelled" }, { kind: 'literal', value: "stylePicker" }, { kind: 'literal', value: "dropPrompt" }, { kind: 'literal', value: "autoPipeline" }, { kind: 'literal', value: "openedTab" }, { kind: 'literal', value: "attachedOnly" }] }, pendingMedia: { kind: 'optional', inner: { kind: 'opaque' } }, pendingDrop: { kind: 'optional', inner: { kind: 'opaque' } }, autoTab: { kind: 'optional', inner: { kind: 'opaque' } }, autoSessionId: { kind: 'optional', inner: { kind: 'string' } }, autoAction: { kind: 'optional', inner: { kind: 'opaque' } }, autoLabel: { kind: 'optional', inner: { kind: 'string' } }, autoStages: { kind: 'list', inner: { kind: 'string' } }, openedTab: { kind: 'optional', inner: { kind: 'opaque' } }, openedSessionId: { kind: 'optional', inner: { kind: 'string' } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
-      'applyStyle': { ok: { updated: { kind: 'opaque' }, sessionId: { kind: 'string' }, setChatTab: { kind: 'bool' }, bumpDrawer: { kind: 'bool' }, notice: { kind: 'string' } }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'ingestMedia': { ok: { outcome: { kind: 'union', parts: [{ kind: 'literal', value: "cancelled" }, { kind: 'literal', value: "stylePicker" }, { kind: 'literal', value: "dropPrompt" }, { kind: 'literal', value: "autoPipeline" }, { kind: 'literal', value: "openedTab" }, { kind: 'literal', value: "attachedOnly" }] }, pendingMedia: { kind: 'optional', inner: { kind: 'opaque', name: "CreatedFromMediaReply" } }, pendingDrop: { kind: 'optional', inner: { kind: 'opaque', name: "PendingDropAction" } }, autoTab: { kind: 'optional', inner: { kind: 'opaque', name: "OpenedTab" } }, autoSessionId: { kind: 'optional', inner: { kind: 'string' } }, autoAction: { kind: 'optional', inner: { kind: 'opaque', name: "DropActionSpec" } }, autoLabel: { kind: 'optional', inner: { kind: 'string' } }, autoStages: { kind: 'list', inner: { kind: 'string' } }, openedTab: { kind: 'optional', inner: { kind: 'opaque', name: "OpenedTab" } }, openedSessionId: { kind: 'optional', inner: { kind: 'string' } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'applyStyle': { ok: { updated: { kind: 'opaque', name: "OpenedTab" }, sessionId: { kind: 'string' }, setChatTab: { kind: 'bool' }, bumpDrawer: { kind: 'bool' }, notice: { kind: 'string' } }, fail: { msg: { kind: 'string' } }, emits: {  } },
       'clearPendingSources': { ok: {  }, fail: { msg: { kind: 'string' } }, emits: {  } },
       'executeDropAction': { ok: { sessionId: { kind: 'string' }, synthesized: { kind: 'bool' }, notice: { kind: 'string' } }, fail: { msg: { kind: 'string' } }, emits: {  } },
     },
     resources: {
-      'synthesisStream': { emits: { 'progress': { state: { kind: 'opaque' } } } },
+      'synthesisStream': { emits: { 'progress': { state: { kind: 'opaque', name: "SynthesisProgressState" } } } },
     },
   },
 };

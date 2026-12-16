@@ -1,14 +1,68 @@
 import {
   defineStudioShellPure,
+  type StudioShellModalsData,
+  type StudioShellPersistenceData,
   type StudioShellShellData,
   type StudioShellSnapshot,
 } from './studioShell.gen.ts';
-import type { DesignPopoverId, WorkspaceAiStandardsConfig } from './types.gen.ts';
+import type {
+  DesignPopoverId,
+  ProjectSummary,
+  SourceItem,
+  WorkspaceAiStandardsConfig,
+} from './types.gen.ts';
 
 export interface WorkspaceKernel {
   readonly formatStandardsToml: (cfg: WorkspaceAiStandardsConfig) => string;
   readonly minSidebarWidth: number;
   readonly maxSidebarWidth: number;
+  readonly defaultAiStandards: WorkspaceAiStandardsConfig;
+}
+
+function mergeUniqueProjects(
+  base: ReadonlyArray<ProjectSummary>,
+  customProjects: ReadonlyArray<ProjectSummary>,
+): ProjectSummary[] {
+  if (customProjects.length === 0) return [...base];
+  const merged = [...base];
+  for (const cp of customProjects) {
+    if (!merged.some((p) => p.id === cp.id)) {
+      merged.unshift(cp);
+    }
+  }
+  return merged;
+}
+
+function upsertSourceItem(items: ReadonlyArray<SourceItem>, source: SourceItem): SourceItem[] {
+  const idx = items.findIndex((s) => s.id === source.id);
+  if (idx >= 0) {
+    const next = [...items];
+    next[idx] = source;
+    return next;
+  }
+  return [source, ...items];
+}
+
+function removePending(
+  pending: Record<string, { readonly what: string; readonly label: string | null }>,
+  callId: string,
+): Record<string, { readonly what: string; readonly label: string | null }> {
+  if (!(callId in pending)) return pending;
+  const next = { ...pending };
+  delete next[callId];
+  return next;
+}
+
+function anyModalOpen(m: StudioShellModalsData): boolean {
+  return m.doodle || m.newProject || m.quickFind || m.shortcuts;
+}
+
+function clearAllModals(m: StudioShellModalsData) {
+  m.doodle = false;
+  m.newProject = false;
+  m.quickFind = false;
+  m.quickFindInitialQuery = '';
+  m.shortcuts = false;
 }
 
 function applyPanelResize(
@@ -84,8 +138,55 @@ function applyDesignPopoverToggle(data: StudioShellShellData, popover: DesignPop
   }
 }
 
+function applyNewProject(
+  data: StudioShellShellData,
+  ev: { readonly id: string; readonly title: string; readonly imageDataUrl: string | null; readonly now: string },
+) {
+  const id = `custom-${ev.id}`;
+  const project: ProjectSummary = {
+    id,
+    title: ev.title.trim() || 'Untitled Study',
+    collectionTitle: 'Custom Study',
+    bookId: null,
+    sceneIndex: 0,
+    defaultLook: 'brushed',
+    isDrawingsOnly: !ev.imageDataUrl,
+    isCustom: true,
+    pipeline: {
+      sketch: ev.imageDataUrl || null,
+      illustration: ev.imageDataUrl || null,
+      canvas: false,
+    },
+  };
+  data.projects = [project, ...data.projects];
+  data.openProjectId = id;
+  data.designPopover = null;
+  data.now = ev.now;
+}
+
 function applyCommonShellHandlers(isHome: boolean) {
   return {
+    thumbnailReady(
+      _st: unknown,
+      ev: { readonly projectId: string; readonly url: string },
+      data: StudioShellShellData,
+    ) {
+      data.thumbnails = { ...data.thumbnails, [ev.projectId]: ev.url };
+    },
+    doodleSaved(_st: unknown, ev: { readonly callId: string }, data: StudioShellShellData) {
+      data.rightPanelOpen = true;
+      data.rightPanelTab = 'chat';
+      data.designPopover = null;
+      if (data.viewportWidth < 900) data.leftPanelOpen = false;
+      data.pending = {
+        ...data.pending,
+        [ev.callId]: { what: 'ui/doodleSaved', label: null },
+      };
+      data.notice = null;
+    },
+    focusDirectPromptRequested(_st: unknown, _ev: unknown, data: StudioShellShellData) {
+      data.directPromptFocusNonce += 1;
+    },
     appearanceHydrated(
       _st: unknown,
       ev: { readonly theme: 'dark' | 'light' | 'atelier'; readonly density: 'default' | 'compact' },
@@ -166,11 +267,36 @@ function applyCommonShellHandlers(isHome: boolean) {
     canvasResized(_st: unknown, ev: { readonly width: number }, data: StudioShellShellData) {
       applyCanvasResize(data, ev.width);
     },
-    quickFindOpened(_st: unknown, _ev: unknown, data: StudioShellShellData) {
-      data.quickFindOpen = true;
+    sourceSaved(
+      _st: unknown,
+      ev: { readonly source: SourceItem; readonly callId: string | null },
+      data: StudioShellShellData,
+    ) {
+      if (ev.callId) {
+        data.pending = removePending(data.pending, ev.callId);
+      }
     },
-    quickFindClosed(_st: unknown, _ev: unknown, data: StudioShellShellData) {
-      data.quickFindOpen = false;
+    pendingStarted(
+      _st: unknown,
+      ev: { readonly callId: string; readonly what: string },
+      data: StudioShellShellData,
+    ) {
+      data.pending = {
+        ...data.pending,
+        [ev.callId]: { what: ev.what, label: null },
+      };
+      data.notice = null;
+    },
+    pendingCleared(_st: unknown, ev: { readonly callId: string }, data: StudioShellShellData) {
+      data.pending = removePending(data.pending, ev.callId);
+    },
+    pendingFailed(
+      _st: unknown,
+      ev: { readonly callId: string; readonly said: string },
+      data: StudioShellShellData,
+    ) {
+      data.pending = removePending(data.pending, ev.callId);
+      data.notice = { kind: 'error', text: ev.said };
     },
     noticeShown(
       _st: unknown,
@@ -181,6 +307,32 @@ function applyCommonShellHandlers(isHome: boolean) {
     },
     noticeCleared(_st: unknown, _ev: unknown, data: StudioShellShellData) {
       data.notice = null;
+    },
+  };
+}
+
+function applyPersistenceSourcesHandlers() {
+  return {
+    sourcesLoaded(
+      _st: unknown,
+      ev: { readonly items: ReadonlyArray<SourceItem> },
+      data: StudioShellPersistenceData,
+    ) {
+      data.sourceItems = [...ev.items];
+    },
+    sourceSaved(
+      _st: unknown,
+      ev: { readonly source: SourceItem; readonly callId: string | null },
+      data: StudioShellPersistenceData,
+    ) {
+      data.sourceItems = upsertSourceItem(data.sourceItems, ev.source);
+    },
+    'saveDoodle.ok'(
+      _st: unknown,
+      ev: { readonly callId: string; readonly source: SourceItem },
+      data: StudioShellPersistenceData,
+    ) {
+      data.sourceItems = upsertSourceItem(data.sourceItems, ev.source);
     },
   };
 }
@@ -196,24 +348,54 @@ export const studioShellPure = defineStudioShellPure<{
       },
       'copyText.ok'() {},
       'copyText.fail'() {},
-      'persistNotes.ok'() {},
+      'persistNotes.ok'(_st, ev, data) {
+        data.pending = removePending(data.pending, ev.callId);
+      },
       'persistNotes.fail'(_st, ev, data) {
+        data.pending = removePending(data.pending, ev.callId);
         data.notice = { kind: 'error', text: ev.said };
       },
-      'saveDoodle.ok'() {},
+      'saveDoodle.ok'(_st, ev, data) {
+        data.pending = removePending(data.pending, ev.callId);
+      },
       'saveDoodle.fail'(_st, ev, data) {
+        data.pending = removePending(data.pending, ev.callId);
         data.notice = { kind: 'error', text: ev.said };
       },
-      'saveEscalation.ok'() {},
+      'saveEscalation.ok'(_st, ev, data) {
+        data.pending = removePending(data.pending, ev.callId);
+      },
       'saveEscalation.fail'(_st, ev, data) {
+        data.pending = removePending(data.pending, ev.callId);
         data.notice = { kind: 'error', text: ev.said };
       },
     },
     home: {
+      layoutSeeded(_st, ev, next, data) {
+        data.projects = [...ev.projects];
+        data.leftPanelOpen = ev.leftPanelOpen;
+        data.rightPanelOpen = ev.rightPanelOpen;
+        data.designPopover = null;
+        if (ev.openProjectId) {
+          data.openProjectId = ev.openProjectId;
+          return next.workspace();
+        }
+        data.openProjectId = null;
+        return next.stay();
+      },
       appOpened(_st, ev, next, data) {
         data.now = ev.now;
+        data.projects = [...ev.projects];
         data.designPopover = null;
-        if (ev.projectId) {
+        const openProj = ev.projectId
+          ? ev.projects.find((p) => p.id === ev.projectId) ?? null
+          : null;
+        if (openProj) {
+          data.openProjectId = openProj.id;
+          if (openProj.engine === 'render-module') data.rightPanelTab = 'design';
+          return next.workspace();
+        }
+        if (ev.projectId && ev.projects.length === 0) {
           data.openProjectId = ev.projectId;
           return next.workspace();
         }
@@ -221,18 +403,54 @@ export const studioShellPure = defineStudioShellPure<{
         return next.stay();
       },
       projectOpened(_st, ev, next, data) {
+        const openProj =
+          data.projects.length > 0 ? data.projects.find((p) => p.id === ev.projectId) ?? null : null;
+        if (data.projects.length > 0 && !openProj) {
+          return next.stay();
+        }
         data.openProjectId = ev.projectId;
         data.designPopover = null;
+        data.notice = null;
         data.now = ev.now;
+        if (openProj?.engine === 'render-module') data.rightPanelTab = 'design';
         return next.workspace();
+      },
+      newProjectSubmitted(_st, ev, next, data) {
+        applyNewProject(data, ev);
+        return next.workspace();
+      },
+      storeHydrated(_st, ev, next, data) {
+        data.projects = mergeUniqueProjects(data.projects, ev.customProjects);
+        return next.stay();
       },
       ...applyCommonShellHandlers(true),
     },
     workspace: {
+      layoutSeeded(_st, ev, next, data) {
+        data.projects = [...ev.projects];
+        data.leftPanelOpen = ev.leftPanelOpen;
+        data.rightPanelOpen = ev.rightPanelOpen;
+        data.designPopover = null;
+        if (ev.openProjectId) {
+          data.openProjectId = ev.openProjectId;
+          return next.workspace();
+        }
+        data.openProjectId = null;
+        return next.home();
+      },
       appOpened(_st, ev, next, data) {
         data.now = ev.now;
+        data.projects = [...ev.projects];
         data.designPopover = null;
-        if (ev.projectId) {
+        const openProj = ev.projectId
+          ? ev.projects.find((p) => p.id === ev.projectId) ?? null
+          : null;
+        if (openProj) {
+          data.openProjectId = openProj.id;
+          if (openProj.engine === 'render-module') data.rightPanelTab = 'design';
+          return next.workspace();
+        }
+        if (ev.projectId && ev.projects.length === 0) {
           data.openProjectId = ev.projectId;
           return next.workspace();
         }
@@ -240,15 +458,35 @@ export const studioShellPure = defineStudioShellPure<{
         return next.home();
       },
       projectOpened(_st, ev, next, data) {
+        const openProj =
+          data.projects.length > 0 ? data.projects.find((p) => p.id === ev.projectId) ?? null : null;
+        if (data.projects.length > 0 && !openProj) {
+          return next.stay();
+        }
         data.openProjectId = ev.projectId;
         data.designPopover = null;
+        data.notice = null;
         data.now = ev.now;
+        if (openProj?.engine === 'render-module') data.rightPanelTab = 'design';
         return next.stay();
       },
       homePressed(_st, ev, next, data) {
         data.designPopover = null;
         data.now = ev.now;
         return next.home();
+      },
+      newProjectSubmitted(_st, ev, next, data) {
+        applyNewProject(data, ev);
+        return next.stay();
+      },
+      storeHydrated(_st, ev, next, data) {
+        data.projects = mergeUniqueProjects(data.projects, ev.customProjects);
+        if (data.openProjectId && !data.projects.some((p) => p.id === data.openProjectId)) {
+          data.openProjectId = null;
+          data.designPopover = null;
+          return next.home();
+        }
+        return next.workspace();
       },
       ...applyCommonShellHandlers(false),
     },
@@ -282,6 +520,107 @@ export const studioShellPure = defineStudioShellPure<{
       'previewExited always returns preview to editing'(_before, after: StudioShellSnapshot, ev) {
         if (ev.type !== 'previewExited') return true;
         return after.preview.state === 'editing';
+      },
+    },
+  },
+  modals: {
+    closed: {
+      modalOpened(_st, ev, next, data) {
+        data[ev.modal] = true;
+        if (ev.modal === 'quickFind') data.quickFindInitialQuery = '';
+        return next.open();
+      },
+      shortcutsToggled(_st, _ev, next, data) {
+        data.shortcuts = true;
+        return next.open();
+      },
+      quickFindOpened(_st, ev, next, data) {
+        data.quickFind = true;
+        data.quickFindInitialQuery = ev.initialQuery;
+        return next.open();
+      },
+      quickFindToggled(_st, ev, next, data) {
+        data.quickFind = true;
+        data.quickFindInitialQuery = ev.initialQuery ?? '';
+        return next.open();
+      },
+    },
+    open: {
+      modalOpened(_st, ev, next, data) {
+        data[ev.modal] = true;
+        if (ev.modal === 'quickFind') data.quickFindInitialQuery = '';
+        return next.stay();
+      },
+      modalClosed(_st, ev, next, data) {
+        data[ev.modal] = false;
+        if (ev.modal === 'quickFind') data.quickFindInitialQuery = '';
+        return anyModalOpen(data) ? next.open() : next.closed();
+      },
+      shortcutsToggled(_st, _ev, next, data) {
+        data.shortcuts = !data.shortcuts;
+        return anyModalOpen(data) ? next.open() : next.closed();
+      },
+      quickFindOpened(_st, ev, next, data) {
+        data.quickFind = true;
+        data.quickFindInitialQuery = ev.initialQuery;
+        return next.stay();
+      },
+      quickFindClosed(_st, _ev, next, data) {
+        data.quickFind = false;
+        data.quickFindInitialQuery = '';
+        return anyModalOpen(data) ? next.open() : next.closed();
+      },
+      quickFindToggled(_st, ev, next, data) {
+        const targetQuery = ev.initialQuery?.trim() ?? '';
+        if (targetQuery) {
+          if (
+            data.quickFind &&
+            data.quickFindInitialQuery.trim().toLowerCase() === targetQuery.toLowerCase()
+          ) {
+            data.quickFind = false;
+            data.quickFindInitialQuery = '';
+          } else {
+            data.quickFind = true;
+            data.quickFindInitialQuery = ev.initialQuery ?? '';
+          }
+        } else {
+          data.quickFind = !data.quickFind;
+          data.quickFindInitialQuery = '';
+        }
+        return anyModalOpen(data) ? next.open() : next.closed();
+      },
+      doodleSaved(_st, _ev, next, data) {
+        data.doodle = false;
+        return anyModalOpen(data) ? next.open() : next.closed();
+      },
+      blockingModalsClosed(_st, _ev, next, data) {
+        data.doodle = false;
+        data.newProject = false;
+        data.quickFind = false;
+        data.quickFindInitialQuery = '';
+        return anyModalOpen(data) ? next.open() : next.closed();
+      },
+      shortcutsModalClosed(_st, _ev, next, data) {
+        data.shortcuts = false;
+        return anyModalOpen(data) ? next.open() : next.closed();
+      },
+      newProjectSubmitted(_st, _ev, next, data) {
+        clearAllModals(data);
+        return next.closed();
+      },
+      projectOpened(_st, _ev, next, data) {
+        clearAllModals(data);
+        return next.closed();
+      },
+      homePressed(_st, _ev, next, data) {
+        clearAllModals(data);
+        return next.closed();
+      },
+    },
+    properties: {
+      'modals closed state iff all modal flags are false'(_before, after: StudioShellSnapshot) {
+        const open = anyModalOpen(after.modalsData);
+        return after.modals.state === 'closed' ? !open : open;
       },
     },
   },
@@ -364,19 +703,31 @@ export const studioShellPure = defineStudioShellPure<{
     },
   },
   persistence: {
+    root: {
+      ...applyPersistenceSourcesHandlers(),
+    },
     unhydrated: {
       appOpened(_st, ev, next) {
         return ev.storeEnabled ? next.hydrating() : next.ready();
+      },
+      storeHydrated(_st, ev, next, data) {
+        data.lastHydratedCustomProjects = [...ev.customProjects];
+        return next.ready();
       },
     },
     hydrating: {
       'after:15s'(_st, _ev, next) {
         return next.ready();
       },
+      storeHydrated(_st, ev, next, data) {
+        data.lastHydratedCustomProjects = [...ev.customProjects];
+        return next.ready();
+      },
       'hydrateStore.ok'(_st, ev, next, data) {
         data.lastHydratedOverrides = ev.overridesByProject;
         data.lastHydratedCustomProjects = [...ev.customProjects];
         data.lastHydratedRenderBoards = ev.renderBoardsByProject;
+        if (ev.sources) data.sourceItems = [...ev.sources];
         data.lastErrorCallId = null;
         data.lastErrorText = null;
         return next.ready();
@@ -388,6 +739,9 @@ export const studioShellPure = defineStudioShellPure<{
       },
     },
     'ready.clean': {
+      storeHydrated(_st, ev, data) {
+        data.lastHydratedCustomProjects = [...ev.customProjects];
+      },
       studioStateDirtied(_st, ev, next, data) {
         data.pendingOverrides = ev.overrides;
         data.pendingCustomProjects = [...ev.customProjects];
@@ -399,6 +753,9 @@ export const studioShellPure = defineStudioShellPure<{
       'after:220ms'(_st, _ev, next) {
         return next.flushing();
       },
+      storeHydrated(_st, ev, data) {
+        data.lastHydratedCustomProjects = [...ev.customProjects];
+      },
       studioStateDirtied(_st, ev, next, data) {
         data.pendingOverrides = ev.overrides;
         data.pendingCustomProjects = [...ev.customProjects];
@@ -409,6 +766,9 @@ export const studioShellPure = defineStudioShellPure<{
     'ready.flushing': {
       'after:15s'(_st, _ev, next) {
         return next.clean();
+      },
+      storeHydrated(_st, ev, data) {
+        data.lastHydratedCustomProjects = [...ev.customProjects];
       },
       studioStateDirtied(_st, ev, next, data) {
         data.pendingOverrides = ev.overrides;
@@ -452,10 +812,14 @@ export const studioShellPure = defineStudioShellPure<{
       const s = reads.shell.data;
       const previewing = reads.preview.state.state === 'previewing';
       const ai = reads.aiStandards.data;
-      const pers = reads.persistence.state.state;
+      const persState = reads.persistence.state.state;
+      const persData = reads.persistence.data;
+      const projects = mergeUniqueProjects(s.projects, persData.lastHydratedCustomProjects);
       return {
         screen: reads.shell.state.state === 'workspace' ? 'workspace' : 'home',
         openProjectId: s.openProjectId,
+        projects,
+        thumbnails: s.thumbnails,
         leftPanelOpen: previewing ? false : s.leftPanelOpen,
         rightPanelOpen: previewing ? false : s.rightPanelOpen,
         leftPanelWidth: s.leftPanelWidth,
@@ -464,6 +828,9 @@ export const studioShellPure = defineStudioShellPure<{
         rightPanelTab: s.rightPanelTab,
         designPopover: previewing ? null : s.designPopover,
         previewMode: previewing,
+        prePreviewPanels: previewing
+          ? { left: s.leftPanelOpen, right: s.rightPanelOpen }
+          : null,
         previewViewport: s.previewViewport,
         studioTheme: s.studioTheme,
         studioDensity: s.studioDensity,
@@ -471,8 +838,32 @@ export const studioShellPure = defineStudioShellPure<{
         aiStandardsToml: ai.tomlSnippet,
         aiStandardsSaving: reads.aiStandards.state.state === 'saving',
         aiStandardsSynced: ai.syncedToDisk,
-        hydrated: pers.startsWith('ready'),
+        directPromptFocusNonce: s.directPromptFocusNonce,
+        now: s.now,
+        hydrated: persState.startsWith('ready'),
+        pending: s.pending,
         notice: s.notice,
+      };
+    },
+    modalsUi(_st, m) {
+      return {
+        doodle: m.doodle,
+        newProject: m.newProject,
+        quickFind: m.quickFind,
+        quickFindInitialQuery: m.quickFindInitialQuery,
+        shortcuts: m.shortcuts,
+      };
+    },
+    sourcesUi(_st, data) {
+      return {
+        items: data.sourceItems,
+      };
+    },
+    storeUi(reads) {
+      return {
+        hydrated: reads.persistence.state.state.startsWith('ready'),
+        pending: reads.shell.data.pending,
+        notice: reads.shell.data.notice,
       };
     },
   },

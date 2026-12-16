@@ -1,6 +1,7 @@
-// Studio Shell `.machine`: owns workspace screen/panels/modals/theme/density/preview,
-// `latest`-fenced AI Standards GET/POST sync, DOM `data-pc-variant` appearance resource,
-// clipboard copy effect, and debounced `/api/*` store hydration & persistence.
+// Studio Shell `.machine`: owns 100% of `workspace`, `modals`, `sources`, and `store`
+// slices — screen/projects/thumbnails/panels/modals/theme/density/preview, `latest`-fenced
+// AI Standards GET/POST sync, DOM `data-pc-variant` appearance resource, clipboard copy,
+// and debounced `/api/*` store hydration & persistence.
 
 context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [workspaceHost]) {
   struct StudioNotice {
@@ -8,9 +9,21 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
     text: string,
   }
 
+  struct PendingCall {
+    what: string,
+    label: string?,
+  }
+
+  struct PrePreviewPanels {
+    left: bool,
+    right: bool,
+  }
+
   struct StudioShellView {
     screen: "home" | "workspace",
     openProjectId: string?,
+    projects: ProjectSummary[],
+    thumbnails: Map<string, string>,
     leftPanelOpen: bool,
     rightPanelOpen: bool,
     leftPanelWidth: f64,
@@ -19,6 +32,7 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
     rightPanelTab: "design" | "properties" | "chat",
     designPopover: DesignPopoverId?,
     previewMode: bool,
+    prePreviewPanels: PrePreviewPanels?,
     previewViewport: "fill" | "16:9" | "desktop" | "mobile",
     studioTheme: "dark" | "light" | "atelier",
     studioDensity: "default" | "compact",
@@ -26,10 +40,37 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
     aiStandardsToml: string?,
     aiStandardsSaving: bool,
     aiStandardsSynced: bool,
+    directPromptFocusNonce: u64,
+    now: string?,
     hydrated: bool,
+    pending: Map<string, PendingCall>,
     notice: StudioNotice?,
   }
 
+  struct StudioModalsView {
+    doodle: bool,
+    newProject: bool,
+    quickFind: bool,
+    quickFindInitialQuery: string,
+    shortcuts: bool,
+  }
+
+  struct StudioSourcesView {
+    items: SourceItem[],
+  }
+
+  struct StudioStoreView {
+    hydrated: bool,
+    pending: Map<string, PendingCall>,
+    notice: StudioNotice?,
+  }
+
+  in layoutSeeded(
+    projects: ProjectSummary[],
+    openProjectId: string?,
+    leftPanelOpen: bool,
+    rightPanelOpen: bool,
+  )
   in appOpened(
     storeEnabled: bool,
     projectId: string?,
@@ -38,6 +79,10 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
   )
   in projectOpened(projectId: string, now: string)
   in homePressed(now: string)
+  in newProjectSubmitted(id: string, title: string, imageDataUrl: string?, now: string)
+  in thumbnailReady(projectId: string, url: string)
+  in doodleSaved(callId: string)
+  in focusDirectPromptRequested
   in appearanceHydrated(theme: "dark" | "light" | "atelier", density: "default" | "compact")
   in themeSelected(theme: "dark" | "light" | "atelier")
   in densitySelected(density: "default" | "compact")
@@ -52,11 +97,18 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
   in panelResized(side: "left" | "right", width: f64)
   in panelsAllToggled
   in canvasResized(width: f64)
+  in modalOpened(modal: "doodle" | "newProject" | "quickFind" | "shortcuts")
+  in modalClosed(modal: "doodle" | "newProject" | "quickFind" | "shortcuts")
+  in shortcutsToggled
   in quickFindOpened(initialQuery: string)
   in quickFindClosed
+  in quickFindToggled(initialQuery: string?)
+  in blockingModalsClosed
+  in shortcutsModalClosed
   in aiStandardsChanged(standards: WorkspaceAiStandardsConfig)
   in aiStandardsRefreshRequested
   in textCopied(text: string)
+  in storeHydrated(customProjects: ProjectSummary[])
   in studioStateDirtied(
     overrides: Map<string, ProjectOverrides>,
     customProjects: ProjectSummary[],
@@ -73,12 +125,19 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
     userRequest: string,
     whyBlocked: string,
   )
+  in sourcesLoaded(items: SourceItem[])
+  in sourceSaved(source: SourceItem, callId: string?)
+  in pendingStarted(callId: string, what: string)
+  in pendingCleared(callId: string)
+  in pendingFailed(callId: string, said: string)
   in noticeShown(kind: "info" | "error", text: string)
   in noticeCleared
 
   machine shell {
     data {
       openProjectId: string? = null
+      projects: ProjectSummary[] = []
+      thumbnails: Map<string, string> = {}
       leftPanelOpen: bool = true
       rightPanelOpen: bool = true
       leftPanelWidth: f64 = 280
@@ -90,7 +149,8 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
       studioTheme: "dark" | "light" | "atelier" = "dark"
       studioDensity: "default" | "compact" = "default"
       docVariants: string[] = []
-      quickFindOpen: bool = false
+      directPromptFocusNonce: u64 = 0
+      pending: Map<string, PendingCall> = {}
       notice: StudioNotice? = null
       now: string? = null
     }
@@ -107,8 +167,14 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
 
     states initial home {
       home {
+        on layoutSeeded -> workspace | stay
         on appOpened -> workspace | stay
-        on projectOpened -> workspace
+        on projectOpened -> workspace | stay
+        on newProjectSubmitted -> workspace
+        on storeHydrated -> stay
+        on thumbnailReady
+        on doodleSaved
+        on focusDirectPromptRequested
         on appearanceHydrated
         on themeSelected
         on densitySelected
@@ -121,16 +187,24 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
         on panelResized
         on panelsAllToggled
         on canvasResized
-        on quickFindOpened
-        on quickFindClosed
+        on sourceSaved
+        on pendingStarted
+        on pendingCleared
+        on pendingFailed
         on noticeShown
         on noticeCleared
       }
 
       workspace {
+        on layoutSeeded -> workspace | home
         on appOpened -> workspace | home
         on projectOpened -> stay
         on homePressed -> home
+        on newProjectSubmitted -> stay
+        on storeHydrated -> workspace | home
+        on thumbnailReady
+        on doodleSaved
+        on focusDirectPromptRequested
         on appearanceHydrated
         on themeSelected
         on densitySelected
@@ -143,8 +217,10 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
         on panelResized
         on panelsAllToggled
         on canvasResized
-        on quickFindOpened
-        on quickFindClosed
+        on sourceSaved
+        on pendingStarted
+        on pendingCleared
+        on pendingFailed
         on noticeShown
         on noticeCleared
       }
@@ -154,11 +230,6 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
   }
 
   machine preview {
-    data {
-      savedLeft: bool = true
-      savedRight: bool = true
-    }
-
     states initial editing {
       editing {
         on previewToggled -> previewing | stay
@@ -172,6 +243,42 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
     }
 
     property "previewExited always returns preview to editing"
+  }
+
+  machine modals {
+    data {
+      doodle: bool = false
+      newProject: bool = false
+      quickFind: bool = false
+      quickFindInitialQuery: string = ""
+      shortcuts: bool = false
+    }
+
+    states initial closed {
+      closed {
+        on modalOpened -> open
+        on shortcutsToggled -> open
+        on quickFindOpened -> open
+        on quickFindToggled -> open
+      }
+
+      open {
+        on modalOpened -> stay
+        on modalClosed -> open | closed
+        on shortcutsToggled -> open | closed
+        on quickFindOpened -> stay
+        on quickFindClosed -> open | closed
+        on quickFindToggled -> open | closed
+        on doodleSaved -> open | closed
+        on blockingModalsClosed -> open | closed
+        on shortcutsModalClosed -> open | closed
+        on newProjectSubmitted -> closed
+        on projectOpened -> closed
+        on homePressed -> closed
+      }
+    }
+
+    property "modals closed state iff all modal flags are false"
   }
 
   machine aiStandards {
@@ -217,17 +324,24 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
       lastHydratedOverrides: Map<string, ProjectOverrides> = {}
       lastHydratedCustomProjects: ProjectSummary[] = []
       lastHydratedRenderBoards: Map<string, PersistedBoardSnapshot> = {}
+      sourceItems: SourceItem[] = []
       lastErrorCallId: string? = null
       lastErrorText: string? = null
     }
 
+    on sourcesLoaded
+    on sourceSaved
+    on saveDoodle.ok
+
     states initial unhydrated {
       unhydrated {
         on appOpened -> hydrating | ready
+        on storeHydrated -> ready
       }
 
       hydrating {
         after 15s -> ready
+        on storeHydrated -> ready
         on hydrateStore.ok -> ready
         on hydrateStore.fail -> ready
       }
@@ -236,16 +350,19 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
         initial clean
 
         clean {
+          on storeHydrated
           on studioStateDirtied -> dirty
         }
 
         dirty {
           after 220ms -> flushing
+          on storeHydrated
           on studioStateDirtied -> dirty
         }
 
         flushing {
           after 15s -> clean
+          on storeHydrated
           on studioStateDirtied -> dirty
           on flushStudioState.ok -> clean
           on flushStudioState.fail -> clean
@@ -317,4 +434,7 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
 
   view appearanceKeys: string[] reads shell
   pub view ui: StudioShellView reads shell, preview, aiStandards, persistence
+  pub view modalsUi: StudioModalsView reads modals
+  pub view sourcesUi: StudioSourcesView reads persistence
+  pub view storeUi: StudioStoreView reads shell, persistence
 }

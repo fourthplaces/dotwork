@@ -8,6 +8,7 @@ import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import {
+  DEFAULT_WORKSPACE_AI_STANDARDS,
   formatWorkspaceStandardsToml,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -93,6 +94,7 @@ const workspaceKernel: WorkspaceKernel = {
   formatStandardsToml: formatWorkspaceStandardsToml,
   minSidebarWidth: MIN_SIDEBAR_WIDTH,
   maxSidebarWidth: MAX_SIDEBAR_WIDTH,
+  defaultAiStandards: DEFAULT_WORKSPACE_AI_STANDARDS,
 };
 
 export const workspaceEngine: EngineCreator<DotworkState, DotworkEvent, WorkspaceEngineDeps> = (
@@ -243,7 +245,6 @@ export const workspaceEngine: EngineCreator<DotworkState, DotworkEvent, Workspac
         studioTheme: seedTheme,
         studioDensity: seedDensity,
         docVariants: enableSelfHostHmr ? [...initialState.stage.activeDocVariants] : [],
-        quickFindOpen: initialState.modals.quickFind,
       },
     },
     onEvent(ev, snap) {
@@ -296,11 +297,12 @@ export const workspaceEngine: EngineCreator<DotworkState, DotworkEvent, Workspac
         }
       }
 
-      if (state.modals.quickFind && !snap.quickFindOpen) {
+      const quickFindOpen = ctx.views.modalsUi().quickFind;
+      if (state.modals.quickFind && !quickFindOpen) {
         if (standardsEndpoint && doFetch) {
           ctx.in.quickFindOpened({ initialQuery: state.modals.quickFindInitialQuery });
         }
-      } else if (!state.modals.quickFind && snap.quickFindOpen) {
+      } else if (!state.modals.quickFind && quickFindOpen) {
         ctx.in.quickFindClosed();
       }
 

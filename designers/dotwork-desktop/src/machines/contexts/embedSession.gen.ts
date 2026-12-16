@@ -486,10 +486,10 @@ export const EmbedSessionSpec: RuntimeSpec = {
     crossFacts: {
     },
     effects: {
-      'listSessions': { ok: { sessions: { kind: 'list', inner: { kind: 'opaque' } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
-      'openSession': { ok: { sessionId: { kind: 'string' }, endpoint: { kind: 'string' }, snapshot: { kind: 'optional', inner: { kind: 'opaque' } }, sourcePath: { kind: 'string' } }, fail: { msg: { kind: 'string' } }, emits: {  } },
-      'fetchSession': { ok: { found: { kind: 'bool' }, sessionId: { kind: 'string' }, snapshot: { kind: 'optional', inner: { kind: 'opaque' } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
-      'loadPlugins': { ok: { plugins: { kind: 'list', inner: { kind: 'opaque' } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'listSessions': { ok: { sessions: { kind: 'list', inner: { kind: 'opaque', name: "EmbedSessionListItem" } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'openSession': { ok: { sessionId: { kind: 'string' }, endpoint: { kind: 'string' }, snapshot: { kind: 'optional', inner: { kind: 'opaque', name: "StudioSessionSnapshot" } }, sourcePath: { kind: 'string' } }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'fetchSession': { ok: { found: { kind: 'bool' }, sessionId: { kind: 'string' }, snapshot: { kind: 'optional', inner: { kind: 'opaque', name: "StudioSessionSnapshot" } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'loadPlugins': { ok: { plugins: { kind: 'list', inner: { kind: 'opaque', name: "RenderEnginePlugin" } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
       'flushHostHandoff': { ok: {  }, fail: { msg: { kind: 'string' } }, emits: {  } },
     },
     resources: {

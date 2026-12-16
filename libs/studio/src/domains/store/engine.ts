@@ -30,6 +30,15 @@ const storeWorkspaceKernel: WorkspaceKernel = {
   formatStandardsToml: () => '',
   minSidebarWidth: 220,
   maxSidebarWidth: 480,
+  defaultAiStandards: {
+    posture: 'crafted',
+    readability: 'wcag-aa+apca',
+    mediaScrims: true,
+    focusErgonomics: true,
+    opticalCraft: false,
+    tokensAndRestraint: true,
+    rtlAndStress: false,
+  },
 };
 
 export const storeEngine: EngineCreator<DotworkState, DotworkEvent, StoreEngineDeps> = (

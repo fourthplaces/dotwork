@@ -7,7 +7,7 @@ context pipeline (layer: domain, reaches: [pipelineHost]) {
     activeStage: "doodle" | "study" | "layers" | "canvas",
     providerStatus: LayerProviderStatus?,
     playbookEntries: PlaybookEntry[],
-    layerModesByKey: Map<string, Map<string, string>>,
+    layerModesByKey: Map<string, Map<string, "plane" | "particles">>,
     reloadNonce: u64,
     savingLayerId: string?,
     rechoreographing: bool,
@@ -16,14 +16,14 @@ context pipeline (layer: domain, reaches: [pipelineHost]) {
   in appOpened(enabled: bool)
   in stageSelected(stage: "doodle" | "study" | "layers" | "canvas")
   in resetToCanvas
-  in layerRenderModeChanged(projectId: string, branchId: string, layerId: string, mode: string)
+  in layerRenderModeChanged(projectId: string, branchId: string, layerId: string, mode: "plane" | "particles")
   in playbookLayerSaved(projectTitle: string, layerId: string, entry: PlaybookEntry)
   in rechoreographRequested(cacheKey: string, label: string)
 
   machine navigation {
     data {
       activeStage: "doodle" | "study" | "layers" | "canvas" = "canvas"
-      layerModesByKey: Map<string, Map<string, string>> = {}
+      layerModesByKey: Map<string, Map<string, "plane" | "particles">> = {}
     }
 
     states initial ready {

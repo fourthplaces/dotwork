@@ -1,7 +1,7 @@
-// Designer domain `.machine`: owns LLM status probe, responder routing, queued-message
-// coalescing, 4s frame-capture timeout (`capturingFrames -> running`), abort-fenced turn
-// execution, mid-turn steering, and cooperative cancellation (replaces `cancelledCallIds`,
-// `activeCallId`, manual 4s `setTimeout`, and `queueMicrotask` in `domains/designer/engine.ts`).
+// Designer domain `.machine`: owns 100% of `DesignerState` — LLM status probe,
+// responder routing, runSettings patching, queued-message coalescing, 4s frame-capture
+// timeout (`capturingFrames -> running`), abort-fenced turn execution, mid-turn steering,
+// and cooperative cancellation.
 
 context designer (layer: domain, kernels: [designerKernel], reaches: [designerHost]) {
   struct DesignerTurnView {
@@ -19,7 +19,7 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     model: string?,
     fastModel: string?,
     availableModels: DesignerModelOption[],
-    runSettings: ChatRunSettings?,
+    runSettings: ChatRunSettings,
     responderMode: "auto" | "built-in" | "external-agent" | "room-only",
     turn: DesignerTurnView,
     queuedMessages: QueuedMessage[],
@@ -27,6 +27,13 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
   }
 
   in appOpened
+  in statusObserved(
+    ready: bool,
+    provider: string?,
+    model: string?,
+    fastModel: string?,
+    availableModels: DesignerModelOption[],
+  )
   in turnRequested(
     callId: string,
     at: string,
@@ -60,9 +67,23 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     attachments: QueuedMessageAttachment[],
     hasLiveAgent: bool,
   )
+  in queueDrained(
+    callId: string,
+    at: string,
+    drainedIds: string[],
+    projectId: string,
+    entityId: string?,
+    pinId: string?,
+    text: string,
+    attachments: QueuedMessageAttachment[],
+    hasLiveAgent: bool,
+  )
+  in phaseObserved(callId: string, phase: "drafting" | "watching" | "refining")
+  in turnSettled(callId: string, error: string?)
   in turnCancelled
   in swarmWorkerCancelled(runId: string, workerId: string)
   in runSettingsChanged(runSettings: ChatRunSettings)
+  in runSettingsPatched(patch: ChatRunSettingsPatch)
   in responderModeChanged(mode: "auto" | "built-in" | "external-agent" | "room-only")
   in escalationsLoaded(items: EscalationItem[])
   in escalationSaved(item: EscalationItem)
@@ -79,16 +100,19 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     states initial unknown {
       unknown {
         on appOpened -> loading
+        on statusObserved -> loaded
       }
 
       loading {
         after 10s -> loaded
+        on statusObserved -> loaded
         on fetchStatus.ok -> loaded
         on fetchStatus.fail -> loaded
       }
 
       loaded {
         on appOpened -> stay
+        on statusObserved -> stay
       }
     }
 
@@ -125,7 +149,9 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
         on messageQueued
         on queuedMessageRemoved
         on queuedMessageSteered -> capturingFrames | stay
+        on queueDrained -> capturingFrames | stay
         on runSettingsChanged
+        on runSettingsPatched
         on responderModeChanged
         on escalationsLoaded
         on escalationSaved
@@ -136,15 +162,21 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
         projectId: string = "",
         targetEntityId: string? = null,
         pinId: string? = null,
+        phase: "drafting" | "watching" | "refining" = "drafting",
       ) {
         after 4s -> running
         on captureFrames.ok -> running
         on captureFrames.fail -> running
+        on phaseObserved
+        on turnSettled -> idle | stay
         on turnCancelled -> idle
+        on turnRequested -> capturingFrames | stay
         on messageQueued
         on queuedMessageRemoved
         on queuedMessageSteered -> stay
+        on queueDrained -> capturingFrames | stay
         on runSettingsChanged
+        on runSettingsPatched
         on responderModeChanged
         on escalationsLoaded
         on escalationSaved
@@ -162,11 +194,16 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
         on executeTurn.patchProposed
         on executeTurn.ok -> capturingFrames | idle
         on executeTurn.fail -> capturingFrames | idle
+        on phaseObserved
+        on turnSettled -> idle | stay
         on turnCancelled -> idle
+        on turnRequested -> capturingFrames | stay
         on messageQueued
         on queuedMessageRemoved
         on queuedMessageSteered -> stay
+        on queueDrained -> capturingFrames | stay
         on runSettingsChanged
+        on runSettingsPatched
         on responderModeChanged
         on escalationsLoaded
         on escalationSaved

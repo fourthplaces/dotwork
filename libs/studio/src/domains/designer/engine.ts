@@ -10,7 +10,11 @@ import type { DotworkEvent } from '../../app/events.ts';
 import { selectEntityRows } from '../../app/selectors.ts';
 import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
 import { coalesceNextQueuedBatch } from './queue.ts';
-import { shouldBuiltInDesignerHandle } from './state.ts';
+import {
+  DEFAULT_CHAT_RUN_SETTINGS,
+  mergeChatRunSettings,
+  shouldBuiltInDesignerHandle,
+} from './state.ts';
 import { createDesignerContext } from '../../machines/contexts/designer.gen.ts';
 import { designerIo, type DesignerHostPort } from '../../machines/contexts/designer.io.ts';
 import { designerPure, type DesignerKernel } from '../../machines/contexts/designer.pure.ts';
@@ -252,6 +256,8 @@ const designerKernel: DesignerKernel = {
   shouldBuiltInHandle: shouldBuiltInDesignerHandle,
   coalesceNextBatch: (queue, activeProjectId) =>
     coalesceNextQueuedBatch([...queue], activeProjectId),
+  defaultRunSettings: DEFAULT_CHAT_RUN_SETTINGS,
+  mergeRunSettings: mergeChatRunSettings,
 };
 
 export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerEngineDeps> = (

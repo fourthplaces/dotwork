@@ -20,6 +20,7 @@ types studioTypes {
   value type PlaybookEntry from "../../domains/pipeline/state.ts"
   value type PipelineStage from "../../domains/pipeline/state.ts"
   value type ChatRunSettings from "../../session/types.ts"
+  value type ChatRunSettingsPatch from "../../domains/designer/state.ts"
   value type DesignerModelOption from "../../session/types.ts"
   value type ThreadAnchor from "../../session/types.ts"
   value type QueuedMessage from "../../domains/designer/state.ts"

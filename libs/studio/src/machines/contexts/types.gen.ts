@@ -21,6 +21,7 @@ import type { LayerProviderStatus as _LayerProviderStatus } from '../../domains/
 import type { PlaybookEntry as _PlaybookEntry } from '../../domains/pipeline/state.ts';
 import type { PipelineStage as _PipelineStage } from '../../domains/pipeline/state.ts';
 import type { ChatRunSettings as _ChatRunSettings } from '../../session/types.ts';
+import type { ChatRunSettingsPatch as _ChatRunSettingsPatch } from '../../domains/designer/state.ts';
 import type { DesignerModelOption as _DesignerModelOption } from '../../session/types.ts';
 import type { ThreadAnchor as _ThreadAnchor } from '../../session/types.ts';
 import type { QueuedMessage as _QueuedMessage } from '../../domains/designer/state.ts';
@@ -103,6 +104,8 @@ export type PlaybookEntry = Readonly<_PlaybookEntry>;
 export type PipelineStage = Readonly<_PipelineStage>;
 
 export type ChatRunSettings = Readonly<_ChatRunSettings>;
+
+export type ChatRunSettingsPatch = Readonly<_ChatRunSettingsPatch>;
 
 export type DesignerModelOption = Readonly<_DesignerModelOption>;
 

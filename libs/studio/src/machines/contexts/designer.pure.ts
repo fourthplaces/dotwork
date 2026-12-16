@@ -5,6 +5,7 @@ import {
 } from './designer.gen.ts';
 import type {
   ChatRunSettings,
+  ChatRunSettingsPatch,
   EscalationItem,
   QueuedMessage,
   QueuedMessageAttachment,
@@ -28,6 +29,11 @@ export interface DesignerKernel {
     readonly combinedText: string;
     readonly combinedAttachments: ReadonlyArray<QueuedMessageAttachment>;
   } | null;
+  readonly defaultRunSettings: ChatRunSettings;
+  readonly mergeRunSettings: (
+    current: ChatRunSettings,
+    patch: ChatRunSettingsPatch,
+  ) => ChatRunSettings;
 }
 
 function enqueueMessage(
@@ -98,6 +104,7 @@ function drainOrGoIdle(
       readonly projectId: string;
       readonly targetEntityId: string | null;
       readonly pinId: string | null;
+      readonly phase: 'drafting' | 'watching' | 'refining';
     }) => unknown;
     readonly idle: () => unknown;
   },
@@ -126,10 +133,107 @@ function drainOrGoIdle(
         projectId: batch.projectId,
         targetEntityId: batch.entityId,
         pinId: batch.pinId,
+        phase: 'drafting',
       });
     }
   }
   return next.idle();
+}
+
+function handleTurnRequested(
+  ev: {
+    readonly $id: string;
+    readonly callId: string;
+    readonly at: string;
+    readonly projectId: string;
+    readonly entityId: string | null;
+    readonly pinId: string | null;
+    readonly text: string;
+    readonly anchor: ThreadAnchor | null;
+    readonly attachments: ReadonlyArray<QueuedMessageAttachment>;
+    readonly hasLiveAgent: boolean;
+    readonly noteOnly: boolean;
+  },
+  next: {
+    readonly capturingFrames: (fields: {
+      readonly callId: string;
+      readonly projectId: string;
+      readonly targetEntityId: string | null;
+      readonly pinId: string | null;
+      readonly phase: 'drafting' | 'watching' | 'refining';
+    }) => unknown;
+    readonly stay: () => unknown;
+  },
+  data: DesignerTurnData,
+  kernels: { readonly designerKernel: DesignerKernel },
+) {
+  if (ev.noteOnly) return next.stay();
+  if (!kernels.designerKernel.shouldBuiltInHandle(data.responderMode, ev.hasLiveAgent, ev.text)) {
+    return next.stay();
+  }
+  const callId = ev.callId || ev.$id;
+  loadActiveTurnData(data, {
+    at: ev.at,
+    text: ev.text,
+    anchor: ev.anchor,
+    attachments: ev.attachments,
+    projectId: ev.projectId,
+  });
+  return next.capturingFrames({
+    callId,
+    projectId: ev.projectId,
+    targetEntityId: ev.entityId,
+    pinId: ev.pinId,
+    phase: 'drafting',
+  });
+}
+
+function handleQueueDrained(
+  ev: {
+    readonly $id: string;
+    readonly callId: string;
+    readonly at: string;
+    readonly drainedIds: ReadonlyArray<string>;
+    readonly projectId: string;
+    readonly entityId: string | null;
+    readonly pinId: string | null;
+    readonly text: string;
+    readonly attachments: ReadonlyArray<QueuedMessageAttachment>;
+    readonly hasLiveAgent: boolean;
+  },
+  next: {
+    readonly capturingFrames: (fields: {
+      readonly callId: string;
+      readonly projectId: string;
+      readonly targetEntityId: string | null;
+      readonly pinId: string | null;
+      readonly phase: 'drafting' | 'watching' | 'refining';
+    }) => unknown;
+    readonly stay: () => unknown;
+  },
+  data: DesignerTurnData,
+  kernels: { readonly designerKernel: DesignerKernel },
+) {
+  const drained = new Set(ev.drainedIds);
+  data.queuedMessages = data.queuedMessages.filter((m) => !drained.has(m.id));
+  if (!kernels.designerKernel.shouldBuiltInHandle(data.responderMode, ev.hasLiveAgent, ev.text)) {
+    return next.stay();
+  }
+  const callId = ev.callId || ev.$id;
+  loadActiveTurnData(data, {
+    at: ev.at,
+    text: ev.text,
+    anchor: null,
+    attachments: ev.attachments,
+    projectId: ev.projectId,
+  });
+  return next.capturingFrames({
+    callId,
+    projectId: ev.projectId,
+    targetEntityId: ev.entityId,
+    pinId: ev.pinId,
+    phase: 'drafting',
+  });
 }
 
 function commonTurnPassiveHandlers() {
@@ -163,6 +267,15 @@ function commonTurnPassiveHandlers() {
     ) {
       data.runSettings = ev.runSettings;
     },
+    runSettingsPatched(
+      _st: unknown,
+      ev: { readonly patch: ChatRunSettingsPatch },
+      data: DesignerTurnData,
+      kernels: { readonly designerKernel: DesignerKernel },
+    ) {
+      const current = data.runSettings ?? kernels.designerKernel.defaultRunSettings;
+      data.runSettings = kernels.designerKernel.mergeRunSettings(current, ev.patch);
+    },
     responderModeChanged(
       _st: unknown,
       ev: { readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' },
@@ -193,10 +306,26 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
       appOpened(_st, _ev, next) {
         return next.loading();
       },
+      statusObserved(_st, ev, next, data) {
+        data.ready = ev.ready;
+        data.provider = ev.provider;
+        data.model = ev.model;
+        data.fastModel = ev.fastModel;
+        data.availableModels = [...ev.availableModels];
+        return next.loaded();
+      },
     },
     loading: {
       'after:10s'(_st, _ev, next, data) {
         data.ready = false;
+        return next.loaded();
+      },
+      statusObserved(_st, ev, next, data) {
+        data.ready = ev.ready;
+        data.provider = ev.provider;
+        data.model = ev.model;
+        data.fastModel = ev.fastModel;
+        data.availableModels = [...ev.availableModels];
         return next.loaded();
       },
       'fetchStatus.ok'(_st, ev, next, data) {
@@ -216,6 +345,14 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
     },
     loaded: {
       appOpened(_st, _ev, next) {
+        return next.stay();
+      },
+      statusObserved(_st, ev, next, data) {
+        data.ready = ev.ready;
+        data.provider = ev.provider;
+        data.model = ev.model;
+        data.fastModel = ev.fastModel;
+        data.availableModels = [...ev.availableModels];
         return next.stay();
       },
     },
@@ -242,24 +379,9 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
     },
     idle: {
       turnRequested(_st, ev, next, data, kernels) {
-        if (ev.noteOnly) return next.stay();
-        if (!kernels.designerKernel.shouldBuiltInHandle(data.responderMode, ev.hasLiveAgent, ev.text)) {
-          return next.stay();
-        }
-        const callId = ev.callId || ev.$id;
-        loadActiveTurnData(data, {
-          at: ev.at,
-          text: ev.text,
-          anchor: ev.anchor,
-          attachments: ev.attachments,
-          projectId: ev.projectId,
-        });
-        return next.capturingFrames({
-          callId,
-          projectId: ev.projectId,
-          targetEntityId: ev.entityId,
-          pinId: ev.pinId,
-        });
+        return handleTurnRequested(ev, next, data, kernels) as ReturnType<
+          typeof next.capturingFrames | typeof next.stay
+        >;
       },
       queuedMessageSteered(_st, ev, next, data, kernels) {
         removeQueuedById(data, ev.id);
@@ -279,7 +401,13 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           projectId: ev.projectId,
           targetEntityId: ev.entityId,
           pinId: ev.pinId,
+          phase: 'drafting',
         });
+      },
+      queueDrained(_st, ev, next, data, kernels) {
+        return handleQueueDrained(ev, next, data, kernels) as ReturnType<
+          typeof next.capturingFrames | typeof next.stay
+        >;
       },
       ...commonTurnPassiveHandlers(),
     },
@@ -291,7 +419,7 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           projectId: st.projectId,
           targetEntityId: st.targetEntityId,
           pinId: st.pinId,
-          phase: 'drafting',
+          phase: st.phase,
         });
       },
       'captureFrames.ok'(st, ev, next, data) {
@@ -301,7 +429,7 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           projectId: st.projectId,
           targetEntityId: st.targetEntityId,
           pinId: st.pinId,
-          phase: 'drafting',
+          phase: st.phase,
         });
       },
       'captureFrames.fail'(st, _ev, next, data) {
@@ -311,15 +439,35 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           projectId: st.projectId,
           targetEntityId: st.targetEntityId,
           pinId: st.pinId,
-          phase: 'drafting',
+          phase: st.phase,
         });
+      },
+      phaseObserved(st, ev) {
+        if (st.callId === ev.callId) {
+          st.phase = ev.phase;
+        }
+      },
+      turnSettled(st, ev, next, data) {
+        if (st.callId !== ev.callId) return next.stay();
+        data.lastError = ev.error;
+        return next.idle();
       },
       turnCancelled(_st, _ev, next) {
         return next.idle();
       },
+      turnRequested(_st, ev, next, data, kernels) {
+        return handleTurnRequested(ev, next, data, kernels) as ReturnType<
+          typeof next.capturingFrames | typeof next.stay
+        >;
+      },
       queuedMessageSteered(_st, ev, next, data) {
         removeQueuedById(data, ev.id);
         return next.stay();
+      },
+      queueDrained(_st, ev, next, data, kernels) {
+        return handleQueueDrained(ev, next, data, kernels) as ReturnType<
+          typeof next.capturingFrames | typeof next.stay
+        >;
       },
       ...commonTurnPassiveHandlers(),
     },
@@ -346,12 +494,32 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           typeof next.idle | typeof next.capturingFrames
         >;
       },
+      phaseObserved(st, ev) {
+        if (st.callId === ev.callId) {
+          st.phase = ev.phase;
+        }
+      },
+      turnSettled(st, ev, next, data) {
+        if (st.callId !== ev.callId) return next.stay();
+        data.lastError = ev.error;
+        return next.idle();
+      },
       turnCancelled(_st, _ev, next) {
         return next.idle();
+      },
+      turnRequested(_st, ev, next, data, kernels) {
+        return handleTurnRequested(ev, next, data, kernels) as ReturnType<
+          typeof next.capturingFrames | typeof next.stay
+        >;
       },
       queuedMessageSteered(_st, ev, next, data) {
         removeQueuedById(data, ev.id);
         return next.stay();
+      },
+      queueDrained(_st, ev, next, data, kernels) {
+        return handleQueueDrained(ev, next, data, kernels) as ReturnType<
+          typeof next.capturingFrames | typeof next.stay
+        >;
       },
       ...commonTurnPassiveHandlers(),
     },
@@ -375,7 +543,7 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
     },
   },
   views: {
-    ui(reads) {
+    ui(reads, kernels) {
       const s = reads.status.data;
       const td = reads.turn.data;
       const ts = reads.turn.state;
@@ -385,7 +553,7 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
         model: s.model,
         fastModel: s.fastModel,
         availableModels: s.availableModels,
-        runSettings: td.runSettings,
+        runSettings: td.runSettings ?? kernels.designerKernel.defaultRunSettings,
         responderMode: td.responderMode,
         turn:
           ts.state === 'capturingFrames'
@@ -395,7 +563,7 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
                 projectId: ts.projectId,
                 targetEntityId: ts.targetEntityId,
                 pinId: ts.pinId,
-                phase: 'drafting',
+                phase: ts.phase,
               }
             : ts.state === 'running'
               ? {
