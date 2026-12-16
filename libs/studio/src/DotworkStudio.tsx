@@ -7,7 +7,7 @@ import React, {
   useReducer,
   useRef,
 } from 'react';
-import { MachineProvider } from '@fourthplaces/machine/react';
+import { StudioMachineProvider } from './app/hooks.ts';
 import {
   loadCodeModule,
   loadCustomEnginePlugin,
@@ -1570,7 +1570,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }}
         onDrop={handleDrop}
       >
-        <MachineProvider machine={machine}>
+        <StudioMachineProvider machine={machine}>
           <App
             getState={() => machine.getState()}
             onSurfaceMount={onSurfaceMount}
@@ -1624,7 +1624,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onPcRefactor={sessionClient ? handlePcRefactor : undefined}
             attention={attentionActions}
           />
-        </MachineProvider>
+        </StudioMachineProvider>
 
         {shell.isDragging ? (
           <div className="dw-studio-drop-overlay">

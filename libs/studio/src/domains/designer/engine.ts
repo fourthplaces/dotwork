@@ -1,7 +1,7 @@
 // Designer domain engine — single responsibility: orchestrate turns against the session
 // backend (`deps.sessionTurn`) and dispatch ONLY `designer/*` facts.
 
-import type { EngineCreator } from '@fourthplaces/machine';
+import type { EngineCreator } from '../../app/machineTypes.ts';
 import { makeShadedPalette, type StageHost } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMachine } from '@fourthplaces/machine';
+import { createMachine } from '../src/app/machineTypes.ts';
 import type { RendererCommand, RendererFact, StageHost } from '@dotwork/stage-protocol';
 import { initialState } from '../src/app/state.ts';
 import { rootReducer } from '../src/app/reducer.ts';

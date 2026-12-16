@@ -1,4 +1,4 @@
-import type { Stamped } from '@fourthplaces/machine';
+import type { Stamped } from '../../app/machineTypes.ts';
 import {
   boxArea,
   boxIntersectsPoint,

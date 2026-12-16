@@ -1,0 +1,142 @@
+context historyReel (layer: domain, reaches: [historyPort]) {
+  in enterRequested(canvasPath: string?, refName: string?, elementScope: ElementTimeMachineScope?)
+  in exitRequested
+  in seeked(index: u64)
+  in playToggled
+  in speedSet(speed: HistoryPlaybackSpeed)
+  in blinkToggled
+  in liveUpdated
+  in refSelected(refName: string)
+  in elementScopeSet(scope: ElementTimeMachineScope?)
+  in prepareRequested(strategy: GraftStrategy?, fullGraph: bool)
+  in prepareStrategySet(strategy: GraftStrategy)
+  in preparedDismissed
+  in applyRequested(allowWarnings: bool)
+  in beatsRefreshed(beats: HistoryBeat[], refs: Map<string, string>, liveBeatId: string?)
+  in changedVirtIdsUpdated(virtIds: string[])
+
+  machine reel {
+    data {
+      canvasPath: string? = null
+      beats: HistoryBeat[] = []
+      refs: Map<string, string> = {}
+      activeRef: string = "main"
+      liveBeatId: string? = null
+      timelineBeatIds: string[] = []
+      tape: PatchTapeWindow? = null
+      playheadIndex: u64 = 0
+      playbackSpeed: HistoryPlaybackSpeed? = null
+      blinkCommitted: bool = false
+      elementScope: ElementTimeMachineScope? = null
+      changedVirtIds: string[] = []
+      liveUpdatesBehind: u64 = 0
+      prepareStrategy: GraftStrategy? = null
+      prepared: PreparedHistoryCommit? = null
+      error: string? = null
+      pendingFullGraph: bool = false
+      pendingAllowWarnings: bool = false
+    }
+
+    states initial inactive {
+      inactive {
+        on enterRequested -> loading
+        on liveUpdated
+        on beatsRefreshed
+        on speedSet
+        on blinkToggled
+        on prepareStrategySet
+      }
+
+      loading {
+        on exitRequested -> inactive
+        on enterRequested -> loading
+        on liveUpdated
+        on beatsRefreshed
+        on loadReel.ok -> active.scrubbing
+        on loadReel.fail -> inactive
+      }
+
+      active {
+        initial scrubbing
+
+        scrubbing {
+          on playToggled -> playing | stay
+          on seeked
+          on prepareRequested -> preparing
+          on prepareStrategySet -> preparing | stay
+        }
+
+        playing {
+          after nextBeatDelayMs -> playing | scrubbing
+          on playToggled -> scrubbing
+          on seeked -> scrubbing
+          on prepareRequested -> preparing
+        }
+
+        preparing {
+          on preparedDismissed -> scrubbing
+          on seeked -> scrubbing
+          on prepareRequested -> preparing
+          on prepareStrategySet -> preparing
+          on prepareCommit.ok -> prepared
+          on prepareCommit.fail -> scrubbing
+        }
+
+        prepared {
+          on preparedDismissed -> scrubbing
+          on seeked -> scrubbing
+          on applyRequested -> applying
+          on prepareRequested -> preparing
+          on prepareStrategySet -> preparing
+        }
+
+        applying {
+          on applyPrepared.ok -> inactive
+          on applyPrepared.fail -> prepared
+        }
+
+        on exitRequested -> inactive
+        on enterRequested -> loading
+        on refSelected -> loading
+        on elementScopeSet -> loading
+        on speedSet
+        on blinkToggled
+        on liveUpdated
+        on beatsRefreshed
+        on changedVirtIdsUpdated
+      }
+    }
+
+    property "inactive never claims active or playing and playheadIndex stays bounded"
+  }
+
+  effect loadReel (in: loading, concurrency: latest, uses: [historyPort]) {
+    on enter loading
+    ok (
+      canvasPath: string?,
+      beats: HistoryBeat[],
+      refs: Map<string, string>,
+      activeRef: string,
+      liveBeatId: string?,
+      timelineBeatIds: string[],
+      tape: PatchTapeWindow?,
+      playheadIndex: u64
+    )
+    fail (msg: string)
+  }
+
+  effect prepareCommit (in: active.preparing, concurrency: latest, uses: [historyPort]) {
+    on enter active.preparing
+    ok (prepared: PreparedHistoryCommit)
+    fail (msg: string)
+  }
+
+  effect applyPrepared (in: active.applying, concurrency: leading, uses: [historyPort]) {
+    on enter active.applying
+    ok ()
+    fail (msg: string)
+  }
+
+  view state: HistoryReelState reads reel
+  view isActive: bool reads reel
+}

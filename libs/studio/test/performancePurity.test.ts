@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine, reducers } from '@fourthplaces/machine';
+import { createMachine, reducers } from '../src/app/machineTypes.ts';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
 import type { BookDocument, NodeRect, RenderedEntity } from '@dotwork/particle-host/protocol';
 import {

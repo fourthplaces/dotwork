@@ -1,4 +1,4 @@
-import type { Recipe } from '@fourthplaces/machine';
+import type { Recipe } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { shouldBuiltInDesignerHandle } from './state.ts';

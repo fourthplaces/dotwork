@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '@fourthplaces/machine';
-import type { Stamped } from '@fourthplaces/machine';
+import { createMachine } from '../src/app/machineTypes.ts';
+import type { Stamped } from '../src/app/machineTypes.ts';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
 import { DEFAULT_STYLE_KNOBS, type BookDocument, type RenderedEntity } from '@dotwork/particle-host/protocol';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';

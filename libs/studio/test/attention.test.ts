@@ -26,7 +26,7 @@ import {
   computeOffscreenEdgeIndicator,
   computeSmartFraming,
 } from '../src/session/smartFraming.ts';
-import { createMachine } from '@fourthplaces/machine';
+import { createMachine } from '../src/app/machineTypes.ts';
 import { initialState, type DotworkState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';

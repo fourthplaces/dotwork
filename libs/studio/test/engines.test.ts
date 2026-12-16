@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '@fourthplaces/machine';
+import { createMachine } from '../src/app/machineTypes.ts';
 import { createFakeStageHost } from '@dotwork/particle-host/protocol';
 import type { BookDocument, RenderedEntity } from '@dotwork/particle-host/protocol';
 import { initialState, type DotworkState } from '../src/app/state.ts';

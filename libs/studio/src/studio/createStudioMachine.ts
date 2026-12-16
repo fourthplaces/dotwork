@@ -1,5 +1,5 @@
 import type { MutableRefObject } from 'react';
-import { createMachine, type Stamped } from '@fourthplaces/machine';
+import { createMachine, type Stamped } from '../app/machineTypes.ts';
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type {
   InspectorControlValue,

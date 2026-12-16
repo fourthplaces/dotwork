@@ -30,12 +30,14 @@ export {
   type StudioProject,
 } from './DotworkStudio.tsx';
 
+export { StudioMachineProvider } from './app/hooks.ts';
 export {
-  createMachineHooks,
-  useInlineMachine,
-  useRecipe,
-  type InlineMachineOptions,
-} from './app/hooks.ts';
+  createMachineGroup,
+  type ClockPort,
+  type ContextBus,
+  type MachineGroup,
+} from './machines/runtime.ts';
+export { createMachineReactHooks } from './machines/react.ts';
 
 export { DotworkSessionClient } from './session/client.ts';
 export {

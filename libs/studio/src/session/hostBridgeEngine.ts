@@ -4,7 +4,7 @@
 // `onSelectTrigger`) and the taste/activity edit log.
 // Note: `document.documentElement` `data-pc-variant` sync lives exclusively in `workspaceEngine`.
 
-import type { EngineCreator } from '@fourthplaces/machine';
+import type { EngineCreator } from '../app/machineTypes.ts';
 import type { DotworkState } from '../app/state.ts';
 import type { DotworkEvent } from '../app/events.ts';
 import type { RightPanelTab } from '../domains/workspace/state.ts';

@@ -13,7 +13,7 @@ import {
   parseMountedChildLayerId,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
-import { createMachine } from '@fourthplaces/machine';
+import { createMachine } from '../src/app/machineTypes.ts';
 import type { CompiledMountArtifact, LayerNode } from '@dotwork/stage-protocol';
 import { rootReducer } from '../src/app/reducer.ts';
 import { evaluatedValueToPcExpr } from '../src/session/pcExpr.ts';

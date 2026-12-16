@@ -324,3 +324,16 @@ test('wall 15e + wall 19b keep dotwork-runtime Brushwork-free, dotwork-brushwork
   assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*dotCount/, run.output);
   assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*TBook/, run.output);
 });
+
+test('wall 2 forbids direct immer and legacy @fourthplaces/machine imports (zero dual systems)', () => {
+  const run = check({
+    'libs/studio/src/bad.ts':
+      "import { produce } from 'immer';\nimport { createMachine } from '@fourthplaces/machine';\nexport const x = [produce, createMachine];\n",
+    'designers/dotwork-desktop/src/bad.tsx':
+      "import { useSelector } from '@fourthplaces/machine/react';\nexport const y = useSelector;\n",
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 2 .*libs\/studio\/src\/bad\.ts.*immer/, run.output);
+  assert.match(run.output, /wall 2 .*libs\/studio\/src\/bad\.ts.*@fourthplaces\/machine/, run.output);
+  assert.match(run.output, /wall 2 .*designers\/dotwork-desktop\/src\/bad\.tsx.*@fourthplaces\/machine\/react/, run.output);
+});

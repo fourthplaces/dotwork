@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMachine } from '@fourthplaces/machine';
+import { createMachine } from '../src/app/machineTypes.ts';
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import { initialState, type DotworkState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';

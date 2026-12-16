@@ -1,4 +1,4 @@
-import type { EngineCreator } from '@fourthplaces/machine';
+import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
@@ -24,7 +24,7 @@ export type ChannelEngineDeps = {
 };
 
 /**
- * Pure `@fourthplaces/machine` engine owning the single canonical Two-Lane
+ * Pure `.machine` engine owning the single canonical Two-Lane
  * `WorkspaceChannel` (`/api/dotwork/workspaces/{id}/channel`) lifecycle:
  * - Binds the channel onto `DotworkSessionClient` so durable events, 60Hz volatile
  *   presence, doodle strokes, read receipts, synthesis progress, and live capture

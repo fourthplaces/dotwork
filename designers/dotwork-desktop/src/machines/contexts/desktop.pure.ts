@@ -1,7 +1,7 @@
 import { defineDesktopPure } from './desktop.gen.ts';
 import type { DesktopState, ExportFormState, OpenedTab } from './types.gen.ts';
 
-const DEFAULT_EXPORT_FORM: ExportFormState = {
+const DEFAULT_EXPORT_FORM: ExportFormState = Object.freeze({
   format: 'portable-html',
   duration: 3,
   fps: 24,
@@ -9,7 +9,7 @@ const DEFAULT_EXPORT_FORM: ExportFormState = {
   loopKind: 'crossfade',
   includeControls: true,
   glyphThreshold: 0.45,
-};
+});
 
 function upsertTab(tabs: OpenedTab[], opened: OpenedTab): OpenedTab[] {
   const idx = tabs.findIndex((t) => t.sessionId === opened.sessionId || t.path === opened.path);

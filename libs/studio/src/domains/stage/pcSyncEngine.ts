@@ -2,7 +2,7 @@
 // (`stage/sessionSynced`), Paperclip interface hydration (`stage/pcInterfaceSynced`), and
 // live selected-node Tier 2 inspection (`stage/pcInspectedSynced`). Dispatches ONLY `stage/*` events.
 
-import type { EngineCreator } from '@fourthplaces/machine';
+import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { selectActiveVariantCombo } from '../../app/selectors.ts';

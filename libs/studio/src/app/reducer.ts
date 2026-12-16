@@ -7,8 +7,7 @@
 // snapshots (`assignReconciled`) directly against plain state with zero Proxy overhead
 // and zero private Immer internals.
 
-import { reducers } from '@fourthplaces/machine';
-import type { Reducer, Stamped } from '@fourthplaces/machine';
+import { reducers, type Reducer, type Stamped } from './machineTypes.ts';
 import type { DotworkState } from './state.ts';
 import type { DotworkEvent } from './events.ts';
 import { buildEscapeContext, decideEscapeCore, type EscapeDecision } from './designerCore.ts';

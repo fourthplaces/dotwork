@@ -7,7 +7,7 @@
 //    `/api/dotwork/standards` -> `dotwork.toml`), with sequence cancellation against stale responses.
 // 3. Clipboard copy (`navigator.clipboard.writeText`) on `ui/textCopied`.
 
-import type { EngineCreator } from '@fourthplaces/machine';
+import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type {

@@ -1,4 +1,4 @@
-import type { Stamped } from '@fourthplaces/machine';
+import type { Stamped } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { assignReconciled, assignReconciledKeyed } from '../../app/reconcile.ts';

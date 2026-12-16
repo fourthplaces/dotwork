@@ -1,0 +1,110 @@
+context studio (layer: domain, reaches: [studioHost]) {
+  in workspaceUpdated(slice: WorkspaceState)
+  in stageUpdated(slice: StageState)
+  in canvasUpdated(slice: CanvasState)
+  in selectionUpdated(slice: SelectionState)
+  in notesUpdated(slice: NotesState)
+  in sourcesUpdated(slice: SourcesState)
+  in designerUpdated(slice: DesignerState)
+  in storeUpdated(slice: StoreState)
+  in modalsUpdated(slice: ModalsState)
+  in pipelineUpdated(slice: PipelineState)
+  in sessionUpdated(slice: SessionSliceState)
+
+  machine workspace {
+    data { slice: WorkspaceState? = null }
+    states initial ready {
+      ready {
+        on workspaceUpdated
+        on hostBridge.ready
+      }
+    }
+  }
+
+  machine stage {
+    data { slice: StageState? = null }
+    states initial ready {
+      ready { on stageUpdated }
+    }
+  }
+
+  machine canvas {
+    data { slice: CanvasState? = null }
+    states initial ready {
+      ready { on canvasUpdated }
+    }
+  }
+
+  machine selection {
+    data { slice: SelectionState? = null }
+    states initial ready {
+      ready { on selectionUpdated }
+    }
+  }
+
+  machine notes {
+    data { slice: NotesState? = null }
+    states initial ready {
+      ready { on notesUpdated }
+    }
+  }
+
+  machine sources {
+    data { slice: SourcesState? = null }
+    states initial ready {
+      ready { on sourcesUpdated }
+    }
+  }
+
+  machine designer {
+    data { slice: DesignerState? = null }
+    states initial ready {
+      ready { on designerUpdated }
+    }
+  }
+
+  machine store {
+    data { slice: StoreState? = null }
+    states initial ready {
+      ready { on storeUpdated }
+    }
+  }
+
+  machine modals {
+    data { slice: ModalsState? = null }
+    states initial ready {
+      ready { on modalsUpdated }
+    }
+  }
+
+  machine pipeline {
+    data { slice: PipelineState? = null }
+    states initial ready {
+      ready { on pipelineUpdated }
+    }
+  }
+
+  machine session {
+    data { slice: SessionSliceState? = null }
+    states initial ready {
+      ready { on sessionUpdated }
+    }
+  }
+
+  resource hostBridge (in: workspace.ready, uses: [studioHost]) {
+    emits ready
+  }
+
+  view workspaceView: WorkspaceState? reads workspace
+  view stageView: StageState? reads stage
+  view canvasView: CanvasState? reads canvas
+  view selectionView: SelectionState? reads selection
+  view notesView: NotesState? reads notes
+  view sourcesView: SourcesState? reads sources
+  view designerView: DesignerState? reads designer
+  view storeView: StoreState? reads store
+  view modalsView: ModalsState? reads modals
+  view pipelineView: PipelineState? reads pipeline
+  view sessionView: SessionSliceState? reads session
+  view state: DotworkState reads workspace, stage, canvas, selection, notes, sources, designer, store, modals, pipeline, session
+}

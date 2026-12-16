@@ -1,0 +1,3 @@
+workspace studio {
+  layers [core, domain, ui]
+}

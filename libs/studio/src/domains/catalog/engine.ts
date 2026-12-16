@@ -1,7 +1,7 @@
 // Catalog domain engine — single responsibility: load BookDocuments for the active project
 // and dispatch ONLY catalog/* facts.
 
-import type { EngineCreator } from '@fourthplaces/machine';
+import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';

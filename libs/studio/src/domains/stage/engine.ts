@@ -1,7 +1,7 @@
 // Stage domain engine — single responsibility: sync canonical state <-> encapsulated StageHost.
 // Dispatches ONLY stage/* facts. Never loads books, never imports particle-shapes directly.
 
-import type { EngineCreator } from '@fourthplaces/machine';
+import type { EngineCreator } from '../../app/machineTypes.ts';
 import type {
   InspectorControlValue,
   PcMutationOp,

@@ -3,7 +3,7 @@
 // Thread / Message LiveViews (`notes/roomSynced`) with the session server.
 
 import { watchLiveView } from '../../session/liveViews.ts';
-import type { EngineCreator } from '@fourthplaces/machine';
+import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { filterDoodleStrokesForDoc } from '../../session/types.ts';

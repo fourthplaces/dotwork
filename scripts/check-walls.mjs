@@ -746,10 +746,14 @@ for (const f of all) {
     }
   }
 
-  // Wall 2: no direct immer imports in dotwork packages (machine state lives in @fourthplaces/machine)
+  // Wall 2: no direct immer or legacy @fourthplaces/machine imports in dotwork packages
+  // (all FE state machines live in Tinkertank `.machine` + zero-dependency Copy-on-Write; zero dual systems)
   for (const imp of f.imports) {
     if (imp.spec === 'immer') {
       fail(2, f, 'imports immer directly');
+    }
+    if (imp.spec === '@fourthplaces/machine' || imp.spec.startsWith('@fourthplaces/machine/')) {
+      fail(2, f, `imports legacy ${imp.spec} (zero dual systems: use .machine contexts instead)`);
     }
   }
 

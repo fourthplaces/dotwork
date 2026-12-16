@@ -1,0 +1,97 @@
+context editCommit (layer: core, reaches: [commitPort]) {
+  struct PendingCommitItem {
+    key: string
+    targetId: string?
+    controlId: string
+    value: InspectorControlValue
+    seq: u64
+  }
+
+  in enqueued(key: string, targetId: string?, controlId: string, value: InspectorControlValue)
+  in flushRequested
+  in undoDrainRequested
+  in exportDrainRequested
+  in resetRequested
+
+  pub fact drainedForUndo
+  pub fact drainedForExport
+
+  machine queue {
+    data {
+      pending: Map<string, PendingCommitItem> = {}
+      pendingKeys: string[] = []
+      pendingDrain: "none" | "undo" | "export" = "none"
+      generation: u64 = 0
+      nextSeq: u64 = 0
+      committedCount: u64 = 0
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        initial ready
+
+        ready {}
+
+        drainedUndo {
+          on_enter emit pub drainedForUndo
+        }
+
+        drainedExport {
+          on_enter emit pub drainedForExport
+        }
+
+        on enqueued -> debouncing
+        on flushRequested
+        on undoDrainRequested
+        on exportDrainRequested
+        on resetRequested
+      }
+
+      debouncing {
+        after 48ms -> committing
+        on enqueued -> debouncing
+        on flushRequested -> committing
+        on undoDrainRequested -> committing.drainingForUndo
+        on exportDrainRequested -> committing.drainingForExport
+        on resetRequested -> idle.ready
+      }
+
+      committing {
+        initial normal
+
+        normal {
+          on undoDrainRequested -> drainingForUndo
+          on exportDrainRequested -> drainingForExport
+        }
+
+        drainingForUndo {
+          on exportDrainRequested -> drainingForExport
+        }
+
+        drainingForExport {
+          on undoDrainRequested -> drainingForUndo
+        }
+
+        on enqueued
+        on flushRequested
+        on resetRequested -> idle.ready
+        on commit.ok -> idle.ready | idle.drainedUndo | idle.drainedExport | committing
+        on commit.fail -> idle.ready
+      }
+    }
+
+    property "idle never has pending items and generation is monotonic"
+  }
+
+  effect commit (in: committing, concurrency: leading, uses: [commitPort]) {
+    on enter committing
+    ok (committed: u64)
+    fail (msg: string)
+  }
+
+  view isIdle: bool reads queue
+  view isCommitting: bool reads queue
+  view pendingCount: u64 reads queue
+  view generation: u64 reads queue
+}

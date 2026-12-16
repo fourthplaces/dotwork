@@ -1,4 +1,4 @@
-import type { Stamped } from '@fourthplaces/machine';
+import type { Stamped } from '../../app/machineTypes.ts';
 import { centerTransformZoom, DEFAULT_TRANSFORM, type Box } from '@dotwork/stage-protocol';
 import {
   isDomSurfaceProject,

@@ -1,6 +1,6 @@
 // Log domain engine: keeps a bounded event log for debugging & Rule 16 deterministic replay.
 
-import type { EngineCreator, Stamped } from '@fourthplaces/machine';
+import type { EngineCreator, Stamped } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 

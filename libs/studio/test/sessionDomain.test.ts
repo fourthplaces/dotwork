@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '@fourthplaces/machine';
+import { createMachine } from '../src/app/machineTypes.ts';
 import { initialState, type DotworkState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';
@@ -16,7 +16,7 @@ function makeMachine() {
   });
 }
 
-describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () => {
+describe('Studio session domain reducer (pure .machine slice)', () => {
   it('reduces staging proposals, preview changes, and clear cleanly', () => {
     const m = makeMachine();
     assert.deepEqual(m.getState().session.staging, { proposals: [], previewingId: null });
