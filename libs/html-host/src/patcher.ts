@@ -442,6 +442,8 @@ export class HtmlPatchSurface {
   private lastHeadSignature = '';
   private slotStartMeta = new WeakMap<Node, SlotStartMeta>();
   private slotEndMeta = new WeakMap<Node, SlotEndMeta>();
+  private hasSlotAnchors = false;
+  private cachedSlotAnchors: SlotAnchorInfo[] | null = null;
   private deferCssA11ySync = false;
   private skippedFrames = new WeakSet<HTMLElement>();
   private skippedFrameCount = 0;
@@ -550,6 +552,8 @@ export class HtmlPatchSurface {
     this.frameEls = [];
     this.frameBounds = [];
     this.skippedFrameCount = 0;
+    this.hasSlotAnchors = false;
+    this.cachedSlotAnchors = null;
 
     // 0. Mount declared web fonts & `@font-face` rules into `document.head` (browsers ignore
     // `@font-face` declared solely inside a ShadowRoot).
@@ -991,6 +995,9 @@ export class HtmlPatchSurface {
       }
     } finally {
       this.deferCssA11ySync = false;
+      if (patches.length > 0) {
+        this.cachedSlotAnchors = null;
+      }
     }
 
     // Flush batched post-patch invariants ONCE per `applyPatches` call instead of per-patch!
@@ -1511,6 +1518,8 @@ export class HtmlPatchSurface {
 
   /** Walk live DOM `childNodes` to collect all paired `SlotStart`/`SlotEnd` comment anchors. */
   listSlotAnchors(): SlotAnchorInfo[] {
+    if (!this.hasSlotAnchors) return [];
+    if (this.cachedSlotAnchors) return this.cachedSlotAnchors;
     const out: SlotAnchorInfo[] = [];
     const walk = (el: HTMLElement, depth: number) => {
       // Do not walk into a mounted child engine's own DOM subtree
@@ -1559,6 +1568,7 @@ export class HtmlPatchSurface {
       }
     };
     walk(this.rootEl, 0);
+    this.cachedSlotAnchors = out;
     return out;
   }
 
@@ -1945,9 +1955,11 @@ export class HtmlPatchSurface {
               const slotEl = slotElements.get(slotName);
               if (!slotEl) return () => {};
               outletEl.appendChild(slotEl);
+              this.cachedSlotAnchors = null;
               return () => {
                 if (slotEl.parentNode === outletEl) {
                   outletEl.removeChild(slotEl);
+                  this.cachedSlotAnchors = null;
                 }
               };
             },
@@ -2391,6 +2403,8 @@ export class HtmlPatchSurface {
           typeof this.doc.createComment === 'function'
             ? this.doc.createComment(`pc-slot-start:${node.virtId}`)
             : this.doc.createTextNode('');
+        this.hasSlotAnchors = true;
+        this.cachedSlotAnchors = null;
         this.slotStartMeta.set(comment, {
           virtId: node.virtId,
           sourceId: node.sourceId,

@@ -15,6 +15,7 @@ import {
 } from '../playerWasm.ts';
 import {
   GpuRendererError,
+  isStaticMedia,
   type FrameSize,
   type GpuBundleLike,
   type GraphRendererOptions,
@@ -336,10 +337,11 @@ interface Media {
 }
 
 const isLive = (m: LiveMedia) =>
-  (typeof HTMLVideoElement !== 'undefined' && m instanceof HTMLVideoElement) ||
-  (typeof HTMLCanvasElement !== 'undefined' && m instanceof HTMLCanvasElement) ||
-  (typeof OffscreenCanvas !== 'undefined' && m instanceof OffscreenCanvas) ||
-  (typeof VideoFrame !== 'undefined' && m instanceof VideoFrame);
+  !isStaticMedia(m) &&
+  ((typeof HTMLVideoElement !== 'undefined' && m instanceof HTMLVideoElement) ||
+    (typeof HTMLCanvasElement !== 'undefined' && m instanceof HTMLCanvasElement) ||
+    (typeof OffscreenCanvas !== 'undefined' && m instanceof OffscreenCanvas) ||
+    (typeof VideoFrame !== 'undefined' && m instanceof VideoFrame));
 
 /** Blend a scene transition's passes per node (packed floats, by progress). */
 export function passesOf(plan: RenderPlan): Map<string, EvaluatedPass> {

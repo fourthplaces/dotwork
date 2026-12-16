@@ -70,6 +70,8 @@ export interface CommandRegistry {
   unregister(id: string): void;
   get(id: string): StudioCommand | undefined;
   list(state?: DotworkState, isMac?: boolean): CommandListEntry[];
+  /** Cached zero-WASM command binding descriptors for hot-path keyboard matching. */
+  listCoreDescriptors?(): readonly CoreCommandBindingDescriptor[];
   execute(id: string, ctx: StudioCommandContext): boolean;
   matchKeyEvent(
     e: KeyboardEvent,
@@ -580,21 +582,44 @@ export function createStudioCommandRegistry(
     byId.set(cmd.id, cmd);
   }
 
+  let cachedDescriptors: CoreCommandBindingDescriptor[] | null = null;
+  const shortcutLabelCache = new Map<string, string>();
+  const getCachedShortcutLabel = (shortcut: string, isMac: boolean, hold: boolean): string => {
+    const key = `${isMac ? '1' : '0'}:${hold ? '1' : '0'}:${shortcut}`;
+    let cached = shortcutLabelCache.get(key);
+    if (cached === undefined) {
+      cached = formatShortcutLabel(shortcut, isMac, hold);
+      shortcutLabelCache.set(key, cached);
+    }
+    return cached;
+  };
+  const getCoreDescriptors = (): readonly CoreCommandBindingDescriptor[] => {
+    if (!cachedDescriptors) {
+      cachedDescriptors = toCoreDescriptors(byId.values());
+    }
+    return cachedDescriptors;
+  };
+
   return {
     register(command) {
       byId.set(command.id, command);
+      cachedDescriptors = null;
       return () => {
         if (byId.get(command.id) === command) {
           byId.delete(command.id);
+          cachedDescriptors = null;
         }
       };
     },
     unregister(id) {
-      byId.delete(id);
+      if (byId.delete(id)) {
+        cachedDescriptors = null;
+      }
     },
     get(id) {
       return byId.get(id);
     },
+    listCoreDescriptors: getCoreDescriptors,
     list(state, isMac = true) {
       return [...byId.values()].map((cmd) => ({
         id: cmd.id,
@@ -606,7 +631,7 @@ export function createStudioCommandRegistry(
         whenLabel: cmd.whenLabel,
         hold: cmd.hold,
         activeInContext: state ? isWhenContextActive(cmd.when, state) : true,
-        displayShortcut: formatShortcutLabel(cmd.shortcut, isMac, cmd.hold),
+        displayShortcut: getCachedShortcutLabel(cmd.shortcut, isMac, Boolean(cmd.hold)),
       }));
     },
     execute(id, ctx) {
@@ -616,9 +641,12 @@ export function createStudioCommandRegistry(
       return cmd.run(ctx) !== false;
     },
     matchKeyEvent(e, state, isTyping) {
+      if (isTyping && !e.metaKey && !e.ctrlKey && e.key !== 'Escape') {
+        return null;
+      }
       const res = transitionKeymapCore(
         [],
-        toCoreDescriptors(byId.values()),
+        getCoreDescriptors(),
         buildCommandEnv(state),
         { type: 'keyDown', event: toCoreKeyEvent(e, isTyping) },
       );
@@ -669,18 +697,25 @@ export function bindStudioKeymap(
     return tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(node.isContentEditable);
   };
 
-  const currentDescriptors = (): CoreCommandBindingDescriptor[] =>
-    registry.list().map((c) => ({
-      id: c.id,
-      shortcut: c.shortcut,
-      aliases: c.aliases ?? [],
-      when: c.when,
-      hold: Boolean(c.hold),
-    }));
+  const currentDescriptors = (): readonly CoreCommandBindingDescriptor[] =>
+    registry.listCoreDescriptors
+      ? registry.listCoreDescriptors()
+      : registry.list().map((c) => ({
+          id: c.id,
+          shortcut: c.shortcut,
+          aliases: c.aliases ?? [],
+          when: c.when,
+          hold: Boolean(c.hold),
+        }));
 
   const onKeyDown = (ev: Event) => {
     const e = ev as KeyboardEvent;
     const typing = isTypingTarget(e.target);
+    // Rust keymap core only allows Escape and Mod+<key> while typing in text inputs;
+    // skip JSON serialization + WASM roundtrip on ordinary typing keystrokes.
+    if (typing && !e.metaKey && !e.ctrlKey && e.key !== 'Escape' && activeHoldIds.length === 0) {
+      return;
+    }
     const ctx = getContext();
     const res = transitionKeymapCore(
       activeHoldIds,

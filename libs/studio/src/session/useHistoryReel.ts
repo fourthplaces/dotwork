@@ -86,7 +86,7 @@ export interface UseHistoryReelResult {
 }
 
 const DEFAULT_STRATEGY: GraftStrategy = { kind: 'detach', preserveHeadProps: true };
-const machineHooks = createMachineReactHooks(useSyncExternalStore);
+const machineHooks = createMachineReactHooks(useSyncExternalStore, { useRef });
 
 function toSpeedToken(speed: HistoryPlaybackSpeed): '0.5' | '1' | '2' | '5' | '10' {
   if (speed === 0.5) return '0.5';

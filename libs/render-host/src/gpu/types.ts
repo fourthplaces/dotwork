@@ -14,6 +14,19 @@ export interface FrameSize {
 /** Live media that can be uploaded to a GPU texture slot. */
 export type LiveMedia = TexImageSource;
 
+const staticMediaSet = new WeakSet<object>();
+
+/** Marks a canvas-backed `LiveMedia` source as immutable so GPU renderers upload it once instead of every frame. */
+export function markStaticMedia<T extends LiveMedia>(media: T): T {
+  if (media && typeof media === 'object') staticMediaSet.add(media);
+  return media;
+}
+
+/** Returns `true` when `media` was explicitly marked as a one-shot static texture source. */
+export function isStaticMedia(media: LiveMedia): boolean {
+  return Boolean(media && typeof media === 'object' && staticMediaSet.has(media));
+}
+
 /** Minimal structural shape of a `.dotwork` bundle consumed by `buildGraph` and `WebGpuRenderer`. */
 export interface GpuBundleLike {
   skin: {

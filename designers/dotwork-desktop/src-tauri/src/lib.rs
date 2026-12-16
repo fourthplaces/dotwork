@@ -579,8 +579,24 @@ fn desktop_info(state: State<'_, DesktopState>) -> DesktopInfo {
     }
 }
 
+async fn run_blocking<T: Send + 'static>(
+    app: tauri::AppHandle,
+    f: impl FnOnce(&DesktopState) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DesktopState>();
+        f(&state)
+    })
+    .await
+    .map_err(|e| format!("background task failed: {e}"))?
+}
+
 #[tauri::command]
-fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard>, String> {
+async fn gallery_list(app: tauri::AppHandle) -> Result<Vec<GalleryProjectCard>, String> {
+    run_blocking(app, gallery_list_blocking).await
+}
+
+fn gallery_list_blocking(state: &DesktopState) -> Result<Vec<GalleryProjectCard>, String> {
     let _ = std::fs::create_dir_all(&state.projects_dir);
     let recents = state.recents.lock().expect("recents lock").clone();
     let archived = state.archived.lock().expect("archived lock").clone();
@@ -697,23 +713,30 @@ fn gallery_restore(state: State<'_, DesktopState>, path: String) -> Result<(), S
 }
 
 #[tauri::command]
-fn gallery_delete_permanent(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
-    let p = ensure_authorized_dotproj_path(&state, &path)?;
-    if p.is_file() {
-        std::fs::remove_file(&p).map_err(|e| format!("delete {path}: {e}"))?;
-    } else if p.is_dir() {
-        std::fs::remove_dir_all(&p).map_err(|e| format!("delete {path}: {e}"))?;
-    }
-    let mut recents = state.recents.lock().expect("recents lock");
-    let mut archived = state.archived.lock().expect("archived lock");
-    recents.retain(|x| x != &path && resolve_canonical_path(Path::new(x)).as_ref() != Some(&p));
-    archived.retain(|x| x != &path && resolve_canonical_path(Path::new(x)).as_ref() != Some(&p));
-    save_gallery_state(&state.recents_file, &recents, &archived);
-    Ok(())
+async fn gallery_delete_permanent(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    run_blocking(app, move |state| {
+        let p = ensure_authorized_dotproj_path(state, &path)?;
+        if p.is_file() {
+            std::fs::remove_file(&p).map_err(|e| format!("delete {path}: {e}"))?;
+        } else if p.is_dir() {
+            std::fs::remove_dir_all(&p).map_err(|e| format!("delete {path}: {e}"))?;
+        }
+        let mut recents = state.recents.lock().expect("recents lock");
+        let mut archived = state.archived.lock().expect("archived lock");
+        recents.retain(|x| x != &path && resolve_canonical_path(Path::new(x)).as_ref() != Some(&p));
+        archived.retain(|x| x != &path && resolve_canonical_path(Path::new(x)).as_ref() != Some(&p));
+        save_gallery_state(&state.recents_file, &recents, &archived);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSession, String> {
+async fn gallery_open(app: tauri::AppHandle, path: String) -> Result<OpenedSession, String> {
+    run_blocking(app, move |state| gallery_open_blocking(state, path)).await
+}
+
+fn gallery_open_blocking(state: &DesktopState, path: String) -> Result<OpenedSession, String> {
     let file = PathBuf::from(&path);
     let is_pc = file.extension().and_then(OsStr::to_str) == Some("pc");
     let (session_id, _, snap) = if is_pc || file.is_dir() {
@@ -730,7 +753,7 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
         })?
     };
     if !is_pc {
-        record_recent(&state, &path);
+        record_recent(state, &path);
     }
     let title = snap
         .get("title")
@@ -767,8 +790,15 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
 }
 
 #[tauri::command]
-fn gallery_attach_session(
-    state: State<'_, DesktopState>,
+async fn gallery_attach_session(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<OpenedSession, String> {
+    run_blocking(app, move |state| gallery_attach_session_blocking(state, session_id)).await
+}
+
+fn gallery_attach_session_blocking(
+    state: &DesktopState,
     session_id: String,
 ) -> Result<OpenedSession, String> {
     if !is_valid_deep_link_session_id(&session_id) {
@@ -820,41 +850,60 @@ fn gallery_attach_session(
 }
 
 #[tauri::command]
-fn pick_open_dotproj(state: State<'_, DesktopState>) -> Result<Option<OpenedSession>, String> {
-    let picked = rfd::FileDialog::new()
+async fn pick_open_dotproj(app: tauri::AppHandle) -> Result<Option<OpenedSession>, String> {
+    let projects_dir = app.state::<DesktopState>().projects_dir.clone();
+    let picked = rfd::AsyncFileDialog::new()
         .set_title("Open Dotwork Project or Paperclip (.pc)")
-        .set_directory(&state.projects_dir)
+        .set_directory(&projects_dir)
         .add_filter("Dotwork / Paperclip", &[DOTPROJ_EXTENSION, "pc"])
-        .pick_file();
-    let Some(file) = picked else {
+        .pick_file()
+        .await;
+    let Some(handle) = picked else {
         return Ok(None);
     };
-    let path = file.display().to_string();
-    gallery_open(state, path).map(Some)
+    let path = handle.path().display().to_string();
+    run_blocking(app, move |state| gallery_open_blocking(state, path))
+        .await
+        .map(Some)
 }
 
 #[tauri::command]
-fn pick_import_dotwork(state: State<'_, DesktopState>) -> Result<Option<OpenedSession>, String> {
-    let picked = rfd::FileDialog::new()
+async fn pick_import_dotwork(app: tauri::AppHandle) -> Result<Option<OpenedSession>, String> {
+    let projects_dir = app.state::<DesktopState>().projects_dir.clone();
+    let picked = rfd::AsyncFileDialog::new()
         .set_title("Import .dotwork as New Project")
-        .set_directory(&state.projects_dir)
+        .set_directory(&projects_dir)
         .add_filter("Dotwork Bundle", &["dotwork"])
-        .pick_file();
-    let Some(file) = picked else {
+        .pick_file()
+        .await;
+    let Some(handle) = picked else {
         return Ok(None);
     };
-    let raw = std::fs::read(&file).map_err(|e| format!("read {}: {e}", file.display()))?;
-    let filename = file
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("imported.dotwork")
-        .to_string();
-    gallery_create_from_dotwork(state, filename, B64.encode(raw)).map(Some)
+    let file = handle.path().to_path_buf();
+    run_blocking(app, move |state| {
+        let raw = std::fs::read(&file).map_err(|e| format!("read {}: {e}", file.display()))?;
+        let filename = file
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("imported.dotwork")
+            .to_string();
+        gallery_create_from_dotwork_blocking(state, filename, B64.encode(raw))
+    })
+    .await
+    .map(Some)
 }
 
 #[tauri::command]
-fn gallery_create(
-    state: State<'_, DesktopState>,
+async fn gallery_create(
+    app: tauri::AppHandle,
+    title: String,
+    starter: Option<String>,
+) -> Result<OpenedSession, String> {
+    run_blocking(app, move |state| gallery_create_blocking(state, title, starter)).await
+}
+
+fn gallery_create_blocking(
+    state: &DesktopState,
     title: String,
     starter: Option<String>,
 ) -> Result<OpenedSession, String> {
@@ -869,7 +918,7 @@ fn gallery_create(
             ..Default::default()
         })?;
         let path_str = entry_path.display().to_string();
-        record_recent(&state, &path_str);
+        record_recent(state, &path_str);
         let endpoint = state.server.session_endpoint(&session_id);
         let active_pc_path =
             active_pc_path_from_snapshot(&snap).or_else(|| Some(scaffold.entry_file.clone()));
@@ -915,7 +964,7 @@ fn gallery_create(
     let bytes = state.server.export_dotproj(&session_id, None)?;
     std::fs::write(&proj_path, bytes).map_err(|e| format!("write {}: {e}", proj_path.display()))?;
     let path_str = proj_path.display().to_string();
-    record_recent(&state, &path_str);
+    record_recent(state, &path_str);
     let endpoint = state.server.session_endpoint(&session_id);
     let active_pc_path = active_pc_path_from_snapshot(&snap);
     let target_id = target_id_from_snapshot(&snap);
@@ -932,8 +981,19 @@ fn gallery_create(
 }
 
 #[tauri::command]
-fn gallery_create_from_dotwork(
-    state: State<'_, DesktopState>,
+async fn gallery_create_from_dotwork(
+    app: tauri::AppHandle,
+    filename: String,
+    dotwork_base64: String,
+) -> Result<OpenedSession, String> {
+    run_blocking(app, move |state| {
+        gallery_create_from_dotwork_blocking(state, filename, dotwork_base64)
+    })
+    .await
+}
+
+fn gallery_create_from_dotwork_blocking(
+    state: &DesktopState,
     filename: String,
     dotwork_base64: String,
 ) -> Result<OpenedSession, String> {
@@ -955,7 +1015,7 @@ fn gallery_create_from_dotwork(
     let bytes = state.server.export_dotproj(&session_id, None)?;
     std::fs::write(&proj_path, bytes).map_err(|e| format!("write {}: {e}", proj_path.display()))?;
     let path_str = proj_path.display().to_string();
-    record_recent(&state, &path_str);
+    record_recent(state, &path_str);
     let endpoint = state.server.session_endpoint(&session_id);
     let render_module_id = snap
         .get("renderModuleId")
@@ -1068,8 +1128,17 @@ fn write_dotproj_atomic(server: &SessionBackend, session_id: &str, path: &str) -
 }
 
 #[tauri::command]
-fn gallery_create_from_attachments(
-    state: State<'_, DesktopState>,
+async fn gallery_create_from_attachments(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    files: Vec<AttachmentPayload>,
+) -> Result<CreatedFromMediaReply, String> {
+    run_blocking(app, move |state| gallery_create_from_attachments_blocking(state, title, files))
+        .await
+}
+
+fn gallery_create_from_attachments_blocking(
+    state: &DesktopState,
     title: Option<String>,
     files: Vec<AttachmentPayload>,
 ) -> Result<CreatedFromMediaReply, String> {
@@ -1113,7 +1182,7 @@ fn gallery_create_from_attachments(
             note: f.note,
         });
     }
-    create_from_attachment_inputs(&state, title, inputs)
+    create_from_attachment_inputs(state, title, inputs)
 }
 
 #[tauri::command]
@@ -1252,37 +1321,40 @@ async fn project_apply_style_and_save(
 }
 
 #[tauri::command]
-fn gallery_save(
-    state: State<'_, DesktopState>,
+async fn gallery_save(
+    app: tauri::AppHandle,
     session_id: String,
     path: String,
     preview_png_base64: Option<String>,
     explicit: Option<bool>,
 ) -> Result<(), String> {
-    let preview = preview_png_base64.and_then(|b64| {
-        let clean = b64.split(',').next_back().unwrap_or(&b64);
-        B64.decode(clean).ok()
-    });
-    let bytes = state.server.export_dotproj(&session_id, preview)?;
-    let dst = ensure_authorized_dotproj_path(&state, &path)?;
-    if dst.is_dir() {
-        let archive = DotprojArchive::from_bytes(&bytes)?;
-        let preservation = if explicit.unwrap_or(false) {
-            dotwork_server::dotproj::ActivePreservation::ExplicitSave
+    run_blocking(app, move |state| {
+        let preview = preview_png_base64.and_then(|b64| {
+            let clean = b64.split(',').next_back().unwrap_or(&b64);
+            B64.decode(clean).ok()
+        });
+        let bytes = state.server.export_dotproj(&session_id, preview)?;
+        let dst = ensure_authorized_dotproj_path(state, &path)?;
+        if dst.is_dir() {
+            let archive = DotprojArchive::from_bytes(&bytes)?;
+            let preservation = if explicit.unwrap_or(false) {
+                dotwork_server::dotproj::ActivePreservation::ExplicitSave
+            } else {
+                dotwork_server::dotproj::ActivePreservation::PreserveExisting
+            };
+            archive.write_dir_with_options(&dst, preservation)?;
         } else {
-            dotwork_server::dotproj::ActivePreservation::PreserveExisting
-        };
-        archive.write_dir_with_options(&dst, preservation)?;
-    } else {
-        write_dotproj_bytes_atomic(&dst, &bytes)?;
-    }
-    record_recent(&state, &path);
-    Ok(())
+            write_dotproj_bytes_atomic(&dst, &bytes)?;
+        }
+        record_recent(state, &path);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn gallery_close(state: State<'_, DesktopState>, session_id: String) -> Result<(), String> {
-    state.server.close_session(&session_id)
+async fn gallery_close(app: tauri::AppHandle, session_id: String) -> Result<(), String> {
+    run_blocking(app, move |state| state.server.close_session(&session_id)).await
 }
 
 static NEXT_EXPORT_ID: AtomicU64 = AtomicU64::new(1);

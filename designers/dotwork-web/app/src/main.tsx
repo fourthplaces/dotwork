@@ -342,7 +342,7 @@ function resolveWebWindowIdentity(): { windowId: string | null; windowBound: boo
   }
 }
 
-const { useMachineView } = createMachineReactHooks(useSyncExternalStore);
+const { useMachineView } = createMachineReactHooks(useSyncExternalStore, { useRef });
 
 function WebStudioApp(): React.ReactElement {
   const windowIdentity = useMemo(resolveWebWindowIdentity, []);

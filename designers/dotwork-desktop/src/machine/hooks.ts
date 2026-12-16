@@ -10,7 +10,7 @@ import { createMachineReactHooks, shallowEqual } from '@dotwork/studio';
 import type { DesktopMachineHandle } from './desktopRuntime.ts';
 import type { DesktopState } from './state.ts';
 
-export const desktopMachineHooks = createMachineReactHooks(useSyncExternalStore);
+export const desktopMachineHooks = createMachineReactHooks(useSyncExternalStore, { useRef });
 export const {
   useMachineView,
   useMachineSnapshot,

@@ -83,6 +83,11 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
     seenFilesNonce: number;
   }>({ tab: 'layers', seenFilesNonce: props.focusFilesSearchNonce ?? 0 });
   const lastScrolledSigRef = useRef<string>('');
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [layerScrollWindow, setLayerScrollWindow] = useState<{ top: number; height: number }>({
+    top: 0,
+    height: 900,
+  });
 
   const filesNonce = props.focusFilesSearchNonce ?? 0;
   const leftTab: 'layers' | 'files' =
@@ -892,6 +897,17 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
           </div>
         ) : null}
         <div
+          ref={scrollContainerRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const bucketTop = Math.floor(el.scrollTop / 120) * 120;
+            const height = el.clientHeight || 900;
+            setLayerScrollWindow((prev) =>
+              prev.top === bucketTop && Math.abs(prev.height - height) < 60
+                ? prev
+                : { top: bucketTop, height },
+            );
+          }}
           style={{
             flex: 1,
             minHeight: 0,
@@ -1096,9 +1112,75 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                   </div>
                 ) : null}
 
-                {(canvasExpanded || !showCanvasWrapper) && visibleLayers.length > 0 ? (
-                  <div className={showCanvasWrapper ? 'dw-layer-children' : 'dw-layer-flat'}>
-                    {visibleLayers.map((layer, layerIdx) => {
+                {(canvasExpanded || !showCanvasWrapper) && visibleLayers.length > 0 ? (() => {
+                  const LAYER_ROW_STRIDE_PX = 30;
+                  const VIRTUALIZE_THRESHOLD = 100;
+                  const OVERSCAN_ROWS = 20;
+                  const shouldVirtualize = visibleLayers.length > VIRTUALIZE_THRESHOLD && frames.length === 1;
+                  const maxScrollTop = shouldVirtualize
+                    ? Math.max(0, visibleLayers.length * LAYER_ROW_STRIDE_PX - layerScrollWindow.height)
+                    : 0;
+                  const effectiveScrollTop = shouldVirtualize
+                    ? Math.min(layerScrollWindow.top, maxScrollTop)
+                    : 0;
+                  const winStart = shouldVirtualize
+                    ? Math.max(0, Math.floor(effectiveScrollTop / LAYER_ROW_STRIDE_PX) - OVERSCAN_ROWS)
+                    : 0;
+                  const winEnd = shouldVirtualize
+                    ? Math.min(
+                        visibleLayers.length,
+                        Math.ceil((effectiveScrollTop + layerScrollWindow.height) / LAYER_ROW_STRIDE_PX) +
+                          OVERSCAN_ROWS,
+                      )
+                    : visibleLayers.length;
+                  const slicedLayers = shouldVirtualize
+                    ? visibleLayers.slice(winStart, winEnd)
+                    : visibleLayers;
+                  const topSpacerPx = shouldVirtualize && winStart > 0 ? winStart * LAYER_ROW_STRIDE_PX - 2 : 0;
+                  const bottomSpacerPx =
+                    shouldVirtualize && winEnd < visibleLayers.length
+                      ? (visibleLayers.length - winEnd) * LAYER_ROW_STRIDE_PX - 2
+                      : 0;
+                  const selectedIdx = shouldVirtualize
+                    ? visibleLayers.findIndex((l) => l.selected)
+                    : -1;
+                  const selectedKey =
+                    selectedIdx >= 0 ? `${frame.id}:${visibleLayers[selectedIdx]!.id}` : '';
+                  const needsScrollIntoWindow =
+                    shouldVirtualize &&
+                    selectedIdx >= 0 &&
+                    (selectedIdx < winStart || selectedIdx >= winEnd) &&
+                    lastScrolledSigRef.current !== selectedKey;
+
+                  return (
+                  <div
+                    className={showCanvasWrapper ? 'dw-layer-children' : 'dw-layer-flat'}
+                    ref={
+                      needsScrollIntoWindow
+                        ? () => {
+                            const scrollEl = scrollContainerRef.current;
+                            if (!scrollEl) return;
+                            const targetTop = Math.max(
+                              0,
+                              selectedIdx * LAYER_ROW_STRIDE_PX - (scrollEl.clientHeight || 600) / 2,
+                            );
+                            const applyScroll = () => {
+                              if (scrollEl.isConnected) scrollEl.scrollTop = targetTop;
+                            };
+                            if (typeof requestAnimationFrame === 'function') {
+                              requestAnimationFrame(applyScroll);
+                            } else {
+                              applyScroll();
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    {topSpacerPx > 0 ? (
+                      <div style={{ height: topSpacerPx, flexShrink: 0 }} aria-hidden="true" />
+                    ) : null}
+                    {slicedLayers.map((layer, localIdx) => {
+                      const layerIdx = winStart + localIdx;
                       const isEntityKind =
                         layer.kind === 'entity' || layer.kind === 'plane' || layer.kind === 'element';
                       const isSelectableAstKind =
@@ -1592,8 +1674,12 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                         </LayerRow>
                       );
                     })}
+                    {bottomSpacerPx > 0 ? (
+                      <div style={{ height: bottomSpacerPx, flexShrink: 0 }} aria-hidden="true" />
+                    ) : null}
                   </div>
-                ) : null}
+                  );
+                })() : null}
               </div>
             );
           })}

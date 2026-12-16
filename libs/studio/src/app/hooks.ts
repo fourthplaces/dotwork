@@ -12,7 +12,7 @@ import {
   type StageTelemetrySnapshot,
 } from './telemetryBus.ts';
 
-export const studioMachineHooks = createMachineReactHooks(useSyncExternalStore);
+export const studioMachineHooks = createMachineReactHooks(useSyncExternalStore, { useRef });
 export const { useMachineView, useMachineSnapshot, useMachineInspector } = studioMachineHooks;
 
 const StudioRuntimeContext = createContext<StudioRuntime | null>(null);

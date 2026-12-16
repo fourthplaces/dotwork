@@ -6,7 +6,7 @@
 // pipeline compilation (`createRenderPipelineAsync`), and zero ANGLE translation overhead.
 
 import { ARTWORK_STATUS, type ArtworkFramePlan, type ArtworkPassPlan } from '../playerWasm.ts';
-import type { FrameSize, GpuBundleLike, LiveMedia } from './types.ts';
+import { isStaticMedia, type FrameSize, type GpuBundleLike, type LiveMedia } from './types.ts';
 
 interface WgpuAdapter {
   requestDevice(): Promise<WgpuDevice>;
@@ -189,10 +189,11 @@ interface MediaSlot {
 }
 
 const isLiveMediaSource = (m: LiveMedia) =>
-  (typeof HTMLVideoElement !== 'undefined' && m instanceof HTMLVideoElement) ||
-  (typeof HTMLCanvasElement !== 'undefined' && m instanceof HTMLCanvasElement) ||
-  (typeof OffscreenCanvas !== 'undefined' && m instanceof OffscreenCanvas) ||
-  (typeof VideoFrame !== 'undefined' && m instanceof VideoFrame);
+  !isStaticMedia(m) &&
+  ((typeof HTMLVideoElement !== 'undefined' && m instanceof HTMLVideoElement) ||
+    (typeof HTMLCanvasElement !== 'undefined' && m instanceof HTMLCanvasElement) ||
+    (typeof OffscreenCanvas !== 'undefined' && m instanceof OffscreenCanvas) ||
+    (typeof VideoFrame !== 'undefined' && m instanceof VideoFrame));
 
 function mediaDims(m: LiveMedia): [number, number] {
   if ('videoWidth' in m && typeof m.videoWidth === 'number') return [m.videoWidth, m.videoHeight];

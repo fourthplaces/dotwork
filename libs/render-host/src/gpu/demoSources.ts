@@ -1,6 +1,6 @@
 // Explicit procedural demo-source media generator for Studio shader skins that accept image/mask slots.
 
-import type { LiveMedia } from './types.ts';
+import { markStaticMedia, type LiveMedia } from './types.ts';
 
 export type DemoSourceSample = 'portrait' | 'still-life' | 'poster-grid';
 
@@ -71,5 +71,5 @@ export function createDemoSourceMedia(
     mctx.fill();
   }
 
-  return { source: src, mask };
+  return { source: markStaticMedia(src), mask: markStaticMedia(mask) };
 }

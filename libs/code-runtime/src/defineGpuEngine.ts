@@ -570,7 +570,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
       };
 
       const scheduleTick = () => {
-        if (disposed || !playing || typeof requestAnimationFrame !== 'function') return;
+        if (disposed || !playing || rafId !== null || typeof requestAnimationFrame !== 'function') return;
         rafId = requestAnimationFrame(() => {
           rafId = null;
           renderFrame(descriptor.fixedStepSecs);

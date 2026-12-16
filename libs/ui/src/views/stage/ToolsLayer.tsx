@@ -421,7 +421,7 @@ function ToolsLayerInner(props: ToolsLayerProps) {
   // Re-run engine `measure()` whenever Alt is held with an active selection.
   useEffect(() => {
     if (!altHeld || !props.interaction?.measure || !props.selectedRef) {
-      setMeasureOverlays([]);
+      setMeasureOverlays((prev) => (prev.length === 0 ? prev : EMPTY_OVERLAYS));
       return;
     }
     let cancelled = false;
@@ -432,7 +432,7 @@ function ToolsLayerInner(props: ToolsLayerProps) {
         to: hoverRefCurrent.current,
       })
       .then((res) => {
-        if (!cancelled) setMeasureOverlays(res);
+        if (!cancelled) setMeasureOverlays(res.length === 0 ? EMPTY_OVERLAYS : res);
       });
     return () => {
       cancelled = true;
@@ -442,8 +442,8 @@ function ToolsLayerInner(props: ToolsLayerProps) {
   const clearHoverOverlays = () => {
     hoverReqSeqRef.current += 1;
     hoverRefCurrent.current = null;
-    setHoverOverlays([]);
-    setMeasureOverlays([]);
+    setHoverOverlays(EMPTY_OVERLAYS);
+    setMeasureOverlays((prev) => (prev.length === 0 ? prev : EMPTY_OVERLAYS));
   };
 
   // Fast 60fps selection tracking channel for animated engines (Brushwork / 3D) bypassing Redux.
@@ -453,11 +453,11 @@ function ToolsLayerInner(props: ToolsLayerProps) {
     clearHoverOverlays();
     const observeFn = props.observeSelection ?? props.interaction?.observeSelection;
     if (!observeFn || !props.selectedRef) {
-      setObservedOverlays([]);
+      setObservedOverlays((prev) => (prev.length === 0 ? prev : EMPTY_OVERLAYS));
       return;
     }
     return observeFn([props.selectedRef], (update) => {
-      setObservedOverlays(update.overlays);
+      setObservedOverlays(update.overlays.length === 0 ? EMPTY_OVERLAYS : update.overlays);
     });
   }, [props.observeSelection, props.interaction, props.selectedRef]);
 
