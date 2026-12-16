@@ -95,9 +95,13 @@ fn fs_main(in: PresentOut) -> @location(0) vec4<f32> {
 
     let lit_strokes = acc.rgb * impasto_shade + vec3<f32>(spec * 1.05, spec * 0.98, spec * 0.88);
     let is_transparent = params.ambient_alpha.w > 0.5;
-    var base_rgb = select(textured_ground * (1.0 - cov) + lit_strokes, lit_strokes, is_transparent);
+    let has_cov = cov > 1e-4;
+    let straight_strokes = select(vec3<f32>(0.0), lit_strokes / max(cov, 1e-4), has_cov);
+    var base_rgb = select(textured_ground * (1.0 - cov) + lit_strokes, straight_strokes, is_transparent);
 
     // Matte lift + saturation & contrast grading + subtle ambient tint.
+    // Under transparent mode we grade straight (un-premultiplied) stroke color and re-premultiply
+    // by coverage so empty pixels (`cov == 0`) never emit non-zero RGB halos.
     let matte = clamp(params.paint_surface.w, 0.0, 0.5);
     base_rgb = mix(base_rgb, base_rgb * 0.88 + vec3<f32>(0.05), matte);
     let luma = luma_of(base_rgb);
@@ -105,8 +109,10 @@ fn fs_main(in: PresentOut) -> @location(0) vec4<f32> {
     let contrast = clamp(params.bloom_grade.w, 0.5, 2.0);
     base_rgb = mix(vec3<f32>(luma), base_rgb, sat);
     base_rgb = ((base_rgb - vec3<f32>(0.5)) * contrast + vec3<f32>(0.5)) * params.ambient_alpha.xyz;
+    let graded_rgb = select(base_rgb, clamp(base_rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * select(0.0, cov, has_cov), is_transparent);
 
-    let out_rgb = clamp(base_rgb + glow_add * (vec3<f32>(1.0) - clamp(base_rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 0.55), vec3<f32>(0.0), vec3<f32>(1.0));
     let out_a = select(1.0, clamp(cov + luma_of(glow_add) * 0.6, 0.0, 1.0), is_transparent);
+    let composited = graded_rgb + glow_add * (vec3<f32>(1.0) - clamp(graded_rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 0.55);
+    let out_rgb = clamp(composited, vec3<f32>(0.0), vec3<f32>(out_a));
     return vec4<f32>(out_rgb, out_a);
 }

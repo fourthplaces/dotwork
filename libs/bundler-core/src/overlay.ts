@@ -266,53 +266,58 @@ export class DraftOverlayController {
     if (this.daemon.token) headers.authorization = `Bearer ${this.daemon.token}`;
 
     (async () => {
-      try {
-        const res = await fetch(url, { headers, signal: ctrl.signal });
-        if (!res.ok || !res.body) return;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = '';
-        let currentEvent = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          let idx: number;
-          while ((idx = buf.indexOf('\n')) !== -1) {
-            const line = buf.slice(0, idx).trim();
-            buf = buf.slice(idx + 1);
-            if (!line) {
-              currentEvent = '';
-              continue;
-            }
-            if (line.startsWith('event:')) {
-              currentEvent = line.slice(6).trim();
-            } else if (line.startsWith('data:')) {
-              const raw = line.slice(5).trim();
-              if (!raw) continue;
-              let parsed: Record<string, unknown> | null = null;
-              try {
-                parsed = JSON.parse(raw) as Record<string, unknown>;
-              } catch {
+      let backoffMs = 250;
+      while (!ctrl.signal.aborted) {
+        try {
+          const res = await fetch(url, { headers, signal: ctrl.signal });
+          if (!res.ok || !res.body) {
+            throw new Error(`SSE status ${res.status}`);
+          }
+          backoffMs = 250;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          let currentEvent = '';
+          while (!ctrl.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let idx: number;
+            while ((idx = buf.indexOf('\n')) !== -1) {
+              const line = buf.slice(0, idx).trim();
+              buf = buf.slice(idx + 1);
+              if (!line) {
+                currentEvent = '';
                 continue;
               }
-              const evType = (parsed.eventType as string | undefined) ?? currentEvent;
-              if (
-                evType === 'reconcile_committed' ||
-                evType === 'pc_updated' ||
-                evType === 'pc_files_changed'
-              ) {
-                const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
-                const rawPaths: string[] = [];
-                for (const key of ['changedFiles', 'affectedFiles', 'changedPaths']) {
-                  const arr = payload[key];
-                  if (Array.isArray(arr)) {
-                    for (const item of arr) {
-                      if (typeof item === 'string' && item.trim()) rawPaths.push(item.trim());
+              if (line.startsWith('event:')) {
+                currentEvent = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                const raw = line.slice(5).trim();
+                if (!raw) continue;
+                let parsed: Record<string, unknown> | null = null;
+                try {
+                  parsed = JSON.parse(raw) as Record<string, unknown>;
+                } catch {
+                  continue;
+                }
+                const evType = (parsed.eventType as string | undefined) ?? currentEvent;
+                if (
+                  evType === 'reconcile_committed' ||
+                  evType === 'pc_updated' ||
+                  evType === 'pc_files_changed'
+                ) {
+                  const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
+                  const rawPaths: string[] = [];
+                  for (const key of ['changedFiles', 'affectedFiles', 'changedPaths']) {
+                    const arr = payload[key];
+                    if (Array.isArray(arr)) {
+                      for (const item of arr) {
+                        if (typeof item === 'string' && item.trim()) rawPaths.push(item.trim());
+                      }
                     }
                   }
-                }
-                for (const key of ['path', 'file', 'entry']) {
+                  for (const key of ['path', 'file', 'entry']) {
                   const val = payload[key];
                   if (typeof val === 'string' && val.trim()) rawPaths.push(val.trim());
                 }
@@ -391,8 +396,25 @@ export class DraftOverlayController {
             }
           }
         }
-      } catch {
-        // Stream closed cleanly on abort/shutdown
+        } catch {
+          if (ctrl.signal.aborted) break;
+        }
+        if (ctrl.signal.aborted) break;
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, backoffMs);
+          ctrl.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(t);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        backoffMs = Math.min(backoffMs * 2, 5000);
+      }
+      if (this.sseAbort === ctrl) {
+        this.sseAbort = null;
       }
     })();
   }

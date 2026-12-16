@@ -8422,10 +8422,40 @@ pub fn emit_react_tsx_with_options(
                 comp.name, comp.name
             ));
             out.push_str(&format!(
-                "{export_kw}const {} = React.memo(_{});\n\n",
+                "{export_kw}const {} = React.memo(_{});\n",
                 comp.name, comp.name
             ));
         }
+        if opts.dev_provenance_file.is_some() && !comp.variants.is_empty() {
+            let mut flags: Vec<String> = Vec::new();
+            let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+            for v in &comp.variants {
+                match &v.kind {
+                    VariantKind::Boolean { name, .. } => {
+                        if !comp.blend_driven_variants.contains(name)
+                            && !comp.derived_variants.contains_key(name)
+                        {
+                            flags.push(name.clone());
+                        }
+                    }
+                    VariantKind::Exclusive { group, states, .. } => {
+                        groups.push((group.clone(), states.clone()));
+                    }
+                }
+            }
+            if !flags.is_empty() || !groups.is_empty() {
+                let flags_json = serde_json::to_string(&flags).unwrap_or_else(|_| "[]".to_string());
+                let groups_map: std::collections::BTreeMap<String, Vec<String>> =
+                    groups.into_iter().collect();
+                let groups_json =
+                    serde_json::to_string(&groups_map).unwrap_or_else(|_| "{}".to_string());
+                out.push_str(&format!(
+                    "Object.assign({}, {{ __dwVariants: {{ flags: {flags_json}, groups: {groups_json} }} }});\n",
+                    comp.name
+                ));
+            }
+        }
+        out.push('\n');
     }
 
     out

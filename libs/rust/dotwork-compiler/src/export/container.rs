@@ -288,22 +288,52 @@ impl PackedBundle {
             let mut bytes = serde_json::to_vec(&bundle)
                 .map_err(|error| ExportError::Container(format!("Couldn't write {BUNDLE_ENTRY}: {error}.")))?;
             bytes.push(b'\n');
-            let max = ReadLimits::default().max_manifest_bytes;
-            if bytes.len() as u64 > max {
-                return Err(ExportError::Container(format!(
-                    "{BUNDLE_ENTRY} would be {} bytes; a reader takes at most {max}.",
-                    bytes.len()
-                )));
-            }
             bytes
         } else {
             format!("{}\n", bundle.to_json()).into_bytes()
         };
+        let max_manifest = ReadLimits::default().max_manifest_bytes;
+        if manifest.len() as u64 > max_manifest {
+            return Err(ExportError::Container(format!(
+                "{BUNDLE_ENTRY} would be {} bytes; a reader takes at most {max_manifest}.",
+                manifest.len()
+            )));
+        }
         let mut entries: BTreeMap<String, &[u8]> = BTreeMap::new();
         for (key, asset) in &bundle.baked.assets {
             let path = asset.chunk.clone().unwrap_or_default();
+            if path == BUNDLE_ENTRY {
+                return Err(ExportError::Container(format!("Asset \"{key}\" collides with \"{BUNDLE_ENTRY}\".")));
+            }
             if entries.insert(path.clone(), &self.assets[key]).is_some() {
                 return Err(ExportError::Container(format!("Two assets would both be the entry \"{path}\".")));
+            }
+        }
+        // Sort script entries deterministically and check for path collisions against manifest & assets.
+        let mut script_entries: BTreeMap<String, &[u8]> = BTreeMap::new();
+        for script in &bundle.scripts {
+            if let Some(src) = self.scripts.get(&script.entry).or_else(|| {
+                (script.entry == BEHAVIOR_ENTRY)
+                    .then_some(self.behavior_js.as_ref())
+                    .flatten()
+            }) {
+                if script.entry == BUNDLE_ENTRY || entries.contains_key(&script.entry) {
+                    return Err(ExportError::Container(format!(
+                        "Script entry \"{}\" collides with another ZIP entry.",
+                        script.entry
+                    )));
+                }
+                script_entries.insert(script.entry.clone(), src.as_bytes());
+            }
+        }
+        if !script_entries.contains_key(BEHAVIOR_ENTRY) {
+            if let Some(ref js) = self.behavior_js {
+                if entries.contains_key(BEHAVIOR_ENTRY) {
+                    return Err(ExportError::Container(format!(
+                        "Script entry \"{BEHAVIOR_ENTRY}\" collides with an asset entry."
+                    )));
+                }
+                script_entries.insert(BEHAVIOR_ENTRY.to_string(), js.as_bytes());
             }
         }
         let zipped = (|| -> zip::result::ZipResult<Vec<u8>> {
@@ -333,25 +363,9 @@ impl PackedBundle {
             let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
             zip.start_file(BUNDLE_ENTRY, deflated)?;
             zip.write_all(&manifest)?;
-            let mut wrote_behavior = false;
-            for script in &bundle.scripts {
-                if let Some(src) = self.scripts.get(&script.entry).or_else(|| {
-                    (script.entry == BEHAVIOR_ENTRY)
-                        .then_some(self.behavior_js.as_ref())
-                        .flatten()
-                }) {
-                    zip.start_file(script.entry.as_str(), deflated)?;
-                    zip.write_all(src.as_bytes())?;
-                    if script.entry == BEHAVIOR_ENTRY {
-                        wrote_behavior = true;
-                    }
-                }
-            }
-            if !wrote_behavior {
-                if let Some(ref js) = self.behavior_js {
-                    zip.start_file(BEHAVIOR_ENTRY, deflated)?;
-                    zip.write_all(js.as_bytes())?;
-                }
+            for (path, bytes) in script_entries {
+                zip.start_file(path.as_str(), deflated)?;
+                zip.write_all(bytes)?;
             }
             for (path, bytes) in entries {
                 zip.start_file(path.as_str(), options_for(&path))?;
@@ -471,6 +485,8 @@ impl PackedBundle {
                     packed.behavior_js = Some(js.clone());
                 }
                 packed.scripts.insert(script.entry.clone(), js);
+            } else if packed.scripts.contains_key(&script.entry) {
+                // Already verified & extracted from inline `script.source` in `PackedBundle::verified`.
             } else if let Some(ref inline_js) = script.source {
                 let actual = content_hash(inline_js.as_bytes());
                 if script.sha256 != actual {
@@ -487,7 +503,7 @@ impl PackedBundle {
                 )));
             }
         }
-        if packed.behavior_js.is_none() {
+        if packed.behavior_js.is_none() && packed.bundle.runtime_class == RuntimeClass::WebFrame {
             if let Some(&(b_index, b_size)) = entries.get(BEHAVIOR_ENTRY) {
                 if b_size > limits.max_manifest_bytes {
                     return Err(ExportError::Container(format!(
@@ -612,7 +628,7 @@ pub(crate) fn zip_chunks(
 ) -> Result<BTreeMap<String, (String, usize, u64)>> {
     let mut chunks = BTreeMap::new();
     let mut used: BTreeSet<&str> = BTreeSet::from([BUNDLE_ENTRY]);
-    if entries.contains_key(BEHAVIOR_ENTRY) {
+    if bundle.runtime_class == RuntimeClass::WebFrame && entries.contains_key(BEHAVIOR_ENTRY) {
         used.insert(BEHAVIOR_ENTRY);
     }
     for script in &bundle.scripts {

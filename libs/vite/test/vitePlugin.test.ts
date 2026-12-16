@@ -168,7 +168,18 @@ test('@dotwork/vite is strictly apply: serve, injects bar, serves virtual Draft 
     const draftTsx = await plugin.load?.(pcTsxPath);
     assert.ok(typeof draftTsx === 'string' && draftTsx.includes('Ship Now'));
 
-    // 5. Toggle Compare to `disk` — `load()` immediately flips back to original!
+    // 5. Cross-origin POST to `/__dotwork/compare` MUST be rejected (CSRF guard).
+    const crossOriginCompare = await fetch(`${baseUrl}/__dotwork/compare`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ mode: 'disk' }),
+    });
+    assert.equal(crossOriginCompare.status, 403);
+
+    // Toggle Compare to `disk` — `load()` immediately flips back to original!
     await fetch(`${baseUrl}/__dotwork/compare`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

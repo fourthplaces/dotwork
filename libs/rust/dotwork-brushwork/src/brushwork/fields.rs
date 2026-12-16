@@ -603,6 +603,7 @@ pub(super) fn is_native_procedural_shape(shape: &str) -> bool {
             | "ball"
             | "sphere"
             | "ring"
+            | "halo"
             | "torus"
             | "torus knot"
             | "torus_knot"

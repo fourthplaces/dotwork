@@ -380,7 +380,22 @@ pub fn inspect_node_with_options(
                 for m in modes {
                     root_ctx.enclosing_modes.push((m, comp_virt.clone()));
                 }
-                let mut node = eval_single_element(graph, root, &root_ctx, PcLayerKind::Component);
+                let mut node = if let Some((target_file, target_comp)) =
+                    resolve_instance_component(graph, &graph.entry, root)
+                {
+                    let mut inst_node = eval_instance_node(
+                        graph,
+                        root,
+                        &root_ctx,
+                        &target_file,
+                        target_comp,
+                        comp_virt.clone(),
+                    );
+                    inst_node.kind = PcLayerKind::Component;
+                    inst_node
+                } else {
+                    eval_single_element(graph, root, &root_ctx, PcLayerKind::Component)
+                };
                 node.virt_id = comp_virt;
                 node.name = Some(comp.name.clone());
                 node.implements_contract = impl_contract;

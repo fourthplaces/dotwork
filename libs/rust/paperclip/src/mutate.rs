@@ -2630,7 +2630,13 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     copy_name = format!("{}Copy{n}", cloned.name);
                     n += 1;
                 }
-                let new_comp_id = format!("dup:{}:comp", copy_name);
+                let mut used_ids = crate::ast::collect_document_ids(doc);
+                let mut new_comp_id = format!("dup:{}:comp", copy_name);
+                let mut id_n = 2usize;
+                while !used_ids.insert(new_comp_id.clone()) {
+                    new_comp_id = format!("dup:{}:comp_{id_n}", copy_name);
+                    id_n += 1;
+                }
                 cloned.id = new_comp_id.clone();
                 cloned.name = copy_name;
                 cloned.span = Span::default();
@@ -2639,9 +2645,8 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 if let Some(ref mut doc_comment) = cloned.doc {
                     doc_comment.annotations.retain(|a| a.name != "id");
                 }
-                let mut counter = 0usize;
                 if let Some(ref mut render) = cloned.render {
-                    restamp_element_ids(render, &new_comp_id, &mut counter);
+                    crate::ast::reid_element_subtree(render, "dup", &mut used_ids);
                 }
                 doc.components.insert(idx + 1, cloned);
                 return Some(MutationOp::DeleteNode {
@@ -4490,69 +4495,6 @@ fn rename_slot_or_insert(
     None
 }
 
-fn restamp_style_ids(styles: &mut [StyleBlock], prefix: &str, counter: &mut usize) {
-    for st in styles.iter_mut() {
-        *counter += 1;
-        st.id = format!("{prefix}:s{counter}");
-        st.span = Span::default();
-        for d in &mut st.declarations {
-            *counter += 1;
-            d.id = format!("{prefix}:d{counter}");
-            d.span = Span::default();
-        }
-    }
-}
-
-fn restamp_element_ids(el: &mut ElementNode, prefix: &str, counter: &mut usize) {
-    *counter += 1;
-    el.id = format!("{prefix}:e{counter}");
-    el.span = Span::default();
-    restamp_style_ids(&mut el.styles, prefix, counter);
-    for ov in &mut el.overrides {
-        *counter += 1;
-        ov.id = format!("{prefix}:o{counter}");
-        ov.span = Span::default();
-        restamp_style_ids(&mut ov.styles, prefix, counter);
-    }
-    for ch in &mut el.children {
-        restamp_child_ids(ch, prefix, counter);
-    }
-}
-
-fn restamp_child_ids(ch: &mut ChildNode, prefix: &str, counter: &mut usize) {
-    match ch {
-        ChildNode::Element(el) => restamp_element_ids(el, prefix, counter),
-        ChildNode::Text {
-            id, styles, span, ..
-        } => {
-            *counter += 1;
-            *id = format!("{prefix}:t{counter}");
-            *span = Span::default();
-            restamp_style_ids(styles, prefix, counter);
-        }
-        ChildNode::Slot {
-            id, children, span, ..
-        } => {
-            *counter += 1;
-            *id = format!("{prefix}:sl{counter}");
-            *span = Span::default();
-            for sub in children.iter_mut() {
-                restamp_child_ids(sub, prefix, counter);
-            }
-        }
-        ChildNode::Insert {
-            id, children, span, ..
-        } => {
-            *counter += 1;
-            *id = format!("{prefix}:in{counter}");
-            *span = Span::default();
-            for sub in children.iter_mut() {
-                restamp_child_ids(sub, prefix, counter);
-            }
-        }
-    }
-}
-
 fn collect_used_element_keys(children: &[ChildNode], out: &mut std::collections::BTreeSet<String>) {
     for ch in children {
         match ch {
@@ -4609,19 +4551,21 @@ fn disambiguate_duplicated_element(
     }
 }
 
-fn duplicate_child_in_list(children: &mut Vec<ChildNode>, target_id: &str) -> Option<String> {
+fn duplicate_child_in_list(
+    children: &mut Vec<ChildNode>,
+    target_id: &str,
+    scope_used_keys: &mut std::collections::BTreeSet<String>,
+    used_ast_ids: &mut std::collections::HashSet<String>,
+) -> Option<String> {
     if let Some(idx) = children.iter().position(|ch| child_node_id(ch) == target_id) {
-        let mut used = std::collections::BTreeSet::new();
-        collect_used_element_keys(children, &mut used);
         let mut cloned = children[idx].clone();
         // Give duplicated elements (and their nested descendants + explicit `id:` args)
-        // distinct names/ids so override paths and scene-local hold keys never collide.
+        // distinct names/ids across the enclosing component/frame so override paths and
+        // scene-local hold keys never collide.
         if let ChildNode::Element(ref mut el) = cloned {
-            disambiguate_duplicated_element(el, &mut used);
+            disambiguate_duplicated_element(el, scope_used_keys);
         }
-        let prefix = format!("dup:{target_id}:{}", children.len());
-        let mut counter = 0usize;
-        restamp_child_ids(&mut cloned, &prefix, &mut counter);
+        crate::ast::reid_child_subtree(&mut cloned, "dup", used_ast_ids);
         let new_id = child_node_id(&cloned).to_string();
         children.insert(idx + 1, cloned);
         return Some(new_id);
@@ -4632,7 +4576,9 @@ fn duplicate_child_in_list(children: &mut Vec<ChildNode>, target_id: &str) -> Op
             ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => children,
             ChildNode::Text { .. } => continue,
         };
-        if let Some(new_id) = duplicate_child_in_list(nested, target_id) {
+        if let Some(new_id) =
+            duplicate_child_in_list(nested, target_id, scope_used_keys, used_ast_ids)
+        {
             return Some(new_id);
         }
     }
@@ -4640,15 +4586,33 @@ fn duplicate_child_in_list(children: &mut Vec<ChildNode>, target_id: &str) -> Op
 }
 
 fn duplicate_child_node_in_doc(doc: &mut Document, target_id: &str) -> Option<String> {
+    let mut used_ast_ids = crate::ast::collect_document_ids(doc);
     for comp in &mut doc.components {
         if let Some(ref mut root) = comp.render {
-            if let Some(new_id) = duplicate_child_in_list(&mut root.children, target_id) {
+            let mut scope_used_keys = std::collections::BTreeSet::new();
+            if let Some(ref n) = root.name {
+                scope_used_keys.insert(n.clone());
+            }
+            collect_used_element_keys(&root.children, &mut scope_used_keys);
+            if let Some(new_id) = duplicate_child_in_list(
+                &mut root.children,
+                target_id,
+                &mut scope_used_keys,
+                &mut used_ast_ids,
+            ) {
                 return Some(new_id);
             }
         }
     }
     for frame in &mut doc.frames {
-        if let Some(new_id) = duplicate_child_in_list(&mut frame.children, target_id) {
+        let mut scope_used_keys = std::collections::BTreeSet::new();
+        collect_used_element_keys(&frame.children, &mut scope_used_keys);
+        if let Some(new_id) = duplicate_child_in_list(
+            &mut frame.children,
+            target_id,
+            &mut scope_used_keys,
+            &mut used_ast_ids,
+        ) {
             return Some(new_id);
         }
     }

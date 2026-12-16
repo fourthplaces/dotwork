@@ -53,6 +53,7 @@ test('renderStageHtml and renderStageEntryModule wire single-source bridge, wrap
   assert.match(mod, /dotwork:hmr-settled/);
   assert.match(mod, /onPatchNodeOverrides/);
   assert.match(mod, /onSelectNode/);
+  assert.match(mod, /__dwVariants/);
 });
 
 test('dotworkServe resolves virtual stage modules while dotworkBuild emits zero stage artifacts', async () => {

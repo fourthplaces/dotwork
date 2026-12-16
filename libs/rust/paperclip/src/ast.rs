@@ -1790,8 +1790,10 @@ fn reid_style_block(
     counter: &mut usize,
 ) {
     sb.id = fresh_ast_id(&sb.id, suffix, used, counter);
+    sb.span = Span::default();
     for decl in &mut sb.declarations {
         decl.id = fresh_ast_id(&decl.id, suffix, used, counter);
+        decl.span = Span::default();
     }
     for nested in &mut sb.nested_styles {
         reid_style_block(nested, suffix, used, counter);
@@ -1805,6 +1807,7 @@ fn reid_override(
     counter: &mut usize,
 ) {
     ov.id = fresh_ast_id(&ov.id, suffix, used, counter);
+    ov.span = Span::default();
     for sb in &mut ov.styles {
         reid_style_block(sb, suffix, used, counter);
     }
@@ -1818,8 +1821,11 @@ fn reid_child(
 ) {
     match child {
         ChildNode::Element(el) => reid_element_rec(el, suffix, used, counter),
-        ChildNode::Text { id, styles, .. } => {
+        ChildNode::Text {
+            id, styles, span, ..
+        } => {
             *id = fresh_ast_id(id, suffix, used, counter);
+            *span = Span::default();
             for sb in styles {
                 reid_style_block(sb, suffix, used, counter);
             }
@@ -1828,9 +1834,11 @@ fn reid_child(
             id,
             styles,
             children,
+            span,
             ..
         } => {
             *id = fresh_ast_id(id, suffix, used, counter);
+            *span = Span::default();
             for sb in styles {
                 reid_style_block(sb, suffix, used, counter);
             }
@@ -1838,8 +1846,14 @@ fn reid_child(
                 reid_child(ch, suffix, used, counter);
             }
         }
-        ChildNode::Insert { id, children, .. } => {
+        ChildNode::Insert {
+            id,
+            children,
+            span,
+            ..
+        } => {
             *id = fresh_ast_id(id, suffix, used, counter);
+            *span = Span::default();
             for ch in children {
                 reid_child(ch, suffix, used, counter);
             }
@@ -1854,6 +1868,7 @@ fn reid_element_rec(
     counter: &mut usize,
 ) {
     el.id = fresh_ast_id(&el.id, suffix, used, counter);
+    el.span = Span::default();
     for sb in &mut el.styles {
         reid_style_block(sb, suffix, used, counter);
     }
@@ -1875,6 +1890,17 @@ pub fn reid_element_subtree(
 ) {
     let mut counter = 0usize;
     reid_element_rec(el, suffix, used, &mut counter);
+}
+
+/// Assign guaranteed-unique AST IDs to every ID-bearing node in a cloned [`ChildNode`] subtree
+/// against `used`, registering each newly allocated ID into `used`.
+pub fn reid_child_subtree(
+    child: &mut ChildNode,
+    suffix: &str,
+    used: &mut std::collections::HashSet<String>,
+) {
+    let mut counter = 0usize;
+    reid_child(child, suffix, used, &mut counter);
 }
 
 #[cfg(test)]

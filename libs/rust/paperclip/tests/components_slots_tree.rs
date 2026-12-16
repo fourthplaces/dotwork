@@ -405,6 +405,12 @@ public component KitchenSink {
     }
   }
 }
+
+public component ExternalRootScreen {
+  render prism.Stack shellRoot(direction: "column") {
+    prism.Button shellBtn(label: "Shell")
+  }
+}
 "#
         .to_string(),
     );
@@ -442,4 +448,92 @@ public component KitchenSink {
         vec!["layout".to_string(), "spacing".to_string(), "sizing".to_string()]
     );
     assert!(!inspected.is_read_only);
+
+    // Root-level external component (`public component ExternalRootScreen { render prism.Stack { ... } }`)
+    // MUST also preserve is_external, external_source, component_ref, and editable_style_groups!
+    let ext_screen = tree
+        .nodes
+        .iter()
+        .find(|n| n.label == "ExternalRootScreen")
+        .expect("ExternalRootScreen root component in pcTree");
+    assert!(ext_screen.is_external, "component rendering external root must mark is_external=true");
+    let ext_inspected =
+        paperclip::inspect_node(&graph, &ext_screen.virt_id, &std::collections::BTreeSet::new())
+            .expect("inspect ExternalRootScreen root");
+    assert!(ext_inspected.is_external);
+    assert_eq!(
+        ext_inspected.external_source.as_deref(),
+        Some("@fourthplaces/prism-ui")
+    );
+    assert_eq!(ext_inspected.component_ref.as_deref(), Some("Stack"));
+    assert_eq!(
+        ext_inspected.editable_style_groups,
+        vec!["layout".to_string(), "spacing".to_string(), "sizing".to_string()]
+    );
+}
+
+#[test]
+fn duplicate_delete_duplicate_produces_disjoint_ast_ids() {
+    use paperclip::mutate::{apply_mutation, MutationOp};
+    use paperclip::parser::parse_document;
+
+    let src = r#"
+public component List {
+  render div root {
+    div itemA {
+      style {
+        padding: 4px
+        style ":hover" {
+          color: #ff0000
+        }
+      }
+      slot body {
+        style {
+          gap: 2px
+        }
+        text "hello"
+      }
+    }
+    div itemB
+  }
+}
+"#;
+    let mut doc = parse_document(src, "list.pc").expect("parse");
+    let item_a_id = match &doc.components[0].render.as_ref().unwrap().children[0] {
+        paperclip::ast::ChildNode::Element(el) => el.id.clone(),
+        _ => panic!("expected element"),
+    };
+    let item_b_id = match &doc.components[0].render.as_ref().unwrap().children[1] {
+        paperclip::ast::ChildNode::Element(el) => el.id.clone(),
+        _ => panic!("expected element"),
+    };
+
+    // Duplicate itemA -> Delete itemB (returning children.len() to 2) -> Duplicate itemA again.
+    assert!(apply_mutation(&mut doc, &MutationOp::DuplicateNode { node_id: item_a_id.clone() }));
+    let dup1_id = match &doc.components[0].render.as_ref().unwrap().children[1] {
+        paperclip::ast::ChildNode::Element(el) => el.id.clone(),
+        _ => panic!("expected duplicated element at index 1"),
+    };
+    assert!(apply_mutation(&mut doc, &MutationOp::DeleteNode { node_id: item_b_id }));
+    assert!(apply_mutation(&mut doc, &MutationOp::DuplicateNode { node_id: item_a_id.clone() }));
+    let dup2_id = match &doc.components[0].render.as_ref().unwrap().children[1] {
+        paperclip::ast::ChildNode::Element(el) => el.id.clone(),
+        _ => panic!("expected second duplicated element at index 1"),
+    };
+    assert_ne!(dup1_id, dup2_id, "duplicate -> delete -> duplicate must allocate distinct AST IDs");
+    assert_ne!(dup1_id, item_a_id);
+    assert_ne!(dup2_id, item_a_id);
+
+    // Verify zero duplicate IDs across all 3 sibling subtrees (including nested_styles & Slot.styles).
+    let mut seen = std::collections::HashSet::new();
+    let root = doc.components[0].render.as_ref().unwrap();
+    for ch in &root.children {
+        if let paperclip::ast::ChildNode::Element(el) = ch {
+            let mut sub_ids = std::collections::HashSet::new();
+            paperclip::ast::collect_element_ids(el, &mut sub_ids);
+            for id in sub_ids {
+                assert!(seen.insert(id.clone()), "collision on AST ID `{id}` across duplicates");
+            }
+        }
+    }
 }

@@ -625,6 +625,11 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           }
 
           if (pathname === '/compare' && method === 'POST') {
+            const guard = validateLocalProxyRequest(req);
+            if (!guard.ok) {
+              sendJson(res, guard.status, { error: guard.error });
+              return;
+            }
             const raw = await readRequestBody(req);
             const parsed = raw.length > 0 ? (JSON.parse(raw.toString('utf8')) as { mode?: OverlayViewMode }) : {};
             const nextMode: OverlayViewMode =
@@ -874,18 +879,22 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         }
       }
 
-      if (!overlay) return null;
+      const activeOverlay = overlay ?? (await ensureOverlay());
+      if (!activeOverlay) return null;
 
       const [cleanId, rawQuery = ''] = id.split('?');
       const queryParams = rawQuery ? new URLSearchParams(rawQuery) : null;
       const takeOverride = queryParams?.get('take')?.trim() || undefined;
 
-      // 1. Virtual CSS module emitted for direct `*.pc` imports.
-      if (id.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
-        const pcAbs = id.slice(0, -VIRTUAL_PC_CSS_SUFFIX.length);
-        const target = overlay.resolvePcTarget(pcAbs);
+      // 1. Virtual CSS module emitted for direct `*.pc` imports (preserving `?take=` overrides).
+      const virtualCssKey = VIRTUAL_PC_CSS_SUFFIX.slice(1); // 'dotwork-pc.css'
+      if (id.endsWith(VIRTUAL_PC_CSS_SUFFIX) || Boolean(queryParams?.has(virtualCssKey))) {
+        const pcAbs = id.endsWith(VIRTUAL_PC_CSS_SUFFIX)
+          ? id.slice(0, -VIRTUAL_PC_CSS_SUFFIX.length)
+          : cleanId!;
+        const target = activeOverlay.resolvePcTarget(pcAbs);
         if (!target) return null;
-        const compiled = await overlay.compilePc(target.pcRel, undefined, true);
+        const compiled = await activeOverlay.compilePc(target.pcRel, undefined, true, takeOverride);
         if (!compiled.ok) {
           return `/* Dotwork pre-flight error: ${compiled.error ?? 'compile failed'} */`;
         }
@@ -893,13 +902,13 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       }
 
       // 2. Direct `*.pc` OR pre-generated `*.pc.tsx` / `*.pc.css` imports (e.g. Mothership!).
-      const pcTarget = overlay.resolvePcTarget(id);
+      const pcTarget = activeOverlay.resolvePcTarget(id);
       if (pcTarget) {
         const isDirectPc = cleanId!.endsWith('.pc');
         const cssImportPath = isDirectPc
-          ? `${cleanId}${VIRTUAL_PC_CSS_SUFFIX}`
+          ? `${cleanId}${VIRTUAL_PC_CSS_SUFFIX}${takeOverride ? `&take=${encodeURIComponent(takeOverride)}` : ''}`
           : `./${path.basename(pcTarget.pcRel)}.css`;
-        const compiled = await overlay.compilePc(pcTarget.pcRel, cssImportPath, true, takeOverride);
+        const compiled = await activeOverlay.compilePc(pcTarget.pcRel, cssImportPath, true, takeOverride);
         if (!compiled.ok) {
           // Red-screen immunity: fall back cleanly to disk if draft failed pre-flight.
           return null;
@@ -912,9 +921,9 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       }
 
       // 3. Virtual Draft Take overlay for hand-written host files (zero disk write until Save!).
-      const overlaidWsPath = overlay.resolveOverlaidHostPath(id);
+      const overlaidWsPath = activeOverlay.resolveOverlaidHostPath(id);
       if (overlaidWsPath) {
-        return overlay.readOverlaidFileText(overlaidWsPath);
+        return activeOverlay.readOverlaidFileText(overlaidWsPath);
       }
 
       return null;
@@ -996,7 +1005,17 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
   const origConsoleError = console.error.bind(console);
   console.error = (...args) => {
     origConsoleError(...args);
-    const msg = args.map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+    const msg = args
+      .map((a) => {
+        if (a instanceof Error) return a.message;
+        if (typeof a === 'string') return a;
+        try {
+          return JSON.stringify(a);
+        } catch {
+          return String(a);
+        }
+      })
+      .join(' ');
     if (msg && !msg.includes('/__dotwork/')) {
       reportError({ kind: 'console.error', message: msg.slice(0, 1000) });
     }

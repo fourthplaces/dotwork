@@ -151,3 +151,4 @@ if ! mv "$STAGE/next-pkg-player" "$WASM_DIR/pkg-player"; then
   die "couldn't move pkg-player into place; the previous package is back."
 fi
 echo "build-rust-wasm: wrote libs/render-host/wasm/pkg-player (${raw_bytes} bytes raw / ${gzip_bytes} bytes gzip)"
+node "$ROOT/scripts/check-player-wasm.mjs" --write

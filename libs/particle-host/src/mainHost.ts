@@ -203,6 +203,7 @@ export function createMainStageHost(
   let disposed = false;
   let rafHandle: number | null = null;
   let lastFrameMs = 0;
+  let lastFrameDtSecs = 1 / 60;
   let fpsAvg = 60;
   let statsCounter = 0;
   let surfaceCounter = 1;
@@ -1059,7 +1060,7 @@ export function createMainStageHost(
       const transitionBetween = isActive ? resolveNativeTransitionBetween(timeSecs) : undefined;
       slotNative.drawFrame({
         timeSecs,
-        dtSecs: playing && !calm ? (1 / 60) * playbackSpeed : 0,
+        dtSecs: playing && !calm ? lastFrameDtSecs * playbackSpeed : 0,
         widthCss: slot.width,
         heightCss: slot.height,
         dpr,
@@ -1330,15 +1331,19 @@ export function createMainStageHost(
       return;
     }
     if (storyboardActive && isStoryboardMidTransition()) return;
+    let frameDtSecs = 1 / 60;
     if (lastFrameMs > 0) {
-      const dt = Math.max(1, nowMs - lastFrameMs);
-      fpsAvg = fpsAvg * 0.9 + (1000 / dt) * 0.1;
+      const dtMs = Math.max(1, nowMs - lastFrameMs);
+      fpsAvg = fpsAvg * 0.9 + (1000 / dtMs) * 0.1;
+      frameDtSecs = Math.min(0.05, Math.max(0.001, dtMs / 1000));
     }
     lastFrameMs = nowMs;
+    lastFrameDtSecs = frameDtSecs;
+    const tickDelta = frameDtSecs * 60 * playbackSpeed;
     if (storyboardActive) {
-      storyboardAmbientTick += playbackSpeed;
+      storyboardAmbientTick += tickDelta;
     } else {
-      tick += playbackSpeed;
+      tick += tickDelta;
     }
     try {
       const instanceCount = paintAllSurfaces();

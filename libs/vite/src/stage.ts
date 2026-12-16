@@ -425,6 +425,24 @@ function DotworkStageApp() {
       'Loading ' + (entryParam ?? 'stage') + '…',
     );
   } else {
+    const compProps: Record<string, unknown> =
+      overrideKey !== '{}' ? { 'data-dw-override-key': overrideKey } : {};
+    const dwVariants = (Comp as unknown as {
+      __dwVariants?: { flags?: string[]; groups?: Record<string, string[]> };
+    }).__dwVariants;
+    if (dwVariants) {
+      for (const flag of dwVariants.flags ?? []) {
+        if (variants[flag]) compProps[flag] = true;
+      }
+      for (const [group, states] of Object.entries(dwVariants.groups ?? {})) {
+        for (const st of states) {
+          if (variants[st]) {
+            compProps[group] = st;
+            break;
+          }
+        }
+      }
+    }
     body = React.createElement(
       PcStageErrorBoundary,
       {
@@ -437,10 +455,7 @@ function DotworkStageApp() {
           });
         },
       },
-      React.createElement(
-        Comp,
-        overrideKey !== '{}' ? { 'data-dw-override-key': overrideKey } : {},
-      ),
+      React.createElement(Comp, compProps),
     );
   }
 

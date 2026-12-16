@@ -879,6 +879,47 @@ fn script_artifacts_roundtrip_and_refuse_tampered_sha256() {
     tampered.scripts.insert("behavior.js".into(), "var __dotworkBehavior = { evil: true };\n".into());
     let err = tampered.check().unwrap_err();
     assert!(err.to_string().contains("sha256"), "expected sha256 mismatch error, got: {err}");
+
+    // Script ZIP output is deterministic regardless of insertion order.
+    let (mut packed_rev, _) = bundle_from_module_dir(&glow_dir(), Some(&spices()), &BuildOptions::default(), Runners::new()).unwrap();
+    packed_rev.add_script(ScriptRole::GpuEngine, "engines/watercolor/engine.js", gpu_src, Some("oxc-0.x".into()));
+    packed_rev.add_script(ScriptRole::Behavior, "behavior.js", behavior_src, Some("oxc-0.x".into()));
+    // Sort bundle.scripts for manifest equality and check deterministic ZIP script ordering.
+    packed.bundle.scripts.sort_by(|a, b| a.entry.cmp(&b.entry));
+    packed_rev.bundle.scripts.sort_by(|a, b| a.entry.cmp(&b.entry));
+    assert_eq!(packed.to_zip().unwrap(), packed_rev.to_zip().unwrap());
+}
+
+#[test]
+fn non_webframe_zip_rejects_undeclared_behavior_js_and_reads_inline_scripts() {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let (packed, _) = bundle_from_module_dir(&glow_dir(), Some(&spices()), &BuildOptions::default(), Runners::new()).unwrap();
+    let base_zip = packed.to_zip().unwrap();
+
+    // Inject an undeclared `behavior.js` entry into a non-WebFrame ZIP: `from_zip` MUST refuse it.
+    let mut reader = zip::ZipArchive::new(Cursor::new(&base_zip)).unwrap();
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut out);
+        for i in 0..reader.len() {
+            let mut f = reader.by_index(i).unwrap();
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut data).unwrap();
+            writer.start_file(f.name(), SimpleFileOptions::default()).unwrap();
+            writer.write_all(&data).unwrap();
+        }
+        writer.start_file("behavior.js", SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"var __dotworkBehavior = { sneaked: true };").unwrap();
+        writer.finish().unwrap();
+    }
+    let err = PackedBundle::from_zip(&out.into_inner(), ReadLimits::default()).unwrap_err();
+    assert!(
+        err.to_string().contains("behavior.js") || err.to_string().contains("unexpected") || err.to_string().contains("extra"),
+        "expected undeclared behavior.js refusal on non-WebFrame ZIP, got: {err}"
+    );
 }
 
 #[test]

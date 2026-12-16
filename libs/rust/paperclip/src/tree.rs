@@ -255,8 +255,9 @@ fn project_component(
 
     let render_ref = render_el.and_then(|el| {
         resolve_instance_component(graph, file, el)
-            .map(|(_, target)| (target.name.clone(), target.id.clone()))
+            .map(|(_, target)| (target.name.clone(), target.id.clone(), target.is_external()))
     });
+    let render_is_external = render_ref.as_ref().is_some_and(|(_, _, ext)| *ext);
 
     // Align Component row's `virt_id` with its rendered canvas root (`render.id`) so clicking
     // any component root on canvas highlights the Component row directly, while keeping
@@ -273,8 +274,8 @@ fn project_component(
         label: comp.name.clone(),
         tag_type,
         scene_index: None,
-        component_ref: render_ref.as_ref().map(|(n, _)| n.clone()),
-        component_source_id: render_ref.map(|(_, id)| id),
+        component_ref: render_ref.as_ref().map(|(n, _, _)| n.clone()),
+        component_source_id: render_ref.map(|(_, id, _)| id),
         instance_id: None,
         slot_name: None,
         slot_def_id: None,
@@ -284,7 +285,7 @@ fn project_component(
         warnings,
         in_component: false,
         has_script: !comp.scripts.is_empty(),
-        is_external: comp.is_external(),
+        is_external: comp.is_external() || render_is_external,
         is_public: comp.is_public,
         is_document_root: false,
         children,
