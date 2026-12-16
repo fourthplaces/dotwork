@@ -446,8 +446,6 @@ export function createProjectDrawerMachine(
     io: projectDrawerIo,
     ports: { drawerHost },
     group,
-    enforceProperties:
-      typeof process === 'undefined' || process.env?.NODE_ENV !== 'production',
     onEvent(ev) {
       if (
         ev.type === 'loadAll.fail' ||

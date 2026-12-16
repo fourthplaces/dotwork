@@ -710,6 +710,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const syncingScopeRectKeyRef = useRef<string | null>(null);
     const historyReel = useHistoryReel({
+      group: machine.group,
       sessionClient: sessionClient ?? null,
       getHost: () => hostRef.current,
       getActiveCanvasPath: () => {

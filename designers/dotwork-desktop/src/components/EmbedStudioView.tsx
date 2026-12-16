@@ -364,8 +364,6 @@ export function EmbedStudioView(): React.ReactElement {
         io: embedSessionIo,
         ports: { embedHost: createBrowserEmbedHostPort(studioRef, target) },
         group,
-        enforceProperties:
-          typeof process === 'undefined' || process.env?.NODE_ENV !== 'production',
       });
       ctxRef.current = ctx;
       return {

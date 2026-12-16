@@ -369,8 +369,6 @@ function WebStudioApp(): React.ReactElement {
         },
       },
       group,
-      enforceProperties:
-        typeof process === 'undefined' || process.env?.NODE_ENV !== 'production',
     });
     ownedRef.current = { ctx, group };
   }
@@ -421,7 +419,7 @@ function WebStudioApp(): React.ReactElement {
         endpoint={ui.session.endpoint ?? undefined}
         windowId={windowIdentity.windowId}
         windowBound={windowIdentity.windowBound}
-        enginePlugins={[...ui.session.enginePlugins]}
+        enginePlugins={ui.session.enginePlugins}
         initialRightTab="design"
       />
     </div>

@@ -148,7 +148,7 @@ function WorkspacePanes(props: {
                     windowId={windowIdentity.windowId}
                     windowBound={windowIdentity.windowBound}
                     layout="full"
-                    enginePlugins={customPluginsBySession[tab.sessionId] ? [...customPluginsBySession[tab.sessionId]!] : undefined}
+                    enginePlugins={customPluginsBySession[tab.sessionId]}
                     engines={registeredEngines.map((eng) => ({
                       id: eng.targetId,
                       label: eng.capabilities.label,

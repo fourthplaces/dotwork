@@ -23,7 +23,7 @@ import {
 import { historyReelIo, type HistoryReelPort } from '../machines/contexts/historyReel.io.ts';
 import { historyReelPure } from '../machines/contexts/historyReel.pure.ts';
 import { createMachineReactHooks } from '../machines/react.ts';
-import { createMachineGroup } from '../machines/runtime.ts';
+import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
 import type { DotworkSessionClient } from './client.ts';
 import type { StudioSessionSnapshot } from './types.ts';
 
@@ -78,7 +78,7 @@ export interface UseHistoryReelResult {
   state: HistoryReelState;
   actions: HistoryReelActions;
   activeBeat: HistoryBeat | null;
-  activeTakes: ActiveHistoryTakeSummary[];
+  activeTakes: readonly ActiveHistoryTakeSummary[];
   timelineBeats: HistoryBeat[];
   beatMagnitudes: number[];
   galleryCards: RenderedImpactGalleryCard[];
@@ -116,6 +116,7 @@ function renderCardPreview(output: HtmlCssOutput | null, componentName: string):
 }
 
 export function useHistoryReel(deps: {
+  group?: MachineGroup;
   sessionClient: DotworkSessionClient | null;
   getHost: () => StageHost | null;
   getActiveCanvasPath: () => string | null;
@@ -157,9 +158,16 @@ export function useHistoryReel(deps: {
     }
   }, []);
 
-  const ctxRef = useRef<HistoryReelContextHandle | null>(null);
-  const makeContext = (): HistoryReelContextHandle => {
-    const group = createMachineGroup();
+  const ctxRef = useRef<{
+    ctx: HistoryReelContextHandle;
+    group: MachineGroup;
+    ownedGroup: MachineGroup | null;
+  } | null>(null);
+  const makeContext = (
+    sharedGroup?: MachineGroup,
+  ): { ctx: HistoryReelContextHandle; group: MachineGroup; ownedGroup: MachineGroup | null } => {
+    const ownedGroup = sharedGroup ? null : createMachineGroup();
+    const group = sharedGroup ?? ownedGroup!;
     const historyPort: HistoryReelPort = {
       async loadReel(opts, signal) {
         const client = depsRef.current.sessionClient;
@@ -461,40 +469,45 @@ export function useHistoryReel(deps: {
       },
     };
 
-    return createHistoryReelContext({
+    const ctx = createHistoryReelContext({
       pure: historyReelPure,
       io: historyReelIo,
       ports: { historyPort },
       group,
-      enforceProperties:
-        typeof process === 'undefined' || process.env?.NODE_ENV !== 'production',
       onEvent(ev) {
         if (ev.type === 'bookmarkBeat.fail' || ev.type === 'createTake.fail' || ev.type === 'deleteTake.fail') {
           depsRef.current.onNotice?.('error', ev.msg);
         }
       },
     });
+    return { ctx, group, ownedGroup };
   };
 
-  if (!ctxRef.current) {
-    ctxRef.current = makeContext();
+  if (
+    !ctxRef.current ||
+    (deps.group && ctxRef.current.group !== deps.group) ||
+    ctxRef.current.ctx.inspect().disposed
+  ) {
+    ctxRef.current = makeContext(deps.group);
   }
-  const disposedRef = useRef(false);
   const [, bumpCtxVersion] = useState(0);
   useEffect(() => {
-    if (disposedRef.current) {
-      disposedRef.current = false;
-      ctxRef.current = makeContext();
+    if (
+      !ctxRef.current ||
+      (deps.group && ctxRef.current.group !== deps.group) ||
+      ctxRef.current.ctx.inspect().disposed
+    ) {
+      ctxRef.current = makeContext(deps.group);
       bumpCtxVersion((v) => v + 1);
     }
     const active = ctxRef.current!;
     return () => {
-      disposedRef.current = true;
-      active.dispose();
+      active.ctx.dispose();
+      active.ownedGroup?.dispose();
     };
-  }, []);
+  }, [deps.group]);
 
-  const ctx = ctxRef.current;
+  const ctx = ctxRef.current.ctx;
   const state = machineHooks.useMachineView(ctx, 'state');
   const activeTakes = machineHooks.useMachineView(ctx, 'activeTakes');
 
@@ -504,11 +517,11 @@ export function useHistoryReel(deps: {
   // Seed active Takes badge on session mount via `historyReel.machine` (`seedTakes` latest-fenced effect).
   useEffect(() => {
     if (!deps.sessionClient) {
-      ctxRef.current?.in.activeTakesSynced({ takes: [], refs: {} });
+      ctx.in.activeTakesSynced({ takes: [], refs: {} });
       return;
     }
-    ctxRef.current?.in.seedTakesRequested();
-  }, [deps.sessionClient]);
+    ctx.in.seedTakesRequested();
+  }, [deps.sessionClient, ctx]);
 
   const enterHistoryMode = useCallback(
     async (opts?: {
@@ -524,7 +537,7 @@ export function useHistoryReel(deps: {
       const elementScope = opts?.elementTarget
         ? { ...opts.elementTarget, beatIds: [] }
         : null;
-      ctxRef.current?.in.enterRequested({
+      ctxRef.current?.ctx.in.enterRequested({
         canvasPath,
         refName: opts?.refName ?? 'main',
         elementScope,
@@ -534,49 +547,49 @@ export function useHistoryReel(deps: {
   );
 
   const exitHistoryMode = useCallback(async () => {
-    ctxRef.current?.in.exitRequested();
+    ctxRef.current?.ctx.in.exitRequested();
   }, []);
 
   const seekToIndex = useCallback((rawIndex: number) => {
-    ctxRef.current?.in.seeked({ index: Math.max(0, Math.floor(rawIndex)) });
+    ctxRef.current?.ctx.in.seeked({ index: Math.max(0, Math.floor(rawIndex)) });
   }, []);
 
   const togglePlay = useCallback(() => {
-    ctxRef.current?.in.playToggled();
+    ctxRef.current?.ctx.in.playToggled();
   }, []);
 
   const setPlaybackSpeed = useCallback((speed: HistoryPlaybackSpeed) => {
-    ctxRef.current?.in.speedSet({ speed: toSpeedToken(speed) });
+    ctxRef.current?.ctx.in.speedSet({ speed: toSpeedToken(speed) });
   }, []);
 
   const toggleBlinkCommitted = useCallback(() => {
-    ctxRef.current?.in.blinkToggled();
+    ctxRef.current?.ctx.in.blinkToggled();
   }, []);
 
   const selectTakeRef = useCallback(async (refName: string) => {
-    ctxRef.current?.in.refSelected({ refName });
+    ctxRef.current?.ctx.in.refSelected({ refName });
   }, []);
 
   const enterElementTimeMachine = useCallback(
     async (target: { file: string; elementId: string; rectKey?: string; label: string }) => {
-      ctxRef.current?.in.elementScopeSet({ scope: { ...target, beatIds: [] } });
+      ctxRef.current?.ctx.in.elementScopeSet({ scope: { ...target, beatIds: [] } });
     },
     [],
   );
 
   const clearElementTimeMachine = useCallback(async () => {
-    const cur = ctxRef.current?.views.state();
+    const cur = ctxRef.current?.ctx.views.state();
     if (!cur?.active || !cur.elementScope) return;
-    ctxRef.current?.in.elementScopeSet({ scope: null });
+    ctxRef.current?.ctx.in.elementScopeSet({ scope: null });
   }, []);
 
   const toggleBookmark = useCallback(async (beatIdOverride?: string) => {
-    ctxRef.current?.in.bookmarkRequested({ beatId: beatIdOverride ?? null });
+    ctxRef.current?.ctx.in.bookmarkRequested({ beatId: beatIdOverride ?? null });
   }, []);
 
   const prepareCommit = useCallback(
     async (opts?: { strategy?: GraftStrategy; fullGraph?: boolean }) => {
-      ctxRef.current?.in.prepareRequested({
+      ctxRef.current?.ctx.in.prepareRequested({
         strategy: opts?.strategy ?? null,
         fullGraph: opts?.fullGraph ?? true,
       });
@@ -585,21 +598,21 @@ export function useHistoryReel(deps: {
   );
 
   const setPrepareStrategy = useCallback(async (strategy: GraftStrategy) => {
-    ctxRef.current?.in.prepareStrategySet({ strategy });
+    ctxRef.current?.ctx.in.prepareStrategySet({ strategy });
   }, []);
 
   const dismissPrepared = useCallback(() => {
-    ctxRef.current?.in.preparedDismissed();
+    ctxRef.current?.ctx.in.preparedDismissed();
   }, []);
 
   const applyPrepared = useCallback(async (allowWarnings = false) => {
-    ctxRef.current?.in.applyRequested({ allowWarnings });
+    ctxRef.current?.ctx.in.applyRequested({ allowWarnings });
   }, []);
 
   const refreshLiveBeats = useCallback(async () => {
-    const cur = ctxRef.current?.views.state();
+    const cur = ctxRef.current?.ctx.views.state();
     if (!cur?.active) return;
-    ctxRef.current?.in.enterRequested({
+    ctxRef.current?.ctx.in.enterRequested({
       canvasPath: cur.canvasPath,
       refName: cur.activeRef,
       elementScope: cur.elementScope,
@@ -611,7 +624,7 @@ export function useHistoryReel(deps: {
       text: string,
       opts?: { beatId?: string; sourceId?: string | null; path?: string | null },
     ) => {
-      ctxRef.current?.in.beatNoteRequested({
+      ctxRef.current?.ctx.in.beatNoteRequested({
         text,
         beatId: opts?.beatId ?? null,
         sourceId: opts?.sourceId ?? null,
@@ -623,21 +636,21 @@ export function useHistoryReel(deps: {
 
   const syncActiveTakes = useCallback(
     (takes: ActiveHistoryTakeSummary[], refs: Record<string, string>) => {
-      ctxRef.current?.in.activeTakesSynced({ takes, refs });
+      ctxRef.current?.ctx.in.activeTakesSynced({ takes, refs });
     },
     [],
   );
 
   const notifyLiveUpdated = useCallback(() => {
-    ctxRef.current?.in.liveUpdated();
+    ctxRef.current?.ctx.in.liveUpdated();
   }, []);
 
   const createTake = useCallback(async (refName: string, fromBeatId?: string) => {
-    ctxRef.current?.in.takeCreateRequested({ refName, fromBeatId: fromBeatId ?? null });
+    ctxRef.current?.ctx.in.takeCreateRequested({ refName, fromBeatId: fromBeatId ?? null });
   }, []);
 
   const deleteTake = useCallback(async (refName: string) => {
-    ctxRef.current?.in.takeDeleteRequested({ refName });
+    ctxRef.current?.ctx.in.takeDeleteRequested({ refName });
   }, []);
 
   const beatById = useMemo(() => {
@@ -729,7 +742,7 @@ export function useHistoryReel(deps: {
     state,
     actions,
     activeBeat,
-    activeTakes: [...activeTakes],
+    activeTakes,
     timelineBeats,
     beatMagnitudes,
     galleryCards,

@@ -726,13 +726,11 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   let localEventSeq = 0; // @wall-allow: scheduler
   const nextId = opts.ids ?? (() => `ev-${++localEventSeq}`);
   const nowIso = opts.nowIso ?? (() => new Date(clock.now()).toISOString());
-  const enforceProperties =
-    opts.enforceProperties ??
-    (typeof process === 'undefined' || process.env?.NODE_ENV !== 'production');
+  const enforceProperties = opts.enforceProperties;
   const buildCanvasClampCtx = createCanvasClampCtxBuilder();
   const group = createMachineGroup({
     clock,
-    maxTraceEvents: opts.maxTraceEvents ?? 0,
+    maxTraceEvents: opts.maxTraceEvents,
   });
   const bus = group.bus;
   const autoStart = opts.autoStartHostEffects ?? true;
@@ -1078,6 +1076,16 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   // ── Memoized O(1) DotworkState assembly (exact === identity on untouched slices) ─────
 
   // @wall-allow-block: derived-memo
+  let lastSnapShell: unknown = null;
+  let lastSnapPipeline: unknown = null;
+  let lastSnapDesigner: unknown = null;
+  let lastSnapSelection: unknown = null;
+  let lastSnapCanvas: unknown = null;
+  let lastSnapSession: unknown = null;
+  let lastSnapNotes: unknown = null;
+  let lastSnapStage: unknown = null;
+
+  // @wall-allow-block: derived-memo
   let lastShellView: ReturnType<typeof studioShell.views.ui> | null = null;
   let lastModalsView: ReturnType<typeof studioShell.views.modalsUi> | null = null;
   let lastSourcesView: ReturnType<typeof studioShell.views.sourcesUi> | null = null;
@@ -1116,323 +1124,371 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   }
 
   function assembleState(): DotworkState {
+    const snapShell = studioShell.getSnapshot();
+    const snapPipeline = pipeline.getSnapshot();
+    const snapDesigner = designer.getSnapshot();
+    const snapSelection = selection.getSnapshot();
+    const snapCanvas = canvas.getSnapshot();
+    const snapSession = session.getSnapshot();
+    const snapNotes = notes.getSnapshot();
+    const snapStage = stage.getSnapshot();
+
+    if (
+      cachedState !== null &&
+      snapShell === lastSnapShell &&
+      snapPipeline === lastSnapPipeline &&
+      snapDesigner === lastSnapDesigner &&
+      snapSelection === lastSnapSelection &&
+      snapCanvas === lastSnapCanvas &&
+      snapSession === lastSnapSession &&
+      snapNotes === lastSnapNotes &&
+      snapStage === lastSnapStage
+    ) {
+      return cachedState;
+    }
+
     let anyChanged = cachedState === null;
 
-    const shellV = studioShell.views.ui();
-    if (!sameViewFields(lastShellView, shellV)) {
-      lastShellView = shellV;
-      cachedWorkspace = {
-        screen: shellV.screen,
-        projects: shellV.projects as DotworkState['workspace']['projects'],
-        thumbnails: shellV.thumbnails as DotworkState['workspace']['thumbnails'],
-        openProjectId: shellV.openProjectId,
-        leftPanelOpen: shellV.leftPanelOpen,
-        rightPanelOpen: shellV.rightPanelOpen,
-        leftPanelWidth: shellV.leftPanelWidth,
-        rightPanelWidth: shellV.rightPanelWidth,
-        viewportWidth: shellV.viewportWidth,
-        rightPanelTab: shellV.rightPanelTab,
-        designPopover: shellV.designPopover,
-        previewMode: shellV.previewMode,
-        previewViewport: shellV.previewViewport,
-        prePreviewPanels: shellV.prePreviewPanels
-          ? cachedWorkspace?.prePreviewPanels &&
-            cachedWorkspace.prePreviewPanels.left === shellV.prePreviewPanels.left &&
-            cachedWorkspace.prePreviewPanels.right === shellV.prePreviewPanels.right
-            ? cachedWorkspace.prePreviewPanels
-            : { left: shellV.prePreviewPanels.left, right: shellV.prePreviewPanels.right }
-          : null,
-        studioTheme: shellV.studioTheme,
-        studioDensity: shellV.studioDensity,
-        aiStandards:
-          cachedWorkspace?.aiStandards &&
-          cachedWorkspace.aiStandards.config ===
-            (shellV.aiStandardsConfig ?? DEFAULT_WORKSPACE_AI_STANDARDS) &&
-          cachedWorkspace.aiStandards.tomlSnippet === shellV.aiStandardsToml &&
-          cachedWorkspace.aiStandards.saving === shellV.aiStandardsSaving &&
-          cachedWorkspace.aiStandards.syncedToDisk === shellV.aiStandardsSynced
-            ? cachedWorkspace.aiStandards
-            : {
-                config: shellV.aiStandardsConfig ?? DEFAULT_WORKSPACE_AI_STANDARDS,
-                tomlSnippet: shellV.aiStandardsToml,
-                saving: shellV.aiStandardsSaving,
-                syncedToDisk: shellV.aiStandardsSynced,
-              },
-        directPromptFocusNonce: shellV.directPromptFocusNonce,
-        now: shellV.now,
-        isFileDragging: shellV.isFileDragging,
-        activeDragSource: shellV.activeDragSource,
-      };
-      anyChanged = true;
-    }
+    if (snapShell !== lastSnapShell) {
+      lastSnapShell = snapShell;
 
-    const modalsV = studioShell.views.modalsUi();
-    if (!sameViewFields(lastModalsView, modalsV)) {
-      lastModalsView = modalsV;
-      cachedModals = {
-        doodle: modalsV.doodle,
-        newProject: modalsV.newProject,
-        quickFind: modalsV.quickFind,
-        quickFindInitialQuery: modalsV.quickFindInitialQuery,
-        shortcuts: modalsV.shortcuts,
-      };
-      anyChanged = true;
-    }
-
-    const sourcesV = studioShell.views.sourcesUi();
-    if (!sameViewFields(lastSourcesView, sourcesV)) {
-      lastSourcesView = sourcesV;
-      cachedSources = { items: sourcesV.items as DotworkState['sources']['items'] };
-      anyChanged = true;
-    }
-
-    const storeV = studioShell.views.storeUi();
-    if (!sameViewFields(lastStoreView, storeV)) {
-      lastStoreView = storeV;
-      const pending: DotworkState['store']['pending'] = {};
-      for (const [k, v] of Object.entries(storeV.pending)) {
-        pending[k] = v.label !== null ? { what: v.what, label: v.label } : { what: v.what };
-      }
-      cachedStore = {
-        hydrated: storeV.hydrated,
-        pending,
-        notice: storeV.notice ? { kind: storeV.notice.kind, text: storeV.notice.text } : null,
-      };
-      anyChanged = true;
-    }
-
-    const pipelineV = pipeline.views.ui();
-    if (!sameViewFields(lastPipelineView, pipelineV)) {
-      lastPipelineView = pipelineV;
-      cachedPipeline = {
-        activeStage: pipelineV.activeStage,
-        providerStatus: pipelineV.providerStatus,
-        playbookEntries: pipelineV.playbookEntries as DotworkState['pipeline']['playbookEntries'],
-        layerModesByKey: pipelineV.layerModesByKey as DotworkState['pipeline']['layerModesByKey'],
-        reloadNonce: pipelineV.reloadNonce,
-        savingLayerId: pipelineV.savingLayerId,
-        rechoreographing: pipelineV.rechoreographing,
-      };
-      anyChanged = true;
-    }
-
-    const designerV = designer.views.ui();
-    if (!sameViewFields(lastDesignerView, designerV)) {
-      lastDesignerView = designerV;
-      cachedDesigner = {
-        ready: designerV.ready,
-        provider: designerV.provider,
-        model: designerV.model,
-        fastModel: designerV.fastModel,
-        availableModels: designerV.availableModels as DotworkState['designer']['availableModels'],
-        runSettings: designerV.runSettings,
-        responderMode: designerV.responderMode,
-        turn:
-          designerV.turn.status !== 'idle' && designerV.turn.callId && designerV.turn.projectId
-            ? {
-                callId: designerV.turn.callId,
-                projectId: designerV.turn.projectId,
-                targetEntityId: designerV.turn.targetEntityId,
-                pinId: designerV.turn.pinId,
-                phase: designerV.turn.phase ?? 'drafting',
-              }
+      const shellV = studioShell.views.ui();
+      if (!sameViewFields(lastShellView, shellV)) {
+        lastShellView = shellV;
+        cachedWorkspace = {
+          screen: shellV.screen,
+          projects: shellV.projects as DotworkState['workspace']['projects'],
+          thumbnails: shellV.thumbnails as DotworkState['workspace']['thumbnails'],
+          openProjectId: shellV.openProjectId,
+          leftPanelOpen: shellV.leftPanelOpen,
+          rightPanelOpen: shellV.rightPanelOpen,
+          leftPanelWidth: shellV.leftPanelWidth,
+          rightPanelWidth: shellV.rightPanelWidth,
+          viewportWidth: shellV.viewportWidth,
+          rightPanelTab: shellV.rightPanelTab,
+          designPopover: shellV.designPopover,
+          previewMode: shellV.previewMode,
+          previewViewport: shellV.previewViewport,
+          prePreviewPanels: shellV.prePreviewPanels
+            ? cachedWorkspace?.prePreviewPanels &&
+              cachedWorkspace.prePreviewPanels.left === shellV.prePreviewPanels.left &&
+              cachedWorkspace.prePreviewPanels.right === shellV.prePreviewPanels.right
+              ? cachedWorkspace.prePreviewPanels
+              : { left: shellV.prePreviewPanels.left, right: shellV.prePreviewPanels.right }
             : null,
-        queuedMessages: designerV.queuedMessages as DotworkState['designer']['queuedMessages'],
-        escalations: designerV.escalations as DotworkState['designer']['escalations'],
-      };
-      anyChanged = true;
-    }
+          studioTheme: shellV.studioTheme,
+          studioDensity: shellV.studioDensity,
+          aiStandards:
+            cachedWorkspace?.aiStandards &&
+            cachedWorkspace.aiStandards.config ===
+              (shellV.aiStandardsConfig ?? DEFAULT_WORKSPACE_AI_STANDARDS) &&
+            cachedWorkspace.aiStandards.tomlSnippet === shellV.aiStandardsToml &&
+            cachedWorkspace.aiStandards.saving === shellV.aiStandardsSaving &&
+            cachedWorkspace.aiStandards.syncedToDisk === shellV.aiStandardsSynced
+              ? cachedWorkspace.aiStandards
+              : {
+                  config: shellV.aiStandardsConfig ?? DEFAULT_WORKSPACE_AI_STANDARDS,
+                  tomlSnippet: shellV.aiStandardsToml,
+                  saving: shellV.aiStandardsSaving,
+                  syncedToDisk: shellV.aiStandardsSynced,
+                },
+          directPromptFocusNonce: shellV.directPromptFocusNonce,
+          now: shellV.now,
+          isFileDragging: shellV.isFileDragging,
+          activeDragSource: shellV.activeDragSource,
+        };
+        anyChanged = true;
+      }
 
-    const selV = selection.views.ui();
-    if (!sameViewFields(lastSelectionView, selV)) {
-      lastSelectionView = selV;
-      cachedSelection = {
-        entityId: selV.entityId,
-        entityIds: selV.entityIds as DotworkState['selection']['entityIds'],
-        selectedRef: selV.selectedRef,
-        marqueeOrigin: selV.marqueeOrigin,
-        scopeStack: selV.scopeStack as DotworkState['selection']['scopeStack'],
-        focusedEntityId: selV.focusedEntityId,
-        hoveredEntityId: selV.hoveredEntityId,
-        pinId: selV.pinId,
-        draftPin: selV.draftPin,
-      };
-      anyChanged = true;
-    }
+      const modalsV = studioShell.views.modalsUi();
+      if (!sameViewFields(lastModalsView, modalsV)) {
+        lastModalsView = modalsV;
+        cachedModals = {
+          doodle: modalsV.doodle,
+          newProject: modalsV.newProject,
+          quickFind: modalsV.quickFind,
+          quickFindInitialQuery: modalsV.quickFindInitialQuery,
+          shortcuts: modalsV.shortcuts,
+        };
+        anyChanged = true;
+      }
 
-    const cvV = canvas.views.ui();
-    if (cvV !== lastCanvasView) {
-      const nextSize =
-        cachedCanvas?.size &&
-        cachedCanvas.size.width === cvV.size.width &&
-        cachedCanvas.size.height === cvV.size.height
-          ? cachedCanvas.size
-          : cvV.size;
-      const nextTransform =
-        cachedCanvas?.transform &&
-        cachedCanvas.transform.x === cvV.transform.x &&
-        cachedCanvas.transform.y === cvV.transform.y &&
-        cachedCanvas.transform.z === cvV.transform.z
-          ? cachedCanvas.transform
-          : cvV.transform;
-      const nextPendingFit: DotworkState['canvas']['pendingFit'] =
-        cvV.pendingFitKind === 'all'
-          ? cachedCanvas?.pendingFit?.kind === 'all'
-            ? cachedCanvas.pendingFit
-            : { kind: 'all' }
-          : cvV.pendingFitKind === 'target' && cvV.pendingFitTargetId !== null
-            ? cachedCanvas?.pendingFit?.kind === 'target' &&
-              cachedCanvas.pendingFit.targetId === cvV.pendingFitTargetId &&
-              cachedCanvas.pendingFit.fitZoom === cvV.pendingFitZoom
-              ? cachedCanvas.pendingFit
-              : { kind: 'target', targetId: cvV.pendingFitTargetId, fitZoom: cvV.pendingFitZoom }
-            : null;
-      const nextFrames = cvV.frames as DotworkState['canvas']['frames'];
-      lastCanvasView = cvV;
-      if (
-        !cachedCanvas ||
-        nextSize !== cachedCanvas.size ||
-        cvV.hasMeasuredSize !== cachedCanvas.hasMeasuredSize ||
-        nextTransform !== cachedCanvas.transform ||
-        nextPendingFit !== cachedCanvas.pendingFit ||
-        cvV.placingComment !== cachedCanvas.placingComment ||
-        nextFrames !== cachedCanvas.frames ||
-        cvV.activeFrameId !== cachedCanvas.activeFrameId
-      ) {
-        cachedCanvas = {
-          size: nextSize,
-          hasMeasuredSize: cvV.hasMeasuredSize,
-          transform: nextTransform,
-          pendingFit: nextPendingFit,
-          placingComment: cvV.placingComment,
-          frames: nextFrames,
-          activeFrameId: cvV.activeFrameId,
+      const sourcesV = studioShell.views.sourcesUi();
+      if (!sameViewFields(lastSourcesView, sourcesV)) {
+        lastSourcesView = sourcesV;
+        cachedSources = { items: sourcesV.items as DotworkState['sources']['items'] };
+        anyChanged = true;
+      }
+
+      const storeV = studioShell.views.storeUi();
+      if (!sameViewFields(lastStoreView, storeV)) {
+        lastStoreView = storeV;
+        const pending: DotworkState['store']['pending'] = {};
+        for (const [k, v] of Object.entries(storeV.pending)) {
+          pending[k] = v.label !== null ? { what: v.what, label: v.label } : { what: v.what };
+        }
+        cachedStore = {
+          hydrated: storeV.hydrated,
+          pending,
+          notice: storeV.notice ? { kind: storeV.notice.kind, text: storeV.notice.text } : null,
         };
         anyChanged = true;
       }
     }
 
-    const sesV = session.views.slice();
-    if (!sameViewFields(lastSessionView, sesV)) {
-      lastSessionView = sesV;
-      cachedSession = {
-        staging: sesV.staging,
-        pcTree: sesV.pcTree,
-        activePcPath: sesV.activePcPath,
-        pcPages: sesV.pcPages as DotworkState['session']['pcPages'],
-        pcProjectIndex: sesV.pcProjectIndex,
-        previewRevision: sesV.previewRevision,
-        collaborators: sesV.collaborators as DotworkState['session']['collaborators'],
-        followingPeerId: sesV.followingPeerId,
-        followMode: sesV.followMode,
-        activeBeacon: sesV.activeBeacon,
-        attentionNudge: sesV.attentionNudge,
-        backStack: sesV.backStack as DotworkState['session']['backStack'],
-        mutedSteeringPeers: sesV.mutedSteeringPeers as DotworkState['session']['mutedSteeringPeers'],
-        liveAgentSteps: sesV.liveAgentSteps as DotworkState['session']['liveAgentSteps'],
-        activeSwarm: sesV.activeSwarm,
-        pendingArtboards: sesV.pendingArtboards as DotworkState['session']['pendingArtboards'],
-        filmstripFrames: sesV.filmstripFrames as DotworkState['session']['filmstripFrames'],
-        filmstripLoading: sesV.filmstripLoading,
-        doodleStrokes: sesV.doodleStrokes as DotworkState['session']['doodleStrokes'],
-        doodleMode: sesV.doodleMode,
-        doodleColor: sesV.doodleColor,
-        doodlesDimmed: sesV.doodlesDimmed,
-        synthesisProgress: sesV.synthesisProgress,
-        readCursorsByThread: sesV.readCursorsByThread as Record<string, Record<string, string>>,
-        recentEdits: sesV.recentEdits as DotworkState['session']['recentEdits'],
-      };
-      anyChanged = true;
+    if (snapPipeline !== lastSnapPipeline) {
+      lastSnapPipeline = snapPipeline;
+      const pipelineV = pipeline.views.ui();
+      if (!sameViewFields(lastPipelineView, pipelineV)) {
+        lastPipelineView = pipelineV;
+        cachedPipeline = {
+          activeStage: pipelineV.activeStage,
+          providerStatus: pipelineV.providerStatus,
+          playbookEntries: pipelineV.playbookEntries as DotworkState['pipeline']['playbookEntries'],
+          layerModesByKey: pipelineV.layerModesByKey as DotworkState['pipeline']['layerModesByKey'],
+          reloadNonce: pipelineV.reloadNonce,
+          savingLayerId: pipelineV.savingLayerId,
+          rechoreographing: pipelineV.rechoreographing,
+        };
+        anyChanged = true;
+      }
     }
 
-    const notesV = notes.views.slice();
-    if (!sameViewFields(lastNotesView, notesV)) {
-      lastNotesView = notesV;
-      cachedNotes = {
-        items: notesV.items as DotworkState['notes']['items'],
-        showCompleted: notesV.showCompleted,
-        attachments: notesV.attachments as DotworkState['notes']['attachments'],
-      };
-      anyChanged = true;
+    if (snapDesigner !== lastSnapDesigner) {
+      lastSnapDesigner = snapDesigner;
+      const designerV = designer.views.ui();
+      if (!sameViewFields(lastDesignerView, designerV)) {
+        lastDesignerView = designerV;
+        cachedDesigner = {
+          ready: designerV.ready,
+          provider: designerV.provider,
+          model: designerV.model,
+          fastModel: designerV.fastModel,
+          availableModels: designerV.availableModels as DotworkState['designer']['availableModels'],
+          runSettings: designerV.runSettings,
+          responderMode: designerV.responderMode,
+          turn:
+            designerV.turn.status !== 'idle' && designerV.turn.callId && designerV.turn.projectId
+              ? {
+                  callId: designerV.turn.callId,
+                  projectId: designerV.turn.projectId,
+                  targetEntityId: designerV.turn.targetEntityId,
+                  pinId: designerV.turn.pinId,
+                  phase: designerV.turn.phase ?? 'drafting',
+                }
+              : null,
+          queuedMessages: designerV.queuedMessages as DotworkState['designer']['queuedMessages'],
+          escalations: designerV.escalations as DotworkState['designer']['escalations'],
+        };
+        anyChanged = true;
+      }
     }
 
-    const stageV = stage.views.slice();
-    if (!sameViewFields(lastStageView, stageV)) {
-      lastStageView = stageV;
-      cachedStage = {
-        loading: stageV.loading,
-        progressText: stageV.progressText,
-        progressDetail: stageV.progressDetail,
-        progressValue: stageV.progressValue,
-        playing: stageV.playing,
-        timelinePlaying: stageV.timelinePlaying,
-        timelineTimeSeconds: stageV.timelineTimeSeconds,
-        timelineDirection: stageV.timelineDirection,
-        activeDockLens: stageV.activeDockLens,
-        autoKey: stageV.autoKey,
-        selectedTimelineItem: stageV.selectedTimelineItem,
-        fps: stageV.fps,
-        dotCount: stageV.dotCount,
-        sceneIndex: stageV.sceneIndex,
-        loadedBranchKey: stageV.loadedBranchKey,
-        baseBook: stageV.baseBook,
-        runtimePaintings: stageV.runtimePaintings,
-        entities: stageV.entities as DotworkState['stage']['entities'],
-        rects: stageV.rects as DotworkState['stage']['rects'],
-        nodeRects: stageV.nodeRects as DotworkState['stage']['nodeRects'],
-        instanceRects: stageV.instanceRects as DotworkState['stage']['instanceRects'],
-        colours: stageV.colours as DotworkState['stage']['colours'],
-        overridesByProject: stageV.overridesByProject as DotworkState['stage']['overridesByProject'],
-        renderBoardsByProject:
-          stageV.renderBoardsByProject as DotworkState['stage']['renderBoardsByProject'],
-        playtest: stageV.playtest,
-        renderInspectorSections:
-          stageV.renderInspectorSections as DotworkState['stage']['renderInspectorSections'],
-        runtimeLayers: stageV.runtimeLayers as DotworkState['stage']['runtimeLayers'],
-        lastCueFlash: stageV.lastCueFlash,
-        morphAlpha: stageV.morphAlpha,
-        rollMode: stageV.rollMode,
-        coreMLAvailable: stageV.coreMLAvailable,
-        cutoutBusy: stageV.cutoutBusy,
-        hasAuthoring: stageV.hasAuthoring,
-        canvases: stageV.canvases as DotworkState['stage']['canvases'],
-        activeCanvasId: stageV.activeCanvasId,
-        authoringCanUndo: stageV.authoringCanUndo,
-        authoringCanRedo: stageV.authoringCanRedo,
-        sessionHistory: stageV.sessionHistory as DotworkState['stage']['sessionHistory'],
-        sessionHistoryCursor: stageV.sessionHistoryCursor,
-        sessionCanUndo: stageV.sessionCanUndo,
-        sessionCanRedo: stageV.sessionCanRedo,
-        sessionSources: stageV.sessionSources as DotworkState['stage']['sessionSources'],
-        pcInterface: stageV.pcInterface,
-        pcInspectedNode: stageV.pcInspectedNode,
-        selectedStyleMixin: stageV.selectedStyleMixin
-          ? cachedStage?.selectedStyleMixin &&
-            cachedStage.selectedStyleMixin.file === stageV.selectedStyleMixin.file &&
-            cachedStage.selectedStyleMixin.name === stageV.selectedStyleMixin.name &&
-            cachedStage.selectedStyleMixin.activeVariant === stageV.selectedStyleMixin.activeVariant
-            ? cachedStage.selectedStyleMixin
-            : {
-                file: stageV.selectedStyleMixin.file,
-                name: stageV.selectedStyleMixin.name,
-                activeVariant: stageV.selectedStyleMixin.activeVariant,
-              }
-          : null,
-        pcInspectedStyleMixin: stageV.pcInspectedStyleMixin,
-        computedByVirtId: stageV.computedByVirtId as DotworkState['stage']['computedByVirtId'],
-        computedSelectionRev: stageV.computedSelectionRev,
-        pcDiagnostics: stageV.pcDiagnostics as DotworkState['stage']['pcDiagnostics'],
-        activeDocVariants: stageV.activeDocVariants as DotworkState['stage']['activeDocVariants'],
-        previewViewportWidth: stageV.previewViewportWidth,
-        mountedArtifacts: stageV.mountedArtifacts as DotworkState['stage']['mountedArtifacts'],
-        liveControlOverrides:
-          stageV.liveControlOverrides as DotworkState['stage']['liveControlOverrides'],
-        liveControlSeq: stageV.liveControlSeq,
-        holdTransformRoute: stageV.holdTransformRoute,
-        pendingHoldTransforms:
-          stageV.pendingHoldTransforms as DotworkState['stage']['pendingHoldTransforms'],
-      };
-      anyChanged = true;
+    if (snapSelection !== lastSnapSelection) {
+      lastSnapSelection = snapSelection;
+      const selV = selection.views.ui();
+      if (!sameViewFields(lastSelectionView, selV)) {
+        lastSelectionView = selV;
+        cachedSelection = {
+          entityId: selV.entityId,
+          entityIds: selV.entityIds as DotworkState['selection']['entityIds'],
+          selectedRef: selV.selectedRef,
+          marqueeOrigin: selV.marqueeOrigin,
+          scopeStack: selV.scopeStack as DotworkState['selection']['scopeStack'],
+          focusedEntityId: selV.focusedEntityId,
+          hoveredEntityId: selV.hoveredEntityId,
+          pinId: selV.pinId,
+          draftPin: selV.draftPin,
+        };
+        anyChanged = true;
+      }
+    }
+
+    if (snapCanvas !== lastSnapCanvas) {
+      lastSnapCanvas = snapCanvas;
+      const cvV = canvas.views.ui();
+      if (cvV !== lastCanvasView) {
+        const nextSize =
+          cachedCanvas?.size &&
+          cachedCanvas.size.width === cvV.size.width &&
+          cachedCanvas.size.height === cvV.size.height
+            ? cachedCanvas.size
+            : cvV.size;
+        const nextTransform =
+          cachedCanvas?.transform &&
+          cachedCanvas.transform.x === cvV.transform.x &&
+          cachedCanvas.transform.y === cvV.transform.y &&
+          cachedCanvas.transform.z === cvV.transform.z
+            ? cachedCanvas.transform
+            : cvV.transform;
+        const nextPendingFit: DotworkState['canvas']['pendingFit'] =
+          cvV.pendingFitKind === 'all'
+            ? cachedCanvas?.pendingFit?.kind === 'all'
+              ? cachedCanvas.pendingFit
+              : { kind: 'all' }
+            : cvV.pendingFitKind === 'target' && cvV.pendingFitTargetId !== null
+              ? cachedCanvas?.pendingFit?.kind === 'target' &&
+                cachedCanvas.pendingFit.targetId === cvV.pendingFitTargetId &&
+                cachedCanvas.pendingFit.fitZoom === cvV.pendingFitZoom
+                ? cachedCanvas.pendingFit
+                : { kind: 'target', targetId: cvV.pendingFitTargetId, fitZoom: cvV.pendingFitZoom }
+              : null;
+        const nextFrames = cvV.frames as DotworkState['canvas']['frames'];
+        lastCanvasView = cvV;
+        if (
+          !cachedCanvas ||
+          nextSize !== cachedCanvas.size ||
+          cvV.hasMeasuredSize !== cachedCanvas.hasMeasuredSize ||
+          nextTransform !== cachedCanvas.transform ||
+          nextPendingFit !== cachedCanvas.pendingFit ||
+          cvV.placingComment !== cachedCanvas.placingComment ||
+          nextFrames !== cachedCanvas.frames ||
+          cvV.activeFrameId !== cachedCanvas.activeFrameId
+        ) {
+          cachedCanvas = {
+            size: nextSize,
+            hasMeasuredSize: cvV.hasMeasuredSize,
+            transform: nextTransform,
+            pendingFit: nextPendingFit,
+            placingComment: cvV.placingComment,
+            frames: nextFrames,
+            activeFrameId: cvV.activeFrameId,
+          };
+          anyChanged = true;
+        }
+      }
+    }
+
+    if (snapSession !== lastSnapSession) {
+      lastSnapSession = snapSession;
+      const sesV = session.views.slice();
+      if (!sameViewFields(lastSessionView, sesV)) {
+        lastSessionView = sesV;
+        cachedSession = {
+          staging: sesV.staging,
+          pcTree: sesV.pcTree,
+          activePcPath: sesV.activePcPath,
+          pcPages: sesV.pcPages as DotworkState['session']['pcPages'],
+          pcProjectIndex: sesV.pcProjectIndex,
+          previewRevision: sesV.previewRevision,
+          collaborators: sesV.collaborators as DotworkState['session']['collaborators'],
+          followingPeerId: sesV.followingPeerId,
+          followMode: sesV.followMode,
+          activeBeacon: sesV.activeBeacon,
+          attentionNudge: sesV.attentionNudge,
+          backStack: sesV.backStack as DotworkState['session']['backStack'],
+          mutedSteeringPeers: sesV.mutedSteeringPeers as DotworkState['session']['mutedSteeringPeers'],
+          liveAgentSteps: sesV.liveAgentSteps as DotworkState['session']['liveAgentSteps'],
+          activeSwarm: sesV.activeSwarm,
+          pendingArtboards: sesV.pendingArtboards as DotworkState['session']['pendingArtboards'],
+          filmstripFrames: sesV.filmstripFrames as DotworkState['session']['filmstripFrames'],
+          filmstripLoading: sesV.filmstripLoading,
+          doodleStrokes: sesV.doodleStrokes as DotworkState['session']['doodleStrokes'],
+          doodleMode: sesV.doodleMode,
+          doodleColor: sesV.doodleColor,
+          doodlesDimmed: sesV.doodlesDimmed,
+          synthesisProgress: sesV.synthesisProgress,
+          readCursorsByThread: sesV.readCursorsByThread as Record<string, Record<string, string>>,
+          recentEdits: sesV.recentEdits as DotworkState['session']['recentEdits'],
+        };
+        anyChanged = true;
+      }
+    }
+
+    if (snapNotes !== lastSnapNotes) {
+      lastSnapNotes = snapNotes;
+      const notesV = notes.views.slice();
+      if (!sameViewFields(lastNotesView, notesV)) {
+        lastNotesView = notesV;
+        cachedNotes = {
+          items: notesV.items as DotworkState['notes']['items'],
+          showCompleted: notesV.showCompleted,
+          attachments: notesV.attachments as DotworkState['notes']['attachments'],
+        };
+        anyChanged = true;
+      }
+    }
+
+    if (snapStage !== lastSnapStage) {
+      lastSnapStage = snapStage;
+      const stageV = stage.views.slice();
+      if (!sameViewFields(lastStageView, stageV)) {
+        lastStageView = stageV;
+        cachedStage = {
+          loading: stageV.loading,
+          progressText: stageV.progressText,
+          progressDetail: stageV.progressDetail,
+          progressValue: stageV.progressValue,
+          playing: stageV.playing,
+          timelinePlaying: stageV.timelinePlaying,
+          timelineTimeSeconds: stageV.timelineTimeSeconds,
+          timelineDirection: stageV.timelineDirection,
+          activeDockLens: stageV.activeDockLens,
+          autoKey: stageV.autoKey,
+          selectedTimelineItem: stageV.selectedTimelineItem,
+          fps: stageV.fps,
+          dotCount: stageV.dotCount,
+          sceneIndex: stageV.sceneIndex,
+          loadedBranchKey: stageV.loadedBranchKey,
+          baseBook: stageV.baseBook,
+          runtimePaintings: stageV.runtimePaintings,
+          entities: stageV.entities as DotworkState['stage']['entities'],
+          rects: stageV.rects as DotworkState['stage']['rects'],
+          nodeRects: stageV.nodeRects as DotworkState['stage']['nodeRects'],
+          instanceRects: stageV.instanceRects as DotworkState['stage']['instanceRects'],
+          colours: stageV.colours as DotworkState['stage']['colours'],
+          overridesByProject: stageV.overridesByProject as DotworkState['stage']['overridesByProject'],
+          renderBoardsByProject:
+            stageV.renderBoardsByProject as DotworkState['stage']['renderBoardsByProject'],
+          playtest: stageV.playtest,
+          renderInspectorSections:
+            stageV.renderInspectorSections as DotworkState['stage']['renderInspectorSections'],
+          runtimeLayers: stageV.runtimeLayers as DotworkState['stage']['runtimeLayers'],
+          lastCueFlash: stageV.lastCueFlash,
+          morphAlpha: stageV.morphAlpha,
+          rollMode: stageV.rollMode,
+          coreMLAvailable: stageV.coreMLAvailable,
+          cutoutBusy: stageV.cutoutBusy,
+          hasAuthoring: stageV.hasAuthoring,
+          canvases: stageV.canvases as DotworkState['stage']['canvases'],
+          activeCanvasId: stageV.activeCanvasId,
+          authoringCanUndo: stageV.authoringCanUndo,
+          authoringCanRedo: stageV.authoringCanRedo,
+          sessionHistory: stageV.sessionHistory as DotworkState['stage']['sessionHistory'],
+          sessionHistoryCursor: stageV.sessionHistoryCursor,
+          sessionCanUndo: stageV.sessionCanUndo,
+          sessionCanRedo: stageV.sessionCanRedo,
+          sessionSources: stageV.sessionSources as DotworkState['stage']['sessionSources'],
+          pcInterface: stageV.pcInterface,
+          pcInspectedNode: stageV.pcInspectedNode,
+          selectedStyleMixin: stageV.selectedStyleMixin
+            ? cachedStage?.selectedStyleMixin &&
+              cachedStage.selectedStyleMixin.file === stageV.selectedStyleMixin.file &&
+              cachedStage.selectedStyleMixin.name === stageV.selectedStyleMixin.name &&
+              cachedStage.selectedStyleMixin.activeVariant === stageV.selectedStyleMixin.activeVariant
+              ? cachedStage.selectedStyleMixin
+              : {
+                  file: stageV.selectedStyleMixin.file,
+                  name: stageV.selectedStyleMixin.name,
+                  activeVariant: stageV.selectedStyleMixin.activeVariant,
+                }
+            : null,
+          pcInspectedStyleMixin: stageV.pcInspectedStyleMixin,
+          computedByVirtId: stageV.computedByVirtId as DotworkState['stage']['computedByVirtId'],
+          computedSelectionRev: stageV.computedSelectionRev,
+          pcDiagnostics: stageV.pcDiagnostics as DotworkState['stage']['pcDiagnostics'],
+          activeDocVariants: stageV.activeDocVariants as DotworkState['stage']['activeDocVariants'],
+          previewViewportWidth: stageV.previewViewportWidth,
+          mountedArtifacts: stageV.mountedArtifacts as DotworkState['stage']['mountedArtifacts'],
+          liveControlOverrides:
+            stageV.liveControlOverrides as DotworkState['stage']['liveControlOverrides'],
+          liveControlSeq: stageV.liveControlSeq,
+          holdTransformRoute: stageV.holdTransformRoute,
+          pendingHoldTransforms:
+            stageV.pendingHoldTransforms as DotworkState['stage']['pendingHoldTransforms'],
+        };
+        anyChanged = true;
+      }
     }
 
     if (anyChanged || !cachedState) {
@@ -1719,7 +1775,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           });
         } else if (
           state.canvas.transform !== before.canvas.transform &&
-          state.session.collaborators.length > 0
+          state.session.collaborators.length > 0 &&
+          session.views.ui().presenceState === 'idle'
         ) {
           session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 450 });
         }

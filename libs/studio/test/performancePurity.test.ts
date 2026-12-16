@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createFakeClock } from '../src/machines/testing.ts';
 import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
 import type { BookDocument, NodeRect, RenderedEntity } from '@dotwork/particle-host/protocol';
@@ -558,5 +559,117 @@ describe('Studio functional purity, structural sharing & memoization', () => {
     const locked = selectLockedParamSet(machine.getState());
     assert.equal(locked instanceof Set, true);
     assert.equal(locked.size, 0);
+  });
+
+  it('assembleState skips untouched context views and returns cached state on repeated reads', () => {
+    const { machine } = makeStudioMachine();
+    const s0 = machine.getState();
+    // Repeated reads with zero state transitions return the exact cached root reference
+    for (let i = 0; i < 200; i += 1) {
+      assert.equal(machine.getState(), s0);
+    }
+
+    // Zoom tick only mutates `canvas`; every other slice keeps exact === identity
+    machine.actions.panCanvas({
+      delta: { x: 0, y: 0 },
+      mousePosition: { x: 500, y: 300 },
+      metaKey: false,
+      ctrlKey: true,
+      zoomFactor: 1.05,
+    });
+    const s1 = machine.getState();
+    assert.notEqual(s1, s0);
+    assert.notEqual(s1.canvas, s0.canvas);
+    assert.notEqual(s1.canvas.transform, s0.canvas.transform);
+    assert.equal(s1.workspace, s0.workspace);
+    assert.equal(s1.stage, s0.stage);
+    assert.equal(s1.selection, s0.selection);
+    assert.equal(s1.notes, s0.notes);
+    assert.equal(s1.sources, s0.sources);
+    assert.equal(s1.designer, s0.designer);
+    assert.equal(s1.store, s0.store);
+    assert.equal(s1.modals, s0.modals);
+    assert.equal(s1.pipeline, s0.pipeline);
+    assert.equal(s1.session, s0.session);
+    assert.equal(machine.getState(), s1);
+  });
+
+  it('continuous zoom with connected collaborators arms presenceSync once instead of storming per tick', async () => {
+    const clock = createFakeClock();
+    let presenceCalls = 0;
+    let lastSyncedZoom = 0;
+    const stubClient = {
+      syncContext: async (focus: Record<string, unknown>) => {
+        presenceCalls += 1;
+        lastSyncedZoom = Number((focus.viewport as { zoom?: number } | undefined)?.zoom ?? 0);
+      },
+    } as unknown as NonNullable<Parameters<typeof createStudioRuntime>[0]>['sessionClient'];
+
+    const machine = createStudioRuntime({
+      clock,
+      autoStartHostEffects: false,
+      sessionClient: stubClient,
+      buildFocusContext: (st) => ({
+        lockedParams: [],
+        layers: [],
+        controls: [],
+        viewport: {
+          x: st.canvas.transform.x,
+          y: st.canvas.transform.y,
+          zoom: st.canvas.transform.z,
+          width: st.canvas.size.width,
+          height: st.canvas.size.height,
+        },
+      }),
+    });
+    machine.actions.appOpened({ projectId: PROJECT.id, projects: [PROJECT] });
+    machine.actions.resizeCanvas({ size: { width: 1000, height: 600 } });
+    machine.contexts.session.in.collaboratorsUpdated({
+      collaborators: [
+        {
+          id: 'peer-1',
+          principalId: 'peer-1',
+          name: 'Remote Peer',
+          kind: 'human',
+          updatedAtMs: 1733911200000,
+        },
+      ],
+    });
+    assert.equal(machine.contexts.session.views.ui().presenceState, 'idle');
+
+    // First zoom tick schedules the 450ms presence sync
+    machine.actions.panCanvas({
+      delta: { x: 0, y: 0 },
+      mousePosition: { x: 500, y: 300 },
+      metaKey: false,
+      ctrlKey: true,
+      zoomFactor: 1.03,
+    });
+    assert.equal(machine.contexts.session.views.ui().presenceState, 'scheduled');
+    const scheduledSnap = machine.contexts.session.getSnapshot();
+
+    // Subsequent 59 zoom ticks while scheduled must NOT touch the session context at all
+    for (let i = 0; i < 59; i += 1) {
+      machine.actions.panCanvas({
+        delta: { x: 0, y: 0 },
+        mousePosition: { x: 500, y: 300 },
+        metaKey: false,
+        ctrlKey: true,
+        zoomFactor: 1.03,
+      });
+      assert.equal(
+        machine.contexts.session.getSnapshot(),
+        scheduledSnap,
+        `zoom tick ${i + 2} should not re-dispatch presenceSyncScheduled`,
+      );
+    }
+
+    // Advancing 450ms flushes presence once with the latest zoom and returns to idle
+    clock.advance(450);
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(presenceCalls, 1);
+    assert.equal(lastSyncedZoom, machine.getState().canvas.transform.z);
+    assert.equal(machine.contexts.session.views.ui().presenceState, 'idle');
+    machine.dispose();
   });
 });

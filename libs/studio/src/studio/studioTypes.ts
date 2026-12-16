@@ -69,7 +69,7 @@ export interface DotworkStudioProps {
   /** Optional custom fetch implementation. */
   fetchImpl?: typeof globalThis.fetch;
   /** Optional additional target engine plugins (e.g. custom WebGL/Canvas/Game engines). */
-  enginePlugins?: RenderEnginePlugin[];
+  enginePlugins?: readonly RenderEnginePlugin[];
   /** Optional list of target rendering engines to show in the left sidebar Engine dropdown. */
   engines?: Array<{ id: string; label: string }>;
   /** Currently active target engine ID for the left sidebar Engine dropdown. */
