@@ -5,6 +5,7 @@
 //
 // Usage:
 //   node scripts/machine-build.mjs          # sync runtime + build all targets + closed-world check
+//   node scripts/machine-build.mjs --ensure # sync runtime + build only when outputs are missing or stale
 //   node scripts/machine-build.mjs --check  # closed-world check only
 //   node scripts/machine-build.mjs --dev    # watch studio `.machine` + contexts/
 
@@ -35,7 +36,14 @@ const TS_TARGETS = [
   },
 ];
 
-export function findSiblingTinkertankV0(root = ROOT) {
+export function findSiblingTinkertankV0(root = ROOT, env = process.env) {
+  if (env.TINKERTANK_DIR) {
+    const explicit = resolve(env.TINKERTANK_DIR);
+    const v0 = existsSync(join(explicit, 'Cargo.toml'))
+      ? explicit
+      : join(explicit, 'state-machine-language/v0');
+    if (existsSync(join(v0, 'Cargo.toml'))) return v0;
+  }
   let dir = root;
   for (let i = 0; i < 6; i++) {
     const candidate = resolve(dir, '..', TINKERTANK_V0_REL);
@@ -64,7 +72,7 @@ function newestMtimeMs(dir) {
 }
 
 export function resolveMachineBinary(root = ROOT, env = process.env) {
-  const v0Dir = findSiblingTinkertankV0(root);
+  const v0Dir = findSiblingTinkertankV0(root, env);
   if (env.MACHINE_BIN_DIR) {
     const p = resolve(env.MACHINE_BIN_DIR, BIN_NAME);
     return { bin: p, v0Dir, exists: existsSync(p) };
@@ -115,8 +123,60 @@ function runSync(bin, args) {
   if (res.status !== 0) process.exit(res.status ?? 1);
 }
 
+function mtimeMs(p) {
+  try {
+    return statSync(p).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function targetFresh(target, files, v0Dir) {
+  const inputs = [...files];
+  const outputs = [];
+  if (target.syncRuntime && target.runtimeDir) {
+    outputs.push(
+      join(target.runtimeDir, 'runtime.ts'),
+      join(target.runtimeDir, 'react.ts'),
+      join(target.runtimeDir, 'testing.ts'),
+    );
+    if (v0Dir) {
+      inputs.push(
+        join(v0Dir, 'runtime/index.ts'),
+        join(v0Dir, 'runtime/react.ts'),
+        join(v0Dir, 'runtime/testing.ts'),
+      );
+    }
+  }
+  for (const spec of files) {
+    const name = spec.split(/[/\\]/).pop() ?? '';
+    if (name === 'workspace.machine') continue;
+    const stem = name.replace(/\.machine$/, '');
+    outputs.push(join(target.outDir, `${stem}.gen.ts`));
+  }
+  let newestInput = 0;
+  for (const inp of inputs) {
+    const t = mtimeMs(inp);
+    if (t > newestInput) newestInput = t;
+  }
+  for (const out of outputs) {
+    const t = mtimeMs(out);
+    if (t === 0 || t < newestInput) return false;
+  }
+  return true;
+}
+
 function main() {
   const mode = process.argv[2] ?? '--build';
+  if (mode === '--ensure') {
+    const v0Dir = findSiblingTinkertankV0(ROOT);
+    const stale = TS_TARGETS.filter((t) => {
+      const files = listMachineFiles(t.machinesDir);
+      return files.length > 0 && !targetFresh(t, files, v0Dir);
+    });
+    if (stale.length === 0) return;
+  }
+
   const { bin, v0Dir, exists } = resolveMachineBinary();
   if (!exists && !process.env.MACHINE_BIN_DIR) {
     console.error('[machine-build] Could not locate `machine` binary in sibling tinkertank/state-machine-language/v0');
