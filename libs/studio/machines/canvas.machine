@@ -95,37 +95,26 @@ context canvas (layer: core, kernels: [canvasKernel]) {
       activeFrameId: string? = null
     }
 
+    on projectOpened set { x: 0, y: 0, z: 1, frames: [], activeFrameId: null }
+    on homePressed set { frames: [], activeFrameId: null }
+    on canvasPanned
+    on canvasZoomStepped
+    on canvasZoomReset
+    on canvasCenterBox
+    on transformSet
+    on targetFocused
+    on fitFulfilled
+    on framesSynced
+    on frameSelected
+    on frameMoved
+
     states initial unmeasured {
       unmeasured {
-        on projectOpened
-        on homePressed
         on canvasResized -> measured | stay
-        on canvasPanned
-        on canvasZoomStepped
-        on canvasZoomReset
-        on canvasCenterBox
-        on transformSet
-        on targetFocused
-        on fitFulfilled
-        on framesSynced
-        on frameSelected
-        on frameMoved
       }
 
       measured {
-        on projectOpened
-        on homePressed
         on canvasResized
-        on canvasPanned
-        on canvasZoomStepped
-        on canvasZoomReset
-        on canvasCenterBox
-        on transformSet
-        on targetFocused
-        on fitFulfilled
-        on framesSynced
-        on frameSelected
-        on frameMoved
       }
     }
 
@@ -135,36 +124,24 @@ context canvas (layer: core, kernels: [canvasKernel]) {
   machine fit {
     states initial pendingAll {
       idle {
-        on projectOpened -> pendingAll
-        on fitAllArmed -> pendingAll
-        on fitTargetArmed -> pendingTarget
+        on projectOpened | fitAllArmed -> pendingAll
+        on fitTargetArmed -> pendingTarget(targetId, fitZoom)
       }
 
       pendingAll {
-        on projectOpened
-        on homePressed -> idle
+        on projectOpened -> stay
+        on homePressed | fitCleared | canvasPanned | canvasZoomStepped | canvasZoomReset | canvasCenterBox -> idle
         on canvasResized -> idle | stay
         on fitFulfilled -> idle | stay
-        on fitCleared -> idle
-        on canvasPanned -> idle
-        on canvasZoomStepped -> idle
-        on canvasZoomReset -> idle
-        on canvasCenterBox -> idle
-        on fitTargetArmed -> pendingTarget
+        on fitTargetArmed -> pendingTarget(targetId, fitZoom)
       }
 
       pendingTarget(targetId: string = "", fitZoom: bool = true) {
-        on projectOpened -> pendingAll
-        on homePressed -> idle
+        on projectOpened | fitAllArmed -> pendingAll
+        on homePressed | fitCleared | canvasPanned | canvasZoomStepped | canvasZoomReset | canvasCenterBox -> idle
         on canvasResized -> idle | stay
         on fitFulfilled -> idle | stay
-        on fitCleared -> idle
-        on canvasPanned -> idle
-        on canvasZoomStepped -> idle
-        on canvasZoomReset -> idle
-        on canvasCenterBox -> idle
-        on fitAllArmed -> pendingAll
-        on fitTargetArmed -> pendingTarget
+        on fitTargetArmed -> pendingTarget(targetId, fitZoom)
       }
     }
 
@@ -179,9 +156,7 @@ context canvas (layer: core, kernels: [canvasKernel]) {
 
       placing {
         on commentModeToggled -> off | stay
-        on commentModeExited -> off
-        on projectOpened -> off
-        on homePressed -> off
+        on commentModeExited | projectOpened | homePressed -> off
       }
     }
 

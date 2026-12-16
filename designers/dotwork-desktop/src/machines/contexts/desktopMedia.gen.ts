@@ -325,8 +325,7 @@ export const DesktopMediaSpec: RuntimeSpec = {
             { events: ['dropActionExecuted'], targets: ['runningPipeline'], emitPubs: [], autoBind: { target: 'runningPipeline', args: ["sessionId", "label", "stages", "tab", "action"] } },
             { events: ['dropActionDismissed'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['pendingMediaClosed'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-            { events: ['clearPendingSources.ok'], targets: [], emitPubs: [] },
-            { events: ['clearPendingSources.fail'], targets: [], emitPubs: [] },
+            { events: ['clearPendingSources.ok', 'clearPendingSources.fail'], targets: [], emitPubs: [], set: [{ field: 'pendingClearEndpoint', target: 'data', kind: 'lit', value: () => (null) }] },
           ],
         },
         'idle.ready': {
@@ -457,7 +456,7 @@ export const DesktopMediaSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:180s', delay: { kind: 'fixed', ms: 180000 }, targets: ['confirmingStyle'], autoBind: { target: 'confirmingStyle', args: ["pending"] } }],
           transitions: [
-            { events: ['synthesisStream.progress'], targets: [], emitPubs: [] },
+            { events: ['synthesisStream.progress'], targets: [], emitPubs: [], set: [{ field: 'progress', target: 'state', kind: 'ev', source: 'state' }] },
             { events: ['applyStyle.ok'], targets: ['settling'], emitPubs: [{ target: 'settling', fact: 'tabReady', args: ["updated", "sessionId", "setChatTab", "bumpDrawer"] }], autoBind: { target: 'settling', args: ["pending", "progress", "notice"] } },
             { events: ['applyStyle.fail'], targets: ['confirmingStyle'], emitPubs: [{ target: 'confirmingStyle', fact: 'errorEmitted', args: ["msg"] }], autoBind: { target: 'confirmingStyle', args: ["pending"] } },
           ],
@@ -578,8 +577,8 @@ export interface DesktopMediaPureContract {
       readonly 'dropActionExecuted'?: (state: DesktopMediaPipelineIdleState, ev: { readonly type: 'dropActionExecuted'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string; readonly action: DropActionSpec; readonly label: string; readonly stages: ReadonlyArray<string> }, next: { readonly runningPipeline: (fields: { readonly sessionId: string; readonly label: string; readonly stages: ReadonlyArray<string>; readonly tab: OpenedTab; readonly action: DropActionSpec; readonly activeIdx?: number }) => DesktopMediaPipelineGoRunningPipeline }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoRunningPipeline;
       readonly 'dropActionDismissed'?: (state: DesktopMediaPipelineIdleState, ev: { readonly type: 'dropActionDismissed'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopMediaStay }, data: DesktopMediaPipelineData) => DesktopMediaStay;
       readonly 'pendingMediaClosed'?: (state: DesktopMediaPipelineIdleState, ev: { readonly type: 'pendingMediaClosed'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopMediaStay }, data: DesktopMediaPipelineData) => DesktopMediaStay;
-      readonly 'clearPendingSources.ok': (state: DesktopMediaPipelineIdleState, ev: { readonly type: 'clearPendingSources.ok'; readonly $id: string; readonly $at: number }, data: DesktopMediaPipelineData) => void;
-      readonly 'clearPendingSources.fail': (state: DesktopMediaPipelineIdleState, ev: { readonly type: 'clearPendingSources.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopMediaPipelineData) => void;
+      readonly 'clearPendingSources.ok'?: (state: DesktopMediaPipelineIdleState, ev: { readonly type: 'clearPendingSources.ok'; readonly $id: string; readonly $at: number }, data: DesktopMediaPipelineData) => void;
+      readonly 'clearPendingSources.fail'?: (state: DesktopMediaPipelineIdleState, ev: { readonly type: 'clearPendingSources.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopMediaPipelineData) => void;
     };
     readonly 'ingesting': {
       readonly 'after:60s'?: (state: DesktopMediaPipelineIngestingState, ev: { readonly type: 'after:60s'; readonly $id: string; readonly $at: number }, next: { readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleReady;
@@ -590,9 +589,9 @@ export interface DesktopMediaPureContract {
       readonly 'pendingStyleApplyRequested': (state: DesktopMediaPipelineConfirmingStyleState, ev: { readonly type: 'pendingStyleApplyRequested'; readonly $id: string; readonly $at: number; readonly styleId: string; readonly artDirection: (string | null) }, next: { readonly synthesizing: (fields: { readonly pending: CreatedFromMediaReply; readonly endpoint: string; readonly styleId: string; readonly styleLabel: string; readonly artDirection: (string | null); readonly expectedTarget: (string | null); readonly progress: SynthesisProgressState }) => DesktopMediaPipelineGoSynthesizing }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoSynthesizing;
       readonly 'pendingMediaClosed': (state: DesktopMediaPipelineConfirmingStyleState, ev: { readonly type: 'pendingMediaClosed'; readonly $id: string; readonly $at: number }, next: { readonly 'idle.tabBlanked': (fields: { readonly opened: OpenedTab; readonly sessionId: string }) => DesktopMediaPipelineGoIdleTabBlanked; readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleTabBlanked | DesktopMediaPipelineGoIdleReady;
     };
-    readonly 'synthesizing': {
+    readonly 'synthesizing'?: {
       readonly 'after:180s'?: (state: DesktopMediaPipelineSynthesizingState, ev: { readonly type: 'after:180s'; readonly $id: string; readonly $at: number }, next: { readonly confirmingStyle: (fields: { readonly pending: CreatedFromMediaReply }) => DesktopMediaPipelineGoConfirmingStyle }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoConfirmingStyle;
-      readonly 'synthesisStream.progress': (state: DesktopMediaPipelineSynthesizingState, ev: { readonly type: 'synthesisStream.progress'; readonly $id: string; readonly $at: number; readonly key: string; readonly state: SynthesisProgressState }, data: DesktopMediaPipelineData) => void;
+      readonly 'synthesisStream.progress'?: (state: DesktopMediaPipelineSynthesizingState, ev: { readonly type: 'synthesisStream.progress'; readonly $id: string; readonly $at: number; readonly key: string; readonly state: SynthesisProgressState }, data: DesktopMediaPipelineData) => void;
       readonly 'applyStyle.ok'?: (state: DesktopMediaPipelineSynthesizingState, ev: { readonly type: 'applyStyle.ok'; readonly $id: string; readonly $at: number; readonly updated: OpenedTab; readonly sessionId: string; readonly setChatTab: boolean; readonly bumpDrawer: boolean; readonly notice: string }, next: { readonly settling: (fields: { readonly pending: CreatedFromMediaReply; readonly progress: SynthesisProgressState; readonly notice: string }) => DesktopMediaPipelineGoSettling }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoSettling;
       readonly 'applyStyle.fail'?: (state: DesktopMediaPipelineSynthesizingState, ev: { readonly type: 'applyStyle.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly confirmingStyle: (fields: { readonly pending: CreatedFromMediaReply }) => DesktopMediaPipelineGoConfirmingStyle }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoConfirmingStyle;
     };

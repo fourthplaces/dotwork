@@ -223,8 +223,8 @@ export const PipelineSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['stageSelected'], targets: [], emitPubs: [] },
-            { events: ['resetToCanvas'], targets: [], emitPubs: [] },
+            { events: ['stageSelected'], targets: [], emitPubs: [], set: [{ field: 'activeStage', target: 'data', kind: 'ev', source: 'stage' }] },
+            { events: ['resetToCanvas'], targets: [], emitPubs: [], set: [{ field: 'activeStage', target: 'data', kind: 'lit', value: () => ("canvas") }] },
             { events: ['layerRenderModeChanged'], targets: [], emitPubs: [] },
           ],
         },
@@ -271,7 +271,7 @@ export const PipelineSpec: RuntimeSpec = {
           timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['loaded'], autoBind: { target: 'loaded', args: [] } }],
           transitions: [
             { events: ['loadInitial.ok'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] } },
-            { events: ['loadInitial.fail'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] } },
+            { events: ['loadInitial.fail'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
           ],
         },
         'loaded': {
@@ -304,6 +304,7 @@ export const PipelineSpec: RuntimeSpec = {
         lastError: null,
       }),
       rootTransitions: [
+        { events: ['playbookLayerSaved'], targets: ['saving'], emitPubs: [], autoBind: { target: 'saving', args: ["layerId"] }, set: [{ field: 'pendingProjectTitle', target: 'data', kind: 'ev', source: 'projectTitle' }, { field: 'pendingLayerId', target: 'data', kind: 'ev', source: 'layerId' }, { field: 'pendingEntry', target: 'data', kind: 'ev', source: 'entry' }, { field: 'lastError', target: 'data', kind: 'lit', value: () => (null) }] },
       ],
       states: {
         'idle': {
@@ -318,7 +319,6 @@ export const PipelineSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['playbookLayerSaved'], targets: ['saving'], emitPubs: [], autoBind: { target: 'saving', args: [] } },
           ],
         },
         'saving': {
@@ -332,11 +332,10 @@ export const PipelineSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'lit', value: () => ("Timed out saving Playbook entry.") }] }],
           transitions: [
-            { events: ['playbookLayerSaved'], targets: ['saving'], emitPubs: [], autoBind: { target: 'saving', args: [] } },
             { events: ['savePlaybook.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['savePlaybook.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['savePlaybook.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
           ],
         },
       },
@@ -367,7 +366,7 @@ export const PipelineSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['rechoreographRequested'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] } },
+            { events: ['rechoreographRequested'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] }, set: [{ field: 'pendingCacheKey', target: 'data', kind: 'ev', source: 'cacheKey' }, { field: 'pendingLabel', target: 'data', kind: 'ev', source: 'label' }, { field: 'lastError', target: 'data', kind: 'lit', value: () => (null) }] },
           ],
         },
         'running': {
@@ -380,10 +379,10 @@ export const PipelineSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'lit', value: () => ("Timed out re-directing layers.") }] }],
           transitions: [
             { events: ['runRechoreograph.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['runRechoreograph.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['runRechoreograph.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
           ],
         },
       },
@@ -424,8 +423,8 @@ export const PipelineSpec: RuntimeSpec = {
 export interface PipelinePureContract {
   readonly navigation: {
     readonly 'ready': {
-      readonly 'stageSelected': (state: PipelineNavigationReadyState, ev: { readonly type: 'stageSelected'; readonly $id: string; readonly $at: number; readonly stage: 'doodle' | 'study' | 'layers' | 'canvas' }, data: PipelineNavigationData) => void;
-      readonly 'resetToCanvas': (state: PipelineNavigationReadyState, ev: { readonly type: 'resetToCanvas'; readonly $id: string; readonly $at: number }, data: PipelineNavigationData) => void;
+      readonly 'stageSelected'?: (state: PipelineNavigationReadyState, ev: { readonly type: 'stageSelected'; readonly $id: string; readonly $at: number; readonly stage: 'doodle' | 'study' | 'layers' | 'canvas' }, data: PipelineNavigationData) => void;
+      readonly 'resetToCanvas'?: (state: PipelineNavigationReadyState, ev: { readonly type: 'resetToCanvas'; readonly $id: string; readonly $at: number }, data: PipelineNavigationData) => void;
       readonly 'layerRenderModeChanged': (state: PipelineNavigationReadyState, ev: { readonly type: 'layerRenderModeChanged'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly branchId: string; readonly layerId: string; readonly mode: 'plane' | 'particles' }, data: PipelineNavigationData) => void;
     };
     readonly properties: {
@@ -449,12 +448,11 @@ export interface PipelinePureContract {
     };
   };
   readonly playbookSave: {
-    readonly 'idle'?: {
-      readonly 'playbookLayerSaved'?: (state: PipelinePlaybookSaveIdleState, ev: { readonly type: 'playbookLayerSaved'; readonly $id: string; readonly $at: number; readonly projectTitle: string; readonly layerId: string; readonly entry: PlaybookEntry }, next: { readonly saving: (fields?: { readonly layerId?: string }) => PipelinePlaybookSaveGoSaving }, data: PipelinePlaybookSaveData) => PipelinePlaybookSaveGoSaving;
+    readonly root?: {
+      readonly 'playbookLayerSaved'?: (state: PipelinePlaybookSaveState, ev: { readonly type: 'playbookLayerSaved'; readonly $id: string; readonly $at: number; readonly projectTitle: string; readonly layerId: string; readonly entry: PlaybookEntry }, next: { readonly saving: (fields?: { readonly layerId?: string }) => PipelinePlaybookSaveGoSaving }, data: PipelinePlaybookSaveData) => PipelinePlaybookSaveGoSaving;
     };
     readonly 'saving'?: {
       readonly 'after:15s'?: (state: PipelinePlaybookSaveSavingState, ev: { readonly type: 'after:15s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => PipelinePlaybookSaveGoIdle }, data: PipelinePlaybookSaveData) => PipelinePlaybookSaveGoIdle;
-      readonly 'playbookLayerSaved'?: (state: PipelinePlaybookSaveSavingState, ev: { readonly type: 'playbookLayerSaved'; readonly $id: string; readonly $at: number; readonly projectTitle: string; readonly layerId: string; readonly entry: PlaybookEntry }, next: { readonly saving: (fields?: { readonly layerId?: string }) => PipelinePlaybookSaveGoSaving }, data: PipelinePlaybookSaveData) => PipelinePlaybookSaveGoSaving;
       readonly 'savePlaybook.ok'?: (state: PipelinePlaybookSaveSavingState, ev: { readonly type: 'savePlaybook.ok'; readonly $id: string; readonly $at: number; readonly entries: ReadonlyArray<PlaybookEntry> }, next: { readonly idle: (fields?: Record<string, never>) => PipelinePlaybookSaveGoIdle }, data: PipelinePlaybookSaveData) => PipelinePlaybookSaveGoIdle;
       readonly 'savePlaybook.fail'?: (state: PipelinePlaybookSaveSavingState, ev: { readonly type: 'savePlaybook.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly idle: (fields?: Record<string, never>) => PipelinePlaybookSaveGoIdle }, data: PipelinePlaybookSaveData) => PipelinePlaybookSaveGoIdle;
     };

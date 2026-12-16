@@ -100,19 +100,40 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     states initial unknown {
       unknown {
         on appOpened -> loading
-        on statusObserved -> loaded
+        on statusObserved -> loaded set {
+          ready: ev.ready,
+          provider: ev.provider,
+          model: ev.model,
+          fastModel: ev.fastModel,
+          availableModels: ev.availableModels,
+        }
       }
 
       loading {
-        after 10s -> loaded
-        on statusObserved -> loaded
-        on fetchStatus.ok -> loaded
-        on fetchStatus.fail -> loaded
+        after 10s -> loaded set { ready: false }
+        on statusObserved | fetchStatus.ok -> loaded set {
+          ready: ev.ready,
+          provider: ev.provider,
+          model: ev.model,
+          fastModel: ev.fastModel,
+          availableModels: ev.availableModels,
+        }
+        on fetchStatus.fail -> loaded set {
+          ready: false,
+          provider: null,
+          model: null,
+        }
       }
 
       loaded {
         on appOpened -> stay
-        on statusObserved -> stay
+        on statusObserved -> stay set {
+          ready: ev.ready,
+          provider: ev.provider,
+          model: ev.model,
+          fastModel: ev.fastModel,
+          availableModels: ev.availableModels,
+        }
       }
     }
 
@@ -136,25 +157,20 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
       lastError: string? = null
     }
 
-    on cancelTurn.ok
-    on cancelTurn.fail
-    on cancelWorker.ok
-    on cancelWorker.fail
-    on steerTurn.ok
-    on steerTurn.fail
+    on cancelTurn.ok | cancelTurn.fail | cancelWorker.ok | cancelWorker.fail | steerTurn.ok | steerTurn.fail -> stay
+    on turnRequested -> capturingFrames | stay
+    on queueDrained -> capturingFrames | stay
+    on messageQueued
+    on queuedMessageRemoved
+    on runSettingsChanged set { runSettings: ev.runSettings }
+    on runSettingsPatched
+    on responderModeChanged set { responderMode: ev.mode }
+    on escalationsLoaded set { escalations: ev.items }
+    on escalationSaved
 
     states initial idle {
       idle {
-        on turnRequested -> capturingFrames | stay
-        on messageQueued
-        on queuedMessageRemoved
         on queuedMessageSteered -> capturingFrames | stay
-        on queueDrained -> capturingFrames | stay
-        on runSettingsChanged
-        on runSettingsPatched
-        on responderModeChanged
-        on escalationsLoaded
-        on escalationSaved
       }
 
       capturingFrames(
@@ -164,22 +180,13 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
         pinId: string? = null,
         phase: "drafting" | "watching" | "refining" = "drafting",
       ) {
-        after 4s -> running
-        on captureFrames.ok -> running
-        on captureFrames.fail -> running
+        after 4s -> running(callId, projectId, targetEntityId, pinId, phase) set { activeFrames: [] }
+        on captureFrames.ok -> running(callId, projectId, targetEntityId, pinId, phase) set { activeFrames: ev.frames }
+        on captureFrames.fail -> running(callId, projectId, targetEntityId, pinId, phase) set { activeFrames: [] }
         on phaseObserved
         on turnSettled -> idle | stay
         on turnCancelled -> idle
-        on turnRequested -> capturingFrames | stay
-        on messageQueued
-        on queuedMessageRemoved
         on queuedMessageSteered -> stay
-        on queueDrained -> capturingFrames | stay
-        on runSettingsChanged
-        on runSettingsPatched
-        on responderModeChanged
-        on escalationsLoaded
-        on escalationSaved
       }
 
       running(
@@ -189,24 +196,15 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
         pinId: string? = null,
         phase: "drafting" | "watching" | "refining" = "drafting",
       ) {
-        after 180s -> idle
-        on executeTurn.phaseChanged
-        on executeTurn.patchProposed
+        after 180s -> idle set { lastError: "Designer request timed out." }
+        on executeTurn.phaseChanged set { phase: ev.phase }
+        on executeTurn.patchProposed -> stay
         on executeTurn.ok -> capturingFrames | idle
         on executeTurn.fail -> capturingFrames | idle
         on phaseObserved
         on turnSettled -> idle | stay
         on turnCancelled -> idle
-        on turnRequested -> capturingFrames | stay
-        on messageQueued
-        on queuedMessageRemoved
         on queuedMessageSteered -> stay
-        on queueDrained -> capturingFrames | stay
-        on runSettingsChanged
-        on runSettingsPatched
-        on responderModeChanged
-        on escalationsLoaded
-        on escalationSaved
       }
     }
 

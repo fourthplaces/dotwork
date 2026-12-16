@@ -211,6 +211,11 @@ export const SelectionSpec: RuntimeSpec = {
         draftPin: null,
       }),
       rootTransitions: [
+        { events: ['entityHovered'], targets: [], emitPubs: [] },
+        { events: ['componentScopeViewModeChanged'], targets: [], emitPubs: [] },
+        { events: ['componentVariantToggled'], targets: [], emitPubs: [] },
+        { events: ['componentVariantsReset'], targets: [], emitPubs: [] },
+        { events: ['pinClosed'], targets: [], emitPubs: [], set: [{ field: 'pinId', target: 'data', kind: 'lit', value: () => (null) }] },
       ],
       states: {
         'empty': {
@@ -231,12 +236,8 @@ export const SelectionSpec: RuntimeSpec = {
             { events: ['canvasSelected'], targets: ['selected', 'stay'], emitPubs: [] },
             { events: ['selectionReset'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['activePathReset'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-            { events: ['entityHovered'], targets: [], emitPubs: [] },
             { events: ['scopePushed'], targets: ['selected', 'stay'], emitPubs: [] },
             { events: ['componentScopeEntered'], targets: ['selected', 'stay'], emitPubs: [] },
-            { events: ['componentScopeViewModeChanged'], targets: [], emitPubs: [] },
-            { events: ['componentVariantToggled'], targets: [], emitPubs: [] },
-            { events: ['componentVariantsReset'], targets: [], emitPubs: [] },
             { events: ['scopePopped'], targets: ['selected', 'stay'], emitPubs: [] },
             { events: ['scopeReset'], targets: ['selected', 'stay'], emitPubs: [] },
             { events: ['scopeRemapped'], targets: ['selected', 'stay'], emitPubs: [] },
@@ -252,7 +253,6 @@ export const SelectionSpec: RuntimeSpec = {
             { events: ['pinSelected'], targets: ['selected', 'stay'], emitPubs: [] },
             { events: ['pinDraftStarted'], targets: ['selected', 'stay'], emitPubs: [] },
             { events: ['pinDraftDismissed'], targets: ['selected', 'stay'], emitPubs: [] },
-            { events: ['pinClosed'], targets: [], emitPubs: [] },
             { events: ['componentLiveInstanceClicked'], targets: ['selected', 'stay'], emitPubs: [] },
             { events: ['targetFocusedSelected'], targets: ['selected', 'stay'], emitPubs: [] },
             { events: ['unwindRequested'], targets: ['selected', 'stay'], emitPubs: [] },
@@ -276,12 +276,8 @@ export const SelectionSpec: RuntimeSpec = {
             { events: ['canvasSelected'], targets: ['selected', 'empty'], emitPubs: [] },
             { events: ['selectionReset'], targets: ['empty'], emitPubs: [], autoBind: { target: 'empty', args: [] } },
             { events: ['activePathReset'], targets: ['empty'], emitPubs: [], autoBind: { target: 'empty', args: [] } },
-            { events: ['entityHovered'], targets: [], emitPubs: [] },
             { events: ['scopePushed'], targets: ['selected', 'empty'], emitPubs: [] },
             { events: ['componentScopeEntered'], targets: ['selected', 'empty'], emitPubs: [] },
-            { events: ['componentScopeViewModeChanged'], targets: [], emitPubs: [] },
-            { events: ['componentVariantToggled'], targets: [], emitPubs: [] },
-            { events: ['componentVariantsReset'], targets: [], emitPubs: [] },
             { events: ['scopePopped'], targets: ['selected', 'empty'], emitPubs: [] },
             { events: ['scopeReset'], targets: ['selected', 'empty'], emitPubs: [] },
             { events: ['scopeRemapped'], targets: ['selected', 'empty'], emitPubs: [] },
@@ -297,7 +293,6 @@ export const SelectionSpec: RuntimeSpec = {
             { events: ['pinSelected'], targets: ['selected', 'empty'], emitPubs: [] },
             { events: ['pinDraftStarted'], targets: ['selected', 'empty'], emitPubs: [] },
             { events: ['pinDraftDismissed'], targets: ['selected', 'empty'], emitPubs: [] },
-            { events: ['pinClosed'], targets: [], emitPubs: [] },
             { events: ['componentLiveInstanceClicked'], targets: ['selected', 'empty'], emitPubs: [] },
             { events: ['targetFocusedSelected'], targets: ['selected', 'empty'], emitPubs: [] },
             { events: ['unwindRequested'], targets: ['selected', 'empty'], emitPubs: [] },
@@ -342,11 +337,7 @@ export const SelectionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['marqueeCommitted'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['marqueeCancelled'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['selectionReset'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['activePathReset'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['unwindRequested'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['marqueeCommitted', 'marqueeCancelled', 'selectionReset', 'activePathReset', 'unwindRequested'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
           ],
         },
       },
@@ -388,12 +379,8 @@ export const SelectionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['pinDraftStarted'], targets: [], emitPubs: [] },
-            { events: ['pinDraftDismissed'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['pinSelected'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['selectionReset'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['activePathReset'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['unwindRequested'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['pinDraftStarted'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
+            { events: ['pinDraftDismissed', 'pinSelected', 'selectionReset', 'activePathReset', 'unwindRequested'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
           ],
         },
       },
@@ -452,6 +439,13 @@ export const SelectionSpec: RuntimeSpec = {
 
 export interface SelectionPureContract<TKernels extends SelectionKernels = SelectionKernels> {
   readonly pick: {
+    readonly root: {
+      readonly 'entityHovered': (state: SelectionPickState, ev: { readonly type: 'entityHovered'; readonly $id: string; readonly $at: number; readonly entityId: (string | null) }, data: SelectionPickData, kernels: TKernels) => void;
+      readonly 'componentScopeViewModeChanged': (state: SelectionPickState, ev: { readonly type: 'componentScopeViewModeChanged'; readonly $id: string; readonly $at: number; readonly viewMode: 'context' | 'isolated' }, data: SelectionPickData, kernels: TKernels) => void;
+      readonly 'componentVariantToggled': (state: SelectionPickState, ev: { readonly type: 'componentVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string; readonly exclusiveGroupStates: (ReadonlyArray<string> | null); readonly stack: boolean }, data: SelectionPickData, kernels: TKernels) => void;
+      readonly 'componentVariantsReset': (state: SelectionPickState, ev: { readonly type: 'componentVariantsReset'; readonly $id: string; readonly $at: number }, data: SelectionPickData, kernels: TKernels) => void;
+      readonly 'pinClosed'?: (state: SelectionPickState, ev: { readonly type: 'pinClosed'; readonly $id: string; readonly $at: number }, data: SelectionPickData, kernels: TKernels) => void;
+    };
     readonly 'empty': {
       readonly 'entitySelected': (state: SelectionPickEmptyState, ev: { readonly type: 'entitySelected'; readonly $id: string; readonly $at: number; readonly entityId: (string | null); readonly ref: (NodeRef | null); readonly mode: 'replace' | 'toggle'; readonly ctx: (CoreSelectionContext | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'entitySelectionRemoved': (state: SelectionPickEmptyState, ev: { readonly type: 'entitySelectionRemoved'; readonly $id: string; readonly $at: number; readonly entityId: string; readonly ctx: (CoreSelectionContext | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
@@ -459,12 +453,8 @@ export interface SelectionPureContract<TKernels extends SelectionKernels = Selec
       readonly 'canvasSelected': (state: SelectionPickEmptyState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'selectionReset'?: (state: SelectionPickEmptyState, ev: { readonly type: 'selectionReset'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionStay;
       readonly 'activePathReset'?: (state: SelectionPickEmptyState, ev: { readonly type: 'activePathReset'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionStay;
-      readonly 'entityHovered': (state: SelectionPickEmptyState, ev: { readonly type: 'entityHovered'; readonly $id: string; readonly $at: number; readonly entityId: (string | null) }, data: SelectionPickData, kernels: TKernels) => void;
       readonly 'scopePushed': (state: SelectionPickEmptyState, ev: { readonly type: 'scopePushed'; readonly $id: string; readonly $at: number; readonly scope: EditingScope; readonly inspectedMountArgs: (Readonly<Record<string, PcEvaluatedValue>> | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'componentScopeEntered': (state: SelectionPickEmptyState, ev: { readonly type: 'componentScopeEntered'; readonly $id: string; readonly $at: number; readonly root: (EditingScope | null); readonly scope: EditingScope }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
-      readonly 'componentScopeViewModeChanged': (state: SelectionPickEmptyState, ev: { readonly type: 'componentScopeViewModeChanged'; readonly $id: string; readonly $at: number; readonly viewMode: 'context' | 'isolated' }, data: SelectionPickData, kernels: TKernels) => void;
-      readonly 'componentVariantToggled': (state: SelectionPickEmptyState, ev: { readonly type: 'componentVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string; readonly exclusiveGroupStates: (ReadonlyArray<string> | null); readonly stack: boolean }, data: SelectionPickData, kernels: TKernels) => void;
-      readonly 'componentVariantsReset': (state: SelectionPickEmptyState, ev: { readonly type: 'componentVariantsReset'; readonly $id: string; readonly $at: number }, data: SelectionPickData, kernels: TKernels) => void;
       readonly 'scopePopped': (state: SelectionPickEmptyState, ev: { readonly type: 'scopePopped'; readonly $id: string; readonly $at: number }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'scopeReset': (state: SelectionPickEmptyState, ev: { readonly type: 'scopeReset'; readonly $id: string; readonly $at: number; readonly root: (EditingScope | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'scopeRemapped': (state: SelectionPickEmptyState, ev: { readonly type: 'scopeRemapped'; readonly $id: string; readonly $at: number; readonly idRemap: Readonly<Record<string, string>>; readonly validVirtIds: (ReadonlyArray<string> | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
@@ -480,7 +470,6 @@ export interface SelectionPureContract<TKernels extends SelectionKernels = Selec
       readonly 'pinSelected': (state: SelectionPickEmptyState, ev: { readonly type: 'pinSelected'; readonly $id: string; readonly $at: number; readonly pinId: (string | null); readonly targetEntityId: (string | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'pinDraftStarted': (state: SelectionPickEmptyState, ev: { readonly type: 'pinDraftStarted'; readonly $id: string; readonly $at: number; readonly draftPin: DraftPin; readonly entityId: (string | null); readonly selectedRef: (NodeRef | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'pinDraftDismissed': (state: SelectionPickEmptyState, ev: { readonly type: 'pinDraftDismissed'; readonly $id: string; readonly $at: number }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
-      readonly 'pinClosed': (state: SelectionPickEmptyState, ev: { readonly type: 'pinClosed'; readonly $id: string; readonly $at: number }, data: SelectionPickData, kernels: TKernels) => void;
       readonly 'componentLiveInstanceClicked': (state: SelectionPickEmptyState, ev: { readonly type: 'componentLiveInstanceClicked'; readonly $id: string; readonly $at: number; readonly entityId: (string | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'targetFocusedSelected': (state: SelectionPickEmptyState, ev: { readonly type: 'targetFocusedSelected'; readonly $id: string; readonly $at: number; readonly entityId: string; readonly ctx: (CoreSelectionContext | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
       readonly 'unwindRequested': (state: SelectionPickEmptyState, ev: { readonly type: 'unwindRequested'; readonly $id: string; readonly $at: number }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly stay: () => SelectionStay }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionStay;
@@ -492,12 +481,8 @@ export interface SelectionPureContract<TKernels extends SelectionKernels = Selec
       readonly 'canvasSelected': (state: SelectionPickSelectedState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
       readonly 'selectionReset'?: (state: SelectionPickSelectedState, ev: { readonly type: 'selectionReset'; readonly $id: string; readonly $at: number }, next: { readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoEmpty;
       readonly 'activePathReset'?: (state: SelectionPickSelectedState, ev: { readonly type: 'activePathReset'; readonly $id: string; readonly $at: number }, next: { readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoEmpty;
-      readonly 'entityHovered': (state: SelectionPickSelectedState, ev: { readonly type: 'entityHovered'; readonly $id: string; readonly $at: number; readonly entityId: (string | null) }, data: SelectionPickData, kernels: TKernels) => void;
       readonly 'scopePushed': (state: SelectionPickSelectedState, ev: { readonly type: 'scopePushed'; readonly $id: string; readonly $at: number; readonly scope: EditingScope; readonly inspectedMountArgs: (Readonly<Record<string, PcEvaluatedValue>> | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
       readonly 'componentScopeEntered': (state: SelectionPickSelectedState, ev: { readonly type: 'componentScopeEntered'; readonly $id: string; readonly $at: number; readonly root: (EditingScope | null); readonly scope: EditingScope }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
-      readonly 'componentScopeViewModeChanged': (state: SelectionPickSelectedState, ev: { readonly type: 'componentScopeViewModeChanged'; readonly $id: string; readonly $at: number; readonly viewMode: 'context' | 'isolated' }, data: SelectionPickData, kernels: TKernels) => void;
-      readonly 'componentVariantToggled': (state: SelectionPickSelectedState, ev: { readonly type: 'componentVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string; readonly exclusiveGroupStates: (ReadonlyArray<string> | null); readonly stack: boolean }, data: SelectionPickData, kernels: TKernels) => void;
-      readonly 'componentVariantsReset': (state: SelectionPickSelectedState, ev: { readonly type: 'componentVariantsReset'; readonly $id: string; readonly $at: number }, data: SelectionPickData, kernels: TKernels) => void;
       readonly 'scopePopped': (state: SelectionPickSelectedState, ev: { readonly type: 'scopePopped'; readonly $id: string; readonly $at: number }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
       readonly 'scopeReset': (state: SelectionPickSelectedState, ev: { readonly type: 'scopeReset'; readonly $id: string; readonly $at: number; readonly root: (EditingScope | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
       readonly 'scopeRemapped': (state: SelectionPickSelectedState, ev: { readonly type: 'scopeRemapped'; readonly $id: string; readonly $at: number; readonly idRemap: Readonly<Record<string, string>>; readonly validVirtIds: (ReadonlyArray<string> | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
@@ -513,7 +498,6 @@ export interface SelectionPureContract<TKernels extends SelectionKernels = Selec
       readonly 'pinSelected': (state: SelectionPickSelectedState, ev: { readonly type: 'pinSelected'; readonly $id: string; readonly $at: number; readonly pinId: (string | null); readonly targetEntityId: (string | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
       readonly 'pinDraftStarted': (state: SelectionPickSelectedState, ev: { readonly type: 'pinDraftStarted'; readonly $id: string; readonly $at: number; readonly draftPin: DraftPin; readonly entityId: (string | null); readonly selectedRef: (NodeRef | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
       readonly 'pinDraftDismissed': (state: SelectionPickSelectedState, ev: { readonly type: 'pinDraftDismissed'; readonly $id: string; readonly $at: number }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
-      readonly 'pinClosed': (state: SelectionPickSelectedState, ev: { readonly type: 'pinClosed'; readonly $id: string; readonly $at: number }, data: SelectionPickData, kernels: TKernels) => void;
       readonly 'componentLiveInstanceClicked': (state: SelectionPickSelectedState, ev: { readonly type: 'componentLiveInstanceClicked'; readonly $id: string; readonly $at: number; readonly entityId: (string | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
       readonly 'targetFocusedSelected': (state: SelectionPickSelectedState, ev: { readonly type: 'targetFocusedSelected'; readonly $id: string; readonly $at: number; readonly entityId: string; readonly ctx: (CoreSelectionContext | null) }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
       readonly 'unwindRequested': (state: SelectionPickSelectedState, ev: { readonly type: 'unwindRequested'; readonly $id: string; readonly $at: number }, next: { readonly selected: (fields?: Record<string, never>) => SelectionPickGoSelected; readonly empty: (fields?: Record<string, never>) => SelectionPickGoEmpty }, data: SelectionPickData, kernels: TKernels) => SelectionPickGoSelected | SelectionPickGoEmpty;
@@ -541,8 +525,8 @@ export interface SelectionPureContract<TKernels extends SelectionKernels = Selec
     readonly 'idle'?: {
       readonly 'pinDraftStarted'?: (state: SelectionPinDraftIdleState, ev: { readonly type: 'pinDraftStarted'; readonly $id: string; readonly $at: number; readonly draftPin: DraftPin; readonly entityId: (string | null); readonly selectedRef: (NodeRef | null) }, next: { readonly drafting: (fields?: Record<string, never>) => SelectionPinDraftGoDrafting }, data: SelectionPinDraftData, kernels: TKernels) => SelectionPinDraftGoDrafting;
     };
-    readonly 'drafting': {
-      readonly 'pinDraftStarted': (state: SelectionPinDraftDraftingState, ev: { readonly type: 'pinDraftStarted'; readonly $id: string; readonly $at: number; readonly draftPin: DraftPin; readonly entityId: (string | null); readonly selectedRef: (NodeRef | null) }, data: SelectionPinDraftData, kernels: TKernels) => void;
+    readonly 'drafting'?: {
+      readonly 'pinDraftStarted'?: (state: SelectionPinDraftDraftingState, ev: { readonly type: 'pinDraftStarted'; readonly $id: string; readonly $at: number; readonly draftPin: DraftPin; readonly entityId: (string | null); readonly selectedRef: (NodeRef | null) }, next: { readonly stay: () => SelectionStay }, data: SelectionPinDraftData, kernels: TKernels) => SelectionStay;
       readonly 'pinDraftDismissed'?: (state: SelectionPinDraftDraftingState, ev: { readonly type: 'pinDraftDismissed'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => SelectionPinDraftGoIdle }, data: SelectionPinDraftData, kernels: TKernels) => SelectionPinDraftGoIdle;
       readonly 'pinSelected'?: (state: SelectionPinDraftDraftingState, ev: { readonly type: 'pinSelected'; readonly $id: string; readonly $at: number; readonly pinId: (string | null); readonly targetEntityId: (string | null) }, next: { readonly idle: (fields?: Record<string, never>) => SelectionPinDraftGoIdle }, data: SelectionPinDraftData, kernels: TKernels) => SelectionPinDraftGoIdle;
       readonly 'selectionReset'?: (state: SelectionPinDraftDraftingState, ev: { readonly type: 'selectionReset'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => SelectionPinDraftGoIdle }, data: SelectionPinDraftData, kernels: TKernels) => SelectionPinDraftGoIdle;

@@ -99,7 +99,6 @@ export const editCommitPure = defineEditCommitPure({
       if (ev.mode === 'buffer') return next.buffering();
       return next.debouncing();
     },
-    flushRequested() {},
     resetRequested(_st, _ev, data) {
       clearPending(data);
       data.activeBatch = [];
@@ -155,6 +154,9 @@ export const editCommitPure = defineEditCommitPure({
   },
 
   busy: {
+    enqueued(_st, ev, data) {
+      recordPending(data, ev);
+    },
     'commit.ok'(_st, ev, next, data) {
       data.committedCount += ev.committed;
       data.activeBatch = [];
@@ -198,12 +200,6 @@ export const editCommitPure = defineEditCommitPure({
       data.lastError = 'Edit commit timed out.';
       return next.idle();
     },
-    enqueued(_st, ev, data) {
-      recordPending(data, ev);
-    },
-    flushRequested(_st, _ev, data) {
-      data.pendingFlush = true;
-    },
     resetRequested(_st, _ev, next, data) {
       clearPending(data);
       return next.cancelling();
@@ -216,17 +212,9 @@ export const editCommitPure = defineEditCommitPure({
       data.activeBatch = [];
       return next.idle();
     },
-    enqueued(_st, ev, data) {
-      recordPending(data, ev);
-    },
-    flushRequested(_st, _ev, data) {
-      data.pendingFlush = true;
-    },
     resetRequested(_st, _ev, data) {
       clearPending(data);
     },
-    'abortInFlight.ok'() {},
-    'abortInFlight.fail'() {},
   },
 
   properties: {

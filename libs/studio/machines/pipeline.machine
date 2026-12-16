@@ -28,8 +28,8 @@ context pipeline (layer: domain, reaches: [pipelineHost]) {
 
     states initial ready {
       ready {
-        on stageSelected
-        on resetToCanvas
+        on stageSelected set { activeStage: ev.stage }
+        on resetToCanvas set { activeStage: "canvas" }
         on layerRenderModeChanged
       }
     }
@@ -52,7 +52,7 @@ context pipeline (layer: domain, reaches: [pipelineHost]) {
       loading {
         after 15s -> loaded
         on loadInitial.ok -> loaded
-        on loadInitial.fail -> loaded
+        on loadInitial.fail -> loaded set { lastError: ev.said }
       }
 
       loaded {
@@ -72,16 +72,20 @@ context pipeline (layer: domain, reaches: [pipelineHost]) {
       lastError: string? = null
     }
 
+    on playbookLayerSaved -> saving(layerId) set {
+      pendingProjectTitle: ev.projectTitle,
+      pendingLayerId: ev.layerId,
+      pendingEntry: ev.entry,
+      lastError: null,
+    }
+
     states initial idle {
-      idle {
-        on playbookLayerSaved -> saving
-      }
+      idle {}
 
       saving(layerId: string = "") {
-        after 15s -> idle
-        on playbookLayerSaved -> saving
+        after 15s -> idle set { lastError: "Timed out saving Playbook entry." }
         on savePlaybook.ok -> idle
-        on savePlaybook.fail -> idle
+        on savePlaybook.fail -> idle set { lastError: ev.said }
       }
     }
 
@@ -98,13 +102,17 @@ context pipeline (layer: domain, reaches: [pipelineHost]) {
 
     states initial idle {
       idle {
-        on rechoreographRequested -> running
+        on rechoreographRequested -> running set {
+          pendingCacheKey: ev.cacheKey,
+          pendingLabel: ev.label,
+          lastError: null,
+        }
       }
 
       running {
-        after 60s -> idle
+        after 60s -> idle set { lastError: "Timed out re-directing layers." }
         on runRechoreograph.ok -> idle
-        on runRechoreograph.fail -> idle
+        on runRechoreograph.fail -> idle set { lastError: ev.said }
       }
     }
 

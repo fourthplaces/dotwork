@@ -110,24 +110,19 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       previewRevision: u64 = 0
     }
 
+    on activePcPathChanged set { activePcPath: ev.path }
+    on stagingUpdated
+    on stagingPreviewChanged
+    on stagingCleared
+    on pcTreeUpdated
+    on previewRevisionBumped
+
     states initial inactive {
       inactive {
         on started -> active | stay
-        on activePcPathChanged
-        on stagingUpdated
-        on stagingPreviewChanged
-        on stagingCleared
-        on pcTreeUpdated
-        on previewRevisionBumped
       }
 
       active {
-        on activePcPathChanged
-        on stagingUpdated
-        on stagingPreviewChanged
-        on stagingCleared
-        on pcTreeUpdated
-        on previewRevisionBumped
         on stagingStream.updated
         on pcTreeStream.updated
       }
@@ -143,21 +138,19 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       lastError: string? = null
     }
 
+    on pcPagesRefreshRequested -> refreshing
+    on pcPagesLoaded
+    on activePcPathChanged
+
     states initial idle {
       idle {
         on started -> refreshing | stay
-        on pcPagesRefreshRequested -> refreshing
-        on pcPagesLoaded
-        on activePcPathChanged
       }
 
       refreshing {
-        after 15s -> idle
-        on pcPagesRefreshRequested -> refreshing
-        on pcPagesLoaded
-        on activePcPathChanged
+        after 15s -> idle set { lastError: "Timed out refreshing Paperclip pages." }
         on refreshPcPages.ok -> idle
-        on refreshPcPages.fail -> idle
+        on refreshPcPages.fail -> idle set { lastError: ev.said }
       }
     }
 
@@ -170,25 +163,22 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       lastError: string? = null
     }
 
+    on presenceSyncScheduled -> scheduled(forcePreview, delayMs)
+    on presenceSyncFlushed -> syncing(forcePreview)
+
     states initial idle {
       idle {
         on started -> scheduled | stay
-        on presenceSyncScheduled -> scheduled
-        on presenceSyncFlushed -> syncing
       }
 
       scheduled(forcePreview: bool = false, delayMs: u64 = 160) {
-        after syncDelayMs -> syncing
-        on presenceSyncScheduled -> scheduled
-        on presenceSyncFlushed -> syncing
+        after syncDelayMs -> syncing(forcePreview)
       }
 
       syncing(forcePreview: bool = false) {
         after 10s -> idle
-        on presenceSyncScheduled -> scheduled
-        on presenceSyncFlushed -> syncing
         on syncPresence.ok -> idle
-        on syncPresence.fail -> idle
+        on syncPresence.fail -> idle set { lastError: ev.said }
       }
     }
 
@@ -221,99 +211,55 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       readCursorsByThread: Map<string, Map<string, string>> = {}
     }
 
-    on syncFollowTarget.ok
-    on syncFollowTarget.fail
-    on switchFollowPcPage.ok
-    on switchFollowPcPage.fail
+    on syncFollowTarget.ok | syncFollowTarget.fail | switchFollowPcPage.ok | switchFollowPcPage.fail -> stay
+    on followTargetUpdated set { lastSentFollowTarget: ev.peerId }
+    on followPageSwitchEvaluated
+    on collaboratorsUpdated
+    on followPeerToggled
+    on autoFollowToggled
+    on followResumed
+    on followModeUpdated
+    on followYielded
+    on followEscaped
+    on attentionBeaconSet set { activeBeacon: ev.beacon }
+    on attentionNudgeSet set { attentionNudge: ev.nudge }
+    on attentionDismissed
+    on backSnapshotPushed
+    on backSnapshotPopped
+    on steeringPeerMuted
+    on agentStepReceived
+    on agentStepsCleared set { liveAgentSteps: [], activeSwarm: null }
+    on turnCancelled set { activeSwarm: null }
+    on swarmStarted
+    on swarmWorkerUpdated
+    on swarmFinished
+    on pendingArtboardUpserted
+    on pendingArtboardSettled
+    on pendingArtboardRemoved
+    on pcTreeUpdated
+    on filmstripCaptureStarted set { filmstripLoading: true }
+    on filmstripCaptured set { filmstripFrames: ev.frames, filmstripLoading: false }
+    on filmstripCleared set { filmstripFrames: [], filmstripLoading: false }
+    on doodleStrokesReplaced
+    on doodleStrokeUpserted
+    on doodleStrokeErased
+    on doodleCleared
+    on doodleModeChanged
+    on doodleColorChanged set { doodleColor: ev.color }
+    on doodlesDimmedToggled
+    on turnFinishedDimDoodles
+    on synthesisProgressReceived set { synthesisProgress: ev.progress }
+    on synthesisProgressCleared set { synthesisProgress: null }
+    on workspaceCommitted
+    on roomThreadsReadCursorsSynced
+    on readCursorsUpdated
 
     states initial disconnected {
       disconnected {
         on started -> active | stay
-        on followTargetUpdated
-        on followPageSwitchEvaluated
-        on collaboratorsUpdated
-        on followPeerToggled
-        on autoFollowToggled
-        on followResumed
-        on followModeUpdated
-        on followYielded
-        on followEscaped
-        on attentionBeaconSet
-        on attentionNudgeSet
-        on attentionDismissed
-        on backSnapshotPushed
-        on backSnapshotPopped
-        on steeringPeerMuted
-        on agentStepReceived
-        on agentStepsCleared
-        on turnCancelled
-        on swarmStarted
-        on swarmWorkerUpdated
-        on swarmFinished
-        on pendingArtboardUpserted
-        on pendingArtboardSettled
-        on pendingArtboardRemoved
-        on pcTreeUpdated
-        on filmstripCaptureStarted
-        on filmstripCaptured
-        on filmstripCleared
-        on doodleStrokesReplaced
-        on doodleStrokeUpserted
-        on doodleStrokeErased
-        on doodleCleared
-        on doodleModeChanged
-        on doodleColorChanged
-        on doodlesDimmedToggled
-        on turnFinishedDimDoodles
-        on synthesisProgressReceived
-        on synthesisProgressCleared
-        on workspaceCommitted
-        on roomThreadsReadCursorsSynced
-        on readCursorsUpdated
       }
 
       active {
-        on followTargetUpdated
-        on followPageSwitchEvaluated
-        on collaboratorsUpdated
-        on followPeerToggled
-        on autoFollowToggled
-        on followResumed
-        on followModeUpdated
-        on followYielded
-        on followEscaped
-        on attentionBeaconSet
-        on attentionNudgeSet
-        on attentionDismissed
-        on backSnapshotPushed
-        on backSnapshotPopped
-        on steeringPeerMuted
-        on agentStepReceived
-        on agentStepsCleared
-        on turnCancelled
-        on swarmStarted
-        on swarmWorkerUpdated
-        on swarmFinished
-        on pendingArtboardUpserted
-        on pendingArtboardSettled
-        on pendingArtboardRemoved
-        on pcTreeUpdated
-        on filmstripCaptureStarted
-        on filmstripCaptured
-        on filmstripCleared
-        on doodleStrokesReplaced
-        on doodleStrokeUpserted
-        on doodleStrokeErased
-        on doodleCleared
-        on doodleModeChanged
-        on doodleColorChanged
-        on doodlesDimmedToggled
-        on turnFinishedDimDoodles
-        on synthesisProgressReceived
-        on synthesisProgressCleared
-        on workspaceCommitted
-        on roomThreadsReadCursorsSynced
-        on readCursorsUpdated
         on workspaceChannel.collaboratorsUpdated
         on workspaceChannel.doodleStrokesReplaced
         on workspaceChannel.doodleStrokeUpserted
@@ -321,11 +267,10 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
         on workspaceChannel.doodleCleared
         on workspaceChannel.pendingArtboardUpserted
         on workspaceChannel.pendingArtboardSettled
-        on workspaceChannel.synthesisProgressReceived
+        on workspaceChannel.synthesisProgressReceived set { synthesisProgress: ev.progress }
         on workspaceChannel.readCursorsUpdated
         on workspaceChannel.workspaceCommitted
-        on workspaceChannel.roomEntryUpdated
-        on workspaceChannel.resyncRequired
+        on workspaceChannel.roomEntryUpdated | workspaceChannel.resyncRequired -> stay
       }
     }
 

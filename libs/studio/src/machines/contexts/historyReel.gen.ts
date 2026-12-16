@@ -238,6 +238,12 @@ export const HistoryReelSpec: RuntimeSpec = {
         needsLiveHydrate: false,
       }),
       rootTransitions: [
+        { events: ['speedSet'], targets: [], emitPubs: [], set: [{ field: 'playbackSpeed', target: 'data', kind: 'ev', source: 'speed' }] },
+        { events: ['blinkToggled'], targets: [], emitPubs: [] },
+        { events: ['prepareStrategySet'], targets: [], emitPubs: [], set: [{ field: 'prepareStrategy', target: 'data', kind: 'ev', source: 'strategy' }] },
+        { events: ['refsUpdated'], targets: [], emitPubs: [] },
+        { events: ['beatBookmarkToggled'], targets: [], emitPubs: [] },
+        { events: ['errorReported'], targets: [], emitPubs: [], set: [{ field: 'error', target: 'data', kind: 'ev', source: 'msg' }] },
       ],
       states: {
         'inactive': {
@@ -253,15 +259,8 @@ export const HistoryReelSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['enterRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['liveUpdated'], targets: [], emitPubs: [] },
-            { events: ['refsUpdated'], targets: [], emitPubs: [] },
-            { events: ['beatBookmarkToggled'], targets: [], emitPubs: [] },
-            { events: ['speedSet'], targets: [], emitPubs: [] },
-            { events: ['blinkToggled'], targets: [], emitPubs: [] },
-            { events: ['prepareStrategySet'], targets: [], emitPubs: [] },
-            { events: ['errorReported'], targets: [], emitPubs: [] },
-            { events: ['hydrateLive.ok'], targets: [], emitPubs: [] },
-            { events: ['hydrateLive.fail'], targets: [], emitPubs: [] },
+            { events: ['liveUpdated'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
+            { events: ['hydrateLive.ok', 'hydrateLive.fail'], targets: [], emitPubs: [], set: [{ field: 'needsLiveHydrate', target: 'data', kind: 'lit', value: () => (false) }] },
           ],
         },
         'loading': {
@@ -278,15 +277,9 @@ export const HistoryReelSpec: RuntimeSpec = {
           transitions: [
             { events: ['exitRequested'], targets: ['inactive'], emitPubs: [], autoBind: { target: 'inactive', args: [] } },
             { events: ['enterRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['speedSet'], targets: [], emitPubs: [] },
-            { events: ['prepareStrategySet'], targets: [], emitPubs: [] },
-            { events: ['blinkToggled'], targets: [], emitPubs: [] },
+            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'activeRef', target: 'data', kind: 'ev', source: 'refName' }, { field: 'elementScope', target: 'data', kind: 'lit', value: () => (null) }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'liveUpdatesBehind', target: 'data', kind: 'lit', value: () => (0) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'elementScope', target: 'data', kind: 'ev', source: 'scope' }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'liveUpdatesBehind', target: 'data', kind: 'lit', value: () => (0) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['liveUpdated'], targets: [], emitPubs: [] },
-            { events: ['refsUpdated'], targets: [], emitPubs: [] },
-            { events: ['beatBookmarkToggled'], targets: [], emitPubs: [] },
-            { events: ['errorReported'], targets: [], emitPubs: [] },
             { events: ['loadReel.ok'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
             { events: ['loadReel.fail'], targets: ['inactive'], emitPubs: [], autoBind: { target: 'inactive', args: [] } },
           ],
@@ -304,11 +297,8 @@ export const HistoryReelSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['liveUpdated'], targets: [], emitPubs: [] },
-            { events: ['refsUpdated'], targets: [], emitPubs: [] },
-            { events: ['beatBookmarkToggled'], targets: [], emitPubs: [] },
-            { events: ['errorReported'], targets: [], emitPubs: [] },
-            { events: ['renderPlayhead.ok'], targets: [], emitPubs: [] },
-            { events: ['renderPlayhead.fail'], targets: [], emitPubs: [] },
+            { events: ['renderPlayhead.ok'], targets: [], emitPubs: [], set: [{ field: 'changedVirtIds', target: 'data', kind: 'ev', source: 'changedVirtIds' }] },
+            { events: ['renderPlayhead.fail'], targets: [], emitPubs: [], set: [{ field: 'error', target: 'data', kind: 'ev', source: 'msg' }] },
           ],
         },
         'active.scrubbing': {
@@ -325,14 +315,11 @@ export const HistoryReelSpec: RuntimeSpec = {
           transitions: [
             { events: ['exitRequested'], targets: ['inactive'], emitPubs: [], autoBind: { target: 'inactive', args: [] } },
             { events: ['enterRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'activeRef', target: 'data', kind: 'ev', source: 'refName' }, { field: 'elementScope', target: 'data', kind: 'lit', value: () => (null) }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'elementScope', target: 'data', kind: 'ev', source: 'scope' }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['playToggled'], targets: ['active.playing', 'stay'], emitPubs: [] },
             { events: ['seeked'], targets: [], emitPubs: [] },
             { events: ['prepareRequested'], targets: ['active.preparing'], emitPubs: [], autoBind: { target: 'active.preparing', args: [] } },
-            { events: ['prepareStrategySet'], targets: [], emitPubs: [] },
-            { events: ['blinkToggled'], targets: [], emitPubs: [] },
-            { events: ['speedSet'], targets: [], emitPubs: [] },
           ],
         },
         'active.playing': {
@@ -349,14 +336,13 @@ export const HistoryReelSpec: RuntimeSpec = {
           transitions: [
             { events: ['exitRequested'], targets: ['inactive'], emitPubs: [], autoBind: { target: 'inactive', args: [] } },
             { events: ['enterRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'activeRef', target: 'data', kind: 'ev', source: 'refName' }, { field: 'elementScope', target: 'data', kind: 'lit', value: () => (null) }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'elementScope', target: 'data', kind: 'ev', source: 'scope' }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['playToggled'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
             { events: ['blinkToggled'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
             { events: ['seeked'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
-            { events: ['speedSet'], targets: ['active.playing'], emitPubs: [], autoBind: { target: 'active.playing', args: [] } },
+            { events: ['speedSet'], targets: ['active.playing'], emitPubs: [], autoBind: { target: 'active.playing', args: [] }, set: [{ field: 'playbackSpeed', target: 'data', kind: 'ev', source: 'speed' }] },
             { events: ['prepareRequested'], targets: ['active.preparing'], emitPubs: [], autoBind: { target: 'active.preparing', args: [] } },
-            { events: ['prepareStrategySet'], targets: [], emitPubs: [] },
           ],
         },
         'active.preparing': {
@@ -373,16 +359,14 @@ export const HistoryReelSpec: RuntimeSpec = {
           transitions: [
             { events: ['exitRequested'], targets: ['inactive'], emitPubs: [], autoBind: { target: 'inactive', args: [] } },
             { events: ['enterRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['preparedDismissed'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
+            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'activeRef', target: 'data', kind: 'ev', source: 'refName' }, { field: 'elementScope', target: 'data', kind: 'lit', value: () => (null) }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'elementScope', target: 'data', kind: 'ev', source: 'scope' }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['preparedDismissed'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] }, set: [{ field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['seeked'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
-            { events: ['blinkToggled'], targets: [], emitPubs: [] },
-            { events: ['speedSet'], targets: [], emitPubs: [] },
             { events: ['prepareRequested'], targets: ['active.preparing'], emitPubs: [], autoBind: { target: 'active.preparing', args: [] } },
-            { events: ['prepareStrategySet'], targets: ['active.preparing'], emitPubs: [], autoBind: { target: 'active.preparing', args: [] } },
-            { events: ['prepareCommit.ok'], targets: ['active.prepared'], emitPubs: [], autoBind: { target: 'active.prepared', args: [] } },
-            { events: ['prepareCommit.fail'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
+            { events: ['prepareStrategySet'], targets: ['active.preparing'], emitPubs: [], autoBind: { target: 'active.preparing', args: [] }, set: [{ field: 'prepareStrategy', target: 'data', kind: 'ev', source: 'strategy' }] },
+            { events: ['prepareCommit.ok'], targets: ['active.prepared'], emitPubs: [], autoBind: { target: 'active.prepared', args: [] }, set: [{ field: 'prepared', target: 'data', kind: 'ev', source: 'prepared' }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['prepareCommit.fail'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] }, set: [{ field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'ev', source: 'msg' }] },
           ],
         },
         'active.prepared': {
@@ -399,15 +383,13 @@ export const HistoryReelSpec: RuntimeSpec = {
           transitions: [
             { events: ['exitRequested'], targets: ['inactive'], emitPubs: [], autoBind: { target: 'inactive', args: [] } },
             { events: ['enterRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['preparedDismissed'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
+            { events: ['refSelected'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'activeRef', target: 'data', kind: 'ev', source: 'refName' }, { field: 'elementScope', target: 'data', kind: 'lit', value: () => (null) }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['elementScopeSet'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'elementScope', target: 'data', kind: 'ev', source: 'scope' }, { field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['preparedDismissed'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] }, set: [{ field: 'prepared', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['seeked'], targets: ['active.scrubbing'], emitPubs: [], autoBind: { target: 'active.scrubbing', args: [] } },
-            { events: ['blinkToggled'], targets: [], emitPubs: [] },
-            { events: ['speedSet'], targets: [], emitPubs: [] },
-            { events: ['applyRequested'], targets: ['active.applying'], emitPubs: [], autoBind: { target: 'active.applying', args: [] } },
+            { events: ['applyRequested'], targets: ['active.applying'], emitPubs: [], autoBind: { target: 'active.applying', args: [] }, set: [{ field: 'pendingAllowWarnings', target: 'data', kind: 'ev', source: 'allowWarnings' }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['prepareRequested'], targets: ['active.preparing'], emitPubs: [], autoBind: { target: 'active.preparing', args: [] } },
-            { events: ['prepareStrategySet'], targets: ['active.preparing'], emitPubs: [], autoBind: { target: 'active.preparing', args: [] } },
+            { events: ['prepareStrategySet'], targets: ['active.preparing'], emitPubs: [], autoBind: { target: 'active.preparing', args: [] }, set: [{ field: 'prepareStrategy', target: 'data', kind: 'ev', source: 'strategy' }] },
           ],
         },
         'active.applying': {
@@ -420,12 +402,10 @@ export const HistoryReelSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['active.prepared'], autoBind: { target: 'active.prepared', args: [] } }],
+          timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['active.prepared'], autoBind: { target: 'active.prepared', args: [] }, set: [{ field: 'error', target: 'data', kind: 'lit', value: () => ("History apply timed out.") }] }],
           transitions: [
-            { events: ['blinkToggled'], targets: [], emitPubs: [] },
-            { events: ['speedSet'], targets: [], emitPubs: [] },
             { events: ['applyPrepared.ok'], targets: ['inactive'], emitPubs: [], autoBind: { target: 'inactive', args: [] } },
-            { events: ['applyPrepared.fail'], targets: ['active.prepared'], emitPubs: [], autoBind: { target: 'active.prepared', args: [] } },
+            { events: ['applyPrepared.fail'], targets: ['active.prepared'], emitPubs: [], autoBind: { target: 'active.prepared', args: [] }, set: [{ field: 'error', target: 'data', kind: 'ev', source: 'msg' }] },
           ],
         },
       },
@@ -480,17 +460,19 @@ export const HistoryReelSpec: RuntimeSpec = {
 
 export interface HistoryReelPureContract {
   readonly reel: {
-    readonly 'inactive': {
+    readonly root: {
+      readonly 'speedSet'?: (state: HistoryReelReelState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, data: HistoryReelReelData) => void;
+      readonly 'blinkToggled': (state: HistoryReelReelState, ev: { readonly type: 'blinkToggled'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
+      readonly 'prepareStrategySet'?: (state: HistoryReelReelState, ev: { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }, data: HistoryReelReelData) => void;
+      readonly 'refsUpdated': (state: HistoryReelReelState, ev: { readonly type: 'refsUpdated'; readonly $id: string; readonly $at: number; readonly refs: Readonly<Record<string, string>>; readonly activeRef: (string | null) }, data: HistoryReelReelData) => void;
+      readonly 'beatBookmarkToggled': (state: HistoryReelReelState, ev: { readonly type: 'beatBookmarkToggled'; readonly $id: string; readonly $at: number; readonly beatId: string; readonly bookmarked: boolean }, data: HistoryReelReelData) => void;
+      readonly 'errorReported'?: (state: HistoryReelReelState, ev: { readonly type: 'errorReported'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
+    };
+    readonly 'inactive'?: {
       readonly 'enterRequested'?: (state: HistoryReelReelInactiveState, ev: { readonly type: 'enterRequested'; readonly $id: string; readonly $at: number; readonly canvasPath: (string | null); readonly refName: (string | null); readonly elementScope: (ElementTimeMachineScope | null) }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
-      readonly 'liveUpdated': (state: HistoryReelReelInactiveState, ev: { readonly type: 'liveUpdated'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'refsUpdated': (state: HistoryReelReelInactiveState, ev: { readonly type: 'refsUpdated'; readonly $id: string; readonly $at: number; readonly refs: Readonly<Record<string, string>>; readonly activeRef: (string | null) }, data: HistoryReelReelData) => void;
-      readonly 'beatBookmarkToggled': (state: HistoryReelReelInactiveState, ev: { readonly type: 'beatBookmarkToggled'; readonly $id: string; readonly $at: number; readonly beatId: string; readonly bookmarked: boolean }, data: HistoryReelReelData) => void;
-      readonly 'speedSet': (state: HistoryReelReelInactiveState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, data: HistoryReelReelData) => void;
-      readonly 'blinkToggled': (state: HistoryReelReelInactiveState, ev: { readonly type: 'blinkToggled'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'prepareStrategySet': (state: HistoryReelReelInactiveState, ev: { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }, data: HistoryReelReelData) => void;
-      readonly 'errorReported': (state: HistoryReelReelInactiveState, ev: { readonly type: 'errorReported'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
-      readonly 'hydrateLive.ok': (state: HistoryReelReelInactiveState, ev: { readonly type: 'hydrateLive.ok'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'hydrateLive.fail': (state: HistoryReelReelInactiveState, ev: { readonly type: 'hydrateLive.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
+      readonly 'liveUpdated'?: (state: HistoryReelReelInactiveState, ev: { readonly type: 'liveUpdated'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => HistoryReelStay }, data: HistoryReelReelData) => HistoryReelStay;
+      readonly 'hydrateLive.ok'?: (state: HistoryReelReelInactiveState, ev: { readonly type: 'hydrateLive.ok'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
+      readonly 'hydrateLive.fail'?: (state: HistoryReelReelInactiveState, ev: { readonly type: 'hydrateLive.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
     };
     readonly 'loading': {
       readonly 'after:30s'?: (state: HistoryReelReelLoadingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly inactive: (fields?: Record<string, never>) => HistoryReelReelGoInactive }, data: HistoryReelReelData) => HistoryReelReelGoInactive;
@@ -498,23 +480,14 @@ export interface HistoryReelPureContract {
       readonly 'enterRequested'?: (state: HistoryReelReelLoadingState, ev: { readonly type: 'enterRequested'; readonly $id: string; readonly $at: number; readonly canvasPath: (string | null); readonly refName: (string | null); readonly elementScope: (ElementTimeMachineScope | null) }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
       readonly 'refSelected'?: (state: HistoryReelReelLoadingState, ev: { readonly type: 'refSelected'; readonly $id: string; readonly $at: number; readonly refName: string }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
       readonly 'elementScopeSet'?: (state: HistoryReelReelLoadingState, ev: { readonly type: 'elementScopeSet'; readonly $id: string; readonly $at: number; readonly scope: (ElementTimeMachineScope | null) }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
-      readonly 'speedSet': (state: HistoryReelReelLoadingState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, data: HistoryReelReelData) => void;
-      readonly 'prepareStrategySet': (state: HistoryReelReelLoadingState, ev: { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }, data: HistoryReelReelData) => void;
-      readonly 'blinkToggled': (state: HistoryReelReelLoadingState, ev: { readonly type: 'blinkToggled'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
       readonly 'liveUpdated': (state: HistoryReelReelLoadingState, ev: { readonly type: 'liveUpdated'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'refsUpdated': (state: HistoryReelReelLoadingState, ev: { readonly type: 'refsUpdated'; readonly $id: string; readonly $at: number; readonly refs: Readonly<Record<string, string>>; readonly activeRef: (string | null) }, data: HistoryReelReelData) => void;
-      readonly 'beatBookmarkToggled': (state: HistoryReelReelLoadingState, ev: { readonly type: 'beatBookmarkToggled'; readonly $id: string; readonly $at: number; readonly beatId: string; readonly bookmarked: boolean }, data: HistoryReelReelData) => void;
-      readonly 'errorReported': (state: HistoryReelReelLoadingState, ev: { readonly type: 'errorReported'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
       readonly 'loadReel.ok'?: (state: HistoryReelReelLoadingState, ev: { readonly type: 'loadReel.ok'; readonly $id: string; readonly $at: number; readonly canvasPath: (string | null); readonly beats: ReadonlyArray<HistoryBeat>; readonly refs: Readonly<Record<string, string>>; readonly activeRef: string; readonly liveBeatId: (string | null); readonly timelineBeatIds: ReadonlyArray<string>; readonly tape: (PatchTapeWindow | null); readonly playheadIndex: number; readonly elementScope: (ElementTimeMachineScope | null) }, next: { readonly 'active.scrubbing': (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActiveScrubbing;
       readonly 'loadReel.fail'?: (state: HistoryReelReelLoadingState, ev: { readonly type: 'loadReel.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly inactive: (fields?: Record<string, never>) => HistoryReelReelGoInactive }, data: HistoryReelReelData) => HistoryReelReelGoInactive;
     };
     readonly 'active': {
       readonly 'liveUpdated': (state: HistoryReelReelActiveState, ev: { readonly type: 'liveUpdated'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'refsUpdated': (state: HistoryReelReelActiveState, ev: { readonly type: 'refsUpdated'; readonly $id: string; readonly $at: number; readonly refs: Readonly<Record<string, string>>; readonly activeRef: (string | null) }, data: HistoryReelReelData) => void;
-      readonly 'beatBookmarkToggled': (state: HistoryReelReelActiveState, ev: { readonly type: 'beatBookmarkToggled'; readonly $id: string; readonly $at: number; readonly beatId: string; readonly bookmarked: boolean }, data: HistoryReelReelData) => void;
-      readonly 'errorReported': (state: HistoryReelReelActiveState, ev: { readonly type: 'errorReported'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
-      readonly 'renderPlayhead.ok': (state: HistoryReelReelActiveState, ev: { readonly type: 'renderPlayhead.ok'; readonly $id: string; readonly $at: number; readonly changedVirtIds: ReadonlyArray<string> }, data: HistoryReelReelData) => void;
-      readonly 'renderPlayhead.fail': (state: HistoryReelReelActiveState, ev: { readonly type: 'renderPlayhead.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
+      readonly 'renderPlayhead.ok'?: (state: HistoryReelReelActiveState, ev: { readonly type: 'renderPlayhead.ok'; readonly $id: string; readonly $at: number; readonly changedVirtIds: ReadonlyArray<string> }, data: HistoryReelReelData) => void;
+      readonly 'renderPlayhead.fail'?: (state: HistoryReelReelActiveState, ev: { readonly type: 'renderPlayhead.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
     };
     readonly 'active.scrubbing': {
       readonly 'exitRequested'?: (state: HistoryReelReelActiveScrubbingState, ev: { readonly type: 'exitRequested'; readonly $id: string; readonly $at: number }, next: { readonly inactive: (fields?: Record<string, never>) => HistoryReelReelGoInactive }, data: HistoryReelReelData) => HistoryReelReelGoInactive;
@@ -524,9 +497,6 @@ export interface HistoryReelPureContract {
       readonly 'playToggled': (state: HistoryReelReelActiveScrubbingState, ev: { readonly type: 'playToggled'; readonly $id: string; readonly $at: number }, next: { readonly playing: (fields?: Record<string, never>) => HistoryReelReelGoActivePlaying; readonly stay: () => HistoryReelStay }, data: HistoryReelReelData) => HistoryReelReelGoActivePlaying | HistoryReelStay;
       readonly 'seeked': (state: HistoryReelReelActiveScrubbingState, ev: { readonly type: 'seeked'; readonly $id: string; readonly $at: number; readonly index: number }, data: HistoryReelReelData) => void;
       readonly 'prepareRequested'?: (state: HistoryReelReelActiveScrubbingState, ev: { readonly type: 'prepareRequested'; readonly $id: string; readonly $at: number; readonly strategy: (GraftStrategy | null); readonly fullGraph: boolean }, next: { readonly preparing: (fields?: Record<string, never>) => HistoryReelReelGoActivePreparing }, data: HistoryReelReelData) => HistoryReelReelGoActivePreparing;
-      readonly 'prepareStrategySet': (state: HistoryReelReelActiveScrubbingState, ev: { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }, data: HistoryReelReelData) => void;
-      readonly 'blinkToggled': (state: HistoryReelReelActiveScrubbingState, ev: { readonly type: 'blinkToggled'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'speedSet': (state: HistoryReelReelActiveScrubbingState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, data: HistoryReelReelData) => void;
     };
     readonly 'active.playing': {
       readonly 'after:nextBeatDelayMs': (state: HistoryReelReelActivePlayingState, ev: { readonly type: 'after:nextBeatDelayMs'; readonly $id: string; readonly $at: number }, next: { readonly playing: (fields?: Record<string, never>) => HistoryReelReelGoActivePlaying; readonly scrubbing: (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActivePlaying | HistoryReelReelGoActiveScrubbing;
@@ -539,9 +509,8 @@ export interface HistoryReelPureContract {
       readonly 'seeked'?: (state: HistoryReelReelActivePlayingState, ev: { readonly type: 'seeked'; readonly $id: string; readonly $at: number; readonly index: number }, next: { readonly scrubbing: (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActiveScrubbing;
       readonly 'speedSet'?: (state: HistoryReelReelActivePlayingState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, next: { readonly playing: (fields?: Record<string, never>) => HistoryReelReelGoActivePlaying }, data: HistoryReelReelData) => HistoryReelReelGoActivePlaying;
       readonly 'prepareRequested'?: (state: HistoryReelReelActivePlayingState, ev: { readonly type: 'prepareRequested'; readonly $id: string; readonly $at: number; readonly strategy: (GraftStrategy | null); readonly fullGraph: boolean }, next: { readonly preparing: (fields?: Record<string, never>) => HistoryReelReelGoActivePreparing }, data: HistoryReelReelData) => HistoryReelReelGoActivePreparing;
-      readonly 'prepareStrategySet': (state: HistoryReelReelActivePlayingState, ev: { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }, data: HistoryReelReelData) => void;
     };
-    readonly 'active.preparing': {
+    readonly 'active.preparing'?: {
       readonly 'after:30s'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly scrubbing: (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActiveScrubbing;
       readonly 'exitRequested'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'exitRequested'; readonly $id: string; readonly $at: number }, next: { readonly inactive: (fields?: Record<string, never>) => HistoryReelReelGoInactive }, data: HistoryReelReelData) => HistoryReelReelGoInactive;
       readonly 'enterRequested'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'enterRequested'; readonly $id: string; readonly $at: number; readonly canvasPath: (string | null); readonly refName: (string | null); readonly elementScope: (ElementTimeMachineScope | null) }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
@@ -549,30 +518,24 @@ export interface HistoryReelPureContract {
       readonly 'elementScopeSet'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'elementScopeSet'; readonly $id: string; readonly $at: number; readonly scope: (ElementTimeMachineScope | null) }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
       readonly 'preparedDismissed'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'preparedDismissed'; readonly $id: string; readonly $at: number }, next: { readonly scrubbing: (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActiveScrubbing;
       readonly 'seeked'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'seeked'; readonly $id: string; readonly $at: number; readonly index: number }, next: { readonly scrubbing: (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActiveScrubbing;
-      readonly 'blinkToggled': (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'blinkToggled'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'speedSet': (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, data: HistoryReelReelData) => void;
       readonly 'prepareRequested'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'prepareRequested'; readonly $id: string; readonly $at: number; readonly strategy: (GraftStrategy | null); readonly fullGraph: boolean }, next: { readonly preparing: (fields?: Record<string, never>) => HistoryReelReelGoActivePreparing }, data: HistoryReelReelData) => HistoryReelReelGoActivePreparing;
       readonly 'prepareStrategySet'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }, next: { readonly preparing: (fields?: Record<string, never>) => HistoryReelReelGoActivePreparing }, data: HistoryReelReelData) => HistoryReelReelGoActivePreparing;
       readonly 'prepareCommit.ok'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'prepareCommit.ok'; readonly $id: string; readonly $at: number; readonly prepared: PreparedHistoryCommit }, next: { readonly prepared: (fields?: Record<string, never>) => HistoryReelReelGoActivePrepared }, data: HistoryReelReelData) => HistoryReelReelGoActivePrepared;
       readonly 'prepareCommit.fail'?: (state: HistoryReelReelActivePreparingState, ev: { readonly type: 'prepareCommit.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly scrubbing: (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActiveScrubbing;
     };
-    readonly 'active.prepared': {
+    readonly 'active.prepared'?: {
       readonly 'exitRequested'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'exitRequested'; readonly $id: string; readonly $at: number }, next: { readonly inactive: (fields?: Record<string, never>) => HistoryReelReelGoInactive }, data: HistoryReelReelData) => HistoryReelReelGoInactive;
       readonly 'enterRequested'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'enterRequested'; readonly $id: string; readonly $at: number; readonly canvasPath: (string | null); readonly refName: (string | null); readonly elementScope: (ElementTimeMachineScope | null) }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
       readonly 'refSelected'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'refSelected'; readonly $id: string; readonly $at: number; readonly refName: string }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
       readonly 'elementScopeSet'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'elementScopeSet'; readonly $id: string; readonly $at: number; readonly scope: (ElementTimeMachineScope | null) }, next: { readonly loading: (fields?: Record<string, never>) => HistoryReelReelGoLoading }, data: HistoryReelReelData) => HistoryReelReelGoLoading;
       readonly 'preparedDismissed'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'preparedDismissed'; readonly $id: string; readonly $at: number }, next: { readonly scrubbing: (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActiveScrubbing;
       readonly 'seeked'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'seeked'; readonly $id: string; readonly $at: number; readonly index: number }, next: { readonly scrubbing: (fields?: Record<string, never>) => HistoryReelReelGoActiveScrubbing }, data: HistoryReelReelData) => HistoryReelReelGoActiveScrubbing;
-      readonly 'blinkToggled': (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'blinkToggled'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'speedSet': (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, data: HistoryReelReelData) => void;
       readonly 'applyRequested'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'applyRequested'; readonly $id: string; readonly $at: number; readonly allowWarnings: boolean }, next: { readonly applying: (fields?: Record<string, never>) => HistoryReelReelGoActiveApplying }, data: HistoryReelReelData) => HistoryReelReelGoActiveApplying;
       readonly 'prepareRequested'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'prepareRequested'; readonly $id: string; readonly $at: number; readonly strategy: (GraftStrategy | null); readonly fullGraph: boolean }, next: { readonly preparing: (fields?: Record<string, never>) => HistoryReelReelGoActivePreparing }, data: HistoryReelReelData) => HistoryReelReelGoActivePreparing;
       readonly 'prepareStrategySet'?: (state: HistoryReelReelActivePreparedState, ev: { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }, next: { readonly preparing: (fields?: Record<string, never>) => HistoryReelReelGoActivePreparing }, data: HistoryReelReelData) => HistoryReelReelGoActivePreparing;
     };
-    readonly 'active.applying': {
+    readonly 'active.applying'?: {
       readonly 'after:30s'?: (state: HistoryReelReelActiveApplyingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly prepared: (fields?: Record<string, never>) => HistoryReelReelGoActivePrepared }, data: HistoryReelReelData) => HistoryReelReelGoActivePrepared;
-      readonly 'blinkToggled': (state: HistoryReelReelActiveApplyingState, ev: { readonly type: 'blinkToggled'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
-      readonly 'speedSet': (state: HistoryReelReelActiveApplyingState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, data: HistoryReelReelData) => void;
       readonly 'applyPrepared.ok'?: (state: HistoryReelReelActiveApplyingState, ev: { readonly type: 'applyPrepared.ok'; readonly $id: string; readonly $at: number }, next: { readonly inactive: (fields?: Record<string, never>) => HistoryReelReelGoInactive }, data: HistoryReelReelData) => HistoryReelReelGoInactive;
       readonly 'applyPrepared.fail'?: (state: HistoryReelReelActiveApplyingState, ev: { readonly type: 'applyPrepared.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly prepared: (fields?: Record<string, never>) => HistoryReelReelGoActivePrepared }, data: HistoryReelReelData) => HistoryReelReelGoActivePrepared;
     };

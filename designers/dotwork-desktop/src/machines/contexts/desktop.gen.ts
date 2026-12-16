@@ -566,18 +566,19 @@ export const DesktopSpec: RuntimeSpec = {
         pendingBootDeepLink: null,
       }),
       rootTransitions: [
-        { events: ['navFilterSelected'], targets: [], emitPubs: [] },
-        { events: ['searchChanged'], targets: [], emitPubs: [] },
+        { events: ['navFilterSelected'], targets: [], emitPubs: [], set: [{ field: 'navFilter', target: 'data', kind: 'ev', source: 'filter' }] },
+        { events: ['searchChanged'], targets: [], emitPubs: [], set: [{ field: 'search', target: 'data', kind: 'ev', source: 'query' }] },
         { events: ['dragStateChanged'], targets: [], emitPubs: [] },
         { events: ['nativeEvents.nativeDragHover'], targets: [], emitPubs: [] },
-        { events: ['nativeEvents.nativeFilesDropped'], targets: [], emitPubs: [] },
+        { events: ['nativeEvents.nativeFilesDropped'], targets: [], emitPubs: [], set: [{ field: 'draggingOverGallery', target: 'data', kind: 'lit', value: () => (false) }, { field: 'draggingOverBlank', target: 'data', kind: 'lit', value: () => (false) }] },
         { events: ['archiveProjectRequested'], targets: [], emitPubs: [] },
         { events: ['restoreProjectRequested'], targets: [], emitPubs: [] },
         { events: ['deleteProjectPermanentRequested'], targets: [], emitPubs: [] },
         { events: ['emptyArchiveRequested'], targets: [], emitPubs: [] },
         { events: ['revealInFinderRequested'], targets: [], emitPubs: [] },
-        { events: ['runGalleryAction.ok'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-        { events: ['runGalleryAction.fail'], targets: [], emitPubs: [] },
+        { events: ['galleryRefreshRequested', 'nativeEvents.windowFocused'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+        { events: ['runGalleryAction.ok'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'pendingAction', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['runGalleryAction.fail'], targets: [], emitPubs: [], set: [{ field: 'pendingAction', target: 'data', kind: 'lit', value: () => (null) }] },
       ],
       states: {
         'idle': {
@@ -593,8 +594,6 @@ export const DesktopSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['booted'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['galleryRefreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['nativeEvents.windowFocused'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
             { events: ['loadGallery.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
             { events: ['loadGallery.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
           ],
@@ -611,9 +610,7 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['ready'], autoBind: { target: 'ready', args: [] } }],
           transitions: [
-            { events: ['booted'], targets: [], emitPubs: [] },
-            { events: ['galleryRefreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['nativeEvents.windowFocused'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['booted'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['loadGallery.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
             { events: ['loadGallery.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
           ],
@@ -630,19 +627,11 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['galleryRefreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['nativeEvents.windowFocused'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
             { events: ['openProject.ok'], targets: ['loading', 'stay'], emitPubs: [] },
-            { events: ['closeTab.ok'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['closeTab.ok', 'syncSessionMutation.ok', 'tabStyleApplied', 'desktopMedia/galleryChanged', 'desktopMedia/tabReady', 'desktopMedia/tabSynthesized', 'desktopMedia/tabBlankFallback'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
             { events: ['saveTab.ok'], targets: ['loading', 'stay'], emitPubs: [] },
-            { events: ['syncSessionMutation.ok'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['tabStyleApplied'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['desktopMedia/galleryChanged'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['desktopMedia/tabReady'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['desktopMedia/tabSynthesized'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['desktopMedia/tabBlankFallback'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['loadGallery.ok'], targets: [], emitPubs: [] },
-            { events: ['loadGallery.fail'], targets: [], emitPubs: [] },
+            { events: ['loadGallery.ok'], targets: [], emitPubs: [], set: [{ field: 'info', target: 'data', kind: 'ev', source: 'info' }, { field: 'projects', target: 'data', kind: 'ev', source: 'projects' }, { field: 'pendingBootOpenPath', target: 'data', kind: 'lit', value: () => (null) }, { field: 'pendingBootDeepLink', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['loadGallery.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
           ],
         },
       },
@@ -765,24 +754,17 @@ export const DesktopSpec: RuntimeSpec = {
         { events: ['tabRightTabChanged'], targets: [], emitPubs: [] },
         { events: ['tabReloadRequested'], targets: [], emitPubs: [] },
         { events: ['tabStyleApplied'], targets: ['viewingTab', 'stay'], emitPubs: [] },
-        { events: ['tabSaveRequested'], targets: [], emitPubs: [] },
+        { events: ['tabSaveRequested', 'saveTab.fail', 'tabTargetSwitchRequested', 'switchTabTarget.fail', 'sessionMutated', 'syncSessionMutation.fail', 'executeStudioCommand.ok', 'executeStudioCommand.fail', 'tabCloseRequested', 'closeTab.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
         { events: ['saveTab.ok'], targets: [], emitPubs: [] },
-        { events: ['saveTab.fail'], targets: [], emitPubs: [] },
-        { events: ['tabTargetSwitchRequested'], targets: [], emitPubs: [] },
         { events: ['switchTabTarget.ok'], targets: [], emitPubs: [] },
-        { events: ['switchTabTarget.fail'], targets: [], emitPubs: [] },
-        { events: ['sessionMutated'], targets: [], emitPubs: [] },
         { events: ['syncSessionMutation.ok'], targets: [], emitPubs: [] },
-        { events: ['syncSessionMutation.fail'], targets: [], emitPubs: [] },
-        { events: ['executeStudioCommand.ok'], targets: [], emitPubs: [] },
-        { events: ['executeStudioCommand.fail'], targets: [], emitPubs: [] },
         { events: ['desktopMedia/tabReady'], targets: ['viewingTab'], emitPubs: [], autoBind: { target: 'viewingTab', args: ["sessionId"] } },
         { events: ['desktopMedia/tabBlankFallback'], targets: ['viewingTab', 'stay'], emitPubs: [] },
         { events: ['desktopMedia/tabSynthesized'], targets: [], emitPubs: [] },
         { events: ['desktopMedia/drawerRefreshed'], targets: [], emitPubs: [] },
         { events: ['launchInitial.ok'], targets: ['viewingTab', 'stay'], emitPubs: [] },
         { events: ['openProject.ok'], targets: ['viewingTab', 'stay'], emitPubs: [] },
-        { events: ['openProject.fail'], targets: [], emitPubs: [] },
+        { events: ['openProject.fail'], targets: [], emitPubs: [], set: [{ field: 'pendingOpen', target: 'data', kind: 'lit', value: () => (null) }] },
         { events: ['projectOpenRequested'], targets: ['viewingTab', 'stay'], emitPubs: [] },
         { events: ['openFromDiskRequested'], targets: [], emitPubs: [] },
         { events: ['importDotworkRequested'], targets: [], emitPubs: [] },
@@ -791,9 +773,7 @@ export const DesktopSpec: RuntimeSpec = {
         { events: ['nativeEvents.openFileReceived'], targets: [], emitPubs: [] },
         { events: ['nativeEvents.deepLinkReceived'], targets: ['viewingTab', 'stay'], emitPubs: [] },
         { events: ['nativeEvents.nativeFilesDropped'], targets: ['viewingTab', 'stay'], emitPubs: [] },
-        { events: ['tabCloseRequested'], targets: [], emitPubs: [] },
         { events: ['closeTab.ok'], targets: ['home', 'viewingTab'], emitPubs: [] },
-        { events: ['closeTab.fail'], targets: [], emitPubs: [] },
         { events: ['runGalleryAction.ok'], targets: ['home', 'viewingTab'], emitPubs: [] },
         { events: ['nativeEvents.menuAction'], targets: ['home', 'stay'], emitPubs: [] },
       ],
@@ -827,7 +807,7 @@ export const DesktopSpec: RuntimeSpec = {
           transitions: [
             { events: ['tabSelected'], targets: ['home', 'viewingTab', 'stay'], emitPubs: [] },
             { events: ['loadCustomPlugins.ok'], targets: [], emitPubs: [] },
-            { events: ['loadCustomPlugins.fail'], targets: [], emitPubs: [] },
+            { events: ['loadCustomPlugins.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
           ],
         },
       },
@@ -904,28 +884,12 @@ export const DesktopSpec: RuntimeSpec = {
       }),
       rootTransitions: [
         { events: ['exportFormUpdated'], targets: [], emitPubs: [] },
-        { events: ['errorReported'], targets: [], emitPubs: [] },
-        { events: ['desktopMedia/errorEmitted'], targets: [], emitPubs: [] },
-        { events: ['desktopMedia/errorCleared'], targets: [], emitPubs: [] },
-        { events: ['booted'], targets: [], emitPubs: [] },
-        { events: ['projectOpenRequested'], targets: [], emitPubs: [] },
-        { events: ['openFromDiskRequested'], targets: [], emitPubs: [] },
-        { events: ['importDotworkRequested'], targets: [], emitPubs: [] },
-        { events: ['projectCreateRequested'], targets: [], emitPubs: [] },
-        { events: ['droppedDotworkReceived'], targets: [], emitPubs: [] },
-        { events: ['tabTargetSwitchRequested'], targets: [], emitPubs: [] },
-        { events: ['exportRunRequested'], targets: ['none', 'stay'], emitPubs: [] },
-        { events: ['emptyArchiveRequested'], targets: [], emitPubs: [] },
-        { events: ['loadGallery.fail'], targets: [], emitPubs: [] },
-        { events: ['openProject.fail'], targets: [], emitPubs: [] },
-        { events: ['launchInitial.fail'], targets: [], emitPubs: [] },
-        { events: ['saveTab.fail'], targets: [], emitPubs: [] },
-        { events: ['switchTabTarget.fail'], targets: [], emitPubs: [] },
-        { events: ['syncSessionMutation.fail'], targets: [], emitPubs: [] },
-        { events: ['runGalleryAction.fail'], targets: [], emitPubs: [] },
+        { events: ['errorReported'], targets: [], emitPubs: [], set: [{ field: 'error', target: 'data', kind: 'ev', source: 'text' }] },
+        { events: ['desktopMedia/errorEmitted', 'loadGallery.fail', 'openProject.fail', 'launchInitial.fail', 'saveTab.fail', 'switchTabTarget.fail', 'syncSessionMutation.fail', 'runGalleryAction.fail', 'startExport.fail', 'saveDotworkBundle.fail'], targets: [], emitPubs: [], set: [{ field: 'error', target: 'data', kind: 'ev', source: 'msg' }] },
+        { events: ['desktopMedia/errorCleared', 'booted', 'projectOpenRequested', 'openFromDiskRequested', 'importDotworkRequested', 'projectCreateRequested', 'droppedDotworkReceived', 'tabTargetSwitchRequested', 'emptyArchiveRequested'], targets: [], emitPubs: [], set: [{ field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['exportRunRequested'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] }, set: [{ field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['contextMenuOpened'], targets: ['contextMenu'], emitPubs: [], autoBind: { target: 'contextMenu', args: ["menu"] } },
         { events: ['startExport.ok'], targets: ['none', 'stay'], emitPubs: [] },
-        { events: ['startExport.fail'], targets: [], emitPubs: [] },
-        { events: ['saveDotworkBundle.fail'], targets: [], emitPubs: [] },
         { events: ['tabStyleApplied'], targets: ['none', 'stay'], emitPubs: [] },
         { events: ['closeTab.ok'], targets: ['none', 'stay'], emitPubs: [] },
         { events: ['tabSelected'], targets: ['none', 'stay'], emitPubs: [] },
@@ -944,7 +908,6 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['contextMenuOpened'], targets: ['contextMenu'], emitPubs: [], autoBind: { target: 'contextMenu', args: ["menu"] } },
             { events: ['contextMenuClosed'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['projectDrawerToggled'], targets: ['drawer', 'stay'], emitPubs: [] },
             { events: ['exportPopoverToggled'], targets: ['exportPopover', 'stay'], emitPubs: [] },
@@ -962,7 +925,6 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['contextMenuOpened'], targets: ['contextMenu'], emitPubs: [], autoBind: { target: 'contextMenu', args: ["menu"] } },
             { events: ['contextMenuClosed'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['projectDrawerToggled'], targets: ['none', 'stay'], emitPubs: [] },
             { events: ['exportPopoverToggled'], targets: ['exportPopover', 'stay'], emitPubs: [] },
@@ -980,7 +942,6 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['contextMenuOpened'], targets: ['contextMenu'], emitPubs: [], autoBind: { target: 'contextMenu', args: ["menu"] } },
             { events: ['contextMenuClosed'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['projectDrawerToggled'], targets: ['drawer', 'stay'], emitPubs: [] },
             { events: ['exportPopoverToggled'], targets: ['none', 'stay'], emitPubs: [] },
@@ -998,14 +959,9 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['contextMenuOpened'], targets: ['contextMenu'], emitPubs: [], autoBind: { target: 'contextMenu', args: ["menu"] } },
-            { events: ['contextMenuClosed'], targets: ['none'], emitPubs: [], autoBind: { target: 'none', args: [] } },
+            { events: ['contextMenuClosed', 'archiveProjectRequested', 'restoreProjectRequested', 'deleteProjectPermanentRequested', 'emptyArchiveRequested'], targets: ['none'], emitPubs: [], autoBind: { target: 'none', args: [] } },
             { events: ['projectDrawerToggled'], targets: ['drawer', 'stay'], emitPubs: [] },
             { events: ['exportPopoverToggled'], targets: ['exportPopover', 'stay'], emitPubs: [] },
-            { events: ['archiveProjectRequested'], targets: ['none'], emitPubs: [], autoBind: { target: 'none', args: [] } },
-            { events: ['restoreProjectRequested'], targets: ['none'], emitPubs: [], autoBind: { target: 'none', args: [] } },
-            { events: ['deleteProjectPermanentRequested'], targets: ['none'], emitPubs: [], autoBind: { target: 'none', args: [] } },
-            { events: ['emptyArchiveRequested'], targets: ['none'], emitPubs: [], autoBind: { target: 'none', args: [] } },
           ],
         },
       },
@@ -1018,6 +974,12 @@ export const DesktopSpec: RuntimeSpec = {
       dataDefaults: () => ({
       }),
       rootTransitions: [
+        { events: ['noticeReported'], targets: ['showing'], emitPubs: [], autoBind: { target: 'showing', args: ["text"] } },
+        { events: ['desktopMedia/noticeEmitted', 'desktopMedia/tabSynthesized'], targets: ['showing'], emitPubs: [], autoBind: { target: 'showing', args: [] }, set: [{ field: 'text', target: 'state', kind: 'ev', source: 'notice' }] },
+        { events: ['saveTab.ok'], targets: ['showing', 'stay'], emitPubs: [] },
+        { events: ['openProject.ok'], targets: ['showing', 'stay'], emitPubs: [] },
+        { events: ['runGalleryAction.ok'], targets: ['showing', 'stay'], emitPubs: [] },
+        { events: ['saveDotworkBundle.ok'], targets: ['showing', 'stay'], emitPubs: [] },
       ],
       states: {
         'idle': {
@@ -1032,13 +994,6 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['noticeReported'], targets: ['showing'], emitPubs: [], autoBind: { target: 'showing', args: ["text"] } },
-            { events: ['desktopMedia/noticeEmitted'], targets: ['showing'], emitPubs: [], autoBind: { target: 'showing', args: [] } },
-            { events: ['saveTab.ok'], targets: ['showing', 'stay'], emitPubs: [] },
-            { events: ['openProject.ok'], targets: ['showing', 'stay'], emitPubs: [] },
-            { events: ['runGalleryAction.ok'], targets: ['showing', 'stay'], emitPubs: [] },
-            { events: ['saveDotworkBundle.ok'], targets: ['showing', 'stay'], emitPubs: [] },
-            { events: ['desktopMedia/tabSynthesized'], targets: ['showing'], emitPubs: [], autoBind: { target: 'showing', args: [] } },
           ],
         },
         'showing': {
@@ -1054,13 +1009,6 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:2800ms', delay: { kind: 'fixed', ms: 2800 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
           transitions: [
-            { events: ['noticeReported'], targets: ['showing'], emitPubs: [], autoBind: { target: 'showing', args: ["text"] } },
-            { events: ['desktopMedia/noticeEmitted'], targets: ['showing'], emitPubs: [], autoBind: { target: 'showing', args: [] } },
-            { events: ['saveTab.ok'], targets: ['showing', 'stay'], emitPubs: [] },
-            { events: ['openProject.ok'], targets: ['showing', 'stay'], emitPubs: [] },
-            { events: ['runGalleryAction.ok'], targets: ['showing', 'stay'], emitPubs: [] },
-            { events: ['saveDotworkBundle.ok'], targets: ['showing', 'stay'], emitPubs: [] },
-            { events: ['desktopMedia/tabSynthesized'], targets: ['showing'], emitPubs: [], autoBind: { target: 'showing', args: [] } },
           ],
         },
       },
@@ -1073,6 +1021,8 @@ export const DesktopSpec: RuntimeSpec = {
       dataDefaults: () => ({
       }),
       rootTransitions: [
+        { events: ['exportProgressReported'], targets: ['running', 'finished'], emitPubs: [] },
+        { events: ['startExport.ok'], targets: ['running', 'stay'], emitPubs: [] },
       ],
       states: {
         'idle': {
@@ -1087,8 +1037,6 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['exportProgressReported'], targets: ['running', 'finished'], emitPubs: [] },
-            { events: ['startExport.ok'], targets: ['running', 'stay'], emitPubs: [] },
             { events: ['exportJobDismissed'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
           ],
         },
@@ -1104,8 +1052,6 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:120s', delay: { kind: 'fixed', ms: 120000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
           transitions: [
-            { events: ['exportProgressReported'], targets: ['running', 'finished'], emitPubs: [] },
-            { events: ['startExport.ok'], targets: ['running', 'stay'], emitPubs: [] },
             { events: ['exportJobDismissed'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
           ],
         },
@@ -1121,8 +1067,6 @@ export const DesktopSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:7s', delay: { kind: 'fixed', ms: 7000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
           transitions: [
-            { events: ['exportProgressReported'], targets: ['running', 'finished'], emitPubs: [] },
-            { events: ['startExport.ok'], targets: ['running', 'stay'], emitPubs: [] },
             { events: ['exportJobDismissed'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
           ],
         },
@@ -1226,48 +1170,44 @@ export const DesktopSpec: RuntimeSpec = {
 export interface DesktopPureContract {
   readonly gallery: {
     readonly root: {
-      readonly 'navFilterSelected': (state: DesktopGalleryState, ev: { readonly type: 'navFilterSelected'; readonly $id: string; readonly $at: number; readonly filter: 'all' | 'recents' | 'local' | 'archive' }, data: DesktopGalleryData) => void;
-      readonly 'searchChanged': (state: DesktopGalleryState, ev: { readonly type: 'searchChanged'; readonly $id: string; readonly $at: number; readonly query: string }, data: DesktopGalleryData) => void;
+      readonly 'navFilterSelected'?: (state: DesktopGalleryState, ev: { readonly type: 'navFilterSelected'; readonly $id: string; readonly $at: number; readonly filter: 'all' | 'recents' | 'local' | 'archive' }, data: DesktopGalleryData) => void;
+      readonly 'searchChanged'?: (state: DesktopGalleryState, ev: { readonly type: 'searchChanged'; readonly $id: string; readonly $at: number; readonly query: string }, data: DesktopGalleryData) => void;
       readonly 'dragStateChanged': (state: DesktopGalleryState, ev: { readonly type: 'dragStateChanged'; readonly $id: string; readonly $at: number; readonly target: 'gallery' | 'blank'; readonly dragging: boolean }, data: DesktopGalleryData) => void;
       readonly 'nativeEvents.nativeDragHover': (state: DesktopGalleryState, ev: { readonly type: 'nativeEvents.nativeDragHover'; readonly $id: string; readonly $at: number; readonly key: string; readonly active: boolean }, data: DesktopGalleryData) => void;
-      readonly 'nativeEvents.nativeFilesDropped': (state: DesktopGalleryState, ev: { readonly type: 'nativeEvents.nativeFilesDropped'; readonly $id: string; readonly $at: number; readonly key: string; readonly paths: ReadonlyArray<string> }, data: DesktopGalleryData) => void;
+      readonly 'nativeEvents.nativeFilesDropped'?: (state: DesktopGalleryState, ev: { readonly type: 'nativeEvents.nativeFilesDropped'; readonly $id: string; readonly $at: number; readonly key: string; readonly paths: ReadonlyArray<string> }, data: DesktopGalleryData) => void;
       readonly 'archiveProjectRequested': (state: DesktopGalleryState, ev: { readonly type: 'archiveProjectRequested'; readonly $id: string; readonly $at: number; readonly project: GalleryProjectCard; readonly path: string; readonly title: string }, data: DesktopGalleryData) => void;
       readonly 'restoreProjectRequested': (state: DesktopGalleryState, ev: { readonly type: 'restoreProjectRequested'; readonly $id: string; readonly $at: number; readonly project: GalleryProjectCard; readonly path: string; readonly title: string }, data: DesktopGalleryData) => void;
       readonly 'deleteProjectPermanentRequested': (state: DesktopGalleryState, ev: { readonly type: 'deleteProjectPermanentRequested'; readonly $id: string; readonly $at: number; readonly project: GalleryProjectCard; readonly path: string; readonly title: string }, data: DesktopGalleryData) => void;
       readonly 'emptyArchiveRequested': (state: DesktopGalleryState, ev: { readonly type: 'emptyArchiveRequested'; readonly $id: string; readonly $at: number }, data: DesktopGalleryData) => void;
       readonly 'revealInFinderRequested': (state: DesktopGalleryState, ev: { readonly type: 'revealInFinderRequested'; readonly $id: string; readonly $at: number; readonly path: string }, data: DesktopGalleryData) => void;
+      readonly 'galleryRefreshRequested'?: (state: DesktopGalleryState, ev: { readonly type: 'galleryRefreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
+      readonly 'nativeEvents.windowFocused'?: (state: DesktopGalleryState, ev: { readonly type: 'nativeEvents.windowFocused'; readonly $id: string; readonly $at: number; readonly key: string }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
       readonly 'runGalleryAction.ok'?: (state: DesktopGalleryState, ev: { readonly type: 'runGalleryAction.ok'; readonly $id: string; readonly $at: number; readonly closedPaths: ReadonlyArray<string>; readonly notice: (string | null) }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
-      readonly 'runGalleryAction.fail': (state: DesktopGalleryState, ev: { readonly type: 'runGalleryAction.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopGalleryData) => void;
+      readonly 'runGalleryAction.fail'?: (state: DesktopGalleryState, ev: { readonly type: 'runGalleryAction.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopGalleryData) => void;
     };
     readonly 'idle'?: {
       readonly 'booted'?: (state: DesktopGalleryIdleState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
-      readonly 'galleryRefreshRequested'?: (state: DesktopGalleryIdleState, ev: { readonly type: 'galleryRefreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
-      readonly 'nativeEvents.windowFocused'?: (state: DesktopGalleryIdleState, ev: { readonly type: 'nativeEvents.windowFocused'; readonly $id: string; readonly $at: number; readonly key: string }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
       readonly 'loadGallery.ok'?: (state: DesktopGalleryIdleState, ev: { readonly type: 'loadGallery.ok'; readonly $id: string; readonly $at: number; readonly info: DesktopInfo; readonly projects: ReadonlyArray<GalleryProjectCard>; readonly initialOpenPath: (string | null); readonly initialDeepLink: (string | null) }, next: { readonly ready: (fields?: Record<string, never>) => DesktopGalleryGoReady }, data: DesktopGalleryData) => DesktopGalleryGoReady;
       readonly 'loadGallery.fail'?: (state: DesktopGalleryIdleState, ev: { readonly type: 'loadGallery.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly ready: (fields?: Record<string, never>) => DesktopGalleryGoReady }, data: DesktopGalleryData) => DesktopGalleryGoReady;
     };
-    readonly 'loading': {
+    readonly 'loading'?: {
       readonly 'after:30s'?: (state: DesktopGalleryLoadingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly ready: (fields?: Record<string, never>) => DesktopGalleryGoReady }, data: DesktopGalleryData) => DesktopGalleryGoReady;
-      readonly 'booted': (state: DesktopGalleryLoadingState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number }, data: DesktopGalleryData) => void;
-      readonly 'galleryRefreshRequested'?: (state: DesktopGalleryLoadingState, ev: { readonly type: 'galleryRefreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
-      readonly 'nativeEvents.windowFocused'?: (state: DesktopGalleryLoadingState, ev: { readonly type: 'nativeEvents.windowFocused'; readonly $id: string; readonly $at: number; readonly key: string }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
+      readonly 'booted'?: (state: DesktopGalleryLoadingState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopStay }, data: DesktopGalleryData) => DesktopStay;
       readonly 'loadGallery.ok'?: (state: DesktopGalleryLoadingState, ev: { readonly type: 'loadGallery.ok'; readonly $id: string; readonly $at: number; readonly info: DesktopInfo; readonly projects: ReadonlyArray<GalleryProjectCard>; readonly initialOpenPath: (string | null); readonly initialDeepLink: (string | null) }, next: { readonly ready: (fields?: Record<string, never>) => DesktopGalleryGoReady }, data: DesktopGalleryData) => DesktopGalleryGoReady;
       readonly 'loadGallery.fail'?: (state: DesktopGalleryLoadingState, ev: { readonly type: 'loadGallery.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly ready: (fields?: Record<string, never>) => DesktopGalleryGoReady }, data: DesktopGalleryData) => DesktopGalleryGoReady;
     };
     readonly 'ready': {
-      readonly 'galleryRefreshRequested'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'galleryRefreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
-      readonly 'nativeEvents.windowFocused'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'nativeEvents.windowFocused'; readonly $id: string; readonly $at: number; readonly key: string }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
       readonly 'openProject.ok': (state: DesktopGalleryReadyState, ev: { readonly type: 'openProject.ok'; readonly $id: string; readonly $at: number; readonly opened: (OpenedTab | null); readonly sessionId: (string | null); readonly notice: (string | null); readonly deepLinkUrl: (string | null) }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading; readonly stay: () => DesktopStay }, data: DesktopGalleryData) => DesktopGalleryGoLoading | DesktopStay;
       readonly 'closeTab.ok'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'closeTab.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
-      readonly 'saveTab.ok': (state: DesktopGalleryReadyState, ev: { readonly type: 'saveTab.ok'; readonly $id: string; readonly $at: number; readonly saved: boolean; readonly sessionId: string; readonly filename: (string | null) }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading; readonly stay: () => DesktopStay }, data: DesktopGalleryData) => DesktopGalleryGoLoading | DesktopStay;
       readonly 'syncSessionMutation.ok'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'syncSessionMutation.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly updated: (OpenedTab | null); readonly saved: boolean; readonly bumpReload: boolean }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
       readonly 'tabStyleApplied'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'tabStyleApplied'; readonly $id: string; readonly $at: number; readonly updated: OpenedTab; readonly sessionId: string }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
       readonly 'desktopMedia/galleryChanged'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'desktopMedia/galleryChanged'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
       readonly 'desktopMedia/tabReady'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'desktopMedia/tabReady'; readonly $id: string; readonly $at: number; readonly updated: OpenedTab; readonly sessionId: string; readonly setChatTab: boolean; readonly bumpDrawer: boolean }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
       readonly 'desktopMedia/tabSynthesized'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'desktopMedia/tabSynthesized'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly notice: string }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
       readonly 'desktopMedia/tabBlankFallback'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'desktopMedia/tabBlankFallback'; readonly $id: string; readonly $at: number; readonly opened: OpenedTab; readonly sessionId: string }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading }, data: DesktopGalleryData) => DesktopGalleryGoLoading;
-      readonly 'loadGallery.ok': (state: DesktopGalleryReadyState, ev: { readonly type: 'loadGallery.ok'; readonly $id: string; readonly $at: number; readonly info: DesktopInfo; readonly projects: ReadonlyArray<GalleryProjectCard>; readonly initialOpenPath: (string | null); readonly initialDeepLink: (string | null) }, data: DesktopGalleryData) => void;
-      readonly 'loadGallery.fail': (state: DesktopGalleryReadyState, ev: { readonly type: 'loadGallery.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopGalleryData) => void;
+      readonly 'saveTab.ok': (state: DesktopGalleryReadyState, ev: { readonly type: 'saveTab.ok'; readonly $id: string; readonly $at: number; readonly saved: boolean; readonly sessionId: string; readonly filename: (string | null) }, next: { readonly loading: (fields?: Record<string, never>) => DesktopGalleryGoLoading; readonly stay: () => DesktopStay }, data: DesktopGalleryData) => DesktopGalleryGoLoading | DesktopStay;
+      readonly 'loadGallery.ok'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'loadGallery.ok'; readonly $id: string; readonly $at: number; readonly info: DesktopInfo; readonly projects: ReadonlyArray<GalleryProjectCard>; readonly initialOpenPath: (string | null); readonly initialDeepLink: (string | null) }, data: DesktopGalleryData) => void;
+      readonly 'loadGallery.fail'?: (state: DesktopGalleryReadyState, ev: { readonly type: 'loadGallery.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => DesktopStay }, data: DesktopGalleryData) => DesktopStay;
     };
     readonly properties: {
       readonly "archive filter keeps navFilter valid and loadGallery populates ready state": (before: DesktopSnapshot, after: DesktopSnapshot, ev: DesktopEvent) => boolean;
@@ -1297,24 +1237,26 @@ export interface DesktopPureContract {
       readonly 'tabRightTabChanged': (state: DesktopTabsState, ev: { readonly type: 'tabRightTabChanged'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly tab: 'design' | 'properties' | 'chat' }, data: DesktopTabsData) => void;
       readonly 'tabReloadRequested': (state: DesktopTabsState, ev: { readonly type: 'tabReloadRequested'; readonly $id: string; readonly $at: number; readonly sessionId: string }, data: DesktopTabsData) => void;
       readonly 'tabStyleApplied': (state: DesktopTabsState, ev: { readonly type: 'tabStyleApplied'; readonly $id: string; readonly $at: number; readonly updated: OpenedTab; readonly sessionId: string }, next: { readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoViewingTab | DesktopStay;
-      readonly 'tabSaveRequested': (state: DesktopTabsState, ev: { readonly type: 'tabSaveRequested'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string }, data: DesktopTabsData) => void;
+      readonly 'tabSaveRequested'?: (state: DesktopTabsState, ev: { readonly type: 'tabSaveRequested'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'saveTab.fail'?: (state: DesktopTabsState, ev: { readonly type: 'saveTab.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'tabTargetSwitchRequested'?: (state: DesktopTabsState, ev: { readonly type: 'tabTargetSwitchRequested'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string; readonly targetId: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'switchTabTarget.fail'?: (state: DesktopTabsState, ev: { readonly type: 'switchTabTarget.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'sessionMutated'?: (state: DesktopTabsState, ev: { readonly type: 'sessionMutated'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string; readonly snapshot: StudioSessionSnapshot; readonly reason: 'resynthesized' | 'restored' | 'turn' }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'syncSessionMutation.fail'?: (state: DesktopTabsState, ev: { readonly type: 'syncSessionMutation.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'executeStudioCommand.ok'?: (state: DesktopTabsState, ev: { readonly type: 'executeStudioCommand.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'executeStudioCommand.fail'?: (state: DesktopTabsState, ev: { readonly type: 'executeStudioCommand.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'tabCloseRequested'?: (state: DesktopTabsState, ev: { readonly type: 'tabCloseRequested'; readonly $id: string; readonly $at: number; readonly sessionId: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
+      readonly 'closeTab.fail'?: (state: DesktopTabsState, ev: { readonly type: 'closeTab.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
       readonly 'saveTab.ok': (state: DesktopTabsState, ev: { readonly type: 'saveTab.ok'; readonly $id: string; readonly $at: number; readonly saved: boolean; readonly sessionId: string; readonly filename: (string | null) }, data: DesktopTabsData) => void;
-      readonly 'saveTab.fail': (state: DesktopTabsState, ev: { readonly type: 'saveTab.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopTabsData) => void;
-      readonly 'tabTargetSwitchRequested': (state: DesktopTabsState, ev: { readonly type: 'tabTargetSwitchRequested'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string; readonly targetId: string }, data: DesktopTabsData) => void;
       readonly 'switchTabTarget.ok': (state: DesktopTabsState, ev: { readonly type: 'switchTabTarget.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly updated: OpenedTab }, data: DesktopTabsData) => void;
-      readonly 'switchTabTarget.fail': (state: DesktopTabsState, ev: { readonly type: 'switchTabTarget.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopTabsData) => void;
-      readonly 'sessionMutated': (state: DesktopTabsState, ev: { readonly type: 'sessionMutated'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string; readonly snapshot: StudioSessionSnapshot; readonly reason: 'resynthesized' | 'restored' | 'turn' }, data: DesktopTabsData) => void;
       readonly 'syncSessionMutation.ok': (state: DesktopTabsState, ev: { readonly type: 'syncSessionMutation.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly updated: (OpenedTab | null); readonly saved: boolean; readonly bumpReload: boolean }, data: DesktopTabsData) => void;
-      readonly 'syncSessionMutation.fail': (state: DesktopTabsState, ev: { readonly type: 'syncSessionMutation.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopTabsData) => void;
-      readonly 'executeStudioCommand.ok': (state: DesktopTabsState, ev: { readonly type: 'executeStudioCommand.ok'; readonly $id: string; readonly $at: number }, data: DesktopTabsData) => void;
-      readonly 'executeStudioCommand.fail': (state: DesktopTabsState, ev: { readonly type: 'executeStudioCommand.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopTabsData) => void;
       readonly 'desktopMedia/tabReady'?: (state: DesktopTabsState, ev: { readonly type: 'desktopMedia/tabReady'; readonly $id: string; readonly $at: number; readonly updated: OpenedTab; readonly sessionId: string; readonly setChatTab: boolean; readonly bumpDrawer: boolean }, next: { readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab }, data: DesktopTabsData) => DesktopTabsGoViewingTab;
       readonly 'desktopMedia/tabBlankFallback': (state: DesktopTabsState, ev: { readonly type: 'desktopMedia/tabBlankFallback'; readonly $id: string; readonly $at: number; readonly opened: OpenedTab; readonly sessionId: string }, next: { readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoViewingTab | DesktopStay;
       readonly 'desktopMedia/tabSynthesized': (state: DesktopTabsState, ev: { readonly type: 'desktopMedia/tabSynthesized'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly notice: string }, data: DesktopTabsData) => void;
       readonly 'desktopMedia/drawerRefreshed': (state: DesktopTabsState, ev: { readonly type: 'desktopMedia/drawerRefreshed'; readonly $id: string; readonly $at: number }, data: DesktopTabsData) => void;
       readonly 'launchInitial.ok': (state: DesktopTabsState, ev: { readonly type: 'launchInitial.ok'; readonly $id: string; readonly $at: number; readonly opened: (OpenedTab | null); readonly sessionId: (string | null); readonly deepLinkUrl: (string | null); readonly deepLinkSessionId: (string | null) }, next: { readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoViewingTab | DesktopStay;
       readonly 'openProject.ok': (state: DesktopTabsState, ev: { readonly type: 'openProject.ok'; readonly $id: string; readonly $at: number; readonly opened: (OpenedTab | null); readonly sessionId: (string | null); readonly notice: (string | null); readonly deepLinkUrl: (string | null) }, next: { readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoViewingTab | DesktopStay;
-      readonly 'openProject.fail': (state: DesktopTabsState, ev: { readonly type: 'openProject.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopTabsData) => void;
+      readonly 'openProject.fail'?: (state: DesktopTabsState, ev: { readonly type: 'openProject.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopTabsData) => void;
       readonly 'projectOpenRequested': (state: DesktopTabsState, ev: { readonly type: 'projectOpenRequested'; readonly $id: string; readonly $at: number; readonly path: string }, next: { readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoViewingTab | DesktopStay;
       readonly 'openFromDiskRequested': (state: DesktopTabsState, ev: { readonly type: 'openFromDiskRequested'; readonly $id: string; readonly $at: number }, data: DesktopTabsData) => void;
       readonly 'importDotworkRequested': (state: DesktopTabsState, ev: { readonly type: 'importDotworkRequested'; readonly $id: string; readonly $at: number }, data: DesktopTabsData) => void;
@@ -1323,9 +1265,7 @@ export interface DesktopPureContract {
       readonly 'nativeEvents.openFileReceived': (state: DesktopTabsState, ev: { readonly type: 'nativeEvents.openFileReceived'; readonly $id: string; readonly $at: number; readonly key: string; readonly path: string }, data: DesktopTabsData) => void;
       readonly 'nativeEvents.deepLinkReceived': (state: DesktopTabsState, ev: { readonly type: 'nativeEvents.deepLinkReceived'; readonly $id: string; readonly $at: number; readonly key: string; readonly url: string }, next: { readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoViewingTab | DesktopStay;
       readonly 'nativeEvents.nativeFilesDropped': (state: DesktopTabsState, ev: { readonly type: 'nativeEvents.nativeFilesDropped'; readonly $id: string; readonly $at: number; readonly key: string; readonly paths: ReadonlyArray<string> }, next: { readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoViewingTab | DesktopStay;
-      readonly 'tabCloseRequested': (state: DesktopTabsState, ev: { readonly type: 'tabCloseRequested'; readonly $id: string; readonly $at: number; readonly sessionId: string }, data: DesktopTabsData) => void;
       readonly 'closeTab.ok': (state: DesktopTabsState, ev: { readonly type: 'closeTab.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string }, next: { readonly home: (fields?: Record<string, never>) => DesktopTabsGoHome; readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab }, data: DesktopTabsData) => DesktopTabsGoHome | DesktopTabsGoViewingTab;
-      readonly 'closeTab.fail': (state: DesktopTabsState, ev: { readonly type: 'closeTab.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopTabsData) => void;
       readonly 'runGalleryAction.ok': (state: DesktopTabsState, ev: { readonly type: 'runGalleryAction.ok'; readonly $id: string; readonly $at: number; readonly closedPaths: ReadonlyArray<string>; readonly notice: (string | null) }, next: { readonly home: (fields?: Record<string, never>) => DesktopTabsGoHome; readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab }, data: DesktopTabsData) => DesktopTabsGoHome | DesktopTabsGoViewingTab;
       readonly 'nativeEvents.menuAction': (state: DesktopTabsState, ev: { readonly type: 'nativeEvents.menuAction'; readonly $id: string; readonly $at: number; readonly key: string; readonly action: string }, next: { readonly home: (fields?: Record<string, never>) => DesktopTabsGoHome; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoHome | DesktopStay;
     };
@@ -1335,7 +1275,7 @@ export interface DesktopPureContract {
     readonly 'viewingTab': {
       readonly 'tabSelected': (state: DesktopTabsViewingTabState, ev: { readonly type: 'tabSelected'; readonly $id: string; readonly $at: number; readonly tabId: string }, next: { readonly home: (fields?: Record<string, never>) => DesktopTabsGoHome; readonly viewingTab: (fields: { readonly sessionId: string }) => DesktopTabsGoViewingTab; readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopTabsGoHome | DesktopTabsGoViewingTab | DesktopStay;
       readonly 'loadCustomPlugins.ok': (state: DesktopTabsViewingTabState, ev: { readonly type: 'loadCustomPlugins.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly plugins: ReadonlyArray<RenderEnginePlugin> }, data: DesktopTabsData) => void;
-      readonly 'loadCustomPlugins.fail': (state: DesktopTabsViewingTabState, ev: { readonly type: 'loadCustomPlugins.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopTabsData) => void;
+      readonly 'loadCustomPlugins.fail'?: (state: DesktopTabsViewingTabState, ev: { readonly type: 'loadCustomPlugins.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => DesktopStay }, data: DesktopTabsData) => DesktopStay;
     };
     readonly properties: {
       readonly "viewingTab sessionId always exists in tabs and closed tabs leak no session maps": (before: DesktopSnapshot, after: DesktopSnapshot, ev: DesktopEvent) => boolean;
@@ -1361,102 +1301,90 @@ export interface DesktopPureContract {
   readonly overlays: {
     readonly root: {
       readonly 'exportFormUpdated': (state: DesktopOverlaysState, ev: { readonly type: 'exportFormUpdated'; readonly $id: string; readonly $at: number; readonly patch: ExportFormState }, data: DesktopOverlaysData) => void;
-      readonly 'errorReported': (state: DesktopOverlaysState, ev: { readonly type: 'errorReported'; readonly $id: string; readonly $at: number; readonly text: string }, data: DesktopOverlaysData) => void;
-      readonly 'desktopMedia/errorEmitted': (state: DesktopOverlaysState, ev: { readonly type: 'desktopMedia/errorEmitted'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
-      readonly 'desktopMedia/errorCleared': (state: DesktopOverlaysState, ev: { readonly type: 'desktopMedia/errorCleared'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
-      readonly 'booted': (state: DesktopOverlaysState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
-      readonly 'projectOpenRequested': (state: DesktopOverlaysState, ev: { readonly type: 'projectOpenRequested'; readonly $id: string; readonly $at: number; readonly path: string }, data: DesktopOverlaysData) => void;
-      readonly 'openFromDiskRequested': (state: DesktopOverlaysState, ev: { readonly type: 'openFromDiskRequested'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
-      readonly 'importDotworkRequested': (state: DesktopOverlaysState, ev: { readonly type: 'importDotworkRequested'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
-      readonly 'projectCreateRequested': (state: DesktopOverlaysState, ev: { readonly type: 'projectCreateRequested'; readonly $id: string; readonly $at: number; readonly title: string; readonly starter: string }, data: DesktopOverlaysData) => void;
-      readonly 'droppedDotworkReceived': (state: DesktopOverlaysState, ev: { readonly type: 'droppedDotworkReceived'; readonly $id: string; readonly $at: number; readonly file: BrowserFile }, data: DesktopOverlaysData) => void;
-      readonly 'tabTargetSwitchRequested': (state: DesktopOverlaysState, ev: { readonly type: 'tabTargetSwitchRequested'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string; readonly targetId: string }, data: DesktopOverlaysData) => void;
-      readonly 'exportRunRequested': (state: DesktopOverlaysState, ev: { readonly type: 'exportRunRequested'; readonly $id: string; readonly $at: number }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoNone | DesktopStay;
-      readonly 'emptyArchiveRequested': (state: DesktopOverlaysState, ev: { readonly type: 'emptyArchiveRequested'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
-      readonly 'loadGallery.fail': (state: DesktopOverlaysState, ev: { readonly type: 'loadGallery.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
-      readonly 'openProject.fail': (state: DesktopOverlaysState, ev: { readonly type: 'openProject.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
-      readonly 'launchInitial.fail': (state: DesktopOverlaysState, ev: { readonly type: 'launchInitial.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
-      readonly 'saveTab.fail': (state: DesktopOverlaysState, ev: { readonly type: 'saveTab.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
-      readonly 'switchTabTarget.fail': (state: DesktopOverlaysState, ev: { readonly type: 'switchTabTarget.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
-      readonly 'syncSessionMutation.fail': (state: DesktopOverlaysState, ev: { readonly type: 'syncSessionMutation.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
-      readonly 'runGalleryAction.fail': (state: DesktopOverlaysState, ev: { readonly type: 'runGalleryAction.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'errorReported'?: (state: DesktopOverlaysState, ev: { readonly type: 'errorReported'; readonly $id: string; readonly $at: number; readonly text: string }, data: DesktopOverlaysData) => void;
+      readonly 'desktopMedia/errorEmitted'?: (state: DesktopOverlaysState, ev: { readonly type: 'desktopMedia/errorEmitted'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'loadGallery.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'loadGallery.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'openProject.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'openProject.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'launchInitial.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'launchInitial.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'saveTab.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'saveTab.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'switchTabTarget.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'switchTabTarget.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'syncSessionMutation.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'syncSessionMutation.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'runGalleryAction.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'runGalleryAction.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'startExport.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'startExport.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'saveDotworkBundle.fail'?: (state: DesktopOverlaysState, ev: { readonly type: 'saveDotworkBundle.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
+      readonly 'desktopMedia/errorCleared'?: (state: DesktopOverlaysState, ev: { readonly type: 'desktopMedia/errorCleared'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
+      readonly 'booted'?: (state: DesktopOverlaysState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
+      readonly 'projectOpenRequested'?: (state: DesktopOverlaysState, ev: { readonly type: 'projectOpenRequested'; readonly $id: string; readonly $at: number; readonly path: string }, data: DesktopOverlaysData) => void;
+      readonly 'openFromDiskRequested'?: (state: DesktopOverlaysState, ev: { readonly type: 'openFromDiskRequested'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
+      readonly 'importDotworkRequested'?: (state: DesktopOverlaysState, ev: { readonly type: 'importDotworkRequested'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
+      readonly 'projectCreateRequested'?: (state: DesktopOverlaysState, ev: { readonly type: 'projectCreateRequested'; readonly $id: string; readonly $at: number; readonly title: string; readonly starter: string }, data: DesktopOverlaysData) => void;
+      readonly 'droppedDotworkReceived'?: (state: DesktopOverlaysState, ev: { readonly type: 'droppedDotworkReceived'; readonly $id: string; readonly $at: number; readonly file: BrowserFile }, data: DesktopOverlaysData) => void;
+      readonly 'tabTargetSwitchRequested'?: (state: DesktopOverlaysState, ev: { readonly type: 'tabTargetSwitchRequested'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab; readonly sessionId: string; readonly targetId: string }, data: DesktopOverlaysData) => void;
+      readonly 'emptyArchiveRequested'?: (state: DesktopOverlaysState, ev: { readonly type: 'emptyArchiveRequested'; readonly $id: string; readonly $at: number }, data: DesktopOverlaysData) => void;
+      readonly 'exportRunRequested'?: (state: DesktopOverlaysState, ev: { readonly type: 'exportRunRequested'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopStay;
+      readonly 'contextMenuOpened'?: (state: DesktopOverlaysState, ev: { readonly type: 'contextMenuOpened'; readonly $id: string; readonly $at: number; readonly menu: ContextMenuState }, next: { readonly contextMenu: (fields: { readonly menu: ContextMenuState }) => DesktopOverlaysGoContextMenu }, data: DesktopOverlaysData) => DesktopOverlaysGoContextMenu;
       readonly 'startExport.ok': (state: DesktopOverlaysState, ev: { readonly type: 'startExport.ok'; readonly $id: string; readonly $at: number; readonly started: boolean; readonly exportId: (string | null); readonly progress: (StudioExportProgress | null) }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoNone | DesktopStay;
-      readonly 'startExport.fail': (state: DesktopOverlaysState, ev: { readonly type: 'startExport.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
-      readonly 'saveDotworkBundle.fail': (state: DesktopOverlaysState, ev: { readonly type: 'saveDotworkBundle.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopOverlaysData) => void;
       readonly 'tabStyleApplied': (state: DesktopOverlaysState, ev: { readonly type: 'tabStyleApplied'; readonly $id: string; readonly $at: number; readonly updated: OpenedTab; readonly sessionId: string }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoNone | DesktopStay;
       readonly 'closeTab.ok': (state: DesktopOverlaysState, ev: { readonly type: 'closeTab.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoNone | DesktopStay;
       readonly 'tabSelected': (state: DesktopOverlaysState, ev: { readonly type: 'tabSelected'; readonly $id: string; readonly $at: number; readonly tabId: string }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoNone | DesktopStay;
       readonly 'nativeEvents.menuAction': (state: DesktopOverlaysState, ev: { readonly type: 'nativeEvents.menuAction'; readonly $id: string; readonly $at: number; readonly key: string; readonly action: string }, next: { readonly exportPopover: (fields?: Record<string, never>) => DesktopOverlaysGoExportPopover; readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoExportPopover | DesktopOverlaysGoNone | DesktopStay;
     };
     readonly 'none': {
-      readonly 'contextMenuOpened'?: (state: DesktopOverlaysNoneState, ev: { readonly type: 'contextMenuOpened'; readonly $id: string; readonly $at: number; readonly menu: ContextMenuState }, next: { readonly contextMenu: (fields: { readonly menu: ContextMenuState }) => DesktopOverlaysGoContextMenu }, data: DesktopOverlaysData) => DesktopOverlaysGoContextMenu;
       readonly 'contextMenuClosed'?: (state: DesktopOverlaysNoneState, ev: { readonly type: 'contextMenuClosed'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopStay;
       readonly 'projectDrawerToggled': (state: DesktopOverlaysNoneState, ev: { readonly type: 'projectDrawerToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly drawer: (fields?: Record<string, never>) => DesktopOverlaysGoDrawer; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoDrawer | DesktopStay;
       readonly 'exportPopoverToggled': (state: DesktopOverlaysNoneState, ev: { readonly type: 'exportPopoverToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly exportPopover: (fields?: Record<string, never>) => DesktopOverlaysGoExportPopover; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoExportPopover | DesktopStay;
     };
     readonly 'drawer': {
-      readonly 'contextMenuOpened'?: (state: DesktopOverlaysDrawerState, ev: { readonly type: 'contextMenuOpened'; readonly $id: string; readonly $at: number; readonly menu: ContextMenuState }, next: { readonly contextMenu: (fields: { readonly menu: ContextMenuState }) => DesktopOverlaysGoContextMenu }, data: DesktopOverlaysData) => DesktopOverlaysGoContextMenu;
       readonly 'contextMenuClosed'?: (state: DesktopOverlaysDrawerState, ev: { readonly type: 'contextMenuClosed'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopStay;
       readonly 'projectDrawerToggled': (state: DesktopOverlaysDrawerState, ev: { readonly type: 'projectDrawerToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoNone | DesktopStay;
       readonly 'exportPopoverToggled': (state: DesktopOverlaysDrawerState, ev: { readonly type: 'exportPopoverToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly exportPopover: (fields?: Record<string, never>) => DesktopOverlaysGoExportPopover; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoExportPopover | DesktopStay;
     };
     readonly 'exportPopover': {
-      readonly 'contextMenuOpened'?: (state: DesktopOverlaysExportPopoverState, ev: { readonly type: 'contextMenuOpened'; readonly $id: string; readonly $at: number; readonly menu: ContextMenuState }, next: { readonly contextMenu: (fields: { readonly menu: ContextMenuState }) => DesktopOverlaysGoContextMenu }, data: DesktopOverlaysData) => DesktopOverlaysGoContextMenu;
       readonly 'contextMenuClosed'?: (state: DesktopOverlaysExportPopoverState, ev: { readonly type: 'contextMenuClosed'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopStay;
       readonly 'projectDrawerToggled': (state: DesktopOverlaysExportPopoverState, ev: { readonly type: 'projectDrawerToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly drawer: (fields?: Record<string, never>) => DesktopOverlaysGoDrawer; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoDrawer | DesktopStay;
       readonly 'exportPopoverToggled': (state: DesktopOverlaysExportPopoverState, ev: { readonly type: 'exportPopoverToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoNone | DesktopStay;
     };
     readonly 'contextMenu': {
-      readonly 'contextMenuOpened'?: (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'contextMenuOpened'; readonly $id: string; readonly $at: number; readonly menu: ContextMenuState }, next: { readonly contextMenu: (fields: { readonly menu: ContextMenuState }) => DesktopOverlaysGoContextMenu }, data: DesktopOverlaysData) => DesktopOverlaysGoContextMenu;
       readonly 'contextMenuClosed'?: (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'contextMenuClosed'; readonly $id: string; readonly $at: number }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone }, data: DesktopOverlaysData) => DesktopOverlaysGoNone;
-      readonly 'projectDrawerToggled': (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'projectDrawerToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly drawer: (fields?: Record<string, never>) => DesktopOverlaysGoDrawer; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoDrawer | DesktopStay;
-      readonly 'exportPopoverToggled': (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'exportPopoverToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly exportPopover: (fields?: Record<string, never>) => DesktopOverlaysGoExportPopover; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoExportPopover | DesktopStay;
       readonly 'archiveProjectRequested'?: (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'archiveProjectRequested'; readonly $id: string; readonly $at: number; readonly project: GalleryProjectCard; readonly path: string; readonly title: string }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone }, data: DesktopOverlaysData) => DesktopOverlaysGoNone;
       readonly 'restoreProjectRequested'?: (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'restoreProjectRequested'; readonly $id: string; readonly $at: number; readonly project: GalleryProjectCard; readonly path: string; readonly title: string }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone }, data: DesktopOverlaysData) => DesktopOverlaysGoNone;
       readonly 'deleteProjectPermanentRequested'?: (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'deleteProjectPermanentRequested'; readonly $id: string; readonly $at: number; readonly project: GalleryProjectCard; readonly path: string; readonly title: string }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone }, data: DesktopOverlaysData) => DesktopOverlaysGoNone;
       readonly 'emptyArchiveRequested'?: (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'emptyArchiveRequested'; readonly $id: string; readonly $at: number }, next: { readonly none: (fields?: Record<string, never>) => DesktopOverlaysGoNone }, data: DesktopOverlaysData) => DesktopOverlaysGoNone;
+      readonly 'projectDrawerToggled': (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'projectDrawerToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly drawer: (fields?: Record<string, never>) => DesktopOverlaysGoDrawer; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoDrawer | DesktopStay;
+      readonly 'exportPopoverToggled': (state: DesktopOverlaysContextMenuState, ev: { readonly type: 'exportPopoverToggled'; readonly $id: string; readonly $at: number; readonly open: (boolean | null) }, next: { readonly exportPopover: (fields?: Record<string, never>) => DesktopOverlaysGoExportPopover; readonly stay: () => DesktopStay }, data: DesktopOverlaysData) => DesktopOverlaysGoExportPopover | DesktopStay;
     };
     readonly properties: {
       readonly "contextMenuClosed always returns contextMenu to none and archive actions close contextMenu": (before: DesktopSnapshot, after: DesktopSnapshot, ev: DesktopEvent) => boolean;
     };
   };
   readonly notice: {
-    readonly 'idle': {
-      readonly 'noticeReported'?: (state: DesktopNoticeIdleState, ev: { readonly type: 'noticeReported'; readonly $id: string; readonly $at: number; readonly text: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
-      readonly 'desktopMedia/noticeEmitted'?: (state: DesktopNoticeIdleState, ev: { readonly type: 'desktopMedia/noticeEmitted'; readonly $id: string; readonly $at: number; readonly notice: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
-      readonly 'saveTab.ok': (state: DesktopNoticeIdleState, ev: { readonly type: 'saveTab.ok'; readonly $id: string; readonly $at: number; readonly saved: boolean; readonly sessionId: string; readonly filename: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
-      readonly 'openProject.ok': (state: DesktopNoticeIdleState, ev: { readonly type: 'openProject.ok'; readonly $id: string; readonly $at: number; readonly opened: (OpenedTab | null); readonly sessionId: (string | null); readonly notice: (string | null); readonly deepLinkUrl: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
-      readonly 'runGalleryAction.ok': (state: DesktopNoticeIdleState, ev: { readonly type: 'runGalleryAction.ok'; readonly $id: string; readonly $at: number; readonly closedPaths: ReadonlyArray<string>; readonly notice: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
-      readonly 'saveDotworkBundle.ok': (state: DesktopNoticeIdleState, ev: { readonly type: 'saveDotworkBundle.ok'; readonly $id: string; readonly $at: number; readonly notice: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
-      readonly 'desktopMedia/tabSynthesized'?: (state: DesktopNoticeIdleState, ev: { readonly type: 'desktopMedia/tabSynthesized'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly notice: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
+    readonly root: {
+      readonly 'noticeReported'?: (state: DesktopNoticeState, ev: { readonly type: 'noticeReported'; readonly $id: string; readonly $at: number; readonly text: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
+      readonly 'desktopMedia/noticeEmitted'?: (state: DesktopNoticeState, ev: { readonly type: 'desktopMedia/noticeEmitted'; readonly $id: string; readonly $at: number; readonly notice: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
+      readonly 'desktopMedia/tabSynthesized'?: (state: DesktopNoticeState, ev: { readonly type: 'desktopMedia/tabSynthesized'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly notice: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
+      readonly 'saveTab.ok': (state: DesktopNoticeState, ev: { readonly type: 'saveTab.ok'; readonly $id: string; readonly $at: number; readonly saved: boolean; readonly sessionId: string; readonly filename: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
+      readonly 'openProject.ok': (state: DesktopNoticeState, ev: { readonly type: 'openProject.ok'; readonly $id: string; readonly $at: number; readonly opened: (OpenedTab | null); readonly sessionId: (string | null); readonly notice: (string | null); readonly deepLinkUrl: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
+      readonly 'runGalleryAction.ok': (state: DesktopNoticeState, ev: { readonly type: 'runGalleryAction.ok'; readonly $id: string; readonly $at: number; readonly closedPaths: ReadonlyArray<string>; readonly notice: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
+      readonly 'saveDotworkBundle.ok': (state: DesktopNoticeState, ev: { readonly type: 'saveDotworkBundle.ok'; readonly $id: string; readonly $at: number; readonly notice: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
     };
-    readonly 'showing': {
+    readonly 'showing'?: {
       readonly 'after:2800ms'?: (state: DesktopNoticeShowingState, ev: { readonly type: 'after:2800ms'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => DesktopNoticeGoIdle }, data: DesktopNoticeData) => DesktopNoticeGoIdle;
-      readonly 'noticeReported'?: (state: DesktopNoticeShowingState, ev: { readonly type: 'noticeReported'; readonly $id: string; readonly $at: number; readonly text: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
-      readonly 'desktopMedia/noticeEmitted'?: (state: DesktopNoticeShowingState, ev: { readonly type: 'desktopMedia/noticeEmitted'; readonly $id: string; readonly $at: number; readonly notice: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
-      readonly 'saveTab.ok': (state: DesktopNoticeShowingState, ev: { readonly type: 'saveTab.ok'; readonly $id: string; readonly $at: number; readonly saved: boolean; readonly sessionId: string; readonly filename: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
-      readonly 'openProject.ok': (state: DesktopNoticeShowingState, ev: { readonly type: 'openProject.ok'; readonly $id: string; readonly $at: number; readonly opened: (OpenedTab | null); readonly sessionId: (string | null); readonly notice: (string | null); readonly deepLinkUrl: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
-      readonly 'runGalleryAction.ok': (state: DesktopNoticeShowingState, ev: { readonly type: 'runGalleryAction.ok'; readonly $id: string; readonly $at: number; readonly closedPaths: ReadonlyArray<string>; readonly notice: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
-      readonly 'saveDotworkBundle.ok': (state: DesktopNoticeShowingState, ev: { readonly type: 'saveDotworkBundle.ok'; readonly $id: string; readonly $at: number; readonly notice: (string | null) }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing; readonly stay: () => DesktopStay }, data: DesktopNoticeData) => DesktopNoticeGoShowing | DesktopStay;
-      readonly 'desktopMedia/tabSynthesized'?: (state: DesktopNoticeShowingState, ev: { readonly type: 'desktopMedia/tabSynthesized'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly notice: string }, next: { readonly showing: (fields?: { readonly text?: string }) => DesktopNoticeGoShowing }, data: DesktopNoticeData) => DesktopNoticeGoShowing;
     };
   };
   readonly exportJob: {
-    readonly 'idle': {
-      readonly 'exportProgressReported': (state: DesktopExportJobIdleState, ev: { readonly type: 'exportProgressReported'; readonly $id: string; readonly $at: number; readonly exportId: string; readonly phase: 'preparing' | 'rendering' | 'encoding' | 'done' | 'error'; readonly progress: StudioExportProgress }, next: { readonly running: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoRunning; readonly finished: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoFinished }, data: DesktopExportJobData) => DesktopExportJobGoRunning | DesktopExportJobGoFinished;
-      readonly 'startExport.ok': (state: DesktopExportJobIdleState, ev: { readonly type: 'startExport.ok'; readonly $id: string; readonly $at: number; readonly started: boolean; readonly exportId: (string | null); readonly progress: (StudioExportProgress | null) }, next: { readonly running: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoRunning; readonly stay: () => DesktopStay }, data: DesktopExportJobData) => DesktopExportJobGoRunning | DesktopStay;
+    readonly root: {
+      readonly 'exportProgressReported': (state: DesktopExportJobState, ev: { readonly type: 'exportProgressReported'; readonly $id: string; readonly $at: number; readonly exportId: string; readonly phase: 'preparing' | 'rendering' | 'encoding' | 'done' | 'error'; readonly progress: StudioExportProgress }, next: { readonly running: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoRunning; readonly finished: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoFinished }, data: DesktopExportJobData) => DesktopExportJobGoRunning | DesktopExportJobGoFinished;
+      readonly 'startExport.ok': (state: DesktopExportJobState, ev: { readonly type: 'startExport.ok'; readonly $id: string; readonly $at: number; readonly started: boolean; readonly exportId: (string | null); readonly progress: (StudioExportProgress | null) }, next: { readonly running: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoRunning; readonly stay: () => DesktopStay }, data: DesktopExportJobData) => DesktopExportJobGoRunning | DesktopStay;
+    };
+    readonly 'idle'?: {
       readonly 'exportJobDismissed'?: (state: DesktopExportJobIdleState, ev: { readonly type: 'exportJobDismissed'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesktopStay }, data: DesktopExportJobData) => DesktopStay;
     };
-    readonly 'running': {
+    readonly 'running'?: {
       readonly 'after:120s'?: (state: DesktopExportJobRunningState, ev: { readonly type: 'after:120s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => DesktopExportJobGoIdle }, data: DesktopExportJobData) => DesktopExportJobGoIdle;
-      readonly 'exportProgressReported': (state: DesktopExportJobRunningState, ev: { readonly type: 'exportProgressReported'; readonly $id: string; readonly $at: number; readonly exportId: string; readonly phase: 'preparing' | 'rendering' | 'encoding' | 'done' | 'error'; readonly progress: StudioExportProgress }, next: { readonly running: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoRunning; readonly finished: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoFinished }, data: DesktopExportJobData) => DesktopExportJobGoRunning | DesktopExportJobGoFinished;
-      readonly 'startExport.ok': (state: DesktopExportJobRunningState, ev: { readonly type: 'startExport.ok'; readonly $id: string; readonly $at: number; readonly started: boolean; readonly exportId: (string | null); readonly progress: (StudioExportProgress | null) }, next: { readonly running: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoRunning; readonly stay: () => DesktopStay }, data: DesktopExportJobData) => DesktopExportJobGoRunning | DesktopStay;
       readonly 'exportJobDismissed'?: (state: DesktopExportJobRunningState, ev: { readonly type: 'exportJobDismissed'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => DesktopExportJobGoIdle }, data: DesktopExportJobData) => DesktopExportJobGoIdle;
     };
-    readonly 'finished': {
+    readonly 'finished'?: {
       readonly 'after:7s'?: (state: DesktopExportJobFinishedState, ev: { readonly type: 'after:7s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => DesktopExportJobGoIdle }, data: DesktopExportJobData) => DesktopExportJobGoIdle;
-      readonly 'exportProgressReported': (state: DesktopExportJobFinishedState, ev: { readonly type: 'exportProgressReported'; readonly $id: string; readonly $at: number; readonly exportId: string; readonly phase: 'preparing' | 'rendering' | 'encoding' | 'done' | 'error'; readonly progress: StudioExportProgress }, next: { readonly running: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoRunning; readonly finished: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoFinished }, data: DesktopExportJobData) => DesktopExportJobGoRunning | DesktopExportJobGoFinished;
-      readonly 'startExport.ok': (state: DesktopExportJobFinishedState, ev: { readonly type: 'startExport.ok'; readonly $id: string; readonly $at: number; readonly started: boolean; readonly exportId: (string | null); readonly progress: (StudioExportProgress | null) }, next: { readonly running: (fields: { readonly exportId: string; readonly job: StudioExportProgress }) => DesktopExportJobGoRunning; readonly stay: () => DesktopStay }, data: DesktopExportJobData) => DesktopExportJobGoRunning | DesktopStay;
       readonly 'exportJobDismissed'?: (state: DesktopExportJobFinishedState, ev: { readonly type: 'exportJobDismissed'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => DesktopExportJobGoIdle }, data: DesktopExportJobData) => DesktopExportJobGoIdle;
     };
     readonly properties: {

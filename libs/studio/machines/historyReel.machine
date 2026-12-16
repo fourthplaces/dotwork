@@ -39,33 +39,38 @@ context historyReel (layer: domain, reaches: [historyPort]) {
       needsLiveHydrate: bool = false
     }
 
+    on speedSet set { playbackSpeed: ev.speed }
+    on blinkToggled
+    on prepareStrategySet set { prepareStrategy: ev.strategy }
+    on refsUpdated
+    on beatBookmarkToggled
+    on errorReported set { error: ev.msg }
+
     states initial inactive {
       inactive {
         on enterRequested -> loading
-        on liveUpdated
-        on refsUpdated
-        on beatBookmarkToggled
-        on speedSet
-        on blinkToggled
-        on prepareStrategySet
-        on errorReported
-        on hydrateLive.ok
-        on hydrateLive.fail
+        on liveUpdated -> stay
+        on hydrateLive.ok | hydrateLive.fail set { needsLiveHydrate: false }
       }
 
       loading {
         after 30s -> inactive
         on exitRequested -> inactive
         on enterRequested -> loading
-        on refSelected -> loading
-        on elementScopeSet -> loading
-        on speedSet
-        on prepareStrategySet
-        on blinkToggled
+        on refSelected -> loading set {
+          activeRef: ev.refName,
+          elementScope: null,
+          prepared: null,
+          liveUpdatesBehind: 0,
+          error: null,
+        }
+        on elementScopeSet -> loading set {
+          elementScope: ev.scope,
+          prepared: null,
+          liveUpdatesBehind: 0,
+          error: null,
+        }
         on liveUpdated
-        on refsUpdated
-        on beatBookmarkToggled
-        on errorReported
         on loadReel.ok -> active.scrubbing
         on loadReel.fail -> inactive
       }
@@ -76,74 +81,97 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         scrubbing {
           on exitRequested -> inactive
           on enterRequested -> loading
-          on refSelected -> loading
-          on elementScopeSet -> loading
+          on refSelected -> loading set {
+            activeRef: ev.refName,
+            elementScope: null,
+            prepared: null,
+            error: null,
+          }
+          on elementScopeSet -> loading set {
+            elementScope: ev.scope,
+            prepared: null,
+            error: null,
+          }
           on playToggled -> playing | stay
           on seeked
           on prepareRequested -> preparing
-          on prepareStrategySet
-          on blinkToggled
-          on speedSet
         }
 
         playing {
           after nextBeatDelayMs -> playing | scrubbing
           on exitRequested -> inactive
           on enterRequested -> loading
-          on refSelected -> loading
-          on elementScopeSet -> loading
+          on refSelected -> loading set {
+            activeRef: ev.refName,
+            elementScope: null,
+            prepared: null,
+            error: null,
+          }
+          on elementScopeSet -> loading set {
+            elementScope: ev.scope,
+            prepared: null,
+            error: null,
+          }
           on playToggled -> scrubbing
           on blinkToggled -> scrubbing
           on seeked -> scrubbing
-          on speedSet -> playing
+          on speedSet -> playing set { playbackSpeed: ev.speed }
           on prepareRequested -> preparing
-          on prepareStrategySet
         }
 
         preparing {
           after 30s -> scrubbing
           on exitRequested -> inactive
           on enterRequested -> loading
-          on refSelected -> loading
-          on elementScopeSet -> loading
-          on preparedDismissed -> scrubbing
+          on refSelected -> loading set {
+            activeRef: ev.refName,
+            elementScope: null,
+            prepared: null,
+            error: null,
+          }
+          on elementScopeSet -> loading set {
+            elementScope: ev.scope,
+            prepared: null,
+            error: null,
+          }
+          on preparedDismissed -> scrubbing set { prepared: null }
           on seeked -> scrubbing
-          on blinkToggled
-          on speedSet
           on prepareRequested -> preparing
-          on prepareStrategySet -> preparing
-          on prepareCommit.ok -> prepared
-          on prepareCommit.fail -> scrubbing
+          on prepareStrategySet -> preparing set { prepareStrategy: ev.strategy }
+          on prepareCommit.ok -> prepared set { prepared: ev.prepared, error: null }
+          on prepareCommit.fail -> scrubbing set { prepared: null, error: ev.msg }
         }
 
         prepared {
           on exitRequested -> inactive
           on enterRequested -> loading
-          on refSelected -> loading
-          on elementScopeSet -> loading
-          on preparedDismissed -> scrubbing
+          on refSelected -> loading set {
+            activeRef: ev.refName,
+            elementScope: null,
+            prepared: null,
+            error: null,
+          }
+          on elementScopeSet -> loading set {
+            elementScope: ev.scope,
+            prepared: null,
+            error: null,
+          }
+          on preparedDismissed -> scrubbing set { prepared: null }
           on seeked -> scrubbing
-          on blinkToggled
-          on speedSet
-          on applyRequested -> applying
+          on applyRequested -> applying set { pendingAllowWarnings: ev.allowWarnings, error: null }
           on prepareRequested -> preparing
-          on prepareStrategySet -> preparing
+          on prepareStrategySet -> preparing set { prepareStrategy: ev.strategy }
         }
 
         applying {
-          after 30s -> prepared
-          on blinkToggled
-          on speedSet
+          after 30s -> prepared set { error: "History apply timed out." }
           on applyPrepared.ok -> inactive
-          on applyPrepared.fail -> prepared
+          on applyPrepared.fail -> prepared set { error: ev.msg }
         }
 
         on liveUpdated
-        on refsUpdated
-        on beatBookmarkToggled
-        on errorReported
-        on renderPlayhead.ok
-        on renderPlayhead.fail
+        on renderPlayhead.ok set { changedVirtIds: ev.changedVirtIds }
+        on renderPlayhead.fail set { error: ev.msg }
       }
     }
 

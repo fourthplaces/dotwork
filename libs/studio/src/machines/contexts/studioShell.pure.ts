@@ -1,7 +1,6 @@
 import {
   defineStudioShellPure,
   type StudioShellModalsData,
-  type StudioShellPersistenceData,
   type StudioShellShellData,
   type StudioShellSnapshot,
 } from './studioShell.gen.ts';
@@ -57,14 +56,6 @@ function removePending(
 
 function anyModalOpen(m: StudioShellModalsData): boolean {
   return m.doodle || m.newProject || m.quickFind || m.shortcuts;
-}
-
-function clearAllModals(m: StudioShellModalsData) {
-  m.doodle = false;
-  m.newProject = false;
-  m.quickFind = false;
-  m.quickFindInitialQuery = '';
-  m.shortcuts = false;
 }
 
 function applyPanelResize(
@@ -166,190 +157,11 @@ function applyNewProject(
   data.now = ev.now;
 }
 
-function applyCommonShellHandlers(isHome: boolean) {
-  return {
-    thumbnailReady(
-      _st: unknown,
-      ev: { readonly projectId: string; readonly url: string },
-      data: StudioShellShellData,
-    ) {
-      data.thumbnails = { ...data.thumbnails, [ev.projectId]: ev.url };
-    },
-    doodleSaved(_st: unknown, ev: { readonly callId: string }, data: StudioShellShellData) {
-      data.rightPanelOpen = true;
-      data.rightPanelTab = 'chat';
-      data.designPopover = null;
-      if (data.viewportWidth < 900) data.leftPanelOpen = false;
-      data.pending = {
-        ...data.pending,
-        [ev.callId]: { what: 'ui/doodleSaved', label: null },
-      };
-      data.notice = null;
-    },
-    focusDirectPromptRequested(_st: unknown, _ev: unknown, data: StudioShellShellData) {
-      data.directPromptFocusNonce += 1;
-    },
-    appearanceHydrated(
-      _st: unknown,
-      ev: { readonly theme: 'dark' | 'light' | 'atelier'; readonly density: 'default' | 'compact' },
-      data: StudioShellShellData,
-    ) {
-      data.studioTheme = ev.theme;
-      data.studioDensity = ev.density;
-    },
-    themeSelected(
-      _st: unknown,
-      ev: { readonly theme: 'dark' | 'light' | 'atelier' },
-      data: StudioShellShellData,
-    ) {
-      data.studioTheme = ev.theme;
-    },
-    densitySelected(
-      _st: unknown,
-      ev: { readonly density: 'default' | 'compact' },
-      data: StudioShellShellData,
-    ) {
-      data.studioDensity = ev.density;
-    },
-    docVariantsUpdated(
-      _st: unknown,
-      ev: { readonly variants: ReadonlyArray<string> },
-      data: StudioShellShellData,
-    ) {
-      data.docVariants = [...ev.variants];
-    },
-    previewViewportChanged(
-      _st: unknown,
-      ev: { readonly viewport: 'fill' | '16:9' | 'desktop' | 'mobile' },
-      data: StudioShellShellData,
-    ) {
-      data.previewViewport = ev.viewport;
-    },
-    rightTabSelected(
-      _st: unknown,
-      ev: { readonly tab: 'design' | 'properties' | 'chat' },
-      data: StudioShellShellData,
-    ) {
-      data.rightPanelTab = ev.tab;
-      data.rightPanelOpen = true;
-      if (ev.tab !== 'design' || isHome) data.designPopover = null;
-    },
-    designPopoverToggled(
-      _st: unknown,
-      ev: { readonly popover: DesignPopoverId | null },
-      data: StudioShellShellData,
-    ) {
-      if (isHome) {
-        data.designPopover = null;
-        return;
-      }
-      applyDesignPopoverToggle(data, ev.popover);
-    },
-    designPopoverClosed(_st: unknown, _ev: unknown, data: StudioShellShellData) {
-      data.designPopover = null;
-    },
-    panelToggled(
-      _st: unknown,
-      ev: { readonly side: 'left' | 'right' },
-      data: StudioShellShellData,
-    ) {
-      applyPanelToggle(data, ev.side);
-    },
-    panelResized(
-      _st: unknown,
-      ev: { readonly side: 'left' | 'right'; readonly width: number },
-      data: StudioShellShellData,
-      kernels: { readonly workspaceKernel: WorkspaceKernel },
-    ) {
-      applyPanelResize(data, ev.side, ev.width, kernels);
-    },
-    panelsAllToggled(_st: unknown, _ev: unknown, data: StudioShellShellData) {
-      applyPanelsAllToggle(data);
-    },
-    canvasResized(_st: unknown, ev: { readonly width: number }, data: StudioShellShellData) {
-      applyCanvasResize(data, ev.width);
-    },
-    sourceSaved(
-      _st: unknown,
-      ev: { readonly source: SourceItem; readonly callId: string | null },
-      data: StudioShellShellData,
-    ) {
-      if (ev.callId) {
-        data.pending = removePending(data.pending, ev.callId);
-      }
-    },
-    pendingStarted(
-      _st: unknown,
-      ev: { readonly callId: string; readonly what: string },
-      data: StudioShellShellData,
-    ) {
-      data.pending = {
-        ...data.pending,
-        [ev.callId]: { what: ev.what, label: null },
-      };
-      data.notice = null;
-    },
-    pendingCleared(_st: unknown, ev: { readonly callId: string }, data: StudioShellShellData) {
-      data.pending = removePending(data.pending, ev.callId);
-    },
-    pendingFailed(
-      _st: unknown,
-      ev: { readonly callId: string; readonly said: string },
-      data: StudioShellShellData,
-    ) {
-      data.pending = removePending(data.pending, ev.callId);
-      data.notice = { kind: 'error', text: ev.said };
-    },
-    noticeShown(
-      _st: unknown,
-      ev: { readonly kind: 'info' | 'error'; readonly text: string },
-      data: StudioShellShellData,
-    ) {
-      data.notice = { kind: ev.kind, text: ev.text };
-    },
-    noticeCleared(_st: unknown, _ev: unknown, data: StudioShellShellData) {
-      data.notice = null;
-    },
-  };
-}
-
-function applyPersistenceSourcesHandlers() {
-  return {
-    sourcesLoaded(
-      _st: unknown,
-      ev: { readonly items: ReadonlyArray<SourceItem> },
-      data: StudioShellPersistenceData,
-    ) {
-      data.sourceItems = [...ev.items];
-    },
-    sourceSaved(
-      _st: unknown,
-      ev: { readonly source: SourceItem; readonly callId: string | null },
-      data: StudioShellPersistenceData,
-    ) {
-      data.sourceItems = upsertSourceItem(data.sourceItems, ev.source);
-    },
-    'saveDoodle.ok'(
-      _st: unknown,
-      ev: { readonly callId: string; readonly source: SourceItem },
-      data: StudioShellPersistenceData,
-    ) {
-      data.sourceItems = upsertSourceItem(data.sourceItems, ev.source);
-    },
-  };
-}
-
 export const studioShellPure = defineStudioShellPure<{
   readonly workspaceKernel: WorkspaceKernel;
 }>({
   shell: {
     root: {
-      'appearanceSync.hydrated'(_st, ev, data) {
-        data.studioTheme = ev.theme;
-        data.studioDensity = ev.density;
-      },
-      'copyText.ok'() {},
-      'copyText.fail'() {},
       'persistNotes.ok'(_st, ev, data) {
         data.pending = removePending(data.pending, ev.callId);
       },
@@ -370,6 +182,57 @@ export const studioShellPure = defineStudioShellPure<{
       'saveEscalation.fail'(_st, ev, data) {
         data.pending = removePending(data.pending, ev.callId);
         data.notice = { kind: 'error', text: ev.said };
+      },
+      thumbnailReady(_st, ev, data) {
+        data.thumbnails = { ...data.thumbnails, [ev.projectId]: ev.url };
+      },
+      doodleSaved(_st, ev, data) {
+        data.rightPanelOpen = true;
+        data.rightPanelTab = 'chat';
+        data.designPopover = null;
+        if (data.viewportWidth < 900) data.leftPanelOpen = false;
+        data.pending = {
+          ...data.pending,
+          [ev.callId]: { what: 'ui/doodleSaved', label: null },
+        };
+        data.notice = null;
+      },
+      focusDirectPromptRequested(_st, _ev, data) {
+        data.directPromptFocusNonce += 1;
+      },
+      panelToggled(_st, ev, data) {
+        applyPanelToggle(data, ev.side);
+      },
+      panelResized(_st, ev, data, kernels) {
+        applyPanelResize(data, ev.side, ev.width, kernels);
+      },
+      panelsAllToggled(_st, _ev, data) {
+        applyPanelsAllToggle(data);
+      },
+      canvasResized(_st, ev, data) {
+        applyCanvasResize(data, ev.width);
+      },
+      sourceSaved(_st, ev, data) {
+        if (ev.callId) {
+          data.pending = removePending(data.pending, ev.callId);
+        }
+      },
+      pendingStarted(_st, ev, data) {
+        data.pending = {
+          ...data.pending,
+          [ev.callId]: { what: ev.what, label: null },
+        };
+        data.notice = null;
+      },
+      pendingCleared(_st, ev, data) {
+        data.pending = removePending(data.pending, ev.callId);
+      },
+      pendingFailed(_st, ev, data) {
+        data.pending = removePending(data.pending, ev.callId);
+        data.notice = { kind: 'error', text: ev.said };
+      },
+      noticeShown(_st, ev, data) {
+        data.notice = { kind: ev.kind, text: ev.text };
       },
     },
     home: {
@@ -425,7 +288,11 @@ export const studioShellPure = defineStudioShellPure<{
         data.projects = mergeUniqueProjects(data.projects, ev.customProjects);
         return next.stay();
       },
-      ...applyCommonShellHandlers(true),
+      rightTabSelected(_st, ev, data) {
+        data.rightPanelTab = ev.tab;
+        data.rightPanelOpen = true;
+        data.designPopover = null;
+      },
     },
     workspace: {
       layoutSeeded(_st, ev, next, data) {
@@ -472,11 +339,6 @@ export const studioShellPure = defineStudioShellPure<{
         if (openProj?.engine === 'render-module') data.rightPanelTab = 'design';
         return next.stay();
       },
-      homePressed(_st, ev, next, data) {
-        data.designPopover = null;
-        data.now = ev.now;
-        return next.home();
-      },
       newProjectSubmitted(_st, ev, next, data) {
         applyNewProject(data, ev);
         return next.stay();
@@ -490,7 +352,14 @@ export const studioShellPure = defineStudioShellPure<{
         }
         return next.workspace();
       },
-      ...applyCommonShellHandlers(false),
+      rightTabSelected(_st, ev, data) {
+        data.rightPanelTab = ev.tab;
+        data.rightPanelOpen = true;
+        if (ev.tab !== 'design') data.designPopover = null;
+      },
+      designPopoverToggled(_st, ev, data) {
+        applyDesignPopoverToggle(data, ev.popover);
+      },
     },
     properties: {
       'home screen always clears designPopover'(_before, after: StudioShellSnapshot) {
@@ -511,12 +380,6 @@ export const studioShellPure = defineStudioShellPure<{
         if (ev.active === true) return next.stay();
         return next.editing();
       },
-      previewExited(_st, _ev, next) {
-        return next.editing();
-      },
-      homePressed(_st, _ev, next) {
-        return next.editing();
-      },
     },
     properties: {
       'previewExited always returns preview to editing'(_before, after: StudioShellSnapshot, ev) {
@@ -530,15 +393,6 @@ export const studioShellPure = defineStudioShellPure<{
       modalOpened(_st, ev, next, data) {
         data[ev.modal] = true;
         if (ev.modal === 'quickFind') data.quickFindInitialQuery = '';
-        return next.open();
-      },
-      shortcutsToggled(_st, _ev, next, data) {
-        data.shortcuts = true;
-        return next.open();
-      },
-      quickFindOpened(_st, ev, next, data) {
-        data.quickFind = true;
-        data.quickFindInitialQuery = ev.initialQuery;
         return next.open();
       },
       quickFindToggled(_st, ev, next, data) {
@@ -561,11 +415,6 @@ export const studioShellPure = defineStudioShellPure<{
       shortcutsToggled(_st, _ev, next, data) {
         data.shortcuts = !data.shortcuts;
         return anyModalOpen(data) ? next.open() : next.closed();
-      },
-      quickFindOpened(_st, ev, next, data) {
-        data.quickFind = true;
-        data.quickFindInitialQuery = ev.initialQuery;
-        return next.stay();
       },
       quickFindClosed(_st, _ev, next, data) {
         data.quickFind = false;
@@ -606,18 +455,6 @@ export const studioShellPure = defineStudioShellPure<{
         data.shortcuts = false;
         return anyModalOpen(data) ? next.open() : next.closed();
       },
-      newProjectSubmitted(_st, _ev, next, data) {
-        clearAllModals(data);
-        return next.closed();
-      },
-      projectOpened(_st, _ev, next, data) {
-        clearAllModals(data);
-        return next.closed();
-      },
-      homePressed(_st, _ev, next, data) {
-        clearAllModals(data);
-        return next.closed();
-      },
     },
     properties: {
       'modals closed state iff all modal flags are false'(_before, after: StudioShellSnapshot) {
@@ -627,13 +464,7 @@ export const studioShellPure = defineStudioShellPure<{
     },
   },
   aiStandards: {
-    idle: {
-      aiStandardsRefreshRequested(_st, _ev, next) {
-        return next.loading();
-      },
-      quickFindOpened(_st, _ev, next) {
-        return next.loading();
-      },
+    root: {
       aiStandardsChanged(_st, ev, next, data, kernels) {
         data.config = ev.standards;
         data.pendingSave = ev.standards;
@@ -642,49 +473,17 @@ export const studioShellPure = defineStudioShellPure<{
       },
     },
     loading: {
-      'after:15s'(_st, _ev, next, data) {
-        data.syncedToDisk = false;
-        return next.idle();
-      },
-      aiStandardsRefreshRequested(_st, _ev, next) {
-        return next.loading();
-      },
-      quickFindOpened(_st, _ev, next) {
-        return next.loading();
-      },
-      aiStandardsChanged(_st, ev, next, data, kernels) {
-        data.config = ev.standards;
-        data.pendingSave = ev.standards;
-        data.tomlSnippet = kernels.workspaceKernel.formatStandardsToml(ev.standards);
-        return next.saving();
-      },
       'fetchStandards.ok'(_st, ev, next, data) {
         if (ev.standards) data.config = ev.standards;
         if (ev.tomlSnippet !== null) data.tomlSnippet = ev.tomlSnippet;
         data.syncedToDisk = ev.syncedToDisk;
         return next.idle();
       },
-      'fetchStandards.fail'(_st, _ev, next, data) {
-        data.syncedToDisk = false;
-        return next.idle();
-      },
     },
     saving: {
-      'after:15s'(_st, _ev, next) {
-        return next.idle();
-      },
-      aiStandardsChanged(_st, ev, next, data, kernels) {
-        data.config = ev.standards;
-        data.pendingSave = ev.standards;
-        data.tomlSnippet = kernels.workspaceKernel.formatStandardsToml(ev.standards);
-        return next.saving();
-      },
       'saveStandards.ok'(_st, ev, next, data) {
         if (ev.tomlSnippet !== null) data.tomlSnippet = ev.tomlSnippet;
         data.syncedToDisk = ev.syncedToDisk;
-        return next.idle();
-      },
-      'saveStandards.fail'(_st, _ev, next) {
         return next.idle();
       },
     },
@@ -706,25 +505,19 @@ export const studioShellPure = defineStudioShellPure<{
   },
   persistence: {
     root: {
-      ...applyPersistenceSourcesHandlers(),
+      sourceSaved(_st, ev, data) {
+        data.sourceItems = upsertSourceItem(data.sourceItems, ev.source);
+      },
+      'saveDoodle.ok'(_st, ev, data) {
+        data.sourceItems = upsertSourceItem(data.sourceItems, ev.source);
+      },
     },
     unhydrated: {
       appOpened(_st, ev, next) {
         return ev.storeEnabled ? next.hydrating() : next.ready();
       },
-      storeHydrated(_st, ev, next, data) {
-        data.lastHydratedCustomProjects = [...ev.customProjects];
-        return next.ready();
-      },
     },
     hydrating: {
-      'after:15s'(_st, _ev, next) {
-        return next.ready();
-      },
-      storeHydrated(_st, ev, next, data) {
-        data.lastHydratedCustomProjects = [...ev.customProjects];
-        return next.ready();
-      },
       'hydrateStore.ok'(_st, ev, next, data) {
         data.lastHydratedOverrides = ev.overridesByProject;
         data.lastHydratedCustomProjects = [...ev.customProjects];
@@ -733,60 +526,6 @@ export const studioShellPure = defineStudioShellPure<{
         data.lastErrorCallId = null;
         data.lastErrorText = null;
         return next.ready();
-      },
-      'hydrateStore.fail'(_st, ev, next, data) {
-        data.lastErrorCallId = 'hydrate';
-        data.lastErrorText = ev.said;
-        return next.ready();
-      },
-    },
-    'ready.clean': {
-      storeHydrated(_st, ev, data) {
-        data.lastHydratedCustomProjects = [...ev.customProjects];
-      },
-      studioStateDirtied(_st, ev, next, data) {
-        data.pendingOverrides = ev.overrides;
-        data.pendingCustomProjects = [...ev.customProjects];
-        data.pendingRenderBoards = ev.renderBoards;
-        return next.dirty();
-      },
-    },
-    'ready.dirty': {
-      'after:220ms'(_st, _ev, next) {
-        return next.flushing();
-      },
-      storeHydrated(_st, ev, data) {
-        data.lastHydratedCustomProjects = [...ev.customProjects];
-      },
-      studioStateDirtied(_st, ev, next, data) {
-        data.pendingOverrides = ev.overrides;
-        data.pendingCustomProjects = [...ev.customProjects];
-        data.pendingRenderBoards = ev.renderBoards;
-        return next.dirty();
-      },
-    },
-    'ready.flushing': {
-      'after:15s'(_st, _ev, next) {
-        return next.clean();
-      },
-      storeHydrated(_st, ev, data) {
-        data.lastHydratedCustomProjects = [...ev.customProjects];
-      },
-      studioStateDirtied(_st, ev, next, data) {
-        data.pendingOverrides = ev.overrides;
-        data.pendingCustomProjects = [...ev.customProjects];
-        data.pendingRenderBoards = ev.renderBoards;
-        return next.dirty();
-      },
-      'flushStudioState.ok'(_st, _ev, next, data) {
-        data.lastErrorCallId = null;
-        data.lastErrorText = null;
-        return next.clean();
-      },
-      'flushStudioState.fail'(_st, ev, next, data) {
-        data.lastErrorCallId = 'persist-state';
-        data.lastErrorText = ev.said;
-        return next.clean();
       },
     },
     properties: {

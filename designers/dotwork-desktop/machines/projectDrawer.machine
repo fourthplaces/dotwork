@@ -57,52 +57,48 @@ context projectDrawer (layer: ui, reaches: [drawerHost]) {
       lastError: string? = null
     }
 
-    on sectionSelected
+    on sectionSelected set { section: ev.section }
     on pcFileSelected
     on pcDraftEdited
-    on noteEdited
+    on noteEdited set { noteText: ev.text }
     on htmlVariantToggled
     on htmlSurfaceChanged
     on htmlStage.compiled
-    on htmlStage.rectsUpdated
-    on syncHtmlVariants.ok
-    on syncHtmlVariants.fail
+    on htmlStage.rectsUpdated set { htmlRects: ev.rects }
+    on syncHtmlVariants.ok | syncHtmlVariants.fail -> stay
 
     states initial idle {
       idle {
-        on booted -> loading
-        on refreshRequested -> loading
+        on booted | refreshRequested -> loading
         on pcSaveRequested -> saving | stay
         on mutationRequested -> mutating | stay
       }
 
       loading {
         after 30s -> ready
-        on booted -> loading
-        on refreshRequested -> loading
+        on booted | refreshRequested -> loading
         on pcSaveRequested -> saving | stay
         on mutationRequested -> mutating | stay
         on loadAll.ok -> ready
-        on loadAll.fail -> ready
+        on loadAll.fail -> ready set { pendingRefresh: false, lastError: ev.msg }
       }
 
       ready {
-        on booted -> loading
-        on refreshRequested -> loading
+        on booted | refreshRequested -> loading
         on pcSaveRequested -> saving | stay
         on mutationRequested -> mutating | stay
       }
 
       saving {
         after 30s -> ready
-        on refreshRequested
+        on refreshRequested set { pendingRefresh: true }
         on savePc.ok -> loading
         on savePc.fail -> loading | ready
       }
 
       mutating {
         after 30s -> ready
-        on refreshRequested
+        on refreshRequested set { pendingRefresh: true }
         on runMutation.ok -> loading
         on runMutation.fail -> loading | ready
       }

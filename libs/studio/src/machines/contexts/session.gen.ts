@@ -423,6 +423,12 @@ export const SessionSpec: RuntimeSpec = {
         previewRevision: 0,
       }),
       rootTransitions: [
+        { events: ['activePcPathChanged'], targets: [], emitPubs: [], set: [{ field: 'activePcPath', target: 'data', kind: 'ev', source: 'path' }] },
+        { events: ['stagingUpdated'], targets: [], emitPubs: [] },
+        { events: ['stagingPreviewChanged'], targets: [], emitPubs: [] },
+        { events: ['stagingCleared'], targets: [], emitPubs: [] },
+        { events: ['pcTreeUpdated'], targets: [], emitPubs: [] },
+        { events: ['previewRevisionBumped'], targets: [], emitPubs: [] },
       ],
       states: {
         'inactive': {
@@ -438,12 +444,6 @@ export const SessionSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['started'], targets: ['active', 'stay'], emitPubs: [] },
-            { events: ['activePcPathChanged'], targets: [], emitPubs: [] },
-            { events: ['stagingUpdated'], targets: [], emitPubs: [] },
-            { events: ['stagingPreviewChanged'], targets: [], emitPubs: [] },
-            { events: ['stagingCleared'], targets: [], emitPubs: [] },
-            { events: ['pcTreeUpdated'], targets: [], emitPubs: [] },
-            { events: ['previewRevisionBumped'], targets: [], emitPubs: [] },
           ],
         },
         'active': {
@@ -458,12 +458,6 @@ export const SessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['activePcPathChanged'], targets: [], emitPubs: [] },
-            { events: ['stagingUpdated'], targets: [], emitPubs: [] },
-            { events: ['stagingPreviewChanged'], targets: [], emitPubs: [] },
-            { events: ['stagingCleared'], targets: [], emitPubs: [] },
-            { events: ['pcTreeUpdated'], targets: [], emitPubs: [] },
-            { events: ['previewRevisionBumped'], targets: [], emitPubs: [] },
             { events: ['stagingStream.updated'], targets: [], emitPubs: [] },
             { events: ['pcTreeStream.updated'], targets: [], emitPubs: [] },
           ],
@@ -481,6 +475,9 @@ export const SessionSpec: RuntimeSpec = {
         lastError: null,
       }),
       rootTransitions: [
+        { events: ['pcPagesRefreshRequested'], targets: ['refreshing'], emitPubs: [], autoBind: { target: 'refreshing', args: [] } },
+        { events: ['pcPagesLoaded'], targets: [], emitPubs: [] },
+        { events: ['activePcPathChanged'], targets: [], emitPubs: [] },
       ],
       states: {
         'idle': {
@@ -496,9 +493,6 @@ export const SessionSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['started'], targets: ['refreshing', 'stay'], emitPubs: [] },
-            { events: ['pcPagesRefreshRequested'], targets: ['refreshing'], emitPubs: [], autoBind: { target: 'refreshing', args: [] } },
-            { events: ['pcPagesLoaded'], targets: [], emitPubs: [] },
-            { events: ['activePcPathChanged'], targets: [], emitPubs: [] },
           ],
         },
         'refreshing': {
@@ -511,13 +505,10 @@ export const SessionSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'lit', value: () => ("Timed out refreshing Paperclip pages.") }] }],
           transitions: [
-            { events: ['pcPagesRefreshRequested'], targets: ['refreshing'], emitPubs: [], autoBind: { target: 'refreshing', args: [] } },
-            { events: ['pcPagesLoaded'], targets: [], emitPubs: [] },
-            { events: ['activePcPathChanged'], targets: [], emitPubs: [] },
             { events: ['refreshPcPages.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['refreshPcPages.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['refreshPcPages.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
           ],
         },
       },
@@ -532,6 +523,8 @@ export const SessionSpec: RuntimeSpec = {
         lastError: null,
       }),
       rootTransitions: [
+        { events: ['presenceSyncScheduled'], targets: ['scheduled'], emitPubs: [], autoBind: { target: 'scheduled', args: ["forcePreview", "delayMs"] } },
+        { events: ['presenceSyncFlushed'], targets: ['syncing'], emitPubs: [], autoBind: { target: 'syncing', args: ["forcePreview"] } },
       ],
       states: {
         'idle': {
@@ -547,8 +540,6 @@ export const SessionSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['started'], targets: ['scheduled', 'stay'], emitPubs: [] },
-            { events: ['presenceSyncScheduled'], targets: ['scheduled'], emitPubs: [], autoBind: { target: 'scheduled', args: [] } },
-            { events: ['presenceSyncFlushed'], targets: ['syncing'], emitPubs: [], autoBind: { target: 'syncing', args: [] } },
           ],
         },
         'scheduled': {
@@ -563,10 +554,8 @@ export const SessionSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:syncDelayMs', delay: { kind: 'dynamic', fnName: 'syncDelayMs' }, targets: ['syncing'], autoBind: { target: 'syncing', args: [] } }],
+          timers: [{ key: 'after:syncDelayMs', delay: { kind: 'dynamic', fnName: 'syncDelayMs' }, targets: ['syncing'], autoBind: { target: 'syncing', args: ["forcePreview"] } }],
           transitions: [
-            { events: ['presenceSyncScheduled'], targets: ['scheduled'], emitPubs: [], autoBind: { target: 'scheduled', args: [] } },
-            { events: ['presenceSyncFlushed'], targets: ['syncing'], emitPubs: [], autoBind: { target: 'syncing', args: [] } },
           ],
         },
         'syncing': {
@@ -582,10 +571,8 @@ export const SessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:10s', delay: { kind: 'fixed', ms: 10000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
           transitions: [
-            { events: ['presenceSyncScheduled'], targets: ['scheduled'], emitPubs: [], autoBind: { target: 'scheduled', args: [] } },
-            { events: ['presenceSyncFlushed'], targets: ['syncing'], emitPubs: [], autoBind: { target: 'syncing', args: [] } },
             { events: ['syncPresence.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['syncPresence.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['syncPresence.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
           ],
         },
       },
@@ -620,10 +607,48 @@ export const SessionSpec: RuntimeSpec = {
         readCursorsByThread: {},
       }),
       rootTransitions: [
-        { events: ['syncFollowTarget.ok'], targets: [], emitPubs: [] },
-        { events: ['syncFollowTarget.fail'], targets: [], emitPubs: [] },
-        { events: ['switchFollowPcPage.ok'], targets: [], emitPubs: [] },
-        { events: ['switchFollowPcPage.fail'], targets: [], emitPubs: [] },
+        { events: ['syncFollowTarget.ok', 'syncFollowTarget.fail', 'switchFollowPcPage.ok', 'switchFollowPcPage.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
+        { events: ['followTargetUpdated'], targets: [], emitPubs: [], set: [{ field: 'lastSentFollowTarget', target: 'data', kind: 'ev', source: 'peerId' }] },
+        { events: ['followPageSwitchEvaluated'], targets: [], emitPubs: [] },
+        { events: ['collaboratorsUpdated'], targets: [], emitPubs: [] },
+        { events: ['followPeerToggled'], targets: [], emitPubs: [] },
+        { events: ['autoFollowToggled'], targets: [], emitPubs: [] },
+        { events: ['followResumed'], targets: [], emitPubs: [] },
+        { events: ['followModeUpdated'], targets: [], emitPubs: [] },
+        { events: ['followYielded'], targets: [], emitPubs: [] },
+        { events: ['followEscaped'], targets: [], emitPubs: [] },
+        { events: ['attentionBeaconSet'], targets: [], emitPubs: [], set: [{ field: 'activeBeacon', target: 'data', kind: 'ev', source: 'beacon' }] },
+        { events: ['attentionNudgeSet'], targets: [], emitPubs: [], set: [{ field: 'attentionNudge', target: 'data', kind: 'ev', source: 'nudge' }] },
+        { events: ['attentionDismissed'], targets: [], emitPubs: [] },
+        { events: ['backSnapshotPushed'], targets: [], emitPubs: [] },
+        { events: ['backSnapshotPopped'], targets: [], emitPubs: [] },
+        { events: ['steeringPeerMuted'], targets: [], emitPubs: [] },
+        { events: ['agentStepReceived'], targets: [], emitPubs: [] },
+        { events: ['agentStepsCleared'], targets: [], emitPubs: [], set: [{ field: 'liveAgentSteps', target: 'data', kind: 'lit', value: () => ([]) }, { field: 'activeSwarm', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['turnCancelled'], targets: [], emitPubs: [], set: [{ field: 'activeSwarm', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['swarmStarted'], targets: [], emitPubs: [] },
+        { events: ['swarmWorkerUpdated'], targets: [], emitPubs: [] },
+        { events: ['swarmFinished'], targets: [], emitPubs: [] },
+        { events: ['pendingArtboardUpserted'], targets: [], emitPubs: [] },
+        { events: ['pendingArtboardSettled'], targets: [], emitPubs: [] },
+        { events: ['pendingArtboardRemoved'], targets: [], emitPubs: [] },
+        { events: ['pcTreeUpdated'], targets: [], emitPubs: [] },
+        { events: ['filmstripCaptureStarted'], targets: [], emitPubs: [], set: [{ field: 'filmstripLoading', target: 'data', kind: 'lit', value: () => (true) }] },
+        { events: ['filmstripCaptured'], targets: [], emitPubs: [], set: [{ field: 'filmstripFrames', target: 'data', kind: 'ev', source: 'frames' }, { field: 'filmstripLoading', target: 'data', kind: 'lit', value: () => (false) }] },
+        { events: ['filmstripCleared'], targets: [], emitPubs: [], set: [{ field: 'filmstripFrames', target: 'data', kind: 'lit', value: () => ([]) }, { field: 'filmstripLoading', target: 'data', kind: 'lit', value: () => (false) }] },
+        { events: ['doodleStrokesReplaced'], targets: [], emitPubs: [] },
+        { events: ['doodleStrokeUpserted'], targets: [], emitPubs: [] },
+        { events: ['doodleStrokeErased'], targets: [], emitPubs: [] },
+        { events: ['doodleCleared'], targets: [], emitPubs: [] },
+        { events: ['doodleModeChanged'], targets: [], emitPubs: [] },
+        { events: ['doodleColorChanged'], targets: [], emitPubs: [], set: [{ field: 'doodleColor', target: 'data', kind: 'ev', source: 'color' }] },
+        { events: ['doodlesDimmedToggled'], targets: [], emitPubs: [] },
+        { events: ['turnFinishedDimDoodles'], targets: [], emitPubs: [] },
+        { events: ['synthesisProgressReceived'], targets: [], emitPubs: [], set: [{ field: 'synthesisProgress', target: 'data', kind: 'ev', source: 'progress' }] },
+        { events: ['synthesisProgressCleared'], targets: [], emitPubs: [], set: [{ field: 'synthesisProgress', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['workspaceCommitted'], targets: [], emitPubs: [] },
+        { events: ['roomThreadsReadCursorsSynced'], targets: [], emitPubs: [] },
+        { events: ['readCursorsUpdated'], targets: [], emitPubs: [] },
       ],
       states: {
         'disconnected': {
@@ -639,47 +664,6 @@ export const SessionSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['started'], targets: ['active', 'stay'], emitPubs: [] },
-            { events: ['followTargetUpdated'], targets: [], emitPubs: [] },
-            { events: ['followPageSwitchEvaluated'], targets: [], emitPubs: [] },
-            { events: ['collaboratorsUpdated'], targets: [], emitPubs: [] },
-            { events: ['followPeerToggled'], targets: [], emitPubs: [] },
-            { events: ['autoFollowToggled'], targets: [], emitPubs: [] },
-            { events: ['followResumed'], targets: [], emitPubs: [] },
-            { events: ['followModeUpdated'], targets: [], emitPubs: [] },
-            { events: ['followYielded'], targets: [], emitPubs: [] },
-            { events: ['followEscaped'], targets: [], emitPubs: [] },
-            { events: ['attentionBeaconSet'], targets: [], emitPubs: [] },
-            { events: ['attentionNudgeSet'], targets: [], emitPubs: [] },
-            { events: ['attentionDismissed'], targets: [], emitPubs: [] },
-            { events: ['backSnapshotPushed'], targets: [], emitPubs: [] },
-            { events: ['backSnapshotPopped'], targets: [], emitPubs: [] },
-            { events: ['steeringPeerMuted'], targets: [], emitPubs: [] },
-            { events: ['agentStepReceived'], targets: [], emitPubs: [] },
-            { events: ['agentStepsCleared'], targets: [], emitPubs: [] },
-            { events: ['turnCancelled'], targets: [], emitPubs: [] },
-            { events: ['swarmStarted'], targets: [], emitPubs: [] },
-            { events: ['swarmWorkerUpdated'], targets: [], emitPubs: [] },
-            { events: ['swarmFinished'], targets: [], emitPubs: [] },
-            { events: ['pendingArtboardUpserted'], targets: [], emitPubs: [] },
-            { events: ['pendingArtboardSettled'], targets: [], emitPubs: [] },
-            { events: ['pendingArtboardRemoved'], targets: [], emitPubs: [] },
-            { events: ['pcTreeUpdated'], targets: [], emitPubs: [] },
-            { events: ['filmstripCaptureStarted'], targets: [], emitPubs: [] },
-            { events: ['filmstripCaptured'], targets: [], emitPubs: [] },
-            { events: ['filmstripCleared'], targets: [], emitPubs: [] },
-            { events: ['doodleStrokesReplaced'], targets: [], emitPubs: [] },
-            { events: ['doodleStrokeUpserted'], targets: [], emitPubs: [] },
-            { events: ['doodleStrokeErased'], targets: [], emitPubs: [] },
-            { events: ['doodleCleared'], targets: [], emitPubs: [] },
-            { events: ['doodleModeChanged'], targets: [], emitPubs: [] },
-            { events: ['doodleColorChanged'], targets: [], emitPubs: [] },
-            { events: ['doodlesDimmedToggled'], targets: [], emitPubs: [] },
-            { events: ['turnFinishedDimDoodles'], targets: [], emitPubs: [] },
-            { events: ['synthesisProgressReceived'], targets: [], emitPubs: [] },
-            { events: ['synthesisProgressCleared'], targets: [], emitPubs: [] },
-            { events: ['workspaceCommitted'], targets: [], emitPubs: [] },
-            { events: ['roomThreadsReadCursorsSynced'], targets: [], emitPubs: [] },
-            { events: ['readCursorsUpdated'], targets: [], emitPubs: [] },
           ],
         },
         'active': {
@@ -694,47 +678,6 @@ export const SessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['followTargetUpdated'], targets: [], emitPubs: [] },
-            { events: ['followPageSwitchEvaluated'], targets: [], emitPubs: [] },
-            { events: ['collaboratorsUpdated'], targets: [], emitPubs: [] },
-            { events: ['followPeerToggled'], targets: [], emitPubs: [] },
-            { events: ['autoFollowToggled'], targets: [], emitPubs: [] },
-            { events: ['followResumed'], targets: [], emitPubs: [] },
-            { events: ['followModeUpdated'], targets: [], emitPubs: [] },
-            { events: ['followYielded'], targets: [], emitPubs: [] },
-            { events: ['followEscaped'], targets: [], emitPubs: [] },
-            { events: ['attentionBeaconSet'], targets: [], emitPubs: [] },
-            { events: ['attentionNudgeSet'], targets: [], emitPubs: [] },
-            { events: ['attentionDismissed'], targets: [], emitPubs: [] },
-            { events: ['backSnapshotPushed'], targets: [], emitPubs: [] },
-            { events: ['backSnapshotPopped'], targets: [], emitPubs: [] },
-            { events: ['steeringPeerMuted'], targets: [], emitPubs: [] },
-            { events: ['agentStepReceived'], targets: [], emitPubs: [] },
-            { events: ['agentStepsCleared'], targets: [], emitPubs: [] },
-            { events: ['turnCancelled'], targets: [], emitPubs: [] },
-            { events: ['swarmStarted'], targets: [], emitPubs: [] },
-            { events: ['swarmWorkerUpdated'], targets: [], emitPubs: [] },
-            { events: ['swarmFinished'], targets: [], emitPubs: [] },
-            { events: ['pendingArtboardUpserted'], targets: [], emitPubs: [] },
-            { events: ['pendingArtboardSettled'], targets: [], emitPubs: [] },
-            { events: ['pendingArtboardRemoved'], targets: [], emitPubs: [] },
-            { events: ['pcTreeUpdated'], targets: [], emitPubs: [] },
-            { events: ['filmstripCaptureStarted'], targets: [], emitPubs: [] },
-            { events: ['filmstripCaptured'], targets: [], emitPubs: [] },
-            { events: ['filmstripCleared'], targets: [], emitPubs: [] },
-            { events: ['doodleStrokesReplaced'], targets: [], emitPubs: [] },
-            { events: ['doodleStrokeUpserted'], targets: [], emitPubs: [] },
-            { events: ['doodleStrokeErased'], targets: [], emitPubs: [] },
-            { events: ['doodleCleared'], targets: [], emitPubs: [] },
-            { events: ['doodleModeChanged'], targets: [], emitPubs: [] },
-            { events: ['doodleColorChanged'], targets: [], emitPubs: [] },
-            { events: ['doodlesDimmedToggled'], targets: [], emitPubs: [] },
-            { events: ['turnFinishedDimDoodles'], targets: [], emitPubs: [] },
-            { events: ['synthesisProgressReceived'], targets: [], emitPubs: [] },
-            { events: ['synthesisProgressCleared'], targets: [], emitPubs: [] },
-            { events: ['workspaceCommitted'], targets: [], emitPubs: [] },
-            { events: ['roomThreadsReadCursorsSynced'], targets: [], emitPubs: [] },
-            { events: ['readCursorsUpdated'], targets: [], emitPubs: [] },
             { events: ['workspaceChannel.collaboratorsUpdated'], targets: [], emitPubs: [] },
             { events: ['workspaceChannel.doodleStrokesReplaced'], targets: [], emitPubs: [] },
             { events: ['workspaceChannel.doodleStrokeUpserted'], targets: [], emitPubs: [] },
@@ -742,11 +685,10 @@ export const SessionSpec: RuntimeSpec = {
             { events: ['workspaceChannel.doodleCleared'], targets: [], emitPubs: [] },
             { events: ['workspaceChannel.pendingArtboardUpserted'], targets: [], emitPubs: [] },
             { events: ['workspaceChannel.pendingArtboardSettled'], targets: [], emitPubs: [] },
-            { events: ['workspaceChannel.synthesisProgressReceived'], targets: [], emitPubs: [] },
+            { events: ['workspaceChannel.synthesisProgressReceived'], targets: [], emitPubs: [], set: [{ field: 'synthesisProgress', target: 'data', kind: 'ev', source: 'progress' }] },
             { events: ['workspaceChannel.readCursorsUpdated'], targets: [], emitPubs: [] },
             { events: ['workspaceChannel.workspaceCommitted'], targets: [], emitPubs: [] },
-            { events: ['workspaceChannel.roomEntryUpdated'], targets: [], emitPubs: [] },
-            { events: ['workspaceChannel.resyncRequired'], targets: [], emitPubs: [] },
+            { events: ['workspaceChannel.roomEntryUpdated', 'workspaceChannel.resyncRequired'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
           ],
         },
       },
@@ -903,22 +845,18 @@ export const SessionSpec: RuntimeSpec = {
 
 export interface SessionPureContract<TKernels extends SessionKernels = SessionKernels> {
   readonly streams: {
+    readonly root: {
+      readonly 'activePcPathChanged'?: (state: SessionStreamsState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null) }, data: SessionStreamsData, kernels: TKernels) => void;
+      readonly 'stagingUpdated': (state: SessionStreamsState, ev: { readonly type: 'stagingUpdated'; readonly $id: string; readonly $at: number; readonly staging: StagingSet }, data: SessionStreamsData, kernels: TKernels) => void;
+      readonly 'stagingPreviewChanged': (state: SessionStreamsState, ev: { readonly type: 'stagingPreviewChanged'; readonly $id: string; readonly $at: number; readonly previewingId: (string | null) }, data: SessionStreamsData, kernels: TKernels) => void;
+      readonly 'stagingCleared': (state: SessionStreamsState, ev: { readonly type: 'stagingCleared'; readonly $id: string; readonly $at: number }, data: SessionStreamsData, kernels: TKernels) => void;
+      readonly 'pcTreeUpdated': (state: SessionStreamsState, ev: { readonly type: 'pcTreeUpdated'; readonly $id: string; readonly $at: number; readonly tree: (PcLayerTree | null) }, data: SessionStreamsData, kernels: TKernels) => void;
+      readonly 'previewRevisionBumped': (state: SessionStreamsState, ev: { readonly type: 'previewRevisionBumped'; readonly $id: string; readonly $at: number }, data: SessionStreamsData, kernels: TKernels) => void;
+    };
     readonly 'inactive': {
       readonly 'started': (state: SessionStreamsInactiveState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly hasClient: boolean; readonly hasChannel: boolean; readonly initialPcPath: (string | null); readonly enableInitialPresence: boolean }, next: { readonly active: (fields?: Record<string, never>) => SessionStreamsGoActive; readonly stay: () => SessionStay }, data: SessionStreamsData, kernels: TKernels) => SessionStreamsGoActive | SessionStay;
-      readonly 'activePcPathChanged': (state: SessionStreamsInactiveState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null) }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'stagingUpdated': (state: SessionStreamsInactiveState, ev: { readonly type: 'stagingUpdated'; readonly $id: string; readonly $at: number; readonly staging: StagingSet }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'stagingPreviewChanged': (state: SessionStreamsInactiveState, ev: { readonly type: 'stagingPreviewChanged'; readonly $id: string; readonly $at: number; readonly previewingId: (string | null) }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'stagingCleared': (state: SessionStreamsInactiveState, ev: { readonly type: 'stagingCleared'; readonly $id: string; readonly $at: number }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'pcTreeUpdated': (state: SessionStreamsInactiveState, ev: { readonly type: 'pcTreeUpdated'; readonly $id: string; readonly $at: number; readonly tree: (PcLayerTree | null) }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'previewRevisionBumped': (state: SessionStreamsInactiveState, ev: { readonly type: 'previewRevisionBumped'; readonly $id: string; readonly $at: number }, data: SessionStreamsData, kernels: TKernels) => void;
     };
     readonly 'active': {
-      readonly 'activePcPathChanged': (state: SessionStreamsActiveState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null) }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'stagingUpdated': (state: SessionStreamsActiveState, ev: { readonly type: 'stagingUpdated'; readonly $id: string; readonly $at: number; readonly staging: StagingSet }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'stagingPreviewChanged': (state: SessionStreamsActiveState, ev: { readonly type: 'stagingPreviewChanged'; readonly $id: string; readonly $at: number; readonly previewingId: (string | null) }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'stagingCleared': (state: SessionStreamsActiveState, ev: { readonly type: 'stagingCleared'; readonly $id: string; readonly $at: number }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'pcTreeUpdated': (state: SessionStreamsActiveState, ev: { readonly type: 'pcTreeUpdated'; readonly $id: string; readonly $at: number; readonly tree: (PcLayerTree | null) }, data: SessionStreamsData, kernels: TKernels) => void;
-      readonly 'previewRevisionBumped': (state: SessionStreamsActiveState, ev: { readonly type: 'previewRevisionBumped'; readonly $id: string; readonly $at: number }, data: SessionStreamsData, kernels: TKernels) => void;
       readonly 'stagingStream.updated': (state: SessionStreamsActiveState, ev: { readonly type: 'stagingStream.updated'; readonly $id: string; readonly $at: number; readonly staging: StagingSet }, data: SessionStreamsData, kernels: TKernels) => void;
       readonly 'pcTreeStream.updated': (state: SessionStreamsActiveState, ev: { readonly type: 'pcTreeStream.updated'; readonly $id: string; readonly $at: number; readonly key: string; readonly tree: (PcLayerTree | null) }, data: SessionStreamsData, kernels: TKernels) => void;
     };
@@ -927,17 +865,16 @@ export interface SessionPureContract<TKernels extends SessionKernels = SessionKe
     };
   };
   readonly pagesRefresh: {
+    readonly root: {
+      readonly 'pcPagesRefreshRequested'?: (state: SessionPagesRefreshState, ev: { readonly type: 'pcPagesRefreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly refreshing: (fields?: Record<string, never>) => SessionPagesRefreshGoRefreshing }, data: SessionPagesRefreshData, kernels: TKernels) => SessionPagesRefreshGoRefreshing;
+      readonly 'pcPagesLoaded': (state: SessionPagesRefreshState, ev: { readonly type: 'pcPagesLoaded'; readonly $id: string; readonly $at: number; readonly entries: ReadonlyArray<PcEntryInfo>; readonly index: (PcProjectIndex | null) }, data: SessionPagesRefreshData, kernels: TKernels) => void;
+      readonly 'activePcPathChanged': (state: SessionPagesRefreshState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null) }, data: SessionPagesRefreshData, kernels: TKernels) => void;
+    };
     readonly 'idle': {
       readonly 'started': (state: SessionPagesRefreshIdleState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly hasClient: boolean; readonly hasChannel: boolean; readonly initialPcPath: (string | null); readonly enableInitialPresence: boolean }, next: { readonly refreshing: (fields?: Record<string, never>) => SessionPagesRefreshGoRefreshing; readonly stay: () => SessionStay }, data: SessionPagesRefreshData, kernels: TKernels) => SessionPagesRefreshGoRefreshing | SessionStay;
-      readonly 'pcPagesRefreshRequested'?: (state: SessionPagesRefreshIdleState, ev: { readonly type: 'pcPagesRefreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly refreshing: (fields?: Record<string, never>) => SessionPagesRefreshGoRefreshing }, data: SessionPagesRefreshData, kernels: TKernels) => SessionPagesRefreshGoRefreshing;
-      readonly 'pcPagesLoaded': (state: SessionPagesRefreshIdleState, ev: { readonly type: 'pcPagesLoaded'; readonly $id: string; readonly $at: number; readonly entries: ReadonlyArray<PcEntryInfo>; readonly index: (PcProjectIndex | null) }, data: SessionPagesRefreshData, kernels: TKernels) => void;
-      readonly 'activePcPathChanged': (state: SessionPagesRefreshIdleState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null) }, data: SessionPagesRefreshData, kernels: TKernels) => void;
     };
-    readonly 'refreshing': {
+    readonly 'refreshing'?: {
       readonly 'after:15s'?: (state: SessionPagesRefreshRefreshingState, ev: { readonly type: 'after:15s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => SessionPagesRefreshGoIdle }, data: SessionPagesRefreshData, kernels: TKernels) => SessionPagesRefreshGoIdle;
-      readonly 'pcPagesRefreshRequested'?: (state: SessionPagesRefreshRefreshingState, ev: { readonly type: 'pcPagesRefreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly refreshing: (fields?: Record<string, never>) => SessionPagesRefreshGoRefreshing }, data: SessionPagesRefreshData, kernels: TKernels) => SessionPagesRefreshGoRefreshing;
-      readonly 'pcPagesLoaded': (state: SessionPagesRefreshRefreshingState, ev: { readonly type: 'pcPagesLoaded'; readonly $id: string; readonly $at: number; readonly entries: ReadonlyArray<PcEntryInfo>; readonly index: (PcProjectIndex | null) }, data: SessionPagesRefreshData, kernels: TKernels) => void;
-      readonly 'activePcPathChanged': (state: SessionPagesRefreshRefreshingState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null) }, data: SessionPagesRefreshData, kernels: TKernels) => void;
       readonly 'refreshPcPages.ok'?: (state: SessionPagesRefreshRefreshingState, ev: { readonly type: 'refreshPcPages.ok'; readonly $id: string; readonly $at: number; readonly entries: ReadonlyArray<PcEntryInfo>; readonly index: (PcProjectIndex | null) }, next: { readonly idle: (fields?: Record<string, never>) => SessionPagesRefreshGoIdle }, data: SessionPagesRefreshData, kernels: TKernels) => SessionPagesRefreshGoIdle;
       readonly 'refreshPcPages.fail'?: (state: SessionPagesRefreshRefreshingState, ev: { readonly type: 'refreshPcPages.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly idle: (fields?: Record<string, never>) => SessionPagesRefreshGoIdle }, data: SessionPagesRefreshData, kernels: TKernels) => SessionPagesRefreshGoIdle;
     };
@@ -946,20 +883,18 @@ export interface SessionPureContract<TKernels extends SessionKernels = SessionKe
     };
   };
   readonly presenceSync: {
+    readonly root?: {
+      readonly 'presenceSyncScheduled'?: (state: SessionPresenceSyncState, ev: { readonly type: 'presenceSyncScheduled'; readonly $id: string; readonly $at: number; readonly forcePreview: boolean; readonly delayMs: number }, next: { readonly scheduled: (fields?: { readonly forcePreview?: boolean; readonly delayMs?: number }) => SessionPresenceSyncGoScheduled }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoScheduled;
+      readonly 'presenceSyncFlushed'?: (state: SessionPresenceSyncState, ev: { readonly type: 'presenceSyncFlushed'; readonly $id: string; readonly $at: number; readonly forcePreview: boolean }, next: { readonly syncing: (fields?: { readonly forcePreview?: boolean }) => SessionPresenceSyncGoSyncing }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoSyncing;
+    };
     readonly 'idle': {
       readonly 'started': (state: SessionPresenceSyncIdleState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly hasClient: boolean; readonly hasChannel: boolean; readonly initialPcPath: (string | null); readonly enableInitialPresence: boolean }, next: { readonly scheduled: (fields?: { readonly forcePreview?: boolean; readonly delayMs?: number }) => SessionPresenceSyncGoScheduled; readonly stay: () => SessionStay }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoScheduled | SessionStay;
-      readonly 'presenceSyncScheduled'?: (state: SessionPresenceSyncIdleState, ev: { readonly type: 'presenceSyncScheduled'; readonly $id: string; readonly $at: number; readonly forcePreview: boolean; readonly delayMs: number }, next: { readonly scheduled: (fields?: { readonly forcePreview?: boolean; readonly delayMs?: number }) => SessionPresenceSyncGoScheduled }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoScheduled;
-      readonly 'presenceSyncFlushed'?: (state: SessionPresenceSyncIdleState, ev: { readonly type: 'presenceSyncFlushed'; readonly $id: string; readonly $at: number; readonly forcePreview: boolean }, next: { readonly syncing: (fields?: { readonly forcePreview?: boolean }) => SessionPresenceSyncGoSyncing }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoSyncing;
     };
     readonly 'scheduled'?: {
       readonly 'after:syncDelayMs'?: (state: SessionPresenceSyncScheduledState, ev: { readonly type: 'after:syncDelayMs'; readonly $id: string; readonly $at: number }, next: { readonly syncing: (fields?: { readonly forcePreview?: boolean }) => SessionPresenceSyncGoSyncing }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoSyncing;
-      readonly 'presenceSyncScheduled'?: (state: SessionPresenceSyncScheduledState, ev: { readonly type: 'presenceSyncScheduled'; readonly $id: string; readonly $at: number; readonly forcePreview: boolean; readonly delayMs: number }, next: { readonly scheduled: (fields?: { readonly forcePreview?: boolean; readonly delayMs?: number }) => SessionPresenceSyncGoScheduled }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoScheduled;
-      readonly 'presenceSyncFlushed'?: (state: SessionPresenceSyncScheduledState, ev: { readonly type: 'presenceSyncFlushed'; readonly $id: string; readonly $at: number; readonly forcePreview: boolean }, next: { readonly syncing: (fields?: { readonly forcePreview?: boolean }) => SessionPresenceSyncGoSyncing }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoSyncing;
     };
     readonly 'syncing'?: {
       readonly 'after:10s'?: (state: SessionPresenceSyncSyncingState, ev: { readonly type: 'after:10s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => SessionPresenceSyncGoIdle }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoIdle;
-      readonly 'presenceSyncScheduled'?: (state: SessionPresenceSyncSyncingState, ev: { readonly type: 'presenceSyncScheduled'; readonly $id: string; readonly $at: number; readonly forcePreview: boolean; readonly delayMs: number }, next: { readonly scheduled: (fields?: { readonly forcePreview?: boolean; readonly delayMs?: number }) => SessionPresenceSyncGoScheduled }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoScheduled;
-      readonly 'presenceSyncFlushed'?: (state: SessionPresenceSyncSyncingState, ev: { readonly type: 'presenceSyncFlushed'; readonly $id: string; readonly $at: number; readonly forcePreview: boolean }, next: { readonly syncing: (fields?: { readonly forcePreview?: boolean }) => SessionPresenceSyncGoSyncing }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoSyncing;
       readonly 'syncPresence.ok'?: (state: SessionPresenceSyncSyncingState, ev: { readonly type: 'syncPresence.ok'; readonly $id: string; readonly $at: number; readonly didPreview: boolean }, next: { readonly idle: (fields?: Record<string, never>) => SessionPresenceSyncGoIdle }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoIdle;
       readonly 'syncPresence.fail'?: (state: SessionPresenceSyncSyncingState, ev: { readonly type: 'syncPresence.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly idle: (fields?: Record<string, never>) => SessionPresenceSyncGoIdle }, data: SessionPresenceSyncData, kernels: TKernels) => SessionPresenceSyncGoIdle;
     };
@@ -972,97 +907,56 @@ export interface SessionPureContract<TKernels extends SessionKernels = SessionKe
   };
   readonly channel: {
     readonly root: {
-      readonly 'syncFollowTarget.ok': (state: SessionChannelState, ev: { readonly type: 'syncFollowTarget.ok'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'syncFollowTarget.fail': (state: SessionChannelState, ev: { readonly type: 'syncFollowTarget.fail'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'switchFollowPcPage.ok': (state: SessionChannelState, ev: { readonly type: 'switchFollowPcPage.ok'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'switchFollowPcPage.fail': (state: SessionChannelState, ev: { readonly type: 'switchFollowPcPage.fail'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'syncFollowTarget.ok'?: (state: SessionChannelState, ev: { readonly type: 'syncFollowTarget.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => SessionStay }, data: SessionChannelData, kernels: TKernels) => SessionStay;
+      readonly 'syncFollowTarget.fail'?: (state: SessionChannelState, ev: { readonly type: 'syncFollowTarget.fail'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => SessionStay }, data: SessionChannelData, kernels: TKernels) => SessionStay;
+      readonly 'switchFollowPcPage.ok'?: (state: SessionChannelState, ev: { readonly type: 'switchFollowPcPage.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => SessionStay }, data: SessionChannelData, kernels: TKernels) => SessionStay;
+      readonly 'switchFollowPcPage.fail'?: (state: SessionChannelState, ev: { readonly type: 'switchFollowPcPage.fail'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => SessionStay }, data: SessionChannelData, kernels: TKernels) => SessionStay;
+      readonly 'followTargetUpdated'?: (state: SessionChannelState, ev: { readonly type: 'followTargetUpdated'; readonly $id: string; readonly $at: number; readonly peerId: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'followPageSwitchEvaluated': (state: SessionChannelState, ev: { readonly type: 'followPageSwitchEvaluated'; readonly $id: string; readonly $at: number; readonly peerId: (string | null); readonly peerPath: (string | null); readonly activePcPath: (string | null); readonly targetNodeId: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'collaboratorsUpdated': (state: SessionChannelState, ev: { readonly type: 'collaboratorsUpdated'; readonly $id: string; readonly $at: number; readonly collaborators: ReadonlyArray<ParticipantPresence> }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'followPeerToggled': (state: SessionChannelState, ev: { readonly type: 'followPeerToggled'; readonly $id: string; readonly $at: number; readonly peerId: string }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'autoFollowToggled': (state: SessionChannelState, ev: { readonly type: 'autoFollowToggled'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'followResumed': (state: SessionChannelState, ev: { readonly type: 'followResumed'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'followModeUpdated': (state: SessionChannelState, ev: { readonly type: 'followModeUpdated'; readonly $id: string; readonly $at: number; readonly mode: FollowModeState }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'followYielded': (state: SessionChannelState, ev: { readonly type: 'followYielded'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'followEscaped': (state: SessionChannelState, ev: { readonly type: 'followEscaped'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'attentionBeaconSet'?: (state: SessionChannelState, ev: { readonly type: 'attentionBeaconSet'; readonly $id: string; readonly $at: number; readonly beacon: (ActiveBeaconState | null) }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'attentionNudgeSet'?: (state: SessionChannelState, ev: { readonly type: 'attentionNudgeSet'; readonly $id: string; readonly $at: number; readonly nudge: (OffscreenNudge | null) }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'attentionDismissed': (state: SessionChannelState, ev: { readonly type: 'attentionDismissed'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'backSnapshotPushed': (state: SessionChannelState, ev: { readonly type: 'backSnapshotPushed'; readonly $id: string; readonly $at: number; readonly snapshot: ViewRestoreSnapshot }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'backSnapshotPopped': (state: SessionChannelState, ev: { readonly type: 'backSnapshotPopped'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'steeringPeerMuted': (state: SessionChannelState, ev: { readonly type: 'steeringPeerMuted'; readonly $id: string; readonly $at: number; readonly peerId: string }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'agentStepReceived': (state: SessionChannelState, ev: { readonly type: 'agentStepReceived'; readonly $id: string; readonly $at: number; readonly step: SessionAgentStepItem }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'agentStepsCleared'?: (state: SessionChannelState, ev: { readonly type: 'agentStepsCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'turnCancelled'?: (state: SessionChannelState, ev: { readonly type: 'turnCancelled'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'swarmStarted': (state: SessionChannelState, ev: { readonly type: 'swarmStarted'; readonly $id: string; readonly $at: number; readonly runId: string; readonly mode: string }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'swarmWorkerUpdated': (state: SessionChannelState, ev: { readonly type: 'swarmWorkerUpdated'; readonly $id: string; readonly $at: number; readonly runId: string; readonly worker: SessionSwarmWorker }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'swarmFinished': (state: SessionChannelState, ev: { readonly type: 'swarmFinished'; readonly $id: string; readonly $at: number; readonly runId: string }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'pendingArtboardUpserted': (state: SessionChannelState, ev: { readonly type: 'pendingArtboardUpserted'; readonly $id: string; readonly $at: number; readonly id: string; readonly artboard: SessionPendingArtboard }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'pendingArtboardSettled': (state: SessionChannelState, ev: { readonly type: 'pendingArtboardSettled'; readonly $id: string; readonly $at: number; readonly id: string }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'pendingArtboardRemoved': (state: SessionChannelState, ev: { readonly type: 'pendingArtboardRemoved'; readonly $id: string; readonly $at: number; readonly id: string }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'pcTreeUpdated': (state: SessionChannelState, ev: { readonly type: 'pcTreeUpdated'; readonly $id: string; readonly $at: number; readonly tree: (PcLayerTree | null) }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'filmstripCaptureStarted'?: (state: SessionChannelState, ev: { readonly type: 'filmstripCaptureStarted'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'filmstripCaptured'?: (state: SessionChannelState, ev: { readonly type: 'filmstripCaptured'; readonly $id: string; readonly $at: number; readonly frames: ReadonlyArray<SessionFilmstripFrame> }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'filmstripCleared'?: (state: SessionChannelState, ev: { readonly type: 'filmstripCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'doodleStrokesReplaced': (state: SessionChannelState, ev: { readonly type: 'doodleStrokesReplaced'; readonly $id: string; readonly $at: number; readonly strokes: ReadonlyArray<DoodleStroke> }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'doodleStrokeUpserted': (state: SessionChannelState, ev: { readonly type: 'doodleStrokeUpserted'; readonly $id: string; readonly $at: number; readonly stroke: DoodleStroke }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'doodleStrokeErased': (state: SessionChannelState, ev: { readonly type: 'doodleStrokeErased'; readonly $id: string; readonly $at: number; readonly strokeId: string }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'doodleCleared': (state: SessionChannelState, ev: { readonly type: 'doodleCleared'; readonly $id: string; readonly $at: number; readonly docPath: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'doodleModeChanged': (state: SessionChannelState, ev: { readonly type: 'doodleModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'off' | 'stroke' | 'arrow' }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'doodleColorChanged'?: (state: SessionChannelState, ev: { readonly type: 'doodleColorChanged'; readonly $id: string; readonly $at: number; readonly color: string }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'doodlesDimmedToggled': (state: SessionChannelState, ev: { readonly type: 'doodlesDimmedToggled'; readonly $id: string; readonly $at: number; readonly dimmed: (boolean | null) }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'turnFinishedDimDoodles': (state: SessionChannelState, ev: { readonly type: 'turnFinishedDimDoodles'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'synthesisProgressReceived'?: (state: SessionChannelState, ev: { readonly type: 'synthesisProgressReceived'; readonly $id: string; readonly $at: number; readonly progress: SessionSynthesisProgress }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'synthesisProgressCleared'?: (state: SessionChannelState, ev: { readonly type: 'synthesisProgressCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'workspaceCommitted': (state: SessionChannelState, ev: { readonly type: 'workspaceCommitted'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'roomThreadsReadCursorsSynced': (state: SessionChannelState, ev: { readonly type: 'roomThreadsReadCursorsSynced'; readonly $id: string; readonly $at: number; readonly threads: ReadonlyArray<RoomThread> }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'readCursorsUpdated': (state: SessionChannelState, ev: { readonly type: 'readCursorsUpdated'; readonly $id: string; readonly $at: number; readonly threadId: string; readonly cursors: Readonly<Record<string, string>> }, data: SessionChannelData, kernels: TKernels) => void;
     };
     readonly 'disconnected': {
       readonly 'started': (state: SessionChannelDisconnectedState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly hasClient: boolean; readonly hasChannel: boolean; readonly initialPcPath: (string | null); readonly enableInitialPresence: boolean }, next: { readonly active: (fields?: Record<string, never>) => SessionChannelGoActive; readonly stay: () => SessionStay }, data: SessionChannelData, kernels: TKernels) => SessionChannelGoActive | SessionStay;
-      readonly 'followTargetUpdated': (state: SessionChannelDisconnectedState, ev: { readonly type: 'followTargetUpdated'; readonly $id: string; readonly $at: number; readonly peerId: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followPageSwitchEvaluated': (state: SessionChannelDisconnectedState, ev: { readonly type: 'followPageSwitchEvaluated'; readonly $id: string; readonly $at: number; readonly peerId: (string | null); readonly peerPath: (string | null); readonly activePcPath: (string | null); readonly targetNodeId: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'collaboratorsUpdated': (state: SessionChannelDisconnectedState, ev: { readonly type: 'collaboratorsUpdated'; readonly $id: string; readonly $at: number; readonly collaborators: ReadonlyArray<ParticipantPresence> }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followPeerToggled': (state: SessionChannelDisconnectedState, ev: { readonly type: 'followPeerToggled'; readonly $id: string; readonly $at: number; readonly peerId: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'autoFollowToggled': (state: SessionChannelDisconnectedState, ev: { readonly type: 'autoFollowToggled'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followResumed': (state: SessionChannelDisconnectedState, ev: { readonly type: 'followResumed'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followModeUpdated': (state: SessionChannelDisconnectedState, ev: { readonly type: 'followModeUpdated'; readonly $id: string; readonly $at: number; readonly mode: FollowModeState }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followYielded': (state: SessionChannelDisconnectedState, ev: { readonly type: 'followYielded'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followEscaped': (state: SessionChannelDisconnectedState, ev: { readonly type: 'followEscaped'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'attentionBeaconSet': (state: SessionChannelDisconnectedState, ev: { readonly type: 'attentionBeaconSet'; readonly $id: string; readonly $at: number; readonly beacon: (ActiveBeaconState | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'attentionNudgeSet': (state: SessionChannelDisconnectedState, ev: { readonly type: 'attentionNudgeSet'; readonly $id: string; readonly $at: number; readonly nudge: (OffscreenNudge | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'attentionDismissed': (state: SessionChannelDisconnectedState, ev: { readonly type: 'attentionDismissed'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'backSnapshotPushed': (state: SessionChannelDisconnectedState, ev: { readonly type: 'backSnapshotPushed'; readonly $id: string; readonly $at: number; readonly snapshot: ViewRestoreSnapshot }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'backSnapshotPopped': (state: SessionChannelDisconnectedState, ev: { readonly type: 'backSnapshotPopped'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'steeringPeerMuted': (state: SessionChannelDisconnectedState, ev: { readonly type: 'steeringPeerMuted'; readonly $id: string; readonly $at: number; readonly peerId: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'agentStepReceived': (state: SessionChannelDisconnectedState, ev: { readonly type: 'agentStepReceived'; readonly $id: string; readonly $at: number; readonly step: SessionAgentStepItem }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'agentStepsCleared': (state: SessionChannelDisconnectedState, ev: { readonly type: 'agentStepsCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'turnCancelled': (state: SessionChannelDisconnectedState, ev: { readonly type: 'turnCancelled'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'swarmStarted': (state: SessionChannelDisconnectedState, ev: { readonly type: 'swarmStarted'; readonly $id: string; readonly $at: number; readonly runId: string; readonly mode: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'swarmWorkerUpdated': (state: SessionChannelDisconnectedState, ev: { readonly type: 'swarmWorkerUpdated'; readonly $id: string; readonly $at: number; readonly runId: string; readonly worker: SessionSwarmWorker }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'swarmFinished': (state: SessionChannelDisconnectedState, ev: { readonly type: 'swarmFinished'; readonly $id: string; readonly $at: number; readonly runId: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'pendingArtboardUpserted': (state: SessionChannelDisconnectedState, ev: { readonly type: 'pendingArtboardUpserted'; readonly $id: string; readonly $at: number; readonly id: string; readonly artboard: SessionPendingArtboard }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'pendingArtboardSettled': (state: SessionChannelDisconnectedState, ev: { readonly type: 'pendingArtboardSettled'; readonly $id: string; readonly $at: number; readonly id: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'pendingArtboardRemoved': (state: SessionChannelDisconnectedState, ev: { readonly type: 'pendingArtboardRemoved'; readonly $id: string; readonly $at: number; readonly id: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'pcTreeUpdated': (state: SessionChannelDisconnectedState, ev: { readonly type: 'pcTreeUpdated'; readonly $id: string; readonly $at: number; readonly tree: (PcLayerTree | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'filmstripCaptureStarted': (state: SessionChannelDisconnectedState, ev: { readonly type: 'filmstripCaptureStarted'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'filmstripCaptured': (state: SessionChannelDisconnectedState, ev: { readonly type: 'filmstripCaptured'; readonly $id: string; readonly $at: number; readonly frames: ReadonlyArray<SessionFilmstripFrame> }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'filmstripCleared': (state: SessionChannelDisconnectedState, ev: { readonly type: 'filmstripCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleStrokesReplaced': (state: SessionChannelDisconnectedState, ev: { readonly type: 'doodleStrokesReplaced'; readonly $id: string; readonly $at: number; readonly strokes: ReadonlyArray<DoodleStroke> }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleStrokeUpserted': (state: SessionChannelDisconnectedState, ev: { readonly type: 'doodleStrokeUpserted'; readonly $id: string; readonly $at: number; readonly stroke: DoodleStroke }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleStrokeErased': (state: SessionChannelDisconnectedState, ev: { readonly type: 'doodleStrokeErased'; readonly $id: string; readonly $at: number; readonly strokeId: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleCleared': (state: SessionChannelDisconnectedState, ev: { readonly type: 'doodleCleared'; readonly $id: string; readonly $at: number; readonly docPath: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleModeChanged': (state: SessionChannelDisconnectedState, ev: { readonly type: 'doodleModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'off' | 'stroke' | 'arrow' }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleColorChanged': (state: SessionChannelDisconnectedState, ev: { readonly type: 'doodleColorChanged'; readonly $id: string; readonly $at: number; readonly color: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodlesDimmedToggled': (state: SessionChannelDisconnectedState, ev: { readonly type: 'doodlesDimmedToggled'; readonly $id: string; readonly $at: number; readonly dimmed: (boolean | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'turnFinishedDimDoodles': (state: SessionChannelDisconnectedState, ev: { readonly type: 'turnFinishedDimDoodles'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'synthesisProgressReceived': (state: SessionChannelDisconnectedState, ev: { readonly type: 'synthesisProgressReceived'; readonly $id: string; readonly $at: number; readonly progress: SessionSynthesisProgress }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'synthesisProgressCleared': (state: SessionChannelDisconnectedState, ev: { readonly type: 'synthesisProgressCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'workspaceCommitted': (state: SessionChannelDisconnectedState, ev: { readonly type: 'workspaceCommitted'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'roomThreadsReadCursorsSynced': (state: SessionChannelDisconnectedState, ev: { readonly type: 'roomThreadsReadCursorsSynced'; readonly $id: string; readonly $at: number; readonly threads: ReadonlyArray<RoomThread> }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'readCursorsUpdated': (state: SessionChannelDisconnectedState, ev: { readonly type: 'readCursorsUpdated'; readonly $id: string; readonly $at: number; readonly threadId: string; readonly cursors: Readonly<Record<string, string>> }, data: SessionChannelData, kernels: TKernels) => void;
     };
     readonly 'active': {
-      readonly 'followTargetUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'followTargetUpdated'; readonly $id: string; readonly $at: number; readonly peerId: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followPageSwitchEvaluated': (state: SessionChannelActiveState, ev: { readonly type: 'followPageSwitchEvaluated'; readonly $id: string; readonly $at: number; readonly peerId: (string | null); readonly peerPath: (string | null); readonly activePcPath: (string | null); readonly targetNodeId: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'collaboratorsUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'collaboratorsUpdated'; readonly $id: string; readonly $at: number; readonly collaborators: ReadonlyArray<ParticipantPresence> }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followPeerToggled': (state: SessionChannelActiveState, ev: { readonly type: 'followPeerToggled'; readonly $id: string; readonly $at: number; readonly peerId: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'autoFollowToggled': (state: SessionChannelActiveState, ev: { readonly type: 'autoFollowToggled'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followResumed': (state: SessionChannelActiveState, ev: { readonly type: 'followResumed'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followModeUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'followModeUpdated'; readonly $id: string; readonly $at: number; readonly mode: FollowModeState }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followYielded': (state: SessionChannelActiveState, ev: { readonly type: 'followYielded'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'followEscaped': (state: SessionChannelActiveState, ev: { readonly type: 'followEscaped'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'attentionBeaconSet': (state: SessionChannelActiveState, ev: { readonly type: 'attentionBeaconSet'; readonly $id: string; readonly $at: number; readonly beacon: (ActiveBeaconState | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'attentionNudgeSet': (state: SessionChannelActiveState, ev: { readonly type: 'attentionNudgeSet'; readonly $id: string; readonly $at: number; readonly nudge: (OffscreenNudge | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'attentionDismissed': (state: SessionChannelActiveState, ev: { readonly type: 'attentionDismissed'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'backSnapshotPushed': (state: SessionChannelActiveState, ev: { readonly type: 'backSnapshotPushed'; readonly $id: string; readonly $at: number; readonly snapshot: ViewRestoreSnapshot }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'backSnapshotPopped': (state: SessionChannelActiveState, ev: { readonly type: 'backSnapshotPopped'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'steeringPeerMuted': (state: SessionChannelActiveState, ev: { readonly type: 'steeringPeerMuted'; readonly $id: string; readonly $at: number; readonly peerId: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'agentStepReceived': (state: SessionChannelActiveState, ev: { readonly type: 'agentStepReceived'; readonly $id: string; readonly $at: number; readonly step: SessionAgentStepItem }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'agentStepsCleared': (state: SessionChannelActiveState, ev: { readonly type: 'agentStepsCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'turnCancelled': (state: SessionChannelActiveState, ev: { readonly type: 'turnCancelled'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'swarmStarted': (state: SessionChannelActiveState, ev: { readonly type: 'swarmStarted'; readonly $id: string; readonly $at: number; readonly runId: string; readonly mode: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'swarmWorkerUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'swarmWorkerUpdated'; readonly $id: string; readonly $at: number; readonly runId: string; readonly worker: SessionSwarmWorker }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'swarmFinished': (state: SessionChannelActiveState, ev: { readonly type: 'swarmFinished'; readonly $id: string; readonly $at: number; readonly runId: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'pendingArtboardUpserted': (state: SessionChannelActiveState, ev: { readonly type: 'pendingArtboardUpserted'; readonly $id: string; readonly $at: number; readonly id: string; readonly artboard: SessionPendingArtboard }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'pendingArtboardSettled': (state: SessionChannelActiveState, ev: { readonly type: 'pendingArtboardSettled'; readonly $id: string; readonly $at: number; readonly id: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'pendingArtboardRemoved': (state: SessionChannelActiveState, ev: { readonly type: 'pendingArtboardRemoved'; readonly $id: string; readonly $at: number; readonly id: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'pcTreeUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'pcTreeUpdated'; readonly $id: string; readonly $at: number; readonly tree: (PcLayerTree | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'filmstripCaptureStarted': (state: SessionChannelActiveState, ev: { readonly type: 'filmstripCaptureStarted'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'filmstripCaptured': (state: SessionChannelActiveState, ev: { readonly type: 'filmstripCaptured'; readonly $id: string; readonly $at: number; readonly frames: ReadonlyArray<SessionFilmstripFrame> }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'filmstripCleared': (state: SessionChannelActiveState, ev: { readonly type: 'filmstripCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleStrokesReplaced': (state: SessionChannelActiveState, ev: { readonly type: 'doodleStrokesReplaced'; readonly $id: string; readonly $at: number; readonly strokes: ReadonlyArray<DoodleStroke> }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleStrokeUpserted': (state: SessionChannelActiveState, ev: { readonly type: 'doodleStrokeUpserted'; readonly $id: string; readonly $at: number; readonly stroke: DoodleStroke }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleStrokeErased': (state: SessionChannelActiveState, ev: { readonly type: 'doodleStrokeErased'; readonly $id: string; readonly $at: number; readonly strokeId: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleCleared': (state: SessionChannelActiveState, ev: { readonly type: 'doodleCleared'; readonly $id: string; readonly $at: number; readonly docPath: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleModeChanged': (state: SessionChannelActiveState, ev: { readonly type: 'doodleModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'off' | 'stroke' | 'arrow' }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleColorChanged': (state: SessionChannelActiveState, ev: { readonly type: 'doodleColorChanged'; readonly $id: string; readonly $at: number; readonly color: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodlesDimmedToggled': (state: SessionChannelActiveState, ev: { readonly type: 'doodlesDimmedToggled'; readonly $id: string; readonly $at: number; readonly dimmed: (boolean | null) }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'turnFinishedDimDoodles': (state: SessionChannelActiveState, ev: { readonly type: 'turnFinishedDimDoodles'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'synthesisProgressReceived': (state: SessionChannelActiveState, ev: { readonly type: 'synthesisProgressReceived'; readonly $id: string; readonly $at: number; readonly progress: SessionSynthesisProgress }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'synthesisProgressCleared': (state: SessionChannelActiveState, ev: { readonly type: 'synthesisProgressCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'workspaceCommitted': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceCommitted'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'roomThreadsReadCursorsSynced': (state: SessionChannelActiveState, ev: { readonly type: 'roomThreadsReadCursorsSynced'; readonly $id: string; readonly $at: number; readonly threads: ReadonlyArray<RoomThread> }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'readCursorsUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'readCursorsUpdated'; readonly $id: string; readonly $at: number; readonly threadId: string; readonly cursors: Readonly<Record<string, string>> }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'workspaceChannel.collaboratorsUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.collaboratorsUpdated'; readonly $id: string; readonly $at: number; readonly collaborators: ReadonlyArray<ParticipantPresence> }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'workspaceChannel.doodleStrokesReplaced': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.doodleStrokesReplaced'; readonly $id: string; readonly $at: number; readonly strokes: ReadonlyArray<DoodleStroke> }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'workspaceChannel.doodleStrokeUpserted': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.doodleStrokeUpserted'; readonly $id: string; readonly $at: number; readonly stroke: DoodleStroke }, data: SessionChannelData, kernels: TKernels) => void;
@@ -1070,11 +964,11 @@ export interface SessionPureContract<TKernels extends SessionKernels = SessionKe
       readonly 'workspaceChannel.doodleCleared': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.doodleCleared'; readonly $id: string; readonly $at: number; readonly docPath: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'workspaceChannel.pendingArtboardUpserted': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.pendingArtboardUpserted'; readonly $id: string; readonly $at: number; readonly artboard: SessionPendingArtboard }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'workspaceChannel.pendingArtboardSettled': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.pendingArtboardSettled'; readonly $id: string; readonly $at: number; readonly id: string }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'workspaceChannel.synthesisProgressReceived': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.synthesisProgressReceived'; readonly $id: string; readonly $at: number; readonly progress: SessionSynthesisProgress }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'workspaceChannel.synthesisProgressReceived'?: (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.synthesisProgressReceived'; readonly $id: string; readonly $at: number; readonly progress: SessionSynthesisProgress }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'workspaceChannel.readCursorsUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.readCursorsUpdated'; readonly $id: string; readonly $at: number; readonly threadId: string; readonly cursors: Readonly<Record<string, string>> }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'workspaceChannel.workspaceCommitted': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.workspaceCommitted'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'workspaceChannel.roomEntryUpdated': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.roomEntryUpdated'; readonly $id: string; readonly $at: number; readonly message: RoomMessage }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'workspaceChannel.resyncRequired': (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.resyncRequired'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
+      readonly 'workspaceChannel.roomEntryUpdated'?: (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.roomEntryUpdated'; readonly $id: string; readonly $at: number; readonly message: RoomMessage }, next: { readonly stay: () => SessionStay }, data: SessionChannelData, kernels: TKernels) => SessionStay;
+      readonly 'workspaceChannel.resyncRequired'?: (state: SessionChannelActiveState, ev: { readonly type: 'workspaceChannel.resyncRequired'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => SessionStay }, data: SessionChannelData, kernels: TKernels) => SessionStay;
     };
     readonly properties: {
       readonly "started with hasChannel=true activates workspace channel": (before: SessionSnapshot, after: SessionSnapshot, ev: SessionEvent, kernels: TKernels) => boolean;

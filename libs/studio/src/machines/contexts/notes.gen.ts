@@ -336,7 +336,7 @@ export const NotesSpec: RuntimeSpec = {
         { events: ['notesLoaded'], targets: [], emitPubs: [] },
         { events: ['attachmentAdded'], targets: [], emitPubs: [] },
         { events: ['attachmentRemoved'], targets: [], emitPubs: [] },
-        { events: ['attachmentsCleared'], targets: [], emitPubs: [] },
+        { events: ['attachmentsCleared'], targets: [], emitPubs: [], set: [{ field: 'attachments', target: 'data', kind: 'lit', value: () => ([]) }] },
         { events: ['variationPicked'], targets: [], emitPubs: [] },
         { events: ['roomSynced'], targets: [], emitPubs: [] },
         { events: ['roomEntryUpdated'], targets: [], emitPubs: [] },
@@ -345,34 +345,8 @@ export const NotesSpec: RuntimeSpec = {
         { events: ['messageCommitted'], targets: [], emitPubs: [] },
         { events: ['chatDeltaReceived'], targets: [], emitPubs: [] },
         { events: ['turnReplyMerged'], targets: [], emitPubs: [] },
-        { events: ['createThread.ok'], targets: [], emitPubs: [] },
-        { events: ['createThread.fail'], targets: [], emitPubs: [] },
-        { events: ['postMessage.ok'], targets: [], emitPubs: [] },
-        { events: ['postMessage.fail'], targets: [], emitPubs: [] },
-        { events: ['resolveThread.ok'], targets: [], emitPubs: [] },
-        { events: ['resolveThread.fail'], targets: [], emitPubs: [] },
-        { events: ['cancelThread.ok'], targets: [], emitPubs: [] },
-        { events: ['cancelThread.fail'], targets: [], emitPubs: [] },
-        { events: ['revertTx.ok'], targets: [], emitPubs: [] },
-        { events: ['revertTx.fail'], targets: [], emitPubs: [] },
-        { events: ['answerPrompt.ok'], targets: [], emitPubs: [] },
-        { events: ['answerPrompt.fail'], targets: [], emitPubs: [] },
-        { events: ['selectGallery.ok'], targets: [], emitPubs: [] },
-        { events: ['selectGallery.fail'], targets: [], emitPubs: [] },
-        { events: ['reactEntry.ok'], targets: [], emitPubs: [] },
-        { events: ['reactEntry.fail'], targets: [], emitPubs: [] },
-        { events: ['markRead.ok'], targets: [], emitPubs: [] },
-        { events: ['markRead.fail'], targets: [], emitPubs: [] },
-        { events: ['uploadFile.ok'], targets: [], emitPubs: [] },
-        { events: ['uploadFile.fail'], targets: [], emitPubs: [] },
-        { events: ['publishLiveStroke.ok'], targets: [], emitPubs: [] },
-        { events: ['publishLiveStroke.fail'], targets: [], emitPubs: [] },
-        { events: ['commitDoodleStroke.ok'], targets: [], emitPubs: [] },
-        { events: ['commitDoodleStroke.fail'], targets: [], emitPubs: [] },
-        { events: ['eraseDoodleStroke.ok'], targets: [], emitPubs: [] },
-        { events: ['eraseDoodleStroke.fail'], targets: [], emitPubs: [] },
-        { events: ['clearDoodle.ok'], targets: [], emitPubs: [] },
-        { events: ['clearDoodle.fail'], targets: [], emitPubs: [] },
+        { events: ['createThread.ok', 'postMessage.ok', 'resolveThread.ok', 'cancelThread.ok', 'revertTx.ok', 'answerPrompt.ok', 'selectGallery.ok', 'reactEntry.ok', 'markRead.ok', 'uploadFile.ok', 'publishLiveStroke.ok', 'commitDoodleStroke.ok', 'eraseDoodleStroke.ok', 'clearDoodle.ok'], targets: [], emitPubs: [], set: [{ field: 'lastError', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['createThread.fail', 'postMessage.fail', 'resolveThread.fail', 'cancelThread.fail', 'revertTx.fail', 'answerPrompt.fail', 'selectGallery.fail', 'reactEntry.fail', 'markRead.fail', 'uploadFile.fail', 'publishLiveStroke.fail', 'commitDoodleStroke.fail', 'eraseDoodleStroke.fail', 'clearDoodle.fail'], targets: [], emitPubs: [], set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
       ],
       states: {
         'disconnected': {
@@ -402,7 +376,7 @@ export const NotesSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['roomLiveViews.synced'], targets: [], emitPubs: [] },
+            { events: ['roomLiveViews.synced'], targets: [], emitPubs: [], set: [{ field: 'threads', target: 'data', kind: 'ev', source: 'threads' }, { field: 'messages', target: 'data', kind: 'ev', source: 'messages' }] },
           ],
         },
       },
@@ -447,8 +421,7 @@ export const NotesSpec: RuntimeSpec = {
           timers: [{ key: 'after:2600ms', delay: { kind: 'fixed', ms: 2600 }, targets: ['clearing'], autoBind: { target: 'clearing', args: [] } }],
           transitions: [
             { events: ['typingChanged'], targets: ['pulsing', 'cooling', 'clearing'], emitPubs: [] },
-            { events: ['sendTypingTrue.ok'], targets: ['cooling'], emitPubs: [], autoBind: { target: 'cooling', args: [] } },
-            { events: ['sendTypingTrue.fail'], targets: ['cooling'], emitPubs: [], autoBind: { target: 'cooling', args: [] } },
+            { events: ['sendTypingTrue.ok', 'sendTypingTrue.fail'], targets: ['cooling'], emitPubs: [], autoBind: { target: 'cooling', args: ["lastSentAt"] } },
           ],
         },
         'cooling': {
@@ -480,8 +453,7 @@ export const NotesSpec: RuntimeSpec = {
           timers: [{ key: 'after:5s', delay: { kind: 'fixed', ms: 5000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
           transitions: [
             { events: ['typingChanged'], targets: ['pulsing', 'stay'], emitPubs: [] },
-            { events: ['sendTypingFalse.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['sendTypingFalse.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['sendTypingFalse.ok', 'sendTypingFalse.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
           ],
         },
       },
@@ -578,7 +550,7 @@ export interface NotesPureContract<TKernels extends NotesKernels = NotesKernels>
       readonly 'notesLoaded': (state: NotesRoomState, ev: { readonly type: 'notesLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<NoteItem>; readonly activeProject: (SeedProjectInfo | null); readonly at: string }, data: NotesRoomData, kernels: TKernels) => void;
       readonly 'attachmentAdded': (state: NotesRoomState, ev: { readonly type: 'attachmentAdded'; readonly $id: string; readonly $at: number; readonly id: string; readonly name: string; readonly url: string; readonly kind: (string | null) }, data: NotesRoomData, kernels: TKernels) => void;
       readonly 'attachmentRemoved': (state: NotesRoomState, ev: { readonly type: 'attachmentRemoved'; readonly $id: string; readonly $at: number; readonly attachmentId: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'attachmentsCleared': (state: NotesRoomState, ev: { readonly type: 'attachmentsCleared'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'attachmentsCleared'?: (state: NotesRoomState, ev: { readonly type: 'attachmentsCleared'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
       readonly 'variationPicked': (state: NotesRoomState, ev: { readonly type: 'variationPicked'; readonly $id: string; readonly $at: number; readonly noteId: string; readonly replyId: string; readonly choiceId: string; readonly isCraftedCanvas: boolean }, data: NotesRoomData, kernels: TKernels) => void;
       readonly 'roomSynced': (state: NotesRoomState, ev: { readonly type: 'roomSynced'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly threads: ReadonlyArray<RoomThread>; readonly messages: ReadonlyArray<RoomMessage>; readonly activeProject: (SeedProjectInfo | null); readonly at: string }, data: NotesRoomData, kernels: TKernels) => void;
       readonly 'roomEntryUpdated': (state: NotesRoomState, ev: { readonly type: 'roomEntryUpdated'; readonly $id: string; readonly $at: number; readonly message: RoomMessage }, data: NotesRoomData, kernels: TKernels) => void;
@@ -587,40 +559,40 @@ export interface NotesPureContract<TKernels extends NotesKernels = NotesKernels>
       readonly 'messageCommitted': (state: NotesRoomState, ev: { readonly type: 'messageCommitted'; readonly $id: string; readonly $at: number; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly isRule: boolean; readonly text: string; readonly attachments: ReadonlyArray<AttachmentRef>; readonly clearAttachments: boolean; readonly at: string }, data: NotesRoomData, kernels: TKernels) => void;
       readonly 'chatDeltaReceived': (state: NotesRoomState, ev: { readonly type: 'chatDeltaReceived'; readonly $id: string; readonly $at: number; readonly projectId: (string | null); readonly turnId: string; readonly threadId: (string | null); readonly text: string; readonly streaming: boolean; readonly at: string }, data: NotesRoomData, kernels: TKernels) => void;
       readonly 'turnReplyMerged': (state: NotesRoomState, ev: { readonly type: 'turnReplyMerged'; readonly $id: string; readonly $at: number; readonly noteId: string; readonly reply: NoteReply }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'createThread.ok': (state: NotesRoomState, ev: { readonly type: 'createThread.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'createThread.fail': (state: NotesRoomState, ev: { readonly type: 'createThread.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'postMessage.ok': (state: NotesRoomState, ev: { readonly type: 'postMessage.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'postMessage.fail': (state: NotesRoomState, ev: { readonly type: 'postMessage.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'resolveThread.ok': (state: NotesRoomState, ev: { readonly type: 'resolveThread.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'resolveThread.fail': (state: NotesRoomState, ev: { readonly type: 'resolveThread.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'cancelThread.ok': (state: NotesRoomState, ev: { readonly type: 'cancelThread.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'cancelThread.fail': (state: NotesRoomState, ev: { readonly type: 'cancelThread.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'revertTx.ok': (state: NotesRoomState, ev: { readonly type: 'revertTx.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'revertTx.fail': (state: NotesRoomState, ev: { readonly type: 'revertTx.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'answerPrompt.ok': (state: NotesRoomState, ev: { readonly type: 'answerPrompt.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'answerPrompt.fail': (state: NotesRoomState, ev: { readonly type: 'answerPrompt.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'selectGallery.ok': (state: NotesRoomState, ev: { readonly type: 'selectGallery.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'selectGallery.fail': (state: NotesRoomState, ev: { readonly type: 'selectGallery.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'reactEntry.ok': (state: NotesRoomState, ev: { readonly type: 'reactEntry.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'reactEntry.fail': (state: NotesRoomState, ev: { readonly type: 'reactEntry.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'markRead.ok': (state: NotesRoomState, ev: { readonly type: 'markRead.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'markRead.fail': (state: NotesRoomState, ev: { readonly type: 'markRead.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'uploadFile.ok': (state: NotesRoomState, ev: { readonly type: 'uploadFile.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'uploadFile.fail': (state: NotesRoomState, ev: { readonly type: 'uploadFile.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'publishLiveStroke.ok': (state: NotesRoomState, ev: { readonly type: 'publishLiveStroke.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'publishLiveStroke.fail': (state: NotesRoomState, ev: { readonly type: 'publishLiveStroke.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'commitDoodleStroke.ok': (state: NotesRoomState, ev: { readonly type: 'commitDoodleStroke.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'commitDoodleStroke.fail': (state: NotesRoomState, ev: { readonly type: 'commitDoodleStroke.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'eraseDoodleStroke.ok': (state: NotesRoomState, ev: { readonly type: 'eraseDoodleStroke.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'eraseDoodleStroke.fail': (state: NotesRoomState, ev: { readonly type: 'eraseDoodleStroke.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'clearDoodle.ok': (state: NotesRoomState, ev: { readonly type: 'clearDoodle.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
-      readonly 'clearDoodle.fail': (state: NotesRoomState, ev: { readonly type: 'clearDoodle.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'createThread.ok'?: (state: NotesRoomState, ev: { readonly type: 'createThread.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'postMessage.ok'?: (state: NotesRoomState, ev: { readonly type: 'postMessage.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'resolveThread.ok'?: (state: NotesRoomState, ev: { readonly type: 'resolveThread.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'cancelThread.ok'?: (state: NotesRoomState, ev: { readonly type: 'cancelThread.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'revertTx.ok'?: (state: NotesRoomState, ev: { readonly type: 'revertTx.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'answerPrompt.ok'?: (state: NotesRoomState, ev: { readonly type: 'answerPrompt.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'selectGallery.ok'?: (state: NotesRoomState, ev: { readonly type: 'selectGallery.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'reactEntry.ok'?: (state: NotesRoomState, ev: { readonly type: 'reactEntry.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'markRead.ok'?: (state: NotesRoomState, ev: { readonly type: 'markRead.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'uploadFile.ok'?: (state: NotesRoomState, ev: { readonly type: 'uploadFile.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'publishLiveStroke.ok'?: (state: NotesRoomState, ev: { readonly type: 'publishLiveStroke.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'commitDoodleStroke.ok'?: (state: NotesRoomState, ev: { readonly type: 'commitDoodleStroke.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'eraseDoodleStroke.ok'?: (state: NotesRoomState, ev: { readonly type: 'eraseDoodleStroke.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'clearDoodle.ok'?: (state: NotesRoomState, ev: { readonly type: 'clearDoodle.ok'; readonly $id: string; readonly $at: number }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'createThread.fail'?: (state: NotesRoomState, ev: { readonly type: 'createThread.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'postMessage.fail'?: (state: NotesRoomState, ev: { readonly type: 'postMessage.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'resolveThread.fail'?: (state: NotesRoomState, ev: { readonly type: 'resolveThread.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'cancelThread.fail'?: (state: NotesRoomState, ev: { readonly type: 'cancelThread.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'revertTx.fail'?: (state: NotesRoomState, ev: { readonly type: 'revertTx.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'answerPrompt.fail'?: (state: NotesRoomState, ev: { readonly type: 'answerPrompt.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'selectGallery.fail'?: (state: NotesRoomState, ev: { readonly type: 'selectGallery.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'reactEntry.fail'?: (state: NotesRoomState, ev: { readonly type: 'reactEntry.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'markRead.fail'?: (state: NotesRoomState, ev: { readonly type: 'markRead.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'uploadFile.fail'?: (state: NotesRoomState, ev: { readonly type: 'uploadFile.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'publishLiveStroke.fail'?: (state: NotesRoomState, ev: { readonly type: 'publishLiveStroke.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'commitDoodleStroke.fail'?: (state: NotesRoomState, ev: { readonly type: 'commitDoodleStroke.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'eraseDoodleStroke.fail'?: (state: NotesRoomState, ev: { readonly type: 'eraseDoodleStroke.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
+      readonly 'clearDoodle.fail'?: (state: NotesRoomState, ev: { readonly type: 'clearDoodle.fail'; readonly $id: string; readonly $at: number; readonly said: string }, data: NotesRoomData, kernels: TKernels) => void;
     };
     readonly 'disconnected': {
       readonly 'started': (state: NotesRoomDisconnectedState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly hasClient: boolean }, next: { readonly active: (fields?: Record<string, never>) => NotesRoomGoActive; readonly stay: () => NotesStay }, data: NotesRoomData, kernels: TKernels) => NotesRoomGoActive | NotesStay;
     };
-    readonly 'active': {
-      readonly 'roomLiveViews.synced': (state: NotesRoomActiveState, ev: { readonly type: 'roomLiveViews.synced'; readonly $id: string; readonly $at: number; readonly threads: ReadonlyArray<RoomThread>; readonly messages: ReadonlyArray<RoomMessage> }, data: NotesRoomData, kernels: TKernels) => void;
+    readonly 'active'?: {
+      readonly 'roomLiveViews.synced'?: (state: NotesRoomActiveState, ev: { readonly type: 'roomLiveViews.synced'; readonly $id: string; readonly $at: number; readonly threads: ReadonlyArray<RoomThread>; readonly messages: ReadonlyArray<RoomMessage> }, data: NotesRoomData, kernels: TKernels) => void;
     };
     readonly properties: {
       readonly "started with hasClient=true activates room streams": (before: NotesSnapshot, after: NotesSnapshot, ev: NotesEvent, kernels: TKernels) => boolean;

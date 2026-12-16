@@ -254,8 +254,9 @@ export const EmbedSessionSpec: RuntimeSpec = {
         hasPendingFollow: false,
       }),
       rootTransitions: [
-        { events: ['hostFocusReceived'], targets: [], emitPubs: [] },
-        { events: ['hostFollowReceived'], targets: [], emitPubs: [] },
+        { events: ['started'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
+        { events: ['hostFocusReceived'], targets: [], emitPubs: [], set: [{ field: 'pendingFocusUri', target: 'data', kind: 'ev', source: 'uri' }] },
+        { events: ['hostFollowReceived'], targets: [], emitPubs: [], set: [{ field: 'pendingFollowPrincipalId', target: 'data', kind: 'ev', source: 'targetPrincipalId' }, { field: 'hasPendingFollow', target: 'data', kind: 'lit', value: () => (true) }] },
         { events: ['flushHostHandoff.ok'], targets: [], emitPubs: [] },
         { events: ['flushHostHandoff.fail'], targets: [], emitPubs: [] },
       ],
@@ -272,7 +273,6 @@ export const EmbedSessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['started'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
             { events: ['retryRequested'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['engineSelected'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
           ],
@@ -289,10 +289,9 @@ export const EmbedSessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['started'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
             { events: ['retryRequested'], targets: ['launcher'], emitPubs: [], autoBind: { target: 'launcher', args: [] } },
-            { events: ['listSessions.ok'], targets: [], emitPubs: [] },
-            { events: ['listSessions.fail'], targets: [], emitPubs: [] },
+            { events: ['listSessions.ok'], targets: [], emitPubs: [], set: [{ field: 'sessions', target: 'data', kind: 'ev', source: 'sessions' }] },
+            { events: ['listSessions.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
           ],
         },
         'opening': {
@@ -305,9 +304,8 @@ export const EmbedSessionSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] } }],
+          timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] }, set: [{ field: 'resolved', target: 'data', kind: 'lit', value: () => (null) }, { field: 'waitingMessage', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => ("Timed out opening Dotwork session.") }] }],
           transitions: [
-            { events: ['started'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
             { events: ['retryRequested'], targets: ['opening'], emitPubs: [], autoBind: { target: 'opening', args: [] } },
             { events: ['openSession.ok'], targets: ['loadingPlugins', 'polling'], emitPubs: [] },
             { events: ['openSession.fail'], targets: ['failed'], emitPubs: [], autoBind: { target: 'failed', args: [] } },
@@ -325,7 +323,6 @@ export const EmbedSessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['started'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
             { events: ['retryRequested'], targets: ['polling.fetching'], emitPubs: [], autoBind: { target: 'polling.fetching', args: [] } },
           ],
         },
@@ -339,7 +336,7 @@ export const EmbedSessionSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] } }],
+          timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] }, set: [{ field: 'resolved', target: 'data', kind: 'lit', value: () => (null) }, { field: 'waitingMessage', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => ("Timed out loading Dotwork session.") }] }],
           transitions: [
             { events: ['fetchSession.ok'], targets: ['loadingPlugins', 'polling.backoff'], emitPubs: [] },
             { events: ['fetchSession.fail'], targets: ['failed'], emitPubs: [], autoBind: { target: 'failed', args: [] } },
@@ -371,7 +368,6 @@ export const EmbedSessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['ready.active'], autoBind: { target: 'ready.active', args: ["sessionId", "endpoint", "sourcePath"] } }],
           transitions: [
-            { events: ['started'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
             { events: ['retryRequested'], targets: ['opening', 'polling'], emitPubs: [] },
             { events: ['loadPlugins.ok'], targets: ['ready.settling', 'ready.active'], emitPubs: [] },
             { events: ['loadPlugins.fail'], targets: ['ready.settling', 'ready.active'], emitPubs: [] },
@@ -389,9 +385,8 @@ export const EmbedSessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['started'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
             { events: ['retryRequested'], targets: ['opening', 'polling'], emitPubs: [] },
-            { events: ['engineSelected'], targets: [], emitPubs: [] },
+            { events: ['engineSelected'], targets: [], emitPubs: [], set: [{ field: 'engineOverride', target: 'data', kind: 'ev', source: 'targetId' }] },
           ],
         },
         'ready.settling': {
@@ -434,7 +429,6 @@ export const EmbedSessionSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['started'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
             { events: ['retryRequested'], targets: ['launcher', 'opening', 'polling'], emitPubs: [] },
           ],
         },
@@ -479,31 +473,28 @@ export const EmbedSessionSpec: RuntimeSpec = {
 export interface EmbedSessionPureContract {
   readonly session: {
     readonly root: {
-      readonly 'hostFocusReceived': (state: EmbedSessionSessionState, ev: { readonly type: 'hostFocusReceived'; readonly $id: string; readonly $at: number; readonly uri: string }, data: EmbedSessionSessionData) => void;
-      readonly 'hostFollowReceived': (state: EmbedSessionSessionState, ev: { readonly type: 'hostFollowReceived'; readonly $id: string; readonly $at: number; readonly targetPrincipalId: (string | null) }, data: EmbedSessionSessionData) => void;
+      readonly 'started': (state: EmbedSessionSessionState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly server: string; readonly openPath: (string | null); readonly sessionId: (string | null); readonly surface: string }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
+      readonly 'hostFocusReceived'?: (state: EmbedSessionSessionState, ev: { readonly type: 'hostFocusReceived'; readonly $id: string; readonly $at: number; readonly uri: string }, data: EmbedSessionSessionData) => void;
+      readonly 'hostFollowReceived'?: (state: EmbedSessionSessionState, ev: { readonly type: 'hostFollowReceived'; readonly $id: string; readonly $at: number; readonly targetPrincipalId: (string | null) }, data: EmbedSessionSessionData) => void;
       readonly 'flushHostHandoff.ok': (state: EmbedSessionSessionState, ev: { readonly type: 'flushHostHandoff.ok'; readonly $id: string; readonly $at: number }, data: EmbedSessionSessionData) => void;
       readonly 'flushHostHandoff.fail': (state: EmbedSessionSessionState, ev: { readonly type: 'flushHostHandoff.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: EmbedSessionSessionData) => void;
     };
-    readonly 'idle': {
-      readonly 'started': (state: EmbedSessionSessionIdleState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly server: string; readonly openPath: (string | null); readonly sessionId: (string | null); readonly surface: string }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
+    readonly 'idle'?: {
       readonly 'retryRequested'?: (state: EmbedSessionSessionIdleState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => EmbedSessionStay }, data: EmbedSessionSessionData) => EmbedSessionStay;
       readonly 'engineSelected'?: (state: EmbedSessionSessionIdleState, ev: { readonly type: 'engineSelected'; readonly $id: string; readonly $at: number; readonly targetId: (string | null) }, next: { readonly stay: () => EmbedSessionStay }, data: EmbedSessionSessionData) => EmbedSessionStay;
     };
-    readonly 'launcher': {
-      readonly 'started': (state: EmbedSessionSessionLauncherState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly server: string; readonly openPath: (string | null); readonly sessionId: (string | null); readonly surface: string }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
+    readonly 'launcher'?: {
       readonly 'retryRequested'?: (state: EmbedSessionSessionLauncherState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher;
-      readonly 'listSessions.ok': (state: EmbedSessionSessionLauncherState, ev: { readonly type: 'listSessions.ok'; readonly $id: string; readonly $at: number; readonly sessions: ReadonlyArray<EmbedSessionListItem> }, data: EmbedSessionSessionData) => void;
-      readonly 'listSessions.fail': (state: EmbedSessionSessionLauncherState, ev: { readonly type: 'listSessions.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: EmbedSessionSessionData) => void;
+      readonly 'listSessions.ok'?: (state: EmbedSessionSessionLauncherState, ev: { readonly type: 'listSessions.ok'; readonly $id: string; readonly $at: number; readonly sessions: ReadonlyArray<EmbedSessionListItem> }, data: EmbedSessionSessionData) => void;
+      readonly 'listSessions.fail'?: (state: EmbedSessionSessionLauncherState, ev: { readonly type: 'listSessions.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => EmbedSessionStay }, data: EmbedSessionSessionData) => EmbedSessionStay;
     };
     readonly 'opening': {
       readonly 'after:30s'?: (state: EmbedSessionSessionOpeningState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly failed: (fields?: Record<string, never>) => EmbedSessionSessionGoFailed }, data: EmbedSessionSessionData) => EmbedSessionSessionGoFailed;
-      readonly 'started': (state: EmbedSessionSessionOpeningState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly server: string; readonly openPath: (string | null); readonly sessionId: (string | null); readonly surface: string }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
       readonly 'retryRequested'?: (state: EmbedSessionSessionOpeningState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening }, data: EmbedSessionSessionData) => EmbedSessionSessionGoOpening;
       readonly 'openSession.ok': (state: EmbedSessionSessionOpeningState, ev: { readonly type: 'openSession.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly endpoint: string; readonly snapshot: (StudioSessionSnapshot | null); readonly sourcePath: string }, next: { readonly loadingPlugins: (fields: { readonly sessionId: string; readonly endpoint: string; readonly snapshot: StudioSessionSnapshot; readonly sourcePath: string }) => EmbedSessionSessionGoLoadingPlugins; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLoadingPlugins | EmbedSessionSessionGoPolling;
       readonly 'openSession.fail'?: (state: EmbedSessionSessionOpeningState, ev: { readonly type: 'openSession.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly failed: (fields?: Record<string, never>) => EmbedSessionSessionGoFailed }, data: EmbedSessionSessionData) => EmbedSessionSessionGoFailed;
     };
-    readonly 'polling': {
-      readonly 'started': (state: EmbedSessionSessionPollingState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly server: string; readonly openPath: (string | null); readonly sessionId: (string | null); readonly surface: string }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
+    readonly 'polling'?: {
       readonly 'retryRequested'?: (state: EmbedSessionSessionPollingState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly 'polling.fetching': (fields?: Record<string, never>) => EmbedSessionSessionGoPollingFetching }, data: EmbedSessionSessionData) => EmbedSessionSessionGoPollingFetching;
     };
     readonly 'polling.fetching': {
@@ -516,21 +507,18 @@ export interface EmbedSessionPureContract {
     };
     readonly 'loadingPlugins': {
       readonly 'after:30s'?: (state: EmbedSessionSessionLoadingPluginsState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly 'ready.active': (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoReadyActive }, data: EmbedSessionSessionData) => EmbedSessionSessionGoReadyActive;
-      readonly 'started': (state: EmbedSessionSessionLoadingPluginsState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly server: string; readonly openPath: (string | null); readonly sessionId: (string | null); readonly surface: string }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
       readonly 'retryRequested': (state: EmbedSessionSessionLoadingPluginsState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
       readonly 'loadPlugins.ok': (state: EmbedSessionSessionLoadingPluginsState, ev: { readonly type: 'loadPlugins.ok'; readonly $id: string; readonly $at: number; readonly plugins: ReadonlyArray<RenderEnginePlugin> }, next: { readonly 'ready.settling': (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoReadySettling; readonly 'ready.active': (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoReadyActive }, data: EmbedSessionSessionData) => EmbedSessionSessionGoReadySettling | EmbedSessionSessionGoReadyActive;
       readonly 'loadPlugins.fail': (state: EmbedSessionSessionLoadingPluginsState, ev: { readonly type: 'loadPlugins.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly 'ready.settling': (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoReadySettling; readonly 'ready.active': (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoReadyActive }, data: EmbedSessionSessionData) => EmbedSessionSessionGoReadySettling | EmbedSessionSessionGoReadyActive;
     };
     readonly 'ready': {
-      readonly 'started': (state: EmbedSessionSessionReadyState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly server: string; readonly openPath: (string | null); readonly sessionId: (string | null); readonly surface: string }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
       readonly 'retryRequested': (state: EmbedSessionSessionReadyState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
-      readonly 'engineSelected': (state: EmbedSessionSessionReadyState, ev: { readonly type: 'engineSelected'; readonly $id: string; readonly $at: number; readonly targetId: (string | null) }, data: EmbedSessionSessionData) => void;
+      readonly 'engineSelected'?: (state: EmbedSessionSessionReadyState, ev: { readonly type: 'engineSelected'; readonly $id: string; readonly $at: number; readonly targetId: (string | null) }, data: EmbedSessionSessionData) => void;
     };
     readonly 'ready.settling'?: {
       readonly 'after:50ms'?: (state: EmbedSessionSessionReadySettlingState, ev: { readonly type: 'after:50ms'; readonly $id: string; readonly $at: number }, next: { readonly 'ready.active': (fields?: Record<string, never>) => EmbedSessionSessionGoReadyActive }, data: EmbedSessionSessionData) => EmbedSessionSessionGoReadyActive;
     };
     readonly 'failed': {
-      readonly 'started': (state: EmbedSessionSessionFailedState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number; readonly server: string; readonly openPath: (string | null); readonly sessionId: (string | null); readonly surface: string }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
       readonly 'retryRequested': (state: EmbedSessionSessionFailedState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly launcher: (fields?: Record<string, never>) => EmbedSessionSessionGoLauncher; readonly opening: (fields?: Record<string, never>) => EmbedSessionSessionGoOpening; readonly polling: (fields: { readonly sessionId: string; readonly endpoint: string; readonly sourcePath: string }) => EmbedSessionSessionGoPolling }, data: EmbedSessionSessionData) => EmbedSessionSessionGoLauncher | EmbedSessionSessionGoOpening | EmbedSessionSessionGoPolling;
     };
     readonly properties: {

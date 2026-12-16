@@ -43,44 +43,33 @@ function canStartMutation(mutation: DrawerMutation): boolean {
 export const projectDrawerPure = defineProjectDrawerPure({
   drawer: {
     root: {
-    sectionSelected(_s, ev, data) {
-      data.section = ev.section;
+      pcFileSelected(_s, ev, data) {
+        applyPcFile(data, ev.path);
+      },
+      pcDraftEdited(_s, ev, data) {
+        data.pcDraft = ev.draft;
+        data.pcDirty = ev.draft !== (data.pcFiles[data.activePcPath] ?? '');
+      },
+      htmlVariantToggled(_s, ev, data) {
+        data.htmlVariants = {
+          ...data.htmlVariants,
+          [ev.name]: !data.htmlVariants[ev.name],
+        };
+      },
+      htmlSurfaceChanged(_s, ev, data) {
+        data.htmlSurfaceMounted = ev.mounted;
+        if (!ev.mounted) {
+          data.htmlRects = {};
+        }
+      },
+      'htmlStage.compiled'(_s, ev, data) {
+        data.htmlVariantNames = ev.variantNames;
+        data.htmlPatchCount = 0;
+        if (ev.diagnostics) {
+          data.pcDiagnostics = ev.diagnostics;
+        }
+      },
     },
-    pcFileSelected(_s, ev, data) {
-      applyPcFile(data, ev.path);
-    },
-    pcDraftEdited(_s, ev, data) {
-      data.pcDraft = ev.draft;
-      data.pcDirty = ev.draft !== (data.pcFiles[data.activePcPath] ?? '');
-    },
-    noteEdited(_s, ev, data) {
-      data.noteText = ev.text;
-    },
-    htmlVariantToggled(_s, ev, data) {
-      data.htmlVariants = {
-        ...data.htmlVariants,
-        [ev.name]: !data.htmlVariants[ev.name],
-      };
-    },
-    htmlSurfaceChanged(_s, ev, data) {
-      data.htmlSurfaceMounted = ev.mounted;
-      if (!ev.mounted) {
-        data.htmlRects = {};
-      }
-    },
-    'htmlStage.compiled'(_s, ev, data) {
-      data.htmlVariantNames = ev.variantNames;
-      data.htmlPatchCount = 0;
-      if (ev.diagnostics) {
-        data.pcDiagnostics = ev.diagnostics;
-      }
-    },
-    'htmlStage.rectsUpdated'(_s, ev, data) {
-      data.htmlRects = ev.rects;
-    },
-    'syncHtmlVariants.ok'() {},
-    'syncHtmlVariants.fail'() {},
-  },
 
   idle: {
     pcSaveRequested(_s, _ev, next, data) {
@@ -155,11 +144,6 @@ export const projectDrawerPure = defineProjectDrawerPure({
       }
       return next.ready();
     },
-    'loadAll.fail'(_s, ev, next, data) {
-      data.pendingRefresh = false;
-      data.lastError = ev.msg;
-      return next.ready();
-    },
   },
 
   ready: {
@@ -177,9 +161,6 @@ export const projectDrawerPure = defineProjectDrawerPure({
   },
 
   saving: {
-    refreshRequested(_s, _ev, data) {
-      data.pendingRefresh = true;
-    },
     'savePc.ok'(_s, ev, next, data) {
       data.pcFiles = { ...data.pcFiles, [data.activePcPath]: data.pcDraft };
       data.pcDirty = false;
@@ -199,9 +180,6 @@ export const projectDrawerPure = defineProjectDrawerPure({
   },
 
   mutating: {
-    refreshRequested(_s, _ev, data) {
-      data.pendingRefresh = true;
-    },
     'runMutation.ok'(_s, ev, next, data) {
       data.pendingMutation = null;
       data.pendingRefresh = false;

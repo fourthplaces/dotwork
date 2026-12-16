@@ -57,10 +57,12 @@ context catalog (layer: domain, reaches: [catalogHost]) {
       pendingForce: bool = false
     }
 
+    on bookRequested -> loading | stay
+
     states initial idle {
       idle {
-        on bookRequested -> loading | stay
-        on homeEntered
+        on_enter set { lastRequestKey: "" }
+        on homeEntered set { lastRequestKey: "" }
       }
 
       loading(
@@ -71,21 +73,22 @@ context catalog (layer: domain, reaches: [catalogHost]) {
         progressDetail: string = "",
         progressValue: f64? = null,
       ) {
-        after 60s -> failed
-        on bookRequested -> loading | stay
+        after 60s -> failed set {
+          projectId: state.projectId,
+          requestKey: state.requestKey,
+          error: "Timed out loading particle book.",
+        }
         on homeEntered -> idle
-        on loadBook.progress
+        on loadBook.progress set { progressDetail: ev.detail, progressValue: ev.value }
         on loadBook.ok -> ready
         on loadBook.fail -> failed
       }
 
       ready(projectId: string = "", branchId: string = "", requestKey: string = "") {
-        on bookRequested -> loading | stay
         on homeEntered -> idle
       }
 
       failed(projectId: string = "", requestKey: string = "", error: string = "") {
-        on bookRequested -> loading | stay
         on homeEntered -> idle
       }
     }
@@ -107,7 +110,7 @@ context catalog (layer: domain, reaches: [catalogHost]) {
       active(requestedKey: string = "") {
         on homeEntered -> active | stay
         on workspaceEntered -> paused
-        on thumbStream.ready
+        on thumbStream.ready -> stay
       }
     }
 

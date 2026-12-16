@@ -191,6 +191,18 @@ export const CanvasSpec: RuntimeSpec = {
         activeFrameId: null,
       }),
       rootTransitions: [
+        { events: ['projectOpened'], targets: [], emitPubs: [], set: [{ field: 'x', target: 'data', kind: 'lit', value: () => (0) }, { field: 'y', target: 'data', kind: 'lit', value: () => (0) }, { field: 'z', target: 'data', kind: 'lit', value: () => (1) }, { field: 'frames', target: 'data', kind: 'lit', value: () => ([]) }, { field: 'activeFrameId', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['homePressed'], targets: [], emitPubs: [], set: [{ field: 'frames', target: 'data', kind: 'lit', value: () => ([]) }, { field: 'activeFrameId', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['canvasPanned'], targets: [], emitPubs: [] },
+        { events: ['canvasZoomStepped'], targets: [], emitPubs: [] },
+        { events: ['canvasZoomReset'], targets: [], emitPubs: [] },
+        { events: ['canvasCenterBox'], targets: [], emitPubs: [] },
+        { events: ['transformSet'], targets: [], emitPubs: [] },
+        { events: ['targetFocused'], targets: [], emitPubs: [] },
+        { events: ['fitFulfilled'], targets: [], emitPubs: [] },
+        { events: ['framesSynced'], targets: [], emitPubs: [] },
+        { events: ['frameSelected'], targets: [], emitPubs: [] },
+        { events: ['frameMoved'], targets: [], emitPubs: [] },
       ],
       states: {
         'unmeasured': {
@@ -205,19 +217,7 @@ export const CanvasSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['projectOpened'], targets: [], emitPubs: [] },
-            { events: ['homePressed'], targets: [], emitPubs: [] },
             { events: ['canvasResized'], targets: ['measured', 'stay'], emitPubs: [] },
-            { events: ['canvasPanned'], targets: [], emitPubs: [] },
-            { events: ['canvasZoomStepped'], targets: [], emitPubs: [] },
-            { events: ['canvasZoomReset'], targets: [], emitPubs: [] },
-            { events: ['canvasCenterBox'], targets: [], emitPubs: [] },
-            { events: ['transformSet'], targets: [], emitPubs: [] },
-            { events: ['targetFocused'], targets: [], emitPubs: [] },
-            { events: ['fitFulfilled'], targets: [], emitPubs: [] },
-            { events: ['framesSynced'], targets: [], emitPubs: [] },
-            { events: ['frameSelected'], targets: [], emitPubs: [] },
-            { events: ['frameMoved'], targets: [], emitPubs: [] },
           ],
         },
         'measured': {
@@ -232,19 +232,7 @@ export const CanvasSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['projectOpened'], targets: [], emitPubs: [] },
-            { events: ['homePressed'], targets: [], emitPubs: [] },
             { events: ['canvasResized'], targets: [], emitPubs: [] },
-            { events: ['canvasPanned'], targets: [], emitPubs: [] },
-            { events: ['canvasZoomStepped'], targets: [], emitPubs: [] },
-            { events: ['canvasZoomReset'], targets: [], emitPubs: [] },
-            { events: ['canvasCenterBox'], targets: [], emitPubs: [] },
-            { events: ['transformSet'], targets: [], emitPubs: [] },
-            { events: ['targetFocused'], targets: [], emitPubs: [] },
-            { events: ['fitFulfilled'], targets: [], emitPubs: [] },
-            { events: ['framesSynced'], targets: [], emitPubs: [] },
-            { events: ['frameSelected'], targets: [], emitPubs: [] },
-            { events: ['frameMoved'], targets: [], emitPubs: [] },
           ],
         },
       },
@@ -271,9 +259,8 @@ export const CanvasSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['projectOpened'], targets: ['pendingAll'], emitPubs: [], autoBind: { target: 'pendingAll', args: [] } },
-            { events: ['fitAllArmed'], targets: ['pendingAll'], emitPubs: [], autoBind: { target: 'pendingAll', args: [] } },
-            { events: ['fitTargetArmed'], targets: ['pendingTarget'], emitPubs: [], autoBind: { target: 'pendingTarget', args: [] } },
+            { events: ['projectOpened', 'fitAllArmed'], targets: ['pendingAll'], emitPubs: [], autoBind: { target: 'pendingAll', args: [] } },
+            { events: ['fitTargetArmed'], targets: ['pendingTarget'], emitPubs: [], autoBind: { target: 'pendingTarget', args: ["targetId", "fitZoom"] } },
           ],
         },
         'pendingAll': {
@@ -288,16 +275,11 @@ export const CanvasSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['projectOpened'], targets: [], emitPubs: [] },
-            { events: ['homePressed'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['projectOpened'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
+            { events: ['homePressed', 'fitCleared', 'canvasPanned', 'canvasZoomStepped', 'canvasZoomReset', 'canvasCenterBox'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
             { events: ['canvasResized'], targets: ['idle', 'stay'], emitPubs: [] },
             { events: ['fitFulfilled'], targets: ['idle', 'stay'], emitPubs: [] },
-            { events: ['fitCleared'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['canvasPanned'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['canvasZoomStepped'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['canvasZoomReset'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['canvasCenterBox'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['fitTargetArmed'], targets: ['pendingTarget'], emitPubs: [], autoBind: { target: 'pendingTarget', args: [] } },
+            { events: ['fitTargetArmed'], targets: ['pendingTarget'], emitPubs: [], autoBind: { target: 'pendingTarget', args: ["targetId", "fitZoom"] } },
           ],
         },
         'pendingTarget': {
@@ -314,17 +296,11 @@ export const CanvasSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['projectOpened'], targets: ['pendingAll'], emitPubs: [], autoBind: { target: 'pendingAll', args: [] } },
-            { events: ['homePressed'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['projectOpened', 'fitAllArmed'], targets: ['pendingAll'], emitPubs: [], autoBind: { target: 'pendingAll', args: [] } },
+            { events: ['homePressed', 'fitCleared', 'canvasPanned', 'canvasZoomStepped', 'canvasZoomReset', 'canvasCenterBox'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
             { events: ['canvasResized'], targets: ['idle', 'stay'], emitPubs: [] },
             { events: ['fitFulfilled'], targets: ['idle', 'stay'], emitPubs: [] },
-            { events: ['fitCleared'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['canvasPanned'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['canvasZoomStepped'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['canvasZoomReset'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['canvasCenterBox'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['fitAllArmed'], targets: ['pendingAll'], emitPubs: [], autoBind: { target: 'pendingAll', args: [] } },
-            { events: ['fitTargetArmed'], targets: ['pendingTarget'], emitPubs: [], autoBind: { target: 'pendingTarget', args: [] } },
+            { events: ['fitTargetArmed'], targets: ['pendingTarget'], emitPubs: [], autoBind: { target: 'pendingTarget', args: ["targetId", "fitZoom"] } },
           ],
         },
       },
@@ -367,9 +343,7 @@ export const CanvasSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['commentModeToggled'], targets: ['off', 'stay'], emitPubs: [] },
-            { events: ['commentModeExited'], targets: ['off'], emitPubs: [], autoBind: { target: 'off', args: [] } },
-            { events: ['projectOpened'], targets: ['off'], emitPubs: [], autoBind: { target: 'off', args: [] } },
-            { events: ['homePressed'], targets: ['off'], emitPubs: [], autoBind: { target: 'off', args: [] } },
+            { events: ['commentModeExited', 'projectOpened', 'homePressed'], targets: ['off'], emitPubs: [], autoBind: { target: 'off', args: [] } },
           ],
         },
       },
@@ -415,35 +389,25 @@ export const CanvasSpec: RuntimeSpec = {
 
 export interface CanvasPureContract<TKernels extends CanvasKernels = CanvasKernels> {
   readonly viewport: {
+    readonly root: {
+      readonly 'projectOpened'?: (state: CanvasViewportState, ev: { readonly type: 'projectOpened'; readonly $id: string; readonly $at: number }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'homePressed'?: (state: CanvasViewportState, ev: { readonly type: 'homePressed'; readonly $id: string; readonly $at: number }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'canvasPanned': (state: CanvasViewportState, ev: { readonly type: 'canvasPanned'; readonly $id: string; readonly $at: number; readonly dx: number; readonly dy: number; readonly mouseX: number; readonly mouseY: number; readonly zoomFactor: (number | null); readonly zoomGesture: boolean; readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'canvasZoomStepped': (state: CanvasViewportState, ev: { readonly type: 'canvasZoomStepped'; readonly $id: string; readonly $at: number; readonly direction: 'in' | 'out'; readonly centerX: (number | null); readonly centerY: (number | null); readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'canvasZoomReset': (state: CanvasViewportState, ev: { readonly type: 'canvasZoomReset'; readonly $id: string; readonly $at: number; readonly allFramesBox: (Box | null); readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'canvasCenterBox': (state: CanvasViewportState, ev: { readonly type: 'canvasCenterBox'; readonly $id: string; readonly $at: number; readonly box: Box; readonly fitZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'transformSet': (state: CanvasViewportState, ev: { readonly type: 'transformSet'; readonly $id: string; readonly $at: number; readonly x: number; readonly y: number; readonly z: number; readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'targetFocused': (state: CanvasViewportState, ev: { readonly type: 'targetFocused'; readonly $id: string; readonly $at: number; readonly box: Box; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'fitFulfilled': (state: CanvasViewportState, ev: { readonly type: 'fitFulfilled'; readonly $id: string; readonly $at: number; readonly box: Box; readonly preserveLowerZoom: boolean; readonly clearWhenApplied: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'framesSynced': (state: CanvasViewportState, ev: { readonly type: 'framesSynced'; readonly $id: string; readonly $at: number; readonly canvases: ReadonlyArray<BoardCanvasItem>; readonly activeCanvasId: (string | null) }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'frameSelected': (state: CanvasViewportState, ev: { readonly type: 'frameSelected'; readonly $id: string; readonly $at: number; readonly frameId: string }, data: CanvasViewportData, kernels: TKernels) => void;
+      readonly 'frameMoved': (state: CanvasViewportState, ev: { readonly type: 'frameMoved'; readonly $id: string; readonly $at: number; readonly frameId: string; readonly x: number; readonly y: number }, data: CanvasViewportData, kernels: TKernels) => void;
+    };
     readonly 'unmeasured': {
-      readonly 'projectOpened': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'projectOpened'; readonly $id: string; readonly $at: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'homePressed': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'homePressed'; readonly $id: string; readonly $at: number }, data: CanvasViewportData, kernels: TKernels) => void;
       readonly 'canvasResized': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'canvasResized'; readonly $id: string; readonly $at: number; readonly width: number; readonly height: number; readonly fitBox: (Box | null); readonly preserveLowerZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly measured: (fields?: Record<string, never>) => CanvasViewportGoMeasured; readonly stay: () => CanvasStay }, data: CanvasViewportData, kernels: TKernels) => CanvasViewportGoMeasured | CanvasStay;
-      readonly 'canvasPanned': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'canvasPanned'; readonly $id: string; readonly $at: number; readonly dx: number; readonly dy: number; readonly mouseX: number; readonly mouseY: number; readonly zoomFactor: (number | null); readonly zoomGesture: boolean; readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'canvasZoomStepped': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'canvasZoomStepped'; readonly $id: string; readonly $at: number; readonly direction: 'in' | 'out'; readonly centerX: (number | null); readonly centerY: (number | null); readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'canvasZoomReset': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'canvasZoomReset'; readonly $id: string; readonly $at: number; readonly allFramesBox: (Box | null); readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'canvasCenterBox': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'canvasCenterBox'; readonly $id: string; readonly $at: number; readonly box: Box; readonly fitZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'transformSet': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'transformSet'; readonly $id: string; readonly $at: number; readonly x: number; readonly y: number; readonly z: number; readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'targetFocused': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'targetFocused'; readonly $id: string; readonly $at: number; readonly box: Box; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'fitFulfilled': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'fitFulfilled'; readonly $id: string; readonly $at: number; readonly box: Box; readonly preserveLowerZoom: boolean; readonly clearWhenApplied: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'framesSynced': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'framesSynced'; readonly $id: string; readonly $at: number; readonly canvases: ReadonlyArray<BoardCanvasItem>; readonly activeCanvasId: (string | null) }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'frameSelected': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'frameSelected'; readonly $id: string; readonly $at: number; readonly frameId: string }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'frameMoved': (state: CanvasViewportUnmeasuredState, ev: { readonly type: 'frameMoved'; readonly $id: string; readonly $at: number; readonly frameId: string; readonly x: number; readonly y: number }, data: CanvasViewportData, kernels: TKernels) => void;
     };
     readonly 'measured': {
-      readonly 'projectOpened': (state: CanvasViewportMeasuredState, ev: { readonly type: 'projectOpened'; readonly $id: string; readonly $at: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'homePressed': (state: CanvasViewportMeasuredState, ev: { readonly type: 'homePressed'; readonly $id: string; readonly $at: number }, data: CanvasViewportData, kernels: TKernels) => void;
       readonly 'canvasResized': (state: CanvasViewportMeasuredState, ev: { readonly type: 'canvasResized'; readonly $id: string; readonly $at: number; readonly width: number; readonly height: number; readonly fitBox: (Box | null); readonly preserveLowerZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'canvasPanned': (state: CanvasViewportMeasuredState, ev: { readonly type: 'canvasPanned'; readonly $id: string; readonly $at: number; readonly dx: number; readonly dy: number; readonly mouseX: number; readonly mouseY: number; readonly zoomFactor: (number | null); readonly zoomGesture: boolean; readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'canvasZoomStepped': (state: CanvasViewportMeasuredState, ev: { readonly type: 'canvasZoomStepped'; readonly $id: string; readonly $at: number; readonly direction: 'in' | 'out'; readonly centerX: (number | null); readonly centerY: (number | null); readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'canvasZoomReset': (state: CanvasViewportMeasuredState, ev: { readonly type: 'canvasZoomReset'; readonly $id: string; readonly $at: number; readonly allFramesBox: (Box | null); readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'canvasCenterBox': (state: CanvasViewportMeasuredState, ev: { readonly type: 'canvasCenterBox'; readonly $id: string; readonly $at: number; readonly box: Box; readonly fitZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'transformSet': (state: CanvasViewportMeasuredState, ev: { readonly type: 'transformSet'; readonly $id: string; readonly $at: number; readonly x: number; readonly y: number; readonly z: number; readonly clampCtx: (CanvasClampContext | null) }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'targetFocused': (state: CanvasViewportMeasuredState, ev: { readonly type: 'targetFocused'; readonly $id: string; readonly $at: number; readonly box: Box; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'fitFulfilled': (state: CanvasViewportMeasuredState, ev: { readonly type: 'fitFulfilled'; readonly $id: string; readonly $at: number; readonly box: Box; readonly preserveLowerZoom: boolean; readonly clearWhenApplied: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'framesSynced': (state: CanvasViewportMeasuredState, ev: { readonly type: 'framesSynced'; readonly $id: string; readonly $at: number; readonly canvases: ReadonlyArray<BoardCanvasItem>; readonly activeCanvasId: (string | null) }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'frameSelected': (state: CanvasViewportMeasuredState, ev: { readonly type: 'frameSelected'; readonly $id: string; readonly $at: number; readonly frameId: string }, data: CanvasViewportData, kernels: TKernels) => void;
-      readonly 'frameMoved': (state: CanvasViewportMeasuredState, ev: { readonly type: 'frameMoved'; readonly $id: string; readonly $at: number; readonly frameId: string; readonly x: number; readonly y: number }, data: CanvasViewportData, kernels: TKernels) => void;
     };
     readonly properties: {
       readonly "viewport zoom always stays strictly clamped between 0.05 and 256": (before: CanvasSnapshot, after: CanvasSnapshot, ev: CanvasEvent, kernels: TKernels) => boolean;
@@ -456,28 +420,28 @@ export interface CanvasPureContract<TKernels extends CanvasKernels = CanvasKerne
       readonly 'fitTargetArmed'?: (state: CanvasFitIdleState, ev: { readonly type: 'fitTargetArmed'; readonly $id: string; readonly $at: number; readonly targetId: string; readonly fitZoom: boolean }, next: { readonly pendingTarget: (fields?: { readonly targetId?: string; readonly fitZoom?: boolean }) => CanvasFitGoPendingTarget }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoPendingTarget;
     };
     readonly 'pendingAll': {
-      readonly 'projectOpened': (state: CanvasFitPendingAllState, ev: { readonly type: 'projectOpened'; readonly $id: string; readonly $at: number }, data: CanvasFitData, kernels: TKernels) => void;
+      readonly 'projectOpened'?: (state: CanvasFitPendingAllState, ev: { readonly type: 'projectOpened'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasStay;
       readonly 'homePressed'?: (state: CanvasFitPendingAllState, ev: { readonly type: 'homePressed'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
-      readonly 'canvasResized': (state: CanvasFitPendingAllState, ev: { readonly type: 'canvasResized'; readonly $id: string; readonly $at: number; readonly width: number; readonly height: number; readonly fitBox: (Box | null); readonly preserveLowerZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle; readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle | CanvasStay;
-      readonly 'fitFulfilled': (state: CanvasFitPendingAllState, ev: { readonly type: 'fitFulfilled'; readonly $id: string; readonly $at: number; readonly box: Box; readonly preserveLowerZoom: boolean; readonly clearWhenApplied: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle; readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle | CanvasStay;
       readonly 'fitCleared'?: (state: CanvasFitPendingAllState, ev: { readonly type: 'fitCleared'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
       readonly 'canvasPanned'?: (state: CanvasFitPendingAllState, ev: { readonly type: 'canvasPanned'; readonly $id: string; readonly $at: number; readonly dx: number; readonly dy: number; readonly mouseX: number; readonly mouseY: number; readonly zoomFactor: (number | null); readonly zoomGesture: boolean; readonly clampCtx: (CanvasClampContext | null) }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
       readonly 'canvasZoomStepped'?: (state: CanvasFitPendingAllState, ev: { readonly type: 'canvasZoomStepped'; readonly $id: string; readonly $at: number; readonly direction: 'in' | 'out'; readonly centerX: (number | null); readonly centerY: (number | null); readonly clampCtx: (CanvasClampContext | null) }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
       readonly 'canvasZoomReset'?: (state: CanvasFitPendingAllState, ev: { readonly type: 'canvasZoomReset'; readonly $id: string; readonly $at: number; readonly allFramesBox: (Box | null); readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
       readonly 'canvasCenterBox'?: (state: CanvasFitPendingAllState, ev: { readonly type: 'canvasCenterBox'; readonly $id: string; readonly $at: number; readonly box: Box; readonly fitZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
+      readonly 'canvasResized': (state: CanvasFitPendingAllState, ev: { readonly type: 'canvasResized'; readonly $id: string; readonly $at: number; readonly width: number; readonly height: number; readonly fitBox: (Box | null); readonly preserveLowerZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle; readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle | CanvasStay;
+      readonly 'fitFulfilled': (state: CanvasFitPendingAllState, ev: { readonly type: 'fitFulfilled'; readonly $id: string; readonly $at: number; readonly box: Box; readonly preserveLowerZoom: boolean; readonly clearWhenApplied: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle; readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle | CanvasStay;
       readonly 'fitTargetArmed'?: (state: CanvasFitPendingAllState, ev: { readonly type: 'fitTargetArmed'; readonly $id: string; readonly $at: number; readonly targetId: string; readonly fitZoom: boolean }, next: { readonly pendingTarget: (fields?: { readonly targetId?: string; readonly fitZoom?: boolean }) => CanvasFitGoPendingTarget }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoPendingTarget;
     };
     readonly 'pendingTarget': {
       readonly 'projectOpened'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'projectOpened'; readonly $id: string; readonly $at: number }, next: { readonly pendingAll: (fields?: Record<string, never>) => CanvasFitGoPendingAll }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoPendingAll;
+      readonly 'fitAllArmed'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'fitAllArmed'; readonly $id: string; readonly $at: number }, next: { readonly pendingAll: (fields?: Record<string, never>) => CanvasFitGoPendingAll }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoPendingAll;
       readonly 'homePressed'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'homePressed'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
-      readonly 'canvasResized': (state: CanvasFitPendingTargetState, ev: { readonly type: 'canvasResized'; readonly $id: string; readonly $at: number; readonly width: number; readonly height: number; readonly fitBox: (Box | null); readonly preserveLowerZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle; readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle | CanvasStay;
-      readonly 'fitFulfilled': (state: CanvasFitPendingTargetState, ev: { readonly type: 'fitFulfilled'; readonly $id: string; readonly $at: number; readonly box: Box; readonly preserveLowerZoom: boolean; readonly clearWhenApplied: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle; readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle | CanvasStay;
       readonly 'fitCleared'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'fitCleared'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
       readonly 'canvasPanned'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'canvasPanned'; readonly $id: string; readonly $at: number; readonly dx: number; readonly dy: number; readonly mouseX: number; readonly mouseY: number; readonly zoomFactor: (number | null); readonly zoomGesture: boolean; readonly clampCtx: (CanvasClampContext | null) }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
       readonly 'canvasZoomStepped'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'canvasZoomStepped'; readonly $id: string; readonly $at: number; readonly direction: 'in' | 'out'; readonly centerX: (number | null); readonly centerY: (number | null); readonly clampCtx: (CanvasClampContext | null) }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
       readonly 'canvasZoomReset'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'canvasZoomReset'; readonly $id: string; readonly $at: number; readonly allFramesBox: (Box | null); readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
       readonly 'canvasCenterBox'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'canvasCenterBox'; readonly $id: string; readonly $at: number; readonly box: Box; readonly fitZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle;
-      readonly 'fitAllArmed'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'fitAllArmed'; readonly $id: string; readonly $at: number }, next: { readonly pendingAll: (fields?: Record<string, never>) => CanvasFitGoPendingAll }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoPendingAll;
+      readonly 'canvasResized': (state: CanvasFitPendingTargetState, ev: { readonly type: 'canvasResized'; readonly $id: string; readonly $at: number; readonly width: number; readonly height: number; readonly fitBox: (Box | null); readonly preserveLowerZoom: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle; readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle | CanvasStay;
+      readonly 'fitFulfilled': (state: CanvasFitPendingTargetState, ev: { readonly type: 'fitFulfilled'; readonly $id: string; readonly $at: number; readonly box: Box; readonly preserveLowerZoom: boolean; readonly clearWhenApplied: boolean; readonly leftOpen: boolean; readonly rightOpen: boolean; readonly leftWidth: number; readonly rightWidth: number }, next: { readonly idle: (fields?: Record<string, never>) => CanvasFitGoIdle; readonly stay: () => CanvasStay }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoIdle | CanvasStay;
       readonly 'fitTargetArmed'?: (state: CanvasFitPendingTargetState, ev: { readonly type: 'fitTargetArmed'; readonly $id: string; readonly $at: number; readonly targetId: string; readonly fitZoom: boolean }, next: { readonly pendingTarget: (fields?: { readonly targetId?: string; readonly fitZoom?: boolean }) => CanvasFitGoPendingTarget }, data: CanvasFitData, kernels: TKernels) => CanvasFitGoPendingTarget;
     };
     readonly properties: {

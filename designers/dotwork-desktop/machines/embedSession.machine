@@ -31,28 +31,30 @@ context embedSession (layer: ui, reaches: [embedHost]) {
       hasPendingFollow: bool = false
     }
 
-    on hostFocusReceived
-    on hostFollowReceived
+    on started -> launcher | opening | polling
+    on hostFocusReceived set { pendingFocusUri: ev.uri }
+    on hostFollowReceived set { pendingFollowPrincipalId: ev.targetPrincipalId, hasPendingFollow: true }
     on flushHostHandoff.ok
     on flushHostHandoff.fail
 
     states initial idle {
       idle {
-        on started -> launcher | opening | polling
         on retryRequested -> stay
         on engineSelected -> stay
       }
 
       launcher {
-        on started -> launcher | opening | polling
         on retryRequested -> launcher
-        on listSessions.ok
-        on listSessions.fail
+        on listSessions.ok set { sessions: ev.sessions }
+        on listSessions.fail -> stay
       }
 
       opening {
-        after 30s -> failed
-        on started -> launcher | opening | polling
+        after 30s -> failed set {
+          resolved: null,
+          waitingMessage: null,
+          error: "Timed out opening Dotwork session.",
+        }
         on retryRequested -> opening
         on openSession.ok -> loadingPlugins | polling
         on openSession.fail -> failed
@@ -62,7 +64,11 @@ context embedSession (layer: ui, reaches: [embedHost]) {
         initial fetching
 
         fetching {
-          after 30s -> failed
+          after 30s -> failed set {
+            resolved: null,
+            waitingMessage: null,
+            error: "Timed out loading Dotwork session.",
+          }
           on fetchSession.ok -> loadingPlugins | polling.backoff
           on fetchSession.fail -> failed
         }
@@ -71,7 +77,6 @@ context embedSession (layer: ui, reaches: [embedHost]) {
           after 1000ms -> polling.fetching
         }
 
-        on started -> launcher | opening | polling
         on retryRequested -> polling.fetching
       }
 
@@ -82,7 +87,6 @@ context embedSession (layer: ui, reaches: [embedHost]) {
         sourcePath: string
       ) {
         after 30s -> ready.active
-        on started -> launcher | opening | polling
         on retryRequested -> opening | polling
         on loadPlugins.ok -> ready.settling | ready.active
         on loadPlugins.fail -> ready.settling | ready.active
@@ -97,13 +101,11 @@ context embedSession (layer: ui, reaches: [embedHost]) {
 
         active {}
 
-        on started -> launcher | opening | polling
         on retryRequested -> opening | polling
-        on engineSelected
+        on engineSelected set { engineOverride: ev.targetId }
       }
 
       failed {
-        on started -> launcher | opening | polling
         on retryRequested -> launcher | opening | polling
       }
     }

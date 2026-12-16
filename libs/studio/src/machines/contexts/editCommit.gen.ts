@@ -171,7 +171,7 @@ export const EditCommitSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['enqueued'], targets: ['buffering', 'debouncing', 'busy.committing'], emitPubs: [] },
-            { events: ['flushRequested'], targets: [], emitPubs: [] },
+            { events: ['flushRequested'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['resetRequested'], targets: [], emitPubs: [] },
           ],
         },
@@ -221,6 +221,8 @@ export const EditCommitSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
+            { events: ['enqueued'], targets: [], emitPubs: [] },
+            { events: ['flushRequested'], targets: [], emitPubs: [], set: [{ field: 'pendingFlush', target: 'data', kind: 'lit', value: () => (true) }] },
             { events: ['commit.ok'], targets: ['idle', 'buffering', 'debouncing', 'busy.committing'], emitPubs: [] },
             { events: ['commit.fail'], targets: ['idle', 'buffering', 'debouncing'], emitPubs: [] },
           ],
@@ -237,8 +239,6 @@ export const EditCommitSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
           transitions: [
-            { events: ['enqueued'], targets: [], emitPubs: [] },
-            { events: ['flushRequested'], targets: [], emitPubs: [] },
             { events: ['resetRequested'], targets: ['busy.cancelling'], emitPubs: [], autoBind: { target: 'busy.cancelling', args: [] } },
           ],
         },
@@ -254,11 +254,9 @@ export const EditCommitSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
           transitions: [
-            { events: ['enqueued'], targets: [], emitPubs: [] },
-            { events: ['flushRequested'], targets: [], emitPubs: [] },
             { events: ['resetRequested'], targets: [], emitPubs: [] },
-            { events: ['abortInFlight.ok'], targets: [], emitPubs: [] },
-            { events: ['abortInFlight.fail'], targets: [], emitPubs: [] },
+            { events: ['abortInFlight.ok'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
+            { events: ['abortInFlight.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
           ],
         },
       },
@@ -299,7 +297,7 @@ export interface EditCommitPureContract {
   readonly queue: {
     readonly 'idle': {
       readonly 'enqueued': (state: EditCommitQueueIdleState, ev: { readonly type: 'enqueued'; readonly $id: string; readonly $at: number; readonly key: string; readonly targetId: (string | null); readonly controlId: string; readonly value: InspectorControlValue; readonly clientSeq: (number | null); readonly mode: 'buffer' | 'debounce' | 'immediate' }, next: { readonly buffering: (fields?: Record<string, never>) => EditCommitQueueGoBuffering; readonly debouncing: (fields?: Record<string, never>) => EditCommitQueueGoDebouncing; readonly 'busy.committing': (fields?: Record<string, never>) => EditCommitQueueGoBusyCommitting }, data: EditCommitQueueData) => EditCommitQueueGoBuffering | EditCommitQueueGoDebouncing | EditCommitQueueGoBusyCommitting;
-      readonly 'flushRequested': (state: EditCommitQueueIdleState, ev: { readonly type: 'flushRequested'; readonly $id: string; readonly $at: number }, data: EditCommitQueueData) => void;
+      readonly 'flushRequested'?: (state: EditCommitQueueIdleState, ev: { readonly type: 'flushRequested'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => EditCommitStay }, data: EditCommitQueueData) => EditCommitStay;
       readonly 'resetRequested': (state: EditCommitQueueIdleState, ev: { readonly type: 'resetRequested'; readonly $id: string; readonly $at: number }, data: EditCommitQueueData) => void;
     };
     readonly 'buffering': {
@@ -314,22 +312,20 @@ export interface EditCommitPureContract {
       readonly 'resetRequested'?: (state: EditCommitQueueDebouncingState, ev: { readonly type: 'resetRequested'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => EditCommitQueueGoIdle }, data: EditCommitQueueData) => EditCommitQueueGoIdle;
     };
     readonly 'busy': {
+      readonly 'enqueued': (state: EditCommitQueueBusyState, ev: { readonly type: 'enqueued'; readonly $id: string; readonly $at: number; readonly key: string; readonly targetId: (string | null); readonly controlId: string; readonly value: InspectorControlValue; readonly clientSeq: (number | null); readonly mode: 'buffer' | 'debounce' | 'immediate' }, data: EditCommitQueueData) => void;
+      readonly 'flushRequested'?: (state: EditCommitQueueBusyState, ev: { readonly type: 'flushRequested'; readonly $id: string; readonly $at: number }, data: EditCommitQueueData) => void;
       readonly 'commit.ok': (state: EditCommitQueueBusyState, ev: { readonly type: 'commit.ok'; readonly $id: string; readonly $at: number; readonly committed: number }, next: { readonly idle: (fields?: Record<string, never>) => EditCommitQueueGoIdle; readonly buffering: (fields?: Record<string, never>) => EditCommitQueueGoBuffering; readonly debouncing: (fields?: Record<string, never>) => EditCommitQueueGoDebouncing; readonly 'busy.committing': (fields?: Record<string, never>) => EditCommitQueueGoBusyCommitting }, data: EditCommitQueueData) => EditCommitQueueGoIdle | EditCommitQueueGoBuffering | EditCommitQueueGoDebouncing | EditCommitQueueGoBusyCommitting;
       readonly 'commit.fail': (state: EditCommitQueueBusyState, ev: { readonly type: 'commit.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly idle: (fields?: Record<string, never>) => EditCommitQueueGoIdle; readonly buffering: (fields?: Record<string, never>) => EditCommitQueueGoBuffering; readonly debouncing: (fields?: Record<string, never>) => EditCommitQueueGoDebouncing }, data: EditCommitQueueData) => EditCommitQueueGoIdle | EditCommitQueueGoBuffering | EditCommitQueueGoDebouncing;
     };
-    readonly 'busy.committing': {
+    readonly 'busy.committing'?: {
       readonly 'after:30s'?: (state: EditCommitQueueBusyCommittingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => EditCommitQueueGoIdle }, data: EditCommitQueueData) => EditCommitQueueGoIdle;
-      readonly 'enqueued': (state: EditCommitQueueBusyCommittingState, ev: { readonly type: 'enqueued'; readonly $id: string; readonly $at: number; readonly key: string; readonly targetId: (string | null); readonly controlId: string; readonly value: InspectorControlValue; readonly clientSeq: (number | null); readonly mode: 'buffer' | 'debounce' | 'immediate' }, data: EditCommitQueueData) => void;
-      readonly 'flushRequested': (state: EditCommitQueueBusyCommittingState, ev: { readonly type: 'flushRequested'; readonly $id: string; readonly $at: number }, data: EditCommitQueueData) => void;
       readonly 'resetRequested'?: (state: EditCommitQueueBusyCommittingState, ev: { readonly type: 'resetRequested'; readonly $id: string; readonly $at: number }, next: { readonly cancelling: (fields?: Record<string, never>) => EditCommitQueueGoBusyCancelling }, data: EditCommitQueueData) => EditCommitQueueGoBusyCancelling;
     };
     readonly 'busy.cancelling': {
       readonly 'after:30s'?: (state: EditCommitQueueBusyCancellingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => EditCommitQueueGoIdle }, data: EditCommitQueueData) => EditCommitQueueGoIdle;
-      readonly 'enqueued': (state: EditCommitQueueBusyCancellingState, ev: { readonly type: 'enqueued'; readonly $id: string; readonly $at: number; readonly key: string; readonly targetId: (string | null); readonly controlId: string; readonly value: InspectorControlValue; readonly clientSeq: (number | null); readonly mode: 'buffer' | 'debounce' | 'immediate' }, data: EditCommitQueueData) => void;
-      readonly 'flushRequested': (state: EditCommitQueueBusyCancellingState, ev: { readonly type: 'flushRequested'; readonly $id: string; readonly $at: number }, data: EditCommitQueueData) => void;
       readonly 'resetRequested': (state: EditCommitQueueBusyCancellingState, ev: { readonly type: 'resetRequested'; readonly $id: string; readonly $at: number }, data: EditCommitQueueData) => void;
-      readonly 'abortInFlight.ok': (state: EditCommitQueueBusyCancellingState, ev: { readonly type: 'abortInFlight.ok'; readonly $id: string; readonly $at: number }, data: EditCommitQueueData) => void;
-      readonly 'abortInFlight.fail': (state: EditCommitQueueBusyCancellingState, ev: { readonly type: 'abortInFlight.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: EditCommitQueueData) => void;
+      readonly 'abortInFlight.ok'?: (state: EditCommitQueueBusyCancellingState, ev: { readonly type: 'abortInFlight.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => EditCommitStay }, data: EditCommitQueueData) => EditCommitStay;
+      readonly 'abortInFlight.fail'?: (state: EditCommitQueueBusyCancellingState, ev: { readonly type: 'abortInFlight.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => EditCommitStay }, data: EditCommitQueueData) => EditCommitStay;
     };
     readonly properties: {
       readonly "idle never has pending items, pending map matches pendingKeys, and generation is monotonic": (before: EditCommitSnapshot, after: EditCommitSnapshot, ev: EditCommitEvent) => boolean;

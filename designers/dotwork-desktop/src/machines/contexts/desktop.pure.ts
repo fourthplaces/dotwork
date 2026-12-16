@@ -127,12 +127,6 @@ export const desktopPure = defineDesktopPure({
 
   gallery: {
     root: {
-      navFilterSelected(_s, ev, data) {
-        data.navFilter = ev.filter;
-      },
-      searchChanged(_s, ev, data) {
-        data.search = ev.query;
-      },
       dragStateChanged(_s, ev, data) {
         if (ev.target === 'gallery') data.draggingOverGallery = ev.dragging;
         else data.draggingOverBlank = ev.dragging;
@@ -142,10 +136,6 @@ export const desktopPure = defineDesktopPure({
           data.draggingOverGallery = false;
           data.draggingOverBlank = false;
         }
-      },
-      'nativeEvents.nativeFilesDropped'(_s, _ev, data) {
-        data.draggingOverGallery = false;
-        data.draggingOverBlank = false;
       },
       archiveProjectRequested(_s, ev, data) {
         data.pendingAction = { kind: 'archive', path: ev.path, title: ev.title };
@@ -166,13 +156,6 @@ export const desktopPure = defineDesktopPure({
       revealInFinderRequested(_s, ev, data) {
         data.pendingAction = { kind: 'revealInFinder', path: ev.path };
       },
-      'runGalleryAction.ok'(_s, _ev, next, data) {
-        data.pendingAction = null;
-        return next.loading();
-      },
-      'runGalleryAction.fail'(_s, _ev, data) {
-        data.pendingAction = null;
-      },
     },
 
     idle: {
@@ -192,13 +175,6 @@ export const desktopPure = defineDesktopPure({
     },
 
     loading: {
-      booted() {},
-      galleryRefreshRequested(_s, _ev, next) {
-        return next.loading();
-      },
-      'nativeEvents.windowFocused'(_s, _ev, next) {
-        return next.loading();
-      },
       'loadGallery.ok'(_s, ev, next, data) {
         data.info = ev.info;
         data.projects = ev.projects;
@@ -221,13 +197,6 @@ export const desktopPure = defineDesktopPure({
       'saveTab.ok'(_s, ev, next) {
         return ev.saved ? next.loading() : next.stay();
       },
-      'loadGallery.ok'(_s, ev, data) {
-        data.info = ev.info;
-        data.projects = ev.projects;
-        data.pendingBootOpenPath = null;
-        data.pendingBootDeepLink = null;
-      },
-      'loadGallery.fail'() {},
     },
 
     properties: {
@@ -285,15 +254,12 @@ export const desktopPure = defineDesktopPure({
         data.activeSessionId = ev.sessionId;
         return next.viewingTab({ sessionId: ev.sessionId });
       },
-      tabSaveRequested() {},
       'saveTab.ok'(_s, ev, data) {
         if (!ev.saved || !ev.sessionId) return;
         const dirty = { ...data.dirtyByTab };
         delete dirty[ev.sessionId];
         data.dirtyByTab = dirty;
       },
-      'saveTab.fail'() {},
-      tabTargetSwitchRequested() {},
       'switchTabTarget.ok'(_s, ev, data) {
         data.tabs = data.tabs.map((t) =>
           t.sessionId === ev.sessionId
@@ -302,8 +268,6 @@ export const desktopPure = defineDesktopPure({
         );
         data.drawerRefreshToken += 1;
       },
-      'switchTabTarget.fail'() {},
-      sessionMutated() {},
       'syncSessionMutation.ok'(_s, ev, data) {
         if (ev.updated) {
           data.tabs = data.tabs.map((t) =>
@@ -324,9 +288,6 @@ export const desktopPure = defineDesktopPure({
         }
         data.drawerRefreshToken += 1;
       },
-      'syncSessionMutation.fail'() {},
-      'executeStudioCommand.ok'() {},
-      'executeStudioCommand.fail'() {},
       'desktopMedia/tabReady'(_s, ev, next, data) {
         upsertTab(data, ev.updated, ev.sessionId);
         if (ev.setChatTab) {
@@ -373,9 +334,6 @@ export const desktopPure = defineDesktopPure({
           return next.viewingTab({ sessionId: ev.sessionId });
         }
         return next.stay();
-      },
-      'openProject.fail'(_s, _ev, data) {
-        data.pendingOpen = null;
       },
       projectOpenRequested(_s, ev, next, data) {
         const existing = data.tabs.find((t) => t.path === ev.path);
@@ -441,7 +399,6 @@ export const desktopPure = defineDesktopPure({
         data.pendingOpen = null;
         return next.stay();
       },
-      tabCloseRequested() {},
       'closeTab.ok'(s, ev, next, data) {
         if (!ev.sessionId) {
           return s.state === 'viewingTab' && data.tabs.some((t) => t.sessionId === s.sessionId)
@@ -463,7 +420,6 @@ export const desktopPure = defineDesktopPure({
         data.activeSessionId = null;
         return next.home();
       },
-      'closeTab.fail'() {},
       'runGalleryAction.ok'(s, ev, next, data) {
         if (ev.closedPaths.length > 0) {
           const closedSet = new Set(ev.closedPaths);
@@ -541,7 +497,6 @@ export const desktopPure = defineDesktopPure({
           [ev.sessionId]: ev.plugins,
         };
       },
-      'loadCustomPlugins.fail'() {},
     },
 
     properties: {
@@ -613,72 +568,8 @@ export const desktopPure = defineDesktopPure({
         const cur = data.exportForm ?? DEFAULT_EXPORT_FORM;
         data.exportForm = { ...cur, ...ev.patch };
       },
-      errorReported(_s, ev, data) {
-        data.error = ev.text;
-      },
-      'desktopMedia/errorEmitted'(_s, ev, data) {
-        data.error = ev.msg;
-      },
-      'desktopMedia/errorCleared'(_s, _ev, data) {
-        data.error = null;
-      },
-      booted(_s, _ev, data) {
-        data.error = null;
-      },
-      projectOpenRequested(_s, _ev, data) {
-        data.error = null;
-      },
-      openFromDiskRequested(_s, _ev, data) {
-        data.error = null;
-      },
-      importDotworkRequested(_s, _ev, data) {
-        data.error = null;
-      },
-      projectCreateRequested(_s, _ev, data) {
-        data.error = null;
-      },
-      droppedDotworkReceived(_s, _ev, data) {
-        data.error = null;
-      },
-      tabTargetSwitchRequested(_s, _ev, data) {
-        data.error = null;
-      },
-      exportRunRequested(_s, _ev, next, data) {
-        data.error = null;
-        return next.stay();
-      },
-      emptyArchiveRequested(_s, _ev, data) {
-        data.error = null;
-      },
-      'loadGallery.fail'(_s, ev, data) {
-        data.error = ev.msg;
-      },
-      'openProject.fail'(_s, ev, data) {
-        data.error = ev.msg;
-      },
-      'launchInitial.fail'(_s, ev, data) {
-        data.error = ev.msg;
-      },
-      'saveTab.fail'(_s, ev, data) {
-        data.error = ev.msg;
-      },
-      'switchTabTarget.fail'(_s, ev, data) {
-        data.error = ev.msg;
-      },
-      'syncSessionMutation.fail'(_s, ev, data) {
-        data.error = ev.msg;
-      },
-      'runGalleryAction.fail'(_s, ev, data) {
-        data.error = ev.msg;
-      },
       'startExport.ok'(_s, ev, next) {
         return ev.started ? next.none() : next.stay();
-      },
-      'startExport.fail'(_s, ev, data) {
-        data.error = ev.msg;
-      },
-      'saveDotworkBundle.fail'(_s, ev, data) {
-        data.error = ev.msg;
       },
       tabStyleApplied(s, _ev, next) {
         return s.state === 'drawer' ? next.none() : next.stay();
@@ -762,10 +653,7 @@ export const desktopPure = defineDesktopPure({
   },
 
   notice: {
-    idle: {
-      'desktopMedia/noticeEmitted'(_s, ev, next) {
-        return next.showing({ text: ev.notice });
-      },
+    root: {
       'saveTab.ok'(_s, ev, next) {
         return ev.saved && ev.filename ? next.showing({ text: `Saved ${ev.filename}` }) : next.stay();
       },
@@ -777,64 +665,16 @@ export const desktopPure = defineDesktopPure({
       },
       'saveDotworkBundle.ok'(_s, ev, next) {
         return ev.notice ? next.showing({ text: ev.notice }) : next.stay();
-      },
-      'desktopMedia/tabSynthesized'(_s, ev, next) {
-        return next.showing({ text: ev.notice });
-      },
-    },
-
-    showing: {
-      'desktopMedia/noticeEmitted'(_s, ev, next) {
-        return next.showing({ text: ev.notice });
-      },
-      'saveTab.ok'(_s, ev, next) {
-        return ev.saved && ev.filename ? next.showing({ text: `Saved ${ev.filename}` }) : next.stay();
-      },
-      'openProject.ok'(_s, ev, next) {
-        return ev.notice ? next.showing({ text: ev.notice }) : next.stay();
-      },
-      'runGalleryAction.ok'(_s, ev, next) {
-        return ev.notice ? next.showing({ text: ev.notice }) : next.stay();
-      },
-      'saveDotworkBundle.ok'(_s, ev, next) {
-        return ev.notice ? next.showing({ text: ev.notice }) : next.stay();
-      },
-      'desktopMedia/tabSynthesized'(_s, ev, next) {
-        return next.showing({ text: ev.notice });
       },
     },
   },
 
   exportJob: {
-    idle: {
-      exportProgressReported(_s, ev, next) {
-        const job = mergeExportProgress(null, null, ev.exportId, ev.phase, ev.progress);
-        return ev.phase === 'done' || ev.phase === 'error'
-          ? next.finished({ exportId: ev.exportId, job })
-          : next.running({ exportId: ev.exportId, job });
-      },
-      'startExport.ok'(_s, ev, next) {
-        if (!ev.started || !ev.exportId || !ev.progress) return next.stay();
-        return next.running({ exportId: ev.exportId, job: ev.progress });
-      },
-    },
-
-    running: {
+    root: {
       exportProgressReported(s, ev, next) {
-        const job = mergeExportProgress(s.exportId, s.job, ev.exportId, ev.phase, ev.progress);
-        return ev.phase === 'done' || ev.phase === 'error'
-          ? next.finished({ exportId: ev.exportId, job })
-          : next.running({ exportId: ev.exportId, job });
-      },
-      'startExport.ok'(_s, ev, next) {
-        if (!ev.started || !ev.exportId || !ev.progress) return next.stay();
-        return next.running({ exportId: ev.exportId, job: ev.progress });
-      },
-    },
-
-    finished: {
-      exportProgressReported(s, ev, next) {
-        const job = mergeExportProgress(s.exportId, s.job, ev.exportId, ev.phase, ev.progress);
+        const prevId = s.state === 'idle' ? null : s.exportId;
+        const prevJob = s.state === 'idle' ? null : s.job;
+        const job = mergeExportProgress(prevId, prevJob, ev.exportId, ev.phase, ev.progress);
         return ev.phase === 'done' || ev.phase === 'error'
           ? next.finished({ exportId: ev.exportId, job })
           : next.running({ exportId: ev.exportId, job });

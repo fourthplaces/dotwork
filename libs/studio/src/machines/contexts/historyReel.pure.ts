@@ -64,390 +64,196 @@ function beginReload(
 
 export const historyReelPure = defineHistoryReelPure({
   reel: {
+    root: {
+      blinkToggled(_st, _ev, data) {
+        data.blinkCommitted = !data.blinkCommitted;
+      },
+      refsUpdated(_st, ev, data) {
+        data.refs = ev.refs;
+        if (ev.activeRef !== null) data.activeRef = ev.activeRef;
+      },
+      beatBookmarkToggled(_st, ev, data) {
+        data.beats = data.beats.map((b) =>
+          b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
+        );
+      },
+    },
+
     inactive: {
-    enterRequested(_st, ev, next, data) {
-      beginReload(data, ev);
-      return next.loading();
+      enterRequested(_st, ev, next, data) {
+        beginReload(data, ev);
+        return next.loading();
+      },
     },
-    liveUpdated() {},
-    refsUpdated(_st, ev, data) {
-      data.refs = ev.refs;
-      if (ev.activeRef !== null) data.activeRef = ev.activeRef;
-    },
-    beatBookmarkToggled(_st, ev, data) {
-      data.beats = data.beats.map((b) =>
-        b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
-      );
-    },
-    speedSet(_st, ev, data) {
-      data.playbackSpeed = ev.speed;
-    },
-    blinkToggled(_st, _ev, data) {
-      data.blinkCommitted = !data.blinkCommitted;
-    },
-    prepareStrategySet(_st, ev, data) {
-      data.prepareStrategy = ev.strategy;
-    },
-    errorReported(_st, ev, data) {
-      data.error = ev.msg;
-    },
-    'hydrateLive.ok'(_st, _ev, data) {
-      data.needsLiveHydrate = false;
-    },
-    'hydrateLive.fail'(_st, _ev, data) {
-      data.needsLiveHydrate = false;
-    },
-  },
 
-  loading: {
-    'after:30s'(_st, _ev, next, data) {
-      clearReelMemory(data, true);
-      data.error = 'History load timed out.';
-      return next.inactive();
+    loading: {
+      'after:30s'(_st, _ev, next, data) {
+        clearReelMemory(data, true);
+        data.error = 'History load timed out.';
+        return next.inactive();
+      },
+      exitRequested(_st, _ev, next, data) {
+        clearReelMemory(data, true);
+        return next.inactive();
+      },
+      enterRequested(_st, ev, next, data) {
+        beginReload(data, ev);
+        return next.loading();
+      },
+      liveUpdated(_st, _ev, data) {
+        data.liveUpdatesBehind += 1;
+      },
+      'loadReel.ok'(_st, ev, next, data) {
+        data.canvasPath = ev.canvasPath;
+        data.beats = ev.beats;
+        data.refs = ev.refs;
+        data.activeRef = ev.activeRef;
+        data.liveBeatId = ev.liveBeatId;
+        data.timelineBeatIds = ev.timelineBeatIds;
+        data.tape = ev.tape;
+        data.playheadIndex = clampPlayhead(ev.playheadIndex, ev.timelineBeatIds.length);
+        data.elementScope = ev.elementScope;
+        data.blinkCommitted = false;
+        data.changedVirtIds = [];
+        data.prepared = null;
+        data.error = null;
+        data.liveUpdatesBehind = 0;
+        data.needsLiveHydrate = false;
+        return next['active.scrubbing']();
+      },
+      'loadReel.fail'(_st, ev, next, data) {
+        clearReelMemory(data, false);
+        data.error = ev.msg;
+        return next.inactive();
+      },
     },
-    exitRequested(_st, _ev, next, data) {
-      clearReelMemory(data, true);
-      return next.inactive();
-    },
-    enterRequested(_st, ev, next, data) {
-      beginReload(data, ev);
-      return next.loading();
-    },
-    refSelected(_st, ev, next, data) {
-      data.activeRef = ev.refName;
-      data.elementScope = null;
-      data.prepared = null;
-      data.liveUpdatesBehind = 0;
-      data.error = null;
-      return next.loading();
-    },
-    elementScopeSet(_st, ev, next, data) {
-      data.elementScope = ev.scope;
-      data.prepared = null;
-      data.liveUpdatesBehind = 0;
-      data.error = null;
-      return next.loading();
-    },
-    speedSet(_st, ev, data) {
-      data.playbackSpeed = ev.speed;
-    },
-    prepareStrategySet(_st, ev, data) {
-      data.prepareStrategy = ev.strategy;
-    },
-    blinkToggled(_st, _ev, data) {
-      data.blinkCommitted = !data.blinkCommitted;
-    },
-    liveUpdated(_st, _ev, data) {
-      data.liveUpdatesBehind += 1;
-    },
-    refsUpdated(_st, ev, data) {
-      data.refs = ev.refs;
-      if (ev.activeRef !== null) data.activeRef = ev.activeRef;
-    },
-    beatBookmarkToggled(_st, ev, data) {
-      data.beats = data.beats.map((b) =>
-        b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
-      );
-    },
-    errorReported(_st, ev, data) {
-      data.error = ev.msg;
-    },
-    'loadReel.ok'(_st, ev, next, data) {
-      data.canvasPath = ev.canvasPath;
-      data.beats = ev.beats;
-      data.refs = ev.refs;
-      data.activeRef = ev.activeRef;
-      data.liveBeatId = ev.liveBeatId;
-      data.timelineBeatIds = ev.timelineBeatIds;
-      data.tape = ev.tape;
-      data.playheadIndex = clampPlayhead(ev.playheadIndex, ev.timelineBeatIds.length);
-      data.elementScope = ev.elementScope;
-      data.blinkCommitted = false;
-      data.changedVirtIds = [];
-      data.prepared = null;
-      data.error = null;
-      data.liveUpdatesBehind = 0;
-      data.needsLiveHydrate = false;
-      return next['active.scrubbing']();
-    },
-    'loadReel.fail'(_st, ev, next, data) {
-      clearReelMemory(data, false);
-      data.error = ev.msg;
-      return next.inactive();
-    },
-  },
 
-  active: {
-    liveUpdated(_st, _ev, data) {
-      data.liveUpdatesBehind += 1;
+    active: {
+      liveUpdated(_st, _ev, data) {
+        data.liveUpdatesBehind += 1;
+      },
     },
-    refsUpdated(_st, ev, data) {
-      data.refs = ev.refs;
-      if (ev.activeRef !== null) data.activeRef = ev.activeRef;
-    },
-    beatBookmarkToggled(_st, ev, data) {
-      data.beats = data.beats.map((b) =>
-        b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
-      );
-    },
-    errorReported(_st, ev, data) {
-      data.error = ev.msg;
-    },
-    'renderPlayhead.ok'(_st, ev, data) {
-      data.changedVirtIds = ev.changedVirtIds;
-    },
-    'renderPlayhead.fail'(_st, ev, data) {
-      data.error = ev.msg;
-    },
-  },
 
-  'active.scrubbing': {
-    exitRequested(_st, _ev, next, data) {
-      clearReelMemory(data, true);
-      return next.inactive();
+    'active.scrubbing': {
+      exitRequested(_st, _ev, next, data) {
+        clearReelMemory(data, true);
+        return next.inactive();
+      },
+      enterRequested(_st, ev, next, data) {
+        beginReload(data, ev);
+        return next.loading();
+      },
+      playToggled(_st, _ev, next, data) {
+        if (data.timelineBeatIds.length <= 1) return next.stay();
+        if (data.playheadIndex >= data.timelineBeatIds.length - 1) {
+          data.playheadIndex = 0;
+        }
+        data.blinkCommitted = false;
+        return next.playing();
+      },
+      seeked(_st, ev, data) {
+        data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
+        data.blinkCommitted = false;
+        data.prepared = null;
+        data.error = null;
+      },
+      prepareRequested(_st, ev, next, data) {
+        if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
+        data.pendingFullGraph = ev.fullGraph;
+        data.error = null;
+        return next.preparing();
+      },
     },
-    enterRequested(_st, ev, next, data) {
-      beginReload(data, ev);
-      return next.loading();
-    },
-    refSelected(_st, ev, next, data) {
-      data.activeRef = ev.refName;
-      data.elementScope = null;
-      data.prepared = null;
-      data.error = null;
-      return next.loading();
-    },
-    elementScopeSet(_st, ev, next, data) {
-      data.elementScope = ev.scope;
-      data.prepared = null;
-      data.error = null;
-      return next.loading();
-    },
-    playToggled(_st, _ev, next, data) {
-      if (data.timelineBeatIds.length <= 1) return next.stay();
-      if (data.playheadIndex >= data.timelineBeatIds.length - 1) {
-        data.playheadIndex = 0;
-      }
-      data.blinkCommitted = false;
-      return next.playing();
-    },
-    seeked(_st, ev, data) {
-      data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
-      data.blinkCommitted = false;
-      data.prepared = null;
-      data.error = null;
-    },
-    blinkToggled(_st, _ev, data) {
-      data.blinkCommitted = !data.blinkCommitted;
-    },
-    speedSet(_st, ev, data) {
-      data.playbackSpeed = ev.speed;
-    },
-    prepareRequested(_st, ev, next, data) {
-      if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
-      data.pendingFullGraph = ev.fullGraph;
-      data.error = null;
-      return next.preparing();
-    },
-    prepareStrategySet(_st, ev, data) {
-      data.prepareStrategy = ev.strategy;
-    },
-  },
 
-  'active.playing': {
-    'after:nextBeatDelayMs'(_st, _ev, next, data) {
-      if (data.playheadIndex + 1 >= data.timelineBeatIds.length) {
+    'active.playing': {
+      'after:nextBeatDelayMs'(_st, _ev, next, data) {
+        if (data.playheadIndex + 1 >= data.timelineBeatIds.length) {
+          return next.scrubbing();
+        }
+        data.playheadIndex += 1;
+        if (data.playheadIndex >= data.timelineBeatIds.length - 1) {
+          return next.scrubbing();
+        }
+        return next.playing();
+      },
+      exitRequested(_st, _ev, next, data) {
+        clearReelMemory(data, true);
+        return next.inactive();
+      },
+      enterRequested(_st, ev, next, data) {
+        beginReload(data, ev);
+        return next.loading();
+      },
+      blinkToggled(_st, _ev, next, data) {
+        data.blinkCommitted = !data.blinkCommitted;
         return next.scrubbing();
-      }
-      data.playheadIndex += 1;
-      if (data.playheadIndex >= data.timelineBeatIds.length - 1) {
+      },
+      seeked(_st, ev, next, data) {
+        data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
+        data.blinkCommitted = false;
+        data.prepared = null;
         return next.scrubbing();
-      }
-      return next.playing();
+      },
+      prepareRequested(_st, ev, next, data) {
+        if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
+        data.pendingFullGraph = ev.fullGraph;
+        data.error = null;
+        return next.preparing();
+      },
     },
-    exitRequested(_st, _ev, next, data) {
-      clearReelMemory(data, true);
-      return next.inactive();
-    },
-    enterRequested(_st, ev, next, data) {
-      beginReload(data, ev);
-      return next.loading();
-    },
-    refSelected(_st, ev, next, data) {
-      data.activeRef = ev.refName;
-      data.elementScope = null;
-      data.prepared = null;
-      data.error = null;
-      return next.loading();
-    },
-    elementScopeSet(_st, ev, next, data) {
-      data.elementScope = ev.scope;
-      data.prepared = null;
-      data.error = null;
-      return next.loading();
-    },
-    playToggled: (_st, _ev, next) => next.scrubbing(),
-    blinkToggled(_st, _ev, next, data) {
-      data.blinkCommitted = !data.blinkCommitted;
-      return next.scrubbing();
-    },
-    seeked(_st, ev, next, data) {
-      data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
-      data.blinkCommitted = false;
-      data.prepared = null;
-      return next.scrubbing();
-    },
-    speedSet(_st, ev, next, data) {
-      data.playbackSpeed = ev.speed;
-      // External self-transition reschedules `after nextBeatDelayMs` immediately at the new speed!
-      return next.playing();
-    },
-    prepareRequested(_st, ev, next, data) {
-      if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
-      data.pendingFullGraph = ev.fullGraph;
-      data.error = null;
-      return next.preparing();
-    },
-    prepareStrategySet(_st, ev, data) {
-      data.prepareStrategy = ev.strategy;
-    },
-  },
 
-  'active.preparing': {
-    exitRequested(_st, _ev, next, data) {
-      clearReelMemory(data, true);
-      return next.inactive();
+    'active.preparing': {
+      exitRequested(_st, _ev, next, data) {
+        clearReelMemory(data, true);
+        return next.inactive();
+      },
+      enterRequested(_st, ev, next, data) {
+        beginReload(data, ev);
+        return next.loading();
+      },
+      seeked(_st, ev, next, data) {
+        data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
+        data.blinkCommitted = false;
+        data.prepared = null;
+        return next.scrubbing();
+      },
+      prepareRequested(_st, ev, next, data) {
+        if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
+        data.pendingFullGraph = ev.fullGraph;
+        data.error = null;
+        return next.preparing();
+      },
     },
-    enterRequested(_st, ev, next, data) {
-      beginReload(data, ev);
-      return next.loading();
-    },
-    refSelected(_st, ev, next, data) {
-      data.activeRef = ev.refName;
-      data.elementScope = null;
-      data.prepared = null;
-      data.error = null;
-      return next.loading();
-    },
-    elementScopeSet(_st, ev, next, data) {
-      data.elementScope = ev.scope;
-      data.prepared = null;
-      data.error = null;
-      return next.loading();
-    },
-    preparedDismissed(_st, _ev, next, data) {
-      data.prepared = null;
-      return next.scrubbing();
-    },
-    seeked(_st, ev, next, data) {
-      data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
-      data.blinkCommitted = false;
-      data.prepared = null;
-      return next.scrubbing();
-    },
-    blinkToggled(_st, _ev, data) {
-      data.blinkCommitted = !data.blinkCommitted;
-    },
-    speedSet(_st, ev, data) {
-      data.playbackSpeed = ev.speed;
-    },
-    prepareRequested(_st, ev, next, data) {
-      if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
-      data.pendingFullGraph = ev.fullGraph;
-      data.error = null;
-      return next.preparing();
-    },
-    prepareStrategySet(_st, ev, next, data) {
-      data.prepareStrategy = ev.strategy;
-      return next.preparing();
-    },
-    'prepareCommit.ok'(_st, ev, next, data) {
-      data.prepared = ev.prepared;
-      data.error = null;
-      return next.prepared();
-    },
-    'prepareCommit.fail'(_st, ev, next, data) {
-      data.prepared = null;
-      data.error = ev.msg;
-      return next.scrubbing();
-    },
-  },
 
-  'active.prepared': {
-    exitRequested(_st, _ev, next, data) {
-      clearReelMemory(data, true);
-      return next.inactive();
+    'active.prepared': {
+      exitRequested(_st, _ev, next, data) {
+        clearReelMemory(data, true);
+        return next.inactive();
+      },
+      enterRequested(_st, ev, next, data) {
+        beginReload(data, ev);
+        return next.loading();
+      },
+      seeked(_st, ev, next, data) {
+        data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
+        data.blinkCommitted = false;
+        data.prepared = null;
+        return next.scrubbing();
+      },
+      prepareRequested(_st, ev, next, data) {
+        if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
+        data.pendingFullGraph = ev.fullGraph;
+        data.error = null;
+        return next.preparing();
+      },
     },
-    enterRequested(_st, ev, next, data) {
-      beginReload(data, ev);
-      return next.loading();
-    },
-    refSelected(_st, ev, next, data) {
-      data.activeRef = ev.refName;
-      data.elementScope = null;
-      data.prepared = null;
-      data.error = null;
-      return next.loading();
-    },
-    elementScopeSet(_st, ev, next, data) {
-      data.elementScope = ev.scope;
-      data.prepared = null;
-      data.error = null;
-      return next.loading();
-    },
-    preparedDismissed(_st, _ev, next, data) {
-      data.prepared = null;
-      return next.scrubbing();
-    },
-    seeked(_st, ev, next, data) {
-      data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
-      data.blinkCommitted = false;
-      data.prepared = null;
-      return next.scrubbing();
-    },
-    blinkToggled(_st, _ev, data) {
-      data.blinkCommitted = !data.blinkCommitted;
-    },
-    speedSet(_st, ev, data) {
-      data.playbackSpeed = ev.speed;
-    },
-    applyRequested(_st, ev, next, data) {
-      data.pendingAllowWarnings = ev.allowWarnings;
-      data.error = null;
-      return next.applying();
-    },
-    prepareRequested(_st, ev, next, data) {
-      if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
-      data.pendingFullGraph = ev.fullGraph;
-      data.error = null;
-      return next.preparing();
-    },
-    prepareStrategySet(_st, ev, next, data) {
-      data.prepareStrategy = ev.strategy;
-      return next.preparing();
-    },
-  },
 
-  'active.applying': {
-    'after:30s'(_st, _ev, next, data) {
-      data.error = 'History apply timed out.';
-      return next.prepared();
+    'active.applying': {
+      'applyPrepared.ok'(_st, _ev, next, data) {
+        clearReelMemory(data, false);
+        return next.inactive();
+      },
     },
-    blinkToggled(_st, _ev, data) {
-      data.blinkCommitted = !data.blinkCommitted;
-    },
-    speedSet(_st, ev, data) {
-      data.playbackSpeed = ev.speed;
-    },
-    'applyPrepared.ok'(_st, _ev, next, data) {
-      clearReelMemory(data, false);
-      return next.inactive();
-    },
-    'applyPrepared.fail'(_st, ev, next, data) {
-      data.error = ev.msg;
-      return next.prepared();
-    },
-  },
 
   timers: {
     nextBeatDelayMs(_st, data) {

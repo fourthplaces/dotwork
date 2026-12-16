@@ -110,7 +110,7 @@ context notes (layer: domain, kernels: [notesKernel], reaches: [roomHost]) {
     on notesLoaded
     on attachmentAdded
     on attachmentRemoved
-    on attachmentsCleared
+    on attachmentsCleared set { attachments: [] }
     on variationPicked
     on roomSynced
     on roomEntryUpdated
@@ -119,34 +119,8 @@ context notes (layer: domain, kernels: [notesKernel], reaches: [roomHost]) {
     on messageCommitted
     on chatDeltaReceived
     on turnReplyMerged
-    on createThread.ok
-    on createThread.fail
-    on postMessage.ok
-    on postMessage.fail
-    on resolveThread.ok
-    on resolveThread.fail
-    on cancelThread.ok
-    on cancelThread.fail
-    on revertTx.ok
-    on revertTx.fail
-    on answerPrompt.ok
-    on answerPrompt.fail
-    on selectGallery.ok
-    on selectGallery.fail
-    on reactEntry.ok
-    on reactEntry.fail
-    on markRead.ok
-    on markRead.fail
-    on uploadFile.ok
-    on uploadFile.fail
-    on publishLiveStroke.ok
-    on publishLiveStroke.fail
-    on commitDoodleStroke.ok
-    on commitDoodleStroke.fail
-    on eraseDoodleStroke.ok
-    on eraseDoodleStroke.fail
-    on clearDoodle.ok
-    on clearDoodle.fail
+    on createThread.ok | postMessage.ok | resolveThread.ok | cancelThread.ok | revertTx.ok | answerPrompt.ok | selectGallery.ok | reactEntry.ok | markRead.ok | uploadFile.ok | publishLiveStroke.ok | commitDoodleStroke.ok | eraseDoodleStroke.ok | clearDoodle.ok set { lastError: null }
+    on createThread.fail | postMessage.fail | resolveThread.fail | cancelThread.fail | revertTx.fail | answerPrompt.fail | selectGallery.fail | reactEntry.fail | markRead.fail | uploadFile.fail | publishLiveStroke.fail | commitDoodleStroke.fail | eraseDoodleStroke.fail | clearDoodle.fail set { lastError: ev.said }
 
     states initial disconnected {
       disconnected {
@@ -154,7 +128,7 @@ context notes (layer: domain, kernels: [notesKernel], reaches: [roomHost]) {
       }
 
       active {
-        on roomLiveViews.synced
+        on roomLiveViews.synced set { threads: ev.threads, messages: ev.messages }
       }
     }
 
@@ -170,8 +144,7 @@ context notes (layer: domain, kernels: [notesKernel], reaches: [roomHost]) {
       pulsing(lastSentAt: f64 = 0) {
         after 2600ms -> clearing
         on typingChanged -> pulsing | cooling | clearing
-        on sendTypingTrue.ok -> cooling
-        on sendTypingTrue.fail -> cooling
+        on sendTypingTrue.ok | sendTypingTrue.fail -> cooling(lastSentAt)
       }
 
       cooling(lastSentAt: f64 = 0) {
@@ -182,8 +155,7 @@ context notes (layer: domain, kernels: [notesKernel], reaches: [roomHost]) {
       clearing {
         after 5s -> idle
         on typingChanged -> pulsing | stay
-        on sendTypingFalse.ok -> idle
-        on sendTypingFalse.fail -> idle
+        on sendTypingFalse.ok | sendTypingFalse.fail -> idle
       }
     }
 

@@ -68,6 +68,12 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
       draftPin: DraftPin? = null
     }
 
+    on entityHovered
+    on componentScopeViewModeChanged
+    on componentVariantToggled
+    on componentVariantsReset
+    on pinClosed set { pinId: null }
+
     states initial empty {
       empty {
         on entitySelected -> selected | stay
@@ -76,12 +82,8 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
         on canvasSelected -> selected | stay
         on selectionReset -> stay
         on activePathReset -> stay
-        on entityHovered
         on scopePushed -> selected | stay
         on componentScopeEntered -> selected | stay
-        on componentScopeViewModeChanged
-        on componentVariantToggled
-        on componentVariantsReset
         on scopePopped -> selected | stay
         on scopeReset -> selected | stay
         on scopeRemapped -> selected | stay
@@ -97,7 +99,6 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
         on pinSelected -> selected | stay
         on pinDraftStarted -> selected | stay
         on pinDraftDismissed -> selected | stay
-        on pinClosed
         on componentLiveInstanceClicked -> selected | stay
         on targetFocusedSelected -> selected | stay
         on unwindRequested -> selected | stay
@@ -110,12 +111,8 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
         on canvasSelected -> selected | empty
         on selectionReset -> empty
         on activePathReset -> empty
-        on entityHovered
         on scopePushed -> selected | empty
         on componentScopeEntered -> selected | empty
-        on componentScopeViewModeChanged
-        on componentVariantToggled
-        on componentVariantsReset
         on scopePopped -> selected | empty
         on scopeReset -> selected | empty
         on scopeRemapped -> selected | empty
@@ -131,7 +128,6 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
         on pinSelected -> selected | empty
         on pinDraftStarted -> selected | empty
         on pinDraftDismissed -> selected | empty
-        on pinClosed
         on componentLiveInstanceClicked -> selected | empty
         on targetFocusedSelected -> selected | empty
         on unwindRequested -> selected | empty
@@ -148,11 +144,7 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
       }
 
       dragging {
-        on marqueeCommitted -> idle
-        on marqueeCancelled -> idle
-        on selectionReset -> idle
-        on activePathReset -> idle
-        on unwindRequested -> idle
+        on marqueeCommitted | marqueeCancelled | selectionReset | activePathReset | unwindRequested -> idle
       }
     }
 
@@ -166,12 +158,8 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
       }
 
       drafting {
-        on pinDraftStarted
-        on pinDraftDismissed -> idle
-        on pinSelected -> idle
-        on selectionReset -> idle
-        on activePathReset -> idle
-        on unwindRequested -> idle
+        on pinDraftStarted -> stay
+        on pinDraftDismissed | pinSelected | selectionReset | activePathReset | unwindRequested -> idle
       }
     }
 

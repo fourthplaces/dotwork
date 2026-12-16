@@ -6,22 +6,12 @@ import {
   type SessionStreamsState,
 } from './session.gen.ts';
 import type {
-  ActiveBeaconState,
   DoodleStroke,
   FollowModeState,
-  OffscreenNudge,
   ParticipantPresence,
-  PcEntryInfo,
   PcLayerTree,
-  PcProjectIndex,
-  RoomThread,
-  SessionAgentStepItem,
-  SessionFilmstripFrame,
   SessionPendingArtboard,
-  SessionSwarmWorker,
-  SessionSynthesisProgress,
   StagingSet,
-  ViewRestoreSnapshot,
 } from './types.gen.ts';
 
 export interface SessionKernel {
@@ -193,343 +183,36 @@ function applyPendingArtboardSettle(data: SessionChannelData, id: string) {
   );
 }
 
-function commonStreamsHandlers() {
-  return {
-    activePcPathChanged(_st: unknown, ev: { readonly path: string | null }, data: SessionStreamsData) {
-      data.activePcPath = ev.path;
-    },
-    stagingUpdated(
-      _st: unknown,
-      ev: { readonly staging: StagingSet },
-      data: SessionStreamsData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      data.staging = kernels.sessionKernel.reconcile(data.staging ?? emptyStaging(), ev.staging);
-    },
-    stagingPreviewChanged(
-      _st: unknown,
-      ev: { readonly previewingId: string | null },
-      data: SessionStreamsData,
-    ) {
-      const cur = data.staging ?? emptyStaging();
-      data.staging = { ...cur, previewingId: ev.previewingId };
-    },
-    stagingCleared(_st: unknown, _ev: unknown, data: SessionStreamsData) {
-      const cur = data.staging ?? emptyStaging();
-      if ((cur.proposals?.length ?? 0) > 0 || cur.previewingId !== null) {
-        data.staging = { proposals: [], previewingId: null };
-      }
-    },
-    pcTreeUpdated(
-      _st: unknown,
-      ev: { readonly tree: PcLayerTree | null },
-      data: SessionStreamsData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      applyPcTreeUpdate(data, ev.tree, kernels.sessionKernel.reconcile);
-    },
-    previewRevisionBumped(_st: unknown, _ev: unknown, data: SessionStreamsData) {
-      data.previewRevision += 1;
-    },
-  };
-}
-
-function commonChannelHandlers() {
-  return {
-    followTargetUpdated(_st: unknown, ev: { readonly peerId: string | null }, data: SessionChannelData) {
-      data.lastSentFollowTarget = ev.peerId;
-    },
-    followPageSwitchEvaluated(
-      _st: unknown,
-      ev: {
-        readonly peerId: string | null;
-        readonly peerPath: string | null;
-        readonly activePcPath: string | null;
-        readonly targetNodeId: string | null;
-      },
-      data: SessionChannelData,
-    ) {
-      applyFollowPageSwitch(ev, data);
-    },
-    collaboratorsUpdated(
-      _st: unknown,
-      ev: { readonly collaborators: ReadonlyArray<ParticipantPresence> },
-      data: SessionChannelData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      applyCollaboratorsUpdate(data, ev.collaborators, kernels);
-    },
-    followPeerToggled(
-      _st: unknown,
-      ev: { readonly peerId: string },
-      data: SessionChannelData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      const nextMode = kernels.sessionKernel.togglePeerFollow(
-        data.followMode ?? offFollowMode(),
-        ev.peerId,
-      );
-      data.followMode = nextMode;
-      data.followingPeerId = nextMode.kind === 'peer' ? nextMode.peerId : null;
-    },
-    autoFollowToggled(
-      _st: unknown,
-      _ev: unknown,
-      data: SessionChannelData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      data.followMode = kernels.sessionKernel.toggleAutoFollow(data.followMode ?? offFollowMode());
-      data.followingPeerId = null;
-    },
-    followResumed(
-      _st: unknown,
-      _ev: unknown,
-      data: SessionChannelData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      data.followMode = kernels.sessionKernel.resumeFollow(data.followMode ?? offFollowMode());
-    },
-    followModeUpdated(_st: unknown, ev: { readonly mode: FollowModeState }, data: SessionChannelData) {
-      data.followMode = ev.mode;
-      data.followingPeerId =
-        ev.mode.kind === 'peer' && !ev.mode.paused ? ev.mode.peerId : null;
-    },
-    followYielded(
-      _st: unknown,
-      _ev: unknown,
-      data: SessionChannelData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      if (data.followingPeerId) data.followingPeerId = null;
-      const cur = data.followMode ?? offFollowMode();
-      const nextMode = kernels.sessionKernel.yieldFollowOnUserInput(cur);
-      if (nextMode !== cur) data.followMode = nextMode;
-    },
-    followEscaped(
-      _st: unknown,
-      _ev: unknown,
-      data: SessionChannelData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      if (data.followingPeerId) data.followingPeerId = null;
-      const cur = data.followMode ?? offFollowMode();
-      data.followMode =
-        cur.kind !== 'off' && cur.paused
-          ? offFollowMode()
-          : kernels.sessionKernel.yieldFollowOnUserInput(cur);
-    },
-    attentionBeaconSet(
-      _st: unknown,
-      ev: { readonly beacon: ActiveBeaconState | null },
-      data: SessionChannelData,
-    ) {
-      data.activeBeacon = ev.beacon;
-    },
-    attentionNudgeSet(
-      _st: unknown,
-      ev: { readonly nudge: OffscreenNudge | null },
-      data: SessionChannelData,
-    ) {
-      data.attentionNudge = ev.nudge;
-    },
-    attentionDismissed(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      if (data.activeBeacon) data.activeBeacon = null;
-      if (data.attentionNudge) data.attentionNudge = null;
-    },
-    backSnapshotPushed(
-      _st: unknown,
-      ev: { readonly snapshot: ViewRestoreSnapshot },
-      data: SessionChannelData,
-    ) {
-      data.backStack = [...data.backStack, ev.snapshot].slice(-8);
-    },
-    backSnapshotPopped(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      if (data.backStack.length > 0) {
-        data.backStack = data.backStack.slice(0, -1);
-      }
-    },
-    steeringPeerMuted(_st: unknown, ev: { readonly peerId: string }, data: SessionChannelData) {
-      if (!data.mutedSteeringPeers.includes(ev.peerId)) {
-        data.mutedSteeringPeers = [...data.mutedSteeringPeers, ev.peerId];
-      }
-    },
-    agentStepReceived(
-      _st: unknown,
-      ev: { readonly step: SessionAgentStepItem },
-      data: SessionChannelData,
-    ) {
-      data.liveAgentSteps = [
-        ...data.liveAgentSteps.filter((s) => s.step !== ev.step.step),
-        ev.step,
-      ];
-    },
-    agentStepsCleared(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      data.liveAgentSteps = [];
-      data.activeSwarm = null;
-    },
-    turnCancelled(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      data.activeSwarm = null;
-    },
-    swarmStarted(
-      _st: unknown,
-      ev: { readonly runId: string; readonly mode: string },
-      data: SessionChannelData,
-    ) {
-      data.activeSwarm = { runId: ev.runId, mode: ev.mode, workers: [] };
-    },
-    swarmWorkerUpdated(
-      _st: unknown,
-      ev: { readonly runId: string; readonly worker: SessionSwarmWorker },
-      data: SessionChannelData,
-    ) {
-      if (!data.activeSwarm || data.activeSwarm.runId !== ev.runId) {
-        data.activeSwarm = {
-          runId: ev.runId,
-          mode: 'divide_and_conquer',
-          workers: [ev.worker],
-        };
-        return;
-      }
-      const idx = data.activeSwarm.workers.findIndex((w) => w.workerId === ev.worker.workerId);
-      const workers =
-        idx >= 0
-          ? data.activeSwarm.workers.map((w, i) => (i === idx ? { ...w, ...ev.worker } : w))
-          : [...data.activeSwarm.workers, ev.worker];
-      data.activeSwarm = { ...data.activeSwarm, workers };
-    },
-    swarmFinished(_st: unknown, ev: { readonly runId: string }, data: SessionChannelData) {
-      if (data.activeSwarm?.runId === ev.runId) {
-        data.activeSwarm = null;
-      }
-      data.pendingArtboards = data.pendingArtboards.filter((a) => a.runId !== ev.runId);
-    },
-    pendingArtboardUpserted(
-      _st: unknown,
-      ev: { readonly id: string; readonly artboard: SessionPendingArtboard },
-      data: SessionChannelData,
-    ) {
-      applyPendingArtboardUpsert(data, ev.artboard);
-    },
-    pendingArtboardSettled(_st: unknown, ev: { readonly id: string }, data: SessionChannelData) {
-      applyPendingArtboardSettle(data, ev.id);
-    },
-    pendingArtboardRemoved(_st: unknown, ev: { readonly id: string }, data: SessionChannelData) {
-      data.pendingArtboards = data.pendingArtboards.filter(
-        (a) => a.id !== ev.id && a.name !== ev.id,
-      );
-    },
-    pcTreeUpdated(_st: unknown, ev: { readonly tree: PcLayerTree | null }, data: SessionChannelData) {
-      settlePendingArtboardsFromTree(data, ev.tree);
-    },
-    filmstripCaptureStarted(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      data.filmstripLoading = true;
-    },
-    filmstripCaptured(
-      _st: unknown,
-      ev: { readonly frames: ReadonlyArray<SessionFilmstripFrame> },
-      data: SessionChannelData,
-    ) {
-      data.filmstripFrames = [...ev.frames];
-      data.filmstripLoading = false;
-    },
-    filmstripCleared(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      data.filmstripFrames = [];
-      data.filmstripLoading = false;
-    },
-    doodleStrokesReplaced(
-      _st: unknown,
-      ev: { readonly strokes: ReadonlyArray<DoodleStroke> },
-      data: SessionChannelData,
-      kernels: { readonly sessionKernel: SessionKernel },
-    ) {
-      data.doodleStrokes = kernels.sessionKernel.reconcileKeyed(
-        data.doodleStrokes,
-        ev.strokes,
-        (s) => s.id,
-      );
-      if (ev.strokes.length === 0 && data.doodlesDimmed) data.doodlesDimmed = false;
-    },
-    doodleStrokeUpserted(
-      _st: unknown,
-      ev: { readonly stroke: DoodleStroke },
-      data: SessionChannelData,
-    ) {
-      applyDoodleUpsert(data, ev.stroke);
-    },
-    doodleStrokeErased(_st: unknown, ev: { readonly strokeId: string }, data: SessionChannelData) {
-      applyDoodleErase(data, ev.strokeId);
-    },
-    doodleCleared(_st: unknown, ev: { readonly docPath: string | null }, data: SessionChannelData) {
-      applyDoodleClear(data, ev.docPath);
-    },
-    doodleModeChanged(
-      _st: unknown,
-      ev: { readonly mode: 'off' | 'stroke' | 'arrow' },
-      data: SessionChannelData,
-    ) {
-      data.doodleMode = ev.mode;
-      if (ev.mode !== 'off') data.doodlesDimmed = false;
-    },
-    doodleColorChanged(_st: unknown, ev: { readonly color: string }, data: SessionChannelData) {
-      data.doodleColor = ev.color;
-    },
-    doodlesDimmedToggled(_st: unknown, ev: { readonly dimmed: boolean | null }, data: SessionChannelData) {
-      data.doodlesDimmed = ev.dimmed ?? !data.doodlesDimmed;
-    },
-    turnFinishedDimDoodles(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      if (data.doodleStrokes.length > 0) data.doodlesDimmed = true;
-    },
-    synthesisProgressReceived(
-      _st: unknown,
-      ev: { readonly progress: SessionSynthesisProgress },
-      data: SessionChannelData,
-    ) {
-      data.synthesisProgress = ev.progress;
-    },
-    synthesisProgressCleared(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      data.synthesisProgress = null;
-    },
-    workspaceCommitted(_st: unknown, _ev: unknown, data: SessionChannelData) {
-      if (data.doodleMode !== 'off') data.doodleMode = 'off';
-    },
-    roomThreadsReadCursorsSynced(
-      _st: unknown,
-      ev: { readonly threads: ReadonlyArray<RoomThread> },
-      data: SessionChannelData,
-    ) {
-      let next: Record<string, Record<string, string>> | null = null;
-      for (const thread of ev.threads) {
-        if (thread.readCursors && typeof thread.readCursors === 'object') {
-          if (!next) next = { ...data.readCursorsByThread };
-          next[thread.id] = { ...thread.readCursors };
-        }
-      }
-      if (next) data.readCursorsByThread = next;
-    },
-    readCursorsUpdated(
-      _st: unknown,
-      ev: { readonly threadId: string; readonly cursors: Record<string, string> },
-      data: SessionChannelData,
-    ) {
-      data.readCursorsByThread = {
-        ...data.readCursorsByThread,
-        [ev.threadId]: { ...ev.cursors },
-      };
-    },
-  };
-}
-
 export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKernel }>({
   streams: {
+    root: {
+      stagingUpdated(_st, ev, data, kernels) {
+        data.staging = kernels.sessionKernel.reconcile(data.staging ?? emptyStaging(), ev.staging);
+      },
+      stagingPreviewChanged(_st, ev, data) {
+        const cur = data.staging ?? emptyStaging();
+        data.staging = { ...cur, previewingId: ev.previewingId };
+      },
+      stagingCleared(_st, _ev, data) {
+        const cur = data.staging ?? emptyStaging();
+        if ((cur.proposals?.length ?? 0) > 0 || cur.previewingId !== null) {
+          data.staging = { proposals: [], previewingId: null };
+        }
+      },
+      pcTreeUpdated(_st, ev, data, kernels) {
+        applyPcTreeUpdate(data, ev.tree, kernels.sessionKernel.reconcile);
+      },
+      previewRevisionBumped(_st, _ev, data) {
+        data.previewRevision += 1;
+      },
+    },
     inactive: {
       started(_st, ev, next, data) {
         data.activePcPath = ev.initialPcPath;
         return ev.hasClient ? next.active() : next.stay();
       },
-      ...commonStreamsHandlers(),
     },
     active: {
-      ...commonStreamsHandlers(),
       'stagingStream.updated'(_st, ev, data, kernels) {
         data.staging = kernels.sessionKernel.reconcile(data.staging ?? emptyStaging(), ev.staging);
       },
@@ -547,13 +230,7 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
     },
   },
   pagesRefresh: {
-    idle: {
-      started(_st, ev, next) {
-        return ev.hasClient ? next.refreshing() : next.stay();
-      },
-      pcPagesRefreshRequested(_st, _ev, next) {
-        return next.refreshing();
-      },
+    root: {
       pcPagesLoaded(_st, ev, data, kernels) {
         data.entries = kernels.sessionKernel.reconcileKeyed(
           data.entries,
@@ -570,29 +247,12 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         });
       },
     },
+    idle: {
+      started(_st, ev, next) {
+        return ev.hasClient ? next.refreshing() : next.stay();
+      },
+    },
     refreshing: {
-      'after:15s'(_st, _ev, next, data) {
-        data.lastError = 'Timed out refreshing Paperclip pages.';
-        return next.idle();
-      },
-      pcPagesRefreshRequested(_st, _ev, next) {
-        return next.refreshing();
-      },
-      pcPagesLoaded(_st, ev, data, kernels) {
-        data.entries = kernels.sessionKernel.reconcileKeyed(
-          data.entries,
-          ev.entries,
-          (e) => e.path,
-        );
-        data.index = kernels.sessionKernel.reconcile(data.index, ev.index);
-      },
-      activePcPathChanged(_st, ev, data) {
-        if (!ev.path) return;
-        data.entries = data.entries.map((page) => {
-          const isActive = page.path === ev.path;
-          return page.active === isActive ? page : { ...page, active: isActive };
-        });
-      },
       'refreshPcPages.ok'(_st, ev, next, data, kernels) {
         data.entries = kernels.sessionKernel.reconcileKeyed(
           data.entries,
@@ -601,10 +261,6 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         );
         data.index = kernels.sessionKernel.reconcile(data.index, ev.index);
         data.lastError = null;
-        return next.idle();
-      },
-      'refreshPcPages.fail'(_st, ev, next, data) {
-        data.lastError = ev.said;
         return next.idle();
       },
     },
@@ -630,41 +286,11 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         if (!ev.hasClient || !ev.enableInitialPresence) return next.stay();
         return next.scheduled({ forcePreview: true, delayMs: 1200 });
       },
-      presenceSyncScheduled(_st, ev, next) {
-        return next.scheduled({ forcePreview: ev.forcePreview, delayMs: ev.delayMs });
-      },
-      presenceSyncFlushed(_st, ev, next) {
-        return next.syncing({ forcePreview: ev.forcePreview });
-      },
-    },
-    scheduled: {
-      'after:syncDelayMs'(st, _ev, next) {
-        return next.syncing({ forcePreview: st.forcePreview });
-      },
-      presenceSyncScheduled(_st, ev, next) {
-        return next.scheduled({ forcePreview: ev.forcePreview, delayMs: ev.delayMs });
-      },
-      presenceSyncFlushed(_st, ev, next) {
-        return next.syncing({ forcePreview: ev.forcePreview });
-      },
     },
     syncing: {
-      'after:10s'(_st, _ev, next) {
-        return next.idle();
-      },
-      presenceSyncScheduled(_st, ev, next) {
-        return next.scheduled({ forcePreview: ev.forcePreview, delayMs: ev.delayMs });
-      },
-      presenceSyncFlushed(_st, ev, next) {
-        return next.syncing({ forcePreview: ev.forcePreview });
-      },
       'syncPresence.ok'(_st, ev, next, data) {
         if (ev.didPreview) data.lastPreviewAtMs = ev.$at;
         data.lastError = null;
-        return next.idle();
-      },
-      'syncPresence.fail'(_st, ev, next, data) {
-        data.lastError = ev.said;
         return next.idle();
       },
     },
@@ -691,19 +317,161 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
   },
   channel: {
     root: {
-      'syncFollowTarget.ok'() {},
-      'syncFollowTarget.fail'() {},
-      'switchFollowPcPage.ok'() {},
-      'switchFollowPcPage.fail'() {},
+      followPageSwitchEvaluated(_st, ev, data) {
+        applyFollowPageSwitch(ev, data);
+      },
+      collaboratorsUpdated(_st, ev, data, kernels) {
+        applyCollaboratorsUpdate(data, ev.collaborators, kernels);
+      },
+      followPeerToggled(_st, ev, data, kernels) {
+        const nextMode = kernels.sessionKernel.togglePeerFollow(
+          data.followMode ?? offFollowMode(),
+          ev.peerId,
+        );
+        data.followMode = nextMode;
+        data.followingPeerId = nextMode.kind === 'peer' ? nextMode.peerId : null;
+      },
+      autoFollowToggled(_st, _ev, data, kernels) {
+        data.followMode = kernels.sessionKernel.toggleAutoFollow(data.followMode ?? offFollowMode());
+        data.followingPeerId = null;
+      },
+      followResumed(_st, _ev, data, kernels) {
+        data.followMode = kernels.sessionKernel.resumeFollow(data.followMode ?? offFollowMode());
+      },
+      followModeUpdated(_st, ev, data) {
+        data.followMode = ev.mode;
+        data.followingPeerId =
+          ev.mode.kind === 'peer' && !ev.mode.paused ? ev.mode.peerId : null;
+      },
+      followYielded(_st, _ev, data, kernels) {
+        if (data.followingPeerId) data.followingPeerId = null;
+        const cur = data.followMode ?? offFollowMode();
+        const nextMode = kernels.sessionKernel.yieldFollowOnUserInput(cur);
+        if (nextMode !== cur) data.followMode = nextMode;
+      },
+      followEscaped(_st, _ev, data, kernels) {
+        if (data.followingPeerId) data.followingPeerId = null;
+        const cur = data.followMode ?? offFollowMode();
+        data.followMode =
+          cur.kind !== 'off' && cur.paused
+            ? offFollowMode()
+            : kernels.sessionKernel.yieldFollowOnUserInput(cur);
+      },
+      attentionDismissed(_st, _ev, data) {
+        if (data.activeBeacon) data.activeBeacon = null;
+        if (data.attentionNudge) data.attentionNudge = null;
+      },
+      backSnapshotPushed(_st, ev, data) {
+        data.backStack = [...data.backStack, ev.snapshot].slice(-8);
+      },
+      backSnapshotPopped(_st, _ev, data) {
+        if (data.backStack.length > 0) {
+          data.backStack = data.backStack.slice(0, -1);
+        }
+      },
+      steeringPeerMuted(_st, ev, data) {
+        if (!data.mutedSteeringPeers.includes(ev.peerId)) {
+          data.mutedSteeringPeers = [...data.mutedSteeringPeers, ev.peerId];
+        }
+      },
+      agentStepReceived(_st, ev, data) {
+        data.liveAgentSteps = [
+          ...data.liveAgentSteps.filter((s) => s.step !== ev.step.step),
+          ev.step,
+        ];
+      },
+      swarmStarted(_st, ev, data) {
+        data.activeSwarm = { runId: ev.runId, mode: ev.mode, workers: [] };
+      },
+      swarmWorkerUpdated(_st, ev, data) {
+        if (!data.activeSwarm || data.activeSwarm.runId !== ev.runId) {
+          data.activeSwarm = {
+            runId: ev.runId,
+            mode: 'divide_and_conquer',
+            workers: [ev.worker],
+          };
+          return;
+        }
+        const idx = data.activeSwarm.workers.findIndex((w) => w.workerId === ev.worker.workerId);
+        const workers =
+          idx >= 0
+            ? data.activeSwarm.workers.map((w, i) => (i === idx ? { ...w, ...ev.worker } : w))
+            : [...data.activeSwarm.workers, ev.worker];
+        data.activeSwarm = { ...data.activeSwarm, workers };
+      },
+      swarmFinished(_st, ev, data) {
+        if (data.activeSwarm?.runId === ev.runId) {
+          data.activeSwarm = null;
+        }
+        data.pendingArtboards = data.pendingArtboards.filter((a) => a.runId !== ev.runId);
+      },
+      pendingArtboardUpserted(_st, ev, data) {
+        applyPendingArtboardUpsert(data, ev.artboard);
+      },
+      pendingArtboardSettled(_st, ev, data) {
+        applyPendingArtboardSettle(data, ev.id);
+      },
+      pendingArtboardRemoved(_st, ev, data) {
+        data.pendingArtboards = data.pendingArtboards.filter(
+          (a) => a.id !== ev.id && a.name !== ev.id,
+        );
+      },
+      pcTreeUpdated(_st, ev, data) {
+        settlePendingArtboardsFromTree(data, ev.tree);
+      },
+      doodleStrokesReplaced(_st, ev, data, kernels) {
+        data.doodleStrokes = kernels.sessionKernel.reconcileKeyed(
+          data.doodleStrokes,
+          ev.strokes,
+          (s) => s.id,
+        );
+        if (ev.strokes.length === 0 && data.doodlesDimmed) data.doodlesDimmed = false;
+      },
+      doodleStrokeUpserted(_st, ev, data) {
+        applyDoodleUpsert(data, ev.stroke);
+      },
+      doodleStrokeErased(_st, ev, data) {
+        applyDoodleErase(data, ev.strokeId);
+      },
+      doodleCleared(_st, ev, data) {
+        applyDoodleClear(data, ev.docPath);
+      },
+      doodleModeChanged(_st, ev, data) {
+        data.doodleMode = ev.mode;
+        if (ev.mode !== 'off') data.doodlesDimmed = false;
+      },
+      doodlesDimmedToggled(_st, ev, data) {
+        data.doodlesDimmed = ev.dimmed ?? !data.doodlesDimmed;
+      },
+      turnFinishedDimDoodles(_st, _ev, data) {
+        if (data.doodleStrokes.length > 0) data.doodlesDimmed = true;
+      },
+      workspaceCommitted(_st, _ev, data) {
+        if (data.doodleMode !== 'off') data.doodleMode = 'off';
+      },
+      roomThreadsReadCursorsSynced(_st, ev, data) {
+        let next: Record<string, Record<string, string>> | null = null;
+        for (const thread of ev.threads) {
+          if (thread.readCursors && typeof thread.readCursors === 'object') {
+            if (!next) next = { ...data.readCursorsByThread };
+            next[thread.id] = { ...thread.readCursors };
+          }
+        }
+        if (next) data.readCursorsByThread = next;
+      },
+      readCursorsUpdated(_st, ev, data) {
+        data.readCursorsByThread = {
+          ...data.readCursorsByThread,
+          [ev.threadId]: { ...ev.cursors },
+        };
+      },
     },
     disconnected: {
       started(_st, ev, next) {
         return ev.hasChannel ? next.active() : next.stay();
       },
-      ...commonChannelHandlers(),
     },
     active: {
-      ...commonChannelHandlers(),
       'workspaceChannel.collaboratorsUpdated'(_st, ev, data, kernels) {
         applyCollaboratorsUpdate(data, ev.collaborators, kernels);
       },
@@ -730,9 +498,6 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       'workspaceChannel.pendingArtboardSettled'(_st, ev, data) {
         applyPendingArtboardSettle(data, ev.id);
       },
-      'workspaceChannel.synthesisProgressReceived'(_st, ev, data) {
-        data.synthesisProgress = ev.progress;
-      },
       'workspaceChannel.readCursorsUpdated'(_st, ev, data) {
         data.readCursorsByThread = {
           ...data.readCursorsByThread,
@@ -742,8 +507,6 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       'workspaceChannel.workspaceCommitted'(_st, _ev, data) {
         if (data.doodleMode !== 'off') data.doodleMode = 'off';
       },
-      'workspaceChannel.roomEntryUpdated'() {},
-      'workspaceChannel.resyncRequired'() {},
     },
     properties: {
       'started with hasChannel=true activates workspace channel'(
@@ -759,36 +522,6 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
     },
   },
   pendingArtboard: {
-    idle: {
-      pendingArtboardUpserted(_st, _ev, next) {
-        return next.loading();
-      },
-      pendingArtboardSettled(_st, _ev, next) {
-        return next.settling();
-      },
-    },
-    loading: {
-      pendingArtboardUpserted(_st, _ev, next) {
-        return next.stay();
-      },
-      pendingArtboardSettled(_st, _ev, next) {
-        return next.settling();
-      },
-      pendingArtboardRemoved(_st, _ev, next) {
-        return next.idle();
-      },
-    },
-    settling: {
-      'after:380ms'(_st, _ev, next) {
-        return next.idle();
-      },
-      pendingArtboardSettled(_st, _ev, next) {
-        return next.settling();
-      },
-      pendingArtboardRemoved(_st, _ev, next) {
-        return next.idle();
-      },
-    },
     properties: {
       'pendingArtboardRemoved always returns instance to idle'(
         _before,

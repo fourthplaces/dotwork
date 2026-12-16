@@ -1,7 +1,6 @@
 import {
   defineCatalogPure,
   type CatalogBookLoadData,
-  type CatalogBookLoadLoadingState,
   type CatalogBookLoadState,
   type CatalogBranchRef,
   type CatalogSnapshot,
@@ -48,35 +47,13 @@ function shouldReload(
 
 export const catalogPure = defineCatalogPure({
   bookLoad: {
-    idle: {
+    root: {
       bookRequested(_st, ev, next, data) {
         if (!shouldReload(ev, data)) return next.stay();
         return next.loading(startBookLoad(ev, data));
-      },
-      homeEntered(_st, _ev, data) {
-        data.lastRequestKey = '';
       },
     },
     loading: {
-      'after:60s'(st, _ev, next) {
-        return next.failed({
-          projectId: st.projectId,
-          requestKey: st.requestKey,
-          error: 'Timed out loading particle book.',
-        });
-      },
-      bookRequested(_st, ev, next, data) {
-        if (!shouldReload(ev, data)) return next.stay();
-        return next.loading(startBookLoad(ev, data));
-      },
-      homeEntered(_st, _ev, next, data) {
-        data.lastRequestKey = '';
-        return next.idle();
-      },
-      'loadBook.progress'(st: CatalogBookLoadLoadingState, ev) {
-        st.progressDetail = ev.detail;
-        st.progressValue = ev.value;
-      },
       'loadBook.ok'(st, ev, next) {
         return next.ready({
           projectId: ev.projectId || st.projectId,
@@ -90,26 +67,6 @@ export const catalogPure = defineCatalogPure({
           requestKey: st.requestKey,
           error: ev.said,
         });
-      },
-    },
-    ready: {
-      bookRequested(_st, ev, next, data) {
-        if (!shouldReload(ev, data)) return next.stay();
-        return next.loading(startBookLoad(ev, data));
-      },
-      homeEntered(_st, _ev, next, data) {
-        data.lastRequestKey = '';
-        return next.idle();
-      },
-    },
-    failed: {
-      bookRequested(_st, ev, next, data) {
-        if (!shouldReload(ev, data)) return next.stay();
-        return next.loading(startBookLoad(ev, data));
-      },
-      homeEntered(_st, _ev, next, data) {
-        data.lastRequestKey = '';
-        return next.idle();
       },
     },
     properties: {
@@ -142,12 +99,6 @@ export const catalogPure = defineCatalogPure({
         }
         data.bookIds = [...ev.bookIds];
         return next.active({ requestedKey: ev.bookIdsKey });
-      },
-      workspaceEntered(_st, _ev, next) {
-        return next.paused();
-      },
-      'thumbStream.ready'() {
-        // Handled via event listener / host projection
       },
     },
     properties: {

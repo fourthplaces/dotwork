@@ -181,6 +181,7 @@ export const CatalogSpec: RuntimeSpec = {
         pendingForce: false,
       }),
       rootTransitions: [
+        { events: ['bookRequested'], targets: ['loading', 'stay'], emitPubs: [] },
       ],
       states: {
         'idle': {
@@ -191,12 +192,12 @@ export const CatalogSpec: RuntimeSpec = {
           defaults: () => ({
           }),
           onEnterHooks: [],
+          onEnterSet: [{ field: 'lastRequestKey', target: 'data', kind: 'lit', value: () => ("") }],
           onEnterPub: [],
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['bookRequested'], targets: ['loading', 'stay'], emitPubs: [] },
-            { events: ['homeEntered'], targets: [], emitPubs: [] },
+            { events: ['homeEntered'], targets: [], emitPubs: [], set: [{ field: 'lastRequestKey', target: 'data', kind: 'lit', value: () => ("") }] },
           ],
         },
         'loading': {
@@ -215,11 +216,10 @@ export const CatalogSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] } }],
+          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] }, set: [{ field: 'projectId', target: 'state', kind: 'state', source: 'projectId' }, { field: 'requestKey', target: 'state', kind: 'state', source: 'requestKey' }, { field: 'error', target: 'state', kind: 'lit', value: () => ("Timed out loading particle book.") }] }],
           transitions: [
-            { events: ['bookRequested'], targets: ['loading', 'stay'], emitPubs: [] },
             { events: ['homeEntered'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['loadBook.progress'], targets: [], emitPubs: [] },
+            { events: ['loadBook.progress'], targets: [], emitPubs: [], set: [{ field: 'progressDetail', target: 'state', kind: 'ev', source: 'detail' }, { field: 'progressValue', target: 'state', kind: 'ev', source: 'value' }] },
             { events: ['loadBook.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
             { events: ['loadBook.fail'], targets: ['failed'], emitPubs: [], autoBind: { target: 'failed', args: [] } },
           ],
@@ -239,7 +239,6 @@ export const CatalogSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['bookRequested'], targets: ['loading', 'stay'], emitPubs: [] },
             { events: ['homeEntered'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
           ],
         },
@@ -258,7 +257,6 @@ export const CatalogSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['bookRequested'], targets: ['loading', 'stay'], emitPubs: [] },
             { events: ['homeEntered'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
           ],
         },
@@ -305,7 +303,7 @@ export const CatalogSpec: RuntimeSpec = {
           transitions: [
             { events: ['homeEntered'], targets: ['active', 'stay'], emitPubs: [] },
             { events: ['workspaceEntered'], targets: ['paused'], emitPubs: [], autoBind: { target: 'paused', args: [] } },
-            { events: ['thumbStream.ready'], targets: [], emitPubs: [] },
+            { events: ['thumbStream.ready'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
           ],
         },
       },
@@ -342,24 +340,23 @@ export const CatalogSpec: RuntimeSpec = {
 
 export interface CatalogPureContract {
   readonly bookLoad: {
-    readonly 'idle': {
-      readonly 'bookRequested': (state: CatalogBookLoadIdleState, ev: { readonly type: 'bookRequested'; readonly $id: string; readonly $at: number; readonly requestKey: string; readonly project: ProjectSummary; readonly branch: CatalogBranchRef; readonly layerModes: (Readonly<Record<string, string>> | null); readonly force: boolean }, next: { readonly loading: (fields?: { readonly projectId?: string; readonly branchId?: string; readonly requestKey?: string; readonly progressText?: string; readonly progressDetail?: string; readonly progressValue?: (number | null) }) => CatalogBookLoadGoLoading; readonly stay: () => CatalogStay }, data: CatalogBookLoadData) => CatalogBookLoadGoLoading | CatalogStay;
-      readonly 'homeEntered': (state: CatalogBookLoadIdleState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, data: CatalogBookLoadData) => void;
+    readonly root: {
+      readonly 'bookRequested': (state: CatalogBookLoadState, ev: { readonly type: 'bookRequested'; readonly $id: string; readonly $at: number; readonly requestKey: string; readonly project: ProjectSummary; readonly branch: CatalogBranchRef; readonly layerModes: (Readonly<Record<string, string>> | null); readonly force: boolean }, next: { readonly loading: (fields?: { readonly projectId?: string; readonly branchId?: string; readonly requestKey?: string; readonly progressText?: string; readonly progressDetail?: string; readonly progressValue?: (number | null) }) => CatalogBookLoadGoLoading; readonly stay: () => CatalogStay }, data: CatalogBookLoadData) => CatalogBookLoadGoLoading | CatalogStay;
     };
-    readonly 'loading': {
+    readonly 'idle'?: {
+      readonly 'homeEntered'?: (state: CatalogBookLoadIdleState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, data: CatalogBookLoadData) => void;
+    };
+    readonly 'loading'?: {
       readonly 'after:60s'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'after:60s'; readonly $id: string; readonly $at: number }, next: { readonly failed: (fields?: { readonly projectId?: string; readonly requestKey?: string; readonly error?: string }) => CatalogBookLoadGoFailed }, data: CatalogBookLoadData) => CatalogBookLoadGoFailed;
-      readonly 'bookRequested': (state: CatalogBookLoadLoadingState, ev: { readonly type: 'bookRequested'; readonly $id: string; readonly $at: number; readonly requestKey: string; readonly project: ProjectSummary; readonly branch: CatalogBranchRef; readonly layerModes: (Readonly<Record<string, string>> | null); readonly force: boolean }, next: { readonly loading: (fields?: { readonly projectId?: string; readonly branchId?: string; readonly requestKey?: string; readonly progressText?: string; readonly progressDetail?: string; readonly progressValue?: (number | null) }) => CatalogBookLoadGoLoading; readonly stay: () => CatalogStay }, data: CatalogBookLoadData) => CatalogBookLoadGoLoading | CatalogStay;
       readonly 'homeEntered'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, next: { readonly idle: (fields?: Record<string, never>) => CatalogBookLoadGoIdle }, data: CatalogBookLoadData) => CatalogBookLoadGoIdle;
-      readonly 'loadBook.progress': (state: CatalogBookLoadLoadingState, ev: { readonly type: 'loadBook.progress'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly detail: string; readonly value: (number | null) }, data: CatalogBookLoadData) => void;
+      readonly 'loadBook.progress'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'loadBook.progress'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly detail: string; readonly value: (number | null) }, data: CatalogBookLoadData) => void;
       readonly 'loadBook.ok'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'loadBook.ok'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly branchId: string; readonly book: BookDocument; readonly sceneIndex: number }, next: { readonly ready: (fields?: { readonly projectId?: string; readonly branchId?: string; readonly requestKey?: string }) => CatalogBookLoadGoReady }, data: CatalogBookLoadData) => CatalogBookLoadGoReady;
       readonly 'loadBook.fail'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'loadBook.fail'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly said: string }, next: { readonly failed: (fields?: { readonly projectId?: string; readonly requestKey?: string; readonly error?: string }) => CatalogBookLoadGoFailed }, data: CatalogBookLoadData) => CatalogBookLoadGoFailed;
     };
-    readonly 'ready': {
-      readonly 'bookRequested': (state: CatalogBookLoadReadyState, ev: { readonly type: 'bookRequested'; readonly $id: string; readonly $at: number; readonly requestKey: string; readonly project: ProjectSummary; readonly branch: CatalogBranchRef; readonly layerModes: (Readonly<Record<string, string>> | null); readonly force: boolean }, next: { readonly loading: (fields?: { readonly projectId?: string; readonly branchId?: string; readonly requestKey?: string; readonly progressText?: string; readonly progressDetail?: string; readonly progressValue?: (number | null) }) => CatalogBookLoadGoLoading; readonly stay: () => CatalogStay }, data: CatalogBookLoadData) => CatalogBookLoadGoLoading | CatalogStay;
+    readonly 'ready'?: {
       readonly 'homeEntered'?: (state: CatalogBookLoadReadyState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, next: { readonly idle: (fields?: Record<string, never>) => CatalogBookLoadGoIdle }, data: CatalogBookLoadData) => CatalogBookLoadGoIdle;
     };
-    readonly 'failed': {
-      readonly 'bookRequested': (state: CatalogBookLoadFailedState, ev: { readonly type: 'bookRequested'; readonly $id: string; readonly $at: number; readonly requestKey: string; readonly project: ProjectSummary; readonly branch: CatalogBranchRef; readonly layerModes: (Readonly<Record<string, string>> | null); readonly force: boolean }, next: { readonly loading: (fields?: { readonly projectId?: string; readonly branchId?: string; readonly requestKey?: string; readonly progressText?: string; readonly progressDetail?: string; readonly progressValue?: (number | null) }) => CatalogBookLoadGoLoading; readonly stay: () => CatalogStay }, data: CatalogBookLoadData) => CatalogBookLoadGoLoading | CatalogStay;
+    readonly 'failed'?: {
       readonly 'homeEntered'?: (state: CatalogBookLoadFailedState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, next: { readonly idle: (fields?: Record<string, never>) => CatalogBookLoadGoIdle }, data: CatalogBookLoadData) => CatalogBookLoadGoIdle;
     };
     readonly properties: {
@@ -374,7 +371,7 @@ export interface CatalogPureContract {
     readonly 'active': {
       readonly 'homeEntered': (state: CatalogThumbnailsActiveState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, next: { readonly active: (fields?: { readonly requestedKey?: string }) => CatalogThumbnailsGoActive; readonly stay: () => CatalogStay }, data: CatalogThumbnailsData) => CatalogThumbnailsGoActive | CatalogStay;
       readonly 'workspaceEntered'?: (state: CatalogThumbnailsActiveState, ev: { readonly type: 'workspaceEntered'; readonly $id: string; readonly $at: number }, next: { readonly paused: (fields?: Record<string, never>) => CatalogThumbnailsGoPaused }, data: CatalogThumbnailsData) => CatalogThumbnailsGoPaused;
-      readonly 'thumbStream.ready': (state: CatalogThumbnailsActiveState, ev: { readonly type: 'thumbStream.ready'; readonly $id: string; readonly $at: number; readonly key: string; readonly projectId: string; readonly url: string }, data: CatalogThumbnailsData) => void;
+      readonly 'thumbStream.ready'?: (state: CatalogThumbnailsActiveState, ev: { readonly type: 'thumbStream.ready'; readonly $id: string; readonly $at: number; readonly key: string; readonly projectId: string; readonly url: string }, next: { readonly stay: () => CatalogStay }, data: CatalogThumbnailsData) => CatalogStay;
     };
     readonly properties: {
       readonly "workspaceEntered always pauses thumbnails": (before: CatalogSnapshot, after: CatalogSnapshot, ev: CatalogEvent) => boolean;

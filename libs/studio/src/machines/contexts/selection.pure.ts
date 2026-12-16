@@ -185,14 +185,6 @@ function buildPickHandlers<TEmptyRet>(
       data.entityId = null;
       return toEmpty(next);
     },
-    entityHovered(
-      _st: unknown,
-      ev: { readonly entityId: string | null },
-      data: SelectionPickData,
-      kernels: { readonly designerCoreKernel: DesignerCoreSelectionKernel },
-    ) {
-      runCore(data, kernels, { type: 'entityHovered', entityId: ev.entityId });
-    },
     scopePushed<TSelRet>(
       _st: unknown,
       ev: {
@@ -224,39 +216,6 @@ function buildPickHandlers<TEmptyRet>(
         scope: ev.scope,
       });
       return pickResult(has, next);
-    },
-    componentScopeViewModeChanged(
-      _st: unknown,
-      ev: { readonly viewMode: 'context' | 'isolated' },
-      data: SelectionPickData,
-      kernels: { readonly designerCoreKernel: DesignerCoreSelectionKernel },
-    ) {
-      runCore(data, kernels, { type: 'componentScopeViewModeChanged', viewMode: ev.viewMode });
-    },
-    componentVariantToggled(
-      _st: unknown,
-      ev: {
-        readonly name: string;
-        readonly exclusiveGroupStates: ReadonlyArray<string> | null;
-        readonly stack: boolean;
-      },
-      data: SelectionPickData,
-      kernels: { readonly designerCoreKernel: DesignerCoreSelectionKernel },
-    ) {
-      runCore(data, kernels, {
-        type: 'componentVariantToggled',
-        name: ev.name,
-        exclusiveGroupStates: ev.exclusiveGroupStates ?? undefined,
-        stack: ev.stack,
-      });
-    },
-    componentVariantsReset(
-      _st: unknown,
-      _ev: unknown,
-      data: SelectionPickData,
-      kernels: { readonly designerCoreKernel: DesignerCoreSelectionKernel },
-    ) {
-      runCore(data, kernels, { type: 'componentVariantsReset' });
     },
     scopePopped<TSelRet>(
       _st: unknown,
@@ -474,9 +433,6 @@ function buildPickHandlers<TEmptyRet>(
       const has = runCore(data, kernels, { type: 'draftPinDismissed' });
       return pickResult(has, next);
     },
-    pinClosed(_st: unknown, _ev: unknown, data: SelectionPickData) {
-      data.pinId = null;
-    },
     componentLiveInstanceClicked<TSelRet>(
       _st: unknown,
       ev: { readonly entityId: string | null },
@@ -522,6 +478,25 @@ export const selectionPure = defineSelectionPure<{
   readonly designerCoreKernel: DesignerCoreSelectionKernel;
 }>({
   pick: {
+    root: {
+      entityHovered(_st, ev, data, kernels) {
+        runCore(data, kernels, { type: 'entityHovered', entityId: ev.entityId });
+      },
+      componentScopeViewModeChanged(_st, ev, data, kernels) {
+        runCore(data, kernels, { type: 'componentScopeViewModeChanged', viewMode: ev.viewMode });
+      },
+      componentVariantToggled(_st, ev, data, kernels) {
+        runCore(data, kernels, {
+          type: 'componentVariantToggled',
+          name: ev.name,
+          exclusiveGroupStates: ev.exclusiveGroupStates ?? undefined,
+          stack: ev.stack,
+        });
+      },
+      componentVariantsReset(_st, _ev, data, kernels) {
+        runCore(data, kernels, { type: 'componentVariantsReset' });
+      },
+    },
     empty: buildPickHandlers((next) => next.stay!()),
     selected: buildPickHandlers((next) => next.empty!()),
     properties: {
@@ -539,28 +514,6 @@ export const selectionPure = defineSelectionPure<{
     },
   },
   marquee: {
-    idle: {
-      marqueeStarted(_st, _ev, next) {
-        return next.dragging();
-      },
-    },
-    dragging: {
-      marqueeCommitted(_st, _ev, next) {
-        return next.idle();
-      },
-      marqueeCancelled(_st, _ev, next) {
-        return next.idle();
-      },
-      selectionReset(_st, _ev, next) {
-        return next.idle();
-      },
-      activePathReset(_st, _ev, next) {
-        return next.idle();
-      },
-      unwindRequested(_st, _ev, next) {
-        return next.idle();
-      },
-    },
     properties: {
       'marqueeCancelled and marqueeCommitted always return marquee to idle'(
         _before,
@@ -575,29 +528,6 @@ export const selectionPure = defineSelectionPure<{
     },
   },
   pinDraft: {
-    idle: {
-      pinDraftStarted(_st, _ev, next) {
-        return next.drafting();
-      },
-    },
-    drafting: {
-      pinDraftStarted() {},
-      pinDraftDismissed(_st, _ev, next) {
-        return next.idle();
-      },
-      pinSelected(_st, _ev, next) {
-        return next.idle();
-      },
-      selectionReset(_st, _ev, next) {
-        return next.idle();
-      },
-      activePathReset(_st, _ev, next) {
-        return next.idle();
-      },
-      unwindRequested(_st, _ev, next) {
-        return next.idle();
-      },
-    },
     properties: {
       'pinDraftDismissed always returns pinDraft to idle and clears draft'(
         _before,

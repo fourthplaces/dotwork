@@ -17,85 +17,32 @@ function resetRunFields(data: EmbedSessionSessionData): void {
   data.error = null;
 }
 
-function routeStart<
-  TNext extends {
-    readonly launcher: () => unknown;
-    readonly opening: () => unknown;
+function routeRetry<TOpen, TPoll>(
+  next: {
+    readonly opening: () => TOpen;
     readonly polling: (fields: {
       readonly sessionId: string;
       readonly endpoint: string;
       readonly sourcePath: string;
-    }) => unknown;
+    }) => TPoll;
   },
->(
-  ev: {
-    readonly server: string;
-    readonly openPath: string | null;
-    readonly sessionId: string | null;
-    readonly surface: string;
-  },
-  next: TNext,
-  data: EmbedSessionSessionData,
-): ReturnType<TNext['launcher']> | ReturnType<TNext['opening']> | ReturnType<TNext['polling']> {
-  data.server = ev.server;
-  data.openPath = ev.openPath;
-  data.requestedSessionId = ev.sessionId;
-  data.surface = ev.surface;
-  resetRunFields(data);
-  if (ev.openPath) {
-    return next.opening() as ReturnType<TNext['opening']>;
-  }
-  if (ev.sessionId) {
-    return next.polling({
-      sessionId: ev.sessionId,
-      endpoint: buildEndpoint(ev.server, ev.sessionId),
-      sourcePath: ev.sessionId,
-    }) as ReturnType<TNext['polling']>;
-  }
-  return next.launcher() as ReturnType<TNext['launcher']>;
-}
-
-function routeRetry<
-  TNext extends {
-    readonly opening: () => unknown;
-    readonly polling: (fields: {
-      readonly sessionId: string;
-      readonly endpoint: string;
-      readonly sourcePath: string;
-    }) => unknown;
-  },
->(
-  next: TNext,
   data: EmbedSessionSessionData,
   fallbackSessionId: string,
   fallbackSourcePath: string,
-): ReturnType<TNext['opening']> | ReturnType<TNext['polling']> {
+): TOpen | TPoll {
   resetRunFields(data);
   if (data.openPath) {
-    return next.opening() as ReturnType<TNext['opening']>;
+    return next.opening();
   }
   const sid = data.requestedSessionId ?? fallbackSessionId;
   return next.polling({
     sessionId: sid,
     endpoint: buildEndpoint(data.server, sid),
     sourcePath: data.openPath ?? fallbackSourcePath,
-  }) as ReturnType<TNext['polling']>;
+  });
 }
 
-function finishLoadPlugins<
-  TNext extends {
-    readonly 'ready.settling': (fields: {
-      readonly sessionId: string;
-      readonly endpoint: string;
-      readonly sourcePath: string;
-    }) => unknown;
-    readonly 'ready.active': (fields: {
-      readonly sessionId: string;
-      readonly endpoint: string;
-      readonly sourcePath: string;
-    }) => unknown;
-  },
->(
+function finishLoadPlugins<TSettling, TActive>(
   s: {
     readonly sessionId: string;
     readonly endpoint: string;
@@ -103,9 +50,20 @@ function finishLoadPlugins<
     readonly sourcePath: string;
   },
   plugins: readonly RenderEnginePlugin[],
-  next: TNext,
+  next: {
+    readonly 'ready.settling': (fields: {
+      readonly sessionId: string;
+      readonly endpoint: string;
+      readonly sourcePath: string;
+    }) => TSettling;
+    readonly 'ready.active': (fields: {
+      readonly sessionId: string;
+      readonly endpoint: string;
+      readonly sourcePath: string;
+    }) => TActive;
+  },
   data: EmbedSessionSessionData,
-): ReturnType<TNext['ready.settling']> | ReturnType<TNext['ready.active']> {
+): TSettling | TActive {
   data.resolved = {
     sessionId: s.sessionId,
     endpoint: s.endpoint,
@@ -121,13 +79,13 @@ function finishLoadPlugins<
       sessionId: s.sessionId,
       endpoint: s.endpoint,
       sourcePath: s.sourcePath,
-    }) as ReturnType<TNext['ready.settling']>;
+    });
   }
   return next['ready.active']({
     sessionId: s.sessionId,
     endpoint: s.endpoint,
     sourcePath: s.sourcePath,
-  }) as ReturnType<TNext['ready.active']>;
+  });
 }
 
 function phaseForState(state: EmbedSessionSessionState['state']): EmbedView['phase'] {
@@ -141,175 +99,137 @@ function phaseForState(state: EmbedSessionSessionState['state']): EmbedView['pha
 export const embedSessionPure = defineEmbedSessionPure({
   session: {
     root: {
-    hostFocusReceived(_s, ev, data) {
-      data.pendingFocusUri = ev.uri;
+      started(_s, ev, next, data) {
+        data.server = ev.server;
+        data.openPath = ev.openPath;
+        data.requestedSessionId = ev.sessionId;
+        data.surface = ev.surface;
+        resetRunFields(data);
+        if (ev.openPath) {
+          return next.opening();
+        }
+        if (ev.sessionId) {
+          return next.polling({
+            sessionId: ev.sessionId,
+            endpoint: buildEndpoint(ev.server, ev.sessionId),
+            sourcePath: ev.sessionId,
+          });
+        }
+        return next.launcher();
+      },
+      'flushHostHandoff.ok'(s, _ev, data) {
+        if (s.state === 'ready.active') {
+          data.pendingFocusUri = null;
+          data.pendingFollowPrincipalId = null;
+          data.hasPendingFollow = false;
+        }
+      },
+      'flushHostHandoff.fail'(s, _ev, data) {
+        if (s.state === 'ready.active') {
+          data.pendingFocusUri = null;
+          data.pendingFollowPrincipalId = null;
+          data.hasPendingFollow = false;
+        }
+      },
     },
-    hostFollowReceived(_s, ev, data) {
-      data.pendingFollowPrincipalId = ev.targetPrincipalId;
-      data.hasPendingFollow = true;
-    },
-    'flushHostHandoff.ok'(s, _ev, data) {
-      if (s.state === 'ready.active') {
-        data.pendingFocusUri = null;
-        data.pendingFollowPrincipalId = null;
-        data.hasPendingFollow = false;
-      }
-    },
-    'flushHostHandoff.fail'(s, _ev, data) {
-      if (s.state === 'ready.active') {
-        data.pendingFocusUri = null;
-        data.pendingFollowPrincipalId = null;
-        data.hasPendingFollow = false;
-      }
-    },
-  },
 
-  idle: {
-    started(_s, ev, next, data) {
-      return routeStart(ev, next, data);
-    },
-  },
-
-  launcher: {
-    started(_s, ev, next, data) {
-      return routeStart(ev, next, data);
-    },
-    'listSessions.ok'(_s, ev, data) {
-      data.sessions = ev.sessions;
-    },
-    'listSessions.fail'() {},
-  },
-
-  opening: {
-    'after:30s'(_s, _ev, next, data) {
-      data.resolved = null;
-      data.waitingMessage = null;
-      data.error = 'Timed out opening Dotwork session.';
-      return next.failed();
-    },
-    started(_s, ev, next, data) {
-      return routeStart(ev, next, data);
-    },
-    'openSession.ok'(_s, ev, next) {
-      if (ev.snapshot) {
-        return next.loadingPlugins({
+    opening: {
+      'openSession.ok'(_s, ev, next) {
+        if (ev.snapshot) {
+          return next.loadingPlugins({
+            sessionId: ev.sessionId,
+            endpoint: ev.endpoint,
+            snapshot: ev.snapshot,
+            sourcePath: ev.sourcePath,
+          });
+        }
+        return next.polling({
           sessionId: ev.sessionId,
           endpoint: ev.endpoint,
-          snapshot: ev.snapshot,
           sourcePath: ev.sourcePath,
         });
-      }
-      return next.polling({
-        sessionId: ev.sessionId,
-        endpoint: ev.endpoint,
-        sourcePath: ev.sourcePath,
-      });
-    },
-    'openSession.fail'(_s, ev, next, data) {
-      data.resolved = null;
-      data.waitingMessage = null;
-      data.error = ev.msg || 'Failed to open Dotwork session';
-      return next.failed();
-    },
-  },
-
-  polling: {
-    started(_s, ev, next, data) {
-      return routeStart(ev, next, data);
-    },
-  },
-
-  'polling.fetching': {
-    'after:30s'(_s, _ev, next, data) {
-      data.resolved = null;
-      data.waitingMessage = null;
-      data.error = 'Timed out loading Dotwork session.';
-      return next.failed();
-    },
-    'fetchSession.ok'(s, ev, next, data) {
-      if (ev.found && ev.snapshot) {
+      },
+      'openSession.fail'(_s, ev, next, data) {
+        data.resolved = null;
         data.waitingMessage = null;
-        const sid = ev.sessionId || s.sessionId;
-        return next.loadingPlugins({
-          sessionId: sid,
-          endpoint: buildEndpoint(data.server, sid),
-          snapshot: ev.snapshot,
+        data.error = ev.msg || 'Failed to open Dotwork session';
+        return next.failed();
+      },
+    },
+
+    'polling.fetching': {
+      'fetchSession.ok'(s, ev, next, data) {
+        if (ev.found && ev.snapshot) {
+          data.waitingMessage = null;
+          const sid = ev.sessionId || s.sessionId;
+          return next.loadingPlugins({
+            sessionId: sid,
+            endpoint: buildEndpoint(data.server, sid),
+            snapshot: ev.snapshot,
+            sourcePath: s.sourcePath,
+          });
+        }
+        data.waitingMessage = `Waiting for session “${s.sessionId}” to open…`;
+        return next['polling.backoff']();
+      },
+      'fetchSession.fail'(_s, ev, next, data) {
+        data.resolved = null;
+        data.waitingMessage = null;
+        data.error = ev.msg || 'Failed to load Dotwork session';
+        return next.failed();
+      },
+    },
+
+    loadingPlugins: {
+      'after:30s'(s, _ev, next, data) {
+        data.resolved = {
+          sessionId: s.sessionId,
+          endpoint: s.endpoint,
+          snapshot: s.snapshot,
+          sourcePath: s.sourcePath,
+          customPlugins: [],
+        };
+        data.waitingMessage = null;
+        data.error = null;
+        return next['ready.active']({
+          sessionId: s.sessionId,
+          endpoint: s.endpoint,
           sourcePath: s.sourcePath,
         });
-      }
-      data.waitingMessage = `Waiting for session “${s.sessionId}” to open…`;
-      return next['polling.backoff']();
+      },
+      retryRequested(s, _ev, next, data) {
+        return routeRetry(next, data, s.sessionId, s.sourcePath);
+      },
+      'loadPlugins.ok'(s, ev, next, data) {
+        return finishLoadPlugins(s, ev.plugins, next, data);
+      },
+      'loadPlugins.fail'(s, _ev, next, data) {
+        return finishLoadPlugins(s, [], next, data);
+      },
     },
-    'fetchSession.fail'(_s, ev, next, data) {
-      data.resolved = null;
-      data.waitingMessage = null;
-      data.error = ev.msg || 'Failed to load Dotwork session';
-      return next.failed();
-    },
-  },
 
-  loadingPlugins: {
-    'after:30s'(s, _ev, next, data) {
-      data.resolved = {
-        sessionId: s.sessionId,
-        endpoint: s.endpoint,
-        snapshot: s.snapshot,
-        sourcePath: s.sourcePath,
-        customPlugins: [],
-      };
-      data.waitingMessage = null;
-      data.error = null;
-      return next['ready.active']({
-        sessionId: s.sessionId,
-        endpoint: s.endpoint,
-        sourcePath: s.sourcePath,
-      });
+    ready: {
+      retryRequested(s, _ev, next, data) {
+        return routeRetry(next, data, s.sessionId, s.sourcePath);
+      },
     },
-    started(_s, ev, next, data) {
-      return routeStart(ev, next, data);
-    },
-    retryRequested(s, _ev, next, data) {
-      return routeRetry(next, data, s.sessionId, s.sourcePath);
-    },
-    'loadPlugins.ok'(s, ev, next, data) {
-      return finishLoadPlugins(s, ev.plugins, next, data);
-    },
-    'loadPlugins.fail'(s, _ev, next, data) {
-      return finishLoadPlugins(s, [], next, data);
-    },
-  },
 
-  ready: {
-    started(_s, ev, next, data) {
-      return routeStart(ev, next, data);
+    failed: {
+      retryRequested(_s, _ev, next, data) {
+        resetRunFields(data);
+        if (data.openPath) {
+          return next.opening();
+        }
+        if (data.requestedSessionId) {
+          return next.polling({
+            sessionId: data.requestedSessionId,
+            endpoint: buildEndpoint(data.server, data.requestedSessionId),
+            sourcePath: data.requestedSessionId,
+          });
+        }
+        return next.launcher();
+      },
     },
-    retryRequested(s, _ev, next, data) {
-      return routeRetry(next, data, s.sessionId, s.sourcePath);
-    },
-    engineSelected(_s, ev, data) {
-      data.engineOverride = ev.targetId;
-    },
-  },
-
-  failed: {
-    started(_s, ev, next, data) {
-      return routeStart(ev, next, data);
-    },
-    retryRequested(_s, _ev, next, data) {
-      resetRunFields(data);
-      if (data.openPath) {
-        return next.opening();
-      }
-      if (data.requestedSessionId) {
-        return next.polling({
-          sessionId: data.requestedSessionId,
-          endpoint: buildEndpoint(data.server, data.requestedSessionId),
-          sourcePath: data.requestedSessionId,
-        });
-      }
-      return next.launcher();
-    },
-  },
 
   properties: {
     'ready always holds a resolved session and error phase always carries an error message'(

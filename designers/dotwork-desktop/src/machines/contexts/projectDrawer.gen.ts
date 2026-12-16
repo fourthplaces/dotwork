@@ -218,16 +218,15 @@ export const ProjectDrawerSpec: RuntimeSpec = {
         lastError: null,
       }),
       rootTransitions: [
-        { events: ['sectionSelected'], targets: [], emitPubs: [] },
+        { events: ['sectionSelected'], targets: [], emitPubs: [], set: [{ field: 'section', target: 'data', kind: 'ev', source: 'section' }] },
         { events: ['pcFileSelected'], targets: [], emitPubs: [] },
         { events: ['pcDraftEdited'], targets: [], emitPubs: [] },
-        { events: ['noteEdited'], targets: [], emitPubs: [] },
+        { events: ['noteEdited'], targets: [], emitPubs: [], set: [{ field: 'noteText', target: 'data', kind: 'ev', source: 'text' }] },
         { events: ['htmlVariantToggled'], targets: [], emitPubs: [] },
         { events: ['htmlSurfaceChanged'], targets: [], emitPubs: [] },
         { events: ['htmlStage.compiled'], targets: [], emitPubs: [] },
-        { events: ['htmlStage.rectsUpdated'], targets: [], emitPubs: [] },
-        { events: ['syncHtmlVariants.ok'], targets: [], emitPubs: [] },
-        { events: ['syncHtmlVariants.fail'], targets: [], emitPubs: [] },
+        { events: ['htmlStage.rectsUpdated'], targets: [], emitPubs: [], set: [{ field: 'htmlRects', target: 'data', kind: 'ev', source: 'rects' }] },
+        { events: ['syncHtmlVariants.ok', 'syncHtmlVariants.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
       ],
       states: {
         'idle': {
@@ -242,8 +241,7 @@ export const ProjectDrawerSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['booted'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['refreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['booted', 'refreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
             { events: ['pcSaveRequested'], targets: ['saving', 'stay'], emitPubs: [] },
             { events: ['mutationRequested'], targets: ['mutating', 'stay'], emitPubs: [] },
           ],
@@ -260,12 +258,11 @@ export const ProjectDrawerSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['ready'], autoBind: { target: 'ready', args: [] } }],
           transitions: [
-            { events: ['booted'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['refreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['booted', 'refreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
             { events: ['pcSaveRequested'], targets: ['saving', 'stay'], emitPubs: [] },
             { events: ['mutationRequested'], targets: ['mutating', 'stay'], emitPubs: [] },
             { events: ['loadAll.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
-            { events: ['loadAll.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
+            { events: ['loadAll.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] }, set: [{ field: 'pendingRefresh', target: 'data', kind: 'lit', value: () => (false) }, { field: 'lastError', target: 'data', kind: 'ev', source: 'msg' }] },
           ],
         },
         'ready': {
@@ -280,8 +277,7 @@ export const ProjectDrawerSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['booted'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['refreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['booted', 'refreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
             { events: ['pcSaveRequested'], targets: ['saving', 'stay'], emitPubs: [] },
             { events: ['mutationRequested'], targets: ['mutating', 'stay'], emitPubs: [] },
           ],
@@ -298,7 +294,7 @@ export const ProjectDrawerSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['ready'], autoBind: { target: 'ready', args: [] } }],
           transitions: [
-            { events: ['refreshRequested'], targets: [], emitPubs: [] },
+            { events: ['refreshRequested'], targets: [], emitPubs: [], set: [{ field: 'pendingRefresh', target: 'data', kind: 'lit', value: () => (true) }] },
             { events: ['savePc.ok'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
             { events: ['savePc.fail'], targets: ['loading', 'ready'], emitPubs: [] },
           ],
@@ -315,7 +311,7 @@ export const ProjectDrawerSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['ready'], autoBind: { target: 'ready', args: [] } }],
           transitions: [
-            { events: ['refreshRequested'], targets: [], emitPubs: [] },
+            { events: ['refreshRequested'], targets: [], emitPubs: [], set: [{ field: 'pendingRefresh', target: 'data', kind: 'lit', value: () => (true) }] },
             { events: ['runMutation.ok'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
             { events: ['runMutation.fail'], targets: ['loading', 'ready'], emitPubs: [] },
           ],
@@ -367,16 +363,16 @@ export const ProjectDrawerSpec: RuntimeSpec = {
 export interface ProjectDrawerPureContract {
   readonly drawer: {
     readonly root: {
-      readonly 'sectionSelected': (state: ProjectDrawerDrawerState, ev: { readonly type: 'sectionSelected'; readonly $id: string; readonly $at: number; readonly section: 'sources' | 'pc' | 'log' }, data: ProjectDrawerDrawerData) => void;
+      readonly 'sectionSelected'?: (state: ProjectDrawerDrawerState, ev: { readonly type: 'sectionSelected'; readonly $id: string; readonly $at: number; readonly section: 'sources' | 'pc' | 'log' }, data: ProjectDrawerDrawerData) => void;
       readonly 'pcFileSelected': (state: ProjectDrawerDrawerState, ev: { readonly type: 'pcFileSelected'; readonly $id: string; readonly $at: number; readonly path: string }, data: ProjectDrawerDrawerData) => void;
       readonly 'pcDraftEdited': (state: ProjectDrawerDrawerState, ev: { readonly type: 'pcDraftEdited'; readonly $id: string; readonly $at: number; readonly draft: string }, data: ProjectDrawerDrawerData) => void;
-      readonly 'noteEdited': (state: ProjectDrawerDrawerState, ev: { readonly type: 'noteEdited'; readonly $id: string; readonly $at: number; readonly text: string }, data: ProjectDrawerDrawerData) => void;
+      readonly 'noteEdited'?: (state: ProjectDrawerDrawerState, ev: { readonly type: 'noteEdited'; readonly $id: string; readonly $at: number; readonly text: string }, data: ProjectDrawerDrawerData) => void;
       readonly 'htmlVariantToggled': (state: ProjectDrawerDrawerState, ev: { readonly type: 'htmlVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string }, data: ProjectDrawerDrawerData) => void;
       readonly 'htmlSurfaceChanged': (state: ProjectDrawerDrawerState, ev: { readonly type: 'htmlSurfaceChanged'; readonly $id: string; readonly $at: number; readonly mounted: boolean }, data: ProjectDrawerDrawerData) => void;
       readonly 'htmlStage.compiled': (state: ProjectDrawerDrawerState, ev: { readonly type: 'htmlStage.compiled'; readonly $id: string; readonly $at: number; readonly key: string; readonly variantNames: ReadonlyArray<string>; readonly diagnostics: (ReadonlyArray<PcDiagnostic> | null) }, data: ProjectDrawerDrawerData) => void;
-      readonly 'htmlStage.rectsUpdated': (state: ProjectDrawerDrawerState, ev: { readonly type: 'htmlStage.rectsUpdated'; readonly $id: string; readonly $at: number; readonly key: string; readonly rects: Readonly<Record<string, NodeRect>> }, data: ProjectDrawerDrawerData) => void;
-      readonly 'syncHtmlVariants.ok': (state: ProjectDrawerDrawerState, ev: { readonly type: 'syncHtmlVariants.ok'; readonly $id: string; readonly $at: number }, data: ProjectDrawerDrawerData) => void;
-      readonly 'syncHtmlVariants.fail': (state: ProjectDrawerDrawerState, ev: { readonly type: 'syncHtmlVariants.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: ProjectDrawerDrawerData) => void;
+      readonly 'htmlStage.rectsUpdated'?: (state: ProjectDrawerDrawerState, ev: { readonly type: 'htmlStage.rectsUpdated'; readonly $id: string; readonly $at: number; readonly key: string; readonly rects: Readonly<Record<string, NodeRect>> }, data: ProjectDrawerDrawerData) => void;
+      readonly 'syncHtmlVariants.ok'?: (state: ProjectDrawerDrawerState, ev: { readonly type: 'syncHtmlVariants.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => ProjectDrawerStay }, data: ProjectDrawerDrawerData) => ProjectDrawerStay;
+      readonly 'syncHtmlVariants.fail'?: (state: ProjectDrawerDrawerState, ev: { readonly type: 'syncHtmlVariants.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly stay: () => ProjectDrawerStay }, data: ProjectDrawerDrawerData) => ProjectDrawerStay;
     };
     readonly 'idle': {
       readonly 'booted'?: (state: ProjectDrawerDrawerIdleState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading;
@@ -401,13 +397,13 @@ export interface ProjectDrawerPureContract {
     };
     readonly 'saving': {
       readonly 'after:30s'?: (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly ready: (fields?: Record<string, never>) => ProjectDrawerDrawerGoReady }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoReady;
-      readonly 'refreshRequested': (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'refreshRequested'; readonly $id: string; readonly $at: number }, data: ProjectDrawerDrawerData) => void;
+      readonly 'refreshRequested'?: (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'refreshRequested'; readonly $id: string; readonly $at: number }, data: ProjectDrawerDrawerData) => void;
       readonly 'savePc.ok'?: (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'savePc.ok'; readonly $id: string; readonly $at: number; readonly diagnostics: ReadonlyArray<PcDiagnostic>; readonly patchesApplied: number }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading;
       readonly 'savePc.fail': (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'savePc.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading; readonly ready: (fields?: Record<string, never>) => ProjectDrawerDrawerGoReady }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading | ProjectDrawerDrawerGoReady;
     };
     readonly 'mutating': {
       readonly 'after:30s'?: (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly ready: (fields?: Record<string, never>) => ProjectDrawerDrawerGoReady }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoReady;
-      readonly 'refreshRequested': (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'refreshRequested'; readonly $id: string; readonly $at: number }, data: ProjectDrawerDrawerData) => void;
+      readonly 'refreshRequested'?: (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'refreshRequested'; readonly $id: string; readonly $at: number }, data: ProjectDrawerDrawerData) => void;
       readonly 'runMutation.ok'?: (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'runMutation.ok'; readonly $id: string; readonly $at: number; readonly clearedNote: boolean; readonly createdPath: (string | null); readonly createdContent: (string | null); readonly createdDiagnostics: (ReadonlyArray<PcDiagnostic> | null) }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading;
       readonly 'runMutation.fail': (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'runMutation.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading; readonly ready: (fields?: Record<string, never>) => ProjectDrawerDrawerGoReady }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading | ProjectDrawerDrawerGoReady;
     };

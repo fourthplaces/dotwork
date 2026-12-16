@@ -82,51 +82,45 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
       pendingBootDeepLink: string? = null
     }
 
-    on navFilterSelected
-    on searchChanged
+    on navFilterSelected set { navFilter: ev.filter }
+    on searchChanged set { search: ev.query }
     on dragStateChanged
     on nativeEvents.nativeDragHover
-    on nativeEvents.nativeFilesDropped
+    on nativeEvents.nativeFilesDropped set { draggingOverGallery: false, draggingOverBlank: false }
     on archiveProjectRequested
     on restoreProjectRequested
     on deleteProjectPermanentRequested
     on emptyArchiveRequested
     on revealInFinderRequested
-    on runGalleryAction.ok -> loading
-    on runGalleryAction.fail
+    on galleryRefreshRequested | nativeEvents.windowFocused -> loading
+    on runGalleryAction.ok -> loading set { pendingAction: null }
+    on runGalleryAction.fail set { pendingAction: null }
 
     states initial idle {
       idle {
         on booted -> loading
-        on galleryRefreshRequested -> loading
-        on nativeEvents.windowFocused -> loading
         on loadGallery.ok -> ready
         on loadGallery.fail -> ready
       }
 
       loading {
         after 30s -> ready
-        on booted
-        on galleryRefreshRequested -> loading
-        on nativeEvents.windowFocused -> loading
+        on booted -> stay
         on loadGallery.ok -> ready
         on loadGallery.fail -> ready
       }
 
       ready {
-        on galleryRefreshRequested -> loading
-        on nativeEvents.windowFocused -> loading
         on openProject.ok -> loading | stay
-        on closeTab.ok -> loading
+        on closeTab.ok | syncSessionMutation.ok | tabStyleApplied | desktopMedia/galleryChanged | desktopMedia/tabReady | desktopMedia/tabSynthesized | desktopMedia/tabBlankFallback -> loading
         on saveTab.ok -> loading | stay
-        on syncSessionMutation.ok -> loading
-        on tabStyleApplied -> loading
-        on desktopMedia/galleryChanged -> loading
-        on desktopMedia/tabReady -> loading
-        on desktopMedia/tabSynthesized -> loading
-        on desktopMedia/tabBlankFallback -> loading
-        on loadGallery.ok
-        on loadGallery.fail
+        on loadGallery.ok set {
+          info: ev.info,
+          projects: ev.projects,
+          pendingBootOpenPath: null,
+          pendingBootDeepLink: null,
+        }
+        on loadGallery.fail -> stay
       }
     }
 
@@ -176,24 +170,17 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
     on tabRightTabChanged
     on tabReloadRequested
     on tabStyleApplied -> viewingTab | stay
-    on tabSaveRequested
+    on tabSaveRequested | saveTab.fail | tabTargetSwitchRequested | switchTabTarget.fail | sessionMutated | syncSessionMutation.fail | executeStudioCommand.ok | executeStudioCommand.fail | tabCloseRequested | closeTab.fail -> stay
     on saveTab.ok
-    on saveTab.fail
-    on tabTargetSwitchRequested
     on switchTabTarget.ok
-    on switchTabTarget.fail
-    on sessionMutated
     on syncSessionMutation.ok
-    on syncSessionMutation.fail
-    on executeStudioCommand.ok
-    on executeStudioCommand.fail
     on desktopMedia/tabReady -> viewingTab
     on desktopMedia/tabBlankFallback -> viewingTab | stay
     on desktopMedia/tabSynthesized
     on desktopMedia/drawerRefreshed
     on launchInitial.ok -> viewingTab | stay
     on openProject.ok -> viewingTab | stay
-    on openProject.fail
+    on openProject.fail set { pendingOpen: null }
     on projectOpenRequested -> viewingTab | stay
     on openFromDiskRequested
     on importDotworkRequested
@@ -202,9 +189,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
     on nativeEvents.openFileReceived
     on nativeEvents.deepLinkReceived -> viewingTab | stay
     on nativeEvents.nativeFilesDropped -> viewingTab | stay
-    on tabCloseRequested
     on closeTab.ok -> home | viewingTab
-    on closeTab.fail
     on runGalleryAction.ok -> home | viewingTab
     on nativeEvents.menuAction -> home | stay
 
@@ -216,7 +201,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
       viewingTab(sessionId: string) {
         on tabSelected -> home | viewingTab | stay
         on loadCustomPlugins.ok
-        on loadCustomPlugins.fail
+        on loadCustomPlugins.fail -> stay
       }
     }
 
@@ -252,28 +237,12 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
     }
 
     on exportFormUpdated
-    on errorReported
-    on desktopMedia/errorEmitted
-    on desktopMedia/errorCleared
-    on booted
-    on projectOpenRequested
-    on openFromDiskRequested
-    on importDotworkRequested
-    on projectCreateRequested
-    on droppedDotworkReceived
-    on tabTargetSwitchRequested
-    on exportRunRequested -> none | stay
-    on emptyArchiveRequested
-    on loadGallery.fail
-    on openProject.fail
-    on launchInitial.fail
-    on saveTab.fail
-    on switchTabTarget.fail
-    on syncSessionMutation.fail
-    on runGalleryAction.fail
+    on errorReported set { error: ev.text }
+    on desktopMedia/errorEmitted | loadGallery.fail | openProject.fail | launchInitial.fail | saveTab.fail | switchTabTarget.fail | syncSessionMutation.fail | runGalleryAction.fail | startExport.fail | saveDotworkBundle.fail set { error: ev.msg }
+    on desktopMedia/errorCleared | booted | projectOpenRequested | openFromDiskRequested | importDotworkRequested | projectCreateRequested | droppedDotworkReceived | tabTargetSwitchRequested | emptyArchiveRequested set { error: null }
+    on exportRunRequested -> stay set { error: null }
+    on contextMenuOpened -> contextMenu
     on startExport.ok -> none | stay
-    on startExport.fail
-    on saveDotworkBundle.fail
     on tabStyleApplied -> none | stay
     on closeTab.ok -> none | stay
     on tabSelected -> none | stay
@@ -281,35 +250,27 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
 
     states initial none {
       none {
-        on contextMenuOpened -> contextMenu
         on contextMenuClosed -> stay
         on projectDrawerToggled -> drawer | stay
         on exportPopoverToggled -> exportPopover | stay
       }
 
       drawer {
-        on contextMenuOpened -> contextMenu
         on contextMenuClosed -> stay
         on projectDrawerToggled -> none | stay
         on exportPopoverToggled -> exportPopover | stay
       }
 
       exportPopover {
-        on contextMenuOpened -> contextMenu
         on contextMenuClosed -> stay
         on projectDrawerToggled -> drawer | stay
         on exportPopoverToggled -> none | stay
       }
 
       contextMenu(menu: ContextMenuState) {
-        on contextMenuOpened -> contextMenu
-        on contextMenuClosed -> none
+        on contextMenuClosed | archiveProjectRequested | restoreProjectRequested | deleteProjectPermanentRequested | emptyArchiveRequested -> none
         on projectDrawerToggled -> drawer | stay
         on exportPopoverToggled -> exportPopover | stay
-        on archiveProjectRequested -> none
-        on restoreProjectRequested -> none
-        on deleteProjectPermanentRequested -> none
-        on emptyArchiveRequested -> none
       }
     }
 
@@ -317,49 +278,38 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
   }
 
   machine notice {
+    on noticeReported -> showing(text)
+    on desktopMedia/noticeEmitted | desktopMedia/tabSynthesized -> showing set { text: ev.notice }
+    on saveTab.ok -> showing | stay
+    on openProject.ok -> showing | stay
+    on runGalleryAction.ok -> showing | stay
+    on saveDotworkBundle.ok -> showing | stay
+
     states initial idle {
-      idle {
-        on noticeReported -> showing(text)
-        on desktopMedia/noticeEmitted -> showing
-        on saveTab.ok -> showing | stay
-        on openProject.ok -> showing | stay
-        on runGalleryAction.ok -> showing | stay
-        on saveDotworkBundle.ok -> showing | stay
-        on desktopMedia/tabSynthesized -> showing
-      }
+      idle {}
 
       showing(text: string = "") {
         after 2800ms -> idle
-        on noticeReported -> showing(text)
-        on desktopMedia/noticeEmitted -> showing
-        on saveTab.ok -> showing | stay
-        on openProject.ok -> showing | stay
-        on runGalleryAction.ok -> showing | stay
-        on saveDotworkBundle.ok -> showing | stay
-        on desktopMedia/tabSynthesized -> showing
       }
     }
   }
 
   machine exportJob {
+    on exportProgressReported -> running | finished
+    on startExport.ok -> running | stay
+
     states initial idle {
       idle {
-        on exportProgressReported -> running | finished
-        on startExport.ok -> running | stay
         on exportJobDismissed -> stay
       }
 
       running(exportId: string, job: StudioExportProgress) {
         after 120s -> idle
-        on exportProgressReported -> running | finished
-        on startExport.ok -> running | stay
         on exportJobDismissed -> idle
       }
 
       finished(exportId: string, job: StudioExportProgress) {
         after 7s -> idle
-        on exportProgressReported -> running | finished
-        on startExport.ok -> running | stay
         on exportJobDismissed -> idle
       }
     }

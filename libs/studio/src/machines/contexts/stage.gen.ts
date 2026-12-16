@@ -783,25 +783,24 @@ export const StageSpec: RuntimeSpec = {
             { events: ['renderBoardSeeded'], targets: [], emitPubs: [] },
             { events: ['storeHydrated'], targets: [], emitPubs: [] },
             { events: ['projectOpened'], targets: [], emitPubs: [] },
-            { events: ['homePressed'], targets: [], emitPubs: [] },
+            { events: ['homePressed'], targets: [], emitPubs: [], set: [{ field: 'loading', target: 'data', kind: 'lit', value: () => (false) }, { field: 'progressText', target: 'data', kind: 'lit', value: () => ("") }, { field: 'progressDetail', target: 'data', kind: 'lit', value: () => ("") }, { field: 'progressValue', target: 'data', kind: 'lit', value: () => (null) }, { field: 'loadedBranchKey', target: 'data', kind: 'lit', value: () => (null) }, { field: 'dotCount', target: 'data', kind: 'lit', value: () => (0) }, { field: 'fps', target: 'data', kind: 'lit', value: () => (0) }, { field: 'playtest', target: 'data', kind: 'lit', value: () => (null) }, { field: 'timelinePlaying', target: 'data', kind: 'lit', value: () => (false) }, { field: 'timelineTimeSeconds', target: 'data', kind: 'lit', value: () => (null) }, { field: 'activeDockLens', target: 'data', kind: 'lit', value: () => (null) }, { field: 'selectedTimelineItem', target: 'data', kind: 'lit', value: () => (null) }, { field: 'renderInspectorSections', target: 'data', kind: 'lit', value: () => ([]) }, { field: 'runtimeLayers', target: 'data', kind: 'lit', value: () => ([]) }, { field: 'lastCueFlash', target: 'data', kind: 'lit', value: () => (null) }, { field: 'morphAlpha', target: 'data', kind: 'lit', value: () => (0) }, { field: 'hasAuthoring', target: 'data', kind: 'lit', value: () => (false) }, { field: 'canvases', target: 'data', kind: 'lit', value: () => ([]) }, { field: 'activeCanvasId', target: 'data', kind: 'lit', value: () => (null) }, { field: 'authoringCanUndo', target: 'data', kind: 'lit', value: () => (false) }, { field: 'authoringCanRedo', target: 'data', kind: 'lit', value: () => (false) }] },
             { events: ['variationPicked'], targets: [], emitPubs: [] },
             { events: ['bookLoadStarted'], targets: [], emitPubs: [] },
             { events: ['bookLoadProgress'], targets: [], emitPubs: [] },
             { events: ['bookLoaded'], targets: [], emitPubs: [] },
-            { events: ['bookLoadFailed'], targets: [], emitPubs: [] },
+            { events: ['bookLoadFailed', 'stageLoadFailed'], targets: [], emitPubs: [], set: [{ field: 'loading', target: 'data', kind: 'lit', value: () => (false) }, { field: 'progressText', target: 'data', kind: 'lit', value: () => ("") }, { field: 'progressDetail', target: 'data', kind: 'lit', value: () => ("") }, { field: 'progressValue', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['stageLoadProgress'], targets: [], emitPubs: [] },
             { events: ['stageLoaded'], targets: [], emitPubs: [] },
-            { events: ['stageLoadFailed'], targets: [], emitPubs: [] },
             { events: ['rectsCaptured'], targets: [], emitPubs: [] },
             { events: ['nodeRectsCaptured'], targets: [], emitPubs: [] },
             { events: ['instanceRectsCaptured'], targets: [], emitPubs: [] },
             { events: ['playtestSynced'], targets: [], emitPubs: [] },
-            { events: ['hostAttached'], targets: [], emitPubs: [] },
-            { events: ['boardSynced'], targets: [], emitPubs: [] },
+            { events: ['hostAttached'], targets: [], emitPubs: [], set: [{ field: 'hasAuthoring', target: 'data', kind: 'ev', source: 'hasAuthoring' }] },
+            { events: ['boardSynced'], targets: [], emitPubs: [], set: [{ field: 'canvases', target: 'data', kind: 'ev', source: 'canvases' }, { field: 'activeCanvasId', target: 'data', kind: 'ev', source: 'activeCanvasId' }] },
             { events: ['boardSnapshotted'], targets: [], emitPubs: [] },
-            { events: ['rollModeChanged'], targets: [], emitPubs: [] },
-            { events: ['historySynced'], targets: [], emitPubs: [] },
-            { events: ['sessionSynced'], targets: [], emitPubs: [] },
+            { events: ['rollModeChanged'], targets: [], emitPubs: [], set: [{ field: 'rollMode', target: 'data', kind: 'ev', source: 'mode' }] },
+            { events: ['historySynced'], targets: [], emitPubs: [], set: [{ field: 'authoringCanUndo', target: 'data', kind: 'ev', source: 'canUndo' }, { field: 'authoringCanRedo', target: 'data', kind: 'ev', source: 'canRedo' }] },
+            { events: ['sessionSynced'], targets: [], emitPubs: [], set: [{ field: 'sessionHistory', target: 'data', kind: 'ev', source: 'history' }, { field: 'sessionHistoryCursor', target: 'data', kind: 'ev', source: 'cursor' }, { field: 'sessionCanUndo', target: 'data', kind: 'ev', source: 'canUndo' }, { field: 'sessionCanRedo', target: 'data', kind: 'ev', source: 'canRedo' }, { field: 'sessionSources', target: 'data', kind: 'ev', source: 'sources' }] },
             { events: ['synthesisProgress'], targets: [], emitPubs: [] },
             { events: ['inspectorUpdated'], targets: [], emitPubs: [] },
             { events: ['layersSynced'], targets: [], emitPubs: [] },
@@ -811,11 +810,11 @@ export const StageSpec: RuntimeSpec = {
             { events: ['timelinePlayToggled'], targets: [], emitPubs: [] },
             { events: ['timelineSeeked'], targets: [], emitPubs: [] },
             { events: ['timelineTicked'], targets: [], emitPubs: [] },
-            { events: ['timelineSelected'], targets: [], emitPubs: [] },
+            { events: ['timelineSelected'], targets: [], emitPubs: [], set: [{ field: 'timelinePlaying', target: 'data', kind: 'lit', value: () => (false) }, { field: 'timelineTimeSeconds', target: 'data', kind: 'lit', value: () => (0) }, { field: 'selectedTimelineItem', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['scopeRemapped'], targets: [], emitPubs: [] },
             { events: ['dockLensChanged'], targets: [], emitPubs: [] },
             { events: ['autoKeyToggled'], targets: [], emitPubs: [] },
-            { events: ['timelineItemSelected'], targets: [], emitPubs: [] },
+            { events: ['timelineItemSelected'], targets: [], emitPubs: [], set: [{ field: 'selectedTimelineItem', target: 'data', kind: 'ev', source: 'item' }] },
             { events: ['doodleModeChanged'], targets: [], emitPubs: [] },
             { events: ['entitySelected'], targets: [], emitPubs: [] },
             { events: ['canvasSelected'], targets: [], emitPubs: [] },
@@ -829,7 +828,7 @@ export const StageSpec: RuntimeSpec = {
             { events: ['layerDepthAdjusted'], targets: [], emitPubs: [] },
             { events: ['activePcPathChanged'], targets: [], emitPubs: [] },
             { events: ['pcPagesLoaded'], targets: [], emitPubs: [] },
-            { events: ['sceneTapped'], targets: [], emitPubs: [] },
+            { events: ['sceneTapped'], targets: [], emitPubs: [], set: [{ field: 'runtimeLayers', target: 'data', kind: 'lit', value: () => ([]) }] },
             { events: ['holdTransformRouteSynced'], targets: [], emitPubs: [] },
             { events: ['holdTransformSettled'], targets: [], emitPubs: [] },
             { events: ['liveControlCommitted'], targets: [], emitPubs: [] },
@@ -839,11 +838,11 @@ export const StageSpec: RuntimeSpec = {
             { events: ['historyUndone'], targets: [], emitPubs: [] },
             { events: ['historyRedone'], targets: [], emitPubs: [] },
             { events: ['historyScrubbed'], targets: [], emitPubs: [] },
-            { events: ['styleMixinSelected'], targets: [], emitPubs: [] },
+            { events: ['styleMixinSelected'], targets: [], emitPubs: [], set: [{ field: 'selectedStyleMixin', target: 'data', kind: 'ev', source: 'mixin' }] },
             { events: ['computedSynced'], targets: [], emitPubs: [] },
             { events: ['pcDiagnosticsSynced'], targets: [], emitPubs: [] },
             { events: ['mountedArtifactsSynced'], targets: [], emitPubs: [] },
-            { events: ['variantsReset'], targets: [], emitPubs: [] },
+            { events: ['variantsReset'], targets: [], emitPubs: [], set: [{ field: 'activeDocVariants', target: 'data', kind: 'lit', value: () => ([]) }] },
             { events: ['previewViewportWidthSelected'], targets: [], emitPubs: [] },
             { events: ['docVariantToggled'], targets: [], emitPubs: [] },
           ],
@@ -874,7 +873,7 @@ export const StageSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['booted'], targets: ['checking'], emitPubs: [], autoBind: { target: 'checking', args: [] } },
-            { events: ['capabilitiesObserved'], targets: [], emitPubs: [] },
+            { events: ['capabilitiesObserved'], targets: [], emitPubs: [], set: [{ field: 'coreMLAvailable', target: 'data', kind: 'ev', source: 'coreMLAvailable' }] },
           ],
         },
         'checking': {
@@ -887,11 +886,10 @@ export const StageSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:10s', delay: { kind: 'fixed', ms: 10000 }, targets: ['ready'], autoBind: { target: 'ready', args: [] } }],
+          timers: [{ key: 'after:10s', delay: { kind: 'fixed', ms: 10000 }, targets: ['ready'], autoBind: { target: 'ready', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'lit', value: () => (false) }] }],
           transitions: [
-            { events: ['capabilitiesObserved'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
-            { events: ['checkCapabilities.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
-            { events: ['checkCapabilities.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
+            { events: ['capabilitiesObserved', 'checkCapabilities.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'ev', source: 'coreMLAvailable' }] },
+            { events: ['checkCapabilities.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'lit', value: () => (false) }] },
           ],
         },
         'ready': {
@@ -907,7 +905,7 @@ export const StageSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['booted'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-            { events: ['capabilitiesObserved'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
+            { events: ['capabilitiesObserved'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'ev', source: 'coreMLAvailable' }] },
           ],
         },
       },
@@ -923,6 +921,7 @@ export const StageSpec: RuntimeSpec = {
         lastText: "",
       }),
       rootTransitions: [
+        { events: ['cutoutRequested'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] }, set: [{ field: 'pendingDataUrl', target: 'data', kind: 'ev', source: 'dataUrl' }] },
       ],
       states: {
         'idle': {
@@ -937,7 +936,6 @@ export const StageSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['cutoutRequested'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] } },
           ],
         },
         'running': {
@@ -950,14 +948,11 @@ export const StageSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastOk', target: 'data', kind: 'lit', value: () => (false) }, { field: 'lastText', target: 'data', kind: 'lit', value: () => ("Vision cutout timed out.") }] }],
           transitions: [
-            { events: ['cutoutRequested'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] } },
-            { events: ['cutoutFinished'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['projectOpened'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['homePressed'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['runCutout.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['runCutout.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['cutoutFinished', 'projectOpened', 'homePressed'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['runCutout.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastOk', target: 'data', kind: 'lit', value: () => (true) }, { field: 'lastText', target: 'data', kind: 'ev', source: 'text' }] },
+            { events: ['runCutout.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastOk', target: 'data', kind: 'lit', value: () => (false) }, { field: 'lastText', target: 'data', kind: 'ev', source: 'text' }] },
           ],
         },
       },
@@ -975,6 +970,7 @@ export const StageSpec: RuntimeSpec = {
         lastText: "",
       }),
       rootTransitions: [
+        { events: ['exportRequested'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] }, set: [{ field: 'pendingBundleJson', target: 'data', kind: 'ev', source: 'bundleJson' }, { field: 'pendingFilename', target: 'data', kind: 'ev', source: 'filename' }, { field: 'pendingDestination', target: 'data', kind: 'ev', source: 'destination' }] },
       ],
       states: {
         'idle': {
@@ -989,7 +985,6 @@ export const StageSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['exportRequested'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] } },
           ],
         },
         'running': {
@@ -1002,11 +997,10 @@ export const StageSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastOk', target: 'data', kind: 'lit', value: () => (false) }, { field: 'lastText', target: 'data', kind: 'lit', value: () => ("Bundle export timed out.") }] }],
           transitions: [
-            { events: ['exportRequested'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] } },
-            { events: ['runExport.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['runExport.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['runExport.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastOk', target: 'data', kind: 'lit', value: () => (true) }, { field: 'lastText', target: 'data', kind: 'ev', source: 'text' }] },
+            { events: ['runExport.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastOk', target: 'data', kind: 'lit', value: () => (false) }, { field: 'lastText', target: 'data', kind: 'ev', source: 'text' }] },
           ],
         },
       },
@@ -1022,6 +1016,9 @@ export const StageSpec: RuntimeSpec = {
         lastError: null,
       }),
       rootTransitions: [
+        { events: ['sessionUndoRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] }, set: [{ field: 'opKind', target: 'data', kind: 'lit', value: () => ("undo") }, { field: 'lastError', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['sessionRedoRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] }, set: [{ field: 'opKind', target: 'data', kind: 'lit', value: () => ("redo") }, { field: 'lastError', target: 'data', kind: 'lit', value: () => (null) }] },
+        { events: ['sessionHistoryRestoreRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] }, set: [{ field: 'opKind', target: 'data', kind: 'lit', value: () => ("restore") }, { field: 'targetCursor', target: 'data', kind: 'ev', source: 'cursor' }, { field: 'lastError', target: 'data', kind: 'lit', value: () => (null) }] },
       ],
       states: {
         'idle': {
@@ -1036,9 +1033,6 @@ export const StageSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['sessionUndoRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] } },
-            { events: ['sessionRedoRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] } },
-            { events: ['sessionHistoryRestoreRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] } },
           ],
         },
         'busy': {
@@ -1051,13 +1045,10 @@ export const StageSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'lit', value: () => ("History operation timed out.") }] }],
           transitions: [
-            { events: ['sessionUndoRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] } },
-            { events: ['sessionRedoRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] } },
-            { events: ['sessionHistoryRestoreRequested'], targets: ['busy'], emitPubs: [], autoBind: { target: 'busy', args: [] } },
-            { events: ['runHistoryOp.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['runHistoryOp.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['runHistoryOp.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['runHistoryOp.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
           ],
         },
       },
@@ -1101,8 +1092,8 @@ export const StageSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['done'], autoBind: { target: 'done', args: [] } }],
           transitions: [
-            { events: ['loadInitialSnapshot.ok'], targets: ['done'], emitPubs: [], autoBind: { target: 'done', args: [] } },
-            { events: ['loadInitialSnapshot.fail'], targets: ['done'], emitPubs: [], autoBind: { target: 'done', args: [] } },
+            { events: ['loadInitialSnapshot.ok'], targets: ['done'], emitPubs: [], autoBind: { target: 'done', args: [] }, set: [{ field: 'snapshot', target: 'data', kind: 'ev', source: 'snapshot' }, { field: 'lastError', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['loadInitialSnapshot.fail'], targets: ['done'], emitPubs: [], autoBind: { target: 'done', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
           ],
         },
         'done': {
@@ -1135,6 +1126,8 @@ export const StageSpec: RuntimeSpec = {
         lastError: null,
       }),
       rootTransitions: [
+        { events: ['pcInterfaceRequested'], targets: ['fetching', 'stay'], emitPubs: [] },
+        { events: ['pcInterfaceSynced'], targets: [], emitPubs: [] },
       ],
       states: {
         'idle': {
@@ -1150,8 +1143,6 @@ export const StageSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['booted'], targets: ['fetching', 'stay'], emitPubs: [] },
-            { events: ['pcInterfaceRequested'], targets: ['fetching', 'stay'], emitPubs: [] },
-            { events: ['pcInterfaceSynced'], targets: [], emitPubs: [] },
           ],
         },
         'fetching': {
@@ -1166,12 +1157,10 @@ export const StageSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'lit', value: () => ("Timed out fetching Paperclip interface.") }] }],
           transitions: [
-            { events: ['pcInterfaceRequested'], targets: ['fetching', 'stay'], emitPubs: [] },
-            { events: ['pcInterfaceSynced'], targets: [], emitPubs: [] },
             { events: ['fetchPcInterface.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['fetchPcInterface.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['fetchPcInterface.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'ev', source: 'said' }] },
           ],
         },
       },
@@ -1190,6 +1179,8 @@ export const StageSpec: RuntimeSpec = {
         pcInspectedNode: null,
       }),
       rootTransitions: [
+        { events: ['pcInspectRequested'], targets: ['inspecting', 'stay'], emitPubs: [] },
+        { events: ['pcInspectedSynced'], targets: [], emitPubs: [] },
       ],
       states: {
         'idle': {
@@ -1204,12 +1195,8 @@ export const StageSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['pcInspectRequested'], targets: ['inspecting', 'stay'], emitPubs: [] },
-            { events: ['pcInspectCleared'], targets: [], emitPubs: [] },
-            { events: ['pcInspectedSynced'], targets: [], emitPubs: [] },
+            { events: ['pcInspectCleared', 'canvasSelected', 'activePcPathChanged'], targets: [], emitPubs: [], set: [{ field: 'lastEvalKey', target: 'data', kind: 'lit', value: () => ("") }, { field: 'pcInspectedNode', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['entitySelected'], targets: [], emitPubs: [] },
-            { events: ['canvasSelected'], targets: [], emitPubs: [] },
-            { events: ['activePcPathChanged'], targets: [], emitPubs: [] },
           ],
         },
         'inspecting': {
@@ -1223,16 +1210,12 @@ export const StageSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'pcInspectedNode', target: 'data', kind: 'lit', value: () => (null) }] }],
           transitions: [
-            { events: ['pcInspectRequested'], targets: ['inspecting', 'stay'], emitPubs: [] },
-            { events: ['pcInspectCleared'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['pcInspectedSynced'], targets: [], emitPubs: [] },
+            { events: ['pcInspectCleared', 'canvasSelected', 'activePcPathChanged'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastEvalKey', target: 'data', kind: 'lit', value: () => ("") }, { field: 'pcInspectedNode', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['entitySelected'], targets: ['idle', 'stay'], emitPubs: [] },
-            { events: ['canvasSelected'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['activePcPathChanged'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
             { events: ['inspectPcNode.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['inspectPcNode.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['inspectPcNode.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'pcInspectedNode', target: 'data', kind: 'lit', value: () => (null) }] },
           ],
         },
       },
@@ -1251,6 +1234,8 @@ export const StageSpec: RuntimeSpec = {
         pcInspectedStyleMixin: null,
       }),
       rootTransitions: [
+        { events: ['pcStyleMixinRequested'], targets: ['inspecting', 'stay'], emitPubs: [] },
+        { events: ['pcStyleMixinInspectedSynced'], targets: [], emitPubs: [] },
       ],
       states: {
         'idle': {
@@ -1265,12 +1250,9 @@ export const StageSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['pcStyleMixinRequested'], targets: ['inspecting', 'stay'], emitPubs: [] },
-            { events: ['pcStyleMixinCleared'], targets: [], emitPubs: [] },
-            { events: ['pcStyleMixinInspectedSynced'], targets: [], emitPubs: [] },
+            { events: ['pcStyleMixinCleared', 'canvasSelected'], targets: [], emitPubs: [], set: [{ field: 'lastStyleKey', target: 'data', kind: 'lit', value: () => ("") }, { field: 'pcInspectedStyleMixin', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['styleMixinSelected'], targets: [], emitPubs: [] },
             { events: ['entitySelected'], targets: [], emitPubs: [] },
-            { events: ['canvasSelected'], targets: [], emitPubs: [] },
             { events: ['escapeApplied'], targets: [], emitPubs: [] },
           ],
         },
@@ -1285,17 +1267,14 @@ export const StageSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:15s', delay: { kind: 'fixed', ms: 15000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'pcInspectedStyleMixin', target: 'data', kind: 'lit', value: () => (null) }] }],
           transitions: [
-            { events: ['pcStyleMixinRequested'], targets: ['inspecting', 'stay'], emitPubs: [] },
-            { events: ['pcStyleMixinCleared'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['pcStyleMixinInspectedSynced'], targets: [], emitPubs: [] },
+            { events: ['pcStyleMixinCleared', 'canvasSelected'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastStyleKey', target: 'data', kind: 'lit', value: () => ("") }, { field: 'pcInspectedStyleMixin', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['styleMixinSelected'], targets: ['idle', 'stay'], emitPubs: [] },
             { events: ['entitySelected'], targets: ['idle', 'stay'], emitPubs: [] },
-            { events: ['canvasSelected'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
             { events: ['escapeApplied'], targets: ['idle', 'stay'], emitPubs: [] },
             { events: ['inspectPcStyleMixin.ok'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['inspectPcStyleMixin.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
+            { events: ['inspectPcStyleMixin.fail'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] }, set: [{ field: 'pcInspectedStyleMixin', target: 'data', kind: 'lit', value: () => (null) }] },
           ],
         },
       },
@@ -1426,25 +1405,25 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
       readonly 'renderBoardSeeded': (state: StageBoardReadyState, ev: { readonly type: 'renderBoardSeeded'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly snapshot: PersistedBoardSnapshot }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'storeHydrated': (state: StageBoardReadyState, ev: { readonly type: 'storeHydrated'; readonly $id: string; readonly $at: number; readonly overridesByProject: Readonly<Record<string, ProjectOverrides>>; readonly renderBoardsByProject: (Readonly<Record<string, PersistedBoardSnapshot>> | null); readonly openProjectId: (string | null); readonly isSessionDoc: boolean }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'projectOpened': (state: StageBoardReadyState, ev: { readonly type: 'projectOpened'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly isSessionDoc: boolean }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'homePressed': (state: StageBoardReadyState, ev: { readonly type: 'homePressed'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'homePressed'?: (state: StageBoardReadyState, ev: { readonly type: 'homePressed'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'variationPicked': (state: StageBoardReadyState, ev: { readonly type: 'variationPicked'; readonly $id: string; readonly $at: number; readonly projectId: (string | null); readonly project: (StageProjectRef | null); readonly choiceId: string; readonly choiceUrl: (string | null); readonly choiceLabel: (string | null); readonly isSessionDoc: boolean }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'bookLoadStarted': (state: StageBoardReadyState, ev: { readonly type: 'bookLoadStarted'; readonly $id: string; readonly $at: number; readonly progressText: string; readonly progressDetail: (string | null); readonly progressValue: (number | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'bookLoadProgress': (state: StageBoardReadyState, ev: { readonly type: 'bookLoadProgress'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly openProjectId: (string | null); readonly detail: string; readonly value: (number | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'bookLoaded': (state: StageBoardReadyState, ev: { readonly type: 'bookLoaded'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly openProjectId: (string | null); readonly project: (StageProjectRef | null); readonly branchId: (string | null); readonly book: BookDocument; readonly sceneIndex: number }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'bookLoadFailed': (state: StageBoardReadyState, ev: { readonly type: 'bookLoadFailed'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'bookLoadFailed'?: (state: StageBoardReadyState, ev: { readonly type: 'bookLoadFailed'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'stageLoadFailed'?: (state: StageBoardReadyState, ev: { readonly type: 'stageLoadFailed'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'stageLoadProgress': (state: StageBoardReadyState, ev: { readonly type: 'stageLoadProgress'; readonly $id: string; readonly $at: number; readonly detail: string; readonly value: (number | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'stageLoaded': (state: StageBoardReadyState, ev: { readonly type: 'stageLoaded'; readonly $id: string; readonly $at: number; readonly sceneIndex: number; readonly entities: ReadonlyArray<RenderedEntity>; readonly rects: Readonly<Record<string, Box>>; readonly palette: ReadonlyArray<Swatch>; readonly dotCount: number }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'stageLoadFailed': (state: StageBoardReadyState, ev: { readonly type: 'stageLoadFailed'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'rectsCaptured': (state: StageBoardReadyState, ev: { readonly type: 'rectsCaptured'; readonly $id: string; readonly $at: number; readonly rects: Readonly<Record<string, Box>> }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'nodeRectsCaptured': (state: StageBoardReadyState, ev: { readonly type: 'nodeRectsCaptured'; readonly $id: string; readonly $at: number; readonly nodeRects: Readonly<Record<string, NodeRect>> }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'instanceRectsCaptured': (state: StageBoardReadyState, ev: { readonly type: 'instanceRectsCaptured'; readonly $id: string; readonly $at: number; readonly instanceRects: Readonly<Record<string, ReadonlyArray<InstanceRect>>> }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'playtestSynced': (state: StageBoardReadyState, ev: { readonly type: 'playtestSynced'; readonly $id: string; readonly $at: number; readonly playtest: PlaytestStateSnapshot }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'hostAttached': (state: StageBoardReadyState, ev: { readonly type: 'hostAttached'; readonly $id: string; readonly $at: number; readonly hasAuthoring: boolean }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'boardSynced': (state: StageBoardReadyState, ev: { readonly type: 'boardSynced'; readonly $id: string; readonly $at: number; readonly canvases: ReadonlyArray<BoardCanvasItem>; readonly activeCanvasId: (string | null) }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'hostAttached'?: (state: StageBoardReadyState, ev: { readonly type: 'hostAttached'; readonly $id: string; readonly $at: number; readonly hasAuthoring: boolean }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'boardSynced'?: (state: StageBoardReadyState, ev: { readonly type: 'boardSynced'; readonly $id: string; readonly $at: number; readonly canvases: ReadonlyArray<BoardCanvasItem>; readonly activeCanvasId: (string | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'boardSnapshotted': (state: StageBoardReadyState, ev: { readonly type: 'boardSnapshotted'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly snapshot: PersistedBoardSnapshot }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'rollModeChanged': (state: StageBoardReadyState, ev: { readonly type: 'rollModeChanged'; readonly $id: string; readonly $at: number; readonly mode: RollMode }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'historySynced': (state: StageBoardReadyState, ev: { readonly type: 'historySynced'; readonly $id: string; readonly $at: number; readonly canUndo: boolean; readonly canRedo: boolean }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'sessionSynced': (state: StageBoardReadyState, ev: { readonly type: 'sessionSynced'; readonly $id: string; readonly $at: number; readonly history: ReadonlyArray<SessionHistoryEntry>; readonly cursor: number; readonly canUndo: boolean; readonly canRedo: boolean; readonly sources: ReadonlyArray<SessionSourceEntry> }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'rollModeChanged'?: (state: StageBoardReadyState, ev: { readonly type: 'rollModeChanged'; readonly $id: string; readonly $at: number; readonly mode: RollMode }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'historySynced'?: (state: StageBoardReadyState, ev: { readonly type: 'historySynced'; readonly $id: string; readonly $at: number; readonly canUndo: boolean; readonly canRedo: boolean }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'sessionSynced'?: (state: StageBoardReadyState, ev: { readonly type: 'sessionSynced'; readonly $id: string; readonly $at: number; readonly history: ReadonlyArray<SessionHistoryEntry>; readonly cursor: number; readonly canUndo: boolean; readonly canRedo: boolean; readonly sources: ReadonlyArray<SessionSourceEntry> }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'synthesisProgress': (state: StageBoardReadyState, ev: { readonly type: 'synthesisProgress'; readonly $id: string; readonly $at: number; readonly label: string; readonly detail: string; readonly value: (number | null); readonly done: boolean }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'inspectorUpdated': (state: StageBoardReadyState, ev: { readonly type: 'inspectorUpdated'; readonly $id: string; readonly $at: number; readonly sections: ReadonlyArray<InspectorSection> }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'layersSynced': (state: StageBoardReadyState, ev: { readonly type: 'layersSynced'; readonly $id: string; readonly $at: number; readonly layers: ReadonlyArray<LayerNode> }, data: StageBoardData, kernels: TKernels) => void;
@@ -1454,11 +1433,11 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
       readonly 'timelinePlayToggled': (state: StageBoardReadyState, ev: { readonly type: 'timelinePlayToggled'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'timelineSeeked': (state: StageBoardReadyState, ev: { readonly type: 'timelineSeeked'; readonly $id: string; readonly $at: number; readonly timeSeconds: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'timelineTicked': (state: StageBoardReadyState, ev: { readonly type: 'timelineTicked'; readonly $id: string; readonly $at: number; readonly timeSeconds: number; readonly ended: boolean }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'timelineSelected': (state: StageBoardReadyState, ev: { readonly type: 'timelineSelected'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'timelineSelected'?: (state: StageBoardReadyState, ev: { readonly type: 'timelineSelected'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'scopeRemapped': (state: StageBoardReadyState, ev: { readonly type: 'scopeRemapped'; readonly $id: string; readonly $at: number; readonly idRemap: Readonly<Record<string, string>> }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'dockLensChanged': (state: StageBoardReadyState, ev: { readonly type: 'dockLensChanged'; readonly $id: string; readonly $at: number; readonly lens: (string | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'autoKeyToggled': (state: StageBoardReadyState, ev: { readonly type: 'autoKeyToggled'; readonly $id: string; readonly $at: number; readonly enabled: (boolean | null) }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'timelineItemSelected': (state: StageBoardReadyState, ev: { readonly type: 'timelineItemSelected'; readonly $id: string; readonly $at: number; readonly item: (SelectedTimelineItem | null) }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'timelineItemSelected'?: (state: StageBoardReadyState, ev: { readonly type: 'timelineItemSelected'; readonly $id: string; readonly $at: number; readonly item: (SelectedTimelineItem | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'doodleModeChanged': (state: StageBoardReadyState, ev: { readonly type: 'doodleModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'off' | 'stroke' | 'arrow' }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'entitySelected': (state: StageBoardReadyState, ev: { readonly type: 'entitySelected'; readonly $id: string; readonly $at: number; readonly hasTarget: boolean; readonly mode: 'replace' | 'toggle' }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'canvasSelected': (state: StageBoardReadyState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
@@ -1472,7 +1451,7 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
       readonly 'layerDepthAdjusted': (state: StageBoardReadyState, ev: { readonly type: 'layerDepthAdjusted'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly openProjectId: (string | null); readonly project: (StageProjectRef | null); readonly layerId: string; readonly depth: number; readonly evId: string; readonly evAt: string; readonly isSessionDoc: boolean }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'activePcPathChanged': (state: StageBoardReadyState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null); readonly openProjectId: (string | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'pcPagesLoaded': (state: StageBoardReadyState, ev: { readonly type: 'pcPagesLoaded'; readonly $id: string; readonly $at: number; readonly hasEntries: boolean; readonly openProjectId: (string | null) }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'sceneTapped': (state: StageBoardReadyState, ev: { readonly type: 'sceneTapped'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'sceneTapped'?: (state: StageBoardReadyState, ev: { readonly type: 'sceneTapped'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'holdTransformRouteSynced': (state: StageBoardReadyState, ev: { readonly type: 'holdTransformRouteSynced'; readonly $id: string; readonly $at: number; readonly route: (HoldTransformRoute | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'holdTransformSettled': (state: StageBoardReadyState, ev: { readonly type: 'holdTransformSettled'; readonly $id: string; readonly $at: number; readonly key: string; readonly seq: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'liveControlCommitted': (state: StageBoardReadyState, ev: { readonly type: 'liveControlCommitted'; readonly $id: string; readonly $at: number; readonly key: string; readonly seq: number }, data: StageBoardData, kernels: TKernels) => void;
@@ -1482,11 +1461,11 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
       readonly 'historyUndone': (state: StageBoardReadyState, ev: { readonly type: 'historyUndone'; readonly $id: string; readonly $at: number; readonly projectId: (string | null); readonly project: (StageProjectRef | null); readonly isSessionDoc: boolean }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'historyRedone': (state: StageBoardReadyState, ev: { readonly type: 'historyRedone'; readonly $id: string; readonly $at: number; readonly projectId: (string | null); readonly project: (StageProjectRef | null); readonly isSessionDoc: boolean }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'historyScrubbed': (state: StageBoardReadyState, ev: { readonly type: 'historyScrubbed'; readonly $id: string; readonly $at: number; readonly projectId: (string | null); readonly project: (StageProjectRef | null); readonly cursor: number; readonly isSessionDoc: boolean }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'styleMixinSelected': (state: StageBoardReadyState, ev: { readonly type: 'styleMixinSelected'; readonly $id: string; readonly $at: number; readonly mixin: (StyleMixinRef | null) }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'styleMixinSelected'?: (state: StageBoardReadyState, ev: { readonly type: 'styleMixinSelected'; readonly $id: string; readonly $at: number; readonly mixin: (StyleMixinRef | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'computedSynced': (state: StageBoardReadyState, ev: { readonly type: 'computedSynced'; readonly $id: string; readonly $at: number; readonly byNodeId: Readonly<Record<string, ComputedNodeState>>; readonly selectionRev: (number | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'pcDiagnosticsSynced': (state: StageBoardReadyState, ev: { readonly type: 'pcDiagnosticsSynced'; readonly $id: string; readonly $at: number; readonly diagnostics: ReadonlyArray<PcDiagnosticItem> }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'mountedArtifactsSynced': (state: StageBoardReadyState, ev: { readonly type: 'mountedArtifactsSynced'; readonly $id: string; readonly $at: number; readonly artifacts: Readonly<Record<string, CompiledMountArtifact>>; readonly merge: boolean }, data: StageBoardData, kernels: TKernels) => void;
-      readonly 'variantsReset': (state: StageBoardReadyState, ev: { readonly type: 'variantsReset'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
+      readonly 'variantsReset'?: (state: StageBoardReadyState, ev: { readonly type: 'variantsReset'; readonly $id: string; readonly $at: number }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'previewViewportWidthSelected': (state: StageBoardReadyState, ev: { readonly type: 'previewViewportWidthSelected'; readonly $id: string; readonly $at: number; readonly widthPx: (number | null) }, data: StageBoardData, kernels: TKernels) => void;
       readonly 'docVariantToggled': (state: StageBoardReadyState, ev: { readonly type: 'docVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string; readonly exclusivePeers: (ReadonlyArray<string> | null) }, data: StageBoardData, kernels: TKernels) => void;
     };
@@ -1495,9 +1474,9 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
     };
   };
   readonly capabilities: {
-    readonly 'unknown': {
+    readonly 'unknown'?: {
       readonly 'booted'?: (state: StageCapabilitiesUnknownState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number; readonly hasSessionClient: boolean; readonly initialEntry: (string | null); readonly initialRev: number }, next: { readonly checking: (fields?: Record<string, never>) => StageCapabilitiesGoChecking }, data: StageCapabilitiesData, kernels: TKernels) => StageCapabilitiesGoChecking;
-      readonly 'capabilitiesObserved': (state: StageCapabilitiesUnknownState, ev: { readonly type: 'capabilitiesObserved'; readonly $id: string; readonly $at: number; readonly coreMLAvailable: boolean }, data: StageCapabilitiesData, kernels: TKernels) => void;
+      readonly 'capabilitiesObserved'?: (state: StageCapabilitiesUnknownState, ev: { readonly type: 'capabilitiesObserved'; readonly $id: string; readonly $at: number; readonly coreMLAvailable: boolean }, data: StageCapabilitiesData, kernels: TKernels) => void;
     };
     readonly 'checking'?: {
       readonly 'after:10s'?: (state: StageCapabilitiesCheckingState, ev: { readonly type: 'after:10s'; readonly $id: string; readonly $at: number }, next: { readonly ready: (fields?: Record<string, never>) => StageCapabilitiesGoReady }, data: StageCapabilitiesData, kernels: TKernels) => StageCapabilitiesGoReady;
@@ -1514,12 +1493,11 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
     };
   };
   readonly cutout: {
-    readonly 'idle'?: {
-      readonly 'cutoutRequested'?: (state: StageCutoutIdleState, ev: { readonly type: 'cutoutRequested'; readonly $id: string; readonly $at: number; readonly dataUrl: string }, next: { readonly running: (fields?: Record<string, never>) => StageCutoutGoRunning }, data: StageCutoutData, kernels: TKernels) => StageCutoutGoRunning;
+    readonly root?: {
+      readonly 'cutoutRequested'?: (state: StageCutoutState, ev: { readonly type: 'cutoutRequested'; readonly $id: string; readonly $at: number; readonly dataUrl: string }, next: { readonly running: (fields?: Record<string, never>) => StageCutoutGoRunning }, data: StageCutoutData, kernels: TKernels) => StageCutoutGoRunning;
     };
     readonly 'running'?: {
       readonly 'after:60s'?: (state: StageCutoutRunningState, ev: { readonly type: 'after:60s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StageCutoutGoIdle }, data: StageCutoutData, kernels: TKernels) => StageCutoutGoIdle;
-      readonly 'cutoutRequested'?: (state: StageCutoutRunningState, ev: { readonly type: 'cutoutRequested'; readonly $id: string; readonly $at: number; readonly dataUrl: string }, next: { readonly running: (fields?: Record<string, never>) => StageCutoutGoRunning }, data: StageCutoutData, kernels: TKernels) => StageCutoutGoRunning;
       readonly 'cutoutFinished'?: (state: StageCutoutRunningState, ev: { readonly type: 'cutoutFinished'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StageCutoutGoIdle }, data: StageCutoutData, kernels: TKernels) => StageCutoutGoIdle;
       readonly 'projectOpened'?: (state: StageCutoutRunningState, ev: { readonly type: 'projectOpened'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly isSessionDoc: boolean }, next: { readonly idle: (fields?: Record<string, never>) => StageCutoutGoIdle }, data: StageCutoutData, kernels: TKernels) => StageCutoutGoIdle;
       readonly 'homePressed'?: (state: StageCutoutRunningState, ev: { readonly type: 'homePressed'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StageCutoutGoIdle }, data: StageCutoutData, kernels: TKernels) => StageCutoutGoIdle;
@@ -1531,12 +1509,11 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
     };
   };
   readonly exportJob: {
-    readonly 'idle'?: {
-      readonly 'exportRequested'?: (state: StageExportJobIdleState, ev: { readonly type: 'exportRequested'; readonly $id: string; readonly $at: number; readonly bundleJson: string; readonly filename: string; readonly destination: 'download' | 'embed' }, next: { readonly running: (fields?: Record<string, never>) => StageExportJobGoRunning }, data: StageExportJobData, kernels: TKernels) => StageExportJobGoRunning;
+    readonly root?: {
+      readonly 'exportRequested'?: (state: StageExportJobState, ev: { readonly type: 'exportRequested'; readonly $id: string; readonly $at: number; readonly bundleJson: string; readonly filename: string; readonly destination: 'download' | 'embed' }, next: { readonly running: (fields?: Record<string, never>) => StageExportJobGoRunning }, data: StageExportJobData, kernels: TKernels) => StageExportJobGoRunning;
     };
     readonly 'running'?: {
       readonly 'after:60s'?: (state: StageExportJobRunningState, ev: { readonly type: 'after:60s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StageExportJobGoIdle }, data: StageExportJobData, kernels: TKernels) => StageExportJobGoIdle;
-      readonly 'exportRequested'?: (state: StageExportJobRunningState, ev: { readonly type: 'exportRequested'; readonly $id: string; readonly $at: number; readonly bundleJson: string; readonly filename: string; readonly destination: 'download' | 'embed' }, next: { readonly running: (fields?: Record<string, never>) => StageExportJobGoRunning }, data: StageExportJobData, kernels: TKernels) => StageExportJobGoRunning;
       readonly 'runExport.ok'?: (state: StageExportJobRunningState, ev: { readonly type: 'runExport.ok'; readonly $id: string; readonly $at: number; readonly text: string }, next: { readonly idle: (fields?: Record<string, never>) => StageExportJobGoIdle }, data: StageExportJobData, kernels: TKernels) => StageExportJobGoIdle;
       readonly 'runExport.fail'?: (state: StageExportJobRunningState, ev: { readonly type: 'runExport.fail'; readonly $id: string; readonly $at: number; readonly text: string }, next: { readonly idle: (fields?: Record<string, never>) => StageExportJobGoIdle }, data: StageExportJobData, kernels: TKernels) => StageExportJobGoIdle;
     };
@@ -1545,16 +1522,13 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
     };
   };
   readonly sessionHistory: {
-    readonly 'idle'?: {
-      readonly 'sessionUndoRequested'?: (state: StageSessionHistoryIdleState, ev: { readonly type: 'sessionUndoRequested'; readonly $id: string; readonly $at: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
-      readonly 'sessionRedoRequested'?: (state: StageSessionHistoryIdleState, ev: { readonly type: 'sessionRedoRequested'; readonly $id: string; readonly $at: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
-      readonly 'sessionHistoryRestoreRequested'?: (state: StageSessionHistoryIdleState, ev: { readonly type: 'sessionHistoryRestoreRequested'; readonly $id: string; readonly $at: number; readonly cursor: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
+    readonly root?: {
+      readonly 'sessionUndoRequested'?: (state: StageSessionHistoryState, ev: { readonly type: 'sessionUndoRequested'; readonly $id: string; readonly $at: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
+      readonly 'sessionRedoRequested'?: (state: StageSessionHistoryState, ev: { readonly type: 'sessionRedoRequested'; readonly $id: string; readonly $at: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
+      readonly 'sessionHistoryRestoreRequested'?: (state: StageSessionHistoryState, ev: { readonly type: 'sessionHistoryRestoreRequested'; readonly $id: string; readonly $at: number; readonly cursor: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
     };
     readonly 'busy'?: {
       readonly 'after:30s'?: (state: StageSessionHistoryBusyState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StageSessionHistoryGoIdle }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoIdle;
-      readonly 'sessionUndoRequested'?: (state: StageSessionHistoryBusyState, ev: { readonly type: 'sessionUndoRequested'; readonly $id: string; readonly $at: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
-      readonly 'sessionRedoRequested'?: (state: StageSessionHistoryBusyState, ev: { readonly type: 'sessionRedoRequested'; readonly $id: string; readonly $at: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
-      readonly 'sessionHistoryRestoreRequested'?: (state: StageSessionHistoryBusyState, ev: { readonly type: 'sessionHistoryRestoreRequested'; readonly $id: string; readonly $at: number; readonly cursor: number }, next: { readonly busy: (fields?: Record<string, never>) => StageSessionHistoryGoBusy }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoBusy;
       readonly 'runHistoryOp.ok'?: (state: StageSessionHistoryBusyState, ev: { readonly type: 'runHistoryOp.ok'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StageSessionHistoryGoIdle }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoIdle;
       readonly 'runHistoryOp.fail'?: (state: StageSessionHistoryBusyState, ev: { readonly type: 'runHistoryOp.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly idle: (fields?: Record<string, never>) => StageSessionHistoryGoIdle }, data: StageSessionHistoryData, kernels: TKernels) => StageSessionHistoryGoIdle;
     };
@@ -1579,15 +1553,15 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
     };
   };
   readonly pcInterfaceSync: {
+    readonly root: {
+      readonly 'pcInterfaceRequested': (state: StagePcInterfaceSyncState, ev: { readonly type: 'pcInterfaceRequested'; readonly $id: string; readonly $at: number; readonly entry: (string | null); readonly rev: number }, next: { readonly fetching: (fields?: { readonly entry?: (string | null); readonly rev?: number }) => StagePcInterfaceSyncGoFetching; readonly stay: () => StageStay }, data: StagePcInterfaceSyncData, kernels: TKernels) => StagePcInterfaceSyncGoFetching | StageStay;
+      readonly 'pcInterfaceSynced': (state: StagePcInterfaceSyncState, ev: { readonly type: 'pcInterfaceSynced'; readonly $id: string; readonly $at: number; readonly pcInterface: (PcGraphInterface | null) }, data: StagePcInterfaceSyncData, kernels: TKernels) => void;
+    };
     readonly 'idle': {
       readonly 'booted': (state: StagePcInterfaceSyncIdleState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number; readonly hasSessionClient: boolean; readonly initialEntry: (string | null); readonly initialRev: number }, next: { readonly fetching: (fields?: { readonly entry?: (string | null); readonly rev?: number }) => StagePcInterfaceSyncGoFetching; readonly stay: () => StageStay }, data: StagePcInterfaceSyncData, kernels: TKernels) => StagePcInterfaceSyncGoFetching | StageStay;
-      readonly 'pcInterfaceRequested': (state: StagePcInterfaceSyncIdleState, ev: { readonly type: 'pcInterfaceRequested'; readonly $id: string; readonly $at: number; readonly entry: (string | null); readonly rev: number }, next: { readonly fetching: (fields?: { readonly entry?: (string | null); readonly rev?: number }) => StagePcInterfaceSyncGoFetching; readonly stay: () => StageStay }, data: StagePcInterfaceSyncData, kernels: TKernels) => StagePcInterfaceSyncGoFetching | StageStay;
-      readonly 'pcInterfaceSynced': (state: StagePcInterfaceSyncIdleState, ev: { readonly type: 'pcInterfaceSynced'; readonly $id: string; readonly $at: number; readonly pcInterface: (PcGraphInterface | null) }, data: StagePcInterfaceSyncData, kernels: TKernels) => void;
     };
-    readonly 'fetching': {
+    readonly 'fetching'?: {
       readonly 'after:15s'?: (state: StagePcInterfaceSyncFetchingState, ev: { readonly type: 'after:15s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInterfaceSyncGoIdle }, data: StagePcInterfaceSyncData, kernels: TKernels) => StagePcInterfaceSyncGoIdle;
-      readonly 'pcInterfaceRequested': (state: StagePcInterfaceSyncFetchingState, ev: { readonly type: 'pcInterfaceRequested'; readonly $id: string; readonly $at: number; readonly entry: (string | null); readonly rev: number }, next: { readonly fetching: (fields?: { readonly entry?: (string | null); readonly rev?: number }) => StagePcInterfaceSyncGoFetching; readonly stay: () => StageStay }, data: StagePcInterfaceSyncData, kernels: TKernels) => StagePcInterfaceSyncGoFetching | StageStay;
-      readonly 'pcInterfaceSynced': (state: StagePcInterfaceSyncFetchingState, ev: { readonly type: 'pcInterfaceSynced'; readonly $id: string; readonly $at: number; readonly pcInterface: (PcGraphInterface | null) }, data: StagePcInterfaceSyncData, kernels: TKernels) => void;
       readonly 'fetchPcInterface.ok'?: (state: StagePcInterfaceSyncFetchingState, ev: { readonly type: 'fetchPcInterface.ok'; readonly $id: string; readonly $at: number; readonly pcInterface: (PcGraphInterface | null) }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInterfaceSyncGoIdle }, data: StagePcInterfaceSyncData, kernels: TKernels) => StagePcInterfaceSyncGoIdle;
       readonly 'fetchPcInterface.fail'?: (state: StagePcInterfaceSyncFetchingState, ev: { readonly type: 'fetchPcInterface.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInterfaceSyncGoIdle }, data: StagePcInterfaceSyncData, kernels: TKernels) => StagePcInterfaceSyncGoIdle;
     };
@@ -1596,22 +1570,22 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
     };
   };
   readonly pcInspectSync: {
+    readonly root: {
+      readonly 'pcInspectRequested': (state: StagePcInspectSyncState, ev: { readonly type: 'pcInspectRequested'; readonly $id: string; readonly $at: number; readonly evalKey: string; readonly entry: string; readonly virtId: string; readonly activeVariants: ReadonlyArray<string>; readonly environment: PcEnvironmentContext }, next: { readonly inspecting: (fields?: { readonly evalKey?: string }) => StagePcInspectSyncGoInspecting; readonly stay: () => StageStay }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoInspecting | StageStay;
+      readonly 'pcInspectedSynced': (state: StagePcInspectSyncState, ev: { readonly type: 'pcInspectedSynced'; readonly $id: string; readonly $at: number; readonly pcInspectedNode: (PcInspectedNode | null) }, data: StagePcInspectSyncData, kernels: TKernels) => void;
+    };
     readonly 'idle': {
-      readonly 'pcInspectRequested': (state: StagePcInspectSyncIdleState, ev: { readonly type: 'pcInspectRequested'; readonly $id: string; readonly $at: number; readonly evalKey: string; readonly entry: string; readonly virtId: string; readonly activeVariants: ReadonlyArray<string>; readonly environment: PcEnvironmentContext }, next: { readonly inspecting: (fields?: { readonly evalKey?: string }) => StagePcInspectSyncGoInspecting; readonly stay: () => StageStay }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoInspecting | StageStay;
-      readonly 'pcInspectCleared': (state: StagePcInspectSyncIdleState, ev: { readonly type: 'pcInspectCleared'; readonly $id: string; readonly $at: number }, data: StagePcInspectSyncData, kernels: TKernels) => void;
-      readonly 'pcInspectedSynced': (state: StagePcInspectSyncIdleState, ev: { readonly type: 'pcInspectedSynced'; readonly $id: string; readonly $at: number; readonly pcInspectedNode: (PcInspectedNode | null) }, data: StagePcInspectSyncData, kernels: TKernels) => void;
+      readonly 'pcInspectCleared'?: (state: StagePcInspectSyncIdleState, ev: { readonly type: 'pcInspectCleared'; readonly $id: string; readonly $at: number }, data: StagePcInspectSyncData, kernels: TKernels) => void;
+      readonly 'canvasSelected'?: (state: StagePcInspectSyncIdleState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, data: StagePcInspectSyncData, kernels: TKernels) => void;
+      readonly 'activePcPathChanged'?: (state: StagePcInspectSyncIdleState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null); readonly openProjectId: (string | null) }, data: StagePcInspectSyncData, kernels: TKernels) => void;
       readonly 'entitySelected': (state: StagePcInspectSyncIdleState, ev: { readonly type: 'entitySelected'; readonly $id: string; readonly $at: number; readonly hasTarget: boolean; readonly mode: 'replace' | 'toggle' }, data: StagePcInspectSyncData, kernels: TKernels) => void;
-      readonly 'canvasSelected': (state: StagePcInspectSyncIdleState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, data: StagePcInspectSyncData, kernels: TKernels) => void;
-      readonly 'activePcPathChanged': (state: StagePcInspectSyncIdleState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null); readonly openProjectId: (string | null) }, data: StagePcInspectSyncData, kernels: TKernels) => void;
     };
     readonly 'inspecting': {
       readonly 'after:15s'?: (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'after:15s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInspectSyncGoIdle }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoIdle;
-      readonly 'pcInspectRequested': (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'pcInspectRequested'; readonly $id: string; readonly $at: number; readonly evalKey: string; readonly entry: string; readonly virtId: string; readonly activeVariants: ReadonlyArray<string>; readonly environment: PcEnvironmentContext }, next: { readonly inspecting: (fields?: { readonly evalKey?: string }) => StagePcInspectSyncGoInspecting; readonly stay: () => StageStay }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoInspecting | StageStay;
       readonly 'pcInspectCleared'?: (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'pcInspectCleared'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInspectSyncGoIdle }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoIdle;
-      readonly 'pcInspectedSynced': (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'pcInspectedSynced'; readonly $id: string; readonly $at: number; readonly pcInspectedNode: (PcInspectedNode | null) }, data: StagePcInspectSyncData, kernels: TKernels) => void;
-      readonly 'entitySelected': (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'entitySelected'; readonly $id: string; readonly $at: number; readonly hasTarget: boolean; readonly mode: 'replace' | 'toggle' }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInspectSyncGoIdle; readonly stay: () => StageStay }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoIdle | StageStay;
       readonly 'canvasSelected'?: (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInspectSyncGoIdle }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoIdle;
       readonly 'activePcPathChanged'?: (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'activePcPathChanged'; readonly $id: string; readonly $at: number; readonly path: (string | null); readonly openProjectId: (string | null) }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInspectSyncGoIdle }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoIdle;
+      readonly 'entitySelected': (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'entitySelected'; readonly $id: string; readonly $at: number; readonly hasTarget: boolean; readonly mode: 'replace' | 'toggle' }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInspectSyncGoIdle; readonly stay: () => StageStay }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoIdle | StageStay;
       readonly 'inspectPcNode.ok'?: (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'inspectPcNode.ok'; readonly $id: string; readonly $at: number; readonly pcInspectedNode: (PcInspectedNode | null) }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInspectSyncGoIdle }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoIdle;
       readonly 'inspectPcNode.fail'?: (state: StagePcInspectSyncInspectingState, ev: { readonly type: 'inspectPcNode.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly idle: (fields?: Record<string, never>) => StagePcInspectSyncGoIdle }, data: StagePcInspectSyncData, kernels: TKernels) => StagePcInspectSyncGoIdle;
     };
@@ -1620,23 +1594,23 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
     };
   };
   readonly pcStyleMixinSync: {
+    readonly root: {
+      readonly 'pcStyleMixinRequested': (state: StagePcStyleMixinSyncState, ev: { readonly type: 'pcStyleMixinRequested'; readonly $id: string; readonly $at: number; readonly styleKey: string; readonly entry: (string | null); readonly file: string; readonly name: string; readonly activeVariants: ReadonlyArray<string> }, next: { readonly inspecting: (fields?: { readonly styleKey?: string }) => StagePcStyleMixinSyncGoInspecting; readonly stay: () => StageStay }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoInspecting | StageStay;
+      readonly 'pcStyleMixinInspectedSynced': (state: StagePcStyleMixinSyncState, ev: { readonly type: 'pcStyleMixinInspectedSynced'; readonly $id: string; readonly $at: number; readonly pcInspectedStyleMixin: (PcInspectedStyleMixin | null) }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
+    };
     readonly 'idle': {
-      readonly 'pcStyleMixinRequested': (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'pcStyleMixinRequested'; readonly $id: string; readonly $at: number; readonly styleKey: string; readonly entry: (string | null); readonly file: string; readonly name: string; readonly activeVariants: ReadonlyArray<string> }, next: { readonly inspecting: (fields?: { readonly styleKey?: string }) => StagePcStyleMixinSyncGoInspecting; readonly stay: () => StageStay }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoInspecting | StageStay;
-      readonly 'pcStyleMixinCleared': (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'pcStyleMixinCleared'; readonly $id: string; readonly $at: number }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
-      readonly 'pcStyleMixinInspectedSynced': (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'pcStyleMixinInspectedSynced'; readonly $id: string; readonly $at: number; readonly pcInspectedStyleMixin: (PcInspectedStyleMixin | null) }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
+      readonly 'pcStyleMixinCleared'?: (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'pcStyleMixinCleared'; readonly $id: string; readonly $at: number }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
+      readonly 'canvasSelected'?: (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
       readonly 'styleMixinSelected': (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'styleMixinSelected'; readonly $id: string; readonly $at: number; readonly mixin: (StyleMixinRef | null) }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
       readonly 'entitySelected': (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'entitySelected'; readonly $id: string; readonly $at: number; readonly hasTarget: boolean; readonly mode: 'replace' | 'toggle' }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
-      readonly 'canvasSelected': (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
       readonly 'escapeApplied': (state: StagePcStyleMixinSyncIdleState, ev: { readonly type: 'escapeApplied'; readonly $id: string; readonly $at: number; readonly kind: 'exitDoodleMode' | 'clearTimelineSelection' | 'closeDockLens' | 'clearStyleMixin' }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
     };
     readonly 'inspecting': {
       readonly 'after:15s'?: (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'after:15s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle;
-      readonly 'pcStyleMixinRequested': (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'pcStyleMixinRequested'; readonly $id: string; readonly $at: number; readonly styleKey: string; readonly entry: (string | null); readonly file: string; readonly name: string; readonly activeVariants: ReadonlyArray<string> }, next: { readonly inspecting: (fields?: { readonly styleKey?: string }) => StagePcStyleMixinSyncGoInspecting; readonly stay: () => StageStay }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoInspecting | StageStay;
       readonly 'pcStyleMixinCleared'?: (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'pcStyleMixinCleared'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle;
-      readonly 'pcStyleMixinInspectedSynced': (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'pcStyleMixinInspectedSynced'; readonly $id: string; readonly $at: number; readonly pcInspectedStyleMixin: (PcInspectedStyleMixin | null) }, data: StagePcStyleMixinSyncData, kernels: TKernels) => void;
+      readonly 'canvasSelected'?: (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle;
       readonly 'styleMixinSelected': (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'styleMixinSelected'; readonly $id: string; readonly $at: number; readonly mixin: (StyleMixinRef | null) }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle; readonly stay: () => StageStay }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle | StageStay;
       readonly 'entitySelected': (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'entitySelected'; readonly $id: string; readonly $at: number; readonly hasTarget: boolean; readonly mode: 'replace' | 'toggle' }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle; readonly stay: () => StageStay }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle | StageStay;
-      readonly 'canvasSelected'?: (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'canvasSelected'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle;
       readonly 'escapeApplied': (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'escapeApplied'; readonly $id: string; readonly $at: number; readonly kind: 'exitDoodleMode' | 'clearTimelineSelection' | 'closeDockLens' | 'clearStyleMixin' }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle; readonly stay: () => StageStay }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle | StageStay;
       readonly 'inspectPcStyleMixin.ok'?: (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'inspectPcStyleMixin.ok'; readonly $id: string; readonly $at: number; readonly pcInspectedStyleMixin: (PcInspectedStyleMixin | null) }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle;
       readonly 'inspectPcStyleMixin.fail'?: (state: StagePcStyleMixinSyncInspectingState, ev: { readonly type: 'inspectPcStyleMixin.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly idle: (fields?: Record<string, never>) => StagePcStyleMixinSyncGoIdle }, data: StagePcStyleMixinSyncData, kernels: TKernels) => StagePcStyleMixinSyncGoIdle;

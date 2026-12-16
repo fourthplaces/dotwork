@@ -3,12 +3,6 @@ import { definePipelinePure, type PipelineSnapshot } from './pipeline.gen.ts';
 export const pipelinePure = definePipelinePure({
   navigation: {
     ready: {
-      stageSelected(_st, ev, data) {
-        data.activeStage = ev.stage;
-      },
-      resetToCanvas(_st, _ev, data) {
-        data.activeStage = 'canvas';
-      },
       layerRenderModeChanged(_st, ev, data) {
         const key = `${ev.projectId}::${ev.branchId}`;
         const prev = data.layerModesByKey[key] ?? {};
@@ -35,23 +29,11 @@ export const pipelinePure = definePipelinePure({
       },
     },
     loading: {
-      'after:15s'(_st, _ev, next) {
-        return next.loaded();
-      },
       'loadInitial.ok'(_st, ev, next, data) {
         if (ev.status) data.providerStatus = ev.status;
         if (ev.entries) data.initialEntries = [...ev.entries];
         data.lastError = null;
         return next.loaded();
-      },
-      'loadInitial.fail'(_st, ev, next, data) {
-        data.lastError = ev.said;
-        return next.loaded();
-      },
-    },
-    loaded: {
-      appOpened(_st, _ev, next) {
-        return next.stay();
       },
     },
     properties: {
@@ -67,34 +49,10 @@ export const pipelinePure = definePipelinePure({
     },
   },
   playbookSave: {
-    idle: {
-      playbookLayerSaved(_st, ev, next, data) {
-        data.pendingProjectTitle = ev.projectTitle;
-        data.pendingLayerId = ev.layerId;
-        data.pendingEntry = ev.entry;
-        data.lastError = null;
-        return next.saving({ layerId: ev.layerId });
-      },
-    },
     saving: {
-      'after:15s'(_st, _ev, next, data) {
-        data.lastError = 'Timed out saving Playbook entry.';
-        return next.idle();
-      },
-      playbookLayerSaved(_st, ev, next, data) {
-        data.pendingProjectTitle = ev.projectTitle;
-        data.pendingLayerId = ev.layerId;
-        data.pendingEntry = ev.entry;
-        data.lastError = null;
-        return next.saving({ layerId: ev.layerId });
-      },
       'savePlaybook.ok'(_st, ev, next, data) {
         data.lastEntries = [...ev.entries];
         data.lastError = null;
-        return next.idle();
-      },
-      'savePlaybook.fail'(_st, ev, next, data) {
-        data.lastError = ev.said;
         return next.idle();
       },
     },
@@ -115,26 +73,10 @@ export const pipelinePure = definePipelinePure({
     },
   },
   rechoreograph: {
-    idle: {
-      rechoreographRequested(_st, ev, next, data) {
-        data.pendingCacheKey = ev.cacheKey;
-        data.pendingLabel = ev.label;
-        data.lastError = null;
-        return next.running();
-      },
-    },
     running: {
-      'after:60s'(_st, _ev, next, data) {
-        data.lastError = 'Timed out re-directing layers.';
-        return next.idle();
-      },
       'runRechoreograph.ok'(_st, _ev, next, data) {
         data.completedCount += 1;
         data.lastError = null;
-        return next.idle();
-      },
-      'runRechoreograph.fail'(_st, ev, next, data) {
-        data.lastError = ev.said;
         return next.idle();
       },
     },

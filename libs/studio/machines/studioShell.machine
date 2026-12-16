@@ -155,74 +155,54 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
       now: string? = null
     }
 
-    on appearanceSync.hydrated
-    on copyText.ok
-    on copyText.fail
+    on appearanceSync.hydrated | appearanceHydrated set { studioTheme: ev.theme, studioDensity: ev.density }
+    on copyText.ok | copyText.fail -> stay
     on persistNotes.ok
     on persistNotes.fail
     on saveDoodle.ok
     on saveDoodle.fail
     on saveEscalation.ok
     on saveEscalation.fail
+    on thumbnailReady
+    on doodleSaved
+    on focusDirectPromptRequested
+    on themeSelected set { studioTheme: ev.theme }
+    on densitySelected set { studioDensity: ev.density }
+    on docVariantsUpdated set { docVariants: ev.variants }
+    on previewViewportChanged set { previewViewport: ev.viewport }
+    on designPopoverClosed set { designPopover: null }
+    on panelToggled
+    on panelResized
+    on panelsAllToggled
+    on canvasResized
+    on sourceSaved
+    on pendingStarted
+    on pendingCleared
+    on pendingFailed
+    on noticeShown
+    on noticeCleared set { notice: null }
 
     states initial home {
       home {
+        on_enter set { designPopover: null }
         on layoutSeeded -> workspace | stay
         on appOpened -> workspace | stay
         on projectOpened -> workspace | stay
         on newProjectSubmitted -> workspace
         on storeHydrated -> stay
-        on thumbnailReady
-        on doodleSaved
-        on focusDirectPromptRequested
-        on appearanceHydrated
-        on themeSelected
-        on densitySelected
-        on docVariantsUpdated
-        on previewViewportChanged
         on rightTabSelected
-        on designPopoverToggled
-        on designPopoverClosed
-        on panelToggled
-        on panelResized
-        on panelsAllToggled
-        on canvasResized
-        on sourceSaved
-        on pendingStarted
-        on pendingCleared
-        on pendingFailed
-        on noticeShown
-        on noticeCleared
+        on designPopoverToggled set { designPopover: null }
       }
 
       workspace {
         on layoutSeeded -> workspace | home
         on appOpened -> workspace | home
         on projectOpened -> stay
-        on homePressed -> home
+        on homePressed -> home set { designPopover: null, now: ev.now }
         on newProjectSubmitted -> stay
         on storeHydrated -> workspace | home
-        on thumbnailReady
-        on doodleSaved
-        on focusDirectPromptRequested
-        on appearanceHydrated
-        on themeSelected
-        on densitySelected
-        on docVariantsUpdated
-        on previewViewportChanged
         on rightTabSelected
         on designPopoverToggled
-        on designPopoverClosed
-        on panelToggled
-        on panelResized
-        on panelsAllToggled
-        on canvasResized
-        on sourceSaved
-        on pendingStarted
-        on pendingCleared
-        on pendingFailed
-        on noticeShown
-        on noticeCleared
       }
     }
 
@@ -237,8 +217,7 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
 
       previewing {
         on previewToggled -> editing | stay
-        on previewExited -> editing
-        on homePressed -> editing
+        on previewExited | homePressed -> editing
       }
     }
 
@@ -256,9 +235,16 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
 
     states initial closed {
       closed {
+        on_enter set {
+          doodle: false,
+          newProject: false,
+          quickFind: false,
+          quickFindInitialQuery: "",
+          shortcuts: false,
+        }
         on modalOpened -> open
-        on shortcutsToggled -> open
-        on quickFindOpened -> open
+        on shortcutsToggled -> open set { shortcuts: true }
+        on quickFindOpened -> open set { quickFind: true, quickFindInitialQuery: ev.initialQuery }
         on quickFindToggled -> open
       }
 
@@ -266,15 +252,13 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
         on modalOpened -> stay
         on modalClosed -> open | closed
         on shortcutsToggled -> open | closed
-        on quickFindOpened -> stay
+        on quickFindOpened -> stay set { quickFind: true, quickFindInitialQuery: ev.initialQuery }
         on quickFindClosed -> open | closed
         on quickFindToggled -> open | closed
         on doodleSaved -> open | closed
         on blockingModalsClosed -> open | closed
         on shortcutsModalClosed -> open | closed
-        on newProjectSubmitted -> closed
-        on projectOpened -> closed
-        on homePressed -> closed
+        on newProjectSubmitted | projectOpened | homePressed -> closed
       }
     }
 
@@ -289,25 +273,22 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
       pendingSave: WorkspaceAiStandardsConfig? = null
     }
 
+    on aiStandardsChanged -> saving
+
     states initial idle {
       idle {
-        on aiStandardsRefreshRequested -> loading
-        on quickFindOpened -> loading
-        on aiStandardsChanged -> saving
+        on aiStandardsRefreshRequested | quickFindOpened -> loading
       }
 
       loading {
-        after 15s -> idle
-        on aiStandardsRefreshRequested -> loading
-        on quickFindOpened -> loading
-        on aiStandardsChanged -> saving
+        after 15s -> idle set { syncedToDisk: false }
+        on aiStandardsRefreshRequested | quickFindOpened -> loading
         on fetchStandards.ok -> idle
-        on fetchStandards.fail -> idle
+        on fetchStandards.fail -> idle set { syncedToDisk: false }
       }
 
       saving {
         after 15s -> idle
-        on aiStandardsChanged -> saving
         on saveStandards.ok -> idle
         on saveStandards.fail -> idle
       }
@@ -329,43 +310,43 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
       lastErrorText: string? = null
     }
 
-    on sourcesLoaded
+    on sourcesLoaded set { sourceItems: ev.items }
     on sourceSaved
     on saveDoodle.ok
 
     states initial unhydrated {
       unhydrated {
         on appOpened -> hydrating | ready
-        on storeHydrated -> ready
+        on storeHydrated -> ready set { lastHydratedCustomProjects: ev.customProjects }
       }
 
       hydrating {
         after 15s -> ready
-        on storeHydrated -> ready
+        on storeHydrated -> ready set { lastHydratedCustomProjects: ev.customProjects }
         on hydrateStore.ok -> ready
-        on hydrateStore.fail -> ready
+        on hydrateStore.fail -> ready set { lastErrorCallId: "hydrate", lastErrorText: ev.said }
       }
 
       ready {
         initial clean
 
-        clean {
-          on storeHydrated
-          on studioStateDirtied -> dirty
+        on storeHydrated set { lastHydratedCustomProjects: ev.customProjects }
+        on studioStateDirtied -> dirty set {
+          pendingOverrides: ev.overrides,
+          pendingCustomProjects: ev.customProjects,
+          pendingRenderBoards: ev.renderBoards,
         }
+
+        clean {}
 
         dirty {
           after 220ms -> flushing
-          on storeHydrated
-          on studioStateDirtied -> dirty
         }
 
         flushing {
           after 15s -> clean
-          on storeHydrated
-          on studioStateDirtied -> dirty
-          on flushStudioState.ok -> clean
-          on flushStudioState.fail -> clean
+          on flushStudioState.ok -> clean set { lastErrorCallId: null, lastErrorText: null }
+          on flushStudioState.fail -> clean set { lastErrorCallId: "persist-state", lastErrorText: ev.said }
         }
       }
     }

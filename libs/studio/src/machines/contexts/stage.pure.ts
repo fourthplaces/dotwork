@@ -248,29 +248,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           );
         }
       },
-      homePressed(_st, _ev, data) {
-        data.loading = false;
-        data.progressText = '';
-        data.progressDetail = '';
-        data.progressValue = null;
-        data.loadedBranchKey = null;
-        data.dotCount = 0;
-        data.fps = 0;
-        data.playtest = null;
-        data.timelinePlaying = false;
-        data.timelineTimeSeconds = null;
-        data.activeDockLens = null;
-        data.selectedTimelineItem = null;
-        data.renderInspectorSections = [];
-        data.runtimeLayers = [];
-        data.lastCueFlash = null;
-        data.morphAlpha = 0;
-        data.hasAuthoring = false;
-        data.canvases = [];
-        data.activeCanvasId = null;
-        data.authoringCanUndo = false;
-        data.authoringCanRedo = false;
-      },
       variationPicked(_st, ev, data, kernels) {
         if (!ev.projectId) return;
         const res = kernels.stageKernel.applyVariationPick(
@@ -320,12 +297,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.progressDetail = 'Compiling stage on GPU…';
         data.progressValue = 0.7;
       },
-      bookLoadFailed(_st, _ev, data) {
-        data.loading = false;
-        data.progressText = '';
-        data.progressDetail = '';
-        data.progressValue = null;
-      },
       stageLoadProgress(_st, ev, data) {
         if (!data.loading) return;
         data.progressDetail = ev.detail;
@@ -341,12 +312,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.rects = { ...data.rects, ...ev.rects };
         data.colours = [...ev.palette];
         data.dotCount = ev.dotCount;
-      },
-      stageLoadFailed(_st, _ev, data) {
-        data.loading = false;
-        data.progressText = '';
-        data.progressDetail = '';
-        data.progressValue = null;
       },
       rectsCaptured(_st, ev, data, kernels) {
         data.rects = kernels.stageKernel.reconcile(data.rects, ev.rects);
@@ -370,32 +335,11 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           data.timelineTimeSeconds = null;
         }
       },
-      hostAttached(_st, ev, data) {
-        data.hasAuthoring = ev.hasAuthoring;
-      },
-      boardSynced(_st, ev, data) {
-        data.canvases = [...ev.canvases];
-        data.activeCanvasId = ev.activeCanvasId;
-      },
       boardSnapshotted(_st, ev, data) {
         data.renderBoardsByProject = {
           ...data.renderBoardsByProject,
           [ev.projectId]: ev.snapshot,
         };
-      },
-      rollModeChanged(_st, ev, data) {
-        data.rollMode = ev.mode;
-      },
-      historySynced(_st, ev, data) {
-        data.authoringCanUndo = ev.canUndo;
-        data.authoringCanRedo = ev.canRedo;
-      },
-      sessionSynced(_st, ev, data) {
-        data.sessionHistory = [...ev.history];
-        data.sessionHistoryCursor = ev.cursor;
-        data.sessionCanUndo = ev.canUndo;
-        data.sessionCanRedo = ev.canRedo;
-        data.sessionSources = [...ev.sources];
       },
       synthesisProgress(_st, ev, data) {
         if (ev.done) {
@@ -457,11 +401,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           if (ev.ended) data.timelinePlaying = false;
         }
       },
-      timelineSelected(_st, _ev, data) {
-        data.timelinePlaying = false;
-        data.timelineTimeSeconds = 0;
-        data.selectedTimelineItem = null;
-      },
       scopeRemapped(_st, ev, data, kernels) {
         const remapped = kernels.stageKernel.remapRects(data.rects, data.nodeRects, ev.idRemap);
         data.rects = remapped.rects;
@@ -473,9 +412,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
       },
       autoKeyToggled(_st, ev, data) {
         data.autoKey = typeof ev.enabled === 'boolean' ? ev.enabled : !data.autoKey;
-      },
-      timelineItemSelected(_st, ev, data) {
-        data.selectedTimelineItem = ev.item;
       },
       doodleModeChanged(_st, ev, data) {
         if (ev.mode === 'stroke') data.activeDockLens = 'direct';
@@ -628,9 +564,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           );
         }
       },
-      sceneTapped(_st, _ev, data) {
-        data.runtimeLayers = [];
-      },
       holdTransformRouteSynced(_st, ev, data, kernels) {
         data.holdTransformRoute = ev.route;
         if (!ev.route) {
@@ -739,9 +672,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           ),
         );
       },
-      styleMixinSelected(_st, ev, data) {
-        data.selectedStyleMixin = ev.mixin;
-      },
       computedSynced(_st, ev, data, kernels) {
         if (ev.selectionRev !== null && ev.selectionRev < data.computedSelectionRev) {
           return;
@@ -761,9 +691,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.mountedArtifacts = ev.merge
           ? { ...data.mountedArtifacts, ...ev.artifacts }
           : { ...ev.artifacts };
-      },
-      variantsReset(_st, _ev, data) {
-        data.activeDocVariants = [];
       },
       previewViewportWidthSelected(_st, ev, data) {
         data.previewViewportWidth =
@@ -794,41 +721,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
     },
   },
   capabilities: {
-    unknown: {
-      booted(_st, _ev, next) {
-        return next.checking();
-      },
-      capabilitiesObserved(_st, ev, data) {
-        data.coreMLAvailable = ev.coreMLAvailable;
-      },
-    },
-    checking: {
-      'after:10s'(_st, _ev, next, data) {
-        data.coreMLAvailable = false;
-        return next.ready();
-      },
-      capabilitiesObserved(_st, ev, next, data) {
-        data.coreMLAvailable = ev.coreMLAvailable;
-        return next.ready();
-      },
-      'checkCapabilities.ok'(_st, ev, next, data) {
-        data.coreMLAvailable = ev.coreMLAvailable;
-        return next.ready();
-      },
-      'checkCapabilities.fail'(_st, _ev, next, data) {
-        data.coreMLAvailable = false;
-        return next.ready();
-      },
-    },
-    ready: {
-      booted(_st, _ev, next) {
-        return next.stay();
-      },
-      capabilitiesObserved(_st, ev, next, data) {
-        data.coreMLAvailable = ev.coreMLAvailable;
-        return next.stay();
-      },
-    },
     properties: {
       'capabilities never regresses from ready to unknown'(
         before: StageSnapshot,
@@ -842,42 +734,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
     },
   },
   cutout: {
-    idle: {
-      cutoutRequested(_st, ev, next, data) {
-        data.pendingDataUrl = ev.dataUrl;
-        return next.running();
-      },
-    },
-    running: {
-      'after:60s'(_st, _ev, next, data) {
-        data.lastOk = false;
-        data.lastText = 'Vision cutout timed out.';
-        return next.idle();
-      },
-      cutoutRequested(_st, ev, next, data) {
-        data.pendingDataUrl = ev.dataUrl;
-        return next.running();
-      },
-      cutoutFinished(_st, _ev, next) {
-        return next.idle();
-      },
-      projectOpened(_st, _ev, next) {
-        return next.idle();
-      },
-      homePressed(_st, _ev, next) {
-        return next.idle();
-      },
-      'runCutout.ok'(_st, ev, next, data) {
-        data.lastOk = true;
-        data.lastText = ev.text;
-        return next.idle();
-      },
-      'runCutout.fail'(_st, ev, next, data) {
-        data.lastOk = false;
-        data.lastText = ev.text;
-        return next.idle();
-      },
-    },
     properties: {
       'cutout settlement always returns cutout to idle'(
         _before,
@@ -895,37 +751,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
     },
   },
   exportJob: {
-    idle: {
-      exportRequested(_st, ev, next, data) {
-        data.pendingBundleJson = ev.bundleJson;
-        data.pendingFilename = ev.filename;
-        data.pendingDestination = ev.destination;
-        return next.running();
-      },
-    },
-    running: {
-      'after:60s'(_st, _ev, next, data) {
-        data.lastOk = false;
-        data.lastText = 'Bundle export timed out.';
-        return next.idle();
-      },
-      exportRequested(_st, ev, next, data) {
-        data.pendingBundleJson = ev.bundleJson;
-        data.pendingFilename = ev.filename;
-        data.pendingDestination = ev.destination;
-        return next.running();
-      },
-      'runExport.ok'(_st, ev, next, data) {
-        data.lastOk = true;
-        data.lastText = ev.text;
-        return next.idle();
-      },
-      'runExport.fail'(_st, ev, next, data) {
-        data.lastOk = false;
-        data.lastText = ev.text;
-        return next.idle();
-      },
-    },
     properties: {
       'exportJob settlement always returns exportJob to idle'(
         _before,
@@ -943,54 +768,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
     },
   },
   sessionHistory: {
-    idle: {
-      sessionUndoRequested(_st, _ev, next, data) {
-        data.opKind = 'undo';
-        data.lastError = null;
-        return next.busy();
-      },
-      sessionRedoRequested(_st, _ev, next, data) {
-        data.opKind = 'redo';
-        data.lastError = null;
-        return next.busy();
-      },
-      sessionHistoryRestoreRequested(_st, ev, next, data) {
-        data.opKind = 'restore';
-        data.targetCursor = ev.cursor;
-        data.lastError = null;
-        return next.busy();
-      },
-    },
-    busy: {
-      'after:30s'(_st, _ev, next, data) {
-        data.lastError = 'History operation timed out.';
-        return next.idle();
-      },
-      sessionUndoRequested(_st, _ev, next, data) {
-        data.opKind = 'undo';
-        data.lastError = null;
-        return next.busy();
-      },
-      sessionRedoRequested(_st, _ev, next, data) {
-        data.opKind = 'redo';
-        data.lastError = null;
-        return next.busy();
-      },
-      sessionHistoryRestoreRequested(_st, ev, next, data) {
-        data.opKind = 'restore';
-        data.targetCursor = ev.cursor;
-        data.lastError = null;
-        return next.busy();
-      },
-      'runHistoryOp.ok'(_st, _ev, next, data) {
-        data.lastError = null;
-        return next.idle();
-      },
-      'runHistoryOp.fail'(_st, ev, next, data) {
-        data.lastError = ev.said;
-        return next.idle();
-      },
-    },
     properties: {
       'sessionHistory settlement always returns to idle'(
         _before,
@@ -1017,25 +794,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         return ev.hasSessionClient ? next.loading() : next.done();
       },
     },
-    loading: {
-      'after:15s'(_st, _ev, next) {
-        return next.done();
-      },
-      'loadInitialSnapshot.ok'(_st, ev, next, data) {
-        data.snapshot = ev.snapshot;
-        data.lastError = null;
-        return next.done();
-      },
-      'loadInitialSnapshot.fail'(_st, ev, next, data) {
-        data.lastError = ev.said;
-        return next.done();
-      },
-    },
-    done: {
-      booted(_st, _ev, next) {
-        return next.stay();
-      },
-    },
     properties: {
       'snapshotBoot never reverts from done back to loading'(
         before: StageSnapshot,
@@ -1049,14 +807,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
     },
   },
   pcInterfaceSync: {
-    idle: {
-      booted(_st, ev, next, data) {
-        if (!ev.hasSessionClient) return next.stay();
-        data.hasFetched = true;
-        data.lastEntry = ev.initialEntry;
-        data.lastRev = ev.initialRev;
-        return next.fetching({ entry: ev.initialEntry, rev: ev.initialRev });
-      },
+    root: {
       pcInterfaceRequested(_st, ev, next, data) {
         const sameEntry = data.hasFetched && ev.entry === data.lastEntry;
         const sameRev = ev.rev === 0 || ev.rev === data.lastRev;
@@ -1070,32 +821,21 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.pcInterface = kernels.stageKernel.reconcile(data.pcInterface, ev.pcInterface);
       },
     },
-    fetching: {
-      'after:15s'(_st, _ev, next, data) {
-        data.lastError = 'Timed out fetching Paperclip interface.';
-        return next.idle();
-      },
-      pcInterfaceRequested(_st, ev, next, data) {
-        const sameEntry = data.hasFetched && ev.entry === data.lastEntry;
-        const sameRev = ev.rev === 0 || ev.rev === data.lastRev;
-        if (sameEntry && sameRev) return next.stay();
+    idle: {
+      booted(_st, ev, next, data) {
+        if (!ev.hasSessionClient) return next.stay();
         data.hasFetched = true;
-        data.lastEntry = ev.entry;
-        data.lastRev = ev.rev;
-        return next.fetching({ entry: ev.entry, rev: ev.rev });
+        data.lastEntry = ev.initialEntry;
+        data.lastRev = ev.initialRev;
+        return next.fetching({ entry: ev.initialEntry, rev: ev.initialRev });
       },
-      pcInterfaceSynced(_st, ev, data, kernels) {
-        data.pcInterface = kernels.stageKernel.reconcile(data.pcInterface, ev.pcInterface);
-      },
+    },
+    fetching: {
       'fetchPcInterface.ok'(_st, ev, next, data, kernels) {
         if (ev.pcInterface !== null) {
           data.pcInterface = kernels.stageKernel.reconcile(data.pcInterface, ev.pcInterface);
         }
         data.lastError = null;
-        return next.idle();
-      },
-      'fetchPcInterface.fail'(_st, ev, next, data) {
-        data.lastError = ev.said;
         return next.idle();
       },
     },
@@ -1113,7 +853,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
     },
   },
   pcInspectSync: {
-    idle: {
+    root: {
       pcInspectRequested(_st, ev, next, data) {
         if (!ev.evalKey || ev.evalKey === data.lastEvalKey) return next.stay();
         data.lastEvalKey = ev.evalKey;
@@ -1122,10 +862,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.pendingVariants = [...ev.activeVariants];
         data.pendingEnvironment = ev.environment;
         return next.inspecting({ evalKey: ev.evalKey });
-      },
-      pcInspectCleared(_st, _ev, data) {
-        data.lastEvalKey = '';
-        data.pcInspectedNode = null;
       },
       pcInspectedSynced(_st, ev, data, kernels) {
         const prevNode = data.pcInspectedNode;
@@ -1142,55 +878,16 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         }
         data.pcInspectedNode = kernels.stageKernel.reconcile(prevNode, nextNode);
       },
+    },
+    idle: {
       entitySelected(_st, ev, data) {
         if (!ev.hasTarget && ev.mode !== 'toggle') {
           data.lastEvalKey = '';
           data.pcInspectedNode = null;
         }
       },
-      canvasSelected(_st, _ev, data) {
-        data.lastEvalKey = '';
-        data.pcInspectedNode = null;
-      },
-      activePcPathChanged(_st, _ev, data) {
-        data.lastEvalKey = '';
-        data.pcInspectedNode = null;
-      },
     },
     inspecting: {
-      'after:15s'(_st, _ev, next, data) {
-        data.pcInspectedNode = null;
-        return next.idle();
-      },
-      pcInspectRequested(_st, ev, next, data) {
-        if (!ev.evalKey || ev.evalKey === data.lastEvalKey) return next.stay();
-        data.lastEvalKey = ev.evalKey;
-        data.pendingEntry = ev.entry;
-        data.pendingVirtId = ev.virtId;
-        data.pendingVariants = [...ev.activeVariants];
-        data.pendingEnvironment = ev.environment;
-        return next.inspecting({ evalKey: ev.evalKey });
-      },
-      pcInspectCleared(_st, _ev, next, data) {
-        data.lastEvalKey = '';
-        data.pcInspectedNode = null;
-        return next.idle();
-      },
-      pcInspectedSynced(_st, ev, data, kernels) {
-        const prevNode = data.pcInspectedNode;
-        const nextNode = ev.pcInspectedNode;
-        if (
-          prevNode &&
-          nextNode &&
-          prevNode.virtId === nextNode.virtId &&
-          prevNode.revision > 0 &&
-          nextNode.revision > 0 &&
-          nextNode.revision < prevNode.revision
-        ) {
-          return;
-        }
-        data.pcInspectedNode = kernels.stageKernel.reconcile(prevNode, nextNode);
-      },
       entitySelected(_st, ev, next, data) {
         if (!ev.hasTarget && ev.mode !== 'toggle') {
           data.lastEvalKey = '';
@@ -1199,25 +896,11 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         }
         return next.stay();
       },
-      canvasSelected(_st, _ev, next, data) {
-        data.lastEvalKey = '';
-        data.pcInspectedNode = null;
-        return next.idle();
-      },
-      activePcPathChanged(_st, _ev, next, data) {
-        data.lastEvalKey = '';
-        data.pcInspectedNode = null;
-        return next.idle();
-      },
       'inspectPcNode.ok'(_st, ev, next, data, kernels) {
         data.pcInspectedNode = kernels.stageKernel.reconcile(
           data.pcInspectedNode,
           ev.pcInspectedNode,
         );
-        return next.idle();
-      },
-      'inspectPcNode.fail'(_st, _ev, next, data) {
-        data.pcInspectedNode = null;
         return next.idle();
       },
     },
@@ -1237,7 +920,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
     },
   },
   pcStyleMixinSync: {
-    idle: {
+    root: {
       pcStyleMixinRequested(_st, ev, next, data) {
         if (!ev.styleKey || ev.styleKey === data.lastStyleKey) return next.stay();
         data.lastStyleKey = ev.styleKey;
@@ -1247,16 +930,14 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.pendingVariants = [...ev.activeVariants];
         return next.inspecting({ styleKey: ev.styleKey });
       },
-      pcStyleMixinCleared(_st, _ev, data) {
-        data.lastStyleKey = '';
-        data.pcInspectedStyleMixin = null;
-      },
       pcStyleMixinInspectedSynced(_st, ev, data, kernels) {
         data.pcInspectedStyleMixin = kernels.stageKernel.reconcile(
           data.pcInspectedStyleMixin,
           ev.pcInspectedStyleMixin,
         );
       },
+    },
+    idle: {
       styleMixinSelected(_st, ev, data) {
         if (
           !ev.mixin ||
@@ -1273,10 +954,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           data.pcInspectedStyleMixin = null;
         }
       },
-      canvasSelected(_st, _ev, data) {
-        data.lastStyleKey = '';
-        data.pcInspectedStyleMixin = null;
-      },
       escapeApplied(_st, ev, data) {
         if (ev.kind === 'clearStyleMixin') {
           data.lastStyleKey = '';
@@ -1285,30 +962,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
       },
     },
     inspecting: {
-      'after:15s'(_st, _ev, next, data) {
-        data.pcInspectedStyleMixin = null;
-        return next.idle();
-      },
-      pcStyleMixinRequested(_st, ev, next, data) {
-        if (!ev.styleKey || ev.styleKey === data.lastStyleKey) return next.stay();
-        data.lastStyleKey = ev.styleKey;
-        data.pendingEntry = ev.entry;
-        data.pendingFile = ev.file;
-        data.pendingName = ev.name;
-        data.pendingVariants = [...ev.activeVariants];
-        return next.inspecting({ styleKey: ev.styleKey });
-      },
-      pcStyleMixinCleared(_st, _ev, next, data) {
-        data.lastStyleKey = '';
-        data.pcInspectedStyleMixin = null;
-        return next.idle();
-      },
-      pcStyleMixinInspectedSynced(_st, ev, data, kernels) {
-        data.pcInspectedStyleMixin = kernels.stageKernel.reconcile(
-          data.pcInspectedStyleMixin,
-          ev.pcInspectedStyleMixin,
-        );
-      },
       styleMixinSelected(_st, ev, next, data) {
         if (
           !ev.mixin ||
@@ -1329,11 +982,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         }
         return next.stay();
       },
-      canvasSelected(_st, _ev, next, data) {
-        data.lastStyleKey = '';
-        data.pcInspectedStyleMixin = null;
-        return next.idle();
-      },
       escapeApplied(_st, ev, next, data) {
         if (ev.kind === 'clearStyleMixin') {
           data.lastStyleKey = '';
@@ -1347,10 +995,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           data.pcInspectedStyleMixin,
           ev.pcInspectedStyleMixin,
         );
-        return next.idle();
-      },
-      'inspectPcStyleMixin.fail'(_st, _ev, next, data) {
-        data.pcInspectedStyleMixin = null;
         return next.idle();
       },
     },

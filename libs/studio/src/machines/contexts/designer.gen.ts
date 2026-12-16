@@ -269,7 +269,7 @@ export const DesignerSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['appOpened'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['statusObserved'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] } },
+            { events: ['statusObserved'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'ev', source: 'ready' }, { field: 'provider', target: 'data', kind: 'ev', source: 'provider' }, { field: 'model', target: 'data', kind: 'ev', source: 'model' }, { field: 'fastModel', target: 'data', kind: 'ev', source: 'fastModel' }, { field: 'availableModels', target: 'data', kind: 'ev', source: 'availableModels' }] },
           ],
         },
         'loading': {
@@ -282,11 +282,10 @@ export const DesignerSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:10s', delay: { kind: 'fixed', ms: 10000 }, targets: ['loaded'], autoBind: { target: 'loaded', args: [] } }],
+          timers: [{ key: 'after:10s', delay: { kind: 'fixed', ms: 10000 }, targets: ['loaded'], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'lit', value: () => (false) }] }],
           transitions: [
-            { events: ['statusObserved'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] } },
-            { events: ['fetchStatus.ok'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] } },
-            { events: ['fetchStatus.fail'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] } },
+            { events: ['statusObserved', 'fetchStatus.ok'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'ev', source: 'ready' }, { field: 'provider', target: 'data', kind: 'ev', source: 'provider' }, { field: 'model', target: 'data', kind: 'ev', source: 'model' }, { field: 'fastModel', target: 'data', kind: 'ev', source: 'fastModel' }, { field: 'availableModels', target: 'data', kind: 'ev', source: 'availableModels' }] },
+            { events: ['fetchStatus.fail'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'lit', value: () => (false) }, { field: 'provider', target: 'data', kind: 'lit', value: () => (null) }, { field: 'model', target: 'data', kind: 'lit', value: () => (null) }] },
           ],
         },
         'loaded': {
@@ -302,7 +301,7 @@ export const DesignerSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['appOpened'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-            { events: ['statusObserved'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
+            { events: ['statusObserved'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'ev', source: 'ready' }, { field: 'provider', target: 'data', kind: 'ev', source: 'provider' }, { field: 'model', target: 'data', kind: 'ev', source: 'model' }, { field: 'fastModel', target: 'data', kind: 'ev', source: 'fastModel' }, { field: 'availableModels', target: 'data', kind: 'ev', source: 'availableModels' }] },
           ],
         },
       },
@@ -328,12 +327,16 @@ export const DesignerSpec: RuntimeSpec = {
         lastError: null,
       }),
       rootTransitions: [
-        { events: ['cancelTurn.ok'], targets: [], emitPubs: [] },
-        { events: ['cancelTurn.fail'], targets: [], emitPubs: [] },
-        { events: ['cancelWorker.ok'], targets: [], emitPubs: [] },
-        { events: ['cancelWorker.fail'], targets: [], emitPubs: [] },
-        { events: ['steerTurn.ok'], targets: [], emitPubs: [] },
-        { events: ['steerTurn.fail'], targets: [], emitPubs: [] },
+        { events: ['cancelTurn.ok', 'cancelTurn.fail', 'cancelWorker.ok', 'cancelWorker.fail', 'steerTurn.ok', 'steerTurn.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
+        { events: ['turnRequested'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
+        { events: ['queueDrained'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
+        { events: ['messageQueued'], targets: [], emitPubs: [] },
+        { events: ['queuedMessageRemoved'], targets: [], emitPubs: [] },
+        { events: ['runSettingsChanged'], targets: [], emitPubs: [], set: [{ field: 'runSettings', target: 'data', kind: 'ev', source: 'runSettings' }] },
+        { events: ['runSettingsPatched'], targets: [], emitPubs: [] },
+        { events: ['responderModeChanged'], targets: [], emitPubs: [], set: [{ field: 'responderMode', target: 'data', kind: 'ev', source: 'mode' }] },
+        { events: ['escalationsLoaded'], targets: [], emitPubs: [], set: [{ field: 'escalations', target: 'data', kind: 'ev', source: 'items' }] },
+        { events: ['escalationSaved'], targets: [], emitPubs: [] },
       ],
       states: {
         'idle': {
@@ -348,16 +351,7 @@ export const DesignerSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['turnRequested'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
-            { events: ['messageQueued'], targets: [], emitPubs: [] },
-            { events: ['queuedMessageRemoved'], targets: [], emitPubs: [] },
             { events: ['queuedMessageSteered'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
-            { events: ['queueDrained'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
-            { events: ['runSettingsChanged'], targets: [], emitPubs: [] },
-            { events: ['runSettingsPatched'], targets: [], emitPubs: [] },
-            { events: ['responderModeChanged'], targets: [], emitPubs: [] },
-            { events: ['escalationsLoaded'], targets: [], emitPubs: [] },
-            { events: ['escalationSaved'], targets: [], emitPubs: [] },
           ],
         },
         'capturingFrames': {
@@ -375,23 +369,14 @@ export const DesignerSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:4s', delay: { kind: 'fixed', ms: 4000 }, targets: ['running'], autoBind: { target: 'running', args: [] } }],
+          timers: [{ key: 'after:4s', delay: { kind: 'fixed', ms: 4000 }, targets: ['running'], autoBind: { target: 'running', args: ["callId", "projectId", "targetEntityId", "pinId", "phase"] }, set: [{ field: 'activeFrames', target: 'data', kind: 'lit', value: () => ([]) }] }],
           transitions: [
-            { events: ['captureFrames.ok'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] } },
-            { events: ['captureFrames.fail'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: [] } },
+            { events: ['captureFrames.ok'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: ["callId", "projectId", "targetEntityId", "pinId", "phase"] }, set: [{ field: 'activeFrames', target: 'data', kind: 'ev', source: 'frames' }] },
+            { events: ['captureFrames.fail'], targets: ['running'], emitPubs: [], autoBind: { target: 'running', args: ["callId", "projectId", "targetEntityId", "pinId", "phase"] }, set: [{ field: 'activeFrames', target: 'data', kind: 'lit', value: () => ([]) }] },
             { events: ['phaseObserved'], targets: [], emitPubs: [] },
             { events: ['turnSettled'], targets: ['idle', 'stay'], emitPubs: [] },
             { events: ['turnCancelled'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['turnRequested'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
-            { events: ['messageQueued'], targets: [], emitPubs: [] },
-            { events: ['queuedMessageRemoved'], targets: [], emitPubs: [] },
             { events: ['queuedMessageSteered'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-            { events: ['queueDrained'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
-            { events: ['runSettingsChanged'], targets: [], emitPubs: [] },
-            { events: ['runSettingsPatched'], targets: [], emitPubs: [] },
-            { events: ['responderModeChanged'], targets: [], emitPubs: [] },
-            { events: ['escalationsLoaded'], targets: [], emitPubs: [] },
-            { events: ['escalationSaved'], targets: [], emitPubs: [] },
           ],
         },
         'running': {
@@ -409,25 +394,16 @@ export const DesignerSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:180s', delay: { kind: 'fixed', ms: 180000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] } }],
+          timers: [{ key: 'after:180s', delay: { kind: 'fixed', ms: 180000 }, targets: ['idle'], autoBind: { target: 'idle', args: [] }, set: [{ field: 'lastError', target: 'data', kind: 'lit', value: () => ("Designer request timed out.") }] }],
           transitions: [
-            { events: ['executeTurn.phaseChanged'], targets: [], emitPubs: [] },
-            { events: ['executeTurn.patchProposed'], targets: [], emitPubs: [] },
+            { events: ['executeTurn.phaseChanged'], targets: [], emitPubs: [], set: [{ field: 'phase', target: 'state', kind: 'ev', source: 'phase' }] },
+            { events: ['executeTurn.patchProposed'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
             { events: ['executeTurn.ok'], targets: ['capturingFrames', 'idle'], emitPubs: [] },
             { events: ['executeTurn.fail'], targets: ['capturingFrames', 'idle'], emitPubs: [] },
             { events: ['phaseObserved'], targets: [], emitPubs: [] },
             { events: ['turnSettled'], targets: ['idle', 'stay'], emitPubs: [] },
             { events: ['turnCancelled'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
-            { events: ['turnRequested'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
-            { events: ['messageQueued'], targets: [], emitPubs: [] },
-            { events: ['queuedMessageRemoved'], targets: [], emitPubs: [] },
             { events: ['queuedMessageSteered'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-            { events: ['queueDrained'], targets: ['capturingFrames', 'stay'], emitPubs: [] },
-            { events: ['runSettingsChanged'], targets: [], emitPubs: [] },
-            { events: ['runSettingsPatched'], targets: [], emitPubs: [] },
-            { events: ['responderModeChanged'], targets: [], emitPubs: [] },
-            { events: ['escalationsLoaded'], targets: [], emitPubs: [] },
-            { events: ['escalationSaved'], targets: [], emitPubs: [] },
           ],
         },
       },
@@ -503,24 +479,24 @@ export interface DesignerPureContract<TKernels extends DesignerKernels = Designe
   };
   readonly turn: {
     readonly root: {
-      readonly 'cancelTurn.ok': (state: DesignerTurnState, ev: { readonly type: 'cancelTurn.ok'; readonly $id: string; readonly $at: number }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'cancelTurn.fail': (state: DesignerTurnState, ev: { readonly type: 'cancelTurn.fail'; readonly $id: string; readonly $at: number }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'cancelWorker.ok': (state: DesignerTurnState, ev: { readonly type: 'cancelWorker.ok'; readonly $id: string; readonly $at: number }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'cancelWorker.fail': (state: DesignerTurnState, ev: { readonly type: 'cancelWorker.fail'; readonly $id: string; readonly $at: number }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'steerTurn.ok': (state: DesignerTurnState, ev: { readonly type: 'steerTurn.ok'; readonly $id: string; readonly $at: number; readonly steeredActiveTurn: boolean }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'steerTurn.fail': (state: DesignerTurnState, ev: { readonly type: 'steerTurn.fail'; readonly $id: string; readonly $at: number }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'cancelTurn.ok'?: (state: DesignerTurnState, ev: { readonly type: 'cancelTurn.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
+      readonly 'cancelTurn.fail'?: (state: DesignerTurnState, ev: { readonly type: 'cancelTurn.fail'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
+      readonly 'cancelWorker.ok'?: (state: DesignerTurnState, ev: { readonly type: 'cancelWorker.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
+      readonly 'cancelWorker.fail'?: (state: DesignerTurnState, ev: { readonly type: 'cancelWorker.fail'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
+      readonly 'steerTurn.ok'?: (state: DesignerTurnState, ev: { readonly type: 'steerTurn.ok'; readonly $id: string; readonly $at: number; readonly steeredActiveTurn: boolean }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
+      readonly 'steerTurn.fail'?: (state: DesignerTurnState, ev: { readonly type: 'steerTurn.fail'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
+      readonly 'turnRequested': (state: DesignerTurnState, ev: { readonly type: 'turnRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly anchor: (ThreadAnchor | null); readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly noteOnly: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
+      readonly 'queueDrained': (state: DesignerTurnState, ev: { readonly type: 'queueDrained'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly drainedIds: ReadonlyArray<string>; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
+      readonly 'messageQueued': (state: DesignerTurnState, ev: { readonly type: 'messageQueued'; readonly $id: string; readonly $at: number; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly queuedAt: string }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'queuedMessageRemoved': (state: DesignerTurnState, ev: { readonly type: 'queuedMessageRemoved'; readonly $id: string; readonly $at: number; readonly id: string }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'runSettingsChanged'?: (state: DesignerTurnState, ev: { readonly type: 'runSettingsChanged'; readonly $id: string; readonly $at: number; readonly runSettings: ChatRunSettings }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'runSettingsPatched': (state: DesignerTurnState, ev: { readonly type: 'runSettingsPatched'; readonly $id: string; readonly $at: number; readonly patch: ChatRunSettingsPatch }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'responderModeChanged'?: (state: DesignerTurnState, ev: { readonly type: 'responderModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'escalationsLoaded'?: (state: DesignerTurnState, ev: { readonly type: 'escalationsLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<EscalationItem> }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'escalationSaved': (state: DesignerTurnState, ev: { readonly type: 'escalationSaved'; readonly $id: string; readonly $at: number; readonly item: EscalationItem }, data: DesignerTurnData, kernels: TKernels) => void;
     };
     readonly 'idle': {
-      readonly 'turnRequested': (state: DesignerTurnIdleState, ev: { readonly type: 'turnRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly anchor: (ThreadAnchor | null); readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly noteOnly: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
-      readonly 'messageQueued': (state: DesignerTurnIdleState, ev: { readonly type: 'messageQueued'; readonly $id: string; readonly $at: number; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly queuedAt: string }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'queuedMessageRemoved': (state: DesignerTurnIdleState, ev: { readonly type: 'queuedMessageRemoved'; readonly $id: string; readonly $at: number; readonly id: string }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'queuedMessageSteered': (state: DesignerTurnIdleState, ev: { readonly type: 'queuedMessageSteered'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
-      readonly 'queueDrained': (state: DesignerTurnIdleState, ev: { readonly type: 'queueDrained'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly drainedIds: ReadonlyArray<string>; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
-      readonly 'runSettingsChanged': (state: DesignerTurnIdleState, ev: { readonly type: 'runSettingsChanged'; readonly $id: string; readonly $at: number; readonly runSettings: ChatRunSettings }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'runSettingsPatched': (state: DesignerTurnIdleState, ev: { readonly type: 'runSettingsPatched'; readonly $id: string; readonly $at: number; readonly patch: ChatRunSettingsPatch }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'responderModeChanged': (state: DesignerTurnIdleState, ev: { readonly type: 'responderModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'escalationsLoaded': (state: DesignerTurnIdleState, ev: { readonly type: 'escalationsLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<EscalationItem> }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'escalationSaved': (state: DesignerTurnIdleState, ev: { readonly type: 'escalationSaved'; readonly $id: string; readonly $at: number; readonly item: EscalationItem }, data: DesignerTurnData, kernels: TKernels) => void;
     };
     readonly 'capturingFrames': {
       readonly 'after:4s'?: (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'after:4s'; readonly $id: string; readonly $at: number }, next: { readonly running: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoRunning }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoRunning;
@@ -529,36 +505,18 @@ export interface DesignerPureContract<TKernels extends DesignerKernels = Designe
       readonly 'phaseObserved': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'phaseObserved'; readonly $id: string; readonly $at: number; readonly callId: string; readonly phase: 'drafting' | 'watching' | 'refining' }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'turnSettled': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'turnSettled'; readonly $id: string; readonly $at: number; readonly callId: string; readonly error: (string | null) }, next: { readonly idle: (fields?: Record<string, never>) => DesignerTurnGoIdle; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoIdle | DesignerStay;
       readonly 'turnCancelled'?: (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'turnCancelled'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => DesignerTurnGoIdle }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoIdle;
-      readonly 'turnRequested': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'turnRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly anchor: (ThreadAnchor | null); readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly noteOnly: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
-      readonly 'messageQueued': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'messageQueued'; readonly $id: string; readonly $at: number; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly queuedAt: string }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'queuedMessageRemoved': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'queuedMessageRemoved'; readonly $id: string; readonly $at: number; readonly id: string }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'queuedMessageSteered'?: (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'queuedMessageSteered'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
-      readonly 'queueDrained': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'queueDrained'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly drainedIds: ReadonlyArray<string>; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
-      readonly 'runSettingsChanged': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'runSettingsChanged'; readonly $id: string; readonly $at: number; readonly runSettings: ChatRunSettings }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'runSettingsPatched': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'runSettingsPatched'; readonly $id: string; readonly $at: number; readonly patch: ChatRunSettingsPatch }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'responderModeChanged': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'responderModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'escalationsLoaded': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'escalationsLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<EscalationItem> }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'escalationSaved': (state: DesignerTurnCapturingFramesState, ev: { readonly type: 'escalationSaved'; readonly $id: string; readonly $at: number; readonly item: EscalationItem }, data: DesignerTurnData, kernels: TKernels) => void;
     };
     readonly 'running': {
       readonly 'after:180s'?: (state: DesignerTurnRunningState, ev: { readonly type: 'after:180s'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => DesignerTurnGoIdle }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoIdle;
-      readonly 'executeTurn.phaseChanged': (state: DesignerTurnRunningState, ev: { readonly type: 'executeTurn.phaseChanged'; readonly $id: string; readonly $at: number; readonly phase: 'drafting' | 'watching' | 'refining' }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'executeTurn.patchProposed': (state: DesignerTurnRunningState, ev: { readonly type: 'executeTurn.patchProposed'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly patch: DesignerPatch }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'executeTurn.phaseChanged'?: (state: DesignerTurnRunningState, ev: { readonly type: 'executeTurn.phaseChanged'; readonly $id: string; readonly $at: number; readonly phase: 'drafting' | 'watching' | 'refining' }, data: DesignerTurnData, kernels: TKernels) => void;
+      readonly 'executeTurn.patchProposed'?: (state: DesignerTurnRunningState, ev: { readonly type: 'executeTurn.patchProposed'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly patch: DesignerPatch }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
       readonly 'executeTurn.ok': (state: DesignerTurnRunningState, ev: { readonly type: 'executeTurn.ok'; readonly $id: string; readonly $at: number; readonly noteId: string; readonly reply: NoteReply }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly idle: (fields?: Record<string, never>) => DesignerTurnGoIdle }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerTurnGoIdle;
       readonly 'executeTurn.fail': (state: DesignerTurnRunningState, ev: { readonly type: 'executeTurn.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly idle: (fields?: Record<string, never>) => DesignerTurnGoIdle }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerTurnGoIdle;
       readonly 'phaseObserved': (state: DesignerTurnRunningState, ev: { readonly type: 'phaseObserved'; readonly $id: string; readonly $at: number; readonly callId: string; readonly phase: 'drafting' | 'watching' | 'refining' }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'turnSettled': (state: DesignerTurnRunningState, ev: { readonly type: 'turnSettled'; readonly $id: string; readonly $at: number; readonly callId: string; readonly error: (string | null) }, next: { readonly idle: (fields?: Record<string, never>) => DesignerTurnGoIdle; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoIdle | DesignerStay;
       readonly 'turnCancelled'?: (state: DesignerTurnRunningState, ev: { readonly type: 'turnCancelled'; readonly $id: string; readonly $at: number }, next: { readonly idle: (fields?: Record<string, never>) => DesignerTurnGoIdle }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoIdle;
-      readonly 'turnRequested': (state: DesignerTurnRunningState, ev: { readonly type: 'turnRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly anchor: (ThreadAnchor | null); readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly noteOnly: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
-      readonly 'messageQueued': (state: DesignerTurnRunningState, ev: { readonly type: 'messageQueued'; readonly $id: string; readonly $at: number; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly queuedAt: string }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'queuedMessageRemoved': (state: DesignerTurnRunningState, ev: { readonly type: 'queuedMessageRemoved'; readonly $id: string; readonly $at: number; readonly id: string }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'queuedMessageSteered'?: (state: DesignerTurnRunningState, ev: { readonly type: 'queuedMessageSteered'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
-      readonly 'queueDrained': (state: DesignerTurnRunningState, ev: { readonly type: 'queueDrained'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly drainedIds: ReadonlyArray<string>; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean }, next: { readonly capturingFrames: (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly phase?: 'drafting' | 'watching' | 'refining' }) => DesignerTurnGoCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoCapturingFrames | DesignerStay;
-      readonly 'runSettingsChanged': (state: DesignerTurnRunningState, ev: { readonly type: 'runSettingsChanged'; readonly $id: string; readonly $at: number; readonly runSettings: ChatRunSettings }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'runSettingsPatched': (state: DesignerTurnRunningState, ev: { readonly type: 'runSettingsPatched'; readonly $id: string; readonly $at: number; readonly patch: ChatRunSettingsPatch }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'responderModeChanged': (state: DesignerTurnRunningState, ev: { readonly type: 'responderModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'escalationsLoaded': (state: DesignerTurnRunningState, ev: { readonly type: 'escalationsLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<EscalationItem> }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'escalationSaved': (state: DesignerTurnRunningState, ev: { readonly type: 'escalationSaved'; readonly $id: string; readonly $at: number; readonly item: EscalationItem }, data: DesignerTurnData, kernels: TKernels) => void;
     };
     readonly properties: {
       readonly "turnCancelled always returns turn to idle": (before: DesignerSnapshot, after: DesignerSnapshot, ev: DesignerEvent, kernels: TKernels) => boolean;

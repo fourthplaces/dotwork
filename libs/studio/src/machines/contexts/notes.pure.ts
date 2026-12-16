@@ -1,4 +1,4 @@
-import { defineNotesPure, type NotesRoomData, type NotesSnapshot } from './notes.gen.ts';
+import { defineNotesPure, type NotesSnapshot } from './notes.gen.ts';
 import type {
   AttachmentRef,
   NoteItem,
@@ -87,14 +87,6 @@ export interface NotesKernel {
   ) => NoteItem[];
 }
 
-function recordErr(_st: unknown, ev: { readonly said: string }, data: NotesRoomData) {
-  data.lastError = ev.said;
-}
-
-function clearErr(_st: unknown, _ev: unknown, data: NotesRoomData) {
-  data.lastError = null;
-}
-
 export const notesPure = defineNotesPure<{ readonly notesKernel: NotesKernel }>({
   room: {
     root: {
@@ -117,9 +109,6 @@ export const notesPure = defineNotesPure<{ readonly notesKernel: NotesKernel }>(
       },
       attachmentRemoved(_st, ev, data) {
         data.attachments = data.attachments.filter((a) => a.id !== ev.attachmentId);
-      },
-      attachmentsCleared(_st, _ev, data) {
-        data.attachments = [];
       },
       variationPicked(_st, ev, data, kernels) {
         data.items = kernels.notesKernel.pickVariation(
@@ -161,44 +150,10 @@ export const notesPure = defineNotesPure<{ readonly notesKernel: NotesKernel }>(
       turnReplyMerged(_st, ev, data, kernels) {
         data.items = kernels.notesKernel.mergeTurnReply(data.items, ev.noteId, ev.reply);
       },
-      'createThread.ok': clearErr,
-      'createThread.fail': recordErr,
-      'postMessage.ok': clearErr,
-      'postMessage.fail': recordErr,
-      'resolveThread.ok': clearErr,
-      'resolveThread.fail': recordErr,
-      'cancelThread.ok': clearErr,
-      'cancelThread.fail': recordErr,
-      'revertTx.ok': clearErr,
-      'revertTx.fail': recordErr,
-      'answerPrompt.ok': clearErr,
-      'answerPrompt.fail': recordErr,
-      'selectGallery.ok': clearErr,
-      'selectGallery.fail': recordErr,
-      'reactEntry.ok': clearErr,
-      'reactEntry.fail': recordErr,
-      'markRead.ok': clearErr,
-      'markRead.fail': recordErr,
-      'uploadFile.ok': clearErr,
-      'uploadFile.fail': recordErr,
-      'publishLiveStroke.ok': clearErr,
-      'publishLiveStroke.fail': recordErr,
-      'commitDoodleStroke.ok': clearErr,
-      'commitDoodleStroke.fail': recordErr,
-      'eraseDoodleStroke.ok': clearErr,
-      'eraseDoodleStroke.fail': recordErr,
-      'clearDoodle.ok': clearErr,
-      'clearDoodle.fail': recordErr,
     },
     disconnected: {
       started(_st, ev, next) {
         return ev.hasClient ? next.active() : next.stay();
-      },
-    },
-    active: {
-      'roomLiveViews.synced'(_st, ev, data) {
-        data.threads = [...ev.threads];
-        data.messages = [...ev.messages];
       },
     },
     properties: {
@@ -222,9 +177,6 @@ export const notesPure = defineNotesPure<{ readonly notesKernel: NotesKernel }>(
       },
     },
     pulsing: {
-      'after:2600ms'(_st, _ev, next) {
-        return next.clearing();
-      },
       typingChanged(st, ev, next) {
         if (!ev.typing) return next.clearing();
         if (ev.$at - st.lastSentAt >= 2000) {
@@ -232,17 +184,8 @@ export const notesPure = defineNotesPure<{ readonly notesKernel: NotesKernel }>(
         }
         return next.cooling({ lastSentAt: st.lastSentAt });
       },
-      'sendTypingTrue.ok'(st, _ev, next) {
-        return next.cooling({ lastSentAt: st.lastSentAt });
-      },
-      'sendTypingTrue.fail'(st, _ev, next) {
-        return next.cooling({ lastSentAt: st.lastSentAt });
-      },
     },
     cooling: {
-      'after:2600ms'(_st, _ev, next) {
-        return next.clearing();
-      },
       typingChanged(st, ev, next) {
         if (!ev.typing) return next.clearing();
         if (ev.$at - st.lastSentAt >= 2000) {
@@ -252,18 +195,9 @@ export const notesPure = defineNotesPure<{ readonly notesKernel: NotesKernel }>(
       },
     },
     clearing: {
-      'after:5s'(_st, _ev, next) {
-        return next.idle();
-      },
       typingChanged(_st, ev, next) {
         if (ev.typing) return next.pulsing({ lastSentAt: ev.$at });
         return next.stay();
-      },
-      'sendTypingFalse.ok'(_st, _ev, next) {
-        return next.idle();
-      },
-      'sendTypingFalse.fail'(_st, _ev, next) {
-        return next.idle();
       },
     },
     properties: {

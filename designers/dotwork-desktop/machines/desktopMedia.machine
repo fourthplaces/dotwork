@@ -81,8 +81,7 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
         on dropActionExecuted -> runningPipeline
         on dropActionDismissed -> stay
         on pendingMediaClosed -> stay
-        on clearPendingSources.ok
-        on clearPendingSources.fail
+        on clearPendingSources.ok | clearPendingSources.fail set { pendingClearEndpoint: null }
       }
 
       ingesting(label: string, request: IngestRequest) {
@@ -111,7 +110,7 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
         progress: SynthesisProgressState
       ) {
         after 180s -> confirmingStyle
-        on synthesisStream.progress
+        on synthesisStream.progress set { progress: ev.state }
         on applyStyle.ok -> settling emit pub tabReady(updated, sessionId, setChatTab, bumpDrawer)
         on applyStyle.fail -> confirmingStyle emit pub errorEmitted(msg)
       }

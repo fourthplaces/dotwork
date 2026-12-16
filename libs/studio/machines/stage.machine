@@ -358,25 +358,57 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on renderBoardSeeded
         on storeHydrated
         on projectOpened
-        on homePressed
+        on homePressed set {
+          loading: false,
+          progressText: "",
+          progressDetail: "",
+          progressValue: null,
+          loadedBranchKey: null,
+          dotCount: 0,
+          fps: 0,
+          playtest: null,
+          timelinePlaying: false,
+          timelineTimeSeconds: null,
+          activeDockLens: null,
+          selectedTimelineItem: null,
+          renderInspectorSections: [],
+          runtimeLayers: [],
+          lastCueFlash: null,
+          morphAlpha: 0,
+          hasAuthoring: false,
+          canvases: [],
+          activeCanvasId: null,
+          authoringCanUndo: false,
+          authoringCanRedo: false,
+        }
         on variationPicked
         on bookLoadStarted
         on bookLoadProgress
         on bookLoaded
-        on bookLoadFailed
+        on bookLoadFailed | stageLoadFailed set {
+          loading: false,
+          progressText: "",
+          progressDetail: "",
+          progressValue: null,
+        }
         on stageLoadProgress
         on stageLoaded
-        on stageLoadFailed
         on rectsCaptured
         on nodeRectsCaptured
         on instanceRectsCaptured
         on playtestSynced
-        on hostAttached
-        on boardSynced
+        on hostAttached set { hasAuthoring: ev.hasAuthoring }
+        on boardSynced set { canvases: ev.canvases, activeCanvasId: ev.activeCanvasId }
         on boardSnapshotted
-        on rollModeChanged
-        on historySynced
-        on sessionSynced
+        on rollModeChanged set { rollMode: ev.mode }
+        on historySynced set { authoringCanUndo: ev.canUndo, authoringCanRedo: ev.canRedo }
+        on sessionSynced set {
+          sessionHistory: ev.history,
+          sessionHistoryCursor: ev.cursor,
+          sessionCanUndo: ev.canUndo,
+          sessionCanRedo: ev.canRedo,
+          sessionSources: ev.sources,
+        }
         on synthesisProgress
         on inspectorUpdated
         on layersSynced
@@ -386,11 +418,15 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on timelinePlayToggled
         on timelineSeeked
         on timelineTicked
-        on timelineSelected
+        on timelineSelected set {
+          timelinePlaying: false,
+          timelineTimeSeconds: 0,
+          selectedTimelineItem: null,
+        }
         on scopeRemapped
         on dockLensChanged
         on autoKeyToggled
-        on timelineItemSelected
+        on timelineItemSelected set { selectedTimelineItem: ev.item }
         on doodleModeChanged
         on entitySelected
         on canvasSelected
@@ -404,7 +440,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on layerDepthAdjusted
         on activePcPathChanged
         on pcPagesLoaded
-        on sceneTapped
+        on sceneTapped set { runtimeLayers: [] }
         on holdTransformRouteSynced
         on holdTransformSettled
         on liveControlCommitted
@@ -414,11 +450,11 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on historyUndone
         on historyRedone
         on historyScrubbed
-        on styleMixinSelected
+        on styleMixinSelected set { selectedStyleMixin: ev.mixin }
         on computedSynced
         on pcDiagnosticsSynced
         on mountedArtifactsSynced
-        on variantsReset
+        on variantsReset set { activeDocVariants: [] }
         on previewViewportWidthSelected
         on docVariantToggled
       }
@@ -435,19 +471,18 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     states initial unknown {
       unknown {
         on booted -> checking
-        on capabilitiesObserved
+        on capabilitiesObserved set { coreMLAvailable: ev.coreMLAvailable }
       }
 
       checking {
-        after 10s -> ready
-        on capabilitiesObserved -> ready
-        on checkCapabilities.ok -> ready
-        on checkCapabilities.fail -> ready
+        after 10s -> ready set { coreMLAvailable: false }
+        on capabilitiesObserved | checkCapabilities.ok -> ready set { coreMLAvailable: ev.coreMLAvailable }
+        on checkCapabilities.fail -> ready set { coreMLAvailable: false }
       }
 
       ready {
         on booted -> stay
-        on capabilitiesObserved -> stay
+        on capabilitiesObserved -> stay set { coreMLAvailable: ev.coreMLAvailable }
       }
     }
 
@@ -461,19 +496,16 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       lastText: string = ""
     }
 
+    on cutoutRequested -> running set { pendingDataUrl: ev.dataUrl }
+
     states initial idle {
-      idle {
-        on cutoutRequested -> running
-      }
+      idle {}
 
       running {
-        after 60s -> idle
-        on cutoutRequested -> running
-        on cutoutFinished -> idle
-        on projectOpened -> idle
-        on homePressed -> idle
-        on runCutout.ok -> idle
-        on runCutout.fail -> idle
+        after 60s -> idle set { lastOk: false, lastText: "Vision cutout timed out." }
+        on cutoutFinished | projectOpened | homePressed -> idle
+        on runCutout.ok -> idle set { lastOk: true, lastText: ev.text }
+        on runCutout.fail -> idle set { lastOk: false, lastText: ev.text }
       }
     }
 
@@ -489,16 +521,19 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       lastText: string = ""
     }
 
+    on exportRequested -> running set {
+      pendingBundleJson: ev.bundleJson,
+      pendingFilename: ev.filename,
+      pendingDestination: ev.destination,
+    }
+
     states initial idle {
-      idle {
-        on exportRequested -> running
-      }
+      idle {}
 
       running {
-        after 60s -> idle
-        on exportRequested -> running
-        on runExport.ok -> idle
-        on runExport.fail -> idle
+        after 60s -> idle set { lastOk: false, lastText: "Bundle export timed out." }
+        on runExport.ok -> idle set { lastOk: true, lastText: ev.text }
+        on runExport.fail -> idle set { lastOk: false, lastText: ev.text }
       }
     }
 
@@ -512,20 +547,17 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       lastError: string? = null
     }
 
+    on sessionUndoRequested -> busy set { opKind: "undo", lastError: null }
+    on sessionRedoRequested -> busy set { opKind: "redo", lastError: null }
+    on sessionHistoryRestoreRequested -> busy set { opKind: "restore", targetCursor: ev.cursor, lastError: null }
+
     states initial idle {
-      idle {
-        on sessionUndoRequested -> busy
-        on sessionRedoRequested -> busy
-        on sessionHistoryRestoreRequested -> busy
-      }
+      idle {}
 
       busy {
-        after 30s -> idle
-        on sessionUndoRequested -> busy
-        on sessionRedoRequested -> busy
-        on sessionHistoryRestoreRequested -> busy
-        on runHistoryOp.ok -> idle
-        on runHistoryOp.fail -> idle
+        after 30s -> idle set { lastError: "History operation timed out." }
+        on runHistoryOp.ok -> idle set { lastError: null }
+        on runHistoryOp.fail -> idle set { lastError: ev.said }
       }
     }
 
@@ -545,8 +577,8 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
 
       loading {
         after 15s -> done
-        on loadInitialSnapshot.ok -> done
-        on loadInitialSnapshot.fail -> done
+        on loadInitialSnapshot.ok -> done set { snapshot: ev.snapshot, lastError: null }
+        on loadInitialSnapshot.fail -> done set { lastError: ev.said }
       }
 
       done {
@@ -566,19 +598,18 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       lastError: string? = null
     }
 
+    on pcInterfaceRequested -> fetching | stay
+    on pcInterfaceSynced
+
     states initial idle {
       idle {
         on booted -> fetching | stay
-        on pcInterfaceRequested -> fetching | stay
-        on pcInterfaceSynced
       }
 
       fetching(entry: string? = null, rev: u64 = 0) {
-        after 15s -> idle
-        on pcInterfaceRequested -> fetching | stay
-        on pcInterfaceSynced
+        after 15s -> idle set { lastError: "Timed out fetching Paperclip interface." }
         on fetchPcInterface.ok -> idle
-        on fetchPcInterface.fail -> idle
+        on fetchPcInterface.fail -> idle set { lastError: ev.said }
       }
     }
 
@@ -595,26 +626,21 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       pcInspectedNode: PcInspectedNode? = null
     }
 
+    on pcInspectRequested -> inspecting | stay
+    on pcInspectedSynced
+
     states initial idle {
       idle {
-        on pcInspectRequested -> inspecting | stay
-        on pcInspectCleared
-        on pcInspectedSynced
+        on pcInspectCleared | canvasSelected | activePcPathChanged set { lastEvalKey: "", pcInspectedNode: null }
         on entitySelected
-        on canvasSelected
-        on activePcPathChanged
       }
 
       inspecting(evalKey: string = "") {
-        after 15s -> idle
-        on pcInspectRequested -> inspecting | stay
-        on pcInspectCleared -> idle
-        on pcInspectedSynced
+        after 15s -> idle set { pcInspectedNode: null }
+        on pcInspectCleared | canvasSelected | activePcPathChanged -> idle set { lastEvalKey: "", pcInspectedNode: null }
         on entitySelected -> idle | stay
-        on canvasSelected -> idle
-        on activePcPathChanged -> idle
         on inspectPcNode.ok -> idle
-        on inspectPcNode.fail -> idle
+        on inspectPcNode.fail -> idle set { pcInspectedNode: null }
       }
     }
 
@@ -631,28 +657,25 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       pcInspectedStyleMixin: PcInspectedStyleMixin? = null
     }
 
+    on pcStyleMixinRequested -> inspecting | stay
+    on pcStyleMixinInspectedSynced
+
     states initial idle {
       idle {
-        on pcStyleMixinRequested -> inspecting | stay
-        on pcStyleMixinCleared
-        on pcStyleMixinInspectedSynced
+        on pcStyleMixinCleared | canvasSelected set { lastStyleKey: "", pcInspectedStyleMixin: null }
         on styleMixinSelected
         on entitySelected
-        on canvasSelected
         on escapeApplied
       }
 
       inspecting(styleKey: string = "") {
-        after 15s -> idle
-        on pcStyleMixinRequested -> inspecting | stay
-        on pcStyleMixinCleared -> idle
-        on pcStyleMixinInspectedSynced
+        after 15s -> idle set { pcInspectedStyleMixin: null }
+        on pcStyleMixinCleared | canvasSelected -> idle set { lastStyleKey: "", pcInspectedStyleMixin: null }
         on styleMixinSelected -> idle | stay
         on entitySelected -> idle | stay
-        on canvasSelected -> idle
         on escapeApplied -> idle | stay
         on inspectPcStyleMixin.ok -> idle
-        on inspectPcStyleMixin.fail -> idle
+        on inspectPcStyleMixin.fail -> idle set { pcInspectedStyleMixin: null }
       }
     }
 

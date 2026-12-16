@@ -35,7 +35,7 @@ context editCommit (layer: core, reaches: [commitPort]) {
     states initial idle {
       idle {
         on enqueued -> buffering | debouncing | busy.committing
-        on flushRequested
+        on flushRequested -> stay
         on resetRequested
       }
 
@@ -57,20 +57,18 @@ context editCommit (layer: core, reaches: [commitPort]) {
 
         committing {
           after 30s -> idle
-          on enqueued
-          on flushRequested
           on resetRequested -> cancelling
         }
 
         cancelling {
           after 30s -> idle
-          on enqueued
-          on flushRequested
           on resetRequested
-          on abortInFlight.ok
-          on abortInFlight.fail
+          on abortInFlight.ok -> stay
+          on abortInFlight.fail -> stay
         }
 
+        on enqueued
+        on flushRequested set { pendingFlush: true }
         on commit.ok -> idle | buffering | debouncing | busy.committing
         on commit.fail -> idle | buffering | debouncing
       }

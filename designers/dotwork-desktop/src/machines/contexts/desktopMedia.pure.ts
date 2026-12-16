@@ -58,12 +58,6 @@ export const desktopMediaPure = defineDesktopMediaPure({
         request: { kind: 'nativeDroppedPaths', paths: ev.paths, activeTab: ev.activeTab },
       });
     },
-    'clearPendingSources.ok'(_s, _ev, data) {
-      data.pendingClearEndpoint = null;
-    },
-    'clearPendingSources.fail'(_s, _ev, data) {
-      data.pendingClearEndpoint = null;
-    },
   },
 
   ingesting: {
@@ -142,28 +136,6 @@ export const desktopMediaPure = defineDesktopMediaPure({
         });
       }
       return next['idle.ready']();
-    },
-  },
-
-  synthesizing: {
-    'after:180s'(s, _ev, next) {
-      return next.confirmingStyle({ pending: s.pending });
-    },
-    'synthesisStream.progress'(s, ev) {
-      s.progress = ev.state;
-    },
-    'applyStyle.ok'(s, ev, next) {
-      return next.settling({
-        pending: s.pending,
-        progress: s.progress,
-        notice: ev.notice,
-      });
-    },
-  },
-
-  settling: {
-    'after:260ms'(s, _ev, next) {
-      return next['idle.notified']({ notice: s.notice });
     },
   },
 
