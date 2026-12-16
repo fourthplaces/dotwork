@@ -308,15 +308,28 @@ describe('@dotwork/render-host', () => {
     assert.equal(resolvePassInstanceLayout({}), null);
   });
 
-  it('PortableGpuWebGPURunner caches GPUBindGroups on steady-state frames and invalidates on resize', async () => {
+  it('PortableGpuWebGPURunner uses explicit GPUBindGroupLayout, caches GPUBindGroups on steady-state frames, and invalidates on resize', async () => {
     let bindGroupCount = 0;
     let nextTexId = 1;
+    const explicitLayouts: Array<{ entries: Array<{ binding: number }> }> = [];
+    const pipelineLayouts: Array<{ bindGroupLayouts: unknown[] }> = [];
     const mockDevice = {
       limits: { minUniformBufferOffsetAlignment: 256 },
       queue: { writeBuffer() {}, writeTexture() {}, copyExternalImageToTexture() {}, submit() {} },
       lost: new Promise(() => {}),
       createShaderModule: () => ({}),
-      createRenderPipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroupLayout: (desc: { entries: Array<{ binding: number }> }) => {
+        explicitLayouts.push(desc);
+        return { explicitBindings: desc.entries.map((e) => e.binding) };
+      },
+      createPipelineLayout: (desc: { bindGroupLayouts: unknown[] }) => {
+        pipelineLayouts.push(desc);
+        return { pipelineLayoutFor: desc.bindGroupLayouts };
+      },
+      createRenderPipelineAsync: async (desc: { layout: unknown }) => {
+        assert.notEqual(desc.layout, 'auto', 'must use explicit GPUPipelineLayout so unused uniform bindings (e.g. brushwork_bloom_v params) never fail WebGPU validation');
+        return { getBindGroupLayout: () => { throw new Error('auto getBindGroupLayout must not be called when explicit layout exists'); } };
+      },
       createBuffer: () => ({ destroy() {} }),
       createSampler: () => ({}),
       createTexture: (desc: { size: [number, number, number] }) => {
@@ -324,7 +337,13 @@ describe('@dotwork/render-host', () => {
         const view = { viewId: id };
         return { width: desc.size[0], height: desc.size[1], createView: () => view, destroy() {} };
       },
-      createBindGroup: () => {
+      createBindGroup: (desc: { layout: { explicitBindings?: number[] }; entries: Array<{ binding: number }> }) => {
+        // Spec-accurate validation: every entry binding must exist in the explicit GPUBindGroupLayout!
+        const allowed = new Set(desc.layout.explicitBindings ?? []);
+        assert.equal(desc.entries.length, allowed.size, 'bind group entry count must match layout');
+        for (const e of desc.entries) {
+          assert.ok(allowed.has(e.binding), `binding ${e.binding} missing from explicit GPUBindGroupLayout`);
+        }
         bindGroupCount += 1;
         return { bg: bindGroupCount };
       },
@@ -370,6 +389,11 @@ describe('@dotwork/render-host', () => {
         glslFragmentUboBlocks: [],
       },
     ]);
+
+    assert.equal(explicitLayouts.length, 2, 'must build one explicit GPUBindGroupLayout per pass');
+    assert.deepEqual(explicitLayouts[0]!.entries.map((e) => e.binding), [0, 1]);
+    assert.deepEqual(explicitLayouts[1]!.entries.map((e) => e.binding), [0, 1, 2, 3]);
+    assert.equal(pipelineLayouts.length, 2);
 
     const frame = new Uint8Array(64);
     runner.draw(320, 240, { frameUniformBytes: frame });

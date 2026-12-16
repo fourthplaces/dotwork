@@ -868,24 +868,48 @@ private final class DotworkBrushworkMetalCoordinator {
             lastAppliedRoles = config.roles
         }
         if config.params != lastAppliedParams {
-            if config.params.isEmpty {
-                engine.clearPreviewPatch()
-            } else {
-                var lookMap: [String: Any] = [:]
-                for (key, value) in config.params {
-                    if key == "scene" || key == "storyboard" || key == "calm" { continue }
-                    switch value {
-                    case let .number(n): lookMap[key] = n
-                    case let .bool(b): lookMap[key] = b
-                    case let .string(s): lookMap[key] = s
-                    case .null, .array, .object: break
-                    }
+            var lookEntries: [(String, Any)] = []
+            for (key, value) in config.params {
+                if key == "scene" || key == "sceneId" || key == "storyboard" || key == "calm" { continue }
+                switch value {
+                case let .number(n): lookEntries.append((key, n))
+                case let .bool(b): lookEntries.append((key, b))
+                case let .string(s): lookEntries.append((key, s))
+                case .null, .array, .object: break
                 }
-                if !lookMap.isEmpty,
-                   let data = try? JSONSerialization.data(
-                       withJSONObject: ["replace": false, "look": lookMap]
-                   ) {
+            }
+            if lookEntries.isEmpty {
+                // Reset ONLY look overrides so behavior-driven entity overrides stay intact.
+                if let data = try? JSONSerialization.data(
+                    withJSONObject: ["replace": false, "look": NSNull()]
+                ) {
                     engine.applyPreviewPatchJSON(data)
+                }
+            } else {
+                // Try a single batched look patch first; if any unrecognized/behavior param was mixed
+                // in and Rust rejects it transactionally, apply each entry individually so valid look
+                // keys still take effect without poisoning.
+                var batched: [String: Any] = [:]
+                for (k, v) in lookEntries { batched[k] = v }
+                let appliedBatch: Bool = {
+                    guard let data = try? JSONSerialization.data(
+                        withJSONObject: ["replace": false, "look": batched]
+                    ) else { return false }
+                    return engine.applyPreviewPatchJSON(data)
+                }()
+                if !appliedBatch {
+                    if let clearData = try? JSONSerialization.data(
+                        withJSONObject: ["replace": false, "look": NSNull()]
+                    ) {
+                        _ = engine.applyPreviewPatchJSON(clearData)
+                    }
+                    for (k, v) in lookEntries {
+                        if let data = try? JSONSerialization.data(
+                            withJSONObject: ["replace": false, "look": [k: v]]
+                        ) {
+                            _ = engine.applyPreviewPatchJSON(data)
+                        }
+                    }
                 }
             }
             lastAppliedParams = config.params

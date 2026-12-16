@@ -1021,20 +1021,39 @@ impl SessionStore {
         }
         let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let normalized = Self::normalize_lexical(&abs);
-        // Canonicalize the deepest existing ancestor so symlinked roots match canonical allowed_roots.
-        let mut cur = normalized.as_path();
+        // Walk upward resolving both nonexistent leaf segments AND dangling symlinks so a
+        // dangling symlink `<root>/dotwork.toml -> /outside/newfile` resolves toward `/outside`
+        // and fails `check_path_allowed` instead of canonicalizing only its parent inside `<root>`.
+        let mut cur = normalized.clone();
         let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        while !cur.exists() {
-            let Some(name) = cur.file_name() else {
+        let mut hops = 0usize;
+        while hops < 32 {
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    if let Ok(target) = std::fs::read_link(&cur) {
+                        let next = if target.is_absolute() {
+                            target
+                        } else {
+                            cur.parent().unwrap_or_else(|| Path::new("/")).join(target)
+                        };
+                        cur = Self::normalize_lexical(&next);
+                        hops += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let Some(name) = cur.file_name().map(std::ffi::OsStr::to_os_string) else {
                 return normalized;
             };
-            tail.push(name.to_os_string());
+            tail.push(name);
             let Some(parent) = cur.parent() else {
                 return normalized;
             };
-            cur = parent;
+            cur = parent.to_path_buf();
+            hops += 1;
         }
-        let mut resolved = std::fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+        let mut resolved = std::fs::canonicalize(&cur).unwrap_or(cur);
         for seg in tail.into_iter().rev() {
             resolved.push(seg);
         }
@@ -1497,15 +1516,22 @@ impl SessionStore {
                 // hydrate seamlessly regardless of the entry file's target!
                 if let Some(src_dir) = src_canon.parent() {
                     let code_root = src_dir.join("code");
-                    if code_root.is_dir() {
+                    let code_not_symlink = std::fs::symlink_metadata(&code_root)
+                        .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                        .unwrap_or(false);
+                    if code_not_symlink && self.check_path_allowed(&code_root).is_ok() {
                         let mut stack = vec![code_root.clone()];
                         while let Some(dir) = stack.pop() {
                             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
                             for entry in rd.flatten() {
                                 let p = entry.path();
-                                if p.is_dir() {
+                                let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                                if meta.file_type().is_symlink() || self.check_path_allowed(&p).is_err() {
+                                    continue;
+                                }
+                                if meta.is_dir() {
                                     stack.push(p);
-                                } else if p.is_file() {
+                                } else if meta.is_file() {
                                     if let Ok(rel) = p.strip_prefix(&code_root) {
                                         let key = rel.to_string_lossy().replace('\\', "/");
                                         if let Ok(text) = std::fs::read_to_string(&p) {
@@ -1522,12 +1548,20 @@ impl SessionStore {
                     if self.check_path_allowed(anc).is_err() {
                         break;
                     }
-                    if anc.file_name().and_then(OsStr::to_str) == Some("engines") && anc.is_dir() {
+                    if anc.file_name().and_then(OsStr::to_str) == Some("engines")
+                        && std::fs::symlink_metadata(anc)
+                            .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                            .unwrap_or(false)
+                    {
                         candidate_engines_roots.push(anc.to_path_buf());
                         break;
                     }
                     let sub = anc.join("engines");
-                    if sub.is_dir() {
+                    if std::fs::symlink_metadata(&sub)
+                        .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                        .unwrap_or(false)
+                        && self.check_path_allowed(&sub).is_ok()
+                    {
                         candidate_engines_roots.push(sub);
                         break;
                     }
@@ -1538,9 +1572,13 @@ impl SessionStore {
                         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
                         for entry in rd.flatten() {
                             let p = entry.path();
-                            if p.is_dir() {
+                            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                            if meta.file_type().is_symlink() || self.check_path_allowed(&p).is_err() {
+                                continue;
+                            }
+                            if meta.is_dir() {
                                 stack.push(p);
-                            } else if p.is_file() {
+                            } else if meta.is_file() {
                                 if let Ok(rel) = p.strip_prefix(&eng_root) {
                                     let key = rel.to_string_lossy().replace('\\', "/");
                                     if let Ok(text) = std::fs::read_to_string(&p) {
@@ -1611,7 +1649,7 @@ impl SessionStore {
                 if engine.is_none() {
                     engine = Some("html".to_string());
                 }
-                let dw_dir_cfg = paperclip::DotworkProjectConfig::load(&canon_dir);
+                let (_, dw_dir_cfg) = dotwork_env::load_confined_project_config(&canon_dir);
                 let configured_entries: Vec<String> = dw_dir_cfg
                     .paperclip
                     .entries
@@ -1624,16 +1662,23 @@ impl SessionStore {
                     })
                     .collect();
                 let pc_sub = canon_dir.join("pc");
-                if pc_sub.is_dir() {
+                let pc_sub_safe = std::fs::symlink_metadata(&pc_sub)
+                    .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                    .unwrap_or(false);
+                if pc_sub_safe && self.check_path_allowed(&pc_sub).is_ok() {
                     let mut pc_paths_found: Vec<PathBuf> = Vec::new();
                     let mut stack = vec![pc_sub.clone()];
                     while let Some(dir) = stack.pop() {
                         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
                         for entry in rd.flatten() {
                             let p = entry.path();
-                            if p.is_dir() {
+                            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                            if meta.file_type().is_symlink() || self.check_path_allowed(&p).is_err() {
+                                continue;
+                            }
+                            if meta.is_dir() {
                                 stack.push(p);
-                            } else if p.is_file() && p.extension().and_then(OsStr::to_str) == Some("pc") {
+                            } else if meta.is_file() && p.extension().and_then(OsStr::to_str) == Some("pc") {
                                 pc_paths_found.push(p);
                             }
                         }
@@ -2931,11 +2976,15 @@ impl Session {
             .as_deref()
             .and_then(|tid| crate::surface_runner::describe_runner(tid, active_pc_disk.as_deref()));
 
-        let dw_surface_cfg = active_pc_disk
+        let dw_surface_cfg = self
+            .project_root
             .as_deref()
-            .or(self.project_root.as_deref())
-            .or(self.source_path.as_deref())
-            .map(paperclip::DotworkProjectConfig::load);
+            .or_else(|| {
+                self.source_path
+                    .as_deref()
+                    .map(|p| if p.is_dir() { p } else { p.parent().unwrap_or(p) })
+            })
+            .map(|root| dotwork_env::load_confined_project_config(root).1);
         let surface_web = if let Some(ref managed) = self.managed_web_stage {
             Some(json!({
                 "stageUrl": managed.stage_url,

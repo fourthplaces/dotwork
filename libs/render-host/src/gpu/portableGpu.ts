@@ -407,16 +407,18 @@ export class PortableGpuWebGL2Runner {
           gl.bindBuffer(gl.ARRAY_BUFFER, pass.instanceBuffer);
           gl.bufferData(gl.ARRAY_BUFFER, input.instanceBytes, gl.DYNAMIC_DRAW);
           const slices = input.passDraws?.[pass.spec.id];
-          if (slices && slices.length > 0 && pass.spec.instanceStrideBytes) {
-            const stride = pass.spec.instanceStrideBytes;
+          const instStride = resolvePassInstanceLayout(pass.spec)?.strideBytes ?? 0;
+          if (slices && slices.length > 0 && instStride > 0) {
+            const defaultBlend = pass.spec.blend ?? 'none';
             for (const sl of slices) {
               if (sl.instanceCount <= 0) continue;
-              if (sl.blend) this.applyBlendMode(sl.blend);
-              const startByte = sl.firstInstance * stride;
-              const endByte = startByte + sl.instanceCount * stride;
+              this.applyBlendMode(sl.blend ?? defaultBlend);
+              const startByte = sl.firstInstance * instStride;
+              const endByte = startByte + sl.instanceCount * instStride;
               gl.bufferSubData(gl.ARRAY_BUFFER, 0, input.instanceBytes.subarray(startByte, endByte));
               gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, sl.instanceCount);
             }
+            this.applyBlendMode(defaultBlend);
           } else {
             gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, input.instanceCount ?? 0);
           }

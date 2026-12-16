@@ -868,8 +868,9 @@ export default plugin;
     };
 
     let wrapper_pc = if spec.wrapper {
+        let escaped_label = escape_pc_string(&label);
         Some(format!(
-            "target html\n\nimport \"./scene.pc\" as fx\n\n/**\n * Mixed-media wrapper demo for `{target_id}`.\n * @frame(x: 40, y: 40, width: 260, height: 64)\n */\npublic component {comp_name}Button {{\n  prop label: string = \"{label}\"\n  prop intensity: number = 0.85\n\n  render fx.{comp_name}Surface shell(intensity: intensity, radius: 14) {{\n    style {{\n      display: inline-flex\n      borderRadius: 14px\n    }}\n    button trigger(type: \"button\") {{\n      style {{\n        appearance: none\n        background: transparent\n        border: none\n        color: #f8fafc\n        padding: 12px 24px\n        minHeight: 44px\n        fontSize: 15px\n        fontWeight: 600\n        cursor: pointer\n      }}\n      slot children {{\n        text label\n      }}\n    }}\n  }}\n}}\n"
+            "target html\n\nimport \"./scene.pc\" as fx\n\n/**\n * Mixed-media wrapper demo for `{target_id}`.\n * @frame(x: 40, y: 40, width: 260, height: 64)\n */\npublic component {comp_name}Button {{\n  prop label: string = \"{escaped_label}\"\n  prop intensity: number = 0.85\n\n  render fx.{comp_name}Surface shell(intensity: intensity, radius: 14) {{\n    style {{\n      display: inline-flex\n      borderRadius: 14px\n    }}\n    button trigger(type: \"button\") {{\n      style {{\n        appearance: none\n        background: transparent\n        border: none\n        color: #f8fafc\n        padding: 12px 24px\n        minHeight: 44px\n        fontSize: 15px\n        fontWeight: 600\n        cursor: pointer\n      }}\n      slot children {{\n        text label\n      }}\n    }}\n  }}\n}}\n"
         ))
     } else {
         None

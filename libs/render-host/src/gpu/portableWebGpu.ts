@@ -63,6 +63,9 @@ function webgpuBlendState(mode: PortableGpuBlendMode): unknown | undefined {
 interface WebGpuPassState {
   spec: PortableGpuPassSpec;
   module: unknown;
+  bindGroupLayout: unknown | null;
+  pipelineLayout: unknown | 'auto';
+  instanceLayout: ReturnType<typeof resolvePassInstanceLayout>;
   pipelines: Map<PortableGpuBlendMode, unknown>;
   targetFormat: string;
   cachedBindGroup?: unknown;
@@ -134,6 +137,15 @@ export class PortableGpuWebGPURunner {
   }
 
   async rebuildPasses(nextPasses: readonly PortableGpuPassSpec[]): Promise<void> {
+    const keepTargetIds = new Set(
+      nextPasses.filter((p) => !p.isFinalPresent).map((p) => p.id),
+    );
+    for (const [id, target] of this.targets.entries()) {
+      if (!keepTargetIds.has(id)) {
+        target.tex.destroy();
+        this.targets.delete(id);
+      }
+    }
     this.passes = [];
     for (const spec of nextPasses) {
       if (!spec.wgsl) {
@@ -141,9 +153,13 @@ export class PortableGpuWebGPURunner {
       }
       const module = this.shared.device.createShaderModule({ code: spec.wgsl });
       const targetFormat = spec.isFinalPresent ? this.shared.format : 'rgba16float';
+      const { bindGroupLayout, pipelineLayout } = this.createExplicitLayouts(spec);
       const state: WebGpuPassState = {
         spec,
         module,
+        bindGroupLayout,
+        pipelineLayout,
+        instanceLayout: resolvePassInstanceLayout(spec),
         pipelines: new Map(),
         targetFormat,
       };
@@ -154,9 +170,44 @@ export class PortableGpuWebGPURunner {
     }
   }
 
+  private createExplicitLayouts(spec: PortableGpuPassSpec): {
+    bindGroupLayout: unknown | null;
+    pipelineLayout: unknown | 'auto';
+  } {
+    const dev = this.shared.device as unknown as {
+      createBindGroupLayout?: (desc: unknown) => unknown;
+      createPipelineLayout?: (desc: unknown) => unknown;
+    };
+    if (
+      typeof dev.createBindGroupLayout !== 'function' ||
+      typeof dev.createPipelineLayout !== 'function'
+    ) {
+      return { bindGroupLayout: null, pipelineLayout: 'auto' };
+    }
+    const VIS_ALL = 0x1 | 0x2; // GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
+    const VIS_FRAG = 0x2;
+    const entries: Array<Record<string, unknown>> = [
+      { binding: 0, visibility: VIS_ALL, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: VIS_ALL, buffer: { type: 'uniform' } },
+    ];
+    const inputCount =
+      spec.inputs && spec.inputs.length > 0
+        ? spec.inputs.length
+        : spec.isFinalPresent
+          ? 1
+          : 0;
+    let binding = 2;
+    for (let i = 0; i < inputCount; i += 1) {
+      entries.push({ binding: binding++, visibility: VIS_FRAG, texture: { sampleType: 'float' } });
+      entries.push({ binding: binding++, visibility: VIS_FRAG, sampler: { type: 'filtering' } });
+    }
+    const bindGroupLayout = dev.createBindGroupLayout({ entries });
+    const pipelineLayout = dev.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
+    return { bindGroupLayout, pipelineLayout };
+  }
+
   private async createPipeline(state: WebGpuPassState, blend: PortableGpuBlendMode): Promise<unknown> {
-    const { spec } = state;
-    const instLayout = resolvePassInstanceLayout(spec);
+    const instLayout = state.instanceLayout;
     const buffers = instLayout
       ? [
           {
@@ -171,7 +222,7 @@ export class PortableGpuWebGPURunner {
         ]
       : [];
     return this.shared.device.createRenderPipelineAsync({
-      layout: 'auto',
+      layout: state.pipelineLayout,
       vertex: {
         module: state.module,
         entryPoint: 'vs_main',
@@ -278,7 +329,7 @@ export class PortableGpuWebGPURunner {
           entries.push({ binding: binding++, resource: sampler });
         }
         bindGroup = device.createBindGroup({
-          layout: pso.getBindGroupLayout(0),
+          layout: pass.bindGroupLayout ?? pso.getBindGroupLayout(0),
           entries,
         });
         pass.cachedBindGroup = bindGroup;
@@ -305,7 +356,7 @@ export class PortableGpuWebGPURunner {
 
       rp.setPipeline(pso);
       rp.setBindGroup(0, bindGroup);
-      if (resolvePassInstanceLayout(pass.spec) && !pass.spec.isFinalPresent) {
+      if (pass.instanceLayout && !pass.spec.isFinalPresent) {
         if (instBuf && (input.instanceCount ?? 0) > 0) {
           rp.setVertexBuffer(0, instBuf);
           const slices = input.passDraws?.[pass.spec.id];

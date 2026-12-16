@@ -288,6 +288,38 @@ async fn allowed_roots_blocks_inline_bytes_source_path_attachments_imports_and_t
         "trajectory file must NOT be written outside allowed_roots"
     );
 
+    // 5. Dangling symlink inside allowed root targeting outside path MUST fail check_path_allowed
+    #[cfg(unix)]
+    {
+        let dangling_link = allowed.join("dotwork.toml");
+        std::os::unix::fs::symlink(forbidden.join("pwned.toml"), &dangling_link)
+            .expect("create dangling symlink");
+        let err_dangling = store
+            .check_path_allowed(&dangling_link)
+            .expect_err("dangling symlink escaping allowed_roots must be rejected");
+        assert!(err_dangling.contains("outside allowed workspace roots"), "{err_dangling}");
+
+        // 6. Symlink inside code/ pointing outside allowed_roots MUST NOT be ingested by open_session
+        let code_dir = allowed.join("code");
+        std::fs::create_dir_all(&code_dir).unwrap();
+        std::os::unix::fs::symlink(&secret_file, code_dir.join("leak.txt"))
+            .expect("create escaping code symlink");
+        let app_pc = allowed.join("app.pc");
+        std::fs::write(&app_pc, "target html\npublic component App { render div { text \"hi\" } }\n")
+            .unwrap();
+        let (sid_sym, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(app_pc.clone()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session with symlink in code/");
+        let code_leak = store.read_code_file(&sid_sym, "leak.txt").unwrap();
+        assert!(
+            code_leak.is_none(),
+            "escaping symlink inside code/ must never be read into session"
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&base);
 }
 

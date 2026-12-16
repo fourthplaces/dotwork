@@ -220,7 +220,8 @@ export function computeRevealOverrides(
   };
 
   const nodes = root.querySelectorAll(PC_NODE_SELECTOR);
-  let matchedEl: Element | null = null;
+  let exactMatch: Element | null = null;
+  let fallbackMatch: Element | null = null;
   for (let i = 0; i < nodes.length; i += 1) {
     const el = nodes[i];
     if (!el) continue;
@@ -239,17 +240,20 @@ export function computeRevealOverrides(
       }
     }
 
-    // 2) Locate mounted selected node for ancestor walk.
-    if (
-      !matchedEl &&
-      (ident.runtimeId === selectedNodeId ||
-        ident.rawId === selectedNodeId ||
+    // 2) Locate mounted selected node for ancestor walk (prefer exact scoped runtimeId match
+    //    before falling back to rawId/bare sourceId so repeated component instances never misfire).
+    if (!exactMatch && ident.runtimeId === selectedNodeId) {
+      exactMatch = el;
+    } else if (
+      !fallbackMatch &&
+      (ident.rawId === selectedNodeId ||
         ident.sourceId === selectedNodeId ||
         ident.sourceId === bareSelected)
     ) {
-      matchedEl = el;
+      fallbackMatch = el;
     }
   }
+  const matchedEl = exactMatch ?? fallbackMatch;
   if (matchedEl) {
     let cur: Element | null = matchedEl;
     while (cur) {

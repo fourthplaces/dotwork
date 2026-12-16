@@ -578,7 +578,9 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
               }
             }
           }
-          postToSurface({ type: 'applyPayload', payload: command.payload, revision });
+          if (supportsHotPatch) {
+            postToSurface({ type: 'applyPayload', payload: command.payload, revision });
+          }
           break;
         }
         case 'setVariants': {

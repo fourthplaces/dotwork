@@ -107,6 +107,79 @@ pub struct RemoteCreativeEngine {
     client: reqwest::Client,
 }
 
+fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    // Link-local / cloud IMDS (169.254.0.0/16), CGNAT / Alibaba IMDS (100.64.0.0/10),
+    // unspecified/current network (0.0.0.0/8), multicast/reserved (>= 224.0.0.0).
+    (o[0] == 169 && o[1] == 254)
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        || o[0] == 0
+        || o[0] >= 224
+}
+
+fn is_blocked_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_blocked_ipv4(v4);
+    }
+    let segs = ip.segments();
+    let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+    let is_aws_imds = ip == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+    is_link_local || is_aws_imds || ip.is_unspecified() || ip.is_multicast()
+}
+
+/// Fail-closed SSRF validation for remote creative engine endpoints.
+/// Rejects userinfo (`@`), non-HTTP(S) schemes, control characters, decimal/hex/octal
+/// link-local/IMDS IPv4 literals, IPv4-mapped IPv6, IPv6 link-local (`fe80::/10`),
+/// AWS IPv6 IMDS (`fd00:ec2::254`), and cloud metadata domains.
+pub(crate) fn validate_remote_engine_url(endpoint_url: &str) -> Result<String, String> {
+    let base = endpoint_url.trim().trim_end_matches('/').to_string();
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err("Remote engine endpoint must start with http:// or https://".to_string());
+    }
+    // Fail closed via strict authority parser (rejects userinfo `@`, CRLF, malformed authorities).
+    let parsed_host = crate::config::parse_origin_host(&base)
+        .map_err(|e| format!("Refusing malformed remote engine endpoint: {e}"))?;
+    let url = reqwest::Url::parse(&base)
+        .map_err(|e| format!("Refusing invalid remote engine URL: {e}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Refusing remote engine endpoint with embedded credentials.".to_string());
+    }
+    let host_str = url
+        .host_str()
+        .ok_or_else(|| "Refusing remote engine endpoint without host.".to_string())?;
+    let bare_host = host_str
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_str);
+    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(v4) if is_blocked_ipv4(v4) => {
+                return Err(format!(
+                    "Refusing remote engine endpoint targeting link-local or metadata host \"{v4}\"."
+                ));
+            }
+            std::net::IpAddr::V6(v6) if is_blocked_ipv6(v6) => {
+                return Err(format!(
+                    "Refusing remote engine endpoint targeting link-local or metadata host \"[{v6}]\"."
+                ));
+            }
+            _ => {}
+        }
+    } else {
+        let host_lc = bare_host.to_ascii_lowercase();
+        let is_metadata = host_lc == "metadata.google.internal"
+            || host_lc == "metadata.goog"
+            || host_lc == "metadata"
+            || host_lc.ends_with(".metadata.google.internal");
+        if is_metadata {
+            return Err(format!(
+                "Refusing remote engine endpoint targeting metadata host \"{parsed_host}\"."
+            ));
+        }
+    }
+    Ok(base)
+}
+
 impl RemoteCreativeEngine {
     /// Connect to a remote worker's `POST <endpoint>/describe` endpoint to discover its
     /// [`EngineOffer`] (knobs, accepted inputs, output profiles, N bounds).
@@ -115,24 +188,7 @@ impl RemoteCreativeEngine {
         bearer_token: Option<String>,
         ctx: &DescribeContext,
     ) -> Result<Self, String> {
-        let base = endpoint_url.trim().trim_end_matches('/').to_string();
-        if !(base.starts_with("http://") || base.starts_with("https://")) {
-            return Err("Remote engine endpoint must start with http:// or https://".to_string());
-        }
-        // SSRF guard: refuse cloud metadata & link-local addresses and disable redirects so
-        // bearer tokens and probes cannot be bounced into internal metadata endpoints.
-        if let Ok(parsed_host) = crate::config::parse_origin_host(&base) {
-            let host_lc = parsed_host.to_ascii_lowercase();
-            let is_metadata_or_link_local = host_lc == "metadata.google.internal"
-                || host_lc == "metadata"
-                || host_lc.starts_with("169.254.")
-                || host_lc.starts_with("fe80:");
-            if is_metadata_or_link_local {
-                return Err(format!(
-                    "Refusing remote engine endpoint targeting link-local or metadata host \"{parsed_host}\"."
-                ));
-            }
-        }
+        let base = validate_remote_engine_url(endpoint_url)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
@@ -175,11 +231,10 @@ impl RemoteCreativeEngine {
         bearer_token: Option<String>,
         offer: EngineOffer,
     ) -> Result<Self, String> {
-        let base = endpoint_url.into().trim().trim_end_matches('/').to_string();
-        if !(base.starts_with("http://") || base.starts_with("https://")) {
-            return Err("Remote engine endpoint must start with http:// or https://".to_string());
-        }
+        let raw = endpoint_url.into();
+        let base = validate_remote_engine_url(&raw)?;
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120))
             .build()
             .map_err(|e| format!("build HTTP client: {e}"))?;
@@ -411,5 +466,44 @@ impl CreativeEngine for RemoteCreativeEngine {
 
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod ssrf_tests {
+    use super::*;
+
+    #[test]
+    fn remote_engine_url_fails_closed_against_ssrf_bypasses() {
+        for blocked in [
+            "http://x@169.254.169.254",
+            "http://user:pass@127.0.0.1:9100",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::ffff:169.254.169.254]/latest/meta-data",
+            "http://[::ffff:a9fe:a9fe]/latest/meta-data",
+            "http://[fd00:ec2::254]/latest/meta-data",
+            "http://[fe80::1]:8080",
+            "http://[febf::1]:8080",
+            "http://2852039166/latest/meta-data",
+            "http://0xa9fea9fe/latest/meta-data",
+            "http://100.100.100.200/latest/meta-data",
+            "http://metadata.google.internal/computeMetadata/v1",
+            "http://metadata.goog/computeMetadata/v1",
+            "http://0.0.0.0:9100",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_remote_engine_url(blocked).is_err(),
+                "expected SSRF URL to be refused: {blocked}"
+            );
+        }
+        assert_eq!(
+            validate_remote_engine_url("http://127.0.0.1:9100/").unwrap(),
+            "http://127.0.0.1:9100"
+        );
+        assert_eq!(
+            validate_remote_engine_url("https://worker.example.com/v1/").unwrap(),
+            "https://worker.example.com/v1"
+        );
     }
 }

@@ -75,23 +75,43 @@ class DotworkBrushworkGlesRenderer(
                     }
                     val nextParams = params
                     if (nextParams != appliedParams) {
-                        if (nextParams.isEmpty()) {
-                            eng.clearPreviewPatch()
-                        } else {
-                            val lookObj = JSONObject()
-                            for ((k, v) in nextParams) {
-                                if (k == "scene" || k == "storyboard" || k == "calm") continue
-                                if (v is Number || v is Boolean || v is String) {
-                                    lookObj.put(k, v)
-                                }
+                        val lookObj = JSONObject()
+                        val entries = ArrayList<Pair<String, Any>>()
+                        for ((k, v) in nextParams) {
+                            if (k == "scene" || k == "sceneId" || k == "storyboard" || k == "calm") continue
+                            if (v is Number || v is Boolean || v is String) {
+                                lookObj.put(k, v)
+                                entries.add(k to v)
                             }
-                            if (lookObj.length() > 0) {
-                                val patch = JSONObject()
+                        }
+                        if (entries.isEmpty()) {
+                            val clearLook = JSONObject()
+                                .put("replace", false)
+                                .put("look", JSONObject.NULL)
+                                .toString()
+                                .toByteArray(Charsets.UTF_8)
+                            eng.applyPreviewPatchJson(clearLook)
+                        } else {
+                            val patch = JSONObject()
+                                .put("replace", false)
+                                .put("look", lookObj)
+                                .toString()
+                                .toByteArray(Charsets.UTF_8)
+                            if (!eng.applyPreviewPatchJson(patch)) {
+                                val clearLook = JSONObject()
                                     .put("replace", false)
-                                    .put("look", lookObj)
+                                    .put("look", JSONObject.NULL)
                                     .toString()
                                     .toByteArray(Charsets.UTF_8)
-                                eng.applyPreviewPatchJson(patch)
+                                eng.applyPreviewPatchJson(clearLook)
+                                for ((k, v) in entries) {
+                                    val single = JSONObject()
+                                        .put("replace", false)
+                                        .put("look", JSONObject().put(k, v))
+                                        .toString()
+                                        .toByteArray(Charsets.UTF_8)
+                                    eng.applyPreviewPatchJson(single)
+                                }
                             }
                         }
                         appliedParams = nextParams

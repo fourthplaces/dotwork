@@ -354,7 +354,7 @@ fn sanitize_unit_id(raw: &str) -> String {
 /// Load `DotworkProjectConfig` strictly confined inside `project_root` so ancestor
 /// `dotwork.toml` files outside workspace roots can never escape confinement or inject
 /// `[surface.web]` commands/roots.
-fn load_confined_project_config(project_root: &Path) -> (PathBuf, DotworkProjectConfig) {
+pub fn load_confined_project_config(project_root: &Path) -> (PathBuf, DotworkProjectConfig) {
     let canon_project_root =
         fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let mut cfg = DotworkProjectConfig::load(project_root);
@@ -363,9 +363,14 @@ fn load_confined_project_config(project_root: &Path) -> (PathBuf, DotworkProject
         canon_cfg.starts_with(&canon_project_root)
     });
     if !cfg_inside_root {
-        cfg.config_path = None;
-        cfg.root_dir = canon_project_root.clone();
-        cfg.surface = Default::default();
+        cfg = DotworkProjectConfig {
+            config_path: None,
+            root_dir: canon_project_root.clone(),
+            paperclip: Default::default(),
+            export: Default::default(),
+            mcp: Default::default(),
+            surface: Default::default(),
+        };
     }
     let root = if cfg.root_dir.is_dir() {
         let canon_cfg_root =
