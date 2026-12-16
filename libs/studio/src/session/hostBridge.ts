@@ -39,6 +39,7 @@ export function createHostBridgeObserver(
   initial: DotworkState,
   callbacks: HostBridgeCallbacks,
 ): (state: DotworkState) => void {
+  // @wall-allow-block: derived-memo
   let lastSelectionKey = '';
   let lastTriggersKey = '';
   let lastActiveCanvas: string | null = null;

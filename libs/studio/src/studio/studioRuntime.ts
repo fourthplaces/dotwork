@@ -378,6 +378,7 @@ function buildBatchFallbackRefs(
 }
 
 function createCanvasClampCtxBuilder() {
+  // @wall-allow-block: derived-memo
   let lastRects: DotworkState['stage']['rects'] | null = null;
   let lastFrames: DotworkState['canvas']['frames'] | null = null;
   let lastSize: DotworkState['canvas']['size'] | null = null;
@@ -467,12 +468,14 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   const pipelineEnabled = Boolean(opts.enabled ?? Boolean(opts.fetchPipeline));
   const hasPipelineFetch = Boolean(opts.fetchPipeline || (pipelineEnabled && typeof globalThis.fetch === 'function'));
 
+  // @wall-allow-block: scheduler
   let disposed = false;
   let currentEvent: StampedEvent<DotworkEvent> | null = null;
   const listeners = new Set<(state: DotworkState, event: StampedEvent<DotworkEvent> | null) => void>();
   if (opts.listener) listeners.add(opts.listener);
 
   // Lazy reference so host ports can read latest assembled DotworkState
+  // @wall-allow-block: scheduler
   let getStateImpl: () => DotworkState = () => {
     throw new Error('StudioRuntime accessed before initialization');
   };
@@ -488,7 +491,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   const notesHost = createNotesHostPort(opts);
 
   // Live StageHost bridge (created after contexts exist; getter used by stageHostPort)
-  let stageBridgeRef: ReturnType<typeof createStageHostBridge> | null = null;
+  let stageBridgeRef: ReturnType<typeof createStageHostBridge> | null = null; // @wall-allow: io-handle
   const stageHost = createStageHostPort(
     opts,
     () => stageBridgeRef?.getHostInfo() ?? { host: null, hostGeneration: 0 },
@@ -804,6 +807,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
 
   // ── Memoized O(1) DotworkState assembly (exact === identity on untouched slices) ─────
 
+  // @wall-allow-block: derived-memo
   let lastShellView: ReturnType<typeof studioShell.views.ui> | null = null;
   let lastModalsView: ReturnType<typeof studioShell.views.modalsUi> | null = null;
   let lastSourcesView: ReturnType<typeof studioShell.views.sourcesUi> | null = null;
@@ -816,6 +820,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   let lastNotesView: ReturnType<typeof notes.views.slice> | null = null;
   let lastStageView: ReturnType<typeof stage.views.slice> | null = null;
 
+  // @wall-allow-block: derived-memo
   let cachedWorkspace!: DotworkState['workspace'];
   let cachedModals!: DotworkState['modals'];
   let cachedSources!: DotworkState['sources'];
@@ -1658,9 +1663,6 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         return;
 
       // ── Catalog ──────────────────────────────────────────────────────────────────────
-      case 'catalog/thumbnailReady':
-        studioShell.in.thumbnailReady({ projectId: event.projectId, url: event.url });
-        return;
       case 'catalog/bookLoadStarted':
         studioShell.in.noticeCleared();
         stage.in.bookLoadStarted({
@@ -2997,6 +2999,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
 
   // ── FIFO Re-entrant Safe Dispatch Loop (wrapped in atomic `group.batch`) ─────────────
 
+  // @wall-allow-block: scheduler
   const queue: DotworkEvent[] = [];
   let draining = false;
   let suppressGroupBroadcast = false;
@@ -3060,7 +3063,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   dispatchImpl = dispatch;
 
   // Subscribe to async `.machine` completions settling outside synchronous `dispatch()`
-  let lastAsyncState = assembleState();
+  let lastAsyncState = assembleState(); // @wall-allow: derived-memo
   const unsubGroup = group.subscribe(() => {
     if (disposed || suppressGroupBroadcast) return;
     const prevAsyncState = lastAsyncState;

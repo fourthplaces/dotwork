@@ -16,7 +16,6 @@ context webLaunch (layer: ui, reaches: [launchHost]) {
     error: string?,
   }
 
-  in started
   in retryRequested
 
   machine boot {
@@ -28,7 +27,7 @@ context webLaunch (layer: ui, reaches: [launchHost]) {
     states initial loading {
       loading {
         after 30s -> failed set { session: null, error: "Timed out loading Dotwork Studio." }
-        on started | retryRequested -> loading set { error: null }
+        on retryRequested -> loading set { error: null }
         on resolveSession.ok -> ready set { session: ev.session, error: null }
         on resolveSession.fail -> failed set { session: null, error: ev.said }
       }
@@ -38,7 +37,7 @@ context webLaunch (layer: ui, reaches: [launchHost]) {
       }
 
       failed {
-        on started | retryRequested -> loading set { session: null, error: null }
+        on retryRequested -> loading set { session: null, error: null }
       }
     }
 

@@ -358,3 +358,133 @@ test('wall 2 forbids direct immer and legacy @fourthplaces/machine imports (zero
   assert.match(run.output, /wall 2 .*libs\/studio\/src\/bad\.ts.*@fourthplaces\/machine/, run.output);
   assert.match(run.output, /wall 2 .*designers\/dotwork-desktop\/src\/bad\.tsx.*@fourthplaces\/machine\/react/, run.output);
 });
+
+test('wall 2c rejects dead pub facts, unhandled inputs, and uncalled inputs in .machine files', () => {
+  const bad = check({
+    'libs/studio/machines/demo.machine': `context demo (layer: domain) {
+  in handledAndCalled()
+  in neverHandled()
+  in neverCalled()
+  pub fact ghostEvent()
+  machine core {
+    initial state idle {
+      on handledAndCalled -> idle
+      on neverCalled -> idle
+    }
+  }
+}\n`,
+    'libs/studio/src/caller.ts': 'export const run = (demo: any) => demo.in.handledAndCalled();\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 2 .*demo\.machine.*dead pub fact 'ghostEvent'/, bad.output);
+  assert.match(bad.output, /wall 2 .*demo\.machine.*dead input 'neverHandled'/, bad.output);
+  assert.match(bad.output, /wall 2 .*demo\.machine.*dead input 'neverCalled'/, bad.output);
+
+  const good = check({
+    'libs/studio/machines/demo.machine': `context demo (layer: domain) {
+  in ping()
+  pub fact pong()
+  machine core {
+    initial state idle {
+      on ping -> idle emit pub pong()
+    }
+  }
+}\n`,
+    'libs/studio/src/caller.ts': 'export const run = (demo: any) => demo.in.ping();\n',
+  });
+  assert.equal(good.status, 0, good.output);
+});
+
+test('wall 2d rejects module-level mutable state and unannotated mutable closures in guarded files', () => {
+  const bad = check({
+    'libs/studio/src/domains/stage/hostPort.ts': `let leakedGlobal = 0;
+const leakedMap = new Map<string, number>();
+const leakedObj = { rev: 0 };
+export function touchGlobal() {
+  leakedGlobal += 1;
+  leakedMap.set('a', 1);
+  leakedObj.rev += 1;
+}
+export function makePort() {
+  let hiddenFlag = false;
+  const hiddenSet = new Set<string>();
+  const hiddenBox = { count: 0 };
+  return () => {
+    hiddenFlag = !hiddenFlag;
+    hiddenSet.add('x');
+    hiddenBox.count++;
+    return hiddenFlag;
+  };
+}\n`,
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /module-level mutable state 'leakedGlobal'/, bad.output);
+  assert.match(bad.output, /module-level mutable state 'leakedMap'/, bad.output);
+  assert.match(bad.output, /module-level mutable state 'leakedObj'/, bad.output);
+  assert.match(bad.output, /unannotated mutable closure 'hiddenFlag'/, bad.output);
+  assert.match(bad.output, /unannotated mutable closure 'hiddenSet'/, bad.output);
+  assert.match(bad.output, /unannotated mutable closure 'hiddenBox'/, bad.output);
+
+  const good = check({
+    'libs/studio/src/domains/stage/hostPort.ts': `export function makePort() {
+  // @wall-allow-block: io-handle
+  let socket: unknown = null;
+  const inflight = new Map<string, AbortController>();
+  return (id: string, next: unknown) => {
+    socket = next;
+    inflight.set(id, new AbortController());
+    return socket;
+  };
+}\n`,
+  });
+  assert.equal(good.status, 0, good.output);
+});
+
+test('wall 2d rejects direct StageHost.authoring mutations in designer/hostPort.ts and post-await host re-acquisition', () => {
+  const bad = check({
+    'libs/studio/src/domains/designer/hostPort.ts': `export async function applyAi(getActiveHost: () => any) {
+  await Promise.resolve();
+  const h = getActiveHost();
+  h.authoring.setControl('k', 1);
+}\n`,
+    'designers/dotwork-desktop/src/machine/projectDrawerMachine.ts': `export function makeDrawer() {
+  // @wall-allow: io-handle
+  let activeHtmlHost: any = null;
+  return async () => {
+    await Promise.resolve();
+    activeHtmlHost.loadDoc('stale');
+  };
+}\n`,
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /designer\/hostPort\.ts.*StageHost\.authoring\.setControl/, bad.output);
+  assert.match(bad.output, /designer\/hostPort\.ts.*post-await `getActiveHost\(\)`/, bad.output);
+  assert.match(bad.output, /projectDrawerMachine\.ts.*post-await `activeHtmlHost`/, bad.output);
+
+  const good = check({
+    'designers/dotwork-desktop/src/machine/projectDrawerMachine.ts': `export function makeDrawer() {
+  // @wall-allow: io-handle
+  let activeHtmlHost: any = null;
+  return async () => {
+    const targetHost = activeHtmlHost;
+    await Promise.resolve();
+    if (activeHtmlHost !== targetHost) return;
+    targetHost.loadDoc('fresh');
+  };
+}\n`,
+  });
+  assert.equal(good.status, 0, good.output);
+});
+
+test('wall 2d rejects raw timers in shells/ports/.io.ts and raw React state hooks in dotwork-web shell', () => {
+  const bad = check({
+    'libs/studio/src/DotworkStudio.tsx': 'export const run = () => setTimeout(() => {}, 1000);\n',
+    'libs/studio/src/machines/contexts/session.io.ts': 'export const run = () => window.setInterval(() => {}, 1000);\n',
+    'designers/dotwork-web/app/src/main.tsx': 'export function App() { const [x] = useState(0); const [y] = React.useReducer((a) => a, 0); return [x, y]; }\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /DotworkStudio\.tsx.*raw `setTimeout\(\)`/, bad.output);
+  assert.match(bad.output, /session\.io\.ts.*raw `setInterval\(\)`/, bad.output);
+  assert.match(bad.output, /dotwork-web\/app\/src\/main\.tsx.*raw React `useState\(\)`/, bad.output);
+  assert.match(bad.output, /dotwork-web\/app\/src\/main\.tsx.*raw React `useReducer\(\)`/, bad.output);
+});

@@ -87,10 +87,6 @@ export const historyReelPure = defineHistoryReelPure({
       blinkToggled(_st, _ev, data) {
         data.blinkCommitted = !data.blinkCommitted;
       },
-      refsUpdated(_st, ev, data) {
-        data.refs = ev.refs;
-        if (ev.activeRef !== null) data.activeRef = ev.activeRef;
-      },
       activeTakesSynced(_st, ev, data) {
         data.activeTakes = [...ev.takes];
         data.refs = ev.refs;
@@ -98,11 +94,6 @@ export const historyReelPure = defineHistoryReelPure({
       'seedTakes.ok'(_st, ev, data) {
         data.activeTakes = [...ev.takes];
         data.refs = ev.refs;
-      },
-      beatBookmarkToggled(_st, ev, data) {
-        data.beats = data.beats.map((b) =>
-          b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
-        );
       },
       'bookmarkBeat.ok'(_st, ev, data) {
         data.beats = data.beats.map((b) =>

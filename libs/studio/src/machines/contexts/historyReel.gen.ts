@@ -16,14 +16,12 @@ export interface HistoryReelInApi {
   readonly prepareStrategySet: (payload: { readonly strategy: GraftStrategy }) => void;
   readonly preparedDismissed: () => void;
   readonly applyRequested: (payload: { readonly allowWarnings: boolean }) => void;
-  readonly refsUpdated: (payload: { readonly refs: Readonly<Record<string, string>>; readonly activeRef: (string | null) }) => void;
   readonly activeTakesSynced: (payload: { readonly takes: ReadonlyArray<ActiveHistoryTakeSummary>; readonly refs: Readonly<Record<string, string>> }) => void;
   readonly seedTakesRequested: () => void;
   readonly bookmarkRequested: (payload: { readonly beatId: (string | null) }) => void;
   readonly beatNoteRequested: (payload: { readonly text: string; readonly beatId: (string | null); readonly sourceId: (string | null); readonly path: (string | null) }) => void;
   readonly takeCreateRequested: (payload: { readonly refName: string; readonly fromBeatId: (string | null) }) => void;
   readonly takeDeleteRequested: (payload: { readonly refName: string }) => void;
-  readonly beatBookmarkToggled: (payload: { readonly beatId: string; readonly bookmarked: boolean }) => void;
   readonly errorReported: (payload: { readonly msg: string }) => void;
 }
 
@@ -160,14 +158,12 @@ export type HistoryReelEvent =
   | { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }
   | { readonly type: 'preparedDismissed'; readonly $id: string; readonly $at: number }
   | { readonly type: 'applyRequested'; readonly $id: string; readonly $at: number; readonly allowWarnings: boolean }
-  | { readonly type: 'refsUpdated'; readonly $id: string; readonly $at: number; readonly refs: Readonly<Record<string, string>>; readonly activeRef: (string | null) }
   | { readonly type: 'activeTakesSynced'; readonly $id: string; readonly $at: number; readonly takes: ReadonlyArray<ActiveHistoryTakeSummary>; readonly refs: Readonly<Record<string, string>> }
   | { readonly type: 'seedTakesRequested'; readonly $id: string; readonly $at: number }
   | { readonly type: 'bookmarkRequested'; readonly $id: string; readonly $at: number; readonly beatId: (string | null) }
   | { readonly type: 'beatNoteRequested'; readonly $id: string; readonly $at: number; readonly text: string; readonly beatId: (string | null); readonly sourceId: (string | null); readonly path: (string | null) }
   | { readonly type: 'takeCreateRequested'; readonly $id: string; readonly $at: number; readonly refName: string; readonly fromBeatId: (string | null) }
   | { readonly type: 'takeDeleteRequested'; readonly $id: string; readonly $at: number; readonly refName: string }
-  | { readonly type: 'beatBookmarkToggled'; readonly $id: string; readonly $at: number; readonly beatId: string; readonly bookmarked: boolean }
   | { readonly type: 'errorReported'; readonly $id: string; readonly $at: number; readonly msg: string }
   | { readonly type: 'loadReel.ok'; readonly $id: string; readonly $at: number; readonly canvasPath: (string | null); readonly beats: ReadonlyArray<HistoryBeat>; readonly refs: Readonly<Record<string, string>>; readonly activeRef: string; readonly liveBeatId: (string | null); readonly timelineBeatIds: ReadonlyArray<string>; readonly tape: (PatchTapeWindow | null); readonly playheadIndex: number; readonly elementScope: (ElementTimeMachineScope | null) }
   | { readonly type: 'loadReel.fail'; readonly $id: string; readonly $at: number; readonly msg: string }
@@ -264,7 +260,7 @@ export interface HistoryReelSeedTakesResult {
 
 export const HistoryReelSpec: RuntimeSpec = {
   name: 'historyReel',
-  inFacts: ["enterRequested", "exitRequested", "seeked", "playToggled", "speedSet", "blinkToggled", "liveUpdated", "refSelected", "elementScopeSet", "prepareRequested", "prepareStrategySet", "preparedDismissed", "applyRequested", "refsUpdated", "activeTakesSynced", "seedTakesRequested", "bookmarkRequested", "beatNoteRequested", "takeCreateRequested", "takeDeleteRequested", "beatBookmarkToggled", "errorReported"],
+  inFacts: ["enterRequested", "exitRequested", "seeked", "playToggled", "speedSet", "blinkToggled", "liveUpdated", "refSelected", "elementScopeSet", "prepareRequested", "prepareStrategySet", "preparedDismissed", "applyRequested", "activeTakesSynced", "seedTakesRequested", "bookmarkRequested", "beatNoteRequested", "takeCreateRequested", "takeDeleteRequested", "errorReported"],
   machines: [
     {
       name: 'reel',
@@ -296,11 +292,9 @@ export const HistoryReelSpec: RuntimeSpec = {
         { events: ['speedSet'], targets: [], emitPubs: [], set: [{ field: 'playbackSpeed', target: 'data', kind: 'ev', source: 'speed' }] },
         { events: ['blinkToggled'], targets: [], emitPubs: [] },
         { events: ['prepareStrategySet'], targets: [], emitPubs: [], set: [{ field: 'prepareStrategy', target: 'data', kind: 'ev', source: 'strategy' }] },
-        { events: ['refsUpdated'], targets: [], emitPubs: [] },
         { events: ['activeTakesSynced'], targets: [], emitPubs: [] },
         { events: ['seedTakes.ok'], targets: [], emitPubs: [] },
         { events: ['seedTakes.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-        { events: ['beatBookmarkToggled'], targets: [], emitPubs: [] },
         { events: ['bookmarkBeat.ok'], targets: [], emitPubs: [] },
         { events: ['bookmarkBeat.fail'], targets: [], emitPubs: [], set: [{ field: 'error', target: 'data', kind: 'ev', source: 'msg' }] },
         { events: ['addBeatNote.ok', 'addBeatNote.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
@@ -511,14 +505,12 @@ export const HistoryReelSpec: RuntimeSpec = {
       'prepareStrategySet': { strategy: { kind: 'opaque', name: "GraftStrategy" } },
       'preparedDismissed': {  },
       'applyRequested': { allowWarnings: { kind: 'bool' } },
-      'refsUpdated': { refs: { kind: 'map', value: { kind: 'string' } }, activeRef: { kind: 'optional', inner: { kind: 'string' } } },
       'activeTakesSynced': { takes: { kind: 'list', inner: { kind: 'opaque', name: "ActiveHistoryTakeSummary" } }, refs: { kind: 'map', value: { kind: 'string' } } },
       'seedTakesRequested': {  },
       'bookmarkRequested': { beatId: { kind: 'optional', inner: { kind: 'string' } } },
       'beatNoteRequested': { text: { kind: 'string' }, beatId: { kind: 'optional', inner: { kind: 'string' } }, sourceId: { kind: 'optional', inner: { kind: 'string' } }, path: { kind: 'optional', inner: { kind: 'string' } } },
       'takeCreateRequested': { refName: { kind: 'string' }, fromBeatId: { kind: 'optional', inner: { kind: 'string' } } },
       'takeDeleteRequested': { refName: { kind: 'string' } },
-      'beatBookmarkToggled': { beatId: { kind: 'string' }, bookmarked: { kind: 'bool' } },
       'errorReported': { msg: { kind: 'string' } },
     },
     crossFacts: {
@@ -546,11 +538,9 @@ export interface HistoryReelPureContract {
       readonly 'speedSet'?: (state: HistoryReelReelState, ev: { readonly type: 'speedSet'; readonly $id: string; readonly $at: number; readonly speed: '0.5' | '1' | '2' | '5' | '10' }, data: HistoryReelReelData) => void;
       readonly 'blinkToggled': (state: HistoryReelReelState, ev: { readonly type: 'blinkToggled'; readonly $id: string; readonly $at: number }, data: HistoryReelReelData) => void;
       readonly 'prepareStrategySet'?: (state: HistoryReelReelState, ev: { readonly type: 'prepareStrategySet'; readonly $id: string; readonly $at: number; readonly strategy: GraftStrategy }, data: HistoryReelReelData) => void;
-      readonly 'refsUpdated': (state: HistoryReelReelState, ev: { readonly type: 'refsUpdated'; readonly $id: string; readonly $at: number; readonly refs: Readonly<Record<string, string>>; readonly activeRef: (string | null) }, data: HistoryReelReelData) => void;
       readonly 'activeTakesSynced': (state: HistoryReelReelState, ev: { readonly type: 'activeTakesSynced'; readonly $id: string; readonly $at: number; readonly takes: ReadonlyArray<ActiveHistoryTakeSummary>; readonly refs: Readonly<Record<string, string>> }, data: HistoryReelReelData) => void;
       readonly 'seedTakes.ok': (state: HistoryReelReelState, ev: { readonly type: 'seedTakes.ok'; readonly $id: string; readonly $at: number; readonly takes: ReadonlyArray<ActiveHistoryTakeSummary>; readonly refs: Readonly<Record<string, string>> }, data: HistoryReelReelData) => void;
       readonly 'seedTakes.fail'?: (state: HistoryReelReelState, ev: { readonly type: 'seedTakes.fail'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => HistoryReelStay }, data: HistoryReelReelData) => HistoryReelStay;
-      readonly 'beatBookmarkToggled': (state: HistoryReelReelState, ev: { readonly type: 'beatBookmarkToggled'; readonly $id: string; readonly $at: number; readonly beatId: string; readonly bookmarked: boolean }, data: HistoryReelReelData) => void;
       readonly 'bookmarkBeat.ok': (state: HistoryReelReelState, ev: { readonly type: 'bookmarkBeat.ok'; readonly $id: string; readonly $at: number; readonly beatId: string; readonly bookmarked: boolean }, data: HistoryReelReelData) => void;
       readonly 'bookmarkBeat.fail'?: (state: HistoryReelReelState, ev: { readonly type: 'bookmarkBeat.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: HistoryReelReelData) => void;
       readonly 'addBeatNote.ok'?: (state: HistoryReelReelState, ev: { readonly type: 'addBeatNote.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => HistoryReelStay }, data: HistoryReelReelData) => HistoryReelStay;
@@ -708,14 +698,12 @@ export function createHistoryReelContext<TPorts extends HistoryReelPorts = Histo
     prepareStrategySet: (payload: { readonly strategy: GraftStrategy }) => rt.dispatch('prepareStrategySet', { ...payload }),
     preparedDismissed: () => rt.dispatch('preparedDismissed'),
     applyRequested: (payload: { readonly allowWarnings: boolean }) => rt.dispatch('applyRequested', { ...payload }),
-    refsUpdated: (payload: { readonly refs: Readonly<Record<string, string>>; readonly activeRef: (string | null) }) => rt.dispatch('refsUpdated', { ...payload }),
     activeTakesSynced: (payload: { readonly takes: ReadonlyArray<ActiveHistoryTakeSummary>; readonly refs: Readonly<Record<string, string>> }) => rt.dispatch('activeTakesSynced', { ...payload }),
     seedTakesRequested: () => rt.dispatch('seedTakesRequested'),
     bookmarkRequested: (payload: { readonly beatId: (string | null) }) => rt.dispatch('bookmarkRequested', { ...payload }),
     beatNoteRequested: (payload: { readonly text: string; readonly beatId: (string | null); readonly sourceId: (string | null); readonly path: (string | null) }) => rt.dispatch('beatNoteRequested', { ...payload }),
     takeCreateRequested: (payload: { readonly refName: string; readonly fromBeatId: (string | null) }) => rt.dispatch('takeCreateRequested', { ...payload }),
     takeDeleteRequested: (payload: { readonly refName: string }) => rt.dispatch('takeDeleteRequested', { ...payload }),
-    beatBookmarkToggled: (payload: { readonly beatId: string; readonly bookmarked: boolean }) => rt.dispatch('beatBookmarkToggled', { ...payload }),
     errorReported: (payload: { readonly msg: string }) => rt.dispatch('errorReported', { ...payload }),
   });
   const viewsApi: HistoryReelViews = Object.freeze({

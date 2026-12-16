@@ -82,7 +82,7 @@ function triggerBrowserDownload(filename: string, href: string, revokeAfter = fa
   a.click();
   a.remove();
   if (revokeAfter) {
-    setTimeout(() => URL.revokeObjectURL(href), 2000);
+    setTimeout(() => URL.revokeObjectURL(href), 2000); // @wall-allow: io-handle
   }
 }
 
@@ -268,16 +268,19 @@ export function createStageHostBridge(args: {
   readonly onSessionHistoryRestoreRequested: (cursor: number) => void;
 }): StageHostBridge {
   const { dispatch, getState, opts } = args;
+  // @wall-allow-block: io-handle
   let activeHost: StageHost | null = null;
   let hostGeneration = 0;
   let boundProjectId: string | null = null;
-  let unsubscribeHost: (() => void) | null = null;
+  let unsubscribeHost: (() => void) | null = null; // @wall-allow: subscription-cleanup
+  // @wall-allow-block: derived-memo
   let lastBookJson = '';
   let lastStyleJson = '';
   let lastHighlightKey = '';
   let lastScopedVariantTarget: string | null = null;
   let lastScopedVariantKey = '';
   let lastInspectedNodeKey: string | undefined = undefined;
+  // @wall-allow-block: scheduler
   let timelineRafId = 0;
   let timelineLastTs = 0;
 

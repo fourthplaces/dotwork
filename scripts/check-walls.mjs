@@ -3,6 +3,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import ts from 'typescript';
 
 // --root is used by the boundary regression tests against disposable fixtures.
 let root;
@@ -977,23 +978,7 @@ for (const f of all) {
       }
     }
 
-    // Wall 8: one writer per top-level state key in domain reducers (assignments, deletes, array mutators, Object.assign)
-    if (domainName && f.rel === `${prefix}domains/${domainName}/reducer.ts`) {
-      for (const line of f.code.split('\n')) {
-        for (const m of line.matchAll(/\bdraft\.([a-zA-Z]+)\b/g)) {
-          const target = m[1];
-          if (target === domainName) continue;
-          const mutates =
-            new RegExp(`\\bdraft\\.${target}(\\.[\\w.]+|\\[[^\\]]+\\])*\\s*(=[^=]|\\+\\+|--)`).test(line) ||
-            new RegExp(`\\bdelete\\s+draft\\.${target}\\b`).test(line) ||
-            new RegExp(`\\bdraft\\.${target}(\\.[\\w.]+)*\\.(push|pop|shift|unshift|splice|sort|reverse)\\(`).test(line) ||
-            new RegExp(`Object\\.assign\\(\\s*draft\\.${target}\\b`).test(line);
-          if (mutates) {
-            fail(8, f, `reducer for '${domainName}' mutates draft.${target}`);
-          }
-        }
-      }
-    }
+    // Wall 8: Retired (legacy domains/*/reducer.ts banned by Wall 2; `.machine` contexts own all domain state).
 
     // Wall 9: stateless containers ONLY use machine hooks; no effects, no fetch, no engines
     if (!isContainer && !isHooks && /\b(useSelector|useDispatch|useDotwork|useSend)\b/.test(f.code)) {
@@ -1063,14 +1048,13 @@ const dotworkSrc = dotworkAll.filter((f) => isSrc(f));
 const eventFiles = dotworkSrc.filter((f) => /domains\/[^/]+\/events\.ts$/.test(f.rel));
 const dispatchSources = dotworkAll.filter(
   (f) =>
-    !/domains\/[^/]+\/(events|reducer)\.ts$/.test(f.rel) &&
+    !/domains\/[^/]+\/events\.ts$/.test(f.rel) &&
     !f.rel.endsWith('/src/app/events.ts'),
 );
 const eventReaders = dotworkSrc.filter(
   (f) =>
     f.rel === 'libs/studio/src/studio/studioRuntime.ts' ||
-    f.rel === 'libs/studio/src/domains/stage/stageHostBridge.ts' ||
-    /domains\/[^/]+\/(reducer|[a-zA-Z]*[Ee]ngine)\.ts$/.test(f.rel),
+    f.rel === 'libs/studio/src/domains/stage/stageHostBridge.ts',
 );
 
 for (const ef of eventFiles) {
@@ -1088,7 +1072,12 @@ for (const ef of eventFiles) {
   }
 }
 
-// Wall 2b: Zero `in command` pass-through escape hatches in any `.machine` specification file
+// Wall 2b & 2c: Zero `in command` pass-through escape hatches AND zero dead `pub fact` / `in` wires in `.machine` files
+const nonGenTsCorpus = all
+  .filter((f) => /\.(ts|tsx)$/.test(f.rel) && !f.rel.endsWith('.gen.ts') && !f.rel.includes('/test/'))
+  .map((f) => f.code)
+  .join('\n');
+
 for (const dir of ['libs', 'designers']) {
   for (const mFile of walkFiles(join(root, dir))) {
     if (!mFile.endsWith('.machine')) continue;
@@ -1097,6 +1086,344 @@ for (const dir of ['libs', 'designers']) {
     if (/\bin\s+command\b/.test(code)) {
       fail(2, { rel }, '`.machine` uses forbidden `in command` pass-through escape hatch (declare typed input facts instead)');
     }
+    if (basename(mFile) === 'types.machine') continue;
+
+    // Wall 2c: every declared `pub fact` must be emitted; every declared `in` fact must be handled & called
+    for (const m of code.matchAll(/^\s*pub\s+fact\s+(\w+)/gm)) {
+      const pubName = m[1];
+      if (!new RegExp(`\\bemit\\s+pub\\s+${pubName}\\b`).test(code)) {
+        fail(2, { rel }, `dead pub fact '${pubName}' declared in .machine but never emitted via \`emit pub ${pubName}\``);
+      }
+    }
+    const pkgSrcDir = join(dirname(mFile), '..', 'src');
+    const checkCallers = existsSync(pkgSrcDir) && nonGenTsCorpus.length > 0;
+    for (const m of code.matchAll(/^\s*in\s+(\w+)/gm)) {
+      const inName = m[1];
+      if (!new RegExp(`\\bon\\b[^\\n]*\\b${inName}\\b`).test(code)) {
+        fail(2, { rel }, `dead input '${inName}' declared in .machine but never handled by any \`on\` transition or effect`);
+      }
+      if (checkCallers && !new RegExp(`\\.in\\.${inName}\\b`).test(nonGenTsCorpus)) {
+        fail(2, { rel }, `dead input '${inName}' declared in .machine has zero callers (\`.in.${inName}\`) in non-generated TS/TSX`);
+      }
+    }
+  }
+}
+
+// Wall 2d: Real TypeScript AST state-ownership, post-await host fencing, and timer/hook wall
+// Mechanically prevents AI agents from reintroducing hidden closure state, un-fenced post-await
+// StageHost mutations, or untracked timers in composition/port/bridge/shell layers.
+{
+  const ALLOW_KINDS = '(?:io-handle|subscription-cleanup|derived-memo|scheduler)';
+  const INLINE_ALLOW_RE = new RegExp(`@wall-allow:\\s*${ALLOW_KINDS}\\b`);
+  const BLOCK_ALLOW_RE = new RegExp(`@wall-allow-block:\\s*${ALLOW_KINDS}\\b`);
+
+  const isClosureGuarded = (rel) =>
+    rel === 'libs/studio/src/studio/studioRuntime.ts' ||
+    rel === 'libs/studio/src/studio/editCommitController.ts' ||
+    /^libs\/studio\/src\/domains\/[^/]+\/hostPort\.ts$/.test(rel) ||
+    rel === 'libs/studio/src/domains/stage/stageHostBridge.ts' ||
+    rel === 'libs/studio/src/session/hostBridge.ts' ||
+    /^libs\/studio\/src\/machines\/contexts\/[^/]+\.io\.ts$/.test(rel) ||
+    rel === 'designers/dotwork-desktop/src/machine/desktopRuntime.ts' ||
+    rel === 'designers/dotwork-desktop/src/machine/desktopHost.ts' ||
+    rel === 'designers/dotwork-desktop/src/machine/projectDrawerMachine.ts' ||
+    /^designers\/dotwork-desktop\/src\/machines\/contexts\/[^/]+\.io\.ts$/.test(rel);
+
+  const isTimerBanned = (rel) =>
+    rel === 'libs/studio/src/DotworkStudio.tsx' ||
+    rel === 'libs/studio/src/session/useHistoryReel.ts' ||
+    rel === 'designers/dotwork-desktop/src/components/EmbedStudioView.tsx' ||
+    rel === 'designers/dotwork-web/app/src/main.tsx' ||
+    /\/src\/machines\/contexts\/[^/]+\.io\.ts$/.test(rel) ||
+    /^libs\/studio\/src\/domains\/[^/]+\/hostPort\.ts$/.test(rel);
+
+  const isPostAwaitHostGuarded = (rel) =>
+    /^libs\/studio\/src\/domains\/[^/]+\/hostPort\.ts$/.test(rel) ||
+    rel === 'libs/studio/src/domains/stage/stageHostBridge.ts' ||
+    rel === 'designers/dotwork-desktop/src/machine/desktopHost.ts' ||
+    rel === 'designers/dotwork-desktop/src/machine/projectDrawerMachine.ts' ||
+    /\/src\/machines\/contexts\/[^/]+\.io\.ts$/.test(rel);
+
+  function hasWallAllow(lines, lineIdx) {
+    if (INLINE_ALLOW_RE.test(lines[lineIdx] ?? '')) return true;
+    if (INLINE_ALLOW_RE.test(lines[lineIdx - 1] ?? '')) return true;
+    // Walk upwards through contiguous non-blank variable declarations / comment lines for `@wall-allow-block:`
+    for (let i = lineIdx - 1; i >= 0; i--) {
+      const trimmed = (lines[i] ?? '').trim();
+      if (trimmed === '') return false;
+      if (BLOCK_ALLOW_RE.test(trimmed)) return true;
+      if (trimmed.startsWith('//')) continue;
+      if (/^(?:let|const|var)\b/.test(trimmed)) continue;
+      // Allow multi-line type/initializer continuations inside a contiguous declaration block
+      if (/^[\w<>[\]{}|?:,.;()'"`\s=&!-]+$/.test(trimmed) && !/^(?:function|return|if|for|while|switch)\b/.test(trimmed)) {
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  function isContainerMutatedNode(node, name) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === name &&
+      /^(?:set|add|delete|clear|push|pop|shift|unshift|splice)$/.test(node.expression.name.text)
+    ) {
+      return true;
+    }
+    const isMutTarget = (lhs) =>
+      (ts.isPropertyAccessExpression(lhs) || ts.isElementAccessExpression(lhs)) &&
+      ts.isIdentifier(lhs.expression) &&
+      lhs.expression.text === name;
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+      isMutTarget(node.left)
+    ) {
+      return true;
+    }
+    if (
+      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
+      isMutTarget(node.operand)
+    ) {
+      return true;
+    }
+    if (ts.isDeleteExpression(node) && isMutTarget(node.expression)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isVariableMutatedInInnerScope(declNode, scopeBody) {
+    const name = declNode.name.text;
+    const isLetOrVar = (declNode.parent.flags & ts.NodeFlags.Const) === 0;
+    let capturedAndMutated = false;
+    function scan(node, inInnerFn) {
+      if (capturedAndMutated) return;
+      if (node === declNode) return;
+      if (
+        ts.isArrowFunction(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isFunctionDeclaration(node) ||
+        ts.isMethodDeclaration(node)
+      ) {
+        ts.forEachChild(node, (c) => scan(c, true));
+        return;
+      }
+      if (inInnerFn) {
+        if (isLetOrVar && ts.isIdentifier(node) && node.text === name) {
+          const p = node.parent;
+          if (
+            !(ts.isPropertyAccessExpression(p) && p.name === node) &&
+            !(ts.isPropertyAssignment(p) && p.name === node)
+          ) {
+            capturedAndMutated = true;
+            return;
+          }
+        }
+        if (!isLetOrVar && isContainerMutatedNode(node, name)) {
+          capturedAndMutated = true;
+          return;
+        }
+      }
+      ts.forEachChild(node, (c) => scan(c, inInnerFn));
+    }
+    ts.forEachChild(scopeBody, (c) => scan(c, false));
+    return capturedAndMutated;
+  }
+
+  function isModuleMutatedCollection(declNode, sf) {
+    const name = declNode.name.text;
+    let mutated = false;
+    function scan(node) {
+      if (mutated) return;
+      if (isContainerMutatedNode(node, name)) {
+        mutated = true;
+        return;
+      }
+      ts.forEachChild(node, scan);
+    }
+    ts.forEachChild(sf, scan);
+    return mutated;
+  }
+
+  for (const f of all) {
+    if (!/\.(ts|tsx)$/.test(f.rel) || f.rel.endsWith('.gen.ts') || f.rel.includes('/test/')) continue;
+    const checkClosure = isClosureGuarded(f.rel);
+    const checkTimers = isTimerBanned(f.rel);
+    const checkPostAwait = isPostAwaitHostGuarded(f.rel);
+    const checkWebShell = f.rel === 'designers/dotwork-web/app/src/main.tsx';
+    const checkDesignerPort = f.rel === 'libs/studio/src/domains/designer/hostPort.ts';
+    if (!checkClosure && !checkTimers && !checkPostAwait && !checkWebShell && !checkDesignerPort) {
+      continue;
+    }
+
+    const lines = f.text.split('\n');
+    const sf = ts.createSourceFile(
+      f.rel,
+      f.text,
+      ts.ScriptTarget.Latest,
+      true,
+      f.rel.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+
+    const visit = (node, scopeBody) => {
+      if (checkClosure && ts.isVariableStatement(node)) {
+        const list = node.declarationList;
+        const isLet = (list.flags & ts.NodeFlags.Let) !== 0;
+        const isVar = (list.flags & ts.NodeFlags.Const) === 0 && !isLet;
+        for (const decl of list.declarations) {
+          if (!ts.isIdentifier(decl.name)) continue;
+          const isMutableCollection =
+            decl.initializer &&
+            ((ts.isNewExpression(decl.initializer) &&
+              ts.isIdentifier(decl.initializer.expression) &&
+              /^(?:Map|Set|WeakMap|WeakSet)$/.test(decl.initializer.expression.text)) ||
+              ts.isArrayLiteralExpression(decl.initializer) ||
+              ts.isObjectLiteralExpression(decl.initializer));
+          if (!isLet && !isVar && !isMutableCollection) continue;
+          const line = sf.getLineAndCharacterOfPosition(decl.getStart(sf)).line;
+          if (scopeBody === sf) {
+            if (isLet || isVar || isModuleMutatedCollection(decl, sf)) {
+              fail(
+                2,
+                f,
+                `line ${line + 1}: module-level mutable state '${decl.name.text}' is forbidden in machine runtime/port/bridge files (own state in a .machine context)`,
+              );
+            }
+          } else if (isVariableMutatedInInnerScope(decl, scopeBody)) {
+            if (!hasWallAllow(lines, line)) {
+              fail(
+                2,
+                f,
+                `line ${line + 1}: unannotated mutable closure '${decl.name.text}' in guarded runtime/port/bridge (move domain state to .machine or explicitly audit with \`// @wall-allow: io-handle|subscription-cleanup|derived-memo|scheduler\`)`,
+              );
+            }
+          }
+        }
+      }
+
+      if (checkDesignerPort && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        const method = node.expression.name.text;
+        if (
+          (method === 'setControl' || method === 'setParam' || method === 'setSlotAsset') &&
+          node.expression.expression.getText(sf).includes('authoring')
+        ) {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
+          fail(
+            2,
+            f,
+            `line ${line + 1}: designer/hostPort.ts directly mutates StageHost.authoring.${method}() (LLM port must return a typed proposal for stage.machine validation)`,
+          );
+        }
+      }
+
+      if (checkTimers && ts.isCallExpression(node)) {
+        const fnName = ts.isIdentifier(node.expression)
+          ? node.expression.text
+          : ts.isPropertyAccessExpression(node.expression)
+            ? node.expression.name.text
+            : null;
+        if (fnName === 'setTimeout' || fnName === 'setInterval') {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
+          if (!hasWallAllow(lines, line)) {
+            fail(
+              2,
+              f,
+              `line ${line + 1}: raw \`${fnName}()\` is forbidden here (use a state-scoped \`after\` timer in a .machine context)`,
+            );
+          }
+        }
+      }
+
+      if (checkWebShell && ts.isCallExpression(node)) {
+        const fnName = ts.isIdentifier(node.expression)
+          ? node.expression.text
+          : ts.isPropertyAccessExpression(node.expression)
+            ? node.expression.name.text
+            : null;
+        if (fnName === 'useState' || fnName === 'useReducer') {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
+          fail(
+            2,
+            f,
+            `line ${line + 1}: raw React \`${fnName}()\` is forbidden in dotwork-web shell (drive launch state through webLaunch.machine)`,
+          );
+        }
+      }
+
+      if (
+        checkPostAwait &&
+        (ts.isFunctionDeclaration(node) ||
+          ts.isFunctionExpression(node) ||
+          ts.isArrowFunction(node) ||
+          ts.isMethodDeclaration(node)) &&
+        node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) &&
+        node.body
+      ) {
+        let firstAwaitPos = -1;
+        const findFirstAwait = (n) => {
+          if (firstAwaitPos >= 0) return;
+          if (n !== node && ts.isFunctionLike(n)) return;
+          if (ts.isAwaitExpression(n)) {
+            firstAwaitPos = n.getStart(sf);
+            return;
+          }
+          ts.forEachChild(n, findFirstAwait);
+        };
+        findFirstAwait(node.body);
+
+        if (firstAwaitPos >= 0) {
+          const checkPostAwaitNode = (n) => {
+            if (n !== node && ts.isFunctionLike(n)) return;
+            if (n.getStart(sf) > firstAwaitPos) {
+              // Ban post-await getStageHost() / getActiveHost() calls
+              if (
+                ts.isCallExpression(n) &&
+                ((ts.isIdentifier(n.expression) &&
+                  (n.expression.text === 'getActiveHost' || n.expression.text === 'getStageHost')) ||
+                  (ts.isPropertyAccessExpression(n.expression) &&
+                    (n.expression.name.text === 'getActiveHost' || n.expression.name.text === 'getStageHost')))
+              ) {
+                const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line;
+                fail(
+                  2,
+                  f,
+                  `line ${line + 1}: post-await \`${n.expression.getText(sf)}()\` re-acquisition risks mutating a replacement host (capture host/generation before await or route proposal through .machine)`,
+                );
+              }
+              // Ban post-await `activeHtmlHost` reads except strict identity fences (`activeHtmlHost === ...` / `!== ...`)
+              if (ts.isIdentifier(n) && n.text === 'activeHtmlHost') {
+                const p = n.parent;
+                const isIdentityFence =
+                  ts.isBinaryExpression(p) &&
+                  (p.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+                    p.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken);
+                if (!isIdentityFence) {
+                  const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line;
+                  fail(
+                    2,
+                    f,
+                    `line ${line + 1}: post-await \`activeHtmlHost\` access risks mutating a replacement host (capture targetHost before await and fence by identity)`,
+                  );
+                }
+              }
+            }
+            ts.forEachChild(n, checkPostAwaitNode);
+          };
+          checkPostAwaitNode(node.body);
+        }
+      }
+
+      const nextScope = ts.isBlock(node) && ts.isFunctionLike(node.parent) ? node : scopeBody;
+      ts.forEachChild(node, (c) => visit(c, nextScope));
+    };
+
+    visit(sf, sf);
   }
 }
 

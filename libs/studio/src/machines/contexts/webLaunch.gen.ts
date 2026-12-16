@@ -16,7 +16,6 @@ export interface WebLaunchUiView {
 }
 
 export interface WebLaunchInApi {
-  readonly started: () => void;
   readonly retryRequested: () => void;
 }
 
@@ -70,7 +69,6 @@ export interface WebLaunchSnapshot {
 }
 
 export type WebLaunchEvent =
-  | { readonly type: 'started'; readonly $id: string; readonly $at: number }
   | { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }
   | { readonly type: 'resolveSession.ok'; readonly $id: string; readonly $at: number; readonly session: WebSessionPayload }
   | { readonly type: 'resolveSession.fail'; readonly $id: string; readonly $at: number; readonly said: string }
@@ -92,7 +90,7 @@ export interface WebLaunchResolveSessionResult {
 
 export const WebLaunchSpec: RuntimeSpec = {
   name: 'webLaunch',
-  inFacts: ["started", "retryRequested"],
+  inFacts: ["retryRequested"],
   machines: [
     {
       name: 'boot',
@@ -117,7 +115,7 @@ export const WebLaunchSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:30s', delay: { kind: 'fixed', ms: 30000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] }, set: [{ field: 'session', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => ("Timed out loading Dotwork Studio.") }] }],
           transitions: [
-            { events: ['started', 'retryRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['retryRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['resolveSession.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] }, set: [{ field: 'session', target: 'data', kind: 'ev', source: 'session' }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
             { events: ['resolveSession.fail'], targets: ['failed'], emitPubs: [], autoBind: { target: 'failed', args: [] }, set: [{ field: 'session', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'ev', source: 'said' }] },
           ],
@@ -149,7 +147,7 @@ export const WebLaunchSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [],
           transitions: [
-            { events: ['started', 'retryRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'session', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
+            { events: ['retryRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] }, set: [{ field: 'session', target: 'data', kind: 'lit', value: () => (null) }, { field: 'error', target: 'data', kind: 'lit', value: () => (null) }] },
           ],
         },
       },
@@ -166,7 +164,6 @@ export const WebLaunchSpec: RuntimeSpec = {
   ],
   schemas: {
     inFacts: {
-      'started': {  },
       'retryRequested': {  },
     },
     crossFacts: {
@@ -183,7 +180,6 @@ export interface WebLaunchPureContract {
   readonly boot: {
     readonly 'loading'?: {
       readonly 'after:30s'?: (state: WebLaunchBootLoadingState, ev: { readonly type: 'after:30s'; readonly $id: string; readonly $at: number }, next: { readonly failed: (fields?: Record<string, never>) => WebLaunchBootGoFailed }, data: WebLaunchBootData) => WebLaunchBootGoFailed;
-      readonly 'started'?: (state: WebLaunchBootLoadingState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => WebLaunchBootGoLoading }, data: WebLaunchBootData) => WebLaunchBootGoLoading;
       readonly 'retryRequested'?: (state: WebLaunchBootLoadingState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => WebLaunchBootGoLoading }, data: WebLaunchBootData) => WebLaunchBootGoLoading;
       readonly 'resolveSession.ok'?: (state: WebLaunchBootLoadingState, ev: { readonly type: 'resolveSession.ok'; readonly $id: string; readonly $at: number; readonly session: WebSessionPayload }, next: { readonly ready: (fields?: Record<string, never>) => WebLaunchBootGoReady }, data: WebLaunchBootData) => WebLaunchBootGoReady;
       readonly 'resolveSession.fail'?: (state: WebLaunchBootLoadingState, ev: { readonly type: 'resolveSession.fail'; readonly $id: string; readonly $at: number; readonly said: string }, next: { readonly failed: (fields?: Record<string, never>) => WebLaunchBootGoFailed }, data: WebLaunchBootData) => WebLaunchBootGoFailed;
@@ -192,7 +188,6 @@ export interface WebLaunchPureContract {
       readonly 'retryRequested'?: (state: WebLaunchBootReadyState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => WebLaunchBootGoLoading }, data: WebLaunchBootData) => WebLaunchBootGoLoading;
     };
     readonly 'failed'?: {
-      readonly 'started'?: (state: WebLaunchBootFailedState, ev: { readonly type: 'started'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => WebLaunchBootGoLoading }, data: WebLaunchBootData) => WebLaunchBootGoLoading;
       readonly 'retryRequested'?: (state: WebLaunchBootFailedState, ev: { readonly type: 'retryRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => WebLaunchBootGoLoading }, data: WebLaunchBootData) => WebLaunchBootGoLoading;
     };
     readonly properties: {
@@ -244,7 +239,6 @@ export function createWebLaunchContext<TPorts extends WebLaunchPorts = WebLaunch
     onEvent: opts.onEvent ? (ev, st) => opts.onEvent!(ev as unknown as WebLaunchEvent, st as unknown as WebLaunchSnapshot) : undefined,
   });
   const inApi: WebLaunchInApi = Object.freeze({
-    started: () => rt.dispatch('started'),
     retryRequested: () => rt.dispatch('retryRequested'),
   });
   const viewsApi: WebLaunchViews = Object.freeze({

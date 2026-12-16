@@ -48,7 +48,7 @@ export function createSessionHostPort(
   const workspaceId = client?.workspaceId?.() ?? null;
   const hasChannel = Boolean(client && channelUrl && workspaceId);
 
-  let channel: WorkspaceChannelClient | null = null;
+  let channel: WorkspaceChannelClient | null = null; // @wall-allow: io-handle
   const selfWindowId = opts.windowId?.trim() || null;
 
   const isSelfParticipant = (p: ParticipantPresence): boolean => {
@@ -158,13 +158,14 @@ export function createSessionHostPort(
     },
     connectWorkspaceChannel(emit) {
       if (!client || !channelUrl || !workspaceId) return () => {};
+      // @wall-allow-block: io-handle
       const peerMap = new Map<string, ParticipantPresence>();
       const latestVolatileBySid = new Map<
         string,
         { frame: Record<string, unknown>; seenAtMs: number }
       >();
-      let volatileSyncRaf: number | null = null;
-      let closed = false;
+      let volatileSyncRaf: number | null = null; // @wall-allow: scheduler
+      let closed = false; // @wall-allow: subscription-cleanup
 
       const cancelVolatileSync = () => {
         if (volatileSyncRaf !== null && typeof cancelAnimationFrame === 'function') {

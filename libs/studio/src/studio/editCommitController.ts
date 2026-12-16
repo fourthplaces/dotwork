@@ -44,9 +44,10 @@ export function createEditCommitController(opts?: {
   enforceProperties?: boolean;
 }): EditCommitController {
   const group = createMachineGroup({ clock: opts?.clock });
+  // @wall-allow-block: io-handle
   let executor: EditCommitExecutor | null = null;
   let activeAbortController: AbortController | null = null;
-  const idleWaiters = new Set<() => void>();
+  const idleWaiters = new Set<() => void>(); // @wall-allow: scheduler
 
   const notifyIdleWaiters = () => {
     for (const resolve of Array.from(idleWaiters)) {

@@ -89,6 +89,7 @@ export function createNotesHostPort(opts: NotesHostOptions): RoomHostPort {
       ) {
         return () => {};
       }
+      // @wall-allow-block: io-handle
       let latestThreads: RoomThread[] = [];
       let latestMessages: RoomMessage[] = [];
       const signalStream =

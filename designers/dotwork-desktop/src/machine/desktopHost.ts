@@ -522,7 +522,7 @@ export function createTauriDesktopHostPort(deps: CreateDesktopHostDeps): Combine
     },
 
     subscribeNativeEvents(callbacks: DesktopNativeEventCallbacks, signal: AbortSignal) {
-      let disposed = signal.aborted;
+      let disposed = signal.aborted; // @wall-allow: subscription-cleanup
       const cleanups: Array<() => void> = [];
 
       const registerAsyncCleanup = (promise: Promise<() => void>) => {
@@ -750,7 +750,7 @@ export function createTauriDesktopHostPort(deps: CreateDesktopHostDeps): Combine
       if (typeof EventSource === 'undefined' || !target.endpoint || signal.aborted) {
         return () => {};
       }
-      let es: EventSource | null = null;
+      let es: EventSource | null = null; // @wall-allow: io-handle
       try {
         es = new EventSource(`${target.endpoint}/events`);
         es.onmessage = (ev) => {

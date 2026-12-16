@@ -22,5 +22,4 @@ export type CatalogEvent =
       book: BookDocument;
       sceneIndex: number;
     }
-  | { type: 'catalog/bookLoadFailed'; projectId: string; said: string }
-  | { type: 'catalog/thumbnailReady'; projectId: string; url: string };
+  | { type: 'catalog/bookLoadFailed'; projectId: string; said: string };

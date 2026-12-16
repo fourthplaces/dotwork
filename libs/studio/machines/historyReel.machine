@@ -12,14 +12,12 @@ context historyReel (layer: domain, reaches: [historyPort]) {
   in prepareStrategySet(strategy: GraftStrategy)
   in preparedDismissed
   in applyRequested(allowWarnings: bool)
-  in refsUpdated(refs: Map<string, string>, activeRef: string?)
   in activeTakesSynced(takes: ActiveHistoryTakeSummary[], refs: Map<string, string>)
   in seedTakesRequested
   in bookmarkRequested(beatId: string?)
   in beatNoteRequested(text: string, beatId: string?, sourceId: string?, path: string?)
   in takeCreateRequested(refName: string, fromBeatId: string?)
   in takeDeleteRequested(refName: string)
-  in beatBookmarkToggled(beatId: string, bookmarked: bool)
   in errorReported(msg: string)
 
   machine reel {
@@ -49,11 +47,9 @@ context historyReel (layer: domain, reaches: [historyPort]) {
     on speedSet set { playbackSpeed: ev.speed }
     on blinkToggled
     on prepareStrategySet set { prepareStrategy: ev.strategy }
-    on refsUpdated
     on activeTakesSynced
     on seedTakes.ok
     on seedTakes.fail -> stay
-    on beatBookmarkToggled
     on bookmarkBeat.ok
     on bookmarkBeat.fail set { error: ev.msg }
     on addBeatNote.ok | addBeatNote.fail -> stay

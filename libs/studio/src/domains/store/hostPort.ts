@@ -61,21 +61,16 @@ function buildAppearanceAttr(
   enableSelfHostHmr: boolean,
   preservedExternalTokens: readonly string[],
 ): string {
-  const out: string[] = [];
-  const pushUnique = (tok: string) => {
-    const t = tok.trim();
-    if (t && !out.includes(t)) out.push(t);
-  };
-  for (const tok of preservedExternalTokens) pushUnique(tok);
+  const raw: string[] = [...preservedExternalTokens];
   if (enableSelfHostHmr) {
     for (const tok of docVariants) {
-      if (!APPEARANCE_TOKENS.has(tok)) pushUnique(tok);
+      if (!APPEARANCE_TOKENS.has(tok)) raw.push(tok);
     }
   }
-  if (theme === 'light') pushUnique('light');
-  if (theme === 'atelier') pushUnique('atelier');
-  if (density === 'compact') pushUnique('compact');
-  return out.join(' ');
+  if (theme === 'light') raw.push('light');
+  if (theme === 'atelier') raw.push('atelier');
+  if (density === 'compact') raw.push('compact');
+  return Array.from(new Set(raw.map((t) => t.trim()).filter(Boolean))).join(' ');
 }
 
 export function createStudioShellHostPort(opts: StudioShellHostOptions): {
@@ -107,6 +102,7 @@ export function createStudioShellHostPort(opts: StudioShellHostOptions): {
       : [];
 
   const domInitial = readInitialDomAppearance();
+  // @wall-allow-block: derived-memo
   let latestTheme: StudioTheme = domInitial.theme;
   let latestDensity: StudioDensity = domInitial.density;
 

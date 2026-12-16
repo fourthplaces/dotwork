@@ -85,7 +85,7 @@ export function createProjectDrawerMachine(
   deps: ProjectDrawerEngineDeps,
 ): ProjectDrawerMachineHandle {
   const group = createMachineGroup();
-  let activeHtmlHost: StageHost | null = null;
+  let activeHtmlHost: StageHost | null = null; // @wall-allow: io-handle
 
   const saveDotprojIfNeeded = async (tab: OpenedTabInfo) => {
     if (tab.path.endsWith('.dotproj')) {
