@@ -82,6 +82,8 @@ export type ProjectOverrides = {
 /** Open Morphing Control Bar lens ID (`null` = quiet resting pill; `'canvas' | 'animate' | 'direct' | 'pin'` or custom engine lens ID). */
 export type ActiveDockLens = string | null;
 
+export type RuntimePaintingMap = Record<string, Record<string, unknown>>;
+
 export type SelectedTimelineItem =
   | { kind: 'keyframe'; scopeId: string; nodeId: string; id: string }
   | { kind: 'marker'; scopeId: string; id: string };

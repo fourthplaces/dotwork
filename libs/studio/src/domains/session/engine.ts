@@ -9,6 +9,7 @@ import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
 import type { StudioFocus } from '../../session/types.ts';
+import { studioSessionKernel } from '../../machines/kernels.ts';
 import { createSessionContext } from '../../machines/contexts/session.gen.ts';
 import { sessionIo, type SessionHostPort } from '../../machines/contexts/session.io.ts';
 import { sessionPure } from '../../machines/contexts/session.pure.ts';
@@ -96,6 +97,7 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
 
   const ctx = createSessionContext({
     pure: sessionPure,
+    kernels: { sessionKernel: studioSessionKernel },
     io: sessionIo,
     ports: { sessionHost },
     onEvent(ev) {

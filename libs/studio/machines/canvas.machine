@@ -1,6 +1,7 @@
-// Canvas domain `.machine`: owns infinite-canvas viewport transform (`x, y, z`),
-// measured size, armed `pendingFit` fulfillment lifecycle, comment placement tool mode,
-// and editor viewport frames — delegating geometry/framing math to `kernels: [canvasKernel]`.
+// Canvas domain `.machine`: owns 100% of `CanvasState` — infinite-canvas viewport
+// transform (`x, y, z`), measured size, armed `pendingFit` fulfillment lifecycle,
+// comment placement tool mode, and editor viewport frames — delegating geometry/framing
+// math to `kernels: [canvasKernel]`.
 
 context canvas (layer: core, kernels: [canvasKernel]) {
   struct CanvasUiView {
@@ -9,23 +10,79 @@ context canvas (layer: core, kernels: [canvasKernel]) {
     transform: Transform,
     pendingFitKind: "none" | "all" | "target",
     pendingFitTargetId: string?,
+    pendingFitZoom: bool,
     placingComment: bool,
     frames: BoardFrame[],
     activeFrameId: string?,
   }
 
-  in canvasResized(width: f64, height: f64)
-  in canvasPanned(dx: f64, dy: f64, mouseX: f64, mouseY: f64, zoomGesture: bool)
-  in canvasZoomStepped(direction: "in" | "out", centerX: f64?, centerY: f64?)
-  in canvasZoomReset
-  in transformSet(x: f64, y: f64, z: f64)
+  in projectOpened
+  in homePressed
+  in canvasResized(
+    width: f64,
+    height: f64,
+    fitBox: Box?,
+    preserveLowerZoom: bool,
+    leftOpen: bool,
+    rightOpen: bool,
+    leftWidth: f64,
+    rightWidth: f64,
+  )
+  in canvasPanned(
+    dx: f64,
+    dy: f64,
+    mouseX: f64,
+    mouseY: f64,
+    zoomFactor: f64?,
+    zoomGesture: bool,
+    clampCtx: CanvasClampContext?,
+  )
+  in canvasZoomStepped(
+    direction: "in" | "out",
+    centerX: f64?,
+    centerY: f64?,
+    clampCtx: CanvasClampContext?,
+  )
+  in canvasZoomReset(
+    allFramesBox: Box?,
+    leftOpen: bool,
+    rightOpen: bool,
+    leftWidth: f64,
+    rightWidth: f64,
+  )
+  in canvasCenterBox(
+    box: Box,
+    fitZoom: bool,
+    leftOpen: bool,
+    rightOpen: bool,
+    leftWidth: f64,
+    rightWidth: f64,
+  )
+  in transformSet(x: f64, y: f64, z: f64, clampCtx: CanvasClampContext?)
+  in targetFocused(
+    box: Box,
+    leftOpen: bool,
+    rightOpen: bool,
+    leftWidth: f64,
+    rightWidth: f64,
+  )
   in fitAllArmed
   in fitTargetArmed(targetId: string, fitZoom: bool)
-  in fitFulfilled(box: Box, leftOpen: bool, rightOpen: bool, leftWidth: f64, rightWidth: f64)
+  in fitFulfilled(
+    box: Box,
+    preserveLowerZoom: bool,
+    clearWhenApplied: bool,
+    leftOpen: bool,
+    rightOpen: bool,
+    leftWidth: f64,
+    rightWidth: f64,
+  )
   in fitCleared
   in commentModeToggled(active: bool?)
   in commentModeExited
-  in framesReplaced(frames: BoardFrame[], activeFrameId: string?)
+  in framesSynced(canvases: BoardCanvasItem[], activeCanvasId: string?)
+  in frameSelected(frameId: string)
+  in frameMoved(frameId: string, x: f64, y: f64)
 
   machine viewport {
     data {
@@ -40,23 +97,35 @@ context canvas (layer: core, kernels: [canvasKernel]) {
 
     states initial unmeasured {
       unmeasured {
-        on canvasResized -> measured
+        on projectOpened
+        on homePressed
+        on canvasResized -> measured | stay
         on canvasPanned
         on canvasZoomStepped
         on canvasZoomReset
+        on canvasCenterBox
         on transformSet
+        on targetFocused
         on fitFulfilled
-        on framesReplaced
+        on framesSynced
+        on frameSelected
+        on frameMoved
       }
 
       measured {
+        on projectOpened
+        on homePressed
         on canvasResized
         on canvasPanned
         on canvasZoomStepped
         on canvasZoomReset
+        on canvasCenterBox
         on transformSet
+        on targetFocused
         on fitFulfilled
-        on framesReplaced
+        on framesSynced
+        on frameSelected
+        on frameMoved
       }
     }
 
@@ -66,28 +135,40 @@ context canvas (layer: core, kernels: [canvasKernel]) {
   machine fit {
     states initial pendingAll {
       idle {
+        on projectOpened -> pendingAll
         on fitAllArmed -> pendingAll
         on fitTargetArmed -> pendingTarget
       }
 
       pendingAll {
-        on fitFulfilled -> idle
+        on projectOpened
+        on homePressed -> idle
+        on canvasResized -> idle | stay
+        on fitFulfilled -> idle | stay
         on fitCleared -> idle
         on canvasPanned -> idle
-        on transformSet -> idle
+        on canvasZoomStepped -> idle
+        on canvasZoomReset -> idle
+        on canvasCenterBox -> idle
         on fitTargetArmed -> pendingTarget
       }
 
       pendingTarget(targetId: string = "", fitZoom: bool = true) {
-        on fitFulfilled -> idle
+        on projectOpened -> pendingAll
+        on homePressed -> idle
+        on canvasResized -> idle | stay
+        on fitFulfilled -> idle | stay
         on fitCleared -> idle
         on canvasPanned -> idle
-        on transformSet -> idle
+        on canvasZoomStepped -> idle
+        on canvasZoomReset -> idle
+        on canvasCenterBox -> idle
         on fitAllArmed -> pendingAll
+        on fitTargetArmed -> pendingTarget
       }
     }
 
-    property "fitFulfilled and fitCleared always return fit to idle"
+    property "fitCleared always returns fit to idle"
   }
 
   machine commentTool {
@@ -99,6 +180,8 @@ context canvas (layer: core, kernels: [canvasKernel]) {
       placing {
         on commentModeToggled -> off | stay
         on commentModeExited -> off
+        on projectOpened -> off
+        on homePressed -> off
       }
     }
 

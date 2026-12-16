@@ -1,9 +1,8 @@
-// Notes & Room domain `.machine`: owns Room Threads/Messages LiveView streaming,
-// ephemeral per-thread typing throttle & 2.6s idle clear timers (auto-pruned), and
-// every outbound Room thread / message / prompt / gallery / reaction / read / doodle effect
-// (replaces `domains/notes/roomEngine.ts` imperative maps, timers, and fire-and-forget promises).
+// Notes & Room domain `.machine`: owns 100% of `NotesState` — seed/pin/chat ledger,
+// Room Threads/Messages LiveView streaming, ephemeral per-thread typing throttle & 2.6s
+// idle clear timers (auto-pruned), and every outbound Room thread/message/doodle effect.
 
-context notes (layer: domain, reaches: [roomHost]) {
+context notes (layer: domain, kernels: [notesKernel], reaches: [roomHost]) {
   struct NotesRoomView {
     connected: bool,
     threadCount: u64,
@@ -12,7 +11,59 @@ context notes (layer: domain, reaches: [roomHost]) {
     lastError: string?,
   }
 
+  struct NotesSliceView {
+    items: NoteItem[],
+    showCompleted: bool,
+    attachments: AttachmentRef[],
+  }
+
   in started(hasClient: bool)
+  in seedEnsured(project: SeedProjectInfo?, at: string)
+  in notesLoaded(items: NoteItem[], activeProject: SeedProjectInfo?, at: string)
+  in attachmentAdded(id: string, name: string, url: string, kind: string?)
+  in attachmentRemoved(attachmentId: string)
+  in attachmentsCleared
+  in variationPicked(noteId: string, replyId: string, choiceId: string, isCraftedCanvas: bool)
+  in roomSynced(
+    projectId: string,
+    threads: RoomThread[],
+    messages: RoomMessage[],
+    activeProject: SeedProjectInfo?,
+    at: string,
+  )
+  in roomEntryUpdated(message: RoomMessage)
+  in pinSubmitted(
+    id: string,
+    projectId: string,
+    entityId: string?,
+    x: f64,
+    y: f64,
+    anchor: ThreadAnchor?,
+    isRule: bool,
+    text: string,
+    at: string,
+  )
+  in pinResolved(threadId: string, resolved: bool)
+  in messageCommitted(
+    id: string,
+    projectId: string,
+    entityId: string?,
+    pinId: string?,
+    isRule: bool,
+    text: string,
+    attachments: AttachmentRef[],
+    clearAttachments: bool,
+    at: string,
+  )
+  in chatDeltaReceived(
+    projectId: string?,
+    turnId: string,
+    threadId: string?,
+    text: string,
+    streaming: bool,
+    at: string,
+  )
+  in turnReplyMerged(noteId: string, reply: NoteReply)
   in typingChanged(threadId: string, typing: bool)
   in threadCreateRequested(id: string, anchor: ThreadAnchor?, text: string, messageId: string)
   in messagePostRequested(threadId: string, text: string, messageId: string)
@@ -49,9 +100,25 @@ context notes (layer: domain, reaches: [roomHost]) {
     data {
       threads: RoomThread[] = []
       messages: RoomMessage[] = []
+      items: NoteItem[] = []
+      showCompleted: bool = false
+      attachments: AttachmentRef[] = []
       lastError: string? = null
     }
 
+    on seedEnsured
+    on notesLoaded
+    on attachmentAdded
+    on attachmentRemoved
+    on attachmentsCleared
+    on variationPicked
+    on roomSynced
+    on roomEntryUpdated
+    on pinSubmitted
+    on pinResolved
+    on messageCommitted
+    on chatDeltaReceived
+    on turnReplyMerged
     on createThread.ok
     on createThread.fail
     on postMessage.ok
@@ -224,4 +291,5 @@ context notes (layer: domain, reaches: [roomHost]) {
   }
 
   pub view ui: NotesRoomView reads room, typing
+  pub view slice: NotesSliceView reads room
 }

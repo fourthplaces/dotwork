@@ -1,0 +1,152 @@
+// Canonical pure Layer 1 kernels for all Studio `.machine` contexts.
+// Every function here is 100% deterministic, zero-I/O, and zero-Proxy.
+
+import { transitionSelectionCore, type CoreSelectionEvent } from '../app/designerCore.ts';
+import { reconcileKeyedValue, reconcileValue } from '../app/reconcile.ts';
+import {
+  clampCanvasZoom,
+  clampTransform,
+  computeFitBoxTransform,
+  computeTargetFocusTransform,
+  panOrZoomTransform,
+  stepZoomTransform,
+} from '../domains/canvas/math.ts';
+import { coalesceNextQueuedBatch } from '../domains/designer/queue.ts';
+import {
+  DEFAULT_CHAT_RUN_SETTINGS,
+  mergeChatRunSettings,
+  shouldBuiltInDesignerHandle,
+} from '../domains/designer/state.ts';
+import {
+  appendMessageToNotes,
+  appendPinNote,
+  applyChatDeltaToNotes,
+  ensureSeedNote,
+  mergeLoadedNotes,
+  mergeTurnReplyIntoNotes,
+  patchRoomEntryInNotes,
+  pickVariationInNotes,
+  reconcileRoomNotes,
+  setPinResolvedInNotes,
+} from '../domains/notes/projection.ts';
+import {
+  applyDesignerPatchProposal,
+  applyEntityDelete,
+  applyEntityVisibilityToggle,
+  applyInspectorControlChange,
+  applyLayerDepthAdjust,
+  applyLocalHistoryStep,
+  applyVariantRemove,
+  applyVariantRename,
+  applyVariantSave,
+  applyVariationPick,
+  ensureProjectOverrides,
+  hydrateStageStores,
+  purgeSessionOverridesMap,
+  remapStageRects,
+} from '../domains/stage/stageLogic.ts';
+import {
+  DEFAULT_WORKSPACE_AI_STANDARDS,
+  formatWorkspaceStandardsToml,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+} from '../domains/workspace/state.ts';
+import {
+  resumeFollow,
+  toggleAutoFollow,
+  togglePeerFollow,
+  yieldFollowOnUserInput,
+} from '../session/followArbiter.ts';
+import type { CanvasMathKernel } from './contexts/canvas.pure.ts';
+import type { DesignerKernel } from './contexts/designer.pure.ts';
+import type { NotesKernel } from './contexts/notes.pure.ts';
+import type { DesignerCoreSelectionKernel } from './contexts/selection.pure.ts';
+import type { SessionKernel } from './contexts/session.pure.ts';
+import type { StageKernel } from './contexts/stage.pure.ts';
+import type { WorkspaceKernel } from './contexts/studioShell.pure.ts';
+
+export const studioWorkspaceKernel: WorkspaceKernel = {
+  formatStandardsToml: formatWorkspaceStandardsToml,
+  minSidebarWidth: MIN_SIDEBAR_WIDTH,
+  maxSidebarWidth: MAX_SIDEBAR_WIDTH,
+  defaultAiStandards: DEFAULT_WORKSPACE_AI_STANDARDS,
+};
+
+export const studioDesignerKernel: DesignerKernel = {
+  shouldBuiltInHandle: shouldBuiltInDesignerHandle,
+  coalesceNextBatch: (queue, activeProjectId) =>
+    coalesceNextQueuedBatch([...queue], activeProjectId),
+  defaultRunSettings: DEFAULT_CHAT_RUN_SETTINGS,
+  mergeRunSettings: mergeChatRunSettings,
+};
+
+export const studioSelectionKernel: DesignerCoreSelectionKernel = {
+  transition(prev, coreEvent, ctx) {
+    return transitionSelectionCore(
+      {
+        entityId: prev.entityId,
+        entityIds: [...prev.entityIds],
+        selectedRef: prev.selectedRef,
+        marqueeOrigin: prev.marqueeOrigin,
+        scopeStack: [...prev.scopeStack],
+        focusedEntityId: prev.focusedEntityId,
+        hoveredEntityId: prev.hoveredEntityId,
+        pinId: prev.pinId,
+        draftPin: prev.draftPin,
+      },
+      coreEvent as unknown as CoreSelectionEvent,
+      ctx,
+    );
+  },
+  reconcile: reconcileValue,
+};
+
+export const studioCanvasKernel: CanvasMathKernel = {
+  clampZoom: clampCanvasZoom,
+  clampTransform,
+  panOrZoom: panOrZoomTransform,
+  stepZoom: stepZoomTransform,
+  fitBox: computeFitBoxTransform,
+  targetFocus: computeTargetFocusTransform,
+};
+
+export const studioSessionKernel: SessionKernel = {
+  togglePeerFollow,
+  toggleAutoFollow,
+  resumeFollow,
+  yieldFollowOnUserInput,
+  reconcile: reconcileValue,
+  reconcileKeyed: reconcileKeyedValue,
+};
+
+export const studioNotesKernel: NotesKernel = {
+  ensureSeed: ensureSeedNote,
+  mergeLoaded: mergeLoadedNotes,
+  pickVariation: pickVariationInNotes,
+  reconcileRoom: reconcileRoomNotes,
+  patchRoomEntry: patchRoomEntryInNotes,
+  appendPin: appendPinNote,
+  setPinResolved: setPinResolvedInNotes,
+  appendMessage: appendMessageToNotes,
+  applyChatDelta: applyChatDeltaToNotes,
+  mergeTurnReply: mergeTurnReplyIntoNotes,
+};
+
+export const studioStageKernel: StageKernel = {
+  hydrateStores: hydrateStageStores,
+  ensureOverrides: ensureProjectOverrides,
+  purgeSessionOverrides: purgeSessionOverridesMap,
+  applyVariationPick,
+  remapRects: remapStageRects,
+  applyVariantSave,
+  applyVariantRename,
+  applyVariantRemove,
+  applyEntityVisibilityToggle,
+  applyEntityDelete,
+  applyLayerDepthAdjust,
+  applyInspectorControlChange,
+  applyDesignerPatch: applyDesignerPatchProposal,
+  applyLocalHistory: applyLocalHistoryStep,
+  reconcile: reconcileValue,
+  reconcileKeyed: reconcileKeyedValue,
+};

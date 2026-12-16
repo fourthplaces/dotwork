@@ -1,10 +1,9 @@
-// Session domain `.machine`: owns LiveView subscriptions (staging, keyed pcTree),
-// `latest`-fenced multi-file `.pc` pages refresh, debounced/dynamic presence & eyes sync,
-// Two-Lane WorkspaceChannel lifecycle, ephemeral per-artboard 380ms settle timers, and
-// cross-file Follow Mode coordination (replaces `domains/session/engine.ts` and
-// `domains/session/channelEngine.ts` imperative timers & maps).
+// Session domain `.machine`: owns 100% of `SessionSliceState` — LiveView subscriptions
+// (staging, keyed pcTree), `latest`-fenced multi-file `.pc` pages refresh, debounced
+// presence & eyes sync, Two-Lane WorkspaceChannel lifecycle, Follow Mode arbiter,
+// spatial beacons/nudges, swarm/filmstrip/doodle state, and ephemeral 380ms settle timers.
 
-context session (layer: domain, reaches: [sessionHost]) {
+context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]) {
   struct SessionUiView {
     activePcPath: string?,
     connected: bool,
@@ -12,6 +11,33 @@ context session (layer: domain, reaches: [sessionHost]) {
     presenceState: "idle" | "scheduled" | "syncing",
     followingPeerId: string?,
     settlingCount: u64,
+  }
+
+  struct SessionSliceView {
+    staging: StagingSet,
+    pcTree: PcLayerTree?,
+    activePcPath: string?,
+    pcPages: PcEntryInfo[],
+    pcProjectIndex: PcProjectIndex?,
+    previewRevision: u64,
+    collaborators: ParticipantPresence[],
+    followingPeerId: string?,
+    followMode: FollowModeState,
+    activeBeacon: ActiveBeaconState?,
+    attentionNudge: OffscreenNudge?,
+    backStack: ViewRestoreSnapshot[],
+    mutedSteeringPeers: string[],
+    liveAgentSteps: SessionAgentStepItem[],
+    activeSwarm: SessionSwarmState?,
+    pendingArtboards: SessionPendingArtboard[],
+    filmstripFrames: SessionFilmstripFrame[],
+    filmstripLoading: bool,
+    doodleStrokes: DoodleStroke[],
+    doodleMode: "off" | "stroke" | "arrow",
+    doodleColor: string,
+    doodlesDimmed: bool,
+    synthesisProgress: SessionSynthesisProgress?,
+    readCursorsByThread: Map<string, Map<string, string>>,
   }
 
   in started(
@@ -22,8 +48,21 @@ context session (layer: domain, reaches: [sessionHost]) {
   )
   in activePcPathChanged(path: string?)
   in pcPagesRefreshRequested
+  in pcPagesLoaded(entries: PcEntryInfo[], index: PcProjectIndex?)
+  in stagingUpdated(staging: StagingSet)
+  in stagingPreviewChanged(previewingId: string?)
+  in stagingCleared
+  in pcTreeUpdated(tree: PcLayerTree?)
+  in previewRevisionBumped
   in presenceSyncScheduled(forcePreview: bool, delayMs: u64)
   in presenceSyncFlushed(forcePreview: bool)
+  in collaboratorsUpdated(collaborators: ParticipantPresence[])
+  in followPeerToggled(peerId: string)
+  in autoFollowToggled
+  in followResumed
+  in followModeUpdated(mode: FollowModeState)
+  in followYielded
+  in followEscaped
   in followTargetUpdated(peerId: string?)
   in followPageSwitchEvaluated(
     peerId: string?,
@@ -31,31 +70,70 @@ context session (layer: domain, reaches: [sessionHost]) {
     activePcPath: string?,
     targetNodeId: string?,
   )
+  in attentionBeaconSet(beacon: ActiveBeaconState?)
+  in attentionNudgeSet(nudge: OffscreenNudge?)
+  in attentionDismissed
+  in backSnapshotPushed(snapshot: ViewRestoreSnapshot)
+  in backSnapshotPopped
+  in steeringPeerMuted(peerId: string)
+  in agentStepReceived(step: SessionAgentStepItem)
+  in agentStepsCleared
+  in turnCancelled
+  in swarmStarted(runId: string, mode: string)
+  in swarmWorkerUpdated(runId: string, worker: SessionSwarmWorker)
+  in swarmFinished(runId: string)
   in pendingArtboardUpserted(id: string, artboard: SessionPendingArtboard)
   in pendingArtboardSettled(id: string)
   in pendingArtboardRemoved(id: string)
+  in filmstripCaptureStarted
+  in filmstripCaptured(frames: SessionFilmstripFrame[])
+  in filmstripCleared
+  in doodleStrokesReplaced(strokes: DoodleStroke[])
+  in doodleStrokeUpserted(stroke: DoodleStroke)
+  in doodleStrokeErased(strokeId: string)
+  in doodleCleared(docPath: string?)
+  in doodleModeChanged(mode: "off" | "stroke" | "arrow")
+  in doodleColorChanged(color: string)
+  in doodlesDimmedToggled(dimmed: bool?)
+  in turnFinishedDimDoodles
+  in synthesisProgressReceived(progress: SessionSynthesisProgress)
+  in synthesisProgressCleared
+  in workspaceCommitted
+  in roomThreadsReadCursorsSynced(threads: RoomThread[])
+  in readCursorsUpdated(threadId: string, cursors: Map<string, string>)
 
   machine streams {
     data {
       activePcPath: string? = null
       staging: StagingSet? = null
       pcTree: PcLayerTree? = null
+      previewRevision: u64 = 0
     }
 
     states initial inactive {
       inactive {
         on started -> active | stay
         on activePcPathChanged
+        on stagingUpdated
+        on stagingPreviewChanged
+        on stagingCleared
+        on pcTreeUpdated
+        on previewRevisionBumped
       }
 
       active {
         on activePcPathChanged
+        on stagingUpdated
+        on stagingPreviewChanged
+        on stagingCleared
+        on pcTreeUpdated
+        on previewRevisionBumped
         on stagingStream.updated
         on pcTreeStream.updated
       }
     }
 
-    property "inactive streams never hold active staging or tree subscription"
+    property "started with hasClient=true activates streams"
   }
 
   machine pagesRefresh {
@@ -69,11 +147,15 @@ context session (layer: domain, reaches: [sessionHost]) {
       idle {
         on started -> refreshing | stay
         on pcPagesRefreshRequested -> refreshing
+        on pcPagesLoaded
+        on activePcPathChanged
       }
 
       refreshing {
         after 15s -> idle
         on pcPagesRefreshRequested -> refreshing
+        on pcPagesLoaded
+        on activePcPathChanged
         on refreshPcPages.ok -> idle
         on refreshPcPages.fail -> idle
       }
@@ -119,6 +201,24 @@ context session (layer: domain, reaches: [sessionHost]) {
       lastSentFollowTarget: string? = null
       pendingSwitchPath: string? = null
       pendingSwitchTarget: string? = null
+      collaborators: ParticipantPresence[] = []
+      followingPeerId: string? = null
+      followMode: FollowModeState? = null
+      activeBeacon: ActiveBeaconState? = null
+      attentionNudge: OffscreenNudge? = null
+      backStack: ViewRestoreSnapshot[] = []
+      mutedSteeringPeers: string[] = []
+      liveAgentSteps: SessionAgentStepItem[] = []
+      activeSwarm: SessionSwarmState? = null
+      pendingArtboards: SessionPendingArtboard[] = []
+      filmstripFrames: SessionFilmstripFrame[] = []
+      filmstripLoading: bool = false
+      doodleStrokes: DoodleStroke[] = []
+      doodleMode: "off" | "stroke" | "arrow" = "off"
+      doodleColor: string = "#6ee7b7"
+      doodlesDimmed: bool = false
+      synthesisProgress: SessionSynthesisProgress? = null
+      readCursorsByThread: Map<string, Map<string, string>> = {}
     }
 
     on syncFollowTarget.ok
@@ -131,11 +231,89 @@ context session (layer: domain, reaches: [sessionHost]) {
         on started -> active | stay
         on followTargetUpdated
         on followPageSwitchEvaluated
+        on collaboratorsUpdated
+        on followPeerToggled
+        on autoFollowToggled
+        on followResumed
+        on followModeUpdated
+        on followYielded
+        on followEscaped
+        on attentionBeaconSet
+        on attentionNudgeSet
+        on attentionDismissed
+        on backSnapshotPushed
+        on backSnapshotPopped
+        on steeringPeerMuted
+        on agentStepReceived
+        on agentStepsCleared
+        on turnCancelled
+        on swarmStarted
+        on swarmWorkerUpdated
+        on swarmFinished
+        on pendingArtboardUpserted
+        on pendingArtboardSettled
+        on pendingArtboardRemoved
+        on pcTreeUpdated
+        on filmstripCaptureStarted
+        on filmstripCaptured
+        on filmstripCleared
+        on doodleStrokesReplaced
+        on doodleStrokeUpserted
+        on doodleStrokeErased
+        on doodleCleared
+        on doodleModeChanged
+        on doodleColorChanged
+        on doodlesDimmedToggled
+        on turnFinishedDimDoodles
+        on synthesisProgressReceived
+        on synthesisProgressCleared
+        on workspaceCommitted
+        on roomThreadsReadCursorsSynced
+        on readCursorsUpdated
       }
 
       active {
         on followTargetUpdated
         on followPageSwitchEvaluated
+        on collaboratorsUpdated
+        on followPeerToggled
+        on autoFollowToggled
+        on followResumed
+        on followModeUpdated
+        on followYielded
+        on followEscaped
+        on attentionBeaconSet
+        on attentionNudgeSet
+        on attentionDismissed
+        on backSnapshotPushed
+        on backSnapshotPopped
+        on steeringPeerMuted
+        on agentStepReceived
+        on agentStepsCleared
+        on turnCancelled
+        on swarmStarted
+        on swarmWorkerUpdated
+        on swarmFinished
+        on pendingArtboardUpserted
+        on pendingArtboardSettled
+        on pendingArtboardRemoved
+        on pcTreeUpdated
+        on filmstripCaptureStarted
+        on filmstripCaptured
+        on filmstripCleared
+        on doodleStrokesReplaced
+        on doodleStrokeUpserted
+        on doodleStrokeErased
+        on doodleCleared
+        on doodleModeChanged
+        on doodleColorChanged
+        on doodlesDimmedToggled
+        on turnFinishedDimDoodles
+        on synthesisProgressReceived
+        on synthesisProgressCleared
+        on workspaceCommitted
+        on roomThreadsReadCursorsSynced
+        on readCursorsUpdated
         on workspaceChannel.collaboratorsUpdated
         on workspaceChannel.doodleStrokesReplaced
         on workspaceChannel.doodleStrokeUpserted
@@ -226,4 +404,5 @@ context session (layer: domain, reaches: [sessionHost]) {
 
   view pcTreeKeys: string[] reads streams
   pub view ui: SessionUiView reads streams, pagesRefresh, presenceSync, channel, pendingArtboard
+  pub view slice: SessionSliceView reads streams, pagesRefresh, channel
 }

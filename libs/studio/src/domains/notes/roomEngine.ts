@@ -15,6 +15,7 @@ import type {
   RoomThread,
   ThreadAnchor,
 } from '../../session/types.ts';
+import { studioNotesKernel } from '../../machines/kernels.ts';
 import { createNotesContext } from '../../machines/contexts/notes.gen.ts';
 import { notesIo, type RoomHostPort } from '../../machines/contexts/notes.io.ts';
 import { notesPure } from '../../machines/contexts/notes.pure.ts';
@@ -186,6 +187,7 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
 
   const ctx = createNotesContext({
     pure: notesPure,
+    kernels: { notesKernel: studioNotesKernel },
     io: notesIo,
     ports: { roomHost },
     onEvent(ev) {

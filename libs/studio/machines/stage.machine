@@ -1,10 +1,43 @@
-// Stage & Paperclip Sync `.machine`: owns StageHost capabilities probe, Vision cutout,
-// bundle export job, session-backed undo/redo/restore operations, and all 3 `latest`-fenced
-// Paperclip inspection lanes (`pcInterface`, `pcInspectedNode`, `pcStyleMixin`) plus initial
-// session snapshot hydration (replaces `domains/stage/pcSyncEngine.ts` manual gen/key caches
-// and `domains/stage/engine.ts` async job lifecycles).
+// Stage & Paperclip Sync `.machine`: owns 100% of `StageState` — stage loading/playback/
+// timeline/overrides/live-controls/routed-hold-transforms, capabilities probe, Vision cutout,
+// bundle export job, session-backed undo/redo/restore, and all 3 `latest`-fenced Paperclip
+// inspection lanes (`pcInterface`, `pcInspectedNode`, `pcStyleMixin`).
 
-context stage (layer: domain, reaches: [stageHost]) {
+context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
+  struct CueFlash {
+    cueId: string,
+    source: "manual" | "crossing",
+    seq: u64,
+  }
+
+  struct SessionHistoryEntry {
+    id: string,
+    label: string,
+    by: "user" | "ai",
+  }
+
+  struct SessionSourceEntry {
+    id: string,
+    filename: string,
+    thumbUrl: string?,
+  }
+
+  struct StyleMixinRef {
+    file: string,
+    name: string,
+    activeVariant: string?,
+  }
+
+  struct LiveControlOverride {
+    value: InspectorControlValue,
+    seq: u64,
+  }
+
+  struct HoldTransformRoute {
+    projectId: string,
+    path: string,
+  }
+
   struct StageAsyncUiView {
     coreMLAvailable: bool,
     cutoutRunning: bool,
@@ -18,7 +51,231 @@ context stage (layer: domain, reaches: [stageHost]) {
     pcInspectedStyleMixin: PcInspectedStyleMixin?,
   }
 
+  struct StageSliceView {
+    loading: bool,
+    progressText: string,
+    progressDetail: string,
+    progressValue: f64?,
+    playing: bool,
+    timelinePlaying: bool,
+    timelineTimeSeconds: f64?,
+    activeDockLens: string?,
+    autoKey: bool,
+    selectedTimelineItem: SelectedTimelineItem?,
+    fps: f64,
+    dotCount: u64,
+    sceneIndex: u64,
+    loadedBranchKey: string?,
+    baseBook: BookDocument?,
+    runtimePaintings: RuntimePaintingMap,
+    entities: RenderedEntity[],
+    rects: Map<string, Box>,
+    nodeRects: Map<string, NodeRect>,
+    instanceRects: Map<string, InstanceRect[]>,
+    colours: Swatch[],
+    overridesByProject: Map<string, ProjectOverrides>,
+    renderBoardsByProject: Map<string, PersistedBoardSnapshot>,
+    playtest: PlaytestStateSnapshot?,
+    renderInspectorSections: InspectorSection[],
+    runtimeLayers: LayerNode[],
+    lastCueFlash: CueFlash?,
+    morphAlpha: f64,
+    rollMode: RollMode,
+    coreMLAvailable: bool,
+    cutoutBusy: bool,
+    hasAuthoring: bool,
+    canvases: BoardCanvasItem[],
+    activeCanvasId: string?,
+    authoringCanUndo: bool,
+    authoringCanRedo: bool,
+    sessionHistory: SessionHistoryEntry[],
+    sessionHistoryCursor: u64,
+    sessionCanUndo: bool,
+    sessionCanRedo: bool,
+    sessionSources: SessionSourceEntry[],
+    pcInterface: PcGraphInterface?,
+    pcInspectedNode: PcInspectedNode?,
+    selectedStyleMixin: StyleMixinRef?,
+    pcInspectedStyleMixin: PcInspectedStyleMixin?,
+    computedByVirtId: Map<string, ComputedNodeState>,
+    computedSelectionRev: u64,
+    pcDiagnostics: PcDiagnosticItem[],
+    activeDocVariants: string[],
+    previewViewportWidth: f64?,
+    mountedArtifacts: Map<string, CompiledMountArtifact>,
+    liveControlOverrides: Map<string, LiveControlOverride>,
+    liveControlSeq: u64,
+    holdTransformRoute: HoldTransformRoute?,
+    pendingHoldTransforms: Map<string, PendingHoldTransform>,
+  }
+
   in booted(hasSessionClient: bool, initialEntry: string?, initialRev: u64)
+  in renderBoardSeeded(projectId: string, snapshot: PersistedBoardSnapshot)
+  in storeHydrated(
+    overridesByProject: Map<string, ProjectOverrides>,
+    renderBoardsByProject: Map<string, PersistedBoardSnapshot>?,
+    openProjectId: string?,
+    isSessionDoc: bool,
+  )
+  in projectOpened(projectId: string, isSessionDoc: bool)
+  in homePressed
+  in variationPicked(
+    projectId: string?,
+    project: StageProjectRef?,
+    choiceId: string,
+    choiceUrl: string?,
+    choiceLabel: string?,
+    isSessionDoc: bool,
+  )
+  in bookLoadStarted(progressText: string, progressDetail: string?, progressValue: f64?)
+  in bookLoadProgress(projectId: string, openProjectId: string?, detail: string, value: f64?)
+  in bookLoaded(
+    projectId: string,
+    openProjectId: string?,
+    project: StageProjectRef?,
+    branchId: string?,
+    book: BookDocument,
+    sceneIndex: u64,
+  )
+  in bookLoadFailed
+  in stageLoadProgress(detail: string, value: f64?)
+  in stageLoaded(
+    sceneIndex: u64,
+    entities: RenderedEntity[],
+    rects: Map<string, Box>,
+    palette: Swatch[],
+    dotCount: u64,
+  )
+  in stageLoadFailed
+  in rectsCaptured(rects: Map<string, Box>)
+  in nodeRectsCaptured(nodeRects: Map<string, NodeRect>)
+  in instanceRectsCaptured(instanceRects: Map<string, InstanceRect[]>)
+  in playtestSynced(playtest: PlaytestStateSnapshot)
+  in hostAttached(hasAuthoring: bool)
+  in boardSynced(canvases: BoardCanvasItem[], activeCanvasId: string?)
+  in boardSnapshotted(projectId: string, snapshot: PersistedBoardSnapshot)
+  in rollModeChanged(mode: RollMode)
+  in historySynced(canUndo: bool, canRedo: bool)
+  in sessionSynced(
+    history: SessionHistoryEntry[],
+    cursor: u64,
+    canUndo: bool,
+    canRedo: bool,
+    sources: SessionSourceEntry[],
+  )
+  in synthesisProgress(label: string, detail: string, value: f64?, done: bool)
+  in inspectorUpdated(sections: InspectorSection[])
+  in layersSynced(layers: LayerNode[])
+  in cueFlashed(cueId: string, source: "manual" | "crossing")
+  in capabilitiesObserved(coreMLAvailable: bool)
+  in cutoutFinished
+  in candidateMorphed(t: f64)
+  in playToggled
+  in timelinePlayToggled
+  in timelineSeeked(timeSeconds: f64)
+  in timelineTicked(timeSeconds: f64, ended: bool)
+  in timelineSelected
+  in scopeRemapped(idRemap: Map<string, string>)
+  in dockLensChanged(lens: string?)
+  in autoKeyToggled(enabled: bool?)
+  in timelineItemSelected(item: SelectedTimelineItem?)
+  in doodleModeChanged(mode: "off" | "stroke" | "arrow")
+  in entitySelected(hasTarget: bool, mode: "replace" | "toggle")
+  in canvasSelected
+  in escapeApplied(kind: "exitDoodleMode" | "clearTimelineSelection" | "closeDockLens" | "clearStyleMixin")
+  in previewToggled(enteringPreview: bool)
+  in variantSaved(
+    projectId: string?,
+    project: StageProjectRef?,
+    label: string?,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
+  in variantRenamed(
+    projectId: string?,
+    project: StageProjectRef?,
+    variantId: string,
+    label: string,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
+  in variantRemoved(
+    projectId: string?,
+    project: StageProjectRef?,
+    variantId: string,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
+  in entityVisibilityToggled(
+    projectId: string?,
+    project: StageProjectRef?,
+    entityId: string,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
+  in entityDeleted(
+    projectId: string?,
+    project: StageProjectRef?,
+    entityId: string,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
+  in layerDepthAdjusted(
+    projectId: string,
+    openProjectId: string?,
+    project: StageProjectRef?,
+    layerId: string,
+    depth: f64,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
+  in activePcPathChanged(path: string?, openProjectId: string?)
+  in pcPagesLoaded(hasEntries: bool, openProjectId: string?)
+  in sceneTapped
+  in holdTransformRouteSynced(route: HoldTransformRoute?)
+  in holdTransformSettled(key: string, seq: u64)
+  in liveControlCommitted(key: string, seq: u64)
+  in inspectorControlReset(targetId: string?, controlId: string)
+  in inspectorControlChanged(
+    projectId: string?,
+    project: StageProjectRef?,
+    targetId: string?,
+    controlId: string,
+    value: InspectorControlValue,
+    coalesceKey: string?,
+    gesturePhase: "start" | "update" | "end" | "cancel"?,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
+  in patchProposed(
+    projectId: string,
+    project: StageProjectRef?,
+    patch: DesignerPatch,
+    paintings: RuntimePaintingMap?,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
+  in historyUndone(projectId: string?, project: StageProjectRef?, isSessionDoc: bool)
+  in historyRedone(projectId: string?, project: StageProjectRef?, isSessionDoc: bool)
+  in historyScrubbed(projectId: string?, project: StageProjectRef?, cursor: f64, isSessionDoc: bool)
+  in pcInterfaceSynced(pcInterface: PcGraphInterface?)
+  in pcInspectedSynced(pcInspectedNode: PcInspectedNode?)
+  in styleMixinSelected(mixin: StyleMixinRef?)
+  in pcStyleMixinInspectedSynced(pcInspectedStyleMixin: PcInspectedStyleMixin?)
+  in computedSynced(byNodeId: Map<string, ComputedNodeState>, selectionRev: u64?)
+  in pcDiagnosticsSynced(diagnostics: PcDiagnosticItem[])
+  in mountedArtifactsSynced(artifacts: Map<string, CompiledMountArtifact>, merge: bool)
+  in variantsReset
+  in previewViewportWidthSelected(widthPx: f64?)
+  in docVariantToggled(name: string, exclusivePeers: string[]?)
   in cutoutRequested(dataUrl: string)
   in exportRequested(bundleJson: string, filename: string, destination: "download" | "embed")
   in sessionUndoRequested
@@ -42,6 +299,134 @@ context stage (layer: domain, reaches: [stageHost]) {
   )
   in pcStyleMixinCleared
 
+  machine board {
+    data {
+      loading: bool = false
+      progressText: string = ""
+      progressDetail: string = ""
+      progressValue: f64? = null
+      playing: bool = true
+      timelinePlaying: bool = false
+      timelineTimeSeconds: f64? = null
+      activeDockLens: string? = null
+      autoKey: bool = false
+      selectedTimelineItem: SelectedTimelineItem? = null
+      fps: f64 = 0
+      dotCount: u64 = 0
+      sceneIndex: u64 = 0
+      loadedBranchKey: string? = null
+      baseBook: BookDocument? = null
+      runtimePaintings: RuntimePaintingMap? = null
+      entities: RenderedEntity[] = []
+      rects: Map<string, Box> = {}
+      nodeRects: Map<string, NodeRect> = {}
+      instanceRects: Map<string, InstanceRect[]> = {}
+      colours: Swatch[] = []
+      overridesByProject: Map<string, ProjectOverrides> = {}
+      renderBoardsByProject: Map<string, PersistedBoardSnapshot> = {}
+      playtest: PlaytestStateSnapshot? = null
+      renderInspectorSections: InspectorSection[] = []
+      runtimeLayers: LayerNode[] = []
+      lastCueFlash: CueFlash? = null
+      morphAlpha: f64 = 0
+      rollMode: RollMode? = null
+      hasAuthoring: bool = false
+      canvases: BoardCanvasItem[] = []
+      activeCanvasId: string? = null
+      authoringCanUndo: bool = false
+      authoringCanRedo: bool = false
+      sessionHistory: SessionHistoryEntry[] = []
+      sessionHistoryCursor: u64 = 0
+      sessionCanUndo: bool = false
+      sessionCanRedo: bool = false
+      sessionSources: SessionSourceEntry[] = []
+      selectedStyleMixin: StyleMixinRef? = null
+      computedByVirtId: Map<string, ComputedNodeState> = {}
+      computedSelectionRev: u64 = 0
+      pcDiagnostics: PcDiagnosticItem[] = []
+      activeDocVariants: string[] = []
+      previewViewportWidth: f64? = null
+      mountedArtifacts: Map<string, CompiledMountArtifact> = {}
+      liveControlOverrides: Map<string, LiveControlOverride> = {}
+      liveControlSeq: u64 = 0
+      holdTransformRoute: HoldTransformRoute? = null
+      pendingHoldTransforms: Map<string, PendingHoldTransform> = {}
+    }
+
+    states initial ready {
+      ready {
+        on renderBoardSeeded
+        on storeHydrated
+        on projectOpened
+        on homePressed
+        on variationPicked
+        on bookLoadStarted
+        on bookLoadProgress
+        on bookLoaded
+        on bookLoadFailed
+        on stageLoadProgress
+        on stageLoaded
+        on stageLoadFailed
+        on rectsCaptured
+        on nodeRectsCaptured
+        on instanceRectsCaptured
+        on playtestSynced
+        on hostAttached
+        on boardSynced
+        on boardSnapshotted
+        on rollModeChanged
+        on historySynced
+        on sessionSynced
+        on synthesisProgress
+        on inspectorUpdated
+        on layersSynced
+        on cueFlashed
+        on candidateMorphed
+        on playToggled
+        on timelinePlayToggled
+        on timelineSeeked
+        on timelineTicked
+        on timelineSelected
+        on scopeRemapped
+        on dockLensChanged
+        on autoKeyToggled
+        on timelineItemSelected
+        on doodleModeChanged
+        on entitySelected
+        on canvasSelected
+        on escapeApplied
+        on previewToggled
+        on variantSaved
+        on variantRenamed
+        on variantRemoved
+        on entityVisibilityToggled
+        on entityDeleted
+        on layerDepthAdjusted
+        on activePcPathChanged
+        on pcPagesLoaded
+        on sceneTapped
+        on holdTransformRouteSynced
+        on holdTransformSettled
+        on liveControlCommitted
+        on inspectorControlReset
+        on inspectorControlChanged
+        on patchProposed
+        on historyUndone
+        on historyRedone
+        on historyScrubbed
+        on styleMixinSelected
+        on computedSynced
+        on pcDiagnosticsSynced
+        on mountedArtifactsSynced
+        on variantsReset
+        on previewViewportWidthSelected
+        on docVariantToggled
+      }
+    }
+
+    property "morphAlpha stays clamped in [0, 1]"
+  }
+
   machine capabilities {
     data {
       coreMLAvailable: bool = false
@@ -50,16 +435,19 @@ context stage (layer: domain, reaches: [stageHost]) {
     states initial unknown {
       unknown {
         on booted -> checking
+        on capabilitiesObserved
       }
 
       checking {
         after 10s -> ready
+        on capabilitiesObserved -> ready
         on checkCapabilities.ok -> ready
         on checkCapabilities.fail -> ready
       }
 
       ready {
         on booted -> stay
+        on capabilitiesObserved -> stay
       }
     }
 
@@ -81,6 +469,9 @@ context stage (layer: domain, reaches: [stageHost]) {
       running {
         after 60s -> idle
         on cutoutRequested -> running
+        on cutoutFinished -> idle
+        on projectOpened -> idle
+        on homePressed -> idle
         on runCutout.ok -> idle
         on runCutout.fail -> idle
       }
@@ -179,11 +570,13 @@ context stage (layer: domain, reaches: [stageHost]) {
       idle {
         on booted -> fetching | stay
         on pcInterfaceRequested -> fetching | stay
+        on pcInterfaceSynced
       }
 
       fetching(entry: string? = null, rev: u64 = 0) {
         after 15s -> idle
         on pcInterfaceRequested -> fetching | stay
+        on pcInterfaceSynced
         on fetchPcInterface.ok -> idle
         on fetchPcInterface.fail -> idle
       }
@@ -206,12 +599,20 @@ context stage (layer: domain, reaches: [stageHost]) {
       idle {
         on pcInspectRequested -> inspecting | stay
         on pcInspectCleared
+        on pcInspectedSynced
+        on entitySelected
+        on canvasSelected
+        on activePcPathChanged
       }
 
       inspecting(evalKey: string = "") {
         after 15s -> idle
         on pcInspectRequested -> inspecting | stay
         on pcInspectCleared -> idle
+        on pcInspectedSynced
+        on entitySelected -> idle | stay
+        on canvasSelected -> idle
+        on activePcPathChanged -> idle
         on inspectPcNode.ok -> idle
         on inspectPcNode.fail -> idle
       }
@@ -234,12 +635,22 @@ context stage (layer: domain, reaches: [stageHost]) {
       idle {
         on pcStyleMixinRequested -> inspecting | stay
         on pcStyleMixinCleared
+        on pcStyleMixinInspectedSynced
+        on styleMixinSelected
+        on entitySelected
+        on canvasSelected
+        on escapeApplied
       }
 
       inspecting(styleKey: string = "") {
         after 15s -> idle
         on pcStyleMixinRequested -> inspecting | stay
         on pcStyleMixinCleared -> idle
+        on pcStyleMixinInspectedSynced
+        on styleMixinSelected -> idle | stay
+        on entitySelected -> idle | stay
+        on canvasSelected -> idle
+        on escapeApplied -> idle | stay
         on inspectPcStyleMixin.ok -> idle
         on inspectPcStyleMixin.fail -> idle
       }
@@ -297,4 +708,5 @@ context stage (layer: domain, reaches: [stageHost]) {
   }
 
   pub view ui: StageAsyncUiView reads capabilities, cutout, exportJob, sessionHistory, pcInterfaceSync, pcInspectSync, pcStyleMixinSync
+  pub view slice: StageSliceView reads board, capabilities, cutout, pcInterfaceSync, pcInspectSync, pcStyleMixinSync
 }

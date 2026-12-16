@@ -13,6 +13,7 @@ import {
   type WorkspaceChannelClientOptions,
 } from '../../session/channelClient.ts';
 import type { DoodleStroke, ParticipantPresence, RoomMessage } from '../../session/types.ts';
+import { studioSessionKernel } from '../../machines/kernels.ts';
 import { createSessionContext } from '../../machines/contexts/session.gen.ts';
 import { sessionIo, type SessionHostPort } from '../../machines/contexts/session.io.ts';
 import { sessionPure } from '../../machines/contexts/session.pure.ts';
@@ -338,6 +339,7 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
 
   const ctx = createSessionContext({
     pure: sessionPure,
+    kernels: { sessionKernel: studioSessionKernel },
     io: sessionIo,
     ports: { sessionHost },
     onEvent(ev) {

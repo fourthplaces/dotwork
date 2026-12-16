@@ -23,6 +23,7 @@ import {
   selectProjectedBook,
   selectRenderStyle,
 } from '../../app/selectors.ts';
+import { studioStageKernel } from '../../machines/kernels.ts';
 import { createStageContext } from '../../machines/contexts/stage.gen.ts';
 import { stageIo, type StageAsyncHostPort } from '../../machines/contexts/stage.io.ts';
 import { stagePure } from '../../machines/contexts/stage.pure.ts';
@@ -171,6 +172,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
 
   const stageAsyncCtx = createStageContext({
     pure: stagePure,
+    kernels: { stageKernel: studioStageKernel },
     io: stageIo,
     ports: { stageHost: stageAsyncHost },
     onEvent(ev) {

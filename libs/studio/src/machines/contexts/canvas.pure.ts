@@ -3,37 +3,59 @@ import {
   type CanvasSnapshot,
   type CanvasViewportData,
 } from './canvas.gen.ts';
-import type { BoardFrame, Box, Transform } from './types.gen.ts';
+import type { BoardCanvasItem, Box, CanvasClampContext, Size, Transform } from './types.gen.ts';
 
 export interface CanvasMathKernel {
   readonly clampZoom: (z: number) => number;
+  readonly clampTransform: (
+    size: Size,
+    tf: Transform,
+    ctx: CanvasClampContext | null,
+  ) => Transform;
   readonly panOrZoom: (
     cur: Transform,
+    size: Size,
     ev: {
       readonly dx: number;
       readonly dy: number;
       readonly mouseX: number;
       readonly mouseY: number;
+      readonly zoomFactor: number | null;
       readonly zoomGesture: boolean;
     },
+    clampCtx: CanvasClampContext | null,
   ) => Transform;
   readonly stepZoom: (
     cur: Transform,
-    width: number,
-    height: number,
+    size: Size,
     direction: 'in' | 'out',
     centerX: number | null,
     centerY: number | null,
+    clampCtx: CanvasClampContext | null,
   ) => Transform;
   readonly fitBox: (
-    viewportWidth: number,
-    viewportHeight: number,
+    size: Size,
+    cur: Transform,
     box: Box,
-    leftOpen: boolean,
-    rightOpen: boolean,
-    leftWidth: number,
-    rightWidth: number,
+    opts: {
+      readonly leftOpen: boolean;
+      readonly rightOpen: boolean;
+      readonly leftWidth: number;
+      readonly rightWidth: number;
+      readonly preserveLowerZoom?: boolean;
+    },
   ) => Transform;
+  readonly targetFocus: (
+    size: Size,
+    cur: Transform,
+    box: Box,
+    panels: {
+      readonly leftOpen: boolean;
+      readonly rightOpen: boolean;
+      readonly leftWidth: number;
+      readonly rightWidth: number;
+    },
+  ) => Transform | null;
 }
 
 function applyTransform(data: CanvasViewportData, t: Transform, clampZoom: (z: number) => number) {
@@ -44,6 +66,17 @@ function applyTransform(data: CanvasViewportData, t: Transform, clampZoom: (z: n
 
 function commonViewportHandlers() {
   return {
+    projectOpened(_st: unknown, _ev: unknown, data: CanvasViewportData) {
+      data.x = 0;
+      data.y = 0;
+      data.z = 1;
+      data.frames = [];
+      data.activeFrameId = null;
+    },
+    homePressed(_st: unknown, _ev: unknown, data: CanvasViewportData) {
+      data.frames = [];
+      data.activeFrameId = null;
+    },
     canvasPanned(
       _st: unknown,
       ev: {
@@ -51,14 +84,18 @@ function commonViewportHandlers() {
         readonly dy: number;
         readonly mouseX: number;
         readonly mouseY: number;
+        readonly zoomFactor: number | null;
         readonly zoomGesture: boolean;
+        readonly clampCtx: CanvasClampContext | null;
       },
       data: CanvasViewportData,
       kernels: { readonly canvasKernel: CanvasMathKernel },
     ) {
       const next = kernels.canvasKernel.panOrZoom(
         { x: data.x, y: data.y, z: data.z },
+        { width: data.width, height: data.height },
         ev,
+        ev.clampCtx,
       );
       applyTransform(data, next, kernels.canvasKernel.clampZoom);
     },
@@ -68,37 +105,101 @@ function commonViewportHandlers() {
         readonly direction: 'in' | 'out';
         readonly centerX: number | null;
         readonly centerY: number | null;
+        readonly clampCtx: CanvasClampContext | null;
       },
       data: CanvasViewportData,
       kernels: { readonly canvasKernel: CanvasMathKernel },
     ) {
       const next = kernels.canvasKernel.stepZoom(
         { x: data.x, y: data.y, z: data.z },
-        data.width,
-        data.height,
+        { width: data.width, height: data.height },
         ev.direction,
         ev.centerX,
         ev.centerY,
+        ev.clampCtx,
       );
       applyTransform(data, next, kernels.canvasKernel.clampZoom);
     },
     canvasZoomReset(
       _st: unknown,
-      _ev: unknown,
+      ev: {
+        readonly allFramesBox: Box | null;
+        readonly leftOpen: boolean;
+        readonly rightOpen: boolean;
+        readonly leftWidth: number;
+        readonly rightWidth: number;
+      },
       data: CanvasViewportData,
       kernels: { readonly canvasKernel: CanvasMathKernel },
     ) {
-      applyTransform(data, { x: 0, y: 0, z: 1 }, kernels.canvasKernel.clampZoom);
+      if (ev.allFramesBox) {
+        const next = kernels.canvasKernel.fitBox(
+          { width: data.width, height: data.height },
+          { x: data.x, y: data.y, z: data.z },
+          ev.allFramesBox,
+          {
+            leftOpen: ev.leftOpen,
+            rightOpen: ev.rightOpen,
+            leftWidth: ev.leftWidth,
+            rightWidth: ev.rightWidth,
+            preserveLowerZoom: false,
+          },
+        );
+        applyTransform(data, next, kernels.canvasKernel.clampZoom);
+      } else {
+        applyTransform(data, { x: 0, y: 0, z: 1 }, kernels.canvasKernel.clampZoom);
+      }
+    },
+    canvasCenterBox(
+      _st: unknown,
+      ev: {
+        readonly box: Box;
+        readonly fitZoom: boolean;
+        readonly leftOpen: boolean;
+        readonly rightOpen: boolean;
+        readonly leftWidth: number;
+        readonly rightWidth: number;
+      },
+      data: CanvasViewportData,
+      kernels: { readonly canvasKernel: CanvasMathKernel },
+    ) {
+      const next = kernels.canvasKernel.fitBox(
+        { width: data.width, height: data.height },
+        { x: data.x, y: data.y, z: data.z },
+        ev.box,
+        {
+          leftOpen: ev.leftOpen,
+          rightOpen: ev.rightOpen,
+          leftWidth: ev.leftWidth,
+          rightWidth: ev.rightWidth,
+          preserveLowerZoom: !ev.fitZoom,
+        },
+      );
+      applyTransform(data, next, kernels.canvasKernel.clampZoom);
     },
     transformSet(
       _st: unknown,
-      ev: { readonly x: number; readonly y: number; readonly z: number },
+      ev: {
+        readonly x: number;
+        readonly y: number;
+        readonly z: number;
+        readonly clampCtx: CanvasClampContext | null;
+      },
       data: CanvasViewportData,
       kernels: { readonly canvasKernel: CanvasMathKernel },
     ) {
-      applyTransform(data, ev, kernels.canvasKernel.clampZoom);
+      const clamped = kernels.canvasKernel.clampTransform(
+        { width: data.width, height: data.height },
+        { x: ev.x, y: ev.y, z: ev.z },
+        ev.clampCtx,
+      );
+      applyTransform(
+        data,
+        { x: Math.round(clamped.x), y: Math.round(clamped.y), z: clamped.z },
+        kernels.canvasKernel.clampZoom,
+      );
     },
-    fitFulfilled(
+    targetFocused(
       _st: unknown,
       ev: {
         readonly box: Box;
@@ -110,42 +211,139 @@ function commonViewportHandlers() {
       data: CanvasViewportData,
       kernels: { readonly canvasKernel: CanvasMathKernel },
     ) {
-      const next = kernels.canvasKernel.fitBox(
-        data.width,
-        data.height,
+      const next = kernels.canvasKernel.targetFocus(
+        { width: data.width, height: data.height },
+        { x: data.x, y: data.y, z: data.z },
         ev.box,
-        ev.leftOpen,
-        ev.rightOpen,
-        ev.leftWidth,
-        ev.rightWidth,
+        {
+          leftOpen: ev.leftOpen,
+          rightOpen: ev.rightOpen,
+          leftWidth: ev.leftWidth,
+          rightWidth: ev.rightWidth,
+        },
+      );
+      if (next) {
+        applyTransform(data, next, kernels.canvasKernel.clampZoom);
+      }
+    },
+    fitFulfilled(
+      _st: unknown,
+      ev: {
+        readonly box: Box;
+        readonly preserveLowerZoom: boolean;
+        readonly leftOpen: boolean;
+        readonly rightOpen: boolean;
+        readonly leftWidth: number;
+        readonly rightWidth: number;
+      },
+      data: CanvasViewportData,
+      kernels: { readonly canvasKernel: CanvasMathKernel },
+    ) {
+      const next = kernels.canvasKernel.fitBox(
+        { width: data.width, height: data.height },
+        { x: data.x, y: data.y, z: data.z },
+        ev.box,
+        {
+          leftOpen: ev.leftOpen,
+          rightOpen: ev.rightOpen,
+          leftWidth: ev.leftWidth,
+          rightWidth: ev.rightWidth,
+          preserveLowerZoom: ev.preserveLowerZoom,
+        },
       );
       applyTransform(data, next, kernels.canvasKernel.clampZoom);
     },
-    framesReplaced(
+    framesSynced(
       _st: unknown,
-      ev: { readonly frames: ReadonlyArray<BoardFrame>; readonly activeFrameId: string | null },
+      ev: { readonly canvases: ReadonlyArray<BoardCanvasItem>; readonly activeCanvasId: string | null },
       data: CanvasViewportData,
     ) {
-      data.frames = [...ev.frames];
-      data.activeFrameId = ev.activeFrameId;
+      const prevById = new Map(data.frames.map((f) => [f.id, f]));
+      data.frames = ev.canvases.map((c) => {
+        const prev = prevById.get(c.id);
+        return {
+          id: c.id,
+          title: c.title,
+          x: prev ? prev.x : Math.round(c.x),
+          y: prev ? prev.y : Math.round(c.y),
+          width: Math.round(c.width),
+          height: Math.round(c.height),
+          variantId: c.variantId ?? prev?.variantId ?? null,
+        };
+      });
+      data.activeFrameId = ev.activeCanvasId || data.frames[0]?.id || null;
+    },
+    frameSelected(_st: unknown, ev: { readonly frameId: string }, data: CanvasViewportData) {
+      if (data.frames.some((f) => f.id === ev.frameId)) {
+        data.activeFrameId = ev.frameId;
+      }
+    },
+    frameMoved(
+      _st: unknown,
+      ev: { readonly frameId: string; readonly x: number; readonly y: number },
+      data: CanvasViewportData,
+    ) {
+      const idx = data.frames.findIndex((f) => f.id === ev.frameId);
+      if (idx >= 0) {
+        const nextFrames = [...data.frames];
+        nextFrames[idx] = {
+          ...nextFrames[idx]!,
+          x: Math.round(ev.x),
+          y: Math.round(ev.y),
+        };
+        data.frames = nextFrames;
+      }
     },
   };
+}
+
+function applyResizeAndOptionalFit(
+  ev: {
+    readonly width: number;
+    readonly height: number;
+    readonly fitBox: Box | null;
+    readonly preserveLowerZoom: boolean;
+    readonly leftOpen: boolean;
+    readonly rightOpen: boolean;
+    readonly leftWidth: number;
+    readonly rightWidth: number;
+  },
+  data: CanvasViewportData,
+  kernels: { readonly canvasKernel: CanvasMathKernel },
+): boolean {
+  const valid = Number.isFinite(ev.width) && Number.isFinite(ev.height) && ev.width > 0 && ev.height > 0;
+  data.width = Number.isFinite(ev.width) ? ev.width : data.width;
+  data.height = Number.isFinite(ev.height) ? ev.height : data.height;
+  if (valid && ev.fitBox) {
+    const next = kernels.canvasKernel.fitBox(
+      { width: data.width, height: data.height },
+      { x: data.x, y: data.y, z: data.z },
+      ev.fitBox,
+      {
+        leftOpen: ev.leftOpen,
+        rightOpen: ev.rightOpen,
+        leftWidth: ev.leftWidth,
+        rightWidth: ev.rightWidth,
+        preserveLowerZoom: ev.preserveLowerZoom,
+      },
+    );
+    applyTransform(data, next, kernels.canvasKernel.clampZoom);
+  }
+  return valid;
 }
 
 export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKernel }>({
   viewport: {
     unmeasured: {
-      canvasResized(_st, ev, next, data) {
-        data.width = Math.max(1, Number.isFinite(ev.width) ? ev.width : 1280);
-        data.height = Math.max(1, Number.isFinite(ev.height) ? ev.height : 800);
-        return next.measured();
+      canvasResized(_st, ev, next, data, kernels) {
+        const valid = applyResizeAndOptionalFit(ev, data, kernels);
+        return valid ? next.measured() : next.stay();
       },
       ...commonViewportHandlers(),
     },
     measured: {
-      canvasResized(_st, ev, data) {
-        data.width = Math.max(1, Number.isFinite(ev.width) ? ev.width : data.width);
-        data.height = Math.max(1, Number.isFinite(ev.height) ? ev.height : data.height);
+      canvasResized(_st, ev, data, kernels) {
+        applyResizeAndOptionalFit(ev, data, kernels);
       },
       ...commonViewportHandlers(),
     },
@@ -161,6 +359,9 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
   },
   fit: {
     idle: {
+      projectOpened(_st, _ev, next) {
+        return next.pendingAll();
+      },
       fitAllArmed(_st, _ev, next) {
         return next.pendingAll();
       },
@@ -169,8 +370,17 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
       },
     },
     pendingAll: {
-      fitFulfilled(_st, _ev, next) {
+      projectOpened() {},
+      homePressed(_st, _ev, next) {
         return next.idle();
+      },
+      canvasResized(_st, ev, next) {
+        const valid =
+          Number.isFinite(ev.width) && Number.isFinite(ev.height) && ev.width > 0 && ev.height > 0;
+        return valid && ev.fitBox ? next.idle() : next.stay();
+      },
+      fitFulfilled(_st, ev, next) {
+        return ev.clearWhenApplied ? next.idle() : next.stay();
       },
       fitCleared(_st, _ev, next) {
         return next.idle();
@@ -178,7 +388,13 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
       canvasPanned(_st, _ev, next) {
         return next.idle();
       },
-      transformSet(_st, _ev, next) {
+      canvasZoomStepped(_st, _ev, next) {
+        return next.idle();
+      },
+      canvasZoomReset(_st, _ev, next) {
+        return next.idle();
+      },
+      canvasCenterBox(_st, _ev, next) {
         return next.idle();
       },
       fitTargetArmed(_st, ev, next) {
@@ -186,8 +402,19 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
       },
     },
     pendingTarget: {
-      fitFulfilled(_st, _ev, next) {
+      projectOpened(_st, _ev, next) {
+        return next.pendingAll();
+      },
+      homePressed(_st, _ev, next) {
         return next.idle();
+      },
+      canvasResized(_st, ev, next) {
+        const valid =
+          Number.isFinite(ev.width) && Number.isFinite(ev.height) && ev.width > 0 && ev.height > 0;
+        return valid && ev.fitBox ? next.idle() : next.stay();
+      },
+      fitFulfilled(_st, ev, next) {
+        return ev.clearWhenApplied ? next.idle() : next.stay();
       },
       fitCleared(_st, _ev, next) {
         return next.idle();
@@ -195,20 +422,25 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
       canvasPanned(_st, _ev, next) {
         return next.idle();
       },
-      transformSet(_st, _ev, next) {
+      canvasZoomStepped(_st, _ev, next) {
+        return next.idle();
+      },
+      canvasZoomReset(_st, _ev, next) {
+        return next.idle();
+      },
+      canvasCenterBox(_st, _ev, next) {
         return next.idle();
       },
       fitAllArmed(_st, _ev, next) {
         return next.pendingAll();
       },
+      fitTargetArmed(_st, ev, next) {
+        return next.pendingTarget({ targetId: ev.targetId, fitZoom: ev.fitZoom });
+      },
     },
     properties: {
-      'fitFulfilled and fitCleared always return fit to idle'(
-        _before,
-        after: CanvasSnapshot,
-        ev,
-      ) {
-        if (ev.type === 'fitFulfilled' || ev.type === 'fitCleared') {
+      'fitCleared always returns fit to idle'(_before, after: CanvasSnapshot, ev) {
+        if (ev.type === 'fitCleared') {
           return after.fit.state === 'idle';
         }
         return true;
@@ -228,13 +460,15 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
       commentModeExited(_st, _ev, next) {
         return next.off();
       },
+      projectOpened(_st, _ev, next) {
+        return next.off();
+      },
+      homePressed(_st, _ev, next) {
+        return next.off();
+      },
     },
     properties: {
-      'commentModeExited always returns commentTool to off'(
-        _before,
-        after: CanvasSnapshot,
-        ev,
-      ) {
+      'commentModeExited always returns commentTool to off'(_before, after: CanvasSnapshot, ev) {
         if (ev.type !== 'commentModeExited') return true;
         return after.commentTool.state === 'off';
       },
@@ -255,6 +489,7 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
               ? 'target'
               : 'none',
         pendingFitTargetId: fitState.state === 'pendingTarget' ? fitState.targetId : null,
+        pendingFitZoom: fitState.state === 'pendingTarget' ? fitState.fitZoom : true,
         placingComment: reads.commentTool.state.state === 'placing',
         frames: vp.frames,
         activeFrameId: vp.activeFrameId,

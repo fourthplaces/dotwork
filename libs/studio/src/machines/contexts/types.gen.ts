@@ -61,6 +61,35 @@ import type { PcInspectedStyleMixin as _PcInspectedStyleMixin } from '@dotwork/s
 import type { DraftPin as _DraftPin } from '../../domains/selection/state.ts';
 import type { EditingScope as _EditingScope } from '../../domains/selection/state.ts';
 import type { MarqueeOriginSnapshot as _MarqueeOriginSnapshot } from '../../domains/selection/state.ts';
+import type { CoreSelectionContext as _CoreSelectionContext } from '../../app/designerCore.ts';
+import type { CoreMarqueeHit as _CoreMarqueeHit } from '../../app/designerCore.ts';
+import type { PcEvaluatedValue as _PcEvaluatedValue } from '@dotwork/stage-protocol';
+import type { CanvasClampContext as _CanvasClampContext } from '../../domains/canvas/math.ts';
+import type { BoardCanvasItem as _BoardCanvasItem } from '@dotwork/stage-protocol';
+import type { ActiveBeaconState as _ActiveBeaconState } from '../../session/attentionTypes.ts';
+import type { OffscreenNudge as _OffscreenNudge } from '../../session/attentionTypes.ts';
+import type { ViewRestoreSnapshot as _ViewRestoreSnapshot } from '../../session/attentionTypes.ts';
+import type { SessionAgentStepItem as _SessionAgentStepItem } from '../../domains/session/state.ts';
+import type { SessionSwarmState as _SessionSwarmState } from '../../domains/session/state.ts';
+import type { SessionSwarmWorker as _SessionSwarmWorker } from '../../domains/session/state.ts';
+import type { SessionFilmstripFrame as _SessionFilmstripFrame } from '../../domains/session/state.ts';
+import type { AttachmentRef as _AttachmentRef } from '../../domains/notes/state.ts';
+import type { SeedProjectInfo as _SeedProjectInfo } from '../../domains/notes/projection.ts';
+import type { RenderedEntity as _RenderedEntity } from '@dotwork/particle-host/protocol';
+import type { CompiledMountArtifact as _CompiledMountArtifact } from '@dotwork/stage-protocol';
+import type { ComputedNodeState as _ComputedNodeState } from '@dotwork/stage-protocol';
+import type { InspectorSection as _InspectorSection } from '@dotwork/stage-protocol';
+import type { InstanceRect as _InstanceRect } from '@dotwork/stage-protocol';
+import type { LayerNode as _LayerNode } from '@dotwork/stage-protocol';
+import type { NodeRect as _NodeRect } from '@dotwork/stage-protocol';
+import type { PlaytestStateSnapshot as _PlaytestStateSnapshot } from '@dotwork/stage-protocol';
+import type { RollMode as _RollMode } from '@dotwork/stage-protocol';
+import type { Swatch as _Swatch } from '@dotwork/stage-protocol';
+import type { PcDiagnosticItem as _PcDiagnosticItem } from '../../session/types.ts';
+import type { PendingHoldTransform as _PendingHoldTransform } from '../../session/brushworkTransform.ts';
+import type { SelectedTimelineItem as _SelectedTimelineItem } from '../../domains/stage/state.ts';
+import type { RuntimePaintingMap as _RuntimePaintingMap } from '../../domains/stage/state.ts';
+import type { StageProjectRef as _StageProjectRef } from '../../domains/stage/stageLogic.ts';
 import type { StudioSessionSnapshot as _StudioSessionSnapshot } from '../../session/types.ts';
 
 export type InspectorControlValue = Readonly<_InspectorControlValue>;
@@ -184,6 +213,64 @@ export type DraftPin = Readonly<_DraftPin>;
 export type EditingScope = Readonly<_EditingScope>;
 
 export type MarqueeOriginSnapshot = Readonly<_MarqueeOriginSnapshot>;
+
+export type CoreSelectionContext = Readonly<_CoreSelectionContext>;
+
+export type CoreMarqueeHit = Readonly<_CoreMarqueeHit>;
+
+export type PcEvaluatedValue = Readonly<_PcEvaluatedValue>;
+
+export type CanvasClampContext = Readonly<_CanvasClampContext>;
+
+export type BoardCanvasItem = Readonly<_BoardCanvasItem>;
+
+export type ActiveBeaconState = Readonly<_ActiveBeaconState>;
+
+export type OffscreenNudge = Readonly<_OffscreenNudge>;
+
+export type ViewRestoreSnapshot = Readonly<_ViewRestoreSnapshot>;
+
+export type SessionAgentStepItem = Readonly<_SessionAgentStepItem>;
+
+export type SessionSwarmState = Readonly<_SessionSwarmState>;
+
+export type SessionSwarmWorker = Readonly<_SessionSwarmWorker>;
+
+export type SessionFilmstripFrame = Readonly<_SessionFilmstripFrame>;
+
+export type AttachmentRef = Readonly<_AttachmentRef>;
+
+export type SeedProjectInfo = Readonly<_SeedProjectInfo>;
+
+export type RenderedEntity = Readonly<_RenderedEntity>;
+
+export type CompiledMountArtifact = Readonly<_CompiledMountArtifact>;
+
+export type ComputedNodeState = Readonly<_ComputedNodeState>;
+
+export type InspectorSection = Readonly<_InspectorSection>;
+
+export type InstanceRect = Readonly<_InstanceRect>;
+
+export type LayerNode = Readonly<_LayerNode>;
+
+export type NodeRect = Readonly<_NodeRect>;
+
+export type PlaytestStateSnapshot = Readonly<_PlaytestStateSnapshot>;
+
+export type RollMode = Readonly<_RollMode>;
+
+export type Swatch = Readonly<_Swatch>;
+
+export type PcDiagnosticItem = Readonly<_PcDiagnosticItem>;
+
+export type PendingHoldTransform = Readonly<_PendingHoldTransform>;
+
+export type SelectedTimelineItem = Readonly<_SelectedTimelineItem>;
+
+export type RuntimePaintingMap = Readonly<_RuntimePaintingMap>;
+
+export type StageProjectRef = Readonly<_StageProjectRef>;
 
 export type StudioSessionSnapshot = Readonly<_StudioSessionSnapshot>;
 

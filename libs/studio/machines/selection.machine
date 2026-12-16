@@ -1,13 +1,14 @@
-// Selection domain `.machine`: owns canonical selection set (`entityIds`, `selectedRef`),
-// unified editing scope stack, marquee drag origin snapshot, and comment pin drafting,
-// delegating pure selection algebra directly to Rust WASM `dotwork-designer-core` via
-// `kernels: [designerCoreKernel]`.
+// Selection domain `.machine`: owns 100% of `SelectionState` — canonical selection set
+// (`entityIds`, `selectedRef`), unified editing scope stack, marquee drag origin snapshot,
+// and comment pin drafting, delegating pure selection algebra directly to Rust WASM
+// `dotwork-designer-core` via `kernels: [designerCoreKernel]`.
 
 context selection (layer: core, kernels: [designerCoreKernel]) {
   struct SelectionUiView {
     entityId: string?,
     entityIds: string[],
     selectedRef: NodeRef?,
+    marqueeOrigin: MarqueeOriginSnapshot?,
     marqueeActive: bool,
     scopeDepth: u64,
     scopeStack: EditingScope[],
@@ -17,54 +18,123 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
     draftPin: DraftPin?,
   }
 
-  in entitySelected(entityId: string?, additive: bool, ref: NodeRef?)
-  in entitySelectionRemoved(entityId: string)
-  in selectionCleared
+  in entitySelected(
+    entityId: string?,
+    ref: NodeRef?,
+    mode: "replace" | "toggle",
+    ctx: CoreSelectionContext?,
+  )
+  in entitySelectionRemoved(entityId: string, ctx: CoreSelectionContext?)
+  in entityDeleted(entityId: string, ctx: CoreSelectionContext?)
+  in canvasSelected
+  in selectionReset
+  in activePathReset
   in entityHovered(entityId: string?)
-  in scopeEntered(scope: EditingScope)
-  in scopeExited
-  in scopeReset
-  in marqueeStarted
-  in marqueeUpdated(entityIds: string[], additive: bool)
-  in marqueeFinished
-  in marqueeCancelled
-  in pinSelected(pinId: string?)
-  in pinDraftStarted(draftPin: DraftPin)
-  in pinDraftCancelled
-  in pinDraftSubmitted
+  in scopePushed(scope: EditingScope, inspectedMountArgs: Map<string, PcEvaluatedValue>?)
+  in componentScopeEntered(root: EditingScope?, scope: EditingScope)
+  in componentScopeViewModeChanged(viewMode: "context" | "isolated")
+  in componentVariantToggled(name: string, exclusiveGroupStates: string[]?, stack: bool)
+  in componentVariantsReset
+  in scopePopped
+  in scopeReset(root: EditingScope?)
+  in scopeRemapped(idRemap: Map<string, string>, validVirtIds: string[]?)
+  in entityFocusToggled(entityId: string, preserveSelection: bool)
+  in entityFocusExited
+  in entityIsolateStarted
+  in entityIsolateEnded
+  in marqueeStarted(additive: bool, hits: CoreMarqueeHit[], ctx: CoreSelectionContext?)
+  in marqueeUpdated(additive: bool, hits: CoreMarqueeHit[], ctx: CoreSelectionContext?)
+  in marqueeCommitted(additive: bool, hits: CoreMarqueeHit[], ctx: CoreSelectionContext?)
+  in marqueeCancelled(validEntityIds: string[]?)
+  in batchSelected(additive: bool, hits: CoreMarqueeHit[], ctx: CoreSelectionContext?)
+  in pinSelected(pinId: string?, targetEntityId: string?)
+  in pinDraftStarted(draftPin: DraftPin, entityId: string?, selectedRef: NodeRef?)
+  in pinDraftDismissed
+  in pinClosed
+  in componentLiveInstanceClicked(entityId: string?)
+  in targetFocusedSelected(entityId: string, ctx: CoreSelectionContext?)
+  in unwindRequested
 
   machine pick {
     data {
       entityId: string? = null
       entityIds: string[] = []
       selectedRef: NodeRef? = null
+      marqueeOrigin: MarqueeOriginSnapshot? = null
       scopeStack: EditingScope[] = []
       focusedEntityId: string? = null
       hoveredEntityId: string? = null
       pinId: string? = null
+      draftPin: DraftPin? = null
     }
 
     states initial empty {
       empty {
         on entitySelected -> selected | stay
+        on entitySelectionRemoved -> selected | stay
+        on entityDeleted -> selected | stay
+        on canvasSelected -> selected | stay
+        on selectionReset -> stay
+        on activePathReset -> stay
         on entityHovered
-        on scopeEntered
-        on scopeExited
-        on scopeReset
+        on scopePushed -> selected | stay
+        on componentScopeEntered -> selected | stay
+        on componentScopeViewModeChanged
+        on componentVariantToggled
+        on componentVariantsReset
+        on scopePopped -> selected | stay
+        on scopeReset -> selected | stay
+        on scopeRemapped -> selected | stay
+        on entityFocusToggled -> selected | stay
+        on entityFocusExited -> selected | stay
+        on entityIsolateStarted -> selected | stay
+        on entityIsolateEnded -> selected | stay
+        on marqueeStarted -> selected | stay
         on marqueeUpdated -> selected | stay
-        on pinSelected
+        on marqueeCommitted -> selected | stay
+        on marqueeCancelled -> selected | stay
+        on batchSelected -> selected | stay
+        on pinSelected -> selected | stay
+        on pinDraftStarted -> selected | stay
+        on pinDraftDismissed -> selected | stay
+        on pinClosed
+        on componentLiveInstanceClicked -> selected | stay
+        on targetFocusedSelected -> selected | stay
+        on unwindRequested -> selected | stay
       }
 
       selected {
         on entitySelected -> selected | empty
         on entitySelectionRemoved -> selected | empty
-        on selectionCleared -> empty
+        on entityDeleted -> selected | empty
+        on canvasSelected -> selected | empty
+        on selectionReset -> empty
+        on activePathReset -> empty
         on entityHovered
-        on scopeEntered
-        on scopeExited
-        on scopeReset
+        on scopePushed -> selected | empty
+        on componentScopeEntered -> selected | empty
+        on componentScopeViewModeChanged
+        on componentVariantToggled
+        on componentVariantsReset
+        on scopePopped -> selected | empty
+        on scopeReset -> selected | empty
+        on scopeRemapped -> selected | empty
+        on entityFocusToggled -> selected | empty
+        on entityFocusExited -> selected | empty
+        on entityIsolateStarted -> selected | empty
+        on entityIsolateEnded -> selected | empty
+        on marqueeStarted -> selected | empty
         on marqueeUpdated -> selected | empty
-        on pinSelected
+        on marqueeCommitted -> selected | empty
+        on marqueeCancelled -> selected | empty
+        on batchSelected -> selected | empty
+        on pinSelected -> selected | empty
+        on pinDraftStarted -> selected | empty
+        on pinDraftDismissed -> selected | empty
+        on pinClosed
+        on componentLiveInstanceClicked -> selected | empty
+        on targetFocusedSelected -> selected | empty
+        on unwindRequested -> selected | empty
       }
     }
 
@@ -72,30 +142,24 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
   }
 
   machine marquee {
-    data {
-      origin: MarqueeOriginSnapshot? = null
-    }
-
     states initial idle {
       idle {
         on marqueeStarted -> dragging
       }
 
       dragging {
-        on marqueeFinished -> idle
+        on marqueeCommitted -> idle
         on marqueeCancelled -> idle
-        on selectionCleared -> idle
+        on selectionReset -> idle
+        on activePathReset -> idle
+        on unwindRequested -> idle
       }
     }
 
-    property "marqueeCancelled and marqueeFinished always return marquee to idle"
+    property "marqueeCancelled and marqueeCommitted always return marquee to idle"
   }
 
   machine pinDraft {
-    data {
-      draft: DraftPin? = null
-    }
-
     states initial idle {
       idle {
         on pinDraftStarted -> drafting
@@ -103,13 +167,15 @@ context selection (layer: core, kernels: [designerCoreKernel]) {
 
       drafting {
         on pinDraftStarted
-        on pinDraftCancelled -> idle
-        on pinDraftSubmitted -> idle
-        on scopeReset -> idle
+        on pinDraftDismissed -> idle
+        on pinSelected -> idle
+        on selectionReset -> idle
+        on activePathReset -> idle
+        on unwindRequested -> idle
       }
     }
 
-    property "pinDraftCancelled always returns pinDraft to idle and clears draft"
+    property "pinDraftDismissed always returns pinDraft to idle and clears draft"
   }
 
   pub view ui: SelectionUiView reads pick, marquee, pinDraft

@@ -35,21 +35,15 @@ import { CanvasSpec } from '../src/machines/contexts/canvas.gen.ts';
 import { canvasPure, type CanvasMathKernel } from '../src/machines/contexts/canvas.pure.ts';
 import { StageSpec } from '../src/machines/contexts/stage.gen.ts';
 import { stagePure } from '../src/machines/contexts/stage.pure.ts';
-import { transitionSelectionCore } from '../src/app/designerCore.ts';
-import { initialSelectionState } from '../src/domains/selection/state.ts';
-import { centerTransformZoom } from '@dotwork/stage-protocol';
 import {
-  DEFAULT_WORKSPACE_AI_STANDARDS,
-  formatWorkspaceStandardsToml,
-  MAX_SIDEBAR_WIDTH,
-  MIN_SIDEBAR_WIDTH,
-} from '../src/domains/workspace/state.ts';
-import {
-  DEFAULT_CHAT_RUN_SETTINGS,
-  mergeChatRunSettings,
-  shouldBuiltInDesignerHandle,
-} from '../src/domains/designer/state.ts';
-import { coalesceNextQueuedBatch } from '../src/domains/designer/queue.ts';
+  studioCanvasKernel,
+  studioDesignerKernel,
+  studioNotesKernel,
+  studioSelectionKernel,
+  studioSessionKernel,
+  studioStageKernel,
+  studioWorkspaceKernel,
+} from '../src/machines/kernels.ts';
 import { autoVerifyContext, createFakeClock } from '../src/machines/runtime.ts';
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
@@ -405,16 +399,10 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       ] >= 1,
     );
 
-    const workspaceKernel: WorkspaceKernel = {
-      formatStandardsToml: formatWorkspaceStandardsToml,
-      minSidebarWidth: MIN_SIDEBAR_WIDTH,
-      maxSidebarWidth: MAX_SIDEBAR_WIDTH,
-      defaultAiStandards: DEFAULT_WORKSPACE_AI_STANDARDS,
-    };
     const shellReport = await autoVerifyContext(StudioShellSpec, studioShellPure, {
       steps: 2500,
       seed: 305,
-      kernels: { workspaceKernel },
+      kernels: { workspaceKernel: studioWorkspaceKernel },
       requiredStates: [
         'shell.home',
         'shell.workspace',
@@ -443,17 +431,10 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       ] >= 1,
     );
 
-    const designerKernel: DesignerKernel = {
-      shouldBuiltInHandle: shouldBuiltInDesignerHandle,
-      coalesceNextBatch: (queue, activeProjectId) =>
-        coalesceNextQueuedBatch([...queue], activeProjectId),
-      defaultRunSettings: DEFAULT_CHAT_RUN_SETTINGS,
-      mergeRunSettings: mergeChatRunSettings,
-    };
     const designerReport = await autoVerifyContext(DesignerSpec, designerPure, {
       steps: 2500,
       seed: 307,
-      kernels: { designerKernel },
+      kernels: { designerKernel: studioDesignerKernel },
       requiredStates: [
         'status.unknown',
         'status.loading',
@@ -472,6 +453,27 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     const sessionReport = await autoVerifyContext(SessionSpec, sessionPure, {
       steps: 3000,
       seed: 311,
+      kernels: { sessionKernel: studioSessionKernel },
+      valueSamples: {
+        StagingSet: [{ proposals: [], previewingId: null }],
+        FollowModeState: [
+          { kind: 'off' },
+          { kind: 'peer', peerId: 'p1', paused: false },
+          { kind: 'auto', activePeerId: 'p1', speakerLockedUntilMs: 0, paused: false },
+        ],
+        ParticipantPresence: [
+          { id: 'p1', name: 'Alice', kind: 'human', color: '#fff', online: true },
+        ],
+        PcEntryInfo: [{ path: 'app.pc', active: true }],
+        DoodleStroke: [{ id: 's1', kind: 'stroke', points: [[0, 0]], color: '#fff', width: 2 }],
+        SessionPendingArtboard: [
+          { id: 'ab1', name: 'Card', frame: [0, 0, 100, 100], agentName: 'A', phase: 'loading', startedAtMs: 1 },
+        ],
+        RoomThread: [{ id: 't1', status: 'open', createdAtMs: 1, version: 1 }],
+        RoomMessage: [
+          { id: 'm1', threadId: 't1', actor: { id: 'u1', name: 'User', kind: 'human' }, text: 'hi', atMs: 1 },
+        ],
+      },
       requiredStates: [
         'streams.inactive',
         'streams.active',
@@ -496,6 +498,15 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     const notesReport = await autoVerifyContext(NotesSpec, notesPure, {
       steps: 2500,
       seed: 312,
+      kernels: { notesKernel: studioNotesKernel },
+      valueSamples: {
+        NoteItem: [{ id: 'n1', projectId: 'p1', text: 'note', at: '2026-01-01T00:00:00Z', replies: [] }],
+        NoteReply: [{ id: 'r1', author: 'designer', text: 'reply', at: '2026-01-01T00:00:00Z' }],
+        RoomThread: [{ id: 't1', status: 'open', createdAtMs: 1, version: 1 }],
+        RoomMessage: [
+          { id: 'm1', threadId: 't1', actor: { id: 'u1', name: 'User', kind: 'human' }, text: 'hi', atMs: 1 },
+        ],
+      },
       requiredStates: [
         'room.disconnected',
         'room.active',
@@ -516,6 +527,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     const sent: Array<{ threadId: string; typing: boolean }> = [];
     const notesCtx = createNotesContext({
       pure: notesPure,
+      kernels: { notesKernel: studioNotesKernel },
       io: notesIo,
       clock,
       enforceProperties: true,
@@ -568,41 +580,40 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
   });
 
   it('passes non-vacuous autoVerifyContext chaos fuzzing with strict requiredStates on Wave 3c contexts (selection over real Rust WASM, canvas math kernel, stage)', async () => {
-    const designerCoreKernel: DesignerCoreSelectionKernel = {
-      selectEntity(currentIds, entityId, additive) {
-        const res = transitionSelectionCore(
-          {
-            ...initialSelectionState,
-            entityId: currentIds[0] ?? null,
-            entityIds: [...currentIds],
-          },
-          {
-            type: 'entitySelected',
-            entityId,
-            mode: additive ? 'toggle' : 'replace',
-          },
-        );
-        return res.state.entityIds;
-      },
-      removeEntity(currentIds, entityId) {
-        const res = transitionSelectionCore(
-          {
-            ...initialSelectionState,
-            entityId: currentIds[0] ?? null,
-            entityIds: [...currentIds],
-          },
-          {
-            type: 'entitySelectionRemoved',
-            entityId,
-          },
-        );
-        return res.state.entityIds;
-      },
-    };
     const selectionReport = await autoVerifyContext(SelectionSpec, selectionPure, {
       steps: 2000,
       seed: 321,
-      kernels: { designerCoreKernel },
+      kernels: { designerCoreKernel: studioSelectionKernel },
+      valueSamples: {
+        EditingScope: [
+          {
+            kind: 'document',
+            instanceVirtId: null,
+            artifactKey: null,
+            targetId: 'html',
+            label: 'App',
+            sourceFile: 'app.pc',
+            readOnly: false,
+            usageCount: 1,
+          },
+          {
+            kind: 'component',
+            instanceVirtId: 'comp-1',
+            artifactKey: null,
+            targetId: 'html',
+            label: 'Card',
+            sourceFile: 'app.pc',
+            readOnly: false,
+            usageCount: 2,
+            componentName: 'Card',
+            componentVirtId: 'comp-1',
+          },
+        ],
+        CoreMarqueeHit: [{ id: 'e1' }, { id: 'e2' }],
+        CoreSelectionContext: [{}],
+        NodeRef: [{ surfaceId: 's1', runtimeId: 'e1', virtId: 'e1', targetId: 'html' }],
+        DraftPin: [{ x: 0.5, y: 0.5, entityId: 'e1', entityName: 'Sun' }],
+      },
       requiredStates: [
         'pick.empty',
         'pick.selected',
@@ -618,44 +629,25 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       ] >= 1,
     );
 
-    const clampZoom = (z: number) => Math.min(256, Math.max(0.05, z));
-    const canvasKernel: CanvasMathKernel = {
-      clampZoom,
-      panOrZoom(cur, ev) {
-        if (ev.zoomGesture) {
-          const factor = Math.exp(-ev.dy * 0.01);
-          const nextZ = clampZoom(cur.z * factor);
-          return centerTransformZoom(cur, { width: 1280, height: 800 }, nextZ, {
-            x: ev.mouseX,
-            y: ev.mouseY,
-          });
-        }
-        return { x: cur.x - ev.dx, y: cur.y - ev.dy, z: cur.z };
-      },
-      stepZoom(cur, w, h, dir, cx, cy) {
-        const nextZ = clampZoom(dir === 'in' ? cur.z * 1.25 : cur.z / 1.25);
-        return centerTransformZoom(cur, { width: w, height: h }, nextZ, {
-          x: cx ?? w / 2,
-          y: cy ?? h / 2,
-        });
-      },
-      fitBox(vw, vh, box) {
-        const w = Math.max(240, vw || 1000);
-        const h = Math.max(200, vh || 700);
-        const bw = Math.max(1, box?.width || 100);
-        const bh = Math.max(1, box?.height || 100);
-        const z = clampZoom(Math.min(1, (w * 0.9) / bw, (h * 0.88) / bh));
-        return {
-          x: Math.round(w / 2 - ((box?.x || 0) + bw / 2) * z),
-          y: Math.round(h / 2 - ((box?.y || 0) + bh / 2) * z),
-          z,
-        };
-      },
-    };
     const canvasReport = await autoVerifyContext(CanvasSpec, canvasPure, {
       steps: 2000,
       seed: 322,
-      kernels: { canvasKernel },
+      kernels: { canvasKernel: studioCanvasKernel },
+      valueSamples: {
+        Box: [{ x: 0, y: 0, width: 400, height: 300 }],
+        CanvasClampContext: [
+          {
+            contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
+            leftPanelOpen: true,
+            rightPanelOpen: true,
+            leftPanelWidth: 280,
+            rightPanelWidth: 280,
+          },
+        ],
+        BoardCanvasItem: [
+          { id: 'c1', title: 'Main', x: 0, y: 0, width: 800, height: 600 },
+        ],
+      },
       requiredStates: [
         'viewport.unmeasured',
         'viewport.measured',
@@ -675,6 +667,27 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     const stageReport = await autoVerifyContext(StageSpec, stagePure, {
       steps: 3500,
       seed: 324,
+      kernels: { stageKernel: studioStageKernel },
+      valueSamples: {
+        BookDocument: [{ scenes: [{ id: 's0', name: 'Scene 1', holds: {} }] }],
+        PlaytestStateSnapshot: [{ activeSceneIndex: 0, scenes: [], cues: [] }],
+        Box: [{ x: 0, y: 0, width: 200, height: 100 }],
+        DesignerPatch: [{ ops: [], summary: 'edit' }],
+        ProjectOverrides: [
+          {
+            look: 'brushed',
+            knobs: { glow: 0.25, grain: 0.2, jitter: 0.2, speed: 1, density: 1 },
+            hiddenEntityIds: [],
+            entityTints: {},
+            entityTransforms: {},
+            designerPatches: [],
+            canvasSource: 'crafted',
+            autoImageUrl: null,
+            autoImageLabel: null,
+          },
+        ],
+        RollMode: ['explore15', 'focus'],
+      },
       requiredStates: [
         'capabilities.unknown',
         'capabilities.checking',
