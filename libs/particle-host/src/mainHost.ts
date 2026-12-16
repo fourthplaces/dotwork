@@ -3342,6 +3342,7 @@ export function createMainStageHost(
         switchActiveSurface(slot.id, true);
         if (switchedBoard) {
           for (const s of surfaces.values()) applyHighlightToSurface(s);
+          paintAllSurfaces();
         }
         const saved = savedVariants.find((v) => v.id === cmd.variantId);
         if (saved) {

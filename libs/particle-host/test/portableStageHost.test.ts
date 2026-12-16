@@ -1833,15 +1833,23 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.equal(sessions.length, 3);
     assert.deepEqual(sessions[2]!.lastRgb, [255, 0, 0], 'newly spawned Board C must NOT inherit stale global role preview from Board A');
 
-    // 1b. P1-1d: Cross-surface `goToVariant` targeting Board B while Board A holds an active role + style preview
-    //     MUST restore/clear Board A BEFORE switching activeSurfaceId to Board B!
+    // 1b. P1-1d + F3 P2-1: Cross-surface `goToVariant` targeting Board B while Board A holds an active
+    //     highlight + role + style preview MUST restore/clear Board A AND repaint its paused highlight pixels
+    //     BEFORE switching activeSurfaceId to Board B!
     host.authoring?.selectCanvas?.(boardsAB[0]!.id);
     host.authoring?.setControl?.('style.grain', 0.25);
     host.authoring?.previewControl?.('style.grain', 0.94);
     host.authoring?.previewControl?.('role.accent', '#00ff00');
+    host.send({ kind: 'setHighlight', entityIds: ['orb'], mode: 'dim' });
     assert.ok(Math.abs(sessions[0]!.lastGrain - 0.94) < 1e-3);
     assert.ok(sessions[0]!.lastRgb![1] > 180);
+    const boardADrawsBeforeSwitch = sessions[0]!.lastDrawCount;
     host.send({ kind: 'goToVariant', variantId: '1', surfaceId: boardsAB[1]!.id });
+    assert.ok(
+      sessions[0]!.lastDrawCount >= boardADrawsBeforeSwitch + 2,
+      'cross-surface goToVariant while paused must repaint former Board A after clearing highlight ownership',
+    );
+    host.send({ kind: 'setHighlight', entityIds: null });
     assert.ok(
       Math.abs(sessions[0]!.lastGrain - 0.25) < 1e-3,
       `cross-surface goToVariant must restore Board A style grain to 0.25, got ${sessions[0]!.lastGrain}`,
