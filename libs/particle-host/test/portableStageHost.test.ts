@@ -22,6 +22,7 @@ import {
   type BrushworkPortableGpuDrawInput,
 } from '../src/portableStageHost.ts';
 import { createBrushworkEnginePlugin } from '../src/enginePlugin.ts';
+import { computeRoleRemapPairsFromBook } from '../src/mainHostBackplates.ts';
 
 function multiSceneNativeBook(): BookDocument {
   return {
@@ -1550,6 +1551,27 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     for (const r of ['g', 'f', 'e', 'd', 'c', 'b', 'a']) {
       host.authoring?.setControl?.(`role.${r}`, '#123456');
     }
+    // Explicit 8-slot assertion on shared JS/Rust helper: `badArr` is rejected and does not consume a slot,
+    // `\uff00` occupies slot #8, and `\u{1f600}` (9th valid role in Unicode scalar order) is excluded!
+    const jsPairs = computeRoleRemapPairsFromBook(
+      nineRoleBook,
+      new Map([
+        ['badArr', '#ffffff'],
+        ['\u{1f600}', '#ffffff'],
+        ['\uff00', '#ff00ff'],
+        ['g', '#123456'],
+        ['f', '#123456'],
+        ['e', '#123456'],
+        ['d', '#123456'],
+        ['c', '#123456'],
+        ['b', '#123456'],
+        ['a', '#123456'],
+      ]),
+      new Map(),
+    );
+    assert.equal(jsPairs.length, 8, 'must emit exactly 8 valid role remap pairs (ignoring badArr, capping 9th)');
+    assert.deepEqual(jsPairs[7], [[0, 0, 1], [1, 0, 1]], '8th slot must be \\uff00 ([0,0,255] -> #ff00ff)');
+
     // `\uff00` ([0, 0, 255] array anchor) is 8th valid role in UTF-8 scalar order -> MUST remap blue dot to magenta!
     const eighthRgb = drawnRgbs[drawnRgbs.length - 1]!;
     assert.ok(

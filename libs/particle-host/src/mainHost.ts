@@ -20,20 +20,13 @@ import {
   type ShowHandle,
 } from '@dotwork/particle-shapes';
 import {
-  exploreControls,
-  interpolateControlMaps,
   type AuthoringHost,
-  type AuthoringSnapshot,
-  type BoardCanvasItem,
   type BookBackplate,
   type BookDocument,
   type BookHold,
   type Box,
   type InspectorControlValue,
-  type InspectorSection,
   type LayerNode,
-  type PlaybackSnapshot,
-  type PlaytestCandidateItem,
   type RenderedEntity,
   type RendererCommand,
   type RendererFact,
@@ -44,8 +37,6 @@ import {
   type SurfaceSpawnSource,
   type Swatch,
   type VariantComboItem,
-  type VariantItem,
-  type VariantPatchItem,
 } from './protocol.ts';
 import { DEFAULT_STYLE_KNOBS } from './protocol.ts';
 import { DEFAULT_PALETTE } from './palette.ts';
@@ -54,14 +45,11 @@ import {
   DEFAULT_PARTICLE_TRANSITION,
   applyParticleTransitionControlValue,
   buildParticleTransitionManner,
-  buildParticleTransitionSection,
   cloneParticleTransition,
   compileBookEntityTransitions,
   getParticleTransitionStroke,
   inspectSceneSections,
   particleInspectorAdapter,
-  sanitizeEntitiesForCompile,
-  sanitizeHoldsForCompile,
   type ParticleTransitionConfig,
 } from './inspector.ts';
 import {
@@ -117,7 +105,6 @@ import {
   canonicalComboKey,
   cloneJson,
   computeStyleDelta,
-  countStyleDeltaKeys,
   entitiesToLayerNodes,
   extractEntitiesForScene,
   formatPatchVal,
@@ -153,6 +140,12 @@ import {
   handleCaptureOutputCommand,
   type MainHostCaptureContext,
 } from './mainHostCapture.ts';
+import {
+  buildActiveStateSnapshots,
+  buildBoardCanvasItems,
+  prepareBookForCompile,
+} from './mainHostSnapshots.ts';
+import { createMainHostVariantActions } from './mainHostVariants.ts';
 
 export function createMainStageHost(
   fallbackCanvas: HTMLCanvasElement,
@@ -1372,164 +1365,37 @@ export function createMainStageHost(
 
   function emitBoard() {
     if (surfaces.size === 0) return;
-    const canvases: BoardCanvasItem[] = [...surfaces.values()].map((s) => {
-      const sceneLabel = book?.scenes?.[s.sceneIndex]?.name;
-      return {
-        id: s.id,
-        title: s.title,
-        presetLabel: sceneLabel || s.style.look,
-        variantId: s.activeVariantId ?? String(s.sceneIndex),
-        x: Math.round(s.x),
-        y: Math.round(s.y),
-        width: Math.round(s.width),
-        height: Math.round(s.height),
-        layers: buildSurfaceLayers(s),
-      };
-    });
+    const canvases = buildBoardCanvasItems(surfaces.values(), book, buildSurfaceLayers);
     emit({ kind: 'boardSynced', canvases, activeCanvasId: activeSurfaceId });
-  }
-
-  function buildAllSectionsForActive(slot: ParticleSurfaceSlot): InspectorSection[] {
-    const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look);
-    const totalScenes = compiled ? compiled.count : book?.scenes?.length ?? 0;
-    if (totalScenes > 1) {
-      const key = sceneKeyFor(slot.sceneIndex);
-      const hasOverride = transitionBySceneKey.has(key);
-      const activeConfig = hasOverride ? transitionBySceneKey.get(key)! : defaultTransition;
-      const activeLabel = book?.scenes?.[slot.sceneIndex]?.name || `Scene ${slot.sceneIndex + 1}`;
-      sections.push(
-        buildParticleTransitionSection(activeConfig, {
-          scopeMode: hasOverride ? 'state' : 'all',
-          activeStateLabel: activeLabel,
-          includePreviewAction: true,
-        }),
-      );
-    }
-    return sections;
   }
 
   function emitActiveState() {
     const slot = getActiveSurface();
     if (!slot) return;
-    const sections = buildAllSectionsForActive(slot);
-    const bookScenes = (book?.scenes ?? []).map((sc, idx) => {
-      const raw = sc as { id?: string; name?: string; custom?: boolean } | undefined;
-      return {
-        id: typeof raw?.id === 'string' && raw.id ? raw.id : String(idx),
-        label: raw?.name || `Scene ${idx + 1}`,
-        custom: Boolean(raw?.custom),
-        sceneIndex: idx,
-      };
-    });
-    const savedSceneItems = savedVariants.map((v) => ({
-      id: v.id,
-      label: v.label,
-      custom: true,
-    }));
-    const allScenes = [
-      ...bookScenes.map(({ id, label, custom }) => ({ id, label, custom })),
-      ...savedSceneItems,
-    ];
-
-    const activeVariantId = slot.activeVariantId ?? sceneKeyFor(slot.sceneIndex);
-    const activeSceneIndex = Math.max(
-      0,
-      allScenes.findIndex((s) => s.id === activeVariantId),
-    );
-
-    const candidateItems: PlaytestCandidateItem[] = candidates.map((c) => ({
-      id: c.id,
-      label: c.exploredOutsideSweet ? `${c.label} ✦` : c.label,
-      active: previewCandidateId === c.id,
-      exploredOutsideSweet: c.exploredOutsideSweet,
-      patches: c.patches,
-    }));
-
-    const variants: VariantItem[] = [
-      ...bookScenes.map((sc): VariantItem => ({
-        id: sc.id,
-        label: sc.label,
-        lifecycle: sc.custom ? 'saved' : 'builtIn',
-        active: !previewCandidateId && slot.sceneIndex === sc.sceneIndex,
-      })),
-      ...savedVariants.map((sv): VariantItem => ({
-        id: sv.id,
-        label: sv.label,
-        lifecycle: 'saved',
-        kind: 'flag',
-        active: !previewCandidateId && slot.activeVariantIds.includes(sv.id),
-        modified: countStyleDeltaKeys(sv.delta) > 0,
-      })),
-      ...candidateItems.map((cand): VariantItem => ({
-        id: cand.id,
-        label: cand.label,
-        lifecycle: 'ephemeral',
-        active: Boolean(cand.active),
-        exploredOutsideSweet: cand.exploredOutsideSweet,
-        patches: cand.patches,
-      })),
-    ];
-    const variantCombos = buildVariantCombos(slot);
-
-    const iface = describeBookInterface(book, driverValues, runtimeDrivers, null);
-    const cues = iface.cues.map((c) => ({ id: c.id, label: c.label }));
-    const drivers = iface.drivers.map((d) => ({ id: d.id, label: d.label, value: d.value }));
-    const playback: PlaybackSnapshot = {
+    const snap = buildActiveStateSnapshots({
+      book,
+      slot,
+      compiledCount: compiled ? compiled.count : null,
+      lockedControls,
+      defaultTransition,
+      transitionBySceneKey,
+      savedVariants,
+      candidates,
+      previewCandidateId,
+      variantCombos: buildVariantCombos(slot),
+      driverValues,
+      runtimeDrivers,
       calm,
-      drivers,
-      cues,
-      supportsResetSim: true,
-    };
-    const layers = buildSurfaceLayers(slot);
-    const authoringSnap: AuthoringSnapshot = {
-      surfaceId: slot.id,
-      capabilities: {
-        roll: true,
-        sweep: true,
-        cutout: false,
-        exportBundle: false,
-        saveVariant: true,
-        multiSurface: true,
-      },
       rollMode,
-      variants,
-      variantCombos,
-      previewVariantId: previewCandidateId,
-      layers,
       canUndo: ephemeralPreviewBaseline !== null,
-      canRedo: false,
-    };
-
-    emit({ kind: 'inspectorUpdated', sections });
-    emit({ kind: 'playbackSynced', playback });
-    emit({ kind: 'authoringSynced', authoring: authoringSnap });
-    emit({ kind: 'layersSynced', surfaceId: slot.id, layers });
-    emit({
-      kind: 'playtestSynced',
-      playtest: {
-        scenes: allScenes,
-        activeSceneIndex,
-        cues,
-        drivers,
-        calm,
-        supportsCutout: false,
-        supportsExportBundle: false,
-        supportsRoll: true,
-        supportsSweep: true,
-        supportsSaveVariant: true,
-        supportsMultiSurface: true,
-        rollMode,
-        variants,
-        variantCombos,
-        candidates: candidateItems,
-        previewCandidateId,
-      },
+      layers: buildSurfaceLayers(slot),
     });
-    emit({
-      kind: 'historySynced',
-      canUndo: ephemeralPreviewBaseline !== null,
-      canRedo: false,
-    });
+    emit({ kind: 'inspectorUpdated', sections: snap.sections });
+    emit({ kind: 'playbackSynced', playback: snap.playback });
+    emit({ kind: 'authoringSynced', authoring: snap.authoring });
+    emit({ kind: 'layersSynced', surfaceId: slot.id, layers: snap.layers });
+    emit({ kind: 'playtestSynced', playtest: snap.playtest });
+    emit({ kind: 'historySynced', canUndo: snap.canUndo, canRedo: snap.canRedo });
   }
 
   function clearAllActiveBoardPreviews(restoreBaseline = true) {
@@ -1690,67 +1556,12 @@ export function createMainStageHost(
     const seq = ++compileSeq;
     const prevBook = book;
     book = nextBook;
-    const clampedScene = Math.max(0, Math.min(nextScene, Math.max(0, (nextBook.scenes?.length || 1) - 1)));
-    const sc = nextBook.scenes?.[clampedScene];
-    if (!sc) {
+    const prepared = prepareBookForCompile(nextBook, nextScene);
+    if (!prepared) {
       emit({ kind: 'loadFailed', message: 'Book has no scenes to render.' });
       return false;
     }
-
-    const multiScene = (nextBook.scenes?.length ?? 0) > 1;
-
-    const sanitizeScene = (s: BookDocument['scenes'][number] | undefined, fallbackName: string) => {
-      const raw = (s ?? {}) as Record<string, unknown>;
-      const out: Record<string, unknown> = {
-        name: (typeof s?.name === 'string' && s.name) || fallbackName,
-        holds: sanitizeHoldsForCompile(s?.holds),
-      };
-      if (raw.wide !== undefined) out.wide = raw.wide;
-      if (raw.brush !== undefined) out.brush = raw.brush;
-      if (raw.after !== undefined) out.after = raw.after;
-      return out;
-    };
-
-    const { change: _bookChange, name: bookName, ...bookRest } = nextBook as Record<string, unknown>;
-    const compileBook: Record<string, unknown> = {
-      ...bookRest,
-      ...(typeof bookRest.title === 'string' && bookRest.title
-        ? {}
-        : typeof bookName === 'string' && bookName
-          ? { title: bookName }
-          : {}),
-      entities: sanitizeEntitiesForCompile(nextBook.entities),
-      evenDots: true,
-      scenes: multiScene
-        ? nextBook.scenes.map((s, i) => sanitizeScene(s, `scene-${i}`))
-        : [sanitizeScene(sc, 'scene')],
-    };
-    delete compileBook.paintings;
-    delete compileBook.backplates;
-    delete compileBook.layeredManifest;
-    delete compileBook.look;
-    delete compileBook.cues;
-    delete compileBook.drivers;
-    delete compileBook.interface;
-    delete compileBook.palette;
-    delete compileBook.roleDefaults;
-    delete compileBook.tokenBindings;
-    delete compileBook.transparent;
-    delete compileBook.assetBlobs;
-    delete compileBook.width;
-    delete compileBook.height;
-
-    const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
-    const rawNext = nextBook as Record<string, unknown>;
-    const nextCompileSig = JSON.stringify({
-      compileBook,
-      look: rawNext.look ?? null,
-      paintings: rawNext.paintings ?? null,
-      palette: rawNext.palette ?? null,
-      roleDefaults: rawNext.roleDefaults ?? null,
-      transparent: rawNext.transparent ?? null,
-      backplates: rawBackplates.map(({ pixels: _p, ...rest }) => rest),
-    });
+    const { clampedScene, multiScene, compileBook, rawBackplates, compileSig: nextCompileSig } = prepared;
     if (!forceJsCompile && nextBook !== prevBook) {
       nativeTransientBlocked = false;
     }
@@ -2548,6 +2359,50 @@ export function createMainStageHost(
     finalizeSpawnedSlot(created);
   }
 
+  const variantActions = createMainHostVariantActions({
+    getBook: () => book,
+    getActiveSurface,
+    getSurfaces: () => surfaces,
+    getTick: () => tick,
+    getRollMode: () => rollMode,
+    setRollMode: (m) => {
+      rollMode = m;
+    },
+    getLockedControls: () => lockedControls,
+    getCanonicalStyle: () => canonicalStyle,
+    getSavedVariants: () => savedVariants,
+    setSavedVariants: (next) => {
+      savedVariants = next;
+    },
+    getComboOverrides: () => comboOverrides,
+    setComboOverrides: (next) => {
+      comboOverrides = next;
+    },
+    getCandidates: () => candidates,
+    setCandidates: (next) => {
+      candidates = next;
+    },
+    getPreviewCandidateId: () => previewCandidateId,
+    setPreviewCandidateId: (id) => {
+      previewCandidateId = id;
+    },
+    getEphemeralPreviewBaseline: () => ephemeralPreviewBaseline,
+    setEphemeralPreviewBaseline: (s) => {
+      ephemeralPreviewBaseline = s;
+    },
+    nextRollSeq: () => rollSeq++,
+    nextSweepSeq: () => sweepSeq++,
+    nextVariantSeq: () => variantSeq++,
+    sceneKeyFor: (idx) => sceneKeyFor(idx),
+    composeStyleForSlot,
+    commitSlotStyleEdit,
+    clearPreview,
+    applyStyleToSurface,
+    paintSurface,
+    emitBoard,
+    emitActiveState,
+  });
+
   const authoring: AuthoringHost = {
     undo() {
       // Ephemeral Roll/Sweep/style preview cancellation only — durable history lives in `.pc` session undo.
@@ -2831,23 +2686,7 @@ export function createMainStageHost(
       authoring.setControl?.(cid, value as InspectorControlValue);
     },
     rollParams(mode, groupId) {
-      const slot = getActiveSurface();
-      if (!slot || !book) return;
-      if (mode) rollMode = mode;
-      const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look);
-      const sample = exploreControls(sections, lockedControls, {
-        count: 1,
-        mode: rollMode,
-        seed: `particle-roll-${rollSeq++}-${tick}`,
-        groupId: groupId ?? null,
-      })[0];
-      if (!sample) return;
-      if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = cloneJson(slot.style);
-      previewCandidateId = null;
-      slot.style = applyStyleValuesMap(slot.style, sample.values, book, slot.sceneIndex);
-      applyStyleToSurface(slot);
-      paintSurface(slot);
-      emitActiveState();
+      variantActions.rollParams(mode, groupId);
     },
     toggleParamLock(paramId, locked) {
       const cid = paramId.startsWith('style.') ? paramId : `style.${paramId}`;
@@ -2863,172 +2702,31 @@ export function createMainStageHost(
       emit({ kind: 'exportFailed', requestId, message: 'Cutout is not applicable to particle scenes.' });
     },
     sweepCandidates(count = 4, explore = true, mode) {
-      const slot = getActiveSurface();
-      if (!slot || !book) return;
-      clearPreview(true);
-      const resolvedMode: RollMode = mode ?? (explore ? rollMode : 'sweet_only');
-      if (mode) rollMode = mode;
-      const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look);
-      const sampled = exploreControls(sections, lockedControls, {
-        count,
-        mode: resolvedMode,
-        seed: `particle-sweep-${sweepSeq++}-${tick}`,
-        labelPrefix: 'Candidate',
-      });
-      candidates = sampled.map((s) => ({
-        id: s.id,
-        label: s.label,
-        exploredOutsideSweet: s.exploredOutsideSweet,
-        values: s.values,
-        patches: s.patches,
-      }));
-      emitActiveState();
+      variantActions.sweepCandidates(count, explore, mode);
     },
     previewCandidate(candidateId) {
-      const slot = getActiveSurface();
-      if (!slot || !book) return;
-      if (!candidateId) {
-        clearPreview(true);
-        emitActiveState();
-        return;
-      }
-      const cand = candidates.find((c) => c.id === candidateId);
-      if (!cand) return;
-      if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = cloneJson(slot.style);
-      previewCandidateId = cand.id;
-      slot.style = applyStyleValuesMap(ephemeralPreviewBaseline, cand.values, book, slot.sceneIndex);
-      applyStyleToSurface(slot);
-      paintSurface(slot);
-      emitActiveState();
+      variantActions.previewCandidate(candidateId);
     },
     morphCandidates(fromId, toId, t) {
-      const slot = getActiveSurface();
-      if (!slot || !book) return;
-      const from = candidates.find((c) => c.id === fromId);
-      const to = candidates.find((c) => c.id === toId);
-      if (!from || !to) return;
-      if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = cloneJson(slot.style);
-      previewCandidateId = to.id;
-      const blended = interpolateControlMaps(from.values, to.values, t);
-      slot.style = applyStyleValuesMap(ephemeralPreviewBaseline, blended, book, slot.sceneIndex);
-      applyStyleToSurface(slot);
-      paintSurface(slot);
+      variantActions.morphCandidates(fromId, toId, t);
     },
     applyCandidate(candidateId, subset) {
-      const slot = getActiveSurface();
-      if (!slot || !book) return;
-      const cand = candidates.find((c) => c.id === candidateId);
-      if (!cand) return;
-      const beforeStyle = composeStyleForSlot(slot);
-      clearPreview(false);
-      const afterStyle = applyStyleValuesMap(beforeStyle, cand.values, book, slot.sceneIndex, subset);
-      commitSlotStyleEdit(slot, beforeStyle, afterStyle);
+      variantActions.applyCandidate(candidateId, subset);
     },
     saveCurrentVariant(label) {
-      const slot = getActiveSurface();
-      if (!slot) return;
-      clearPreview(false);
-      const seq = variantSeq++;
-      const id = `take-${seq}`;
-      const cleanLabel = label?.trim() || `Variant ${seq}`;
-      const delta = computeStyleDelta(canonicalStyle, slot.style);
-      savedVariants = [
-        ...savedVariants,
-        { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: cloneJson(slot.style), delta },
-      ];
-      slot.activeVariantIds = [id];
-      slot.activeVariantId = id;
-      slot.style = composeStyleForSlot(slot);
-      slot.title = cleanLabel;
-      applyStyleToSurface(slot);
-      paintSurface(slot);
-      emitBoard();
-      emitActiveState();
+      variantActions.saveCurrentVariant(label);
     },
     promoteCandidate(candidateId, label) {
-      const slot = getActiveSurface();
-      if (!slot || !book) return;
-      const cand = candidates.find((c) => c.id === candidateId);
-      if (!cand) return;
-      const base = ephemeralPreviewBaseline ? cloneJson(ephemeralPreviewBaseline) : cloneJson(slot.style);
-      const promotedStyle = applyStyleValuesMap(base, cand.values, book, slot.sceneIndex);
-      clearPreview(false);
-      const seq = variantSeq++;
-      const id = `take-${seq}`;
-      const cleanLabel = label?.trim() || `Variant ${seq}`;
-      const delta = computeStyleDelta(canonicalStyle, promotedStyle);
-      savedVariants = [
-        ...savedVariants,
-        { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: promotedStyle, delta },
-      ];
-      slot.activeVariantIds = [id];
-      slot.activeVariantId = id;
-      slot.style = composeStyleForSlot(slot);
-      slot.title = cleanLabel;
-      applyStyleToSurface(slot);
-      paintSurface(slot);
-      emitBoard();
-      emitActiveState();
+      variantActions.promoteCandidate(candidateId, label);
     },
     renameVariant(variantId, label) {
-      const clean = label.trim();
-      if (!clean) return;
-      const idx = savedVariants.findIndex((v) => v.id === variantId);
-      if (idx < 0) return;
-      savedVariants = savedVariants.map((v, i) => (i === idx ? { ...v, label: clean } : v));
-      for (const s of surfaces.values()) {
-        if (s.activeVariantIds.length === 1 && s.activeVariantIds[0] === variantId) {
-          s.title = clean;
-        } else if (s.activeVariantIds.includes(variantId)) {
-          s.title = s.activeVariantIds
-            .map((vid) => savedVariants.find((v) => v.id === vid)?.label ?? vid)
-            .join(' + ');
-        }
-      }
-      emitBoard();
-      emitActiveState();
+      variantActions.renameVariant(variantId, label);
     },
     removeVariant(variantId) {
-      const slot = getActiveSurface();
-      if (!slot || !savedVariants.some((v) => v.id === variantId)) return;
-      clearPreview(false);
-      savedVariants = savedVariants.filter((v) => v.id !== variantId);
-      const nextCombos: Record<string, StyleDelta> = {};
-      for (const [k, v] of Object.entries(comboOverrides)) {
-        if (!k.split('+').includes(variantId)) nextCombos[k] = v;
-      }
-      comboOverrides = nextCombos;
-      for (const s of surfaces.values()) {
-        if (s.activeVariantIds.includes(variantId)) {
-          s.activeVariantIds = s.activeVariantIds.filter((id) => id !== variantId);
-          s.activeVariantId = s.activeVariantIds[0] ?? sceneKeyFor(s.sceneIndex);
-          s.style = composeStyleForSlot(s);
-          s.title =
-            s.activeVariantIds.length > 0
-              ? s.activeVariantIds
-                  .map((vid) => savedVariants.find((v) => v.id === vid)?.label ?? vid)
-                  .join(' + ')
-              : book?.scenes?.[s.sceneIndex]?.name || book?.name || 'Canvas 1';
-          applyStyleToSurface(s);
-          paintSurface(s);
-        }
-      }
-      emitBoard();
-      emitActiveState();
+      variantActions.removeVariant(variantId);
     },
     removeVariantCombo(comboId) {
-      const slot = getActiveSurface();
-      if (!slot || !(comboId in comboOverrides)) return;
-      clearPreview(false);
-      const nextCombos = { ...comboOverrides };
-      delete nextCombos[comboId];
-      comboOverrides = nextCombos;
-      for (const s of surfaces.values()) {
-        s.style = composeStyleForSlot(s);
-        applyStyleToSurface(s);
-        paintSurface(s);
-      }
-      emitActiveState();
+      variantActions.removeVariantCombo(comboId);
     },
     exportBundle(requestId) {
       emit({ kind: 'exportFailed', requestId, message: 'Bundle export is available for Render Modules.' });

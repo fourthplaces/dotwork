@@ -9,6 +9,9 @@ import initBrushworkWasm, {
 
 export { WasmBrushworkEngine };
 
+/** Canonical URL to the bundled `pkg-brushwork` `.wasm` binary (safe for Node `readFileSync` and browser preloads). */
+export const BRUSHWORK_WASM_URL = new URL('../wasm/pkg-brushwork/brushwork_wasm_bg.wasm', import.meta.url);
+
 export interface BrushworkEntityBound {
   id: string;
   visible: boolean;

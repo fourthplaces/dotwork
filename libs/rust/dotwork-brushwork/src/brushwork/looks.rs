@@ -909,31 +909,7 @@ pub fn native_gaps<'a>(
                 };
                 let raw_ent = RawEntity::from_map(e_obj);
                 validate_entity_root(target_ent, &raw_ent, validated_entities, gaps);
-                let forms = raw_ent.forms.and_then(Value::as_object);
-                if forms.map_or(true, |m| m.is_empty()) {
-                    if validated_forms.insert((target_ent.to_string(), String::new())) {
-                        if let Some(shape) = raw_ent
-                            .extra
-                            .iter()
-                            .find_map(|&(k, v)| (k == "shape").then_some(v))
-                            .and_then(Value::as_str)
-                        {
-                            if !is_native_procedural_shape(shape) {
-                                gaps.push(NativeGap::UnsupportedShape {
-                                    entity: target_ent.to_string(),
-                                    form: "main".to_string(),
-                                    shape: shape.to_string(),
-                                    js_supported: is_js_only_procedural_shape(shape),
-                                });
-                            }
-                        }
-                        gaps.push(NativeGap::UnsupportedEntity {
-                            entity: target_ent.to_string(),
-                            reason: "entity has no lowered `forms` map".to_string(),
-                        });
-                    }
-                } else {
-                    let forms_map = forms.unwrap();
+                if let Some(forms_map) = raw_ent.forms.and_then(Value::as_object).filter(|m| !m.is_empty()) {
                     let form_name = raw_hold
                         .as_form
                         .and_then(Value::as_str)
@@ -955,6 +931,26 @@ pub fn native_gaps<'a>(
                             gaps,
                         );
                     }
+                } else if validated_forms.insert((target_ent.to_string(), String::new())) {
+                    if let Some(shape) = raw_ent
+                        .extra
+                        .iter()
+                        .find_map(|&(k, v)| (k == "shape").then_some(v))
+                        .and_then(Value::as_str)
+                    {
+                        if !is_native_procedural_shape(shape) {
+                            gaps.push(NativeGap::UnsupportedShape {
+                                entity: target_ent.to_string(),
+                                form: "main".to_string(),
+                                shape: shape.to_string(),
+                                js_supported: is_js_only_procedural_shape(shape),
+                            });
+                        }
+                    }
+                    gaps.push(NativeGap::UnsupportedEntity {
+                        entity: target_ent.to_string(),
+                        reason: "entity has no lowered `forms` map".to_string(),
+                    });
                 }
             }
             // Thread `follows` parity check (matches JS `said.js:794-836` + Rust `loader.rs:737-756`):
