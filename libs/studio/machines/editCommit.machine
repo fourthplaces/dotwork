@@ -1,4 +1,4 @@
-context editCommit (layer: core, reaches: [commitPort]) {
+context editCommit (layer: core, kernels: [editCommitKernel], reaches: [commitPort]) {
   struct PendingCommitItem {
     key: string
     targetId: string?
@@ -19,6 +19,9 @@ context editCommit (layer: core, reaches: [commitPort]) {
   )
   in flushRequested
   in resetRequested
+  in controlDragBegan(controlId: string, docGeneration: u64, target: NodeRef)
+  in controlDragPreviewed(docGeneration: u64, controlId: string, value: InspectorControlValue)
+  in controlDragEnded(controlId: string, docGeneration: u64)
 
   machine queue {
     data {
@@ -30,19 +33,26 @@ context editCommit (layer: core, reaches: [commitPort]) {
       nextSeq: u64 = 0
       committedCount: u64 = 0
       lastError: string? = null
+      draggingControls: string[] = []
+      editSession: EditSessionState? = null
     }
+
+    on controlDragBegan
+    on controlDragPreviewed
 
     states initial idle {
       idle {
         on enqueued -> buffering | debouncing | busy.committing
         on flushRequested -> stay
         on resetRequested
+        on controlDragEnded
       }
 
       buffering {
         on enqueued -> buffering | debouncing | busy.committing
         on flushRequested -> busy.committing
         on resetRequested -> idle
+        on controlDragEnded -> busy.committing | idle | stay
       }
 
       debouncing {
@@ -50,6 +60,7 @@ context editCommit (layer: core, reaches: [commitPort]) {
         on enqueued -> debouncing | busy.committing
         on flushRequested -> busy.committing
         on resetRequested -> idle
+        on controlDragEnded -> busy.committing | idle | stay
       }
 
       busy {
@@ -58,11 +69,13 @@ context editCommit (layer: core, reaches: [commitPort]) {
         committing {
           after 30s -> idle
           on resetRequested -> cancelling
+          on controlDragEnded -> cancelling | stay
         }
 
         cancelling {
           after 30s -> idle
           on resetRequested
+          on controlDragEnded
           on abortInFlight.ok -> idle
           on abortInFlight.fail -> idle
         }
@@ -94,4 +107,5 @@ context editCommit (layer: core, reaches: [commitPort]) {
   pub view isBusy: bool reads queue
   pub view pendingCount: u64 reads queue
   pub view generation: u64 reads queue
+  pub view draggingControls: string[] reads queue
 }

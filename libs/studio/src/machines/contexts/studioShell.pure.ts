@@ -588,6 +588,8 @@ export const studioShellPure = defineStudioShellPure<{
         hydrated: persState.startsWith('ready'),
         pending: s.pending,
         notice: s.notice,
+        isFileDragging: s.isFileDragging,
+        activeDragSource: s.activeDragSource,
       };
     },
     modalsUi(_st, m) {

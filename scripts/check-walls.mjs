@@ -1119,6 +1119,7 @@ for (const dir of ['libs', 'designers']) {
 
   const isClosureGuarded = (rel) =>
     rel === 'libs/studio/src/studio/studioRuntime.ts' ||
+    rel === 'libs/studio/src/studio/createStudioMachine.ts' ||
     rel === 'libs/studio/src/studio/editCommitController.ts' ||
     /^libs\/studio\/src\/domains\/[^/]+\/hostPort\.ts$/.test(rel) ||
     rel === 'libs/studio/src/domains/stage/stageHostBridge.ts' ||
@@ -1139,6 +1140,7 @@ for (const dir of ['libs', 'designers']) {
 
   const isPostAwaitHostGuarded = (rel) =>
     /^libs\/studio\/src\/domains\/[^/]+\/hostPort\.ts$/.test(rel) ||
+    rel === 'libs/studio/src/studio/createStudioMachine.ts' ||
     rel === 'libs/studio/src/domains/stage/stageHostBridge.ts' ||
     rel === 'designers/dotwork-desktop/src/machine/desktopHost.ts' ||
     rel === 'designers/dotwork-desktop/src/machine/projectDrawerMachine.ts' ||

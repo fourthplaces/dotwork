@@ -1,3 +1,4 @@
+import type { DropSource } from '@dotwork/stage-protocol';
 import type {
   DesignPopoverId,
   PreviewViewport,
@@ -28,4 +29,6 @@ export type WorkspaceEvent =
   | { type: 'ui/aiStandardsChanged'; standards: WorkspaceAiStandardsConfig }
   | { type: 'ui/textCopied'; text: string }
   | { type: 'ui/focusDirectPromptRequested' }
-  | { type: 'ui/newProjectSubmitted'; title: string; imageDataUrl?: string | null };
+  | { type: 'ui/newProjectSubmitted'; title: string; imageDataUrl?: string | null }
+  | { type: 'ui/fileDragChanged'; dragging: boolean }
+  | { type: 'ui/dragSourceChanged'; source: DropSource | null };

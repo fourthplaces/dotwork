@@ -890,6 +890,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
               },
         directPromptFocusNonce: shellV.directPromptFocusNonce,
         now: shellV.now,
+        isFileDragging: shellV.isFileDragging,
+        activeDragSource: shellV.activeDragSource,
       };
       anyChanged = true;
     }
@@ -1068,6 +1070,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         doodlesDimmed: sesV.doodlesDimmed,
         synthesisProgress: sesV.synthesisProgress,
         readCursorsByThread: sesV.readCursorsByThread as Record<string, Record<string, string>>,
+        recentEdits: sesV.recentEdits as DotworkState['session']['recentEdits'],
       };
       anyChanged = true;
     }
@@ -1616,6 +1619,12 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         return;
       case 'ui/focusDirectPromptRequested':
         studioShell.in.focusDirectPromptRequested();
+        return;
+      case 'ui/fileDragChanged':
+        studioShell.in.fileDragChanged({ dragging: event.dragging });
+        return;
+      case 'ui/dragSourceChanged':
+        studioShell.in.dragSourceChanged({ source: event.source });
         return;
       case 'ui/panelToggled':
         studioShell.in.panelToggled({ side: event.side });
@@ -2633,6 +2642,9 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         return;
       case 'session/readCursorsUpdated':
         session.in.readCursorsUpdated({ threadId: event.threadId, cursors: event.cursors });
+        return;
+      case 'session/recentEditRecorded':
+        session.in.recentEditRecorded({ entry: event.entry });
         return;
 
       // ── Stage ────────────────────────────────────────────────────────────────────────

@@ -220,7 +220,6 @@ export function Stage(props: {
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   engineRegistry?: RenderEngineRegistry;
   stageHost?: StageHost | null;
-  activeDragSource?: DropSource | null;
   onDragActiveChange?: (dragging: boolean) => void;
   onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
   resolveBlobUrl?: (sha256: string) => string;
@@ -243,6 +242,7 @@ export function Stage(props: {
   const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const previewViewport = useDotwork((s) => s.workspace.previewViewport);
+  const activeDragSource = useDotwork((s) => s.workspace.activeDragSource);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const peerSelections = useDotwork(selectPeerSelectionBoxes);
   const collaborators = useDotwork((s) => s.session.collaborators);
@@ -1146,7 +1146,7 @@ export function Stage(props: {
             selectedRef={selectedRef}
             resolveOverlayLabel={resolveOverlayLabel}
             frameHeaders={frameHeaders}
-            activeDragSource={props.activeDragSource ?? null}
+            activeDragSource={activeDragSource}
             selected={
               selected
                 ? {

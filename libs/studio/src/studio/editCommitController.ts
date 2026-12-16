@@ -1,4 +1,4 @@
-import type { InspectorControlValue } from '@dotwork/stage-protocol';
+import type { InspectorControlValue, NodeRef } from '@dotwork/stage-protocol';
 import {
   createEditCommitContext,
   type EditCommitContextHandle,
@@ -6,6 +6,7 @@ import {
 } from '../machines/contexts/editCommit.gen.ts';
 import { editCommitIo } from '../machines/contexts/editCommit.io.ts';
 import { editCommitPure } from '../machines/contexts/editCommit.pure.ts';
+import { studioEditCommitKernel } from '../machines/kernels.ts';
 import { type ClockPort, createMachineGroup } from '../machines/runtime.ts';
 
 export type EditCommitExecutor = (
@@ -27,6 +28,11 @@ export interface EditCommitController {
   }): Promise<void>;
   hasPending(): boolean;
   isCommitting(): boolean;
+  isDraggingControl(controlId: string): boolean;
+  draggingControls(): ReadonlySet<string>;
+  beginControlDrag(controlId: string, docGeneration: number, target: NodeRef): void;
+  previewControlDrag(docGeneration: number, controlId: string, value: InspectorControlValue): void;
+  endControlDrag(controlId: string, docGeneration: number): Promise<void>;
   flush(): Promise<void>;
   drainForExport(): Promise<void>;
   cancelPendingAndAwaitIdle(): Promise<void>;
@@ -59,6 +65,7 @@ export function createEditCommitController(opts?: {
   const context = createEditCommitContext({
     pure: editCommitPure,
     io: editCommitIo,
+    kernels: { editCommitKernel: studioEditCommitKernel },
     group,
     enforceProperties:
       opts?.enforceProperties ??
@@ -110,6 +117,19 @@ export function createEditCommitController(opts?: {
     });
   };
 
+  // @wall-allow-block: derived-memo
+  let lastDraggingList: ReadonlyArray<string> | null = null;
+  let lastDraggingSet: ReadonlySet<string> = new Set();
+
+  const getDraggingSet = (): ReadonlySet<string> => {
+    const list = context.views.draggingControls();
+    if (list !== lastDraggingList) {
+      lastDraggingList = list;
+      lastDraggingSet = new Set(list);
+    }
+    return lastDraggingSet;
+  };
+
   return {
     context,
     setExecutor(next) {
@@ -131,6 +151,22 @@ export function createEditCommitController(opts?: {
     },
     isCommitting() {
       return context.views.isCommitting();
+    },
+    isDraggingControl(controlId) {
+      return context.views.draggingControls().includes(controlId);
+    },
+    draggingControls() {
+      return getDraggingSet();
+    },
+    beginControlDrag(controlId, docGeneration, target) {
+      context.in.controlDragBegan({ controlId, docGeneration, target });
+    },
+    previewControlDrag(docGeneration, controlId, value) {
+      context.in.controlDragPreviewed({ docGeneration, controlId, value });
+    },
+    endControlDrag(controlId, docGeneration) {
+      context.in.controlDragEnded({ controlId, docGeneration });
+      return awaitIdle();
     },
     flush() {
       if (context.views.isIdle()) return Promise.resolve();

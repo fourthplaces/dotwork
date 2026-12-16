@@ -8,7 +8,6 @@ import type {
 } from '@dotwork/stage-protocol';
 import type { DotworkEvent } from '../app/events.ts';
 import { findStyleSchemaForControl } from '../app/inspector.ts';
-import { transitionEditSessionCore, type EditSessionState } from '../app/designerCore.ts';
 import { selectActiveVariantCombo } from '../app/selectors.ts';
 import type { StudioProject } from '../app/projectFactories.ts';
 import type { RightPanelTab } from '../domains/workspace/state.ts';
@@ -75,7 +74,6 @@ export interface CreateStudioMachineOptions {
     machineDispatchRef: MutableRefObject<((ev: DotworkEvent) => void) | null>;
     syncSnapshotRef: MutableRefObject<((snap: StudioSessionSnapshot) => void) | null>;
     reloadRoutedBookRef: MutableRefObject<() => Promise<void>>;
-    recentEditsRef: MutableRefObject<StudioRecentEdit[]>;
     localCursorRef: MutableRefObject<[number, number] | null>;
     boardElsRef: MutableRefObject<Map<string, HTMLElement>>;
     surfaceRef: MutableRefObject<HTMLElement | null>;
@@ -95,8 +93,6 @@ export interface CreateStudioMachineOptions {
       ((op: PcMutationOp | PcMutationOp[], label?: string) => void) | null
     >;
     editCommitRef: MutableRefObject<EditCommitController | null>;
-    draggingControlsRef: MutableRefObject<Set<string>>;
-    editSessionRef: MutableRefObject<EditSessionState>;
     holdTransformCommitterRef: MutableRefObject<
       ReturnType<typeof createHoldTransformCommitter> | null
     >;
@@ -138,11 +134,6 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
   refs.hostWaitersRef.current.clear();
 
   const cancelActiveEditsForHistory = async () => {
-    if (refs.editSessionRef.current.active) {
-      refs.editSessionRef.current = transitionEditSessionCore(refs.editSessionRef.current, {
-        type: 'cancel',
-      }).state;
-    }
     await refs.editCommitRef.current?.cancelPendingAndAwaitIdle();
     refs.holdTransformCommitterRef.current?.cancelAll();
     refs.hostRef.current?.authoring?.clearPreviewControl?.();
@@ -182,7 +173,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       getFallbackPcPath: () => refs.projectRef.current.pcPath ?? null,
       enableSelfHostHmr,
       buildFocusContext: (state, focusOpts) =>
-        buildStudioFocus(state, refs.recentEditsRef.current, {
+        buildStudioFocus(state, state.session.recentEdits, {
           activePcPath: state.session.activePcPath ?? refs.projectRef.current.pcPath ?? null,
           cursor: refs.localCursorRef.current,
           includeLiveUi: focusOpts?.includeLiveUi ?? false,
@@ -532,18 +523,9 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         });
 
         const pendingKey = `${targetId ?? ''}::${controlId}`;
-        if (coalesceKey && refs.draggingControlsRef.current.has(controlId)) {
-          const activeEdit = refs.editSessionRef.current.active;
+        if (coalesceKey && controller.isDraggingControl(controlId)) {
           const docGen = refs.machineRef.current?.getState()?.session.pcTree?.revision ?? 0;
-          if (activeEdit) {
-            const prevRes = transitionEditSessionCore(refs.editSessionRef.current, {
-              type: 'preview',
-              editId: activeEdit.editId,
-              docGeneration: docGen,
-              values: { [controlId]: value },
-            });
-            refs.editSessionRef.current = prevRes.state;
-          }
+          controller.previewControlDrag(docGen, controlId, value);
           const liveTarget = refs.machineRef.current?.getState()?.stage.pcInterface?.target;
           const hasLiveCssScrub =
             Boolean(refs.hostRef.current?.authoring?.previewControl) &&
@@ -682,7 +664,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         }
         const final = gesturePhase
           ? gesturePhase === 'end'
-          : !(coalesceKey && refs.draggingControlsRef.current.has(controlId));
+          : !(coalesceKey && refs.editCommitRef.current?.isDraggingControl(controlId));
         committer.submit({ key, seq: entry.seq, params }, final);
       },
       onRoomCreateThread: async (req) => {

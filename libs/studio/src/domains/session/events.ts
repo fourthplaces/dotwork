@@ -11,6 +11,7 @@ import type {
   PcLayerTree,
   PcProjectIndex,
   StagingSet,
+  StudioRecentEdit,
 } from '../../session/types.ts';
 import type {
   SessionAgentStepItem,
@@ -58,4 +59,5 @@ export type SessionDomainEvent =
   | { type: 'session/synthesisProgressReceived'; progress: SessionSynthesisProgress | null }
   | { type: 'session/synthesisProgressCleared' }
   | { type: 'session/workspaceCommitted' }
-  | { type: 'session/readCursorsUpdated'; threadId: string; cursors: Record<string, string> };
+  | { type: 'session/readCursorsUpdated'; threadId: string; cursors: Record<string, string> }
+  | { type: 'session/recentEditRecorded'; entry: StudioRecentEdit };

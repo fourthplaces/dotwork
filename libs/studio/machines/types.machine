@@ -95,4 +95,7 @@ types studioTypes {
   value type CutoutAssetApply from "../../domains/designer/patchTranslator.ts"
   value type RenderEnginePlugin from "@dotwork/stage-protocol"
   value type ActiveHistoryTakeSummary from "../../session/useHistoryReel.ts"
+  value type EditSessionState from "../../app/designerCore.ts"
+  value type StudioRecentEdit from "../../session/types.ts"
+  value type DropSource from "@dotwork/stage-protocol"
 }

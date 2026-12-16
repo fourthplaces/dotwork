@@ -1,4 +1,4 @@
-import type { EngineSurfaceKind } from '@dotwork/stage-protocol';
+import type { DropSource, EngineSurfaceKind } from '@dotwork/stage-protocol';
 
 export type PipelineVariation = {
   label: string;
@@ -134,6 +134,8 @@ export type WorkspaceState = {
   aiStandards: WorkspaceAiStandardsState;
   directPromptFocusNonce: number;
   now: string | null;
+  isFileDragging: boolean;
+  activeDragSource: DropSource | null;
 };
 
 export const initialWorkspaceState: WorkspaceState = {
@@ -161,4 +163,6 @@ export const initialWorkspaceState: WorkspaceState = {
   },
   directPromptFocusNonce: 0,
   now: null,
+  isFileDragging: false,
+  activeDragSource: null,
 };

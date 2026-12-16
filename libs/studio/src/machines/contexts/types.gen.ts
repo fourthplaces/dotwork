@@ -96,6 +96,9 @@ import type { FilteredAiHostCommand as _FilteredAiHostCommand } from '../../doma
 import type { CutoutAssetApply as _CutoutAssetApply } from '../../domains/designer/patchTranslator.ts';
 import type { RenderEnginePlugin as _RenderEnginePlugin } from '@dotwork/stage-protocol';
 import type { ActiveHistoryTakeSummary as _ActiveHistoryTakeSummary } from '../../session/useHistoryReel.ts';
+import type { EditSessionState as _EditSessionState } from '../../app/designerCore.ts';
+import type { StudioRecentEdit as _StudioRecentEdit } from '../../session/types.ts';
+import type { DropSource as _DropSource } from '@dotwork/stage-protocol';
 
 export type InspectorControlValue = Readonly<_InspectorControlValue>;
 
@@ -288,4 +291,10 @@ export type CutoutAssetApply = Readonly<_CutoutAssetApply>;
 export type RenderEnginePlugin = Readonly<_RenderEnginePlugin>;
 
 export type ActiveHistoryTakeSummary = Readonly<_ActiveHistoryTakeSummary>;
+
+export type EditSessionState = Readonly<_EditSessionState>;
+
+export type StudioRecentEdit = Readonly<_StudioRecentEdit>;
+
+export type DropSource = Readonly<_DropSource>;
 

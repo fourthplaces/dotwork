@@ -11,6 +11,7 @@ import type {
   PcLayerTree,
   PcProjectIndex,
   StagingSet,
+  StudioRecentEdit,
 } from '../../session/types.ts';
 
 export type SessionAgentStepItem = {
@@ -93,6 +94,7 @@ export type SessionSliceState = {
   doodlesDimmed: boolean;
   synthesisProgress: SessionSynthesisProgress | null;
   readCursorsByThread: Record<string, Record<string, string>>;
+  recentEdits: StudioRecentEdit[];
 };
 
 export const initialSessionState: SessionSliceState = {
@@ -120,4 +122,5 @@ export const initialSessionState: SessionSliceState = {
   doodlesDimmed: false,
   synthesisProgress: null,
   readCursorsByThread: {},
+  recentEdits: [],
 };

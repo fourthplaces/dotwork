@@ -1,7 +1,12 @@
 // Canonical pure Layer 1 kernels for all Studio `.machine` contexts.
 // Every function here is 100% deterministic, zero-I/O, and zero-Proxy.
 
-import { transitionSelectionCore, type CoreSelectionEvent } from '../app/designerCore.ts';
+import {
+  createInitialEditSessionState,
+  transitionEditSessionCore,
+  transitionSelectionCore,
+  type CoreSelectionEvent,
+} from '../app/designerCore.ts';
 import { reconcileKeyedValue, reconcileValue } from '../app/reconcile.ts';
 import {
   clampCanvasZoom,
@@ -60,6 +65,7 @@ import {
 } from '../session/followArbiter.ts';
 import type { CanvasMathKernel } from './contexts/canvas.pure.ts';
 import type { DesignerKernel } from './contexts/designer.pure.ts';
+import type { EditCommitKernel } from './contexts/editCommit.pure.ts';
 import type { NotesKernel } from './contexts/notes.pure.ts';
 import type { DesignerCoreSelectionKernel } from './contexts/selection.pure.ts';
 import type { SessionKernel } from './contexts/session.pure.ts';
@@ -79,6 +85,11 @@ export const studioDesignerKernel: DesignerKernel = {
     coalesceNextQueuedBatch([...queue], activeProjectId),
   defaultRunSettings: DEFAULT_CHAT_RUN_SETTINGS,
   mergeRunSettings: mergeChatRunSettings,
+};
+
+export const studioEditCommitKernel: EditCommitKernel = {
+  createInitialEditSession: createInitialEditSessionState,
+  transitionEditSession: transitionEditSessionCore,
 };
 
 export const studioSelectionKernel: DesignerCoreSelectionKernel = {

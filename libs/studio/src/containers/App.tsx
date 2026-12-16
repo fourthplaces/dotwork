@@ -131,7 +131,6 @@ export function App(props: {
   stageHost?: StageHost | null;
   previewProvider?: ComponentPreviewProvider | null;
   previewRevision?: number;
-  activeDragSource?: DropSource | null;
   onComponentDragStart?: (source: DropSource) => void;
   onComponentDragEnd?: () => void;
   onDragActiveChange?: (dragging: boolean) => void;
@@ -173,6 +172,7 @@ export function App(props: {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const isFileDragging = useDotwork((s) => s.workspace.isFileDragging);
   const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
 
   const historyReel = props.historyReel;
@@ -293,7 +293,6 @@ export function App(props: {
               onSelectPcPage={props.onSelectPcPage}
               engineRegistry={props.engineRegistry}
               stageHost={props.stageHost}
-              activeDragSource={props.activeDragSource}
               onDragActiveChange={props.onDragActiveChange}
               onDropTargetCommit={props.onDropTargetCommit}
               resolveBlobUrl={props.resolveBlobUrl}
@@ -414,6 +413,12 @@ export function App(props: {
       />
 
       <Modals commandRegistry={props.commandRegistry} isMacPlatform={props.isMacPlatform} />
+
+      {isFileDragging ? (
+        <div className="dw-studio-drop-overlay">
+          <div className="dw-studio-drop-pill">Drop .dotwork file to import into this project</div>
+        </div>
+      ) : null}
     </>
   );
 }

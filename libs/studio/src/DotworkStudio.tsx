@@ -63,10 +63,7 @@ import type { DotworkEvent } from './app/events.ts';
 import { registerEnginePluginMeta } from './app/inspector.ts';
 import {
   buildEscapeContext,
-  createInitialEditSessionState,
   decideEscapeCore,
-  transitionEditSessionCore,
-  type EditSessionState,
 } from './app/designerCore.ts';
 import {
   selectActiveBranch,
@@ -212,22 +209,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [],
     );
     const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
-    const draggingControlsRef = useRef<Set<string>>(new Set());
-    const editSessionRef = useRef<EditSessionState>(createInitialEditSessionState());
     const heldAiParamsRef = useRef<Map<string, unknown>>(new Map());
     const pendingEngineSnapshotRef = useRef<Map<string, unknown>>(new Map());
-    const recentEditsRef = useRef<StudioRecentEdit[]>([]);
 
     const recordRecentEdit = useCallback((entry: Omit<StudioRecentEdit, 'at'>) => {
-      const list = recentEditsRef.current;
-      const now = Date.now();
-      const prev = list[list.length - 1];
-      if (prev && prev.kind === entry.kind && prev.target === entry.target && now - prev.at < 1500) {
-        list[list.length - 1] = { ...entry, at: now };
-      } else {
-        list.push({ ...entry, at: now });
-        if (list.length > 24) list.splice(0, list.length - 24);
-      }
+      machineRef.current?.dispatch({
+        type: 'session/recentEditRecorded',
+        entry: { ...entry, at: Date.now() },
+      });
     }, []);
 
     const editCommitRef = useRef<EditCommitController | null>(null);
@@ -262,47 +251,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         virtId: selId,
       };
       if (dragging) {
-        draggingControlsRef.current.add(controlId);
-        const beginRes = transitionEditSessionCore(editSessionRef.current, {
-          type: 'begin',
-          docGeneration: docGen,
-          surfaceId: 'main',
-          target: targetRef,
-          originValues: {},
-        });
-        editSessionRef.current = beginRes.state;
+        editCommitRef.current?.beginControlDrag(controlId, docGen, targetRef);
         return;
       }
-      draggingControlsRef.current.delete(controlId);
-      const editCommit = editCommitRef.current;
-      let shouldFlush = true;
-      const activeEdit = editSessionRef.current.active;
-      if (activeEdit) {
-        const commitRes = transitionEditSessionCore(editSessionRef.current, {
-          type: 'commit',
-          editId: activeEdit.editId,
-          docGeneration: docGen,
-        });
-        if (commitRes.changed) {
-          editSessionRef.current = commitRes.state;
-          shouldFlush = commitRes.effects.some((e) => e.kind === 'commitWorkspaceTransaction');
-        } else {
-          // A mid-drag debounced commit or external update advanced `pcTree.revision`:
-          // cleanly close the stale EditSession so it never wedges, and never abort an in-flight commit.
-          const cancelRes = transitionEditSessionCore(editSessionRef.current, {
-            type: 'cancel',
-            editId: activeEdit.editId,
-          });
-          editSessionRef.current = cancelRes.state;
-          shouldFlush = Boolean(editCommit && (editCommit.hasPending() || editCommit.isCommitting()));
-        }
-        if (!shouldFlush && editCommit) {
-          void editCommit.cancelPendingAndAwaitIdle();
-        }
-      }
-      if (shouldFlush && editCommit) {
-        void editCommit.flush();
-      }
+      void editCommitRef.current?.endControlDrag(controlId, docGen);
       holdTransformCommitterRef.current?.flush();
       const host = hostRef.current;
       if (!host?.authoring) return;
@@ -650,7 +602,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           machineDispatchRef,
           syncSnapshotRef,
           reloadRoutedBookRef,
-          recentEditsRef,
           localCursorRef,
           boardElsRef,
           surfaceRef,
@@ -660,8 +611,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           handleSelectPcPageRef,
           handlePcLayerMutateRef,
           editCommitRef,
-          draggingControlsRef,
-          editSessionRef,
           holdTransformCommitterRef,
           onPresenceChangeRef,
           onSelectionContextRef,
@@ -880,7 +829,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           bufferedHostCommandsRef.current.push(cmd);
         },
         getLiveCssOverlay: () => liveCssOverlayRef.current,
-        getDraggingControls: () => draggingControlsRef.current,
+        getDraggingControls: () => editCommitRef.current?.draggingControls() ?? new Set<string>(),
         getHeldAiParams: () => heldAiParamsRef.current,
         getPendingEngineSnapshotMap: () => pendingEngineSnapshotRef.current,
         getPreviewBaseline: () => previewBaselineRef.current,
@@ -938,13 +887,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
 
     const handleComponentDragStart = useCallback((source: DropSource) => {
-      dispatchShell({ type: 'setActiveDragSource', source });
+      machineRef.current?.dispatch({ type: 'ui/dragSourceChanged', source });
       dragLockedRef.current = true;
       hostRef.current?.authoring?.setDragInflation?.(true);
     }, []);
 
     const handleComponentDragEnd = useCallback(() => {
-      dispatchShell({ type: 'setActiveDragSource', source: null });
+      machineRef.current?.dispatch({ type: 'ui/dragSourceChanged', source: null });
       dragLockedRef.current = false;
       hostRef.current?.authoring?.setDragInflation?.(false);
       flushBufferedHostCommands();
@@ -966,7 +915,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           clearDragAndFlush: () => {
             dragLockedRef.current = false;
             hostRef.current?.authoring?.setDragInflation?.(false);
-            dispatchShell({ type: 'setActiveDragSource', source: null });
+            machineRef.current?.dispatch({ type: 'ui/dragSourceChanged', source: null });
             flushBufferedHostCommands();
           },
           payloadHydrator,
@@ -1242,7 +1191,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       (e: React.DragEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        dispatchShell({ type: 'setDragging', dragging: false });
+        machineRef.current?.dispatch({ type: 'ui/fileDragChanged', dragging: false });
         const files = Array.from(e.dataTransfer.files);
         if (files.length === 0) return;
 
@@ -1317,7 +1266,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         getMyWindowId: () => windowIdRef.current,
         isMyWindowBound: () => windowBoundRef.current,
         getSessionWorkspaceId: () => sessionIdRef.current,
-        getDraggingControls: () => draggingControlsRef.current,
+        getDraggingControls: () => editCommitRef.current?.draggingControls() ?? new Set<string>(),
         selectPcPage: (path, comp, nodeId, opts) => {
           handleSelectPcPageRef.current?.(path, comp, nodeId, opts);
         },
@@ -1417,7 +1366,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (!sessionClient) return;
         const st = machine.getState();
         const activeProj = selectActiveProject(st);
-        const focus = buildStudioFocus(st, recentEditsRef.current);
+        const focus = buildStudioFocus(st, st.session.recentEdits);
         const host = hostRef.current;
         let preview: string | null = null;
         if (typeof host?.captureFrame === 'function') {
@@ -1536,11 +1485,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         onDragOver={(e) => {
           if (Array.from(e.dataTransfer.types).includes('Files')) {
             e.preventDefault();
-            dispatchShell({ type: 'setDragging', dragging: true });
+            machineRef.current?.dispatch({ type: 'ui/fileDragChanged', dragging: true });
           }
         }}
         onDragLeave={(e) => {
-          if (e.currentTarget === e.target) dispatchShell({ type: 'setDragging', dragging: false });
+          if (e.currentTarget === e.target) {
+            machineRef.current?.dispatch({ type: 'ui/fileDragChanged', dragging: false });
+          }
         }}
         onDrop={handleDrop}
       >
@@ -1558,7 +1509,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             sessionClient={sessionClient}
             stageHost={shell.activeHost}
             previewProvider={previewProvider}
-            activeDragSource={shell.activeDragSource}
             onComponentDragStart={handleComponentDragStart}
             onComponentDragEnd={handleComponentDragEnd}
             onDragActiveChange={handleDragActiveChange}
@@ -1599,12 +1549,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             attention={attentionActions}
           />
         </StudioMachineProvider>
-
-        {shell.isDragging ? (
-          <div className="dw-studio-drop-overlay">
-            <div className="dw-studio-drop-pill">Drop .dotwork file to import into this project</div>
-          </div>
-        ) : null}
       </div>
     );
   },

@@ -205,6 +205,21 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       previewRevisionBumped(_st, _ev, data) {
         data.previewRevision += 1;
       },
+      recentEditRecorded(_st, ev, data) {
+        const list = data.recentEdits;
+        const prev = list[list.length - 1];
+        if (
+          prev &&
+          prev.kind === ev.entry.kind &&
+          prev.target === ev.entry.target &&
+          ev.entry.at - prev.at < 1500
+        ) {
+          data.recentEdits = [...list.slice(0, -1), ev.entry];
+        } else {
+          const next = [...list, ev.entry];
+          data.recentEdits = next.length > 24 ? next.slice(next.length - 24) : next;
+        }
+      },
     },
     inactive: {
       started(_st, ev, next, data) {
@@ -585,6 +600,7 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         doodlesDimmed: c.doodlesDimmed,
         synthesisProgress: c.synthesisProgress,
         readCursorsByThread: c.readCursorsByThread,
+        recentEdits: s.recentEdits,
       };
     },
   },

@@ -39,6 +39,7 @@ import { stagePure } from '../src/machines/contexts/stage.pure.ts';
 import {
   studioCanvasKernel,
   studioDesignerKernel,
+  studioEditCommitKernel,
   studioNotesKernel,
   studioSelectionKernel,
   studioSessionKernel,
@@ -328,6 +329,10 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     const commitReport = await autoVerifyContext(EditCommitSpec, editCommitPure, {
       steps: 1200,
       seed: 777,
+      kernels: { editCommitKernel: studioEditCommitKernel },
+      valueSamples: {
+        NodeRef: [{ surfaceId: 'main', runtimeId: 'e1', virtId: 'e1', targetId: 'html', mountPath: [] }],
+      },
       requiredStates: [
         'queue.idle',
         'queue.buffering',
@@ -1139,6 +1144,34 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     emitChannelWelcome();
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(followedCalls, ['peer-42', 'peer-42'], 'reconnect welcome must re-send desiredFollowTarget');
+
+    // Machine-owned recentEdits (1500ms coalescing), fileDragChanged, and dragSourceChanged
+    rt.dispatch({
+      type: 'session/recentEditRecorded',
+      entry: { kind: 'dial', target: 'opacity', value: 0.4, at: 1000 },
+    });
+    rt.dispatch({
+      type: 'session/recentEditRecorded',
+      entry: { kind: 'dial', target: 'opacity', value: 0.8, at: 1500 },
+    });
+    rt.dispatch({
+      type: 'session/recentEditRecorded',
+      entry: { kind: 'keep', target: 'Card', at: 4000 },
+    });
+    assert.equal(rt.getState().session.recentEdits.length, 2);
+    assert.equal(rt.getState().session.recentEdits[0]?.value, 0.8);
+    rt.dispatch({ type: 'ui/fileDragChanged', dragging: true });
+    assert.equal(rt.getState().workspace.isFileDragging, true);
+    rt.dispatch({ type: 'ui/fileDragChanged', dragging: false });
+    assert.equal(rt.getState().workspace.isFileDragging, false);
+    rt.dispatch({
+      type: 'ui/dragSourceChanged',
+      source: { kind: 'component', id: 'hero-1', name: 'HeroCard', target: 'html', file: 'src/Hero.pc' },
+    });
+    assert.equal(rt.getState().workspace.activeDragSource?.kind, 'component');
+    rt.dispatch({ type: 'ui/dragSourceChanged', source: null });
+    assert.equal(rt.getState().workspace.activeDragSource, null);
+
     rt.dispose();
   });
 });

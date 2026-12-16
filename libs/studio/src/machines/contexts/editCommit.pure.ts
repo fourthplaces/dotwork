@@ -1,9 +1,18 @@
+import type { EditSessionEvent, EditSessionTransitionResult } from '../../app/designerCore.ts';
 import {
   defineEditCommitPure,
   type EditCommitQueueData,
   type PendingCommitItem,
 } from './editCommit.gen.ts';
-import type { InspectorControlValue } from './types.gen.ts';
+import type { EditSessionState, InspectorControlValue } from './types.gen.ts';
+
+export interface EditCommitKernel {
+  readonly createInitialEditSession: () => EditSessionState;
+  readonly transitionEditSession: (
+    state: EditSessionState,
+    event: EditSessionEvent,
+  ) => EditSessionTransitionResult;
+}
 
 function recordPending(
   data: EditCommitQueueData,
@@ -85,8 +94,83 @@ function clearPending(data: EditCommitQueueData): void {
   data.lastError = null;
 }
 
-export const editCommitPure = defineEditCommitPure({
+function cancelActiveDragSession(
+  data: EditCommitQueueData,
+  kernel: EditCommitKernel,
+): void {
+  if (data.draggingControls.length > 0) {
+    data.draggingControls = [];
+  }
+  if (data.editSession?.active) {
+    data.editSession = kernel.transitionEditSession(data.editSession, { type: 'cancel' }).state;
+  }
+}
+
+function finishControlDrag(
+  data: EditCommitQueueData,
+  controlId: string,
+  docGeneration: number,
+  isBusy: boolean,
+  kernel: EditCommitKernel,
+): boolean {
+  if (data.draggingControls.includes(controlId)) {
+    data.draggingControls = data.draggingControls.filter((id) => id !== controlId);
+  }
+  let shouldFlush = true;
+  const curSession = data.editSession ?? kernel.createInitialEditSession();
+  const activeEdit = curSession.active;
+  if (activeEdit) {
+    const commitRes = kernel.transitionEditSession(curSession, {
+      type: 'commit',
+      editId: activeEdit.editId,
+      docGeneration,
+    });
+    if (commitRes.changed) {
+      data.editSession = commitRes.state;
+      shouldFlush = commitRes.effects.some((e) => e.kind === 'commitWorkspaceTransaction');
+    } else {
+      const cancelRes = kernel.transitionEditSession(curSession, {
+        type: 'cancel',
+        editId: activeEdit.editId,
+      });
+      data.editSession = cancelRes.state;
+      shouldFlush = data.pendingKeys.length > 0 || isBusy;
+    }
+  }
+  return shouldFlush;
+}
+
+export const editCommitPure = defineEditCommitPure<{
+  readonly editCommitKernel: EditCommitKernel;
+}>({
   queue: {
+    root: {
+      controlDragBegan(_st, ev, data, kernels) {
+        if (!data.draggingControls.includes(ev.controlId)) {
+          data.draggingControls = [...data.draggingControls, ev.controlId];
+        }
+        const curSession =
+          data.editSession ?? kernels.editCommitKernel.createInitialEditSession();
+        data.editSession = kernels.editCommitKernel.transitionEditSession(curSession, {
+          type: 'begin',
+          docGeneration: ev.docGeneration,
+          surfaceId: 'main',
+          target: ev.target,
+          originValues: {},
+        }).state;
+      },
+      controlDragPreviewed(_st, ev, data, kernels) {
+        const curSession = data.editSession;
+        const activeEdit = curSession?.active;
+        if (!curSession || !activeEdit) return;
+        data.editSession = kernels.editCommitKernel.transitionEditSession(curSession, {
+          type: 'preview',
+          editId: activeEdit.editId,
+          docGeneration: ev.docGeneration,
+          values: { [ev.controlId]: ev.value },
+        }).state;
+      },
+    },
     idle: {
     enqueued(_st, ev, next, data) {
       data.lastError = null;
@@ -99,9 +183,13 @@ export const editCommitPure = defineEditCommitPure({
       if (ev.mode === 'buffer') return next.buffering();
       return next.debouncing();
     },
-    resetRequested(_st, _ev, data) {
+    resetRequested(_st, _ev, data, kernels) {
       clearPending(data);
+      cancelActiveDragSession(data, kernels.editCommitKernel);
       data.activeBatch = [];
+    },
+    controlDragEnded(_st, ev, data, kernels) {
+      finishControlDrag(data, ev.controlId, ev.docGeneration, false, kernels.editCommitKernel);
     },
   },
 
@@ -119,7 +207,27 @@ export const editCommitPure = defineEditCommitPure({
       promoteAllPendingToActiveBatch(data);
       return next['busy.committing']();
     },
-    resetRequested(_st, _ev, next, data) {
+    resetRequested(_st, _ev, next, data, kernels) {
+      clearPending(data);
+      cancelActiveDragSession(data, kernels.editCommitKernel);
+      data.activeBatch = [];
+      return next.idle();
+    },
+    controlDragEnded(_st, ev, next, data, kernels) {
+      const shouldFlush = finishControlDrag(
+        data,
+        ev.controlId,
+        ev.docGeneration,
+        false,
+        kernels.editCommitKernel,
+      );
+      if (shouldFlush) {
+        if (data.pendingKeys.length > 0) {
+          promoteAllPendingToActiveBatch(data);
+          return next['busy.committing']();
+        }
+        return next.idle();
+      }
       clearPending(data);
       data.activeBatch = [];
       return next.idle();
@@ -146,7 +254,27 @@ export const editCommitPure = defineEditCommitPure({
       promoteAllPendingToActiveBatch(data);
       return next['busy.committing']();
     },
-    resetRequested(_st, _ev, next, data) {
+    resetRequested(_st, _ev, next, data, kernels) {
+      clearPending(data);
+      cancelActiveDragSession(data, kernels.editCommitKernel);
+      data.activeBatch = [];
+      return next.idle();
+    },
+    controlDragEnded(_st, ev, next, data, kernels) {
+      const shouldFlush = finishControlDrag(
+        data,
+        ev.controlId,
+        ev.docGeneration,
+        false,
+        kernels.editCommitKernel,
+      );
+      if (shouldFlush) {
+        if (data.pendingKeys.length > 0) {
+          promoteAllPendingToActiveBatch(data);
+          return next['busy.committing']();
+        }
+        return next.idle();
+      }
       clearPending(data);
       data.activeBatch = [];
       return next.idle();
@@ -200,7 +328,23 @@ export const editCommitPure = defineEditCommitPure({
       data.lastError = 'Edit commit timed out.';
       return next.idle();
     },
-    resetRequested(_st, _ev, next, data) {
+    resetRequested(_st, _ev, next, data, kernels) {
+      clearPending(data);
+      cancelActiveDragSession(data, kernels.editCommitKernel);
+      return next.cancelling();
+    },
+    controlDragEnded(_st, ev, next, data, kernels) {
+      const shouldFlush = finishControlDrag(
+        data,
+        ev.controlId,
+        ev.docGeneration,
+        true,
+        kernels.editCommitKernel,
+      );
+      if (shouldFlush) {
+        data.pendingFlush = true;
+        return next.stay();
+      }
       clearPending(data);
       return next.cancelling();
     },
@@ -212,8 +356,12 @@ export const editCommitPure = defineEditCommitPure({
       data.activeBatch = [];
       return next.idle();
     },
-    resetRequested(_st, _ev, data) {
+    resetRequested(_st, _ev, data, kernels) {
       clearPending(data);
+      cancelActiveDragSession(data, kernels.editCommitKernel);
+    },
+    controlDragEnded(_st, ev, data, kernels) {
+      finishControlDrag(data, ev.controlId, ev.docGeneration, true, kernels.editCommitKernel);
     },
     'abortInFlight.ok'(_st, _ev, next, data) {
       clearPending(data);
@@ -257,5 +405,6 @@ export const editCommitPure = defineEditCommitPure({
     isBusy: (st) => st.state === 'busy.committing' || st.state === 'busy.cancelling',
     pendingCount: (_st, data) => data.pendingKeys.length,
     generation: (_st, data) => data.generation,
+    draggingControls: (_st, data) => data.draggingControls,
   },
 });

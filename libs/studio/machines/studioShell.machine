@@ -45,6 +45,8 @@ context studioShell (layer: ui, allow: [stage, designer], kernels: [workspaceKer
     hydrated: bool,
     pending: Map<string, PendingCall>,
     notice: StudioNotice?,
+    isFileDragging: bool,
+    activeDragSource: DropSource?,
   }
 
   struct StudioModalsView {
@@ -129,6 +131,8 @@ context studioShell (layer: ui, allow: [stage, designer], kernels: [workspaceKer
   in pendingFailed(callId: string, said: string)
   in noticeShown(kind: "info" | "error", text: string)
   in noticeCleared
+  in fileDragChanged(dragging: bool)
+  in dragSourceChanged(source: DropSource?)
 
   machine shell {
     data {
@@ -150,6 +154,8 @@ context studioShell (layer: ui, allow: [stage, designer], kernels: [workspaceKer
       pending: Map<string, PendingCall> = {}
       notice: StudioNotice? = null
       now: string? = null
+      isFileDragging: bool = false
+      activeDragSource: DropSource? = null
     }
 
     on appearanceSync.hydrated set { studioTheme: ev.theme, studioDensity: ev.density }
@@ -180,6 +186,8 @@ context studioShell (layer: ui, allow: [stage, designer], kernels: [workspaceKer
     on pendingFailed
     on noticeShown
     on noticeCleared set { notice: null }
+    on fileDragChanged set { isFileDragging: ev.dragging }
+    on dragSourceChanged set { activeDragSource: ev.source }
 
     states initial home {
       home {

@@ -1,26 +1,20 @@
 import { HTML_ENGINE_CAPABILITIES } from '@dotwork/html-host';
 import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import { skinEnginePlugin, STARTER_RENDER_PROJECTS } from '@dotwork/render-host';
-import type { DropSource, EngineSurfaceKind, StageHost } from '@dotwork/stage-protocol';
+import type { EngineSurfaceKind, StageHost } from '@dotwork/stage-protocol';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
 
 export type StudioShellState = {
-  isDragging: boolean;
   activeHost: StageHost | null;
-  activeDragSource: DropSource | null;
   machineBump: number;
 };
 
 export type StudioShellAction =
-  | { type: 'setDragging'; dragging: boolean }
   | { type: 'setActiveHost'; host: StageHost | null }
-  | { type: 'setActiveDragSource'; source: DropSource | null }
   | { type: 'bumpMachine' };
 
 export const INITIAL_STUDIO_SHELL: StudioShellState = {
-  isDragging: false,
   activeHost: null,
-  activeDragSource: null,
   machineBump: 0,
 };
 
@@ -29,14 +23,8 @@ export function studioShellReducer(
   action: StudioShellAction,
 ): StudioShellState {
   switch (action.type) {
-    case 'setDragging':
-      return state.isDragging === action.dragging ? state : { ...state, isDragging: action.dragging };
     case 'setActiveHost':
       return state.activeHost === action.host ? state : { ...state, activeHost: action.host };
-    case 'setActiveDragSource':
-      return state.activeDragSource === action.source
-        ? state
-        : { ...state, activeDragSource: action.source };
     case 'bumpMachine':
       return { ...state, machineBump: state.machineBump + 1 };
   }
