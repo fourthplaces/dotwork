@@ -1,0 +1,131 @@
+// Catalog domain `.machine`: owns `latest`-fenced particle Book loading with streaming
+// progress emits and screen-gated home thumbnail streaming (replaces manual `loadSeq`,
+// `lastRequestedKey`, and `thumbsRequested` in `domains/catalog/engine.ts`).
+
+context catalog (layer: domain, reaches: [catalogHost]) {
+  struct CatalogBranchRef {
+    id: string,
+    label: string,
+    baseKind: string,
+    sourceImageUrl: string?,
+  }
+
+  struct CatalogBookLoadView {
+    status: "idle" | "loading" | "ready" | "failed",
+    projectId: string?,
+    branchId: string?,
+    requestKey: string,
+    progressText: string,
+    progressDetail: string,
+    progressValue: f64?,
+    error: string?,
+  }
+
+  struct CatalogThumbnailsView {
+    active: bool,
+    requestedKey: string,
+  }
+
+  in bookRequested(
+    requestKey: string,
+    project: ProjectSummary,
+    branch: CatalogBranchRef,
+    layerModes: Map<string, string>?,
+    force: bool,
+  )
+  in homeEntered(bookIdsKey: string, bookIds: string[])
+  in workspaceEntered
+
+  pub fact bookLoadStarted(
+    projectId: string,
+    branchId: string,
+    progressText: string,
+    progressDetail: string,
+    progressValue: f64?,
+  )
+  pub fact bookLoadProgress(projectId: string, detail: string, value: f64?)
+  pub fact bookLoaded(projectId: string, branchId: string, book: BookDocument, sceneIndex: u64)
+  pub fact bookLoadFailed(projectId: string, said: string)
+  pub fact thumbnailReady(projectId: string, url: string)
+
+  machine bookLoad {
+    data {
+      lastRequestKey: string = ""
+      pendingProject: ProjectSummary? = null
+      pendingBranch: CatalogBranchRef? = null
+      pendingLayerModes: Map<string, string>? = null
+      pendingForce: bool = false
+    }
+
+    states initial idle {
+      idle {
+        on bookRequested -> loading | stay
+        on homeEntered
+      }
+
+      loading(
+        projectId: string = "",
+        branchId: string = "",
+        requestKey: string = "",
+        progressText: string = "",
+        progressDetail: string = "",
+        progressValue: f64? = null,
+      ) {
+        after 60s -> failed
+        on bookRequested -> loading | stay
+        on homeEntered -> idle
+        on loadBook.progress
+        on loadBook.ok -> ready
+        on loadBook.fail -> failed
+      }
+
+      ready(projectId: string = "", branchId: string = "", requestKey: string = "") {
+        on bookRequested -> loading | stay
+        on homeEntered -> idle
+      }
+
+      failed(projectId: string = "", requestKey: string = "", error: string = "") {
+        on bookRequested -> loading | stay
+        on homeEntered -> idle
+      }
+    }
+
+    property "loading always tracks non-empty projectId and requestKey"
+    property "homeEntered always returns bookLoad to idle"
+  }
+
+  machine thumbnails {
+    data {
+      bookIds: string[] = []
+    }
+
+    states initial paused {
+      paused {
+        on homeEntered -> active | stay
+      }
+
+      active(requestedKey: string = "") {
+        on homeEntered -> active | stay
+        on workspaceEntered -> paused
+        on thumbStream.ready
+      }
+    }
+
+    property "workspaceEntered always pauses thumbnails"
+  }
+
+  effect loadBook (in: bookLoad.loading, concurrency: latest, uses: [catalogHost]) {
+    on enter bookLoad.loading
+    emits progress(projectId: string, detail: string, value: f64?)
+    ok (projectId: string, branchId: string, book: BookDocument, sceneIndex: u64)
+    fail (projectId: string, said: string)
+  }
+
+  resource thumbStream (in: thumbnails.active, each: view.thumbStreamKeys, uses: [catalogHost]) {
+    emits ready(projectId: string, url: string)
+  }
+
+  view thumbStreamKeys: string[] reads thumbnails
+  pub view bookLoadUi: CatalogBookLoadView reads bookLoad
+  pub view thumbnailsUi: CatalogThumbnailsView reads thumbnails
+}

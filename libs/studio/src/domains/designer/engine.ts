@@ -1,14 +1,19 @@
-// Designer domain engine — single responsibility: orchestrate turns against the session
-// backend (`deps.sessionTurn`) and dispatch ONLY `designer/*` facts.
+// Designer domain engine — thin `.machine` bridge backed 100% by `designer.machine`
+// (launch-fenced `capturingFrames (after 4s) -> running (after 180s)` turn lifecycle,
+// synchronous queue coalescing, abort-fenced cancellation). Zero `cancelledCallIds`,
+// zero `activeCallId`, zero manual `setTimeout(4000)`, zero `queueMicrotask`.
 
 import type { EngineCreator } from '../../app/machineTypes.ts';
 import { makeShadedPalette, type StageHost } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
-import { selectActiveProject, selectEntityRows } from '../../app/selectors.ts';
+import { selectEntityRows } from '../../app/selectors.ts';
 import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
 import { coalesceNextQueuedBatch } from './queue.ts';
-import { shouldBuiltInDesignerHandle, type QueuedMessageAttachment } from './state.ts';
+import { shouldBuiltInDesignerHandle } from './state.ts';
+import { createDesignerContext } from '../../machines/contexts/designer.gen.ts';
+import { designerIo, type DesignerHostPort } from '../../machines/contexts/designer.io.ts';
+import { designerPure, type DesignerKernel } from '../../machines/contexts/designer.pure.ts';
 
 type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['designerPatches'][number];
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
@@ -106,7 +111,6 @@ type BackendPatch = {
 export function translateBackendPatch(raw: BackendPatch | null | undefined): DesignerPatch | null {
   if (!raw || typeof raw !== 'object') return null;
 
-  // Already in canonical ops form
   if (Array.isArray(raw.ops) && raw.ops.length > 0) {
     return {
       summary: raw.summary,
@@ -244,338 +248,340 @@ export function translateBackendPatch(raw: BackendPatch | null | undefined): Des
   return { summary: raw.summary, look, ops };
 }
 
+const designerKernel: DesignerKernel = {
+  shouldBuiltInHandle: shouldBuiltInDesignerHandle,
+  coalesceNextBatch: (queue, activeProjectId) =>
+    coalesceNextQueuedBatch([...queue], activeProjectId),
+};
+
 export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerEngineDeps> = (
   { dispatch, getState },
   deps,
 ) => {
-  const cancelledCallIds = new Set<string>();
-  let activeCallId: string | null = null;
-
-  type TurnInput = {
-    id: string;
-    at: string;
-    projectId: string;
-    entityId: string | null;
-    pinId: string | null;
-    text: string;
-    anchor?: import('../../session/types.ts').ThreadAnchor | null;
-    attachments?: QueuedMessageAttachment[];
-  };
-
-  function drainQueueIfIdle() {
-    const st = getState();
-    if (st.designer.turn) return;
-    if (st.designer.queuedMessages.length === 0) return;
-    const activeProject = selectActiveProject(st);
-    const batch = coalesceNextQueuedBatch(st.designer.queuedMessages, activeProject?.id ?? null);
-    if (!batch) return;
-    dispatch({
-      type: 'designer/queueDrained',
-      drainedIds: batch.matched.map((m) => m.id),
-      projectId: batch.projectId,
-      entityId: batch.entityId,
-      pinId: batch.pinId,
-      text: batch.combinedText,
-      attachments: batch.combinedAttachments,
-    });
-  }
-
-  function captureMotionFrames(requestId: string, times: number[]): Promise<string[]> {
-    const host = deps.getStageHost();
-    if (!host) return Promise.resolve([]);
-    if (deps.supportsFrameCapture && !deps.supportsFrameCapture()) {
-      return Promise.resolve([]);
-    }
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        unsub();
-        resolve([]);
-      }, 4000);
-      const unsub = host.subscribe((fact) => {
-        if (fact.kind === 'framesCaptured' && fact.requestId === requestId) {
-          clearTimeout(timer);
-          unsub();
-          resolve(fact.frames);
-        }
-      });
-      host.send({ kind: 'captureFrames', requestId, times });
-    });
-  }
-
-  async function fetchStatus() {
-    if (!deps.sessionStatus) {
-      dispatch({ type: 'designer/statusLoaded', ready: false, provider: null, model: null });
-      return;
-    }
-    try {
+  const designerHost: DesignerHostPort = {
+    async fetchStatus() {
+      if (!deps.sessionStatus) {
+        return { ready: false, provider: null, model: null, fastModel: null, availableModels: [] };
+      }
       const data = await deps.sessionStatus();
-      dispatch({
-        type: 'designer/statusLoaded',
+      return {
         ready: Boolean(data.ready),
         provider: data.provider ?? null,
         model: data.model ?? null,
         fastModel: data.fastModel ?? null,
         availableModels: data.availableModels ?? [],
+      };
+    },
+    captureFrames(requestId, times, signal) {
+      const host = deps.getStageHost();
+      if (!host) return Promise.resolve([]);
+      if (deps.supportsFrameCapture && !deps.supportsFrameCapture()) {
+        return Promise.resolve([]);
+      }
+      if (signal.aborted) return Promise.resolve([]);
+      return new Promise((resolve) => {
+        const unsub = host.subscribe((fact) => {
+          if (fact.kind === 'framesCaptured' && fact.requestId === requestId) {
+            signal.removeEventListener('abort', onAbort);
+            unsub();
+            resolve(fact.frames);
+          }
+        });
+        const onAbort = () => {
+          unsub();
+          resolve([]);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        host.send({ kind: 'captureFrames', requestId, times: [...times] });
       });
-    } catch {
-      dispatch({ type: 'designer/statusLoaded', ready: false, provider: null, model: null });
-    }
-  }
+    },
+    async executeTurn(req, emit, signal) {
+      if (!deps.sessionTurn) {
+        throw new Error('No session LLM backend connected.');
+      }
+      const state = getState();
+      const noteId = req.pinId ?? `note-${req.callId}`;
+      const entityRows = selectEntityRows(state);
+      const targetEnt = req.entityId
+        ? entityRows.find((e) => e.id === req.entityId) ?? null
+        : null;
+      const pinNote = req.pinId
+        ? state.notes.items.find((n) => n.id === req.pinId) ?? null
+        : null;
+      const pinAnchor = req.anchor ?? pinNote?.anchor ?? null;
+      const anchorTarget = readThreadAnchorTarget(pinAnchor);
+      const resolvedEntityId = req.entityId ?? pinNote?.entityId ?? anchorTarget?.entityId ?? null;
+      const resolvedLabel =
+        anchorTarget?.elementLabel ??
+        targetEnt?.name ??
+        (resolvedEntityId
+          ? state.stage.entities.find((e) => e.id === resolvedEntityId)?.name ??
+            state.stage.runtimeLayers.find((l) => l.id === resolvedEntityId)?.name ??
+            null
+          : null);
+      const contextParts: string[] = [];
+      if (resolvedLabel) contextParts.push(`element: "${resolvedLabel}"`);
+      if (resolvedEntityId) contextParts.push(`id: "${resolvedEntityId}"`);
+      if (anchorTarget?.sourceId) contextParts.push(`sourceId: "${anchorTarget.sourceId}"`);
+      if (anchorTarget?.component) contextParts.push(`component: "${anchorTarget.component}"`);
+      if (anchorTarget?.sourceFile) contextParts.push(`file: "${anchorTarget.sourceFile}"`);
+      if (anchorTarget?.localUv) {
+        contextParts.push(`localUv: [${anchorTarget.localUv[0]}, ${anchorTarget.localUv[1]}]`);
+      }
+      const promptForAi =
+        req.pinId && contextParts.length > 0
+          ? `[Pinned comment target — ${contextParts.join(', ')}]\n\n${req.text}`
+          : req.text;
 
-  async function runTurn(event: TurnInput) {
-    const state = getState();
-    const callId = event.id;
-    activeCallId = callId;
-    const noteId = event.pinId ?? `note-${callId}`;
-    const entityRows = selectEntityRows(state);
-    const targetEnt = event.entityId
-      ? entityRows.find((e) => e.id === event.entityId) ?? null
-      : null;
+      const runSettings = req.runSettings ?? state.designer.runSettings;
+      const trimmedWorkerModels = runSettings.workerModels.slice(0, runSettings.count);
+      const activeRunSettings =
+        runSettings.mode !== 'auto' ||
+        runSettings.experimentBold ||
+        trimmedWorkerModels.some((m) => m.trim().length > 0)
+          ? {
+              ...runSettings,
+              workerModels: trimmedWorkerModels,
+            }
+          : undefined;
 
-    try {
-      const preFrames = await captureMotionFrames(`${callId}-pre`, [0]);
-
-      if (deps.sessionTurn) {
-        // Attach structured element context when the user submitted/replied on a pinned comment
-        // so the AI Designer knows the exact clicked element, sourceId, file, and component.
-        const pinNote = event.pinId
-          ? state.notes.items.find((n) => n.id === event.pinId) ?? null
-          : null;
-        const pinAnchor = event.anchor ?? pinNote?.anchor ?? null;
-        const anchorTarget = readThreadAnchorTarget(pinAnchor);
-        const resolvedEntityId =
-          event.entityId ?? pinNote?.entityId ?? anchorTarget?.entityId ?? null;
-        const resolvedLabel =
-          anchorTarget?.elementLabel ??
-          targetEnt?.name ??
-          (resolvedEntityId
-            ? state.stage.entities.find((e) => e.id === resolvedEntityId)?.name ??
-              state.stage.runtimeLayers.find((l) => l.id === resolvedEntityId)?.name ??
-              null
-            : null);
-        const contextParts: string[] = [];
-        if (resolvedLabel) contextParts.push(`element: "${resolvedLabel}"`);
-        if (resolvedEntityId) contextParts.push(`id: "${resolvedEntityId}"`);
-        if (anchorTarget?.sourceId) contextParts.push(`sourceId: "${anchorTarget.sourceId}"`);
-        if (anchorTarget?.component) contextParts.push(`component: "${anchorTarget.component}"`);
-        if (anchorTarget?.sourceFile) contextParts.push(`file: "${anchorTarget.sourceFile}"`);
-        if (anchorTarget?.localUv) {
-          contextParts.push(
-            `localUv: [${anchorTarget.localUv[0]}, ${anchorTarget.localUv[1]}]`,
-          );
+      const res = await deps.sessionTurn(
+        promptForAi,
+        [...req.frames],
+        req.pinId ?? undefined,
+        activeRunSettings,
+      );
+      if (signal.aborted) {
+        throw new Error('Cancelled');
+      }
+      const host = deps.getStageHost();
+      if (host && res.patch) {
+        const lockedBare = new Set<string>();
+        for (const sec of state.stage.renderInspectorSections) {
+          for (const c of sec.controls) {
+            if ('locked' in c && c.locked) {
+              lockedBare.add(c.id);
+              const bare = c.id.includes('.') ? (c.id.split('.').pop() ?? c.id) : c.id;
+              lockedBare.add(bare);
+            }
+          }
         }
-        const promptForAi =
-          event.pinId && contextParts.length > 0
-            ? `[Pinned comment target — ${contextParts.join(', ')}]\n\n${event.text}`
-            : event.text;
+        if (res.patch.setScene && host.authoring?.setControl) {
+          host.authoring.setControl('render.scene', res.patch.setScene);
+        }
+        if (res.patch.setRoles && host.authoring?.setControl) {
+          for (const [role, hex] of Object.entries(res.patch.setRoles)) {
+            const cid = `role.${role}`;
+            if (lockedBare.has(cid) || lockedBare.has(role)) continue;
+            host.authoring.setControl(cid, hex);
+          }
+        }
+        if (res.patch.setParams && host.authoring) {
+          for (const [k, v] of Object.entries(res.patch.setParams)) {
+            const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
+            if (lockedBare.has(k) || lockedBare.has(bare)) continue;
+            if ((k.includes('.') || k.includes(':')) && host.authoring.setControl) {
+              host.authoring.setControl(k, v as number | string | boolean);
+            } else {
+              host.authoring.setParam?.(k, v);
+            }
+          }
+        }
+        if (res.patch.fireCue) {
+          host.send({ kind: 'fireCue', cueId: res.patch.fireCue });
+        }
+        const translated = translateBackendPatch(res.patch as BackendPatch);
+        if (translated) {
+          emit.phaseChanged('refining');
+          emit.patchProposed(req.projectId, translated);
+        }
+      }
+      const reply: NoteReply = {
+        id: `reply-${req.callId}`,
+        author: 'designer',
+        text: res.reply || 'Updated design parameters.',
+        at: new Date().toISOString(),
+        ...(res.quickReplies && res.quickReplies.length > 0 ? { quickReplies: res.quickReplies } : {}),
+        ...(res.agentSteps && res.agentSteps.length > 0 ? { agentSteps: res.agentSteps } : {}),
+      };
+      return { noteId, reply };
+    },
+    async cancelTurn() {
+      await deps.sessionCancel?.();
+    },
+    async cancelWorker(runId, workerId) {
+      await deps.sessionCancelWorker?.(runId, workerId);
+    },
+    async steerTurn(req) {
+      if (!deps.sessionSteer) return false;
+      const res = await deps.sessionSteer(req.text, req.threadId);
+      return Boolean(res?.steeredActiveTurn);
+    },
+  };
 
-        const trimmedWorkerModels = state.designer.runSettings.workerModels.slice(
-          0,
-          state.designer.runSettings.count,
-        );
-        const activeRunSettings =
-          state.designer.runSettings.mode !== 'auto' ||
-          state.designer.runSettings.experimentBold ||
-          trimmedWorkerModels.some((m) => m.trim().length > 0)
-            ? {
-                ...state.designer.runSettings,
-                workerModels: trimmedWorkerModels,
-              }
-            : undefined;
-        const res = await deps.sessionTurn(
-          promptForAi,
-          preFrames,
-          event.pinId ?? undefined,
-          activeRunSettings,
-        );
-        if (cancelledCallIds.has(callId)) return;
-        const host = deps.getStageHost();
-        if (host && res.patch) {
-          const lockedBare = new Set<string>();
-          for (const sec of state.stage.renderInspectorSections) {
-            for (const c of sec.controls) {
-              if ('locked' in c && c.locked) {
-                lockedBare.add(c.id);
-                const bare = c.id.includes('.') ? (c.id.split('.').pop() ?? c.id) : c.id;
-                lockedBare.add(bare);
-              }
-            }
-          }
-          if (res.patch.setScene && host.authoring?.setControl) {
-            host.authoring.setControl('render.scene', res.patch.setScene);
-          }
-          if (res.patch.setRoles && host.authoring?.setControl) {
-            for (const [role, hex] of Object.entries(res.patch.setRoles)) {
-              const cid = `role.${role}`;
-              if (lockedBare.has(cid) || lockedBare.has(role)) continue;
-              host.authoring.setControl(cid, hex);
-            }
-          }
-          if (res.patch.setParams && host.authoring) {
-            for (const [k, v] of Object.entries(res.patch.setParams)) {
-              const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
-              if (lockedBare.has(k) || lockedBare.has(bare)) continue;
-              if ((k.includes('.') || k.includes(':')) && host.authoring.setControl) {
-                host.authoring.setControl(k, v as number | string | boolean);
-              } else {
-                host.authoring.setParam?.(k, v);
-              }
-            }
-          }
-          if (res.patch.fireCue) {
-            host.send({ kind: 'fireCue', cueId: res.patch.fireCue });
-          }
-          const translated = translateBackendPatch(res.patch as BackendPatch);
-          if (translated) {
-            dispatch({ type: 'designer/phaseChanged', callId, phase: 'refining' });
+  let lastRunningCallId = '';
+  let lastQueuedIds: string[] = [];
+
+  const ctx = createDesignerContext({
+    pure: designerPure,
+    kernels: { designerKernel },
+    io: designerIo,
+    ports: { designerHost },
+    onEvent(ev, snap) {
+      if (snap.turn.state === 'running') {
+        lastRunningCallId = snap.turn.callId;
+      }
+
+      if (ev.type === 'fetchStatus.ok') {
+        dispatch({
+          type: 'designer/statusLoaded',
+          ready: ev.ready,
+          provider: ev.provider,
+          model: ev.model,
+          fastModel: ev.fastModel,
+          availableModels: [...ev.availableModels],
+        });
+      } else if (ev.type === 'fetchStatus.fail') {
+        dispatch({
+          type: 'designer/statusLoaded',
+          ready: false,
+          provider: null,
+          model: null,
+        });
+      } else if (ev.type === 'executeTurn.phaseChanged') {
+        dispatch({
+          type: 'designer/phaseChanged',
+          callId: lastRunningCallId,
+          phase: ev.phase,
+        });
+      } else if (ev.type === 'executeTurn.patchProposed') {
+        dispatch({
+          type: 'designer/patchProposed',
+          callId: lastRunningCallId,
+          projectId: ev.projectId,
+          patch: ev.patch,
+        });
+      } else if (ev.type === 'executeTurn.ok') {
+        dispatch({
+          type: 'designer/turnFinished',
+          callId: lastRunningCallId,
+          noteId: ev.noteId,
+          reply: ev.reply,
+        });
+        if (snap.turn.state === 'capturingFrames') {
+          const curIds = new Set(snap.turnData.queuedMessages.map((m) => m.id));
+          const drainedIds = lastQueuedIds.filter((id) => !curIds.has(id));
+          if (drainedIds.length > 0) {
             dispatch({
-              type: 'designer/patchProposed',
-              callId,
-              projectId: event.projectId,
-              patch: translated,
+              type: 'designer/queueDrained',
+              drainedIds,
+              projectId: snap.turn.projectId,
+              entityId: snap.turn.targetEntityId,
+              pinId: snap.turn.pinId,
+              text: snap.turnData.activeText,
+              attachments: [...snap.turnData.activeAttachments],
             });
           }
         }
-        const reply: NoteReply = {
-          id: `reply-${callId}`,
-          author: 'designer',
-          text: res.reply || 'Updated design parameters.',
-          at: new Date().toISOString(),
-          ...(res.quickReplies && res.quickReplies.length > 0 ? { quickReplies: res.quickReplies } : {}),
-          ...(res.agentSteps && res.agentSteps.length > 0 ? { agentSteps: res.agentSteps } : {}),
-        };
+      } else if (ev.type === 'executeTurn.fail') {
         dispatch({
-          type: 'designer/turnFinished',
-          callId,
-          noteId,
-          reply,
+          type: 'designer/turnFailed',
+          callId: lastRunningCallId,
+          said: ev.said,
         });
-        if (activeCallId === callId) activeCallId = null;
-        return;
       }
 
-      throw new Error('No session LLM backend connected.');
-    } catch (err) {
-      if (cancelledCallIds.has(callId)) return;
-      dispatch({
-        type: 'designer/turnFailed',
-        callId,
-        said: err instanceof Error ? err.message : 'Designer request failed.',
-      });
-    } finally {
-      if (activeCallId === callId) activeCallId = null;
-    }
-  }
+      lastQueuedIds = snap.turnData.queuedMessages.map((m) => m.id);
+    },
+  });
 
-  function shouldRunBuiltInTurn(text: string, pinId: string | null, noteOnly = false): boolean {
-    if (noteOnly) return false;
-    const st = getState();
-    const hasExternalAgent = st.session.collaborators.some((c) => c.kind === 'agent');
-    void pinId;
-    return shouldBuiltInDesignerHandle(st.designer.responderMode, hasExternalAgent, text);
-  }
+  const hasLiveAgent = () =>
+    getState().session.collaborators.some((c) => c.kind === 'agent');
 
   return {
     handleEvent(event) {
       if (event.type === 'ui/appOpened') {
-        void fetchStatus();
+        ctx.in.appOpened();
+        return;
+      }
+      if (event.type === 'ui/swarmSettingsUpdated') {
+        ctx.in.runSettingsChanged({ runSettings: getState().designer.runSettings });
+        return;
+      }
+      if (event.type === 'ui/responderModeSelected') {
+        ctx.in.responderModeChanged({ mode: event.mode });
+        return;
+      }
+      if (event.type === 'ui/messageQueued') {
+        ctx.in.messageQueued({
+          id: event.id,
+          projectId: event.projectId,
+          entityId: event.entityId,
+          pinId: event.pinId,
+          text: event.text,
+          attachments: event.attachments ?? [],
+          queuedAt: event.at,
+        });
+        return;
+      }
+      if (event.type === 'ui/queuedMessageRemoved') {
+        ctx.in.queuedMessageRemoved({ id: event.id });
         return;
       }
       if (event.type === 'ui/turnCancelled') {
-        if (activeCallId) {
-          cancelledCallIds.add(activeCallId);
-          activeCallId = null;
-        }
-        void deps.sessionCancel?.().catch((err) => {
-          console.warn('[designerEngine] cancelDesignerTurn failed:', err);
-        });
+        ctx.in.turnCancelled();
         return;
       }
       if (event.type === 'ui/swarmWorkerCancelled') {
-        void deps.sessionCancelWorker?.(event.runId, event.workerId).catch((err) => {
-          console.warn('[designerEngine] cancelShotgunWorker failed:', err);
-        });
+        ctx.in.swarmWorkerCancelled({ runId: event.runId, workerId: event.workerId });
         return;
       }
       if (event.type === 'ui/queuedMessageSteered') {
-        // If a built-in turn is actively running, steer it cleanly at the next step boundary!
-        if (activeCallId && deps.sessionSteer) {
-          void deps.sessionSteer(event.text, event.pinId ?? 'main').catch((err) => {
-            console.warn('[designerEngine] steerDesignerTurn failed:', err);
-          });
-          return;
-        }
-        // If no built-in turn is active and responder routes to external agent, steer via Room/server.
-        const st = getState();
-        const hasLiveAgent = st.session.collaborators.some((c) => c.kind === 'agent');
-        if (!shouldBuiltInDesignerHandle(st.designer.responderMode, hasLiveAgent, event.text)) {
-          void deps.sessionSteer?.(event.text, event.pinId ?? 'main').catch((err) => {
-            console.warn('[designerEngine] steerDesignerTurn failed:', err);
-          });
-          return;
-        }
-        // Otherwise run immediately as an active turn (cancelling any stale in-flight HTTP call if present).
-        if (activeCallId) {
-          cancelledCallIds.add(activeCallId);
-          activeCallId = null;
-          void deps.sessionCancel?.().catch((err) => {
-            console.warn('[designerEngine] cancelDesignerTurn failed:', err);
-          });
-        }
-        if (shouldRunBuiltInTurn(event.text, event.pinId)) {
-          void runTurn({
-            id: event.id,
-            at: event.at,
-            projectId: event.projectId,
-            entityId: event.entityId,
-            pinId: event.pinId,
-            text: event.text,
-            attachments: event.attachments,
-          });
-        }
-        return;
-      }
-      if (event.type === 'designer/turnFinished' || event.type === 'designer/turnFailed') {
-        queueMicrotask(() => drainQueueIfIdle());
-        return;
-      }
-      if (event.type === 'designer/queueDrained') {
-        if (shouldRunBuiltInTurn(event.text, event.pinId)) {
-          void runTurn({
-            id: event.id,
-            at: event.at,
-            projectId: event.projectId,
-            entityId: event.entityId,
-            pinId: event.pinId,
-            text: event.text,
-            attachments: event.attachments,
-          });
-        }
+        ctx.in.queuedMessageSteered({
+          callId: event.id,
+          at: event.at,
+          id: event.id,
+          projectId: event.projectId,
+          entityId: event.entityId,
+          pinId: event.pinId,
+          text: event.text,
+          attachments: event.attachments ?? [],
+          hasLiveAgent: hasLiveAgent(),
+        });
         return;
       }
       if (event.type === 'ui/pinSubmitted') {
-        const pinId = `pin-${event.id}`;
-        if (!shouldRunBuiltInTurn(event.text, pinId, Boolean(event.isRule))) {
-          return;
-        }
-        void runTurn({
-          id: event.id,
+        ctx.in.turnRequested({
+          callId: event.id,
           at: event.at,
           projectId: event.projectId,
           entityId: event.entityId,
-          pinId,
+          pinId: `pin-${event.id}`,
           text: event.text,
           anchor: event.anchor ?? null,
           attachments: [],
+          hasLiveAgent: hasLiveAgent(),
+          noteOnly: Boolean(event.isRule),
         });
         return;
       }
       if (event.type === 'ui/messageSubmitted') {
-        if (!shouldRunBuiltInTurn(event.text, event.pinId)) {
-          return;
-        }
-        void runTurn(event);
+        ctx.in.turnRequested({
+          callId: event.id,
+          at: event.at,
+          projectId: event.projectId,
+          entityId: event.entityId,
+          pinId: event.pinId,
+          text: event.text,
+          anchor: null,
+          attachments: event.attachments ?? [],
+          hasLiveAgent: hasLiveAgent(),
+          noteOnly: false,
+        });
       }
+    },
+    dispose() {
+      ctx.dispose();
     },
   };
 };

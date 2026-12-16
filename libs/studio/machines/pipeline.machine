@@ -1,0 +1,133 @@
+// Pipeline domain `.machine`: owns Doodle -> Study -> Layers -> Canvas stage navigation,
+// per-layer render mode overrides, initial provider/playbook bootstrap (`leading`),
+// Living Studio Playbook CRUD (`latest`), and Stage 2 layer re-choreography (`leading`).
+
+context pipeline (layer: domain, reaches: [pipelineHost]) {
+  struct PipelineView {
+    activeStage: "doodle" | "study" | "layers" | "canvas",
+    providerStatus: LayerProviderStatus?,
+    playbookEntries: PlaybookEntry[],
+    layerModesByKey: Map<string, Map<string, string>>,
+    reloadNonce: u64,
+    savingLayerId: string?,
+    rechoreographing: bool,
+  }
+
+  in appOpened(enabled: bool)
+  in stageSelected(stage: "doodle" | "study" | "layers" | "canvas")
+  in resetToCanvas
+  in layerRenderModeChanged(projectId: string, branchId: string, layerId: string, mode: string)
+  in playbookLayerSaved(projectTitle: string, layerId: string, entry: PlaybookEntry)
+  in rechoreographRequested(cacheKey: string, label: string)
+
+  machine navigation {
+    data {
+      activeStage: "doodle" | "study" | "layers" | "canvas" = "canvas"
+      layerModesByKey: Map<string, Map<string, string>> = {}
+    }
+
+    states initial ready {
+      ready {
+        on stageSelected
+        on resetToCanvas
+        on layerRenderModeChanged
+      }
+    }
+
+    property "resetToCanvas restores activeStage to canvas"
+  }
+
+  machine bootstrap {
+    data {
+      providerStatus: LayerProviderStatus? = null
+      initialEntries: PlaybookEntry[] = []
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on appOpened -> loading | loaded
+      }
+
+      loading {
+        after 15s -> loaded
+        on loadInitial.ok -> loaded
+        on loadInitial.fail -> loaded
+      }
+
+      loaded {
+        on appOpened -> stay
+      }
+    }
+
+    property "bootstrap never reverts from loaded back to loading"
+  }
+
+  machine playbookSave {
+    data {
+      pendingProjectTitle: string = ""
+      pendingLayerId: string = ""
+      pendingEntry: PlaybookEntry? = null
+      lastEntries: PlaybookEntry[]? = null
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on playbookLayerSaved -> saving
+      }
+
+      saving(layerId: string = "") {
+        after 15s -> idle
+        on playbookLayerSaved -> saving
+        on savePlaybook.ok -> idle
+        on savePlaybook.fail -> idle
+      }
+    }
+
+    property "saving always tracks a layerId and clears on completion"
+  }
+
+  machine rechoreograph {
+    data {
+      pendingCacheKey: string = ""
+      pendingLabel: string = ""
+      completedCount: u64 = 0
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on rechoreographRequested -> running
+      }
+
+      running {
+        after 60s -> idle
+        on runRechoreograph.ok -> idle
+        on runRechoreograph.fail -> idle
+      }
+    }
+
+    property "completedCount only increments on runRechoreograph.ok"
+  }
+
+  effect loadInitial (in: bootstrap.loading, concurrency: leading, uses: [pipelineHost]) {
+    on enter bootstrap.loading
+    ok (status: LayerProviderStatus?, entries: PlaybookEntry[]?)
+    fail (said: string)
+  }
+
+  effect savePlaybook (in: playbookSave.saving, concurrency: latest, uses: [pipelineHost]) {
+    on enter playbookSave.saving
+    ok (entries: PlaybookEntry[])
+    fail (said: string)
+  }
+
+  effect runRechoreograph (in: rechoreograph.running, concurrency: leading, uses: [pipelineHost]) {
+    on enter rechoreograph.running
+    ok ()
+    fail (said: string)
+  }
+
+  pub view ui: PipelineView reads navigation, bootstrap, playbookSave, rechoreograph
+}

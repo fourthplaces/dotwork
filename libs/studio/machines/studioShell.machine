@@ -1,0 +1,320 @@
+// Studio Shell `.machine`: owns workspace screen/panels/modals/theme/density/preview,
+// `latest`-fenced AI Standards GET/POST sync, DOM `data-pc-variant` appearance resource,
+// clipboard copy effect, and debounced `/api/*` store hydration & persistence.
+
+context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [workspaceHost]) {
+  struct StudioNotice {
+    kind: "info" | "error",
+    text: string,
+  }
+
+  struct StudioShellView {
+    screen: "home" | "workspace",
+    openProjectId: string?,
+    leftPanelOpen: bool,
+    rightPanelOpen: bool,
+    leftPanelWidth: f64,
+    rightPanelWidth: f64,
+    viewportWidth: f64,
+    rightPanelTab: "design" | "properties" | "chat",
+    designPopover: DesignPopoverId?,
+    previewMode: bool,
+    previewViewport: "fill" | "16:9" | "desktop" | "mobile",
+    studioTheme: "dark" | "light" | "atelier",
+    studioDensity: "default" | "compact",
+    aiStandardsConfig: WorkspaceAiStandardsConfig?,
+    aiStandardsToml: string?,
+    aiStandardsSaving: bool,
+    aiStandardsSynced: bool,
+    hydrated: bool,
+    notice: StudioNotice?,
+  }
+
+  in appOpened(
+    storeEnabled: bool,
+    projectId: string?,
+    projects: ProjectSummary[],
+    now: string,
+  )
+  in projectOpened(projectId: string, now: string)
+  in homePressed(now: string)
+  in appearanceHydrated(theme: "dark" | "light" | "atelier", density: "default" | "compact")
+  in themeSelected(theme: "dark" | "light" | "atelier")
+  in densitySelected(density: "default" | "compact")
+  in docVariantsUpdated(variants: string[])
+  in previewToggled(active: bool?)
+  in previewExited
+  in previewViewportChanged(viewport: "fill" | "16:9" | "desktop" | "mobile")
+  in rightTabSelected(tab: "design" | "properties" | "chat")
+  in designPopoverToggled(popover: DesignPopoverId?)
+  in designPopoverClosed
+  in panelToggled(side: "left" | "right")
+  in panelResized(side: "left" | "right", width: f64)
+  in panelsAllToggled
+  in canvasResized(width: f64)
+  in quickFindOpened(initialQuery: string)
+  in quickFindClosed
+  in aiStandardsChanged(standards: WorkspaceAiStandardsConfig)
+  in aiStandardsRefreshRequested
+  in textCopied(text: string)
+  in studioStateDirtied(
+    overrides: Map<string, ProjectOverrides>,
+    customProjects: ProjectSummary[],
+    renderBoards: Map<string, PersistedBoardSnapshot>,
+  )
+  in notesPersistRequested(callId: string, notes: NoteItem[])
+  in doodleSaveRequested(callId: string, projectId: string?, title: string, dataUrl: string)
+  in escalationSaveRequested(
+    callId: string,
+    projectId: string,
+    projectTitle: string,
+    entityId: string?,
+    title: string,
+    userRequest: string,
+    whyBlocked: string,
+  )
+  in noticeShown(kind: "info" | "error", text: string)
+  in noticeCleared
+
+  machine shell {
+    data {
+      openProjectId: string? = null
+      leftPanelOpen: bool = true
+      rightPanelOpen: bool = true
+      leftPanelWidth: f64 = 280
+      rightPanelWidth: f64 = 280
+      viewportWidth: f64 = 1280
+      rightPanelTab: "design" | "properties" | "chat" = "design"
+      designPopover: DesignPopoverId? = null
+      previewViewport: "fill" | "16:9" | "desktop" | "mobile" = "fill"
+      studioTheme: "dark" | "light" | "atelier" = "dark"
+      studioDensity: "default" | "compact" = "default"
+      docVariants: string[] = []
+      quickFindOpen: bool = false
+      notice: StudioNotice? = null
+      now: string? = null
+    }
+
+    on appearanceSync.hydrated
+    on copyText.ok
+    on copyText.fail
+    on persistNotes.ok
+    on persistNotes.fail
+    on saveDoodle.ok
+    on saveDoodle.fail
+    on saveEscalation.ok
+    on saveEscalation.fail
+
+    states initial home {
+      home {
+        on appOpened -> workspace | stay
+        on projectOpened -> workspace
+        on appearanceHydrated
+        on themeSelected
+        on densitySelected
+        on docVariantsUpdated
+        on previewViewportChanged
+        on rightTabSelected
+        on designPopoverToggled
+        on designPopoverClosed
+        on panelToggled
+        on panelResized
+        on panelsAllToggled
+        on canvasResized
+        on quickFindOpened
+        on quickFindClosed
+        on noticeShown
+        on noticeCleared
+      }
+
+      workspace {
+        on appOpened -> workspace | home
+        on projectOpened -> stay
+        on homePressed -> home
+        on appearanceHydrated
+        on themeSelected
+        on densitySelected
+        on docVariantsUpdated
+        on previewViewportChanged
+        on rightTabSelected
+        on designPopoverToggled
+        on designPopoverClosed
+        on panelToggled
+        on panelResized
+        on panelsAllToggled
+        on canvasResized
+        on quickFindOpened
+        on quickFindClosed
+        on noticeShown
+        on noticeCleared
+      }
+    }
+
+    property "home screen always clears designPopover"
+  }
+
+  machine preview {
+    data {
+      savedLeft: bool = true
+      savedRight: bool = true
+    }
+
+    states initial editing {
+      editing {
+        on previewToggled -> previewing | stay
+      }
+
+      previewing {
+        on previewToggled -> editing | stay
+        on previewExited -> editing
+        on homePressed -> editing
+      }
+    }
+
+    property "previewExited always returns preview to editing"
+  }
+
+  machine aiStandards {
+    data {
+      config: WorkspaceAiStandardsConfig? = null
+      tomlSnippet: string? = null
+      syncedToDisk: bool = false
+      pendingSave: WorkspaceAiStandardsConfig? = null
+    }
+
+    states initial idle {
+      idle {
+        on aiStandardsRefreshRequested -> loading
+        on quickFindOpened -> loading
+        on aiStandardsChanged -> saving
+      }
+
+      loading {
+        after 15s -> idle
+        on aiStandardsRefreshRequested -> loading
+        on quickFindOpened -> loading
+        on aiStandardsChanged -> saving
+        on fetchStandards.ok -> idle
+        on fetchStandards.fail -> idle
+      }
+
+      saving {
+        after 15s -> idle
+        on aiStandardsChanged -> saving
+        on saveStandards.ok -> idle
+        on saveStandards.fail -> idle
+      }
+    }
+
+    property "aiStandardsSaving is true iff aiStandards is in saving state"
+  }
+
+  machine persistence {
+    data {
+      pendingOverrides: Map<string, ProjectOverrides>? = null
+      pendingCustomProjects: ProjectSummary[]? = null
+      pendingRenderBoards: Map<string, PersistedBoardSnapshot>? = null
+      lastHydratedOverrides: Map<string, ProjectOverrides> = {}
+      lastHydratedCustomProjects: ProjectSummary[] = []
+      lastHydratedRenderBoards: Map<string, PersistedBoardSnapshot> = {}
+      lastErrorCallId: string? = null
+      lastErrorText: string? = null
+    }
+
+    states initial unhydrated {
+      unhydrated {
+        on appOpened -> hydrating | ready
+      }
+
+      hydrating {
+        after 15s -> ready
+        on hydrateStore.ok -> ready
+        on hydrateStore.fail -> ready
+      }
+
+      ready {
+        initial clean
+
+        clean {
+          on studioStateDirtied -> dirty
+        }
+
+        dirty {
+          after 220ms -> flushing
+          on studioStateDirtied -> dirty
+        }
+
+        flushing {
+          after 15s -> clean
+          on studioStateDirtied -> dirty
+          on flushStudioState.ok -> clean
+          on flushStudioState.fail -> clean
+        }
+      }
+    }
+
+    property "persistence never enters dirty or flushing while unhydrated"
+  }
+
+  effect fetchStandards (in: aiStandards.loading, concurrency: latest, uses: [workspaceHost]) {
+    on enter aiStandards.loading
+    ok (standards: WorkspaceAiStandardsConfig?, tomlSnippet: string?, syncedToDisk: bool)
+    fail ()
+  }
+
+  effect saveStandards (in: aiStandards.saving, concurrency: latest, uses: [workspaceHost]) {
+    on enter aiStandards.saving
+    ok (tomlSnippet: string?, syncedToDisk: bool)
+    fail ()
+  }
+
+  effect hydrateStore (in: persistence.hydrating, concurrency: leading, uses: [workspaceHost]) {
+    on enter persistence.hydrating
+    ok (
+      overridesByProject: Map<string, ProjectOverrides>,
+      customProjects: ProjectSummary[],
+      renderBoardsByProject: Map<string, PersistedBoardSnapshot>,
+      notes: NoteItem[]?,
+      sources: SourceItem[]?,
+      escalations: EscalationItem[]?,
+    )
+    fail (said: string)
+  }
+
+  effect flushStudioState (in: persistence.ready.flushing, concurrency: latest, uses: [workspaceHost]) {
+    on enter persistence.ready.flushing
+    ok ()
+    fail (said: string)
+  }
+
+  effect persistNotes (concurrency: latest, uses: [workspaceHost]) {
+    on notesPersistRequested
+    ok (callId: string)
+    fail (callId: string, said: string)
+  }
+
+  effect saveDoodle (concurrency: queue_by callId, uses: [workspaceHost]) {
+    on doodleSaveRequested
+    ok (callId: string, source: SourceItem)
+    fail (callId: string, said: string)
+  }
+
+  effect saveEscalation (concurrency: queue_by callId, uses: [workspaceHost]) {
+    on escalationSaveRequested
+    ok (callId: string, escalation: EscalationItem)
+    fail (callId: string, said: string)
+  }
+
+  effect copyText (concurrency: latest, uses: [workspaceHost]) {
+    on textCopied
+    ok ()
+    fail ()
+  }
+
+  resource appearanceSync (each: view.appearanceKeys, uses: [workspaceHost]) {
+    emits hydrated(theme: "dark" | "light" | "atelier", density: "default" | "compact")
+  }
+
+  view appearanceKeys: string[] reads shell
+  pub view ui: StudioShellView reads shell, preview, aiStandards, persistence
+}

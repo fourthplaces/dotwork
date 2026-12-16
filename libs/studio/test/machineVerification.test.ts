@@ -13,6 +13,21 @@ import {
 } from '../src/machines/contexts/historyReel.gen.ts';
 import { historyReelIo } from '../src/machines/contexts/historyReel.io.ts';
 import { historyReelPure } from '../src/machines/contexts/historyReel.pure.ts';
+import { CatalogSpec } from '../src/machines/contexts/catalog.gen.ts';
+import { catalogPure } from '../src/machines/contexts/catalog.pure.ts';
+import { PipelineSpec } from '../src/machines/contexts/pipeline.gen.ts';
+import { pipelinePure } from '../src/machines/contexts/pipeline.pure.ts';
+import { StudioShellSpec } from '../src/machines/contexts/studioShell.gen.ts';
+import { studioShellPure, type WorkspaceKernel } from '../src/machines/contexts/studioShell.pure.ts';
+import { DesignerSpec } from '../src/machines/contexts/designer.gen.ts';
+import { designerPure, type DesignerKernel } from '../src/machines/contexts/designer.pure.ts';
+import {
+  formatWorkspaceStandardsToml,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+} from '../src/domains/workspace/state.ts';
+import { shouldBuiltInDesignerHandle } from '../src/domains/designer/state.ts';
+import { coalesceNextQueuedBatch } from '../src/domains/designer/queue.ts';
 import { autoVerifyContext, createFakeClock } from '../src/machines/runtime.ts';
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
@@ -326,6 +341,98 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       reelReport.propertyMutationCatches[
         'inactive clears tape and prepared, playing implies timeline has beats, and playheadIndex stays bounded'
       ] >= 1,
+    );
+  });
+
+  it('passes non-vacuous autoVerifyContext chaos fuzzing with strict requiredStates + pure kernels on Wave 3a contexts (catalog, pipeline, studioShell, designer)', async () => {
+    const catalogReport = await autoVerifyContext(CatalogSpec, catalogPure, {
+      steps: 1500,
+      seed: 301,
+      requiredStates: [
+        'bookLoad.idle',
+        'bookLoad.loading',
+        'bookLoad.ready',
+        'bookLoad.failed',
+        'thumbnails.paused',
+        'thumbnails.active',
+      ],
+    });
+    assert.ok(
+      catalogReport.propertyMutationCatches[
+        'loading always tracks non-empty projectId and requestKey'
+      ] >= 1,
+    );
+
+    const pipelineReport = await autoVerifyContext(PipelineSpec, pipelinePure, {
+      steps: 1500,
+      seed: 302,
+      requiredStates: [
+        'navigation.ready',
+        'bootstrap.idle',
+        'bootstrap.loading',
+        'bootstrap.loaded',
+        'playbookSave.idle',
+        'playbookSave.saving',
+        'rechoreograph.idle',
+        'rechoreograph.running',
+      ],
+    });
+    assert.ok(
+      pipelineReport.propertyMutationCatches[
+        'completedCount only increments on runRechoreograph.ok'
+      ] >= 1,
+    );
+
+    const workspaceKernel: WorkspaceKernel = {
+      formatStandardsToml: formatWorkspaceStandardsToml,
+      minSidebarWidth: MIN_SIDEBAR_WIDTH,
+      maxSidebarWidth: MAX_SIDEBAR_WIDTH,
+    };
+    const shellReport = await autoVerifyContext(StudioShellSpec, studioShellPure, {
+      steps: 2500,
+      seed: 303,
+      kernels: { workspaceKernel },
+      requiredStates: [
+        'shell.home',
+        'shell.workspace',
+        'preview.editing',
+        'preview.previewing',
+        'aiStandards.idle',
+        'aiStandards.loading',
+        'aiStandards.saving',
+        'persistence.unhydrated',
+        'persistence.hydrating',
+        'persistence.ready.clean',
+        'persistence.ready.dirty',
+        'persistence.ready.flushing',
+      ],
+    });
+    assert.ok(
+      shellReport.propertyMutationCatches[
+        'persistence never enters dirty or flushing while unhydrated'
+      ] >= 1,
+    );
+
+    const designerKernel: DesignerKernel = {
+      shouldBuiltInHandle: shouldBuiltInDesignerHandle,
+      coalesceNextBatch: (queue, activeProjectId) =>
+        coalesceNextQueuedBatch([...queue], activeProjectId),
+    };
+    const designerReport = await autoVerifyContext(DesignerSpec, designerPure, {
+      steps: 2500,
+      seed: 304,
+      kernels: { designerKernel },
+      requiredStates: [
+        'status.unknown',
+        'status.loading',
+        'status.loaded',
+        'turn.idle',
+        'turn.capturingFrames',
+        'turn.running',
+      ],
+    });
+    assert.ok(
+      designerReport.propertyMutationCatches['turnCancelled always returns turn to idle'] >= 1,
     );
   });
 });

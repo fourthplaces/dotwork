@@ -1,20 +1,29 @@
-// Workspace side-effect engine.
-// Owns ALL host-environment side effects for the `workspace` domain:
-// 1. Single authoritative writer of `document.documentElement`'s `data-pc-variant` attribute
-//    (composing `workspace.studioTheme`, `workspace.studioDensity`, and optional self-host HMR
-//    `stage.activeDocVariants` so they never clobber each other).
-// 2. Bidirectional HTTP sync for AI Standards (`/api/dotwork/sessions/{id}/standards` or
-//    `/api/dotwork/standards` -> `dotwork.toml`), with sequence cancellation against stale responses.
-// 3. Clipboard copy (`navigator.clipboard.writeText`) on `ui/textCopied`.
+// Workspace side-effect engine — thin `.machine` bridge backed 100% by `studioShell.machine`:
+// 1. Keyed `appearanceSync` resource owns `document.documentElement`'s `data-pc-variant` attribute
+//    (zero redundant DOM writes on 120Hz events, deterministic HMR cleanup on dispose).
+// 2. `latest`-fenced `aiStandards` machine (`idle | loading | saving`) eliminates manual `loadSeq`/`saveSeq`.
+// 3. Declared `copyText` effect owns clipboard writes (`ui/textCopied`).
 
 import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
-import type {
-  StudioDensity,
-  StudioTheme,
-  WorkspaceAiStandardsConfig,
+import {
+  formatWorkspaceStandardsToml,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  type StudioDensity,
+  type StudioTheme,
+  type WorkspaceAiStandardsConfig,
 } from './state.ts';
+import { createStudioShellContext } from '../../machines/contexts/studioShell.gen.ts';
+import {
+  studioShellIo,
+  type StudioShellHostPort,
+} from '../../machines/contexts/studioShell.io.ts';
+import {
+  studioShellPure,
+  type WorkspaceKernel,
+} from '../../machines/contexts/studioShell.pure.ts';
 
 export type WorkspaceEngineDeps = {
   enableSelfHostHmr?: boolean;
@@ -27,7 +36,6 @@ export type WorkspaceEngineDeps = {
 };
 
 const APPEARANCE_TOKENS = new Set(['light', 'atelier', 'compact']);
-const EMPTY_DOC_VARIANTS: readonly string[] = [];
 
 function resolveDefaultStandardsEndpoint(): string | null {
   if (typeof window === 'undefined' || !window.location) return null;
@@ -81,24 +89,23 @@ function buildAppearanceAttr(
   return out.join(' ');
 }
 
+const workspaceKernel: WorkspaceKernel = {
+  formatStandardsToml: formatWorkspaceStandardsToml,
+  minSidebarWidth: MIN_SIDEBAR_WIDTH,
+  maxSidebarWidth: MAX_SIDEBAR_WIDTH,
+};
+
 export const workspaceEngine: EngineCreator<DotworkState, DotworkEvent, WorkspaceEngineDeps> = (
   { dispatch, getState },
   deps,
 ) => {
-  let disposed = false;
-  let loadSeq = 0;
-  let saveSeq = 0;
-  let lastTheme: StudioTheme | null = null;
-  let lastDensity: StudioDensity | null = null;
-  let lastDocVariants: readonly string[] | null = null;
-  let lastQuickFindOpen = getState().modals.quickFind;
-
   const enableSelfHostHmr = Boolean(deps.enableSelfHostHmr);
-  const doFetch = deps.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  const doFetch =
+    deps.fetchImpl ??
+    (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
   const standardsEndpoint =
     deps.standardsEndpoint !== undefined ? deps.standardsEndpoint : resolveDefaultStandardsEndpoint();
 
-  // Capture any host-supplied non-appearance tokens on `<html>` once so we never clobber them.
   const preservedExternalTokens: string[] =
     typeof document !== 'undefined' && document.documentElement
       ? (document.documentElement.getAttribute('data-pc-variant') ?? '')
@@ -106,35 +113,43 @@ export const workspaceEngine: EngineCreator<DotworkState, DotworkEvent, Workspac
           .filter((t) => Boolean(t) && !APPEARANCE_TOKENS.has(t))
       : [];
 
-  // Hydrate initial theme/density once from `<html data-pc-variant="...">` if the host page
-  // pre-configured one (e.g. `dotwork board --theme light`), keeping React components 100% pure.
   const domInitial = readInitialDomAppearance();
   const initialState = getState();
-  if (
-    domInitial.theme !== initialState.workspace.studioTheme ||
+  const seedTheme =
+    domInitial.theme !== initialState.workspace.studioTheme
+      ? domInitial.theme
+      : initialState.workspace.studioTheme;
+  const seedDensity =
     domInitial.density !== initialState.workspace.studioDensity
+      ? domInitial.density
+      : initialState.workspace.studioDensity;
+
+  if (
+    seedTheme !== initialState.workspace.studioTheme ||
+    seedDensity !== initialState.workspace.studioDensity
   ) {
     dispatch({
       type: 'workspace/appearanceHydrated',
-      theme: domInitial.theme,
-      density: domInitial.density,
+      theme: seedTheme,
+      density: seedDensity,
     });
   }
 
-  const syncDocumentAppearance = (state: DotworkState) => {
+  let latestTheme: StudioTheme = seedTheme;
+  let latestDensity: StudioDensity = seedDensity;
+
+  const writeDomAppearance = (
+    theme: StudioTheme,
+    density: StudioDensity,
+    docVariants: readonly string[],
+    includeHmr: boolean,
+  ) => {
     if (typeof document === 'undefined' || !document.documentElement) return;
-    const theme = state.workspace.studioTheme;
-    const density = state.workspace.studioDensity;
-    const docVariants = enableSelfHostHmr ? state.stage.activeDocVariants : EMPTY_DOC_VARIANTS;
-    if (theme === lastTheme && density === lastDensity && docVariants === lastDocVariants) return;
-    lastTheme = theme;
-    lastDensity = density;
-    lastDocVariants = docVariants;
     const attr = buildAppearanceAttr(
       theme,
       density,
       docVariants,
-      enableSelfHostHmr,
+      includeHmr,
       preservedExternalTokens,
     );
     if (attr) {
@@ -144,103 +159,163 @@ export const workspaceEngine: EngineCreator<DotworkState, DotworkEvent, Workspac
     }
   };
 
-  const fetchStandards = () => {
-    if (!standardsEndpoint || !doFetch || disposed) return;
-    const seq = ++loadSeq;
-    void doFetch(standardsEndpoint)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { ok?: boolean; standards?: WorkspaceAiStandardsConfig; tomlSnippet?: string } | null) => {
-        if (disposed || seq !== loadSeq || !data?.ok || !data.standards) return;
+  const workspaceHost: StudioShellHostPort = {
+    async fetchStandards(signal) {
+      if (!standardsEndpoint || !doFetch) return null;
+      const res = await doFetch(standardsEndpoint, { signal });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        standards?: WorkspaceAiStandardsConfig;
+        tomlSnippet?: string;
+      } | null;
+      if (!data?.ok || !data.standards) return null;
+      return {
+        standards: data.standards,
+        tomlSnippet: typeof data.tomlSnippet === 'string' ? data.tomlSnippet : null,
+        syncedToDisk: true,
+      };
+    },
+    async saveStandards(standards, signal) {
+      if (!standardsEndpoint || !doFetch) {
+        return { ok: false, tomlSnippet: null, syncedToDisk: false };
+      }
+      const res = await doFetch(standardsEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(standards),
+        signal,
+      });
+      if (!res.ok) return { ok: false, tomlSnippet: null, syncedToDisk: false };
+      const data = (await res.json()) as { ok?: boolean; tomlSnippet?: string } | null;
+      if (!data?.ok) return { ok: false, tomlSnippet: null, syncedToDisk: false };
+      return {
+        ok: true,
+        tomlSnippet: typeof data.tomlSnippet === 'string' ? data.tomlSnippet : null,
+        syncedToDisk: true,
+      };
+    },
+    async hydrateStore() {
+      return {
+        overridesByProject: {},
+        customProjects: [],
+        renderBoardsByProject: {},
+        notes: null,
+        sources: null,
+        escalations: null,
+      };
+    },
+    async flushStudioState() {},
+    async persistNotes() {},
+    async saveDoodle() {
+      throw new Error('Store persistence handled by storeEngine');
+    },
+    async saveEscalation() {
+      throw new Error('Store persistence handled by storeEngine');
+    },
+    async copyText(text) {
+      if (deps.writeClipboardText) {
+        await deps.writeClipboardText(text);
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+    },
+    syncAppearance(key) {
+      const [themeRaw, densityRaw, variantsRaw] = key.split('|');
+      const theme = (themeRaw || 'dark') as StudioTheme;
+      const density = (densityRaw || 'default') as StudioDensity;
+      const variants = variantsRaw ? variantsRaw.split(',').filter(Boolean) : [];
+      latestTheme = theme;
+      latestDensity = density;
+      writeDomAppearance(theme, density, variants, enableSelfHostHmr);
+      return () => {};
+    },
+  };
+
+  let prevAiState = 'idle';
+  const ctx = createStudioShellContext({
+    pure: studioShellPure,
+    kernels: { workspaceKernel },
+    io: studioShellIo,
+    ports: { workspaceHost },
+    initialData: {
+      shell: {
+        studioTheme: seedTheme,
+        studioDensity: seedDensity,
+        docVariants: enableSelfHostHmr ? [...initialState.stage.activeDocVariants] : [],
+        quickFindOpen: initialState.modals.quickFind,
+      },
+    },
+    onEvent(ev, snap) {
+      if (snap.aiStandards.state === 'saving' && prevAiState !== 'saving') {
+        dispatch({ type: 'workspace/aiStandardsSaveStarted' });
+      }
+      prevAiState = snap.aiStandards.state;
+
+      if (ev.type === 'fetchStandards.ok' && ev.standards) {
         dispatch({
           type: 'workspace/aiStandardsLoaded',
-          standards: data.standards,
-          tomlSnippet: typeof data.tomlSnippet === 'string' ? data.tomlSnippet : undefined,
-          syncedToDisk: true,
+          standards: ev.standards,
+          tomlSnippet: ev.tomlSnippet ?? undefined,
+          syncedToDisk: ev.syncedToDisk,
         });
-      })
-      .catch(() => {
-        if (disposed || seq !== loadSeq) return;
+      } else if (ev.type === 'fetchStandards.fail') {
         dispatch({ type: 'workspace/aiStandardsLoadFailed' });
-      });
-  };
-
-  const saveStandards = (standards: WorkspaceAiStandardsConfig) => {
-    // Invalidate any in-flight GET so an older disk read cannot overwrite a newer user edit.
-    loadSeq += 1;
-    if (!standardsEndpoint || !doFetch || disposed) return;
-    const seq = ++saveSeq;
-    dispatch({ type: 'workspace/aiStandardsSaveStarted' });
-    void doFetch(standardsEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(standards),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { ok?: boolean; tomlSnippet?: string } | null) => {
-        if (disposed || seq !== saveSeq) return;
-        if (data?.ok) {
-          dispatch({
-            type: 'workspace/aiStandardsSaved',
-            tomlSnippet: typeof data.tomlSnippet === 'string' ? data.tomlSnippet : undefined,
-            syncedToDisk: true,
-          });
-        } else {
-          dispatch({ type: 'workspace/aiStandardsSaveFailed' });
-        }
-      })
-      .catch(() => {
-        if (disposed || seq !== saveSeq) return;
+      } else if (ev.type === 'saveStandards.ok') {
+        dispatch({
+          type: 'workspace/aiStandardsSaved',
+          tomlSnippet: ev.tomlSnippet ?? undefined,
+          syncedToDisk: ev.syncedToDisk,
+        });
+      } else if (ev.type === 'saveStandards.fail') {
         dispatch({ type: 'workspace/aiStandardsSaveFailed' });
-      });
-  };
+      }
+    },
+  });
 
-  syncDocumentAppearance(getState());
-  fetchStandards();
+  if (standardsEndpoint && doFetch) {
+    ctx.in.aiStandardsRefreshRequested();
+  }
 
   return {
     handleEvent(event, state) {
-      syncDocumentAppearance(state);
-
-      // Refresh AI Standards from disk whenever Quick Find opens (replaces `useAiStandards(quickFindOpen)`).
-      const quickFindOpen = state.modals.quickFind;
-      if (quickFindOpen && !lastQuickFindOpen) {
-        fetchStandards();
+      const snap = ctx.getSnapshot().shellData;
+      if (state.workspace.studioTheme !== snap.studioTheme) {
+        ctx.in.themeSelected({ theme: state.workspace.studioTheme });
       }
-      lastQuickFindOpen = quickFindOpen;
+      if (state.workspace.studioDensity !== snap.studioDensity) {
+        ctx.in.densitySelected({ density: state.workspace.studioDensity });
+      }
+      if (enableSelfHostHmr) {
+        const nextVars = state.stage.activeDocVariants;
+        if (
+          nextVars.length !== snap.docVariants.length ||
+          nextVars.some((v, idx) => snap.docVariants[idx] !== v)
+        ) {
+          ctx.in.docVariantsUpdated({ variants: nextVars });
+        }
+      }
+
+      if (state.modals.quickFind && !snap.quickFindOpen) {
+        if (standardsEndpoint && doFetch) {
+          ctx.in.quickFindOpened({ initialQuery: state.modals.quickFindInitialQuery });
+        }
+      } else if (!state.modals.quickFind && snap.quickFindOpen) {
+        ctx.in.quickFindClosed();
+      }
 
       if (event.type === 'ui/aiStandardsChanged') {
-        saveStandards(event.standards);
-      } else if (event.type === 'ui/textCopied') {
-        if (deps.writeClipboardText) {
-          void Promise.resolve(deps.writeClipboardText(event.text)).catch((err) => {
-            console.warn('[dotwork] clipboard copy failed:', err);
-          });
-        } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(event.text).catch((err) => {
-            console.warn('[dotwork] clipboard copy failed:', err);
-          });
+        if (standardsEndpoint && doFetch) {
+          ctx.in.aiStandardsChanged({ standards: event.standards });
         }
+      } else if (event.type === 'ui/textCopied') {
+        ctx.in.textCopied({ text: event.text });
       }
     },
     dispose() {
-      disposed = true;
-      loadSeq += 1;
-      saveSeq += 1;
-      // On dispose, strip any self-host HMR document variants while preserving Studio theme/density.
-      if (enableSelfHostHmr && typeof document !== 'undefined' && document.documentElement) {
-        const st = getState();
-        const attr = buildAppearanceAttr(
-          st.workspace.studioTheme,
-          st.workspace.studioDensity,
-          [],
-          false,
-          preservedExternalTokens,
-        );
-        if (attr) {
-          document.documentElement.setAttribute('data-pc-variant', attr);
-        } else {
-          document.documentElement.removeAttribute('data-pc-variant');
-        }
+      ctx.dispose();
+      if (enableSelfHostHmr) {
+        writeDomAppearance(latestTheme, latestDensity, [], false);
       }
     },
   };

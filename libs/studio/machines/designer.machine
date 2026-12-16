@@ -1,0 +1,224 @@
+// Designer domain `.machine`: owns LLM status probe, responder routing, queued-message
+// coalescing, 4s frame-capture timeout (`capturingFrames -> running`), abort-fenced turn
+// execution, mid-turn steering, and cooperative cancellation (replaces `cancelledCallIds`,
+// `activeCallId`, manual 4s `setTimeout`, and `queueMicrotask` in `domains/designer/engine.ts`).
+
+context designer (layer: domain, kernels: [designerKernel], reaches: [designerHost]) {
+  struct DesignerTurnView {
+    status: "idle" | "capturingFrames" | "running",
+    callId: string?,
+    projectId: string?,
+    targetEntityId: string?,
+    pinId: string?,
+    phase: "drafting" | "watching" | "refining"?,
+  }
+
+  struct DesignerUiView {
+    ready: bool,
+    provider: string?,
+    model: string?,
+    fastModel: string?,
+    availableModels: DesignerModelOption[],
+    runSettings: ChatRunSettings?,
+    responderMode: "auto" | "built-in" | "external-agent" | "room-only",
+    turn: DesignerTurnView,
+    queuedMessages: QueuedMessage[],
+    escalations: EscalationItem[],
+  }
+
+  in appOpened
+  in turnRequested(
+    callId: string,
+    at: string,
+    projectId: string,
+    entityId: string?,
+    pinId: string?,
+    text: string,
+    anchor: ThreadAnchor?,
+    attachments: QueuedMessageAttachment[],
+    hasLiveAgent: bool,
+    noteOnly: bool,
+  )
+  in messageQueued(
+    id: string,
+    projectId: string,
+    entityId: string?,
+    pinId: string?,
+    text: string,
+    attachments: QueuedMessageAttachment[],
+    queuedAt: string,
+  )
+  in queuedMessageRemoved(id: string)
+  in queuedMessageSteered(
+    callId: string,
+    at: string,
+    id: string,
+    projectId: string,
+    entityId: string?,
+    pinId: string?,
+    text: string,
+    attachments: QueuedMessageAttachment[],
+    hasLiveAgent: bool,
+  )
+  in turnCancelled
+  in swarmWorkerCancelled(runId: string, workerId: string)
+  in runSettingsChanged(runSettings: ChatRunSettings)
+  in responderModeChanged(mode: "auto" | "built-in" | "external-agent" | "room-only")
+  in escalationsLoaded(items: EscalationItem[])
+  in escalationSaved(item: EscalationItem)
+
+  machine status {
+    data {
+      ready: bool = false
+      provider: string? = null
+      model: string? = null
+      fastModel: string? = null
+      availableModels: DesignerModelOption[] = []
+    }
+
+    states initial unknown {
+      unknown {
+        on appOpened -> loading
+      }
+
+      loading {
+        after 10s -> loaded
+        on fetchStatus.ok -> loaded
+        on fetchStatus.fail -> loaded
+      }
+
+      loaded {
+        on appOpened -> stay
+      }
+    }
+
+    property "status never regresses from loaded to unknown"
+  }
+
+  machine turn {
+    data {
+      runSettings: ChatRunSettings? = null
+      responderMode: "auto" | "built-in" | "external-agent" | "room-only" = "auto"
+      queuedMessages: QueuedMessage[] = []
+      escalations: EscalationItem[] = []
+      activeText: string = ""
+      activeAt: string = ""
+      activeAnchor: ThreadAnchor? = null
+      activeAttachments: QueuedMessageAttachment[] = []
+      activeFrames: string[] = []
+      activeProjectIdForDrain: string? = null
+      lastNoteId: string? = null
+      lastReply: NoteReply? = null
+      lastError: string? = null
+    }
+
+    on cancelTurn.ok
+    on cancelTurn.fail
+    on cancelWorker.ok
+    on cancelWorker.fail
+    on steerTurn.ok
+    on steerTurn.fail
+
+    states initial idle {
+      idle {
+        on turnRequested -> capturingFrames | stay
+        on messageQueued
+        on queuedMessageRemoved
+        on queuedMessageSteered -> capturingFrames | stay
+        on runSettingsChanged
+        on responderModeChanged
+        on escalationsLoaded
+        on escalationSaved
+      }
+
+      capturingFrames(
+        callId: string = "",
+        projectId: string = "",
+        targetEntityId: string? = null,
+        pinId: string? = null,
+      ) {
+        after 4s -> running
+        on captureFrames.ok -> running
+        on captureFrames.fail -> running
+        on turnCancelled -> idle
+        on messageQueued
+        on queuedMessageRemoved
+        on queuedMessageSteered -> stay
+        on runSettingsChanged
+        on responderModeChanged
+        on escalationsLoaded
+        on escalationSaved
+      }
+
+      running(
+        callId: string = "",
+        projectId: string = "",
+        targetEntityId: string? = null,
+        pinId: string? = null,
+        phase: "drafting" | "watching" | "refining" = "drafting",
+      ) {
+        after 180s -> idle
+        on executeTurn.phaseChanged
+        on executeTurn.patchProposed
+        on executeTurn.ok -> capturingFrames | idle
+        on executeTurn.fail -> capturingFrames | idle
+        on turnCancelled -> idle
+        on messageQueued
+        on queuedMessageRemoved
+        on queuedMessageSteered -> stay
+        on runSettingsChanged
+        on responderModeChanged
+        on escalationsLoaded
+        on escalationSaved
+      }
+    }
+
+    property "turnCancelled always returns turn to idle"
+    property "active capturingFrames and running always carry non-empty callId"
+  }
+
+  effect fetchStatus (in: status.loading, concurrency: leading, uses: [designerHost]) {
+    on enter status.loading
+    ok (
+      ready: bool,
+      provider: string?,
+      model: string?,
+      fastModel: string?,
+      availableModels: DesignerModelOption[],
+    )
+    fail ()
+  }
+
+  effect captureFrames (in: turn.capturingFrames, concurrency: latest, uses: [designerHost]) {
+    on enter turn.capturingFrames
+    ok (frames: string[])
+    fail ()
+  }
+
+  effect executeTurn (in: turn.running, concurrency: latest, uses: [designerHost]) {
+    on enter turn.running
+    emits phaseChanged(phase: "drafting" | "watching" | "refining") | patchProposed(projectId: string, patch: DesignerPatch)
+    ok (noteId: string, reply: NoteReply)
+    fail (said: string)
+  }
+
+  effect cancelTurn (concurrency: latest, uses: [designerHost]) {
+    on turnCancelled
+    ok ()
+    fail ()
+  }
+
+  effect cancelWorker (concurrency: queue_by workerId, uses: [designerHost]) {
+    on swarmWorkerCancelled
+    ok ()
+    fail ()
+  }
+
+  effect steerTurn (concurrency: latest, uses: [designerHost]) {
+    on queuedMessageSteered
+    ok (steeredActiveTurn: bool)
+    fail ()
+  }
+
+  pub view ui: DesignerUiView reads status, turn
+}

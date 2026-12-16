@@ -1,9 +1,19 @@
-// Store domain engine — single responsibility: persist & hydrate Studio data over /api/*.
-// Dispatches ONLY store/* facts. Every refusal dispatches store/callFailed (Unplug Rule 5).
+// Store domain engine — thin `.machine` bridge backed 100% by `studioShell.machine`'s
+// `persistence` state machine (`unhydrated | hydrating | ready.{clean, dirty (after 220ms), flushing}`).
+// Zero manual `persistTimer`, zero uncancelled timers on dispose.
 
 import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { createStudioShellContext } from '../../machines/contexts/studioShell.gen.ts';
+import {
+  studioShellIo,
+  type StudioShellHostPort,
+} from '../../machines/contexts/studioShell.io.ts';
+import {
+  studioShellPure,
+  type WorkspaceKernel,
+} from '../../machines/contexts/studioShell.pure.ts';
 
 type NoteItem = DotworkState['notes']['items'][number];
 type SourceItem = DotworkState['sources']['items'][number];
@@ -16,6 +26,12 @@ export type StoreEngineDeps = {
   enabled?: boolean;
 };
 
+const storeWorkspaceKernel: WorkspaceKernel = {
+  formatStandardsToml: () => '',
+  minSidebarWidth: 220,
+  maxSidebarWidth: 480,
+};
+
 export const storeEngine: EngineCreator<DotworkState, DotworkEvent, StoreEngineDeps> = (
   { dispatch },
   deps,
@@ -23,7 +39,6 @@ export const storeEngine: EngineCreator<DotworkState, DotworkEvent, StoreEngineD
   const enabled = deps.enabled ?? true;
   const http = deps.fetchFn ?? globalThis.fetch.bind(globalThis);
   const base = deps.apiBase ?? '';
-  let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
   async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
     const res = await http(`${base}${url}`, init);
@@ -39,91 +54,144 @@ export const storeEngine: EngineCreator<DotworkState, DotworkEvent, StoreEngineD
     return (await res.json()) as T;
   }
 
-  async function hydrateAll() {
-    const [studioRes, notesRes, sourcesRes, escRes] = await Promise.allSettled([
-      jsonFetch<{
-        overrides?: DotworkState['stage']['overridesByProject'];
-        customProjects?: DotworkState['workspace']['projects'];
-        renderBoards?: DotworkState['stage']['renderBoardsByProject'];
-      }>('/api/studio-state'),
-      jsonFetch<{ notes?: NoteItem[] }>('/api/notes'),
-      jsonFetch<{ sources?: SourceItem[] }>('/api/sources'),
-      jsonFetch<{ escalations?: EscalationItem[] }>('/api/escalations'),
-    ]);
-
-    if (studioRes.status === 'fulfilled') {
-      dispatch({
-        type: 'store/hydrated',
-        overridesByProject: studioRes.value.overrides ?? {},
-        customProjects: studioRes.value.customProjects ?? [],
-        renderBoardsByProject: studioRes.value.renderBoards ?? {},
+  const workspaceHost: StudioShellHostPort = {
+    async fetchStandards() {
+      return null;
+    },
+    async saveStandards() {
+      return { ok: false, tomlSnippet: null, syncedToDisk: false };
+    },
+    async hydrateStore(signal) {
+      const [studioRes, notesRes, sourcesRes, escRes] = await Promise.allSettled([
+        jsonFetch<{
+          overrides?: DotworkState['stage']['overridesByProject'];
+          customProjects?: DotworkState['workspace']['projects'];
+          renderBoards?: DotworkState['stage']['renderBoardsByProject'];
+        }>('/api/studio-state', { signal }),
+        jsonFetch<{ notes?: NoteItem[] }>('/api/notes', { signal }),
+        jsonFetch<{ sources?: SourceItem[] }>('/api/sources', { signal }),
+        jsonFetch<{ escalations?: EscalationItem[] }>('/api/escalations', { signal }),
+      ]);
+      return {
+        overridesByProject:
+          studioRes.status === 'fulfilled' ? (studioRes.value.overrides ?? {}) : {},
+        customProjects:
+          studioRes.status === 'fulfilled' ? (studioRes.value.customProjects ?? []) : [],
+        renderBoardsByProject:
+          studioRes.status === 'fulfilled' ? (studioRes.value.renderBoards ?? {}) : {},
+        notes: notesRes.status === 'fulfilled' ? (notesRes.value.notes ?? []) : null,
+        sources: sourcesRes.status === 'fulfilled' ? (sourcesRes.value.sources ?? []) : null,
+        escalations: escRes.status === 'fulfilled' ? (escRes.value.escalations ?? []) : null,
+      };
+    },
+    async flushStudioState(payload, signal) {
+      await jsonFetch('/api/studio-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
       });
-    } else {
-      dispatch({
-        type: 'store/hydrated',
-        overridesByProject: {},
-        customProjects: [],
-        renderBoardsByProject: {},
+    },
+    async persistNotes(_callId, notes, signal) {
+      await jsonFetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1, notes }),
+        signal,
       });
-    }
-
-    if (notesRes.status === 'fulfilled') {
-      dispatch({ type: 'store/notesLoaded', items: notesRes.value.notes ?? [] });
-    }
-    if (sourcesRes.status === 'fulfilled') {
-      dispatch({ type: 'store/sourcesLoaded', items: sourcesRes.value.sources ?? [] });
-    }
-    if (escRes.status === 'fulfilled') {
-      dispatch({ type: 'store/escalationsLoaded', items: escRes.value.escalations ?? [] });
-    }
-  }
-
-  function schedulePersistState(state: DotworkState) {
-    if (!state.store.hydrated) return;
-    if (persistTimer) clearTimeout(persistTimer);
-    persistTimer = setTimeout(() => {
-      persistTimer = null;
-      const customProjects = state.workspace.projects.filter((p) => p.isCustom);
-      void jsonFetch('/api/studio-state', {
+    },
+    async saveDoodle(req, signal) {
+      const res = await jsonFetch<{ sources?: SourceItem[] }>('/api/sources', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          overrides: state.stage.overridesByProject,
-          customProjects,
-          renderBoards: state.stage.renderBoardsByProject,
+          projectId: req.projectId,
+          name: req.title,
+          kind: 'doodle',
+          dataUrl: req.dataUrl,
         }),
-      }).catch((err) => {
-        dispatch({
-          type: 'store/callFailed',
-          callId: 'persist-state',
-          said: err instanceof Error ? err.message : 'Could not save studio state.',
-        });
+        signal,
       });
-    }, 220);
-  }
+      const saved = res.sources?.[0];
+      if (!saved) throw new Error('Server returned no source record.');
+      return saved;
+    },
+    async saveEscalation(req, signal) {
+      const res = await jsonFetch<{ escalation?: EscalationItem }>('/api/escalations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: req.projectId,
+          projectTitle: req.projectTitle,
+          entityId: req.entityId,
+          title: req.title,
+          userRequest: req.userRequest,
+          whyBlocked: req.whyBlocked,
+        }),
+        signal,
+      });
+      if (!res.escalation) throw new Error('Server returned no refinement record.');
+      return res.escalation;
+    },
+    async copyText() {},
+    syncAppearance() {
+      return () => {};
+    },
+  };
 
-  function persistNotes(callId: string, notes: NoteItem[]) {
-    void jsonFetch('/api/notes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version: 1, notes }),
-    })
-      .then(() => {
-        dispatch({ type: 'store/notesSaved', callId });
-      })
-      .catch((err) => {
+  const ctx = createStudioShellContext({
+    pure: studioShellPure,
+    kernels: { workspaceKernel: storeWorkspaceKernel },
+    io: studioShellIo,
+    ports: { workspaceHost },
+    onEvent(ev) {
+      if (ev.type === 'hydrateStore.ok') {
         dispatch({
-          type: 'store/callFailed',
-          callId,
-          said: err instanceof Error ? err.message : 'Could not save notes.',
+          type: 'store/hydrated',
+          overridesByProject: { ...ev.overridesByProject },
+          customProjects: [...ev.customProjects],
+          renderBoardsByProject: { ...ev.renderBoardsByProject },
         });
-      });
-  }
+        if (ev.notes) dispatch({ type: 'store/notesLoaded', items: [...ev.notes] });
+        if (ev.sources) dispatch({ type: 'store/sourcesLoaded', items: [...ev.sources] });
+        if (ev.escalations) {
+          dispatch({ type: 'store/escalationsLoaded', items: [...ev.escalations] });
+        }
+      } else if (ev.type === 'hydrateStore.fail') {
+        dispatch({
+          type: 'store/hydrated',
+          overridesByProject: {},
+          customProjects: [],
+          renderBoardsByProject: {},
+        });
+      } else if (ev.type === 'flushStudioState.fail') {
+        dispatch({ type: 'store/callFailed', callId: 'persist-state', said: ev.said });
+      } else if (ev.type === 'persistNotes.ok') {
+        dispatch({ type: 'store/notesSaved', callId: ev.callId });
+      } else if (ev.type === 'persistNotes.fail') {
+        dispatch({ type: 'store/callFailed', callId: ev.callId, said: ev.said });
+      } else if (ev.type === 'saveDoodle.ok') {
+        dispatch({ type: 'store/sourceSaved', callId: ev.callId, source: ev.source });
+      } else if (ev.type === 'saveDoodle.fail') {
+        dispatch({ type: 'store/callFailed', callId: ev.callId, said: ev.said });
+      } else if (ev.type === 'saveEscalation.ok') {
+        dispatch({ type: 'store/escalationSaved', callId: ev.callId, escalation: ev.escalation });
+      } else if (ev.type === 'saveEscalation.fail') {
+        dispatch({ type: 'store/callFailed', callId: ev.callId, said: ev.said });
+      }
+    },
+  });
 
   return {
     handleEvent(event, state, before) {
       if (!enabled) {
         if (event.type === 'ui/appOpened') {
+          ctx.in.appOpened({
+            storeEnabled: false,
+            projectId: event.projectId ?? null,
+            projects: event.projects,
+            now: event.at,
+          });
           dispatch({
             type: 'store/hydrated',
             overridesByProject: {},
@@ -133,8 +201,14 @@ export const storeEngine: EngineCreator<DotworkState, DotworkEvent, StoreEngineD
         }
         return;
       }
+
       if (event.type === 'ui/appOpened') {
-        void hydrateAll();
+        ctx.in.appOpened({
+          storeEnabled: true,
+          projectId: event.projectId ?? null,
+          projects: event.projects,
+          now: event.at,
+        });
         return;
       }
 
@@ -144,81 +218,49 @@ export const storeEngine: EngineCreator<DotworkState, DotworkEvent, StoreEngineD
           state.stage.renderBoardsByProject !== before.stage.renderBoardsByProject ||
           state.workspace.projects !== before.workspace.projects)
       ) {
-        schedulePersistState(state);
+        ctx.in.studioStateDirtied({
+          overrides: state.stage.overridesByProject,
+          customProjects: state.workspace.projects.filter((p) => p.isCustom),
+          renderBoards: state.stage.renderBoardsByProject,
+        });
       }
 
-      // Persist user notes/pins/replies (never persist transient catalog seed previews)
       if (
         event.type === 'ui/pinSubmitted' ||
         event.type === 'ui/messageSubmitted' ||
         event.type === 'designer/turnFinished'
       ) {
-        persistNotes(
-          event.id,
-          state.notes.items.filter((n) => !n.isSeed),
-        );
+        ctx.in.notesPersistRequested({
+          callId: event.id,
+          notes: state.notes.items.filter((n) => !n.isSeed),
+        });
         return;
       }
 
       if (event.type === 'ui/doodleSaved') {
-        void jsonFetch<{ sources?: SourceItem[] }>('/api/sources', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            projectId: event.projectId,
-            name: event.title,
-            kind: 'doodle',
-            dataUrl: event.dataUrl,
-          }),
-        })
-          .then((res) => {
-            const saved = res.sources?.[0];
-            if (!saved) throw new Error('Server returned no source record.');
-            dispatch({ type: 'store/sourceSaved', callId: event.id, source: saved });
-          })
-          .catch((err) => {
-            dispatch({
-              type: 'store/callFailed',
-              callId: event.id,
-              said: err instanceof Error ? err.message : 'Could not save doodle source.',
-            });
-          });
+        ctx.in.doodleSaveRequested({
+          callId: event.id,
+          projectId: event.projectId,
+          title: event.title,
+          dataUrl: event.dataUrl,
+        });
         return;
       }
 
       if (event.type === 'ui/refinementFlagged') {
-        void jsonFetch<{ escalation?: EscalationItem }>('/api/escalations', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            projectId: event.projectId,
-            projectTitle: event.projectTitle,
-            entityId: event.entityId,
-            title: event.title,
-            userRequest: event.userRequest,
-            whyBlocked: event.whyBlocked,
-          }),
-        })
-          .then((res) => {
-            if (!res.escalation) throw new Error('Server returned no refinement record.');
-            dispatch({
-              type: 'store/escalationSaved',
-              callId: event.id,
-              escalation: res.escalation,
-            });
-          })
-          .catch((err) => {
-            dispatch({
-              type: 'store/callFailed',
-              callId: event.id,
-              said: err instanceof Error ? err.message : 'Could not save refinement.',
-            });
-          });
-        return;
+        ctx.in.escalationSaveRequested({
+          callId: event.id,
+          projectId: event.projectId,
+          projectTitle: event.projectTitle,
+          entityId: event.entityId,
+          title: event.title,
+          userRequest: event.userRequest,
+          whyBlocked: event.whyBlocked,
+        });
       }
     },
     dispose() {
-      if (persistTimer) clearTimeout(persistTimer);
+      ctx.dispose();
     },
   };
 };
