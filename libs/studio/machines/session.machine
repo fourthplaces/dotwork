@@ -1,0 +1,229 @@
+// Session domain `.machine`: owns LiveView subscriptions (staging, keyed pcTree),
+// `latest`-fenced multi-file `.pc` pages refresh, debounced/dynamic presence & eyes sync,
+// Two-Lane WorkspaceChannel lifecycle, ephemeral per-artboard 380ms settle timers, and
+// cross-file Follow Mode coordination (replaces `domains/session/engine.ts` and
+// `domains/session/channelEngine.ts` imperative timers & maps).
+
+context session (layer: domain, reaches: [sessionHost]) {
+  struct SessionUiView {
+    activePcPath: string?,
+    connected: bool,
+    refreshingPages: bool,
+    presenceState: "idle" | "scheduled" | "syncing",
+    followingPeerId: string?,
+    settlingCount: u64,
+  }
+
+  in started(
+    hasClient: bool,
+    hasChannel: bool,
+    initialPcPath: string?,
+    enableInitialPresence: bool,
+  )
+  in activePcPathChanged(path: string?)
+  in pcPagesRefreshRequested
+  in presenceSyncScheduled(forcePreview: bool, delayMs: u64)
+  in presenceSyncFlushed(forcePreview: bool)
+  in followTargetUpdated(peerId: string?)
+  in followPageSwitchEvaluated(
+    peerId: string?,
+    peerPath: string?,
+    activePcPath: string?,
+    targetNodeId: string?,
+  )
+  in pendingArtboardUpserted(id: string, artboard: SessionPendingArtboard)
+  in pendingArtboardSettled(id: string)
+  in pendingArtboardRemoved(id: string)
+
+  machine streams {
+    data {
+      activePcPath: string? = null
+      staging: StagingSet? = null
+      pcTree: PcLayerTree? = null
+    }
+
+    states initial inactive {
+      inactive {
+        on started -> active | stay
+        on activePcPathChanged
+      }
+
+      active {
+        on activePcPathChanged
+        on stagingStream.updated
+        on pcTreeStream.updated
+      }
+    }
+
+    property "inactive streams never hold active staging or tree subscription"
+  }
+
+  machine pagesRefresh {
+    data {
+      entries: PcEntryInfo[] = []
+      index: PcProjectIndex? = null
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on started -> refreshing | stay
+        on pcPagesRefreshRequested -> refreshing
+      }
+
+      refreshing {
+        after 15s -> idle
+        on pcPagesRefreshRequested -> refreshing
+        on refreshPcPages.ok -> idle
+        on refreshPcPages.fail -> idle
+      }
+    }
+
+    property "refreshPcPages completion always returns pagesRefresh to idle"
+  }
+
+  machine presenceSync {
+    data {
+      lastPreviewAtMs: f64 = 0
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on started -> scheduled | stay
+        on presenceSyncScheduled -> scheduled
+        on presenceSyncFlushed -> syncing
+      }
+
+      scheduled(forcePreview: bool = false, delayMs: u64 = 160) {
+        after syncDelayMs -> syncing
+        on presenceSyncScheduled -> scheduled
+        on presenceSyncFlushed -> syncing
+      }
+
+      syncing(forcePreview: bool = false) {
+        after 10s -> idle
+        on presenceSyncScheduled -> scheduled
+        on presenceSyncFlushed -> syncing
+        on syncPresence.ok -> idle
+        on syncPresence.fail -> idle
+      }
+    }
+
+    property "presenceSyncFlushed enters syncing and syncPresence settlement returns to idle"
+  }
+
+  machine channel {
+    data {
+      lastFollowedKey: string = ""
+      lastSentFollowTarget: string? = null
+      pendingSwitchPath: string? = null
+      pendingSwitchTarget: string? = null
+    }
+
+    on syncFollowTarget.ok
+    on syncFollowTarget.fail
+    on switchFollowPcPage.ok
+    on switchFollowPcPage.fail
+
+    states initial disconnected {
+      disconnected {
+        on started -> active | stay
+        on followTargetUpdated
+        on followPageSwitchEvaluated
+      }
+
+      active {
+        on followTargetUpdated
+        on followPageSwitchEvaluated
+        on workspaceChannel.collaboratorsUpdated
+        on workspaceChannel.doodleStrokesReplaced
+        on workspaceChannel.doodleStrokeUpserted
+        on workspaceChannel.doodleStrokeErased
+        on workspaceChannel.doodleCleared
+        on workspaceChannel.pendingArtboardUpserted
+        on workspaceChannel.pendingArtboardSettled
+        on workspaceChannel.synthesisProgressReceived
+        on workspaceChannel.readCursorsUpdated
+        on workspaceChannel.workspaceCommitted
+        on workspaceChannel.roomEntryUpdated
+        on workspaceChannel.resyncRequired
+      }
+    }
+
+    property "started with hasChannel=true activates workspace channel"
+  }
+
+  ephemeral machine pendingArtboard (each id: string) {
+    states initial idle {
+      idle {
+        on pendingArtboardUpserted -> loading
+        on pendingArtboardSettled -> settling
+      }
+
+      loading {
+        on pendingArtboardUpserted -> stay
+        on pendingArtboardSettled -> settling
+        on pendingArtboardRemoved -> idle
+      }
+
+      settling {
+        after 380ms -> idle
+        on pendingArtboardSettled -> settling
+        on pendingArtboardRemoved -> idle
+      }
+    }
+
+    property "pendingArtboardRemoved always returns instance to idle"
+  }
+
+  resource stagingStream (in: streams.active, uses: [sessionHost]) {
+    emits updated(staging: StagingSet)
+  }
+
+  resource pcTreeStream (in: streams.active, each: view.pcTreeKeys, uses: [sessionHost]) {
+    emits updated(tree: PcLayerTree?)
+  }
+
+  resource workspaceChannel (in: channel.active, uses: [sessionHost]) {
+    emits collaboratorsUpdated(collaborators: ParticipantPresence[])
+      | doodleStrokesReplaced(strokes: DoodleStroke[])
+      | doodleStrokeUpserted(stroke: DoodleStroke)
+      | doodleStrokeErased(strokeId: string)
+      | doodleCleared(docPath: string?)
+      | pendingArtboardUpserted(artboard: SessionPendingArtboard)
+      | pendingArtboardSettled(id: string)
+      | synthesisProgressReceived(progress: SessionSynthesisProgress)
+      | readCursorsUpdated(threadId: string, cursors: Map<string, string>)
+      | workspaceCommitted()
+      | roomEntryUpdated(message: RoomMessage)
+      | resyncRequired()
+  }
+
+  effect refreshPcPages (in: pagesRefresh.refreshing, concurrency: latest, uses: [sessionHost]) {
+    on enter pagesRefresh.refreshing
+    ok (entries: PcEntryInfo[], index: PcProjectIndex?)
+    fail (said: string)
+  }
+
+  effect syncPresence (in: presenceSync.syncing, concurrency: latest, uses: [sessionHost]) {
+    on enter presenceSync.syncing
+    ok (didPreview: bool)
+    fail (said: string)
+  }
+
+  effect syncFollowTarget (concurrency: latest, uses: [sessionHost]) {
+    on followTargetUpdated
+    ok ()
+    fail ()
+  }
+
+  effect switchFollowPcPage (concurrency: latest, uses: [sessionHost]) {
+    on followPageSwitchEvaluated
+    ok ()
+    fail ()
+  }
+
+  view pcTreeKeys: string[] reads streams
+  pub view ui: SessionUiView reads streams, pagesRefresh, presenceSync, channel, pendingArtboard
+}

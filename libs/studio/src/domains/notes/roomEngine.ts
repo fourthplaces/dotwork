@@ -1,6 +1,6 @@
-// Room domain engine — single responsibility: synchronize outbound Room thread/comment/reply
-// actions (pin creation, pin replies, pin resolve/reopen) AND inbound cursor-resumable Room
-// Thread / Message LiveViews (`notes/roomSynced`) with the session server.
+// Room domain engine — thin `.machine` bridge backed 100% by `notes.machine`
+// (`roomLiveViews` resource, ephemeral per-thread `typing` throttle & 2.6s idle clear machine,
+// and declared `queue_by`/`latest` outbound Room & Doodle effects). Zero manual typing Maps or timers.
 
 import { watchLiveView } from '../../session/liveViews.ts';
 import type { EngineCreator } from '../../app/machineTypes.ts';
@@ -15,6 +15,9 @@ import type {
   RoomThread,
   ThreadAnchor,
 } from '../../session/types.ts';
+import { createNotesContext } from '../../machines/contexts/notes.gen.ts';
+import { notesIo, type RoomHostPort } from '../../machines/contexts/notes.io.ts';
+import { notesPure } from '../../machines/contexts/notes.pure.ts';
 
 export type RoomEngineDeps = {
   sessionClient?: DotworkSessionClient | null;
@@ -87,55 +90,127 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
   { dispatch, getState },
   deps,
 ) => {
-  let disposed = false;
-  let unsubThreads: (() => void) | null = null;
-  let unsubMessages: (() => void) | null = null;
-  const typingLastSentAt = new Map<string, number>();
-  const typingIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const client = deps.sessionClient ?? null;
+  const pendingFiles = new Map<string, File>();
+  let uploadSeq = 0;
 
-  const clearTypingTimer = (threadId: string) => {
-    const t = typingIdleTimers.get(threadId);
-    if (t !== undefined) {
-      clearTimeout(t);
-      typingIdleTimers.delete(threadId);
-    }
+  const roomHost: RoomHostPort = {
+    subscribeRoomLiveViews(onSynced) {
+      if (!client) return () => {};
+      let latestThreads: RoomThread[] = [];
+      let latestMessages: RoomMessage[] = [];
+      const signalStream =
+        typeof client.onLiveSignal === 'function'
+          ? (notify: () => void) => client.onLiveSignal(notify, ['room'])
+          : undefined;
+      const unsubThreads = watchLiveView(client.roomThreadsLiveView(), {}, {
+        signalStream,
+        onSnapshot: (snap) => {
+          latestThreads = Array.isArray(snap.value) ? snap.value : [];
+          onSynced(latestThreads, latestMessages);
+        },
+      });
+      const unsubMessages = watchLiveView(client.roomMessagesLiveView(), {}, {
+        signalStream,
+        onSnapshot: (snap) => {
+          latestMessages = Array.isArray(snap.value) ? snap.value : [];
+          onSynced(latestThreads, latestMessages);
+        },
+      });
+      return () => {
+        unsubThreads();
+        unsubMessages();
+      };
+    },
+    async sendTyping(threadId, typing) {
+      await deps.onRoomTyping?.({ threadId, typing });
+    },
+    async createThread(req) {
+      await deps.onRoomCreateThread?.(req);
+    },
+    async postMessage(req) {
+      await deps.onRoomPostMessage?.(req);
+    },
+    async resolveThread(req) {
+      await deps.onRoomResolveThread?.(req);
+    },
+    async cancelThread(threadId) {
+      await deps.onRoomCancelThread?.(threadId);
+    },
+    async revertTx(req) {
+      await deps.onRoomRevertTx?.({ txId: req.txId, txGroupId: req.txGroupId });
+    },
+    async answerPrompt(req) {
+      await deps.onRoomAnswerPrompt?.({
+        entryId: req.entryId,
+        promptId: req.promptId,
+        selectedIds: req.selectedIds ? [...req.selectedIds] : undefined,
+        value: req.value,
+        note: req.note,
+      });
+    },
+    async selectGallery(req) {
+      await deps.onRoomSelectGallery?.(req);
+    },
+    async reactEntry(req) {
+      await deps.onRoomReact?.(req);
+    },
+    async markRead(req) {
+      await deps.onRoomMarkRead?.(req);
+    },
+    async uploadFile(req) {
+      const file = pendingFiles.get(req.fileRef);
+      pendingFiles.delete(req.fileRef);
+      if (file) {
+        await deps.onThreadUploadFile?.({ threadId: req.threadId, file });
+      }
+    },
+    publishLiveStroke(stroke) {
+      deps.onDoodleLiveStroke?.(stroke);
+    },
+    async commitDoodleStroke(req) {
+      const points = JSON.parse(req.pointsJson) as Array<[number, number]>;
+      await deps.onDoodleStrokeCommit?.({
+        kind: req.kind,
+        points,
+        pointTimesMs: req.pointTimesMs ? [...req.pointTimesMs] : undefined,
+        durationMs: req.durationMs ?? undefined,
+        targetId: req.targetId ?? undefined,
+        targetLabel: req.targetLabel ?? undefined,
+        color: req.color ?? undefined,
+        width: req.width ?? undefined,
+        document: req.docPath ?? undefined,
+      });
+    },
+    async eraseDoodleStroke(strokeId) {
+      await deps.onDoodleEraseStroke?.(strokeId);
+    },
+    async clearDoodle(docPath) {
+      await deps.onDoodleClear?.(docPath ?? undefined);
+    },
   };
 
-  const client = deps.sessionClient ?? null;
+  const ctx = createNotesContext({
+    pure: notesPure,
+    io: notesIo,
+    ports: { roomHost },
+    onEvent(ev) {
+      if (ev.type === 'roomLiveViews.synced') {
+        const projectId = deps.getProjectId?.() ?? getState().workspace.openProjectId ?? '';
+        if (projectId) {
+          dispatch({
+            type: 'notes/roomSynced',
+            projectId,
+            threads: [...ev.threads],
+            messages: [...ev.messages],
+          });
+        }
+      }
+    },
+  });
+
   if (client) {
-    let latestThreads: RoomThread[] = [];
-    let latestMessages: RoomMessage[] = [];
-    const dispatchRoomSync = () => {
-      if (disposed) return;
-      const projectId = deps.getProjectId?.() ?? getState().workspace.openProjectId ?? '';
-      if (!projectId) return;
-      dispatch({
-        type: 'notes/roomSynced',
-        projectId,
-        threads: latestThreads,
-        messages: latestMessages,
-      });
-    };
-
-    const signalStream =
-      typeof client.onLiveSignal === 'function'
-        ? (notify: () => void) => client.onLiveSignal(notify, ['room'])
-        : undefined;
-
-    unsubThreads = watchLiveView(client.roomThreadsLiveView(), {}, {
-      signalStream,
-      onSnapshot: (snap) => {
-        latestThreads = Array.isArray(snap.value) ? snap.value : [];
-        dispatchRoomSync();
-      },
-    });
-    unsubMessages = watchLiveView(client.roomMessagesLiveView(), {}, {
-      signalStream,
-      onSnapshot: (snap) => {
-        latestMessages = Array.isArray(snap.value) ? snap.value : [];
-        dispatchRoomSync();
-      },
-    });
+    ctx.in.started({ hasClient: true });
   }
 
   return {
@@ -148,183 +223,107 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
           entityId: event.entityId,
           localUv: [event.x, event.y],
         };
-        void deps
-          .onRoomCreateThread({
-            id: threadId,
-            anchor,
-            text: event.text,
-            messageId,
-          })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] createThread failed', err);
-            }
-          });
-        return;
-      }
-
-      if (event.type === 'ui/pinResolved' && deps.onRoomResolveThread) {
-        void deps
-          .onRoomResolveThread({
-            threadId: event.threadId,
-            resolved: event.resolved,
-          })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] resolveThread failed', err);
-            }
-          });
-        return;
-      }
-
-      if (event.type === 'ui/pinCancelRequested' && deps.onRoomCancelThread) {
-        void deps.onRoomCancelThread(event.threadId).catch((err) => {
-          if (typeof console !== 'undefined' && console.warn) {
-            console.warn('[roomEngine] cancelThread failed', err);
-          }
+        ctx.in.threadCreateRequested({
+          id: threadId,
+          anchor,
+          text: event.text,
+          messageId,
         });
         return;
       }
 
+      if (event.type === 'ui/pinResolved' && deps.onRoomResolveThread) {
+        ctx.in.threadResolveRequested({
+          threadId: event.threadId,
+          resolved: event.resolved,
+        });
+        return;
+      }
+
+      if (event.type === 'ui/pinCancelRequested' && deps.onRoomCancelThread) {
+        ctx.in.threadCancelRequested({ threadId: event.threadId });
+        return;
+      }
+
       if (event.type === 'ui/pinRevertRequested' && deps.onRoomRevertTx) {
-        void deps
-          .onRoomRevertTx({ txId: event.txId, txGroupId: event.txGroupId })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] revertTx failed', err);
-            }
-          });
+        ctx.in.txRevertRequested({
+          txId: event.txId,
+          txGroupId: event.txGroupId ?? null,
+        });
         return;
       }
 
       if (event.type === 'ui/typingChanged' && deps.onRoomTyping) {
-        const { threadId, typing } = event;
-        const sendTyping = deps.onRoomTyping;
-        if (!typing) {
-          clearTypingTimer(threadId);
-          typingLastSentAt.delete(threadId);
-          void sendTyping({ threadId, typing: false }).catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] typing failed', err);
-            }
-          });
-          return;
-        }
-        const now = Date.now();
-        const prev = typingLastSentAt.get(threadId) ?? 0;
-        if (now - prev >= 2000) {
-          typingLastSentAt.set(threadId, now);
-          void sendTyping({ threadId, typing: true }).catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] typing failed', err);
-            }
-          });
-        }
-        clearTypingTimer(threadId);
-        typingIdleTimers.set(
-          threadId,
-          setTimeout(() => {
-            typingIdleTimers.delete(threadId);
-            typingLastSentAt.delete(threadId);
-            if (disposed) return;
-            void sendTyping({ threadId, typing: false }).catch((err) => {
-              if (typeof console !== 'undefined' && console.warn) {
-                console.warn('[roomEngine] typing idle clear failed', err);
-              }
-            });
-          }, 2600),
-        );
+        ctx.in.typingChanged({
+          threadId: event.threadId,
+          typing: event.typing,
+        });
         return;
       }
 
       if (event.type === 'ui/promptAnswered' && deps.onRoomAnswerPrompt) {
-        void deps
-          .onRoomAnswerPrompt({
-            entryId: event.entryId,
-            promptId: event.promptId,
-            selectedIds: event.selectedIds,
-            value: event.value,
-            note: event.note,
-          })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] answerPrompt failed', err);
-            }
-          });
+        ctx.in.promptAnswerRequested({
+          entryId: event.entryId,
+          promptId: event.promptId,
+          selectedIds: event.selectedIds ?? null,
+          value: event.value ?? null,
+          note: event.note ?? null,
+        });
         return;
       }
 
       if (event.type === 'ui/galleryItemSelected' && deps.onRoomSelectGallery) {
-        void deps
-          .onRoomSelectGallery({
-            entryId: event.entryId,
-            galleryId: event.galleryId,
-            itemId: event.itemId,
-          })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] selectGallery failed', err);
-            }
-          });
+        ctx.in.gallerySelectRequested({
+          entryId: event.entryId,
+          galleryId: event.galleryId,
+          itemId: event.itemId,
+        });
         return;
       }
 
       if (event.type === 'ui/entryReacted' && deps.onRoomReact) {
-        void deps
-          .onRoomReact({ entryId: event.entryId, emoji: event.emoji })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] react failed', err);
-            }
-          });
+        ctx.in.entryReactRequested({
+          entryId: event.entryId,
+          emoji: event.emoji,
+        });
         return;
       }
 
       if (event.type === 'ui/threadReadMarked' && deps.onRoomMarkRead) {
-        void deps
-          .onRoomMarkRead({ threadId: event.threadId, lastEntryId: event.lastEntryId })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] markRead failed', err);
-            }
-          });
+        ctx.in.threadMarkReadRequested({
+          threadId: event.threadId,
+          lastEntryId: event.lastEntryId,
+        });
         return;
       }
 
       if (event.type === 'ui/threadFileUploadRequested' && deps.onThreadUploadFile) {
-        void deps
-          .onThreadUploadFile({ threadId: event.threadId, file: event.file })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] uploadFile failed', err);
-            }
-          });
+        const fileRef = `upload-${++uploadSeq}`;
+        pendingFiles.set(fileRef, event.file);
+        ctx.in.threadUploadRequested({
+          threadId: event.threadId,
+          fileRef,
+        });
         return;
       }
 
       if (event.type === 'ui/doodleLiveStrokeUpdated' && deps.onDoodleLiveStroke) {
-        deps.onDoodleLiveStroke(event.stroke);
+        ctx.in.doodleLiveStrokeUpdated({ stroke: event.stroke });
         return;
       }
 
       if (event.type === 'ui/doodleStrokeCommitted' && deps.onDoodleStrokeCommit) {
-        void deps
-          .onDoodleStrokeCommit({
-            kind: event.kind,
-            points: event.points,
-            pointTimesMs: event.pointTimesMs,
-            durationMs: event.durationMs,
-            targetId: event.targetId,
-            targetLabel: event.targetLabel,
-            color: event.color,
-            width: event.width,
-            document: event.docPath,
-          })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] doodleStrokeCommit failed', err);
-            }
-          });
+        ctx.in.doodleStrokeCommitRequested({
+          kind: event.kind,
+          pointsJson: JSON.stringify(event.points),
+          pointTimesMs: event.pointTimesMs ?? null,
+          durationMs: event.durationMs ?? null,
+          targetId: event.targetId ?? null,
+          targetLabel: event.targetLabel ?? null,
+          color: event.color ?? null,
+          width: event.width ?? null,
+          docPath: event.docPath ?? null,
+        });
         return;
       }
 
@@ -336,22 +335,13 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
         );
         const last = strokes[strokes.length - 1];
         if (last) {
-          void deps.onDoodleEraseStroke(last.id).catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] doodleEraseStroke failed', err);
-            }
-          });
+          ctx.in.doodleEraseRequested({ strokeId: last.id });
         }
         return;
       }
 
       if (event.type === 'ui/doodleClearRequested' && deps.onDoodleClear) {
-        const activeDoc = getState().session.activePcPath ?? undefined;
-        void deps.onDoodleClear(activeDoc).catch((err) => {
-          if (typeof console !== 'undefined' && console.warn) {
-            console.warn('[roomEngine] doodleClear failed', err);
-          }
-        });
+        ctx.in.doodleClearRequested({ docPath: getState().session.activePcPath ?? null });
         return;
       }
 
@@ -359,31 +349,16 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
         (event.type === 'ui/messageSubmitted' || event.type === 'designer/queueDrained') &&
         deps.onRoomPostMessage
       ) {
-        // Unified Room Persistence: always persist human messages into the shared Room (`main` or
-        // anchored pin thread) so Studio, Live Bar, and late-connecting MCP agents share one truth.
-        const targetThreadId = event.pinId ?? 'main';
-        void deps
-          .onRoomPostMessage({
-            threadId: targetThreadId,
-            text: event.text,
-            messageId: `msg-${event.id}`,
-          })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] postMessage failed', err);
-            }
-          });
+        ctx.in.messagePostRequested({
+          threadId: event.pinId ?? 'main',
+          text: event.text,
+          messageId: `msg-${event.id}`,
+        });
       }
     },
     dispose() {
-      disposed = true;
-      for (const t of typingIdleTimers.values()) clearTimeout(t);
-      typingIdleTimers.clear();
-      typingLastSentAt.clear();
-      unsubThreads?.();
-      unsubMessages?.();
-      unsubThreads = null;
-      unsubMessages = null;
+      pendingFiles.clear();
+      ctx.dispose();
     },
   };
 };

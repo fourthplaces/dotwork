@@ -33,6 +33,19 @@ import type { NoteItem as _NoteItem } from '../../domains/notes/state.ts';
 import type { SourceItem as _SourceItem } from '../../domains/sources/state.ts';
 import type { DesignerPatch as _DesignerPatch } from '../../domains/stage/state.ts';
 import type { ProjectOverrides as _ProjectOverrides } from '../../domains/stage/state.ts';
+import type { StagingSet as _StagingSet } from '../../session/types.ts';
+import type { PcLayerTree as _PcLayerTree } from '../../session/types.ts';
+import type { PcEntryInfo as _PcEntryInfo } from '../../session/types.ts';
+import type { PcProjectIndex as _PcProjectIndex } from '../../session/types.ts';
+import type { ParticipantPresence as _ParticipantPresence } from '../../session/types.ts';
+import type { DoodleStroke as _DoodleStroke } from '../../session/types.ts';
+import type { DoodleStrokeKind as _DoodleStrokeKind } from '../../session/types.ts';
+import type { LiveDoodleStroke as _LiveDoodleStroke } from '../../session/types.ts';
+import type { RoomThread as _RoomThread } from '../../session/types.ts';
+import type { RoomMessage as _RoomMessage } from '../../session/types.ts';
+import type { SessionPendingArtboard as _SessionPendingArtboard } from '../../domains/session/state.ts';
+import type { SessionSynthesisProgress as _SessionSynthesisProgress } from '../../domains/session/state.ts';
+import type { FollowModeState as _FollowModeState } from '../../session/attentionTypes.ts';
 
 export type InspectorControlValue = Readonly<_InspectorControlValue>;
 
@@ -99,4 +112,30 @@ export type SourceItem = Readonly<_SourceItem>;
 export type DesignerPatch = Readonly<_DesignerPatch>;
 
 export type ProjectOverrides = Readonly<_ProjectOverrides>;
+
+export type StagingSet = Readonly<_StagingSet>;
+
+export type PcLayerTree = Readonly<_PcLayerTree>;
+
+export type PcEntryInfo = Readonly<_PcEntryInfo>;
+
+export type PcProjectIndex = Readonly<_PcProjectIndex>;
+
+export type ParticipantPresence = Readonly<_ParticipantPresence>;
+
+export type DoodleStroke = Readonly<_DoodleStroke>;
+
+export type DoodleStrokeKind = Readonly<_DoodleStrokeKind>;
+
+export type LiveDoodleStroke = Readonly<_LiveDoodleStroke>;
+
+export type RoomThread = Readonly<_RoomThread>;
+
+export type RoomMessage = Readonly<_RoomMessage>;
+
+export type SessionPendingArtboard = Readonly<_SessionPendingArtboard>;
+
+export type SessionSynthesisProgress = Readonly<_SessionSynthesisProgress>;
+
+export type FollowModeState = Readonly<_FollowModeState>;
 

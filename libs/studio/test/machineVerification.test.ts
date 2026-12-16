@@ -21,6 +21,11 @@ import { StudioShellSpec } from '../src/machines/contexts/studioShell.gen.ts';
 import { studioShellPure, type WorkspaceKernel } from '../src/machines/contexts/studioShell.pure.ts';
 import { DesignerSpec } from '../src/machines/contexts/designer.gen.ts';
 import { designerPure, type DesignerKernel } from '../src/machines/contexts/designer.pure.ts';
+import { SessionSpec } from '../src/machines/contexts/session.gen.ts';
+import { sessionPure } from '../src/machines/contexts/session.pure.ts';
+import { createNotesContext, NotesSpec } from '../src/machines/contexts/notes.gen.ts';
+import { notesIo } from '../src/machines/contexts/notes.io.ts';
+import { notesPure } from '../src/machines/contexts/notes.pure.ts';
 import {
   formatWorkspaceStandardsToml,
   MAX_SIDEBAR_WIDTH,
@@ -434,5 +439,104 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.ok(
       designerReport.propertyMutationCatches['turnCancelled always returns turn to idle'] >= 1,
     );
+  });
+
+  it('passes non-vacuous autoVerifyContext chaos fuzzing with strict requiredStates on Wave 3b contexts (session, notes) + deterministic typing throttle', async () => {
+    const sessionReport = await autoVerifyContext(SessionSpec, sessionPure, {
+      steps: 3000,
+      seed: 311,
+      requiredStates: [
+        'streams.inactive',
+        'streams.active',
+        'pagesRefresh.idle',
+        'pagesRefresh.refreshing',
+        'presenceSync.idle',
+        'presenceSync.scheduled',
+        'presenceSync.syncing',
+        'channel.disconnected',
+        'channel.active',
+        'pendingArtboard.idle',
+        'pendingArtboard.loading',
+        'pendingArtboard.settling',
+      ],
+    });
+    assert.ok(
+      sessionReport.propertyMutationCatches[
+        'presenceSyncFlushed enters syncing and syncPresence settlement returns to idle'
+      ] >= 1,
+    );
+
+    const notesReport = await autoVerifyContext(NotesSpec, notesPure, {
+      steps: 2500,
+      seed: 312,
+      requiredStates: [
+        'room.disconnected',
+        'room.active',
+        'typing.idle',
+        'typing.pulsing',
+        'typing.cooling',
+        'typing.clearing',
+      ],
+    });
+    assert.ok(
+      notesReport.propertyMutationCatches[
+        'typingChanged with typing=false exits active typing into clearing or idle'
+      ] >= 1,
+    );
+
+    // Deterministic typing throttle & 2600ms idle clear via fake clock
+    const clock = createFakeClock(10_000);
+    const sent: Array<{ threadId: string; typing: boolean }> = [];
+    const notesCtx = createNotesContext({
+      pure: notesPure,
+      io: notesIo,
+      clock,
+      enforceProperties: true,
+      ports: {
+        roomHost: {
+          subscribeRoomLiveViews: () => () => {},
+          sendTyping(threadId, typing) {
+            sent.push({ threadId, typing });
+          },
+          createThread() {},
+          postMessage() {},
+          resolveThread() {},
+          cancelThread() {},
+          revertTx() {},
+          answerPrompt() {},
+          selectGallery() {},
+          reactEntry() {},
+          markRead() {},
+          uploadFile() {},
+          publishLiveStroke() {},
+          commitDoodleStroke() {},
+          eraseDoodleStroke() {},
+          clearDoodle() {},
+        },
+      },
+    });
+
+    notesCtx.in.typingChanged({ threadId: 'main', typing: true });
+    await tick();
+    assert.deepEqual(sent, [{ threadId: 'main', typing: true }]);
+    // Keystroke within 2000ms does NOT re-send typing:true, but resets 2600ms idle cutoff
+    clock.advance(1000);
+    notesCtx.in.typingChanged({ threadId: 'main', typing: true });
+    await tick();
+    assert.equal(sent.length, 1);
+    // Keystroke after >= 2000ms re-sends typing:true
+    clock.advance(1100);
+    notesCtx.in.typingChanged({ threadId: 'main', typing: true });
+    await tick();
+    assert.deepEqual(sent, [
+      { threadId: 'main', typing: true },
+      { threadId: 'main', typing: true },
+    ]);
+    // 2600ms of silence sends typing:false and auto-prunes the ephemeral keyed instance
+    clock.advance(2600);
+    await tick();
+    assert.deepEqual(sent[sent.length - 1], { threadId: 'main', typing: false });
+    assert.deepEqual(notesCtx.views.ui().activeTypingThreads, []);
+    notesCtx.dispose();
   });
 });

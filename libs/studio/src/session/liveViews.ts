@@ -313,7 +313,17 @@ export function watchLiveView<Q, S, P = never>(
       }
       if (controller.signal.aborted) return;
       if (!resetRequested) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        await new Promise<void>((resolve) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            controller.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, retryDelayMs);
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+        });
       }
     }
   })();

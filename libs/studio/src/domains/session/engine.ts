@@ -1,6 +1,7 @@
-// Session domain engine — owns all session-scoped LiveViews (staging, Paperclip layer tree),
-// multi-file `.pc` pages index refresh, debounced Studio -> Server presence/eyes sync,
-// and cross-file Follow Mode coordination. Dispatches ONLY `session/*` events (Wall 12).
+// Session domain engine — thin `.machine` bridge backed 100% by `session.machine`
+// (LiveView `stagingStream` + keyed `pcTreeStream` resources, `latest`-fenced `refreshPcPages`,
+// dynamic `after syncDelayMs` presence/eyes sync, and Follow Mode cross-file switching).
+// Zero manual `syncTimer`, `initialPresenceTimer`, `activeTreeEntry`, or `unsubPcTree`.
 
 import { watchLiveView } from '../../session/liveViews.ts';
 import type { EngineCreator } from '../../app/machineTypes.ts';
@@ -8,6 +9,9 @@ import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
 import type { StudioFocus } from '../../session/types.ts';
+import { createSessionContext } from '../../machines/contexts/session.gen.ts';
+import { sessionIo, type SessionHostPort } from '../../machines/contexts/session.io.ts';
+import { sessionPure } from '../../machines/contexts/session.pure.ts';
 
 export type SessionEngineDeps = {
   sessionClient?: DotworkSessionClient | null;
@@ -27,168 +31,144 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
     return {};
   }
 
-  let disposed = false;
-  let activeTreeEntry: string | undefined = undefined;
-  let unsubPcTree: (() => void) | null = null;
-  let syncTimer: ReturnType<typeof setTimeout> | null = null;
-  let initialPresenceTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastPreviewAt = 0;
-  let lastFollowedKey = '';
-
-  const logSessionWarn = (label: string, err: unknown) => {
-    if (typeof console !== 'undefined' && console.warn) {
-      console.warn(`[sessionEngine] ${label}`, err);
-    }
-  };
-
   const makeTopicSignalStream = (topics: readonly ('pc' | 'staging' | 'room')[]) =>
     typeof client.onLiveSignal === 'function'
       ? (notify: () => void) => client.onLiveSignal(notify, topics)
       : undefined;
 
-  // 1. LiveView: Staging proposals stream (wakes ONLY on staging/variation events)
-  const unsubStaging = watchLiveView(client.stagingLiveView(), {}, {
-    signalStream: makeTopicSignalStream(['staging']),
-    onSnapshot: (snap) => {
-      if (disposed) return;
-      const val = snap.value;
-      dispatch({
-        type: 'session/stagingUpdated',
-        staging: {
-          proposals: Array.isArray(val?.proposals) ? val.proposals : [],
-          previewingId: val?.previewingId ?? null,
+  const sessionHost: SessionHostPort = {
+    subscribeStaging(onStaging) {
+      return watchLiveView(client.stagingLiveView(), {}, {
+        signalStream: makeTopicSignalStream(['staging']),
+        onSnapshot: (snap) => {
+          const val = snap.value;
+          onStaging({
+            proposals: Array.isArray(val?.proposals) ? val.proposals : [],
+            previewingId: val?.previewingId ?? null,
+          });
         },
       });
     },
+    subscribePcTree(entryKey, onTree) {
+      const entry = entryKey === '__default__' ? undefined : entryKey;
+      return watchLiveView(
+        client.pcTreeLiveView(),
+        entry ? { entry } : {},
+        {
+          signalStream: makeTopicSignalStream(['pc']),
+          onSnapshot: (snap) => {
+            onTree(snap.value ?? null);
+          },
+        },
+      );
+    },
+    async refreshPcPages() {
+      const listing = await client.listPcFiles({ includeFiles: false });
+      if (!listing) return null;
+      return {
+        entries: listing.entries,
+        index: listing.index ?? null,
+      };
+    },
+    async syncPresence(forcePreview, lastPreviewAtMs, signal) {
+      if (!deps.buildFocusContext) return { didPreview: false };
+      const st = getState();
+      const focus = deps.buildFocusContext(st, { includeLiveUi: forcePreview });
+      const now = Date.now();
+      const wantPreview = forcePreview && now - lastPreviewAtMs > 250;
+      if (!wantPreview || !deps.capturePresencePng) {
+        await client.syncContext(focus, null);
+        return { didPreview: false };
+      }
+      const png = await Promise.resolve(deps.capturePresencePng(st));
+      if (signal.aborted) return { didPreview: false };
+      await client.syncContext(focus, png ?? null);
+      return { didPreview: Boolean(png) };
+    },
+    syncFollowTarget() {},
+    switchFollowPcPage(path, targetNodeId) {
+      deps.onFollowSwitchPcPage?.(path, targetNodeId);
+    },
+    connectWorkspaceChannel() {
+      return () => {};
+    },
+  };
+
+  const ctx = createSessionContext({
+    pure: sessionPure,
+    io: sessionIo,
+    ports: { sessionHost },
+    onEvent(ev) {
+      if (ev.type === 'stagingStream.updated') {
+        dispatch({ type: 'session/stagingUpdated', staging: ev.staging });
+      } else if (ev.type === 'pcTreeStream.updated') {
+        dispatch({ type: 'session/pcTreeUpdated', tree: ev.tree });
+      } else if (ev.type === 'refreshPcPages.ok') {
+        if (ev.entries.length > 0 || ev.index) {
+          dispatch({
+            type: 'session/pcPagesLoaded',
+            entries: [...ev.entries],
+            index: ev.index,
+          });
+        }
+      }
+    },
   });
 
-  // 2. LiveView: Paperclip Layer Tree stream (wakes ONLY on committed pc/reconcile events)
-  const syncPcTreeSubscription = (state: DotworkState) => {
-    if (disposed) return;
-    const entry = state.session.activePcPath ?? deps.getFallbackPcPath?.() ?? undefined;
-    if (unsubPcTree && entry === activeTreeEntry) return;
-    unsubPcTree?.();
-    unsubPcTree = null;
-    activeTreeEntry = entry;
-    unsubPcTree = watchLiveView(
-      client.pcTreeLiveView(),
-      entry ? { entry } : {},
-      {
-        signalStream: makeTopicSignalStream(['pc']),
-        onSnapshot: (snap) => {
-          if (disposed) return;
-          dispatch({
-            type: 'session/pcTreeUpdated',
-            tree: snap.value ?? null,
-          });
-        },
-      },
-    );
-  };
-
-  // 3. Multi-file `.pc` pages & project index refresh (metadata only — omit raw file text)
-  const refreshPcPages = () => {
-    void client
-      .listPcFiles({ includeFiles: false })
-      .then((listing) => {
-        if (disposed || !listing) return;
-        dispatch({
-          type: 'session/pcPagesLoaded',
-          entries: listing.entries,
-          index: listing.index ?? null,
-        });
-      })
-      .catch((err) => logSessionWarn('listPcFiles failed', err));
-  };
-
-  // 4. Studio -> Server eyes & presence sync (debounced on high-frequency churn, non-blocking async PNG)
-  const flushPresenceSync = (forcePreview = false) => {
-    if (disposed || !deps.buildFocusContext) return;
-    if (syncTimer) {
-      clearTimeout(syncTimer);
-      syncTimer = null;
-    }
-    const st = getState();
-    const focus = deps.buildFocusContext(st, { includeLiveUi: forcePreview });
-    const now = Date.now();
-    // Only perform expensive canvas PNG readback on explicit preview/prompt captures (or periodic
-    // non-cursor syncs when forced), never during pointer moves or 120Hz camera pans/zooms.
-    const wantPreview = forcePreview && now - lastPreviewAt > 250;
-    if (!wantPreview || !deps.capturePresencePng) {
-      void client
-        .syncContext(focus, null)
-        .catch((err) => logSessionWarn('syncContext failed', err));
-      return;
-    }
-    const captured = deps.capturePresencePng(st);
-    if (captured && typeof (captured as Promise<string | null>).then === 'function') {
-      void (captured as Promise<string | null>)
-        .then((png) => {
-          if (disposed) return;
-          if (png) lastPreviewAt = Date.now();
-          return client.syncContext(focus, png);
-        })
-        .catch((err) => logSessionWarn('syncContext failed', err));
-      return;
-    }
-    const syncPng = (captured as string | null) ?? null;
-    if (syncPng) lastPreviewAt = now;
-    void client
-      .syncContext(focus, syncPng)
-      .catch((err) => logSessionWarn('syncContext failed', err));
-  };
-
   const schedulePresenceSync = (forcePreview = false, delayMs = 160) => {
-    if (disposed || !deps.buildFocusContext) return;
-    if (syncTimer) clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => {
-      syncTimer = null;
-      flushPresenceSync(forcePreview);
-    }, delayMs);
+    if (!deps.buildFocusContext) return;
+    ctx.in.presenceSyncScheduled({ forcePreview, delayMs });
   };
 
   deps.registerPresenceSync?.(schedulePresenceSync);
 
-  // 5. Cross-file Follow Mode check
+  const resolveActivePcPath = (state: DotworkState) =>
+    state.session.activePcPath ?? deps.getFallbackPcPath?.() ?? null;
+
+  ctx.in.started({
+    hasClient: true,
+    hasChannel: false,
+    initialPcPath: resolveActivePcPath(getState()),
+    enableInitialPresence: Boolean(deps.buildFocusContext),
+  });
+
   const syncFollowMode = (state: DotworkState) => {
     const fid = state.session.followingPeerId;
     if (!fid) {
-      lastFollowedKey = '';
+      ctx.in.followPageSwitchEvaluated({
+        peerId: null,
+        peerPath: null,
+        activePcPath: state.session.activePcPath,
+        targetNodeId: null,
+      });
       return;
     }
     const peer = state.session.collaborators.find((p) => p.id === fid);
     const peerPath = peer?.focus?.activePcPath
       ? peer.focus.activePcPath.replace(/^\/+/, '').replace(/^pc\//, '')
       : null;
-    if (!peerPath) return;
-    const target = peer?.focus?.selectedEntityId ?? peer?.focus?.selectedLayerId ?? undefined;
-    const key = `${fid}:${peerPath}`;
-    if (peerPath !== state.session.activePcPath && key !== lastFollowedKey) {
-      lastFollowedKey = key;
-      deps.onFollowSwitchPcPage?.(peerPath, target);
-    }
+    const target = peer?.focus?.selectedEntityId ?? peer?.focus?.selectedLayerId ?? null;
+    ctx.in.followPageSwitchEvaluated({
+      peerId: fid,
+      peerPath,
+      activePcPath: state.session.activePcPath,
+      targetNodeId: target,
+    });
   };
-
-  // Boot subscriptions & initial fetch
-  syncPcTreeSubscription(getState());
-  refreshPcPages();
-  initialPresenceTimer = setTimeout(() => schedulePresenceSync(true), 1200);
 
   return {
     handleEvent(event, state) {
-      if (disposed) return;
-
       switch (event.type) {
         case 'session/activePcPathChanged':
-          syncPcTreeSubscription(state);
+          ctx.in.activePcPathChanged({ path: resolveActivePcPath(state) });
           schedulePresenceSync(false, 120);
           return;
         case 'session/pcPagesLoaded':
-          syncPcTreeSubscription(state);
+          ctx.in.activePcPathChanged({ path: resolveActivePcPath(state) });
           return;
         case 'session/pcPagesRefreshRequested':
         case 'session/previewRevisionBumped':
-          refreshPcPages();
+          ctx.in.pcPagesRefreshRequested();
           return;
         case 'session/collaboratorsUpdated':
         case 'session/followPeerToggled':
@@ -196,18 +176,18 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
           return;
         case 'ui/entitySelected':
         case 'ui/entitySelectionRemoved':
-          // Defer out of the click frame so element selection paints in <16ms without waiting on focus serialization.
           schedulePresenceSync(false, 40);
           return;
         case 'ui/messageSubmitted':
         case 'ui/pinSubmitted':
-          flushPresenceSync(true);
+          if (deps.buildFocusContext) {
+            ctx.in.presenceSyncFlushed({ forcePreview: true });
+          }
           return;
         case 'ui/canvasPanned':
         case 'ui/canvasZoomStepped':
         case 'ui/canvasZoomReset':
         case 'canvas/transformSet':
-          // Sync settled viewport only when collaborators are present (for Follow Mode) and only after motion stops.
           if (state.session.collaborators.length > 0) {
             schedulePresenceSync(false, 450);
           }
@@ -231,13 +211,8 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
       }
     },
     dispose() {
-      disposed = true;
       deps.registerPresenceSync?.(null);
-      unsubStaging();
-      unsubPcTree?.();
-      unsubPcTree = null;
-      if (syncTimer) clearTimeout(syncTimer);
-      if (initialPresenceTimer) clearTimeout(initialPresenceTimer);
+      ctx.dispose();
     },
   };
 };

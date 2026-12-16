@@ -1,0 +1,227 @@
+// Notes & Room domain `.machine`: owns Room Threads/Messages LiveView streaming,
+// ephemeral per-thread typing throttle & 2.6s idle clear timers (auto-pruned), and
+// every outbound Room thread / message / prompt / gallery / reaction / read / doodle effect
+// (replaces `domains/notes/roomEngine.ts` imperative maps, timers, and fire-and-forget promises).
+
+context notes (layer: domain, reaches: [roomHost]) {
+  struct NotesRoomView {
+    connected: bool,
+    threadCount: u64,
+    messageCount: u64,
+    activeTypingThreads: string[],
+    lastError: string?,
+  }
+
+  in started(hasClient: bool)
+  in typingChanged(threadId: string, typing: bool)
+  in threadCreateRequested(id: string, anchor: ThreadAnchor?, text: string, messageId: string)
+  in messagePostRequested(threadId: string, text: string, messageId: string)
+  in threadResolveRequested(threadId: string, resolved: bool)
+  in threadCancelRequested(threadId: string)
+  in txRevertRequested(txId: string, txGroupId: string?)
+  in promptAnswerRequested(
+    entryId: string,
+    promptId: string,
+    selectedIds: string[]?,
+    value: f64?,
+    note: string?,
+  )
+  in gallerySelectRequested(entryId: string, galleryId: string, itemId: string)
+  in entryReactRequested(entryId: string, emoji: string)
+  in threadMarkReadRequested(threadId: string, lastEntryId: string)
+  in threadUploadRequested(threadId: string, fileRef: string)
+  in doodleLiveStrokeUpdated(stroke: LiveDoodleStroke?)
+  in doodleStrokeCommitRequested(
+    kind: DoodleStrokeKind,
+    pointsJson: string,
+    pointTimesMs: f64[]?,
+    durationMs: f64?,
+    targetId: string?,
+    targetLabel: string?,
+    color: string?,
+    width: f64?,
+    docPath: string?,
+  )
+  in doodleEraseRequested(strokeId: string)
+  in doodleClearRequested(docPath: string?)
+
+  machine room {
+    data {
+      threads: RoomThread[] = []
+      messages: RoomMessage[] = []
+      lastError: string? = null
+    }
+
+    on createThread.ok
+    on createThread.fail
+    on postMessage.ok
+    on postMessage.fail
+    on resolveThread.ok
+    on resolveThread.fail
+    on cancelThread.ok
+    on cancelThread.fail
+    on revertTx.ok
+    on revertTx.fail
+    on answerPrompt.ok
+    on answerPrompt.fail
+    on selectGallery.ok
+    on selectGallery.fail
+    on reactEntry.ok
+    on reactEntry.fail
+    on markRead.ok
+    on markRead.fail
+    on uploadFile.ok
+    on uploadFile.fail
+    on publishLiveStroke.ok
+    on publishLiveStroke.fail
+    on commitDoodleStroke.ok
+    on commitDoodleStroke.fail
+    on eraseDoodleStroke.ok
+    on eraseDoodleStroke.fail
+    on clearDoodle.ok
+    on clearDoodle.fail
+
+    states initial disconnected {
+      disconnected {
+        on started -> active | stay
+      }
+
+      active {
+        on roomLiveViews.synced
+      }
+    }
+
+    property "started with hasClient=true activates room streams"
+  }
+
+  ephemeral machine typing (each threadId: string) {
+    states initial idle {
+      idle {
+        on typingChanged -> pulsing | clearing
+      }
+
+      pulsing(lastSentAt: f64 = 0) {
+        after 2600ms -> clearing
+        on typingChanged -> pulsing | cooling | clearing
+        on sendTypingTrue.ok -> cooling
+        on sendTypingTrue.fail -> cooling
+      }
+
+      cooling(lastSentAt: f64 = 0) {
+        after 2600ms -> clearing
+        on typingChanged -> pulsing | cooling | clearing
+      }
+
+      clearing {
+        after 5s -> idle
+        on typingChanged -> pulsing | stay
+        on sendTypingFalse.ok -> idle
+        on sendTypingFalse.fail -> idle
+      }
+    }
+
+    property "typingChanged with typing=false exits active typing into clearing or idle"
+  }
+
+  resource roomLiveViews (in: room.active, uses: [roomHost]) {
+    emits synced(threads: RoomThread[], messages: RoomMessage[])
+  }
+
+  effect sendTypingTrue (in: typing.pulsing, concurrency: latest, uses: [roomHost]) {
+    on enter typing.pulsing
+    ok ()
+    fail (said: string)
+  }
+
+  effect sendTypingFalse (in: typing.clearing, concurrency: latest, uses: [roomHost]) {
+    on enter typing.clearing
+    ok ()
+    fail (said: string)
+  }
+
+  effect createThread (concurrency: queue_by id, uses: [roomHost]) {
+    on threadCreateRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect postMessage (concurrency: queue_by messageId, uses: [roomHost]) {
+    on messagePostRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect resolveThread (concurrency: queue_by threadId, uses: [roomHost]) {
+    on threadResolveRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect cancelThread (concurrency: queue_by threadId, uses: [roomHost]) {
+    on threadCancelRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect revertTx (concurrency: latest, uses: [roomHost]) {
+    on txRevertRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect answerPrompt (concurrency: queue_by entryId, uses: [roomHost]) {
+    on promptAnswerRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect selectGallery (concurrency: queue_by entryId, uses: [roomHost]) {
+    on gallerySelectRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect reactEntry (concurrency: queue_by entryId, uses: [roomHost]) {
+    on entryReactRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect markRead (concurrency: queue_by threadId, uses: [roomHost]) {
+    on threadMarkReadRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect uploadFile (concurrency: queue_by threadId, uses: [roomHost]) {
+    on threadUploadRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect publishLiveStroke (concurrency: latest, uses: [roomHost]) {
+    on doodleLiveStrokeUpdated
+    ok ()
+    fail (said: string)
+  }
+
+  effect commitDoodleStroke (concurrency: latest, uses: [roomHost]) {
+    on doodleStrokeCommitRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect eraseDoodleStroke (concurrency: latest, uses: [roomHost]) {
+    on doodleEraseRequested
+    ok ()
+    fail (said: string)
+  }
+
+  effect clearDoodle (concurrency: latest, uses: [roomHost]) {
+    on doodleClearRequested
+    ok ()
+    fail (said: string)
+  }
+
+  pub view ui: NotesRoomView reads room, typing
+}
