@@ -183,7 +183,7 @@ export const studioShellPure = defineStudioShellPure<{
         data.pending = removePending(data.pending, ev.callId);
         data.notice = { kind: 'error', text: ev.said };
       },
-      thumbnailReady(_st, ev, data) {
+      'catalog/thumbnailReady'(_st, ev, data) {
         data.thumbnails = { ...data.thumbnails, [ev.projectId]: ev.url };
       },
       'stage/cutoutTimedOut'(_st, _ev, data) {

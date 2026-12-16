@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { postContext, readEmbedTarget, subscribeHostFocus } from '../src/embedTarget.ts';
+import { postContext, readEmbedTarget, subscribeSurfacePortHost } from '../src/embedTarget.ts';
+import { SURFACE_PORT_VERSION, wrapSurfacePortEnvelope } from '@fourthplaces/surface-port';
 
 test('a plain page keeps chat and talks to the default server', () => {
   const t = readEmbedTarget('?session=s1', 'http://127.0.0.1:1420', '/embed.html');
@@ -64,7 +65,7 @@ test('selections reach the named handler and a parent frame with explicit origin
   postContext(readEmbedTarget('', 'http://127.0.0.1:8651', '/'), 'x', null, alone);
 });
 
-test('tauri://localhost is accepted as a trusted parentOrigin and subscribeHostFocus enforces source and origin', () => {
+test('tauri://localhost is accepted as a trusted parentOrigin and subscribeSurfacePortHost enforces source, origin, and v1 envelope', () => {
   const t = readEmbedTarget(
     '?embed=mothership&session=node-3&parentOrigin=tauri%3A%2F%2Flocalhost',
     'http://127.0.0.1:8651',
@@ -94,26 +95,44 @@ test('tauri://localhost is accepted as a trusted parentOrigin and subscribeHostF
   } as unknown as Window;
 
   const received: string[] = [];
-  const unsub = subscribeHostFocus(t, (uri) => received.push(uri), win);
+  const unsub = subscribeSurfacePortHost(t, { onFocus: (uri) => received.push(uri) }, win);
 
-  // Valid message from parent + tauri://localhost succeeds
+  // Valid SurfacePort v1 focus envelope from parent + tauri://localhost succeeds
   for (const fn of listeners) {
     fn({
       source: parent,
       origin: 'tauri://localhost',
-      data: { type: 'fourthplaces:focus', uri: 'dotwork://session/node-3?node=HeroCard' },
+      data: wrapSurfacePortEnvelope({
+        v: SURFACE_PORT_VERSION,
+        type: 'focus',
+        targetId: 'dotwork://session/node-3?node=HeroCard',
+      }),
+    } as unknown as MessageEvent);
+    // Raw non-v1 legacy payload is dropped
+    fn({
+      source: parent,
+      origin: 'tauri://localhost',
+      data: { type: 'fourthplaces:focus', uri: 'dotwork://session/node-3?node=Legacy' },
     } as unknown as MessageEvent);
     // Wrong origin is dropped
     fn({
       source: parent,
       origin: 'https://evil.example',
-      data: { type: 'fourthplaces:focus', uri: 'dotwork://session/node-3?node=Evil' },
+      data: wrapSurfacePortEnvelope({
+        v: SURFACE_PORT_VERSION,
+        type: 'focus',
+        targetId: 'dotwork://session/node-3?node=Evil',
+      }),
     } as unknown as MessageEvent);
     // Wrong source is dropped
     fn({
       source: {},
       origin: 'tauri://localhost',
-      data: { type: 'fourthplaces:focus', uri: 'dotwork://session/node-3?node=Spoof' },
+      data: wrapSurfacePortEnvelope({
+        v: SURFACE_PORT_VERSION,
+        type: 'focus',
+        targetId: 'dotwork://session/node-3?node=Spoof',
+      }),
     } as unknown as MessageEvent);
   }
 

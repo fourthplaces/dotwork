@@ -43,8 +43,10 @@ context catalog (layer: domain, reaches: [catalogHost]) {
     progressDetail: string,
     progressValue: f64?,
   )
+  pub fact bookLoadProgress(projectId: string, detail: string, value: f64?)
   pub fact bookLoaded(projectId: string, branchId: string, book: BookDocument, sceneIndex: u64)
   pub fact bookLoadFailed(projectId: string, said: string)
+  pub fact thumbnailReady(projectId: string, url: string)
 
   machine bookLoad {
     data {
@@ -78,7 +80,7 @@ context catalog (layer: domain, reaches: [catalogHost]) {
           said: "Timed out loading particle book.",
         }
         on homeEntered -> idle
-        on loadBook.progress set { progressDetail: ev.detail, progressValue: ev.value }
+        on loadBook.progress -> stay set { progressDetail: ev.detail, progressValue: ev.value } emit pub bookLoadProgress(projectId, detail, value)
         on loadBook.ok -> ready emit pub bookLoaded(projectId, branchId, book, sceneIndex)
         on loadBook.fail -> failed
       }
@@ -110,7 +112,7 @@ context catalog (layer: domain, reaches: [catalogHost]) {
       active(requestedKey: string = "") {
         on homeEntered -> active | stay
         on workspaceEntered -> paused
-        on thumbStream.ready -> stay
+        on thumbStream.ready -> stay emit pub thumbnailReady(projectId, url)
       }
     }
 

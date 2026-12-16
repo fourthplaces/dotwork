@@ -166,97 +166,97 @@ context notes (layer: domain, kernels: [notesKernel], reaches: [roomHost]) {
     emits synced(threads: RoomThread[], messages: RoomMessage[])
   }
 
-  effect sendTypingTrue (in: typing.pulsing, concurrency: latest, uses: [roomHost]) {
+  effect sendTypingTrue (in: typing.pulsing, concurrency: latest, deadline: 10s, uses: [roomHost]) {
     on enter typing.pulsing
     ok ()
     fail (said: string)
   }
 
-  effect sendTypingFalse (in: typing.clearing, concurrency: latest, uses: [roomHost]) {
+  effect sendTypingFalse (in: typing.clearing, concurrency: latest, deadline: 10s, uses: [roomHost]) {
     on enter typing.clearing
     ok ()
     fail (said: string)
   }
 
-  effect createThread (concurrency: queue_by id, uses: [roomHost]) {
+  effect createThread (concurrency: queue_by id, deadline: 30s, uses: [roomHost]) {
     on threadCreateRequested
     ok ()
     fail (said: string)
   }
 
-  effect postMessage (concurrency: queue_by messageId, uses: [roomHost]) {
+  effect postMessage (concurrency: queue_by messageId, deadline: 30s, uses: [roomHost]) {
     on messagePostRequested
     ok ()
     fail (said: string)
   }
 
-  effect resolveThread (concurrency: queue_by threadId, uses: [roomHost]) {
+  effect resolveThread (concurrency: queue_by threadId, deadline: 30s, uses: [roomHost]) {
     on threadResolveRequested
     ok ()
     fail (said: string)
   }
 
-  effect cancelThread (concurrency: queue_by threadId, uses: [roomHost]) {
+  effect cancelThread (concurrency: queue_by threadId, deadline: 30s, uses: [roomHost]) {
     on threadCancelRequested
     ok ()
     fail (said: string)
   }
 
-  effect revertTx (concurrency: latest, uses: [roomHost]) {
+  effect revertTx (concurrency: latest, deadline: 30s, uses: [roomHost]) {
     on txRevertRequested
     ok ()
     fail (said: string)
   }
 
-  effect answerPrompt (concurrency: queue_by entryId, uses: [roomHost]) {
+  effect answerPrompt (concurrency: queue_by entryId, deadline: 30s, uses: [roomHost]) {
     on promptAnswerRequested
     ok ()
     fail (said: string)
   }
 
-  effect selectGallery (concurrency: queue_by entryId, uses: [roomHost]) {
+  effect selectGallery (concurrency: queue_by entryId, deadline: 30s, uses: [roomHost]) {
     on gallerySelectRequested
     ok ()
     fail (said: string)
   }
 
-  effect reactEntry (concurrency: queue_by entryId, uses: [roomHost]) {
+  effect reactEntry (concurrency: queue_by entryId, deadline: 30s, uses: [roomHost]) {
     on entryReactRequested
     ok ()
     fail (said: string)
   }
 
-  effect markRead (concurrency: queue_by threadId, uses: [roomHost]) {
+  effect markRead (concurrency: queue_by threadId, deadline: 30s, uses: [roomHost]) {
     on threadMarkReadRequested
     ok ()
     fail (said: string)
   }
 
-  effect uploadFile (concurrency: queue_by threadId, uses: [roomHost]) {
+  effect uploadFile (concurrency: queue_by threadId, deadline: 60s, uses: [roomHost]) {
     on threadUploadRequested
     ok ()
     fail (said: string)
   }
 
-  effect publishLiveStroke (concurrency: latest, uses: [roomHost]) {
+  effect publishLiveStroke (concurrency: latest, deadline: 10s, uses: [roomHost]) {
     on doodleLiveStrokeUpdated
     ok ()
     fail (said: string)
   }
 
-  effect commitDoodleStroke (concurrency: queue_by docPath, uses: [roomHost]) {
+  effect commitDoodleStroke (concurrency: queue_by docPath, deadline: 30s, uses: [roomHost]) {
     on doodleStrokeCommitRequested
     ok ()
     fail (said: string)
   }
 
-  effect eraseDoodleStroke (concurrency: queue_by strokeId, uses: [roomHost]) {
+  effect eraseDoodleStroke (concurrency: queue_by strokeId, deadline: 30s, uses: [roomHost]) {
     on doodleEraseRequested
     ok ()
     fail (said: string)
   }
 
-  effect clearDoodle (concurrency: queue_by docPath, uses: [roomHost]) {
+  effect clearDoodle (concurrency: queue_by docPath, deadline: 30s, uses: [roomHost]) {
     on doodleClearRequested
     ok ()
     fail (said: string)

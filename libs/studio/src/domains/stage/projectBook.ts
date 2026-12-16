@@ -29,28 +29,6 @@ export function resolveActiveBranch(overrides: ProjectOverrides | undefined): Va
   const existing = overrides?.branches?.[defaultId];
   if (existing) return existing;
 
-  // Backwards-compatible synthetic branch from flat legacy fields
-  const legacyOps: OpEntry[] = [];
-  for (const [idx, patch] of (overrides?.designerPatches ?? []).entries()) {
-    legacyOps.push({
-      id: patch.id ?? `legacy-${idx}`,
-      at: '',
-      by: 'ai',
-      label: patch.summary || 'Edit',
-      look: patch.look,
-      ops: patch.ops ?? [],
-    });
-  }
-  for (const hid of overrides?.hiddenEntityIds ?? []) {
-    legacyOps.push({
-      id: `legacy-hide-${hid}`,
-      at: '',
-      by: 'user',
-      label: `Hid ${prettyEntityName(hid)}`,
-      ops: [{ op: 'set_visibility', entityId: hid, hidden: true }],
-    });
-  }
-
   return {
     id: defaultId,
     label: overrides?.autoImageLabel ?? 'Crafted',
@@ -58,8 +36,8 @@ export function resolveActiveBranch(overrides: ProjectOverrides | undefined): Va
     baseKind: overrides?.canvasSource === 'auto' ? 'auto-image' : 'crafted',
     look: overrides?.look ?? 'brushed',
     knobs: { ...DEFAULT_STYLE_KNOBS, ...(overrides?.knobs ?? {}) },
-    history: legacyOps,
-    cursor: legacyOps.length,
+    history: [],
+    cursor: 0,
   };
 }
 

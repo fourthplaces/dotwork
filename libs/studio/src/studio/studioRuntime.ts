@@ -548,19 +548,6 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     ports: { catalogHost },
     group,
     enforceProperties,
-    onEvent(ev) {
-      if (disposed) return;
-      if (ev.type === 'loadBook.progress') {
-        dispatchImpl({
-          type: 'catalog/bookLoadProgress',
-          projectId: ev.projectId,
-          detail: ev.detail,
-          value: ev.value,
-        });
-      } else if (ev.type === 'thumbStream.ready') {
-        studioShell.in.thumbnailReady({ projectId: ev.projectId, url: ev.url });
-      }
-    },
   });
 
   const pipeline = createPipelineContext({
@@ -774,6 +761,13 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         progressText: String(payload.progressText ?? ''),
         progressDetail: String(payload.progressDetail ?? ''),
         progressValue: typeof payload.progressValue === 'number' ? payload.progressValue : null,
+      });
+    } else if (fact === 'catalog/bookLoadProgress') {
+      dispatchImpl({
+        type: 'catalog/bookLoadProgress',
+        projectId: String(payload.projectId ?? ''),
+        detail: String(payload.detail ?? ''),
+        value: typeof payload.value === 'number' ? payload.value : null,
       });
     } else if (fact === 'catalog/bookLoaded') {
       dispatchImpl({

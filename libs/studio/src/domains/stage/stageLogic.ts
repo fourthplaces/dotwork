@@ -114,30 +114,8 @@ export function ensureProjectOverrides(
     const cloned = cloneOverrides(existing);
     if (!cloned.branches || Object.keys(cloned.branches).length === 0) {
       const def = defaultBranchForProject(proj);
-      const migrated: OpEntry[] = [];
-      for (const [i, p] of (cloned.designerPatches ?? []).entries()) {
-        migrated.push({
-          id: p.id ?? `migrated-${i}`,
-          at: '',
-          by: 'ai',
-          label: p.summary || 'AI edit',
-          look: p.look,
-          ops: p.ops ?? [],
-        });
-      }
-      for (const hid of cloned.hiddenEntityIds ?? []) {
-        migrated.push({
-          id: `migrated-hide-${hid}`,
-          at: '',
-          by: 'user',
-          label: `Hid ${prettyEntityName(hid)}`,
-          ops: [{ op: 'set_visibility', entityId: hid, hidden: true }],
-        });
-      }
       def.branch.look = cloned.look || def.branch.look;
       def.branch.knobs = { ...DEFAULT_STYLE_KNOBS, ...(cloned.knobs ?? {}) };
-      def.branch.history = migrated;
-      def.branch.cursor = migrated.length;
       cloned.activeBranchId = cloned.activeBranchId || def.activeBranchId;
       cloned.branches = { [def.branch.id]: def.branch };
     }

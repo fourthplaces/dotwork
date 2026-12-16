@@ -14,7 +14,6 @@ import type { RoomHostPort } from '../../machines/contexts/notes.io.ts';
 export type NotesHostOptions = {
   sessionClient?: DotworkSessionClient | null;
   getProjectId?: () => string;
-  scheduleDeadline?: (ms: number, onTimeout: () => void) => () => void;
   onRoomCreateThread?: (
     req: {
       id: string;
@@ -115,12 +114,6 @@ export type NotesHostOptions = {
 export function createNotesHostPort(opts: NotesHostOptions): RoomHostPort {
   const client = opts.sessionClient ?? null;
   return {
-    scheduleDeadline(ms, onTimeout) {
-      if (opts.scheduleDeadline) return opts.scheduleDeadline(ms, onTimeout);
-      // @wall-allow: scheduler
-      const timer = setTimeout(onTimeout, ms);
-      return () => clearTimeout(timer);
-    },
     subscribeRoomLiveViews(onSynced) {
       if (
         !client ||

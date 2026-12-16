@@ -527,49 +527,6 @@ export function reconcileProperty(args: {
         resetTarget: buildResetTarget(propKey, l.origin),
       });
     }
-  } else if (authored) {
-    // Graceful compatibility fallback when inspecting legacy payloads without `propertyStacks`
-    const valStr = formatScalarValue(authored.value) ?? authored.tokenRef ?? '';
-    const origin: PcLayerOrigin =
-      authored.origin.kind === 'override'
-        ? {
-            kind: 'override',
-            authorFile: '',
-            authorInstanceVirtId: '',
-            authorInstanceSourceId: '',
-            originalPath: authored.origin.path,
-            overrideId: authored.origin.overrideId,
-            callerDepth: 0,
-          }
-        : authored.origin.kind === 'variantStyle'
-          ? {
-              kind: 'variantStyle',
-              file: '',
-              combo: authored.origin.combo,
-              styleId: authored.origin.styleId,
-            }
-          : authored.origin.kind === 'mixin'
-            ? { kind: 'mixin', mixinPath: authored.origin.mixinPath, file: '', styleId: '' }
-            : authored.origin.kind === 'inheritedComponentStyle'
-              ? {
-                  kind: 'inheritedComponentStyle',
-                  component: authored.origin.component,
-                  file: '',
-                  styleId: authored.origin.styleId,
-                }
-              : { kind: 'baseStyle', file: '', styleId: authored.origin.kind === 'baseStyle' ? authored.origin.styleId : '' };
-    layers.push({
-      value: valStr,
-      rawExpr: authored.tokenRef ?? valStr,
-      tokenRef: authored.tokenRef,
-      propRef: authored.propRef,
-      origin,
-      status: 'active',
-      layerMode: 'replace',
-      important: false,
-      fidelity: 'authored',
-      resetTarget: buildResetTarget(propKey, origin),
-    });
   }
 
   let winningIdx = -1;

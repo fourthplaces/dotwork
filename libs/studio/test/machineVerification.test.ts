@@ -1346,36 +1346,23 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     rt.dispose();
     assert.equal(capturedSignals[0]!.aborted, true, 'disposing runtime must abort Notes AbortSignal');
 
-    // 5. Real clearable deadline works even when AbortSignal.timeout & AbortSignal.any are unavailable,
-    //    aborts the hung callback's signal, and unblocks the queue_by key for the next call!
-    const savedTimeout = AbortSignal.timeout;
-    const savedAny = (AbortSignal as { any?: typeof AbortSignal.any }).any;
-    try {
-      Object.defineProperty(AbortSignal, 'timeout', { value: undefined, configurable: true, writable: true });
-      Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
-
+    // 5. Native `.machine` `deadline: 30s` (driven by Tinkertank ClockPort) aborts a hung callback's
+    //    signal, records the timeout error, and immediately unblocks the `queue_by` key for the next call!
+    {
       const { createNotesHostPort } = await import('../src/domains/notes/hostPort.ts');
       const { createMachineGroup } = await import('../src/machines/runtime.ts');
+      const fakeClock = createFakeClock();
       const threadCalls: Array<{ id: string; signal?: AbortSignal }> = [];
-      let clearedCount = 0;
       const roomHost = createNotesHostPort({
-        scheduleDeadline(_ms, onTimeout) {
-          // Use a short 25ms real timer to verify real deadline expiry & cleanup
-          const t = setTimeout(onTimeout, 25);
-          return () => {
-            clearedCount += 1;
-            clearTimeout(t);
-          };
-        },
         onRoomCreateThread: async (req, signal) => {
           threadCalls.push({ id: req.id, signal });
           if (threadCalls.length === 1) {
-            // Never resolves — MUST be aborted by the 25ms deadline!
+            // Never resolves — MUST be aborted by the native 30s effect deadline!
             await new Promise<void>(() => {});
           }
         },
       });
-      const notesGroup = createMachineGroup();
+      const notesGroup = createMachineGroup({ clock: fakeClock });
       const notesCtx = createNotesContext({
         pure: notesPure,
         io: notesIo,
@@ -1397,15 +1384,16 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
         text: 'Second (runs after deadline)',
         messageId: 'm-2',
       });
-      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(threadCalls.length, 1);
+      fakeClock.advance(30_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
       assert.equal(threadCalls.length, 2, 'deadline expiry must unblock queue_by for the second call');
       assert.equal(threadCalls[0]!.signal?.aborted, true, 'first hung call signal must be aborted on deadline');
       assert.equal(threadCalls[1]!.signal?.aborted, false, 'second call must complete cleanly before deadline');
-      assert.ok(clearedCount >= 2, 'both deadline timers must be cleared in finally');
+      assert.equal(notesCtx.views.ui().lastError, null, 'second call ok clears timeout error');
       notesCtx.dispose();
-    } finally {
-      Object.defineProperty(AbortSignal, 'timeout', { value: savedTimeout, configurable: true, writable: true });
-      Object.defineProperty(AbortSignal, 'any', { value: savedAny, configurable: true, writable: true });
     }
   });
 

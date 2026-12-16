@@ -244,7 +244,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
                 }
               }
             } catch {
-              /* fall through to legacy assets/book.json */
+              /* fall through to embedded .dotproj assets/book.json */
             }
           }
           if (!book && endpoint) {

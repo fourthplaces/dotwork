@@ -10,7 +10,6 @@ import type {
 } from './types.gen.ts';
 
 export interface RoomHostPort {
-  readonly scheduleDeadline?: (ms: number, onTimeout: () => void) => () => void;
   readonly subscribeRoomLiveViews: (
     onSynced: (threads: ReadonlyArray<RoomThread>, messages: ReadonlyArray<RoomMessage>) => void,
   ) => () => void;
@@ -112,91 +111,15 @@ export interface RoomHostPort {
   readonly clearDoodle: (docPath: string | null, signal?: AbortSignal) => Promise<void> | void;
 }
 
-const DEFAULT_EFFECT_DEADLINE_MS = 30_000;
-
 function errMsg(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
-}
-
-/**
- * Ensures every unscoped `queue_by`/`latest` room effect has a real, clearable deadline
- * (via `roomHost.scheduleDeadline`, independent of `AbortSignal.timeout`/`AbortSignal.any`)
- * and honors `ctx.signal` so a never-settling host promise can never wedge a queue key.
- */
-async function withBoundedSignal(
-  roomHost: RoomHostPort,
-  run: (signal: AbortSignal) => Promise<void> | void,
-  parentSignal: AbortSignal,
-  label: string,
-  deadlineMs = DEFAULT_EFFECT_DEADLINE_MS,
-): Promise<void> {
-  if (parentSignal.aborted) throw new Error(`${label} cancelled`);
-  const ctl = new AbortController();
-  let timedOut = false; // @wall-allow: scheduler
-  const onParentAbort = () => ctl.abort();
-  parentSignal.addEventListener('abort', onParentAbort, { once: true });
-  const onTimeoutAbort = () => {
-    timedOut = true;
-    ctl.abort();
-  };
-  let cancelDeadline: (() => void) | null = null; // @wall-allow: scheduler
-  let timeoutSig: AbortSignal | null = null; // @wall-allow: scheduler
-  if (typeof roomHost.scheduleDeadline === 'function') {
-    cancelDeadline = roomHost.scheduleDeadline(deadlineMs, onTimeoutAbort);
-  } else if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-    timeoutSig = AbortSignal.timeout(deadlineMs);
-    timeoutSig.addEventListener('abort', onTimeoutAbort, { once: true });
-  }
-  const cleanup = () => {
-    parentSignal.removeEventListener('abort', onParentAbort);
-    cancelDeadline?.();
-    if (timeoutSig) timeoutSig.removeEventListener('abort', onTimeoutAbort);
-  };
-  try {
-    const result = run(ctl.signal);
-    if (!result || typeof (result as Promise<void>).then !== 'function') {
-      return;
-    }
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = () => {
-        reject(
-          new Error(
-            timedOut ? `${label} timed out after ${deadlineMs}ms` : `${label} cancelled`,
-          ),
-        );
-      };
-      if (ctl.signal.aborted) {
-        onAbort();
-        return;
-      }
-      ctl.signal.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve(result).then(
-        () => {
-          ctl.signal.removeEventListener('abort', onAbort);
-          resolve();
-        },
-        (err) => {
-          ctl.signal.removeEventListener('abort', onAbort);
-          reject(err);
-        },
-      );
-    });
-  } finally {
-    cleanup();
-  }
 }
 
 export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
   effects: {
     async sendTypingTrue(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.sendTyping(input.threadId, true, sig),
-          ctx.signal,
-          'sendTyping',
-          10_000,
-        );
+        await ctx.roomHost.sendTyping(input.threadId, true, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'typing failed'));
@@ -204,13 +127,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async sendTypingFalse(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.sendTyping(input.threadId, false, sig),
-          ctx.signal,
-          'sendTyping',
-          10_000,
-        );
+        await ctx.roomHost.sendTyping(input.threadId, false, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'typing clear failed'));
@@ -218,12 +135,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async createThread(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.createThread(input, sig),
-          ctx.signal,
-          'createThread',
-        );
+        await ctx.roomHost.createThread(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'createThread failed'));
@@ -231,12 +143,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async postMessage(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.postMessage(input, sig),
-          ctx.signal,
-          'postMessage',
-        );
+        await ctx.roomHost.postMessage(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'postMessage failed'));
@@ -244,12 +151,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async resolveThread(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.resolveThread(input, sig),
-          ctx.signal,
-          'resolveThread',
-        );
+        await ctx.roomHost.resolveThread(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'resolveThread failed'));
@@ -257,12 +159,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async cancelThread(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.cancelThread(input.threadId, sig),
-          ctx.signal,
-          'cancelThread',
-        );
+        await ctx.roomHost.cancelThread(input.threadId, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'cancelThread failed'));
@@ -270,12 +167,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async revertTx(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.revertTx(input, sig),
-          ctx.signal,
-          'revertTx',
-        );
+        await ctx.roomHost.revertTx(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'revertTx failed'));
@@ -283,21 +175,15 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async answerPrompt(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) =>
-            ctx.roomHost.answerPrompt(
-              {
-                entryId: input.entryId,
-                promptId: input.promptId,
-                selectedIds: input.selectedIds ?? undefined,
-                value: input.value,
-                note: input.note,
-              },
-              sig,
-            ),
+        await ctx.roomHost.answerPrompt(
+          {
+            entryId: input.entryId,
+            promptId: input.promptId,
+            selectedIds: input.selectedIds ?? undefined,
+            value: input.value,
+            note: input.note,
+          },
           ctx.signal,
-          'answerPrompt',
         );
         return ctx.ok();
       } catch (err) {
@@ -306,12 +192,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async selectGallery(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.selectGallery(input, sig),
-          ctx.signal,
-          'selectGallery',
-        );
+        await ctx.roomHost.selectGallery(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'selectGallery failed'));
@@ -319,12 +200,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async reactEntry(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.reactEntry(input, sig),
-          ctx.signal,
-          'reactEntry',
-        );
+        await ctx.roomHost.reactEntry(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'reactEntry failed'));
@@ -332,12 +208,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async markRead(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.markRead(input, sig),
-          ctx.signal,
-          'markRead',
-        );
+        await ctx.roomHost.markRead(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'markRead failed'));
@@ -345,13 +216,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async uploadFile(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.uploadFile(input, sig),
-          ctx.signal,
-          'uploadFile',
-          60_000,
-        );
+        await ctx.roomHost.uploadFile(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'uploadFile failed'));
@@ -359,13 +224,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async publishLiveStroke(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.publishLiveStroke(input.stroke, sig),
-          ctx.signal,
-          'publishLiveStroke',
-          10_000,
-        );
+        await ctx.roomHost.publishLiveStroke(input.stroke, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'publishLiveStroke failed'));
@@ -373,12 +232,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async commitDoodleStroke(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.commitDoodleStroke(input, sig),
-          ctx.signal,
-          'commitDoodleStroke',
-        );
+        await ctx.roomHost.commitDoodleStroke(input, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'commitDoodleStroke failed'));
@@ -386,12 +240,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async eraseDoodleStroke(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.eraseDoodleStroke(input.strokeId, sig),
-          ctx.signal,
-          'eraseDoodleStroke',
-        );
+        await ctx.roomHost.eraseDoodleStroke(input.strokeId, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'eraseDoodleStroke failed'));
@@ -399,12 +248,7 @@ export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
     },
     async clearDoodle(input, ctx) {
       try {
-        await withBoundedSignal(
-          ctx.roomHost,
-          (sig) => ctx.roomHost.clearDoodle(input.docPath, sig),
-          ctx.signal,
-          'clearDoodle',
-        );
+        await ctx.roomHost.clearDoodle(input.docPath, ctx.signal);
         return ctx.ok();
       } catch (err) {
         return ctx.fail(errMsg(err, 'clearDoodle failed'));

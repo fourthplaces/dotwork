@@ -129,8 +129,7 @@ export function postSurfacePort(
 }
 
 /**
- * Listens for both canonical `SurfacePort` v1 host messages (`follow`, `focus`) and legacy
- * zero-reload focus commands (`{ type: 'fourthplaces:focus' | 'focus', uri }`), strictly bound
+ * Listens for canonical `SurfacePort` v1 host messages (`follow`, `focus`), strictly bound
  * to `win.parent` and the validated parent origin (never wildcard).
  */
 export function subscribeSurfacePortHost(
@@ -150,39 +149,13 @@ export function subscribeSurfacePortHost(
     if (!expectedOrigin || ev.origin !== expectedOrigin) return;
 
     const env = unwrapSurfacePortEnvelope(ev.data, parseSurfaceHostMessage);
-    if (env) {
-      if (env.message.type === 'focus') {
-        handlers.onFocus(env.message.targetId, env.message.forPrincipalId);
-        return;
-      }
-      if (env.message.type === 'follow') {
-        handlers.onFollow?.(env.message.targetPrincipalId ?? null);
-        return;
-      }
-      return;
+    if (!env) return;
+    if (env.message.type === 'focus') {
+      handlers.onFocus(env.message.targetId, env.message.forPrincipalId);
+    } else if (env.message.type === 'follow') {
+      handlers.onFollow?.(env.message.targetPrincipalId ?? null);
     }
-
-    const raw = ev.data;
-    if (!raw || typeof raw !== 'object') return;
-    const msg = raw as Record<string, unknown>;
-    const kind = typeof msg.type === 'string' ? msg.type : '';
-    if (kind !== 'fourthplaces:focus' && kind !== 'focus') return;
-    const uri = typeof msg.uri === 'string' ? msg.uri.trim() : '';
-    if (!uri) return;
-    handlers.onFocus(uri);
   };
   win.addEventListener('message', onMessage);
   return () => win.removeEventListener('message', onMessage);
-}
-
-/**
- * Listens for zero-reload host focus commands (`{ type: 'fourthplaces:focus' | 'focus', uri }`)
- * strictly bound to `win.parent` and the validated parent origin (never wildcard).
- */
-export function subscribeHostFocus(
-  target: EmbedTarget,
-  onFocus: (uri: string) => void,
-  win: Window = window,
-): () => void {
-  return subscribeSurfacePortHost(target, { onFocus }, win);
 }

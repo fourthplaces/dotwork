@@ -3,7 +3,7 @@
 // AI Standards GET/POST sync, DOM `data-pc-variant` appearance resource, clipboard copy,
 // and debounced `/api/*` store hydration & persistence.
 
-context studioShell (layer: ui, allow: [stage, designer], kernels: [workspaceKernel], reaches: [workspaceHost]) {
+context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [workspaceKernel], reaches: [workspaceHost]) {
   struct StudioNotice {
     kind: "info" | "error",
     text: string,
@@ -82,7 +82,6 @@ context studioShell (layer: ui, allow: [stage, designer], kernels: [workspaceKer
   in projectOpened(projectId: string, now: string)
   in homePressed(now: string)
   in newProjectSubmitted(id: string, title: string, imageDataUrl: string?, now: string)
-  in thumbnailReady(projectId: string, url: string)
   in doodleSaved(callId: string)
   in focusDirectPromptRequested
   in themeSelected(theme: "dark" | "light" | "atelier")
@@ -166,7 +165,7 @@ context studioShell (layer: ui, allow: [stage, designer], kernels: [workspaceKer
     on saveDoodle.fail
     on saveEscalation.ok
     on saveEscalation.fail
-    on thumbnailReady
+    on catalog/thumbnailReady
     on stage/cutoutTimedOut
     on stage/exportTimedOut
     on designer/turnTimedOut
