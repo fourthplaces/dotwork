@@ -251,6 +251,7 @@ export interface StageHostBridge {
 export function createStageHostBridge(args: {
   readonly dispatch: Dispatch<DotworkEvent>;
   readonly getState: () => DotworkState;
+  readonly getInspectSelectionRev?: () => number;
   readonly opts: StageHostBridgeOptions;
   readonly onCutoutRequested: (req: {
     readonly dataUrl: string;
@@ -277,7 +278,6 @@ export function createStageHostBridge(args: {
   let lastScopedVariantTarget: string | null = null;
   let lastScopedVariantKey = '';
   let lastInspectedNodeKey: string | undefined = undefined;
-  let selectionRevSeq = 0;
   let timelineRafId = 0;
   let timelineLastTs = 0;
 
@@ -344,7 +344,7 @@ export function createStageHostBridge(args: {
     const key = nodeIds.join('\u0000');
     if (key === lastInspectedNodeKey) return;
     lastInspectedNodeKey = key;
-    const selectionRev = ++selectionRevSeq;
+    const selectionRev = args.getInspectSelectionRev?.() ?? state.stage.computedSelectionRev + 1;
     host.send({ kind: 'inspectNodes', nodeIds, selectionRev });
   }
 

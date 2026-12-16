@@ -53,7 +53,16 @@ export interface StageDocTokenView {
   readonly activeProjectId: (string | null);
   readonly hostGeneration: number;
   readonly docRevision: number;
+  readonly inspectSelectionRev: number;
   readonly lastRejectedAiPatchCallId: (string | null);
+}
+
+export interface StageSyncKeysView {
+  readonly lastEntry: (string | null);
+  readonly lastRev: number;
+  readonly hasFetched: boolean;
+  readonly lastEvalKey: string;
+  readonly lastStyleKey: string;
 }
 
 export interface StageSliceView {
@@ -144,7 +153,6 @@ export interface StageInApi {
   readonly inspectorUpdated: (payload: { readonly sections: ReadonlyArray<InspectorSection> }) => void;
   readonly layersSynced: (payload: { readonly layers: ReadonlyArray<LayerNode> }) => void;
   readonly cueFlashed: (payload: { readonly cueId: string; readonly source: 'manual' | 'crossing' }) => void;
-  readonly capabilitiesObserved: (payload: { readonly coreMLAvailable: boolean }) => void;
   readonly cutoutFinished: () => void;
   readonly candidateMorphed: (payload: { readonly t: number }) => void;
   readonly playToggled: () => void;
@@ -256,6 +264,7 @@ export interface StageBoardData {
   activeProjectId: (string | null);
   hostGeneration: number;
   docRevision: number;
+  inspectSelectionRev: number;
   lastRejectedAiPatchCallId: (string | null);
   loading: boolean;
   progressText: string;
@@ -621,7 +630,6 @@ export type StageEvent =
   | { readonly type: 'inspectorUpdated'; readonly $id: string; readonly $at: number; readonly sections: ReadonlyArray<InspectorSection> }
   | { readonly type: 'layersSynced'; readonly $id: string; readonly $at: number; readonly layers: ReadonlyArray<LayerNode> }
   | { readonly type: 'cueFlashed'; readonly $id: string; readonly $at: number; readonly cueId: string; readonly source: 'manual' | 'crossing' }
-  | { readonly type: 'capabilitiesObserved'; readonly $id: string; readonly $at: number; readonly coreMLAvailable: boolean }
   | { readonly type: 'cutoutFinished'; readonly $id: string; readonly $at: number }
   | { readonly type: 'candidateMorphed'; readonly $id: string; readonly $at: number; readonly t: number }
   | { readonly type: 'playToggled'; readonly $id: string; readonly $at: number }
@@ -707,6 +715,7 @@ export interface StageViews {
   readonly ui: () => StageAsyncUiView;
   readonly slice: () => StageSliceView;
   readonly docToken: () => StageDocTokenView;
+  readonly syncKeys: () => StageSyncKeysView;
 }
 
 export interface StagePorts {
@@ -779,7 +788,7 @@ export interface StageInspectPcStyleMixinResult {
 
 export const StageSpec: RuntimeSpec = {
   name: 'stage',
-  inFacts: ["booted", "renderBoardSeeded", "storeHydrated", "projectOpened", "homePressed", "variationPicked", "bookLoadStarted", "bookLoadProgress", "bookLoaded", "bookLoadFailed", "stageLoadProgress", "stageLoaded", "stageLoadFailed", "rectsCaptured", "nodeRectsCaptured", "instanceRectsCaptured", "playtestSynced", "hostAttached", "hostDetached", "boardSynced", "boardSnapshotted", "rollModeChanged", "historySynced", "sessionSynced", "synthesisProgress", "inspectorUpdated", "layersSynced", "cueFlashed", "capabilitiesObserved", "cutoutFinished", "candidateMorphed", "playToggled", "timelinePlayToggled", "timelineSeeked", "timelineTicked", "timelineSelected", "scopeRemapped", "dockLensChanged", "autoKeyToggled", "timelineItemSelected", "doodleModeChanged", "entitySelected", "canvasSelected", "escapeApplied", "previewToggled", "variantSaved", "variantRenamed", "variantRemoved", "entityVisibilityToggled", "entityDeleted", "layerDepthAdjusted", "activePcPathChanged", "pcPagesLoaded", "sceneTapped", "holdTransformRouteSynced", "holdTransformSettled", "liveControlCommitted", "inspectorControlReset", "inspectorControlChanged", "patchProposed", "aiPatchProposed", "historyUndone", "historyRedone", "historyScrubbed", "pcInterfaceSynced", "pcInspectedSynced", "styleMixinSelected", "pcStyleMixinInspectedSynced", "computedSynced", "pcDiagnosticsSynced", "mountedArtifactsSynced", "variantsReset", "previewViewportWidthSelected", "docVariantToggled", "cutoutRequested", "cutoutAssetsProposed", "exportRequested", "sessionUndoRequested", "sessionRedoRequested", "sessionHistoryRestoreRequested", "pcInterfaceRequested", "pcInspectRequested", "pcInspectCleared", "pcStyleMixinRequested", "pcStyleMixinCleared"],
+  inFacts: ["booted", "renderBoardSeeded", "storeHydrated", "projectOpened", "homePressed", "variationPicked", "bookLoadStarted", "bookLoadProgress", "bookLoaded", "bookLoadFailed", "stageLoadProgress", "stageLoaded", "stageLoadFailed", "rectsCaptured", "nodeRectsCaptured", "instanceRectsCaptured", "playtestSynced", "hostAttached", "hostDetached", "boardSynced", "boardSnapshotted", "rollModeChanged", "historySynced", "sessionSynced", "synthesisProgress", "inspectorUpdated", "layersSynced", "cueFlashed", "cutoutFinished", "candidateMorphed", "playToggled", "timelinePlayToggled", "timelineSeeked", "timelineTicked", "timelineSelected", "scopeRemapped", "dockLensChanged", "autoKeyToggled", "timelineItemSelected", "doodleModeChanged", "entitySelected", "canvasSelected", "escapeApplied", "previewToggled", "variantSaved", "variantRenamed", "variantRemoved", "entityVisibilityToggled", "entityDeleted", "layerDepthAdjusted", "activePcPathChanged", "pcPagesLoaded", "sceneTapped", "holdTransformRouteSynced", "holdTransformSettled", "liveControlCommitted", "inspectorControlReset", "inspectorControlChanged", "patchProposed", "aiPatchProposed", "historyUndone", "historyRedone", "historyScrubbed", "pcInterfaceSynced", "pcInspectedSynced", "styleMixinSelected", "pcStyleMixinInspectedSynced", "computedSynced", "pcDiagnosticsSynced", "mountedArtifactsSynced", "variantsReset", "previewViewportWidthSelected", "docVariantToggled", "cutoutRequested", "cutoutAssetsProposed", "exportRequested", "sessionUndoRequested", "sessionRedoRequested", "sessionHistoryRestoreRequested", "pcInterfaceRequested", "pcInspectRequested", "pcInspectCleared", "pcStyleMixinRequested", "pcStyleMixinCleared"],
   machines: [
     {
       name: 'board',
@@ -789,6 +798,7 @@ export const StageSpec: RuntimeSpec = {
         activeProjectId: null,
         hostGeneration: 0,
         docRevision: 0,
+        inspectSelectionRev: 0,
         lastRejectedAiPatchCallId: null,
         loading: false,
         progressText: "",
@@ -997,7 +1007,6 @@ export const StageSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['booted'], targets: ['checking'], emitPubs: [], autoBind: { target: 'checking', args: [] } },
-            { events: ['capabilitiesObserved'], targets: [], emitPubs: [], set: [{ field: 'coreMLAvailable', target: 'data', kind: 'ev', source: 'coreMLAvailable' }] },
           ],
         },
         'checking': {
@@ -1012,7 +1021,7 @@ export const StageSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:10s', delay: { kind: 'fixed', ms: 10000 }, targets: ['ready'], autoBind: { target: 'ready', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'lit', value: () => (false) }] }],
           transitions: [
-            { events: ['capabilitiesObserved', 'checkCapabilities.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'ev', source: 'coreMLAvailable' }] },
+            { events: ['checkCapabilities.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'ev', source: 'coreMLAvailable' }] },
             { events: ['checkCapabilities.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'lit', value: () => (false) }] },
           ],
         },
@@ -1029,7 +1038,6 @@ export const StageSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['booted'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-            { events: ['capabilitiesObserved'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] }, set: [{ field: 'coreMLAvailable', target: 'data', kind: 'ev', source: 'coreMLAvailable' }] },
           ],
         },
       },
@@ -1425,6 +1433,7 @@ export const StageSpec: RuntimeSpec = {
     { name: 'ui', isPub: true, reads: [{ kind: 'local', machine: 'capabilities', state: null }, { kind: 'local', machine: 'cutout', state: null }, { kind: 'local', machine: 'exportJob', state: null }, { kind: 'local', machine: 'sessionHistory', state: null }, { kind: 'local', machine: 'pcInterfaceSync', state: null }, { kind: 'local', machine: 'pcInspectSync', state: null }, { kind: 'local', machine: 'pcStyleMixinSync', state: null }] },
     { name: 'slice', isPub: true, reads: [{ kind: 'local', machine: 'board', state: null }, { kind: 'local', machine: 'capabilities', state: null }, { kind: 'local', machine: 'cutout', state: null }, { kind: 'local', machine: 'pcInterfaceSync', state: null }, { kind: 'local', machine: 'pcInspectSync', state: null }, { kind: 'local', machine: 'pcStyleMixinSync', state: null }] },
     { name: 'docToken', isPub: true, reads: [{ kind: 'local', machine: 'board', state: null }] },
+    { name: 'syncKeys', isPub: true, reads: [{ kind: 'local', machine: 'pcInterfaceSync', state: null }, { kind: 'local', machine: 'pcInspectSync', state: null }, { kind: 'local', machine: 'pcStyleMixinSync', state: null }] },
   ],
   schemas: {
     inFacts: {
@@ -1456,7 +1465,6 @@ export const StageSpec: RuntimeSpec = {
       'inspectorUpdated': { sections: { kind: 'list', inner: { kind: 'opaque', name: "InspectorSection" } } },
       'layersSynced': { layers: { kind: 'list', inner: { kind: 'opaque', name: "LayerNode" } } },
       'cueFlashed': { cueId: { kind: 'string' }, source: { kind: 'union', parts: [{ kind: 'literal', value: "manual" }, { kind: 'literal', value: "crossing" }] } },
-      'capabilitiesObserved': { coreMLAvailable: { kind: 'bool' } },
       'cutoutFinished': {  },
       'candidateMorphed': { t: { kind: 'number' } },
       'playToggled': {  },
@@ -1621,17 +1629,14 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
   readonly capabilities: {
     readonly 'unknown'?: {
       readonly 'booted'?: (state: StageCapabilitiesUnknownState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number; readonly hasSessionClient: boolean; readonly initialEntry: (string | null); readonly initialRev: number }, next: { readonly checking: (fields?: Record<string, never>) => StageCapabilitiesGoChecking }, data: StageCapabilitiesData, kernels: TKernels) => StageCapabilitiesGoChecking;
-      readonly 'capabilitiesObserved'?: (state: StageCapabilitiesUnknownState, ev: { readonly type: 'capabilitiesObserved'; readonly $id: string; readonly $at: number; readonly coreMLAvailable: boolean }, data: StageCapabilitiesData, kernels: TKernels) => void;
     };
     readonly 'checking'?: {
       readonly 'after:10s'?: (state: StageCapabilitiesCheckingState, ev: { readonly type: 'after:10s'; readonly $id: string; readonly $at: number }, next: { readonly ready: (fields?: Record<string, never>) => StageCapabilitiesGoReady }, data: StageCapabilitiesData, kernels: TKernels) => StageCapabilitiesGoReady;
-      readonly 'capabilitiesObserved'?: (state: StageCapabilitiesCheckingState, ev: { readonly type: 'capabilitiesObserved'; readonly $id: string; readonly $at: number; readonly coreMLAvailable: boolean }, next: { readonly ready: (fields?: Record<string, never>) => StageCapabilitiesGoReady }, data: StageCapabilitiesData, kernels: TKernels) => StageCapabilitiesGoReady;
       readonly 'checkCapabilities.ok'?: (state: StageCapabilitiesCheckingState, ev: { readonly type: 'checkCapabilities.ok'; readonly $id: string; readonly $at: number; readonly coreMLAvailable: boolean }, next: { readonly ready: (fields?: Record<string, never>) => StageCapabilitiesGoReady }, data: StageCapabilitiesData, kernels: TKernels) => StageCapabilitiesGoReady;
       readonly 'checkCapabilities.fail'?: (state: StageCapabilitiesCheckingState, ev: { readonly type: 'checkCapabilities.fail'; readonly $id: string; readonly $at: number }, next: { readonly ready: (fields?: Record<string, never>) => StageCapabilitiesGoReady }, data: StageCapabilitiesData, kernels: TKernels) => StageCapabilitiesGoReady;
     };
     readonly 'ready'?: {
       readonly 'booted'?: (state: StageCapabilitiesReadyState, ev: { readonly type: 'booted'; readonly $id: string; readonly $at: number; readonly hasSessionClient: boolean; readonly initialEntry: (string | null); readonly initialRev: number }, next: { readonly stay: () => StageStay }, data: StageCapabilitiesData, kernels: TKernels) => StageStay;
-      readonly 'capabilitiesObserved'?: (state: StageCapabilitiesReadyState, ev: { readonly type: 'capabilitiesObserved'; readonly $id: string; readonly $at: number; readonly coreMLAvailable: boolean }, next: { readonly stay: () => StageStay }, data: StageCapabilitiesData, kernels: TKernels) => StageStay;
     };
     readonly properties: {
       readonly "capabilities never regresses from ready to unknown": (before: StageSnapshot, after: StageSnapshot, ev: StageEvent, kernels: TKernels) => boolean;
@@ -1768,6 +1773,7 @@ export interface StagePureContract<TKernels extends StageKernels = StageKernels>
     readonly ui: (reads: { readonly capabilities: { readonly state: StageCapabilitiesState; readonly data: StageCapabilitiesData }; readonly cutout: { readonly state: StageCutoutState; readonly data: StageCutoutData }; readonly exportJob: { readonly state: StageExportJobState; readonly data: StageExportJobData }; readonly sessionHistory: { readonly state: StageSessionHistoryState; readonly data: StageSessionHistoryData }; readonly pcInterfaceSync: { readonly state: StagePcInterfaceSyncState; readonly data: StagePcInterfaceSyncData }; readonly pcInspectSync: { readonly state: StagePcInspectSyncState; readonly data: StagePcInspectSyncData }; readonly pcStyleMixinSync: { readonly state: StagePcStyleMixinSyncState; readonly data: StagePcStyleMixinSyncData } }, kernels: TKernels) => StageAsyncUiView;
     readonly slice: (reads: { readonly board: { readonly state: StageBoardState; readonly data: StageBoardData }; readonly capabilities: { readonly state: StageCapabilitiesState; readonly data: StageCapabilitiesData }; readonly cutout: { readonly state: StageCutoutState; readonly data: StageCutoutData }; readonly pcInterfaceSync: { readonly state: StagePcInterfaceSyncState; readonly data: StagePcInterfaceSyncData }; readonly pcInspectSync: { readonly state: StagePcInspectSyncState; readonly data: StagePcInspectSyncData }; readonly pcStyleMixinSync: { readonly state: StagePcStyleMixinSyncState; readonly data: StagePcStyleMixinSyncData } }, kernels: TKernels) => StageSliceView;
     readonly docToken: (state: StageBoardState, data: StageBoardData, kernels: TKernels) => StageDocTokenView;
+    readonly syncKeys: (reads: { readonly pcInterfaceSync: { readonly state: StagePcInterfaceSyncState; readonly data: StagePcInterfaceSyncData }; readonly pcInspectSync: { readonly state: StagePcInspectSyncState; readonly data: StagePcInspectSyncData }; readonly pcStyleMixinSync: { readonly state: StagePcStyleMixinSyncState; readonly data: StagePcStyleMixinSyncData } }, kernels: TKernels) => StageSyncKeysView;
   };
 }
 
@@ -1850,7 +1856,6 @@ export function createStageContext<TKernels extends StageKernels = StageKernels,
     inspectorUpdated: (payload: { readonly sections: ReadonlyArray<InspectorSection> }) => rt.dispatch('inspectorUpdated', { ...payload }),
     layersSynced: (payload: { readonly layers: ReadonlyArray<LayerNode> }) => rt.dispatch('layersSynced', { ...payload }),
     cueFlashed: (payload: { readonly cueId: string; readonly source: 'manual' | 'crossing' }) => rt.dispatch('cueFlashed', { ...payload }),
-    capabilitiesObserved: (payload: { readonly coreMLAvailable: boolean }) => rt.dispatch('capabilitiesObserved', { ...payload }),
     cutoutFinished: () => rt.dispatch('cutoutFinished'),
     candidateMorphed: (payload: { readonly t: number }) => rt.dispatch('candidateMorphed', { ...payload }),
     playToggled: () => rt.dispatch('playToggled'),
@@ -1912,6 +1917,7 @@ export function createStageContext<TKernels extends StageKernels = StageKernels,
     ui: () => rt.evalView('ui') as StageAsyncUiView,
     slice: () => rt.evalView('slice') as StageSliceView,
     docToken: () => rt.evalView('docToken') as StageDocTokenView,
+    syncKeys: () => rt.evalView('syncKeys') as StageSyncKeysView,
   });
   return {
     getSnapshot: () => rt.getSnapshot() as unknown as StageSnapshot,

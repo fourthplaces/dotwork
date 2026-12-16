@@ -59,7 +59,9 @@ export function createEditCommitController(opts?: {
     pure: editCommitPure,
     io: editCommitIo,
     group,
-    enforceProperties: opts?.enforceProperties ?? false,
+    enforceProperties:
+      opts?.enforceProperties ??
+      (typeof process === 'undefined' || process.env?.NODE_ENV !== 'production'),
     ports: {
       commitPort: {
         async flushBatch(batch, generation, signal) {

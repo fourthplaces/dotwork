@@ -26,17 +26,14 @@ export interface DesignerUiView {
 
 export interface DesignerInApi {
   readonly appOpened: () => void;
-  readonly statusObserved: (payload: { readonly ready: boolean; readonly provider: (string | null); readonly model: (string | null); readonly fastModel: (string | null); readonly availableModels: ReadonlyArray<DesignerModelOption> }) => void;
   readonly turnRequested: (payload: { readonly callId: string; readonly at: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly anchor: (ThreadAnchor | null); readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly noteOnly: boolean; readonly hostGeneration: number; readonly docRevision: number }) => void;
   readonly messageQueued: (payload: { readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly queuedAt: string }) => void;
   readonly queuedMessageRemoved: (payload: { readonly id: string }) => void;
   readonly queuedMessageSteered: (payload: { readonly callId: string; readonly at: string; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly hostGeneration: number; readonly docRevision: number }) => void;
-  readonly queueDrained: (payload: { readonly callId: string; readonly at: string; readonly drainedIds: ReadonlyArray<string>; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly hostGeneration: number; readonly docRevision: number }) => void;
   readonly phaseObserved: (payload: { readonly callId: string; readonly phase: 'drafting' | 'watching' | 'refining' }) => void;
   readonly turnSettled: (payload: { readonly callId: string; readonly error: (string | null) }) => void;
   readonly turnCancelled: () => void;
   readonly swarmWorkerCancelled: (payload: { readonly runId: string; readonly workerId: string }) => void;
-  readonly runSettingsChanged: (payload: { readonly runSettings: ChatRunSettings }) => void;
   readonly runSettingsPatched: (payload: { readonly patch: ChatRunSettingsPatch }) => void;
   readonly responderModeChanged: (payload: { readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' }) => void;
   readonly escalationsLoaded: (payload: { readonly items: ReadonlyArray<EscalationItem> }) => void;
@@ -180,17 +177,14 @@ export interface DesignerSnapshot {
 
 export type DesignerEvent =
   | { readonly type: 'appOpened'; readonly $id: string; readonly $at: number }
-  | { readonly type: 'statusObserved'; readonly $id: string; readonly $at: number; readonly ready: boolean; readonly provider: (string | null); readonly model: (string | null); readonly fastModel: (string | null); readonly availableModels: ReadonlyArray<DesignerModelOption> }
   | { readonly type: 'turnRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly anchor: (ThreadAnchor | null); readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly noteOnly: boolean; readonly hostGeneration: number; readonly docRevision: number }
   | { readonly type: 'messageQueued'; readonly $id: string; readonly $at: number; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly queuedAt: string }
   | { readonly type: 'queuedMessageRemoved'; readonly $id: string; readonly $at: number; readonly id: string }
   | { readonly type: 'queuedMessageSteered'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly hostGeneration: number; readonly docRevision: number }
-  | { readonly type: 'queueDrained'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly drainedIds: ReadonlyArray<string>; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly hostGeneration: number; readonly docRevision: number }
   | { readonly type: 'phaseObserved'; readonly $id: string; readonly $at: number; readonly callId: string; readonly phase: 'drafting' | 'watching' | 'refining' }
   | { readonly type: 'turnSettled'; readonly $id: string; readonly $at: number; readonly callId: string; readonly error: (string | null) }
   | { readonly type: 'turnCancelled'; readonly $id: string; readonly $at: number }
   | { readonly type: 'swarmWorkerCancelled'; readonly $id: string; readonly $at: number; readonly runId: string; readonly workerId: string }
-  | { readonly type: 'runSettingsChanged'; readonly $id: string; readonly $at: number; readonly runSettings: ChatRunSettings }
   | { readonly type: 'runSettingsPatched'; readonly $id: string; readonly $at: number; readonly patch: ChatRunSettingsPatch }
   | { readonly type: 'responderModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' }
   | { readonly type: 'escalationsLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<EscalationItem> }
@@ -263,7 +257,7 @@ export interface DesignerSteerTurnResult {
 
 export const DesignerSpec: RuntimeSpec = {
   name: 'designer',
-  inFacts: ["appOpened", "statusObserved", "turnRequested", "messageQueued", "queuedMessageRemoved", "queuedMessageSteered", "queueDrained", "phaseObserved", "turnSettled", "turnCancelled", "swarmWorkerCancelled", "runSettingsChanged", "runSettingsPatched", "responderModeChanged", "escalationsLoaded", "escalationSaved", "stageTokenSynced"],
+  inFacts: ["appOpened", "turnRequested", "messageQueued", "queuedMessageRemoved", "queuedMessageSteered", "phaseObserved", "turnSettled", "turnCancelled", "swarmWorkerCancelled", "runSettingsPatched", "responderModeChanged", "escalationsLoaded", "escalationSaved", "stageTokenSynced"],
   machines: [
     {
       name: 'status',
@@ -292,7 +286,6 @@ export const DesignerSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['appOpened'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
-            { events: ['statusObserved'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'ev', source: 'ready' }, { field: 'provider', target: 'data', kind: 'ev', source: 'provider' }, { field: 'model', target: 'data', kind: 'ev', source: 'model' }, { field: 'fastModel', target: 'data', kind: 'ev', source: 'fastModel' }, { field: 'availableModels', target: 'data', kind: 'ev', source: 'availableModels' }] },
           ],
         },
         'loading': {
@@ -307,7 +300,7 @@ export const DesignerSpec: RuntimeSpec = {
           onExitPub: [],
           timers: [{ key: 'after:10s', delay: { kind: 'fixed', ms: 10000 }, targets: ['loaded'], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'lit', value: () => (false) }] }],
           transitions: [
-            { events: ['statusObserved', 'fetchStatus.ok'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'ev', source: 'ready' }, { field: 'provider', target: 'data', kind: 'ev', source: 'provider' }, { field: 'model', target: 'data', kind: 'ev', source: 'model' }, { field: 'fastModel', target: 'data', kind: 'ev', source: 'fastModel' }, { field: 'availableModels', target: 'data', kind: 'ev', source: 'availableModels' }] },
+            { events: ['fetchStatus.ok'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'ev', source: 'ready' }, { field: 'provider', target: 'data', kind: 'ev', source: 'provider' }, { field: 'model', target: 'data', kind: 'ev', source: 'model' }, { field: 'fastModel', target: 'data', kind: 'ev', source: 'fastModel' }, { field: 'availableModels', target: 'data', kind: 'ev', source: 'availableModels' }] },
             { events: ['fetchStatus.fail'], targets: ['loaded'], emitPubs: [], autoBind: { target: 'loaded', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'lit', value: () => (false) }, { field: 'provider', target: 'data', kind: 'lit', value: () => (null) }, { field: 'model', target: 'data', kind: 'lit', value: () => (null) }] },
           ],
         },
@@ -324,7 +317,6 @@ export const DesignerSpec: RuntimeSpec = {
           timers: [],
           transitions: [
             { events: ['appOpened'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
-            { events: ['statusObserved'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] }, set: [{ field: 'ready', target: 'data', kind: 'ev', source: 'ready' }, { field: 'provider', target: 'data', kind: 'ev', source: 'provider' }, { field: 'model', target: 'data', kind: 'ev', source: 'model' }, { field: 'fastModel', target: 'data', kind: 'ev', source: 'fastModel' }, { field: 'availableModels', target: 'data', kind: 'ev', source: 'availableModels' }] },
           ],
         },
       },
@@ -355,10 +347,8 @@ export const DesignerSpec: RuntimeSpec = {
       rootTransitions: [
         { events: ['cancelTurn.ok', 'cancelTurn.fail', 'cancelWorker.ok', 'cancelWorker.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
         { events: ['turnRequested'], targets: ['active.capturingFrames', 'stay'], emitPubs: [] },
-        { events: ['queueDrained'], targets: ['active.capturingFrames', 'stay'], emitPubs: [] },
         { events: ['messageQueued'], targets: [], emitPubs: [] },
         { events: ['queuedMessageRemoved'], targets: [], emitPubs: [] },
-        { events: ['runSettingsChanged'], targets: [], emitPubs: [], set: [{ field: 'runSettings', target: 'data', kind: 'ev', source: 'runSettings' }] },
         { events: ['runSettingsPatched'], targets: [], emitPubs: [] },
         { events: ['responderModeChanged'], targets: [], emitPubs: [], set: [{ field: 'responderMode', target: 'data', kind: 'ev', source: 'mode' }] },
         { events: ['escalationsLoaded'], targets: [], emitPubs: [], set: [{ field: 'escalations', target: 'data', kind: 'ev', source: 'items' }] },
@@ -471,17 +461,14 @@ export const DesignerSpec: RuntimeSpec = {
   schemas: {
     inFacts: {
       'appOpened': {  },
-      'statusObserved': { ready: { kind: 'bool' }, provider: { kind: 'optional', inner: { kind: 'string' } }, model: { kind: 'optional', inner: { kind: 'string' } }, fastModel: { kind: 'optional', inner: { kind: 'string' } }, availableModels: { kind: 'list', inner: { kind: 'opaque', name: "DesignerModelOption" } } },
       'turnRequested': { callId: { kind: 'string' }, at: { kind: 'string' }, projectId: { kind: 'string' }, entityId: { kind: 'optional', inner: { kind: 'string' } }, pinId: { kind: 'optional', inner: { kind: 'string' } }, text: { kind: 'string' }, anchor: { kind: 'optional', inner: { kind: 'opaque', name: "ThreadAnchor" } }, attachments: { kind: 'list', inner: { kind: 'opaque', name: "QueuedMessageAttachment" } }, hasLiveAgent: { kind: 'bool' }, noteOnly: { kind: 'bool' }, hostGeneration: { kind: 'number' }, docRevision: { kind: 'number' } },
       'messageQueued': { id: { kind: 'string' }, projectId: { kind: 'string' }, entityId: { kind: 'optional', inner: { kind: 'string' } }, pinId: { kind: 'optional', inner: { kind: 'string' } }, text: { kind: 'string' }, attachments: { kind: 'list', inner: { kind: 'opaque', name: "QueuedMessageAttachment" } }, queuedAt: { kind: 'string' } },
       'queuedMessageRemoved': { id: { kind: 'string' } },
       'queuedMessageSteered': { callId: { kind: 'string' }, at: { kind: 'string' }, id: { kind: 'string' }, projectId: { kind: 'string' }, entityId: { kind: 'optional', inner: { kind: 'string' } }, pinId: { kind: 'optional', inner: { kind: 'string' } }, text: { kind: 'string' }, attachments: { kind: 'list', inner: { kind: 'opaque', name: "QueuedMessageAttachment" } }, hasLiveAgent: { kind: 'bool' }, hostGeneration: { kind: 'number' }, docRevision: { kind: 'number' } },
-      'queueDrained': { callId: { kind: 'string' }, at: { kind: 'string' }, drainedIds: { kind: 'list', inner: { kind: 'string' } }, projectId: { kind: 'string' }, entityId: { kind: 'optional', inner: { kind: 'string' } }, pinId: { kind: 'optional', inner: { kind: 'string' } }, text: { kind: 'string' }, attachments: { kind: 'list', inner: { kind: 'opaque', name: "QueuedMessageAttachment" } }, hasLiveAgent: { kind: 'bool' }, hostGeneration: { kind: 'number' }, docRevision: { kind: 'number' } },
       'phaseObserved': { callId: { kind: 'string' }, phase: { kind: 'union', parts: [{ kind: 'literal', value: "drafting" }, { kind: 'literal', value: "watching" }, { kind: 'literal', value: "refining" }] } },
       'turnSettled': { callId: { kind: 'string' }, error: { kind: 'optional', inner: { kind: 'string' } } },
       'turnCancelled': {  },
       'swarmWorkerCancelled': { runId: { kind: 'string' }, workerId: { kind: 'string' } },
-      'runSettingsChanged': { runSettings: { kind: 'opaque', name: "ChatRunSettings" } },
       'runSettingsPatched': { patch: { kind: 'opaque', name: "ChatRunSettingsPatch" } },
       'responderModeChanged': { mode: { kind: 'union', parts: [{ kind: 'literal', value: "auto" }, { kind: 'literal', value: "built-in" }, { kind: 'literal', value: "external-agent" }, { kind: 'literal', value: "room-only" }] } },
       'escalationsLoaded': { items: { kind: 'list', inner: { kind: 'opaque', name: "EscalationItem" } } },
@@ -507,17 +494,14 @@ export interface DesignerPureContract<TKernels extends DesignerKernels = Designe
   readonly status: {
     readonly 'unknown'?: {
       readonly 'appOpened'?: (state: DesignerStatusUnknownState, ev: { readonly type: 'appOpened'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => DesignerStatusGoLoading }, data: DesignerStatusData, kernels: TKernels) => DesignerStatusGoLoading;
-      readonly 'statusObserved'?: (state: DesignerStatusUnknownState, ev: { readonly type: 'statusObserved'; readonly $id: string; readonly $at: number; readonly ready: boolean; readonly provider: (string | null); readonly model: (string | null); readonly fastModel: (string | null); readonly availableModels: ReadonlyArray<DesignerModelOption> }, next: { readonly loaded: (fields?: Record<string, never>) => DesignerStatusGoLoaded }, data: DesignerStatusData, kernels: TKernels) => DesignerStatusGoLoaded;
     };
     readonly 'loading'?: {
       readonly 'after:10s'?: (state: DesignerStatusLoadingState, ev: { readonly type: 'after:10s'; readonly $id: string; readonly $at: number }, next: { readonly loaded: (fields?: Record<string, never>) => DesignerStatusGoLoaded }, data: DesignerStatusData, kernels: TKernels) => DesignerStatusGoLoaded;
-      readonly 'statusObserved'?: (state: DesignerStatusLoadingState, ev: { readonly type: 'statusObserved'; readonly $id: string; readonly $at: number; readonly ready: boolean; readonly provider: (string | null); readonly model: (string | null); readonly fastModel: (string | null); readonly availableModels: ReadonlyArray<DesignerModelOption> }, next: { readonly loaded: (fields?: Record<string, never>) => DesignerStatusGoLoaded }, data: DesignerStatusData, kernels: TKernels) => DesignerStatusGoLoaded;
       readonly 'fetchStatus.ok'?: (state: DesignerStatusLoadingState, ev: { readonly type: 'fetchStatus.ok'; readonly $id: string; readonly $at: number; readonly ready: boolean; readonly provider: (string | null); readonly model: (string | null); readonly fastModel: (string | null); readonly availableModels: ReadonlyArray<DesignerModelOption> }, next: { readonly loaded: (fields?: Record<string, never>) => DesignerStatusGoLoaded }, data: DesignerStatusData, kernels: TKernels) => DesignerStatusGoLoaded;
       readonly 'fetchStatus.fail'?: (state: DesignerStatusLoadingState, ev: { readonly type: 'fetchStatus.fail'; readonly $id: string; readonly $at: number }, next: { readonly loaded: (fields?: Record<string, never>) => DesignerStatusGoLoaded }, data: DesignerStatusData, kernels: TKernels) => DesignerStatusGoLoaded;
     };
     readonly 'loaded'?: {
       readonly 'appOpened'?: (state: DesignerStatusLoadedState, ev: { readonly type: 'appOpened'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesignerStay }, data: DesignerStatusData, kernels: TKernels) => DesignerStay;
-      readonly 'statusObserved'?: (state: DesignerStatusLoadedState, ev: { readonly type: 'statusObserved'; readonly $id: string; readonly $at: number; readonly ready: boolean; readonly provider: (string | null); readonly model: (string | null); readonly fastModel: (string | null); readonly availableModels: ReadonlyArray<DesignerModelOption> }, next: { readonly stay: () => DesignerStay }, data: DesignerStatusData, kernels: TKernels) => DesignerStay;
     };
     readonly properties: {
       readonly "status never regresses from loaded to unknown": (before: DesignerSnapshot, after: DesignerSnapshot, ev: DesignerEvent, kernels: TKernels) => boolean;
@@ -530,10 +514,8 @@ export interface DesignerPureContract<TKernels extends DesignerKernels = Designe
       readonly 'cancelWorker.ok'?: (state: DesignerTurnState, ev: { readonly type: 'cancelWorker.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
       readonly 'cancelWorker.fail'?: (state: DesignerTurnState, ev: { readonly type: 'cancelWorker.fail'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerStay;
       readonly 'turnRequested': (state: DesignerTurnState, ev: { readonly type: 'turnRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly anchor: (ThreadAnchor | null); readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly noteOnly: boolean; readonly hostGeneration: number; readonly docRevision: number }, next: { readonly 'active.capturingFrames': (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly hostGeneration?: number; readonly docRevision?: number; readonly phase?: 'drafting' | 'watching' | 'refining'; readonly isDrained?: boolean }) => DesignerTurnGoActiveCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoActiveCapturingFrames | DesignerStay;
-      readonly 'queueDrained': (state: DesignerTurnState, ev: { readonly type: 'queueDrained'; readonly $id: string; readonly $at: number; readonly callId: string; readonly at: string; readonly drainedIds: ReadonlyArray<string>; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly hostGeneration: number; readonly docRevision: number }, next: { readonly 'active.capturingFrames': (fields?: { readonly callId?: string; readonly projectId?: string; readonly targetEntityId?: (string | null); readonly pinId?: (string | null); readonly hostGeneration?: number; readonly docRevision?: number; readonly phase?: 'drafting' | 'watching' | 'refining'; readonly isDrained?: boolean }) => DesignerTurnGoActiveCapturingFrames; readonly stay: () => DesignerStay }, data: DesignerTurnData, kernels: TKernels) => DesignerTurnGoActiveCapturingFrames | DesignerStay;
       readonly 'messageQueued': (state: DesignerTurnState, ev: { readonly type: 'messageQueued'; readonly $id: string; readonly $at: number; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly queuedAt: string }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'queuedMessageRemoved': (state: DesignerTurnState, ev: { readonly type: 'queuedMessageRemoved'; readonly $id: string; readonly $at: number; readonly id: string }, data: DesignerTurnData, kernels: TKernels) => void;
-      readonly 'runSettingsChanged'?: (state: DesignerTurnState, ev: { readonly type: 'runSettingsChanged'; readonly $id: string; readonly $at: number; readonly runSettings: ChatRunSettings }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'runSettingsPatched': (state: DesignerTurnState, ev: { readonly type: 'runSettingsPatched'; readonly $id: string; readonly $at: number; readonly patch: ChatRunSettingsPatch }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'responderModeChanged'?: (state: DesignerTurnState, ev: { readonly type: 'responderModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' }, data: DesignerTurnData, kernels: TKernels) => void;
       readonly 'escalationsLoaded'?: (state: DesignerTurnState, ev: { readonly type: 'escalationsLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<EscalationItem> }, data: DesignerTurnData, kernels: TKernels) => void;
@@ -622,17 +604,14 @@ export function createDesignerContext<TKernels extends DesignerKernels = Designe
   });
   const inApi: DesignerInApi = Object.freeze({
     appOpened: () => rt.dispatch('appOpened'),
-    statusObserved: (payload: { readonly ready: boolean; readonly provider: (string | null); readonly model: (string | null); readonly fastModel: (string | null); readonly availableModels: ReadonlyArray<DesignerModelOption> }) => rt.dispatch('statusObserved', { ...payload }),
     turnRequested: (payload: { readonly callId: string; readonly at: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly anchor: (ThreadAnchor | null); readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly noteOnly: boolean; readonly hostGeneration: number; readonly docRevision: number }) => rt.dispatch('turnRequested', { ...payload }),
     messageQueued: (payload: { readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly queuedAt: string }) => rt.dispatch('messageQueued', { ...payload }),
     queuedMessageRemoved: (payload: { readonly id: string }) => rt.dispatch('queuedMessageRemoved', { ...payload }),
     queuedMessageSteered: (payload: { readonly callId: string; readonly at: string; readonly id: string; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly hostGeneration: number; readonly docRevision: number }) => rt.dispatch('queuedMessageSteered', { ...payload }),
-    queueDrained: (payload: { readonly callId: string; readonly at: string; readonly drainedIds: ReadonlyArray<string>; readonly projectId: string; readonly entityId: (string | null); readonly pinId: (string | null); readonly text: string; readonly attachments: ReadonlyArray<QueuedMessageAttachment>; readonly hasLiveAgent: boolean; readonly hostGeneration: number; readonly docRevision: number }) => rt.dispatch('queueDrained', { ...payload }),
     phaseObserved: (payload: { readonly callId: string; readonly phase: 'drafting' | 'watching' | 'refining' }) => rt.dispatch('phaseObserved', { ...payload }),
     turnSettled: (payload: { readonly callId: string; readonly error: (string | null) }) => rt.dispatch('turnSettled', { ...payload }),
     turnCancelled: () => rt.dispatch('turnCancelled'),
     swarmWorkerCancelled: (payload: { readonly runId: string; readonly workerId: string }) => rt.dispatch('swarmWorkerCancelled', { ...payload }),
-    runSettingsChanged: (payload: { readonly runSettings: ChatRunSettings }) => rt.dispatch('runSettingsChanged', { ...payload }),
     runSettingsPatched: (payload: { readonly patch: ChatRunSettingsPatch }) => rt.dispatch('runSettingsPatched', { ...payload }),
     responderModeChanged: (payload: { readonly mode: 'auto' | 'built-in' | 'external-agent' | 'room-only' }) => rt.dispatch('responderModeChanged', { ...payload }),
     escalationsLoaded: (payload: { readonly items: ReadonlyArray<EscalationItem> }) => rt.dispatch('escalationsLoaded', { ...payload }),

@@ -65,7 +65,7 @@ export const catalogPure = defineCatalogPure({
         return next.failed({
           projectId: ev.projectId || st.projectId,
           requestKey: st.requestKey,
-          error: ev.said,
+          said: ev.said,
         });
       },
     },
@@ -147,7 +147,7 @@ export const catalogPure = defineCatalogPure({
           progressText: '',
           progressDetail: '',
           progressValue: null,
-          error: st.error,
+          error: st.said,
         };
       }
       return {

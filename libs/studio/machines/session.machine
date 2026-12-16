@@ -88,9 +88,7 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
   in filmstripCaptureStarted
   in filmstripCaptured(frames: SessionFilmstripFrame[])
   in filmstripCleared
-  in doodleStrokesReplaced(strokes: DoodleStroke[])
   in doodleStrokeUpserted(stroke: DoodleStroke)
-  in doodleStrokeErased(strokeId: string)
   in doodleCleared(docPath: string?)
   in doodleModeChanged(mode: "off" | "stroke" | "arrow")
   in doodleColorChanged(color: string)
@@ -243,9 +241,7 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     on filmstripCaptureStarted set { filmstripLoading: true }
     on filmstripCaptured set { filmstripFrames: ev.frames, filmstripLoading: false }
     on filmstripCleared set { filmstripFrames: [], filmstripLoading: false }
-    on doodleStrokesReplaced
     on doodleStrokeUpserted
-    on doodleStrokeErased
     on doodleCleared
     on doodleModeChanged
     on doodleColorChanged set { doodleColor: ev.color }

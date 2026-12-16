@@ -77,9 +77,7 @@ export interface SessionInApi {
   readonly filmstripCaptureStarted: () => void;
   readonly filmstripCaptured: (payload: { readonly frames: ReadonlyArray<SessionFilmstripFrame> }) => void;
   readonly filmstripCleared: () => void;
-  readonly doodleStrokesReplaced: (payload: { readonly strokes: ReadonlyArray<DoodleStroke> }) => void;
   readonly doodleStrokeUpserted: (payload: { readonly stroke: DoodleStroke }) => void;
-  readonly doodleStrokeErased: (payload: { readonly strokeId: string }) => void;
   readonly doodleCleared: (payload: { readonly docPath: (string | null) }) => void;
   readonly doodleModeChanged: (payload: { readonly mode: 'off' | 'stroke' | 'arrow' }) => void;
   readonly doodleColorChanged: (payload: { readonly color: string }) => void;
@@ -332,9 +330,7 @@ export type SessionEvent =
   | { readonly type: 'filmstripCaptureStarted'; readonly $id: string; readonly $at: number }
   | { readonly type: 'filmstripCaptured'; readonly $id: string; readonly $at: number; readonly frames: ReadonlyArray<SessionFilmstripFrame> }
   | { readonly type: 'filmstripCleared'; readonly $id: string; readonly $at: number }
-  | { readonly type: 'doodleStrokesReplaced'; readonly $id: string; readonly $at: number; readonly strokes: ReadonlyArray<DoodleStroke> }
   | { readonly type: 'doodleStrokeUpserted'; readonly $id: string; readonly $at: number; readonly stroke: DoodleStroke }
-  | { readonly type: 'doodleStrokeErased'; readonly $id: string; readonly $at: number; readonly strokeId: string }
   | { readonly type: 'doodleCleared'; readonly $id: string; readonly $at: number; readonly docPath: (string | null) }
   | { readonly type: 'doodleModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'off' | 'stroke' | 'arrow' }
   | { readonly type: 'doodleColorChanged'; readonly $id: string; readonly $at: number; readonly color: string }
@@ -414,7 +410,7 @@ export interface SessionSwitchFollowPcPageResult {
 
 export const SessionSpec: RuntimeSpec = {
   name: 'session',
-  inFacts: ["started", "activePcPathChanged", "pcPagesRefreshRequested", "pcPagesLoaded", "stagingUpdated", "stagingPreviewChanged", "stagingCleared", "pcTreeUpdated", "previewRevisionBumped", "presenceSyncScheduled", "presenceSyncFlushed", "collaboratorsUpdated", "followPeerToggled", "autoFollowToggled", "followResumed", "followModeUpdated", "followYielded", "followEscaped", "followTargetUpdated", "followPageSwitchEvaluated", "attentionBeaconSet", "attentionNudgeSet", "attentionDismissed", "backSnapshotPushed", "backSnapshotPopped", "steeringPeerMuted", "agentStepReceived", "agentStepsCleared", "turnCancelled", "swarmStarted", "swarmWorkerUpdated", "swarmFinished", "pendingArtboardUpserted", "pendingArtboardSettled", "pendingArtboardRemoved", "filmstripCaptureStarted", "filmstripCaptured", "filmstripCleared", "doodleStrokesReplaced", "doodleStrokeUpserted", "doodleStrokeErased", "doodleCleared", "doodleModeChanged", "doodleColorChanged", "doodlesDimmedToggled", "turnFinishedDimDoodles", "synthesisProgressReceived", "synthesisProgressCleared", "workspaceCommitted", "roomThreadsReadCursorsSynced", "readCursorsUpdated"],
+  inFacts: ["started", "activePcPathChanged", "pcPagesRefreshRequested", "pcPagesLoaded", "stagingUpdated", "stagingPreviewChanged", "stagingCleared", "pcTreeUpdated", "previewRevisionBumped", "presenceSyncScheduled", "presenceSyncFlushed", "collaboratorsUpdated", "followPeerToggled", "autoFollowToggled", "followResumed", "followModeUpdated", "followYielded", "followEscaped", "followTargetUpdated", "followPageSwitchEvaluated", "attentionBeaconSet", "attentionNudgeSet", "attentionDismissed", "backSnapshotPushed", "backSnapshotPopped", "steeringPeerMuted", "agentStepReceived", "agentStepsCleared", "turnCancelled", "swarmStarted", "swarmWorkerUpdated", "swarmFinished", "pendingArtboardUpserted", "pendingArtboardSettled", "pendingArtboardRemoved", "filmstripCaptureStarted", "filmstripCaptured", "filmstripCleared", "doodleStrokeUpserted", "doodleCleared", "doodleModeChanged", "doodleColorChanged", "doodlesDimmedToggled", "turnFinishedDimDoodles", "synthesisProgressReceived", "synthesisProgressCleared", "workspaceCommitted", "roomThreadsReadCursorsSynced", "readCursorsUpdated"],
   machines: [
     {
       name: 'streams',
@@ -643,9 +639,7 @@ export const SessionSpec: RuntimeSpec = {
         { events: ['filmstripCaptureStarted'], targets: [], emitPubs: [], set: [{ field: 'filmstripLoading', target: 'data', kind: 'lit', value: () => (true) }] },
         { events: ['filmstripCaptured'], targets: [], emitPubs: [], set: [{ field: 'filmstripFrames', target: 'data', kind: 'ev', source: 'frames' }, { field: 'filmstripLoading', target: 'data', kind: 'lit', value: () => (false) }] },
         { events: ['filmstripCleared'], targets: [], emitPubs: [], set: [{ field: 'filmstripFrames', target: 'data', kind: 'lit', value: () => ([]) }, { field: 'filmstripLoading', target: 'data', kind: 'lit', value: () => (false) }] },
-        { events: ['doodleStrokesReplaced'], targets: [], emitPubs: [] },
         { events: ['doodleStrokeUpserted'], targets: [], emitPubs: [] },
-        { events: ['doodleStrokeErased'], targets: [], emitPubs: [] },
         { events: ['doodleCleared'], targets: [], emitPubs: [] },
         { events: ['doodleModeChanged'], targets: [], emitPubs: [] },
         { events: ['doodleColorChanged'], targets: [], emitPubs: [], set: [{ field: 'doodleColor', target: 'data', kind: 'ev', source: 'color' }] },
@@ -820,9 +814,7 @@ export const SessionSpec: RuntimeSpec = {
       'filmstripCaptureStarted': {  },
       'filmstripCaptured': { frames: { kind: 'list', inner: { kind: 'opaque', name: "SessionFilmstripFrame" } } },
       'filmstripCleared': {  },
-      'doodleStrokesReplaced': { strokes: { kind: 'list', inner: { kind: 'opaque', name: "DoodleStroke" } } },
       'doodleStrokeUpserted': { stroke: { kind: 'opaque', name: "DoodleStroke" } },
-      'doodleStrokeErased': { strokeId: { kind: 'string' } },
       'doodleCleared': { docPath: { kind: 'optional', inner: { kind: 'string' } } },
       'doodleModeChanged': { mode: { kind: 'union', parts: [{ kind: 'literal', value: "off" }, { kind: 'literal', value: "stroke" }, { kind: 'literal', value: "arrow" }] } },
       'doodleColorChanged': { color: { kind: 'string' } },
@@ -946,9 +938,7 @@ export interface SessionPureContract<TKernels extends SessionKernels = SessionKe
       readonly 'filmstripCaptureStarted'?: (state: SessionChannelState, ev: { readonly type: 'filmstripCaptureStarted'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'filmstripCaptured'?: (state: SessionChannelState, ev: { readonly type: 'filmstripCaptured'; readonly $id: string; readonly $at: number; readonly frames: ReadonlyArray<SessionFilmstripFrame> }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'filmstripCleared'?: (state: SessionChannelState, ev: { readonly type: 'filmstripCleared'; readonly $id: string; readonly $at: number }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleStrokesReplaced': (state: SessionChannelState, ev: { readonly type: 'doodleStrokesReplaced'; readonly $id: string; readonly $at: number; readonly strokes: ReadonlyArray<DoodleStroke> }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'doodleStrokeUpserted': (state: SessionChannelState, ev: { readonly type: 'doodleStrokeUpserted'; readonly $id: string; readonly $at: number; readonly stroke: DoodleStroke }, data: SessionChannelData, kernels: TKernels) => void;
-      readonly 'doodleStrokeErased': (state: SessionChannelState, ev: { readonly type: 'doodleStrokeErased'; readonly $id: string; readonly $at: number; readonly strokeId: string }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'doodleCleared': (state: SessionChannelState, ev: { readonly type: 'doodleCleared'; readonly $id: string; readonly $at: number; readonly docPath: (string | null) }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'doodleModeChanged': (state: SessionChannelState, ev: { readonly type: 'doodleModeChanged'; readonly $id: string; readonly $at: number; readonly mode: 'off' | 'stroke' | 'arrow' }, data: SessionChannelData, kernels: TKernels) => void;
       readonly 'doodleColorChanged'?: (state: SessionChannelState, ev: { readonly type: 'doodleColorChanged'; readonly $id: string; readonly $at: number; readonly color: string }, data: SessionChannelData, kernels: TKernels) => void;
@@ -1098,9 +1088,7 @@ export function createSessionContext<TKernels extends SessionKernels = SessionKe
     filmstripCaptureStarted: () => rt.dispatch('filmstripCaptureStarted'),
     filmstripCaptured: (payload: { readonly frames: ReadonlyArray<SessionFilmstripFrame> }) => rt.dispatch('filmstripCaptured', { ...payload }),
     filmstripCleared: () => rt.dispatch('filmstripCleared'),
-    doodleStrokesReplaced: (payload: { readonly strokes: ReadonlyArray<DoodleStroke> }) => rt.dispatch('doodleStrokesReplaced', { ...payload }),
     doodleStrokeUpserted: (payload: { readonly stroke: DoodleStroke }) => rt.dispatch('doodleStrokeUpserted', { ...payload }),
-    doodleStrokeErased: (payload: { readonly strokeId: string }) => rt.dispatch('doodleStrokeErased', { ...payload }),
     doodleCleared: (payload: { readonly docPath: (string | null) }) => rt.dispatch('doodleCleared', { ...payload }),
     doodleModeChanged: (payload: { readonly mode: 'off' | 'stroke' | 'arrow' }) => rt.dispatch('doodleModeChanged', { ...payload }),
     doodleColorChanged: (payload: { readonly color: string }) => rt.dispatch('doodleColorChanged', { ...payload }),

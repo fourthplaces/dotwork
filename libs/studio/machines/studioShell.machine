@@ -3,7 +3,7 @@
 // AI Standards GET/POST sync, DOM `data-pc-variant` appearance resource, clipboard copy,
 // and debounced `/api/*` store hydration & persistence.
 
-context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [workspaceHost]) {
+context studioShell (layer: ui, allow: [stage, designer], kernels: [workspaceKernel], reaches: [workspaceHost]) {
   struct StudioNotice {
     kind: "info" | "error",
     text: string,
@@ -83,7 +83,6 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
   in thumbnailReady(projectId: string, url: string)
   in doodleSaved(callId: string)
   in focusDirectPromptRequested
-  in appearanceHydrated(theme: "dark" | "light" | "atelier", density: "default" | "compact")
   in themeSelected(theme: "dark" | "light" | "atelier")
   in densitySelected(density: "default" | "compact")
   in docVariantsUpdated(variants: string[])
@@ -125,8 +124,6 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
     userRequest: string,
     whyBlocked: string,
   )
-  in sourcesLoaded(items: SourceItem[])
-  in sourceSaved(source: SourceItem, callId: string?)
   in pendingStarted(callId: string, what: string)
   in pendingCleared(callId: string)
   in pendingFailed(callId: string, said: string)
@@ -155,7 +152,7 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
       now: string? = null
     }
 
-    on appearanceSync.hydrated | appearanceHydrated set { studioTheme: ev.theme, studioDensity: ev.density }
+    on appearanceSync.hydrated set { studioTheme: ev.theme, studioDensity: ev.density }
     on copyText.ok | copyText.fail -> stay
     on persistNotes.ok
     on persistNotes.fail
@@ -164,6 +161,9 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
     on saveEscalation.ok
     on saveEscalation.fail
     on thumbnailReady
+    on stage/cutoutTimedOut
+    on stage/exportTimedOut
+    on designer/turnTimedOut
     on doodleSaved
     on focusDirectPromptRequested
     on themeSelected set { studioTheme: ev.theme }
@@ -175,7 +175,6 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
     on panelResized
     on panelsAllToggled
     on canvasResized
-    on sourceSaved
     on pendingStarted
     on pendingCleared
     on pendingFailed
@@ -310,8 +309,6 @@ context studioShell (layer: domain, kernels: [workspaceKernel], reaches: [worksp
       lastErrorText: string? = null
     }
 
-    on sourcesLoaded set { sourceItems: ev.items }
-    on sourceSaved
     on saveDoodle.ok
 
     states initial unhydrated {

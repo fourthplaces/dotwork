@@ -104,7 +104,9 @@ export function createDesktopMachine(opts?: {
   const group = createMachineGroup({ clock: opts?.clock });
   const bus = group.bus;
   const host = opts?.host ?? noopDesktopHostPort;
-  const enforce = opts?.enforceProperties ?? false;
+  const enforce =
+    opts?.enforceProperties ??
+    (typeof process === 'undefined' || process.env?.NODE_ENV !== 'production');
 
   const media = createDesktopMediaContext({
     pure: desktopMediaPure,

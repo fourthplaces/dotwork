@@ -419,19 +419,8 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       pcTreeUpdated(_st, ev, data) {
         settlePendingArtboardsFromTree(data, ev.tree);
       },
-      doodleStrokesReplaced(_st, ev, data, kernels) {
-        data.doodleStrokes = kernels.sessionKernel.reconcileKeyed(
-          data.doodleStrokes,
-          ev.strokes,
-          (s) => s.id,
-        );
-        if (ev.strokes.length === 0 && data.doodlesDimmed) data.doodlesDimmed = false;
-      },
       doodleStrokeUpserted(_st, ev, data) {
         applyDoodleUpsert(data, ev.stroke);
-      },
-      doodleStrokeErased(_st, ev, data) {
-        applyDoodleErase(data, ev.strokeId);
       },
       doodleCleared(_st, ev, data) {
         applyDoodleClear(data, ev.docPath);

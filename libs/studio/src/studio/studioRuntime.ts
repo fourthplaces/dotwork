@@ -453,7 +453,9 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   let localEventSeq = 0; // @wall-allow: scheduler
   const nextId = opts.ids ?? (() => `ev-${++localEventSeq}`);
   const nowIso = opts.nowIso ?? (() => new Date(clock.now()).toISOString());
-  const enforceProperties = opts.enforceProperties ?? false;
+  const enforceProperties =
+    opts.enforceProperties ??
+    (typeof process === 'undefined' || process.env?.NODE_ENV !== 'production');
   const buildCanvasClampCtx = createCanvasClampCtxBuilder();
   const group = createMachineGroup({
     clock,
@@ -537,32 +539,14 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     },
   });
 
-  let prevBookLoadState = 'idle';
-  let prevBookRequestKey = '';
   const catalog = createCatalogContext({
     pure: catalogPure,
     io: catalogIo,
     ports: { catalogHost },
     group,
     enforceProperties,
-    onEvent(ev, snap) {
+    onEvent(ev) {
       if (disposed) return;
-      if (
-        snap.bookLoad.state === 'loading' &&
-        (prevBookLoadState !== 'loading' || snap.bookLoad.requestKey !== prevBookRequestKey)
-      ) {
-        dispatchImpl({
-          type: 'catalog/bookLoadStarted',
-          projectId: snap.bookLoad.projectId,
-          branchId: snap.bookLoad.branchId,
-          progressText: snap.bookLoad.progressText,
-          progressDetail: snap.bookLoad.progressDetail,
-          progressValue: snap.bookLoad.progressValue,
-        });
-      }
-      prevBookLoadState = snap.bookLoad.state;
-      prevBookRequestKey = snap.bookLoad.state === 'loading' ? snap.bookLoad.requestKey : '';
-
       if (ev.type === 'loadBook.progress') {
         dispatchImpl({
           type: 'catalog/bookLoadProgress',
@@ -570,32 +554,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           detail: ev.detail,
           value: ev.value,
         });
-      } else if (ev.type === 'loadBook.ok') {
-        dispatchImpl({
-          type: 'catalog/bookLoaded',
-          projectId: ev.projectId,
-          branchId: ev.branchId,
-          book: ev.book,
-          sceneIndex: ev.sceneIndex,
-        });
-      } else if (ev.type === 'loadBook.fail') {
-        dispatchImpl({
-          type: 'catalog/bookLoadFailed',
-          projectId: ev.projectId,
-          said: ev.said,
-        });
-      } else if (ev.type === 'after:60s' && snap.bookLoad.state === 'failed') {
-        dispatchImpl({
-          type: 'catalog/bookLoadFailed',
-          projectId: snap.bookLoad.projectId,
-          said: 'Book load timed out.',
-        });
       } else if (ev.type === 'thumbStream.ready') {
-        dispatchImpl({
-          type: 'catalog/thumbnailReady',
-          projectId: ev.projectId,
-          url: ev.url,
-        });
+        studioShell.in.thumbnailReady({ projectId: ev.projectId, url: ev.url });
       }
     },
   });
@@ -797,19 +757,34 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     },
   });
 
+  // Native ContextBus bridge for catalog -> stage book loading facts
+  // (`stage/cutoutTimedOut`, `stage/exportTimedOut`, and `designer/turnTimedOut`
+  // route natively into `studioShell` via `allow:`).
   const unsubBus = bus.subscribe((fact, payload) => {
     if (disposed) return;
-    if (fact === 'stage/cutoutTimedOut') {
-      studioShell.in.noticeShown({ kind: 'error', text: 'Vision cutout timed out.' });
-    } else if (fact === 'stage/exportTimedOut') {
-      studioShell.in.noticeShown({ kind: 'error', text: 'Bundle export timed out.' });
-    } else if (fact === 'designer/turnTimedOut') {
-      const callId = typeof payload?.callId === 'string' ? payload.callId : '';
-      if (callId) {
-        studioShell.in.pendingFailed({ callId, said: 'Designer turn timed out.' });
-      } else {
-        studioShell.in.noticeShown({ kind: 'error', text: 'Designer turn timed out.' });
-      }
+    if (fact === 'catalog/bookLoadStarted') {
+      dispatchImpl({
+        type: 'catalog/bookLoadStarted',
+        projectId: String(payload.projectId ?? ''),
+        branchId: String(payload.branchId ?? ''),
+        progressText: String(payload.progressText ?? ''),
+        progressDetail: String(payload.progressDetail ?? ''),
+        progressValue: typeof payload.progressValue === 'number' ? payload.progressValue : null,
+      });
+    } else if (fact === 'catalog/bookLoaded') {
+      dispatchImpl({
+        type: 'catalog/bookLoaded',
+        projectId: String(payload.projectId ?? ''),
+        branchId: String(payload.branchId ?? ''),
+        book: payload.book as import('@dotwork/particle-host/protocol').BookDocument,
+        sceneIndex: Number(payload.sceneIndex ?? 0),
+      });
+    } else if (fact === 'catalog/bookLoadFailed') {
+      dispatchImpl({
+        type: 'catalog/bookLoadFailed',
+        projectId: String(payload.projectId ?? ''),
+        said: String(payload.said ?? 'Book load failed.'),
+      });
     }
   });
 
@@ -1270,26 +1245,9 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     });
   }
 
-  // O(1) Paperclip inspection sentinels (zero work on 120Hz canvas pan / 60fps timeline tick)
-  let lastEvalSelection: DotworkState['selection'] | null = null;
-  let lastEvalPcTree: DotworkState['session']['pcTree'] | undefined = undefined;
-  let lastEvalActivePcPath: string | null | undefined = undefined;
-  let lastEvalDocVariants: DotworkState['stage']['activeDocVariants'] | null = null;
-  let lastEvalPlaytest: DotworkState['stage']['playtest'] | undefined = undefined;
-  let lastEvalPcInterface: DotworkState['stage']['pcInterface'] | undefined = undefined;
-  let lastEvalViewportWidth: number | null | undefined = undefined;
-  let lastEvalSceneIndex = -1;
-  let lastEvalHistCursor = -1;
-  let lastEvalHistLen = -1;
-  let lastMixinSel: DotworkState['stage']['selectedStyleMixin'] | undefined = undefined;
-  let lastMixinPcTree: DotworkState['session']['pcTree'] | undefined = undefined;
-  let lastMixinActivePcPath: string | null | undefined = undefined;
-  let lastMixinDocVariants: DotworkState['stage']['activeDocVariants'] | null = null;
-  let lastMixinHistCursor = -1;
-  let lastMixinHistLen = -1;
-
   function syncPaperclipInspection(state: DotworkState, before: DotworkState): void {
     if (!opts.sessionClient) return;
+    const keys = stage.views.syncKeys();
     const entry = state.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null;
     const rev = state.session.pcTree?.revision ?? 0;
     if (
@@ -1302,32 +1260,23 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         rev * 100000 +
         state.stage.sessionHistory.length * 100 +
         Math.max(0, state.stage.sessionHistoryCursor);
-      stage.in.pcInterfaceRequested({ entry, rev: effectiveRev });
+      if (!keys.hasFetched || entry !== keys.lastEntry || (effectiveRev !== 0 && effectiveRev !== keys.lastRev)) {
+        stage.in.pcInterfaceRequested({ entry, rev: effectiveRev });
+      }
     }
 
     if (
-      state.selection !== lastEvalSelection ||
-      state.session.pcTree !== lastEvalPcTree ||
-      state.session.activePcPath !== lastEvalActivePcPath ||
-      state.stage.activeDocVariants !== lastEvalDocVariants ||
-      state.stage.playtest !== lastEvalPlaytest ||
-      state.stage.pcInterface !== lastEvalPcInterface ||
-      state.stage.previewViewportWidth !== lastEvalViewportWidth ||
-      state.stage.sceneIndex !== lastEvalSceneIndex ||
-      state.stage.sessionHistoryCursor !== lastEvalHistCursor ||
-      state.stage.sessionHistory.length !== lastEvalHistLen
+      state.selection !== before.selection ||
+      state.session.pcTree !== before.session.pcTree ||
+      state.session.activePcPath !== before.session.activePcPath ||
+      state.stage.activeDocVariants !== before.stage.activeDocVariants ||
+      state.stage.playtest !== before.stage.playtest ||
+      state.stage.pcInterface !== before.stage.pcInterface ||
+      state.stage.previewViewportWidth !== before.stage.previewViewportWidth ||
+      state.stage.sceneIndex !== before.stage.sceneIndex ||
+      state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
+      state.stage.sessionHistory.length !== before.stage.sessionHistory.length
     ) {
-      lastEvalSelection = state.selection;
-      lastEvalPcTree = state.session.pcTree;
-      lastEvalActivePcPath = state.session.activePcPath;
-      lastEvalDocVariants = state.stage.activeDocVariants;
-      lastEvalPlaytest = state.stage.playtest;
-      lastEvalPcInterface = state.stage.pcInterface;
-      lastEvalViewportWidth = state.stage.previewViewportWidth;
-      lastEvalSceneIndex = state.stage.sceneIndex;
-      lastEvalHistCursor = state.stage.sessionHistoryCursor;
-      lastEvalHistLen = state.stage.sessionHistory.length;
-
       const selectedId = state.selection.focusedEntityId ?? state.selection.entityId ?? null;
       const inspectVirtId = selectedId
         ? resolveScopedInspectVirtId(
@@ -1360,7 +1309,9 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         opts.getFallbackPcPath?.() ??
         null;
       if (!virtId || !resolvedEntry || !existsInTree) {
-        stage.in.pcInspectCleared();
+        if (keys.lastEvalKey !== '' || state.stage.pcInspectedNode !== null) {
+          stage.in.pcInspectCleared();
+        }
       } else {
         const activeVariants = selectActiveVariantCombo(state);
         const hasVariant = (needle: string) =>
@@ -1395,44 +1346,43 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           vpWidth ?? '',
         ].join(':');
         const evalKey = `${resolvedEntry}::${virtId}::${activeVariants.join(',')}::env=${envKey}::rev=${rev}::hist=${state.stage.sessionHistoryCursor}/${state.stage.sessionHistory.length}`;
-        stage.in.pcInspectRequested({
-          evalKey,
-          entry: resolvedEntry,
-          virtId,
-          activeVariants,
-          environment,
-        });
+        if (evalKey !== keys.lastEvalKey) {
+          stage.in.pcInspectRequested({
+            evalKey,
+            entry: resolvedEntry,
+            virtId,
+            activeVariants,
+            environment,
+          });
+        }
       }
     }
 
     if (
-      state.stage.selectedStyleMixin !== lastMixinSel ||
-      state.session.pcTree !== lastMixinPcTree ||
-      state.session.activePcPath !== lastMixinActivePcPath ||
-      state.stage.activeDocVariants !== lastMixinDocVariants ||
-      state.stage.sessionHistoryCursor !== lastMixinHistCursor ||
-      state.stage.sessionHistory.length !== lastMixinHistLen
+      state.stage.selectedStyleMixin !== before.stage.selectedStyleMixin ||
+      state.session.pcTree !== before.session.pcTree ||
+      state.session.activePcPath !== before.session.activePcPath ||
+      state.stage.activeDocVariants !== before.stage.activeDocVariants ||
+      state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
+      state.stage.sessionHistory.length !== before.stage.sessionHistory.length
     ) {
-      lastMixinSel = state.stage.selectedStyleMixin;
-      lastMixinPcTree = state.session.pcTree;
-      lastMixinActivePcPath = state.session.activePcPath;
-      lastMixinDocVariants = state.stage.activeDocVariants;
-      lastMixinHistCursor = state.stage.sessionHistoryCursor;
-      lastMixinHistLen = state.stage.sessionHistory.length;
-
       const mixin = state.stage.selectedStyleMixin;
       if (!mixin) {
-        stage.in.pcStyleMixinCleared();
+        if (keys.lastStyleKey !== '' || state.stage.pcInspectedStyleMixin !== null) {
+          stage.in.pcStyleMixinCleared();
+        }
       } else {
         const activeVariants = selectActiveVariantCombo(state);
         const styleKey = `${entry ?? ''}|${mixin.file}|${mixin.name}|r${rev}|h${state.stage.sessionHistoryCursor}/${state.stage.sessionHistory.length}|v:${activeVariants.join(',')}`;
-        stage.in.pcStyleMixinRequested({
-          styleKey,
-          entry,
-          file: mixin.file,
-          name: mixin.name,
-          activeVariants,
-        });
+        if (styleKey !== keys.lastStyleKey) {
+          stage.in.pcStyleMixinRequested({
+            styleKey,
+            entry,
+            file: mixin.file,
+            name: mixin.name,
+            activeVariants,
+          });
+        }
       }
     }
   }
@@ -1530,6 +1480,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   stageBridgeRef = createStageHostBridge({
     dispatch: (ev) => dispatchImpl(ev),
     getState: assembleState,
+    getInspectSelectionRev: () => stage.views.docToken().inspectSelectionRev,
     opts,
     onCutoutRequested: (req) => stage.in.cutoutRequested(req),
     onExportRequested: (bundleJson, filename, destination) =>

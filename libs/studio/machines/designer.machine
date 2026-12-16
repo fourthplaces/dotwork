@@ -29,13 +29,6 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
   }
 
   in appOpened
-  in statusObserved(
-    ready: bool,
-    provider: string?,
-    model: string?,
-    fastModel: string?,
-    availableModels: DesignerModelOption[],
-  )
   in turnRequested(
     callId: string,
     at: string,
@@ -73,24 +66,10 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     hostGeneration: u64,
     docRevision: u64,
   )
-  in queueDrained(
-    callId: string,
-    at: string,
-    drainedIds: string[],
-    projectId: string,
-    entityId: string?,
-    pinId: string?,
-    text: string,
-    attachments: QueuedMessageAttachment[],
-    hasLiveAgent: bool,
-    hostGeneration: u64,
-    docRevision: u64,
-  )
   in phaseObserved(callId: string, phase: "drafting" | "watching" | "refining")
   in turnSettled(callId: string, error: string?)
   in turnCancelled
   in swarmWorkerCancelled(runId: string, workerId: string)
-  in runSettingsChanged(runSettings: ChatRunSettings)
   in runSettingsPatched(patch: ChatRunSettingsPatch)
   in responderModeChanged(mode: "auto" | "built-in" | "external-agent" | "room-only")
   in escalationsLoaded(items: EscalationItem[])
@@ -129,18 +108,11 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     states initial unknown {
       unknown {
         on appOpened -> loading
-        on statusObserved -> loaded set {
-          ready: ev.ready,
-          provider: ev.provider,
-          model: ev.model,
-          fastModel: ev.fastModel,
-          availableModels: ev.availableModels,
-        }
       }
 
       loading {
         after 10s -> loaded set { ready: false }
-        on statusObserved | fetchStatus.ok -> loaded set {
+        on fetchStatus.ok -> loaded set {
           ready: ev.ready,
           provider: ev.provider,
           model: ev.model,
@@ -156,13 +128,6 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
 
       loaded {
         on appOpened -> stay
-        on statusObserved -> stay set {
-          ready: ev.ready,
-          provider: ev.provider,
-          model: ev.model,
-          fastModel: ev.fastModel,
-          availableModels: ev.availableModels,
-        }
       }
     }
 
@@ -191,10 +156,8 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
 
     on cancelTurn.ok | cancelTurn.fail | cancelWorker.ok | cancelWorker.fail -> stay
     on turnRequested -> active.capturingFrames | stay
-    on queueDrained -> active.capturingFrames | stay
     on messageQueued
     on queuedMessageRemoved
-    on runSettingsChanged set { runSettings: ev.runSettings }
     on runSettingsPatched
     on responderModeChanged set { responderMode: ev.mode }
     on escalationsLoaded set { escalations: ev.items }

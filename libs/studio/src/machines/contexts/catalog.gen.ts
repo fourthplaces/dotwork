@@ -33,10 +33,8 @@ export interface CatalogInApi {
 
 export interface CatalogPubFacts {
   readonly 'catalog/bookLoadStarted': { readonly projectId: string; readonly branchId: string; readonly progressText: string; readonly progressDetail: string; readonly progressValue: (number | null) };
-  readonly 'catalog/bookLoadProgress': { readonly projectId: string; readonly detail: string; readonly value: (number | null) };
   readonly 'catalog/bookLoaded': { readonly projectId: string; readonly branchId: string; readonly book: BookDocument; readonly sceneIndex: number };
   readonly 'catalog/bookLoadFailed': { readonly projectId: string; readonly said: string };
-  readonly 'catalog/thumbnailReady': { readonly projectId: string; readonly url: string };
 }
 
 export interface CatalogBookLoadIdleState {
@@ -64,7 +62,7 @@ export interface CatalogBookLoadFailedState {
   state: 'failed';
   projectId: string;
   requestKey: string;
-  error: string;
+  said: string;
 }
 
 export interface CatalogBookLoadGoIdle {
@@ -214,13 +212,13 @@ export const CatalogSpec: RuntimeSpec = {
             progressValue: null,
           }),
           onEnterHooks: [],
-          onEnterPub: [],
+          onEnterPub: [{ fact: 'catalog/bookLoadStarted', args: ["projectId", "branchId", "progressText", "progressDetail", "progressValue"] }],
           onExitPub: [],
-          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] }, set: [{ field: 'projectId', target: 'state', kind: 'state', source: 'projectId' }, { field: 'requestKey', target: 'state', kind: 'state', source: 'requestKey' }, { field: 'error', target: 'state', kind: 'lit', value: () => ("Timed out loading particle book.") }] }],
+          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['failed'], autoBind: { target: 'failed', args: [] }, set: [{ field: 'projectId', target: 'state', kind: 'state', source: 'projectId' }, { field: 'requestKey', target: 'state', kind: 'state', source: 'requestKey' }, { field: 'said', target: 'state', kind: 'lit', value: () => ("Timed out loading particle book.") }] }],
           transitions: [
             { events: ['homeEntered'], targets: ['idle'], emitPubs: [], autoBind: { target: 'idle', args: [] } },
             { events: ['loadBook.progress'], targets: [], emitPubs: [], set: [{ field: 'progressDetail', target: 'state', kind: 'ev', source: 'detail' }, { field: 'progressValue', target: 'state', kind: 'ev', source: 'value' }] },
-            { events: ['loadBook.ok'], targets: ['ready'], emitPubs: [] },
+            { events: ['loadBook.ok'], targets: ['ready'], emitPubs: [{ target: 'ready', fact: 'bookLoaded', args: ["projectId", "branchId", "book", "sceneIndex"] }] },
             { events: ['loadBook.fail'], targets: ['failed'], emitPubs: [] },
           ],
         },
@@ -246,14 +244,14 @@ export const CatalogSpec: RuntimeSpec = {
           path: 'failed',
           parent: null,
           initialChild: null,
-          ownFields: ["projectId", "requestKey", "error"],
+          ownFields: ["projectId", "requestKey", "said"],
           defaults: () => ({
             projectId: "",
             requestKey: "",
-            error: "",
+            said: "",
           }),
           onEnterHooks: [],
-          onEnterPub: [],
+          onEnterPub: [{ fact: 'catalog/bookLoadFailed', args: ["projectId", "said"] }],
           onExitPub: [],
           timers: [],
           transitions: [
@@ -347,11 +345,11 @@ export interface CatalogPureContract {
       readonly 'homeEntered'?: (state: CatalogBookLoadIdleState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, data: CatalogBookLoadData) => void;
     };
     readonly 'loading': {
-      readonly 'after:60s'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'after:60s'; readonly $id: string; readonly $at: number }, next: { readonly failed: (fields?: { readonly projectId?: string; readonly requestKey?: string; readonly error?: string }) => CatalogBookLoadGoFailed }, data: CatalogBookLoadData) => CatalogBookLoadGoFailed;
+      readonly 'after:60s'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'after:60s'; readonly $id: string; readonly $at: number }, next: { readonly failed: (fields?: { readonly projectId?: string; readonly requestKey?: string; readonly said?: string }) => CatalogBookLoadGoFailed }, data: CatalogBookLoadData) => CatalogBookLoadGoFailed;
       readonly 'homeEntered'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, next: { readonly idle: (fields?: Record<string, never>) => CatalogBookLoadGoIdle }, data: CatalogBookLoadData) => CatalogBookLoadGoIdle;
       readonly 'loadBook.progress'?: (state: CatalogBookLoadLoadingState, ev: { readonly type: 'loadBook.progress'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly detail: string; readonly value: (number | null) }, data: CatalogBookLoadData) => void;
       readonly 'loadBook.ok': (state: CatalogBookLoadLoadingState, ev: { readonly type: 'loadBook.ok'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly branchId: string; readonly book: BookDocument; readonly sceneIndex: number }, next: { readonly ready: (fields?: { readonly projectId?: string; readonly branchId?: string; readonly requestKey?: string }) => CatalogBookLoadGoReady }, data: CatalogBookLoadData) => CatalogBookLoadGoReady;
-      readonly 'loadBook.fail': (state: CatalogBookLoadLoadingState, ev: { readonly type: 'loadBook.fail'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly said: string }, next: { readonly failed: (fields?: { readonly projectId?: string; readonly requestKey?: string; readonly error?: string }) => CatalogBookLoadGoFailed }, data: CatalogBookLoadData) => CatalogBookLoadGoFailed;
+      readonly 'loadBook.fail': (state: CatalogBookLoadLoadingState, ev: { readonly type: 'loadBook.fail'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly said: string }, next: { readonly failed: (fields?: { readonly projectId?: string; readonly requestKey?: string; readonly said?: string }) => CatalogBookLoadGoFailed }, data: CatalogBookLoadData) => CatalogBookLoadGoFailed;
     };
     readonly 'ready'?: {
       readonly 'homeEntered'?: (state: CatalogBookLoadReadyState, ev: { readonly type: 'homeEntered'; readonly $id: string; readonly $at: number; readonly bookIdsKey: string; readonly bookIds: ReadonlyArray<string> }, next: { readonly idle: (fields?: Record<string, never>) => CatalogBookLoadGoIdle }, data: CatalogBookLoadData) => CatalogBookLoadGoIdle;

@@ -450,6 +450,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         if (ev.mode === 'stroke') data.activeDockLens = 'direct';
       },
       entitySelected(_st, ev, data) {
+        data.inspectSelectionRev += 1;
         data.selectedTimelineItem = null;
         if (ev.hasTarget) {
           data.selectedStyleMixin = null;
@@ -463,6 +464,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         }
       },
       canvasSelected(_st, _ev, data) {
+        data.inspectSelectionRev += 1;
         data.selectedTimelineItem = null;
         data.selectedStyleMixin = null;
         data.computedByVirtId = {};
@@ -580,6 +582,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
       },
       activePcPathChanged(_st, ev, data, kernels) {
         data.docRevision += 1;
+        data.inspectSelectionRev += 1;
         data.liveControlOverrides = {};
         data.runtimeLayers = [];
         data.computedByVirtId = {};
@@ -1195,7 +1198,17 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         activeProjectId: b.activeProjectId,
         hostGeneration: b.hostGeneration,
         docRevision: b.docRevision,
+        inspectSelectionRev: b.inspectSelectionRev,
         lastRejectedAiPatchCallId: b.lastRejectedAiPatchCallId,
+      };
+    },
+    syncKeys(reads) {
+      return {
+        lastEntry: reads.pcInterfaceSync.data.lastEntry,
+        lastRev: reads.pcInterfaceSync.data.lastRev,
+        hasFetched: reads.pcInterfaceSync.data.hasFetched,
+        lastEvalKey: reads.pcInspectSync.data.lastEvalKey,
+        lastStyleKey: reads.pcStyleMixinSync.data.lastStyleKey,
       };
     },
   },

@@ -207,31 +207,6 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           isDrained: false,
         });
       },
-      queueDrained(_st, ev, next, data, kernels) {
-        const drained = new Set(ev.drainedIds);
-        data.queuedMessages = data.queuedMessages.filter((m) => !drained.has(m.id));
-        if (!kernels.designerKernel.shouldBuiltInHandle(data.responderMode, ev.hasLiveAgent, ev.text)) {
-          return next.stay();
-        }
-        const callId = ev.callId || ev.$id;
-        loadActiveTurnData(data, {
-          at: ev.at,
-          text: ev.text,
-          anchor: null,
-          attachments: ev.attachments,
-          projectId: ev.projectId,
-        });
-        return next['active.capturingFrames']({
-          callId,
-          projectId: ev.projectId,
-          targetEntityId: ev.entityId,
-          pinId: ev.pinId,
-          hostGeneration: ev.hostGeneration,
-          docRevision: ev.docRevision,
-          phase: 'drafting',
-          isDrained: false,
-        });
-      },
       messageQueued(_st, ev, data) {
         enqueueMessage(data, ev);
       },

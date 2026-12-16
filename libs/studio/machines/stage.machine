@@ -55,7 +55,16 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     activeProjectId: string?,
     hostGeneration: u64,
     docRevision: u64,
+    inspectSelectionRev: u64,
     lastRejectedAiPatchCallId: string?,
+  }
+
+  struct StageSyncKeysView {
+    lastEntry: string?,
+    lastRev: u64,
+    hasFetched: bool,
+    lastEvalKey: string,
+    lastStyleKey: string,
   }
 
   struct StageSliceView {
@@ -176,7 +185,6 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
   in inspectorUpdated(sections: InspectorSection[])
   in layersSynced(layers: LayerNode[])
   in cueFlashed(cueId: string, source: "manual" | "crossing")
-  in capabilitiesObserved(coreMLAvailable: bool)
   in cutoutFinished
   in candidateMorphed(t: f64)
   in playToggled
@@ -335,6 +343,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       activeProjectId: string? = null
       hostGeneration: u64 = 0
       docRevision: u64 = 0
+      inspectSelectionRev: u64 = 0
       lastRejectedAiPatchCallId: string? = null
       loading: bool = false
       progressText: string = ""
@@ -528,18 +537,16 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     states initial unknown {
       unknown {
         on booted -> checking
-        on capabilitiesObserved set { coreMLAvailable: ev.coreMLAvailable }
       }
 
       checking {
         after 10s -> ready set { coreMLAvailable: false }
-        on capabilitiesObserved | checkCapabilities.ok -> ready set { coreMLAvailable: ev.coreMLAvailable }
+        on checkCapabilities.ok -> ready set { coreMLAvailable: ev.coreMLAvailable }
         on checkCapabilities.fail -> ready set { coreMLAvailable: false }
       }
 
       ready {
         on booted -> stay
-        on capabilitiesObserved -> stay set { coreMLAvailable: ev.coreMLAvailable }
       }
     }
 
@@ -814,4 +821,5 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
   pub view ui: StageAsyncUiView reads capabilities, cutout, exportJob, sessionHistory, pcInterfaceSync, pcInspectSync, pcStyleMixinSync
   pub view slice: StageSliceView reads board, capabilities, cutout, pcInterfaceSync, pcInspectSync, pcStyleMixinSync
   pub view docToken: StageDocTokenView reads board
+  pub view syncKeys: StageSyncKeysView reads pcInterfaceSync, pcInspectSync, pcStyleMixinSync
 }

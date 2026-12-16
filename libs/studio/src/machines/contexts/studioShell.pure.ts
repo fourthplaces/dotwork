@@ -186,6 +186,18 @@ export const studioShellPure = defineStudioShellPure<{
       thumbnailReady(_st, ev, data) {
         data.thumbnails = { ...data.thumbnails, [ev.projectId]: ev.url };
       },
+      'stage/cutoutTimedOut'(_st, _ev, data) {
+        data.notice = { kind: 'error', text: 'Vision cutout timed out.' };
+      },
+      'stage/exportTimedOut'(_st, _ev, data) {
+        data.notice = { kind: 'error', text: 'Bundle export timed out.' };
+      },
+      'designer/turnTimedOut'(_st, ev, data) {
+        if (ev.callId) {
+          data.pending = removePending(data.pending, ev.callId);
+        }
+        data.notice = { kind: 'error', text: 'Designer turn timed out.' };
+      },
       doodleSaved(_st, ev, data) {
         data.rightPanelOpen = true;
         data.rightPanelTab = 'chat';
@@ -211,11 +223,6 @@ export const studioShellPure = defineStudioShellPure<{
       },
       canvasResized(_st, ev, data) {
         applyCanvasResize(data, ev.width);
-      },
-      sourceSaved(_st, ev, data) {
-        if (ev.callId) {
-          data.pending = removePending(data.pending, ev.callId);
-        }
       },
       pendingStarted(_st, ev, data) {
         data.pending = {
@@ -505,9 +512,6 @@ export const studioShellPure = defineStudioShellPure<{
   },
   persistence: {
     root: {
-      sourceSaved(_st, ev, data) {
-        data.sourceItems = upsertSourceItem(data.sourceItems, ev.source);
-      },
       'saveDoodle.ok'(_st, ev, data) {
         data.sourceItems = upsertSourceItem(data.sourceItems, ev.source);
       },

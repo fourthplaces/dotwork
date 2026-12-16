@@ -26,7 +26,7 @@ export type DesignerTurnPhase = 'drafting' | 'watching' | 'refining';
  */
 export type ResponderMode = 'auto' | 'built-in' | 'external-agent' | 'room-only';
 
-/** Single source of truth used by both `designerReducer` and `designerEngine`. */
+/** Single source of truth used by `designer.machine` (`studioDesignerKernel`). */
 export function shouldBuiltInDesignerHandle(
   mode: ResponderMode,
   hasLiveAgent: boolean,

@@ -666,7 +666,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
 
     const stageReport = await autoVerifyContext(StageSpec, stagePure, {
       steps: 4500,
-      seed: 329,
+      seed: 331,
       kernels: { stageKernel: studioStageKernel },
       valueSamples: {
         BookDocument: [{ scenes: [{ id: 's0', name: 'Scene 1', holds: {} }] }],

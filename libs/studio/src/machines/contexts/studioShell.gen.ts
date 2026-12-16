@@ -72,7 +72,6 @@ export interface StudioShellInApi {
   readonly thumbnailReady: (payload: { readonly projectId: string; readonly url: string }) => void;
   readonly doodleSaved: (payload: { readonly callId: string }) => void;
   readonly focusDirectPromptRequested: () => void;
-  readonly appearanceHydrated: (payload: { readonly theme: 'dark' | 'light' | 'atelier'; readonly density: 'default' | 'compact' }) => void;
   readonly themeSelected: (payload: { readonly theme: 'dark' | 'light' | 'atelier' }) => void;
   readonly densitySelected: (payload: { readonly density: 'default' | 'compact' }) => void;
   readonly docVariantsUpdated: (payload: { readonly variants: ReadonlyArray<string> }) => void;
@@ -102,8 +101,6 @@ export interface StudioShellInApi {
   readonly notesPersistRequested: (payload: { readonly callId: string; readonly notes: ReadonlyArray<NoteItem> }) => void;
   readonly doodleSaveRequested: (payload: { readonly callId: string; readonly projectId: (string | null); readonly title: string; readonly dataUrl: string }) => void;
   readonly escalationSaveRequested: (payload: { readonly callId: string; readonly projectId: string; readonly projectTitle: string; readonly entityId: (string | null); readonly title: string; readonly userRequest: string; readonly whyBlocked: string }) => void;
-  readonly sourcesLoaded: (payload: { readonly items: ReadonlyArray<SourceItem> }) => void;
-  readonly sourceSaved: (payload: { readonly source: SourceItem; readonly callId: (string | null) }) => void;
   readonly pendingStarted: (payload: { readonly callId: string; readonly what: string }) => void;
   readonly pendingCleared: (payload: { readonly callId: string }) => void;
   readonly pendingFailed: (payload: { readonly callId: string; readonly said: string }) => void;
@@ -351,7 +348,6 @@ export type StudioShellEvent =
   | { readonly type: 'thumbnailReady'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly url: string }
   | { readonly type: 'doodleSaved'; readonly $id: string; readonly $at: number; readonly callId: string }
   | { readonly type: 'focusDirectPromptRequested'; readonly $id: string; readonly $at: number }
-  | { readonly type: 'appearanceHydrated'; readonly $id: string; readonly $at: number; readonly theme: 'dark' | 'light' | 'atelier'; readonly density: 'default' | 'compact' }
   | { readonly type: 'themeSelected'; readonly $id: string; readonly $at: number; readonly theme: 'dark' | 'light' | 'atelier' }
   | { readonly type: 'densitySelected'; readonly $id: string; readonly $at: number; readonly density: 'default' | 'compact' }
   | { readonly type: 'docVariantsUpdated'; readonly $id: string; readonly $at: number; readonly variants: ReadonlyArray<string> }
@@ -381,8 +377,6 @@ export type StudioShellEvent =
   | { readonly type: 'notesPersistRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly notes: ReadonlyArray<NoteItem> }
   | { readonly type: 'doodleSaveRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly projectId: (string | null); readonly title: string; readonly dataUrl: string }
   | { readonly type: 'escalationSaveRequested'; readonly $id: string; readonly $at: number; readonly callId: string; readonly projectId: string; readonly projectTitle: string; readonly entityId: (string | null); readonly title: string; readonly userRequest: string; readonly whyBlocked: string }
-  | { readonly type: 'sourcesLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<SourceItem> }
-  | { readonly type: 'sourceSaved'; readonly $id: string; readonly $at: number; readonly source: SourceItem; readonly callId: (string | null) }
   | { readonly type: 'pendingStarted'; readonly $id: string; readonly $at: number; readonly callId: string; readonly what: string }
   | { readonly type: 'pendingCleared'; readonly $id: string; readonly $at: number; readonly callId: string }
   | { readonly type: 'pendingFailed'; readonly $id: string; readonly $at: number; readonly callId: string; readonly said: string }
@@ -405,6 +399,9 @@ export type StudioShellEvent =
   | { readonly type: 'copyText.ok'; readonly $id: string; readonly $at: number }
   | { readonly type: 'copyText.fail'; readonly $id: string; readonly $at: number }
   | { readonly type: 'appearanceSync.hydrated'; readonly $id: string; readonly $at: number; readonly key: string; readonly theme: 'dark' | 'light' | 'atelier'; readonly density: 'default' | 'compact' }
+  | { readonly type: 'stage/cutoutTimedOut'; readonly $id: string; readonly $at: number }
+  | { readonly type: 'stage/exportTimedOut'; readonly $id: string; readonly $at: number }
+  | { readonly type: 'designer/turnTimedOut'; readonly $id: string; readonly $at: number; readonly callId: string }
   | { readonly type: 'after:15s'; readonly $id: string; readonly $at: number }
   | { readonly type: 'after:220ms'; readonly $id: string; readonly $at: number };
 
@@ -474,7 +471,7 @@ export interface StudioShellCopyTextResult {
 
 export const StudioShellSpec: RuntimeSpec = {
   name: 'studioShell',
-  inFacts: ["layoutSeeded", "appOpened", "projectOpened", "homePressed", "newProjectSubmitted", "thumbnailReady", "doodleSaved", "focusDirectPromptRequested", "appearanceHydrated", "themeSelected", "densitySelected", "docVariantsUpdated", "previewToggled", "previewExited", "previewViewportChanged", "rightTabSelected", "designPopoverToggled", "designPopoverClosed", "panelToggled", "panelResized", "panelsAllToggled", "canvasResized", "modalOpened", "modalClosed", "shortcutsToggled", "quickFindOpened", "quickFindClosed", "quickFindToggled", "blockingModalsClosed", "shortcutsModalClosed", "aiStandardsChanged", "aiStandardsRefreshRequested", "textCopied", "storeHydrated", "studioStateDirtied", "notesPersistRequested", "doodleSaveRequested", "escalationSaveRequested", "sourcesLoaded", "sourceSaved", "pendingStarted", "pendingCleared", "pendingFailed", "noticeShown", "noticeCleared"],
+  inFacts: ["layoutSeeded", "appOpened", "projectOpened", "homePressed", "newProjectSubmitted", "thumbnailReady", "doodleSaved", "focusDirectPromptRequested", "themeSelected", "densitySelected", "docVariantsUpdated", "previewToggled", "previewExited", "previewViewportChanged", "rightTabSelected", "designPopoverToggled", "designPopoverClosed", "panelToggled", "panelResized", "panelsAllToggled", "canvasResized", "modalOpened", "modalClosed", "shortcutsToggled", "quickFindOpened", "quickFindClosed", "quickFindToggled", "blockingModalsClosed", "shortcutsModalClosed", "aiStandardsChanged", "aiStandardsRefreshRequested", "textCopied", "storeHydrated", "studioStateDirtied", "notesPersistRequested", "doodleSaveRequested", "escalationSaveRequested", "pendingStarted", "pendingCleared", "pendingFailed", "noticeShown", "noticeCleared"],
   machines: [
     {
       name: 'shell',
@@ -501,7 +498,7 @@ export const StudioShellSpec: RuntimeSpec = {
         now: null,
       }),
       rootTransitions: [
-        { events: ['appearanceSync.hydrated', 'appearanceHydrated'], targets: [], emitPubs: [], set: [{ field: 'studioTheme', target: 'data', kind: 'ev', source: 'theme' }, { field: 'studioDensity', target: 'data', kind: 'ev', source: 'density' }] },
+        { events: ['appearanceSync.hydrated'], targets: [], emitPubs: [], set: [{ field: 'studioTheme', target: 'data', kind: 'ev', source: 'theme' }, { field: 'studioDensity', target: 'data', kind: 'ev', source: 'density' }] },
         { events: ['copyText.ok', 'copyText.fail'], targets: ['stay'], emitPubs: [], autoBind: { target: 'stay', args: [] } },
         { events: ['persistNotes.ok'], targets: [], emitPubs: [] },
         { events: ['persistNotes.fail'], targets: [], emitPubs: [] },
@@ -510,6 +507,9 @@ export const StudioShellSpec: RuntimeSpec = {
         { events: ['saveEscalation.ok'], targets: [], emitPubs: [] },
         { events: ['saveEscalation.fail'], targets: [], emitPubs: [] },
         { events: ['thumbnailReady'], targets: [], emitPubs: [] },
+        { events: ['stage/cutoutTimedOut'], targets: [], emitPubs: [] },
+        { events: ['stage/exportTimedOut'], targets: [], emitPubs: [] },
+        { events: ['designer/turnTimedOut'], targets: [], emitPubs: [] },
         { events: ['doodleSaved'], targets: [], emitPubs: [] },
         { events: ['focusDirectPromptRequested'], targets: [], emitPubs: [] },
         { events: ['themeSelected'], targets: [], emitPubs: [], set: [{ field: 'studioTheme', target: 'data', kind: 'ev', source: 'theme' }] },
@@ -521,7 +521,6 @@ export const StudioShellSpec: RuntimeSpec = {
         { events: ['panelResized'], targets: [], emitPubs: [] },
         { events: ['panelsAllToggled'], targets: [], emitPubs: [] },
         { events: ['canvasResized'], targets: [], emitPubs: [] },
-        { events: ['sourceSaved'], targets: [], emitPubs: [] },
         { events: ['pendingStarted'], targets: [], emitPubs: [] },
         { events: ['pendingCleared'], targets: [], emitPubs: [] },
         { events: ['pendingFailed'], targets: [], emitPubs: [] },
@@ -760,8 +759,6 @@ export const StudioShellSpec: RuntimeSpec = {
         lastErrorText: null,
       }),
       rootTransitions: [
-        { events: ['sourcesLoaded'], targets: [], emitPubs: [], set: [{ field: 'sourceItems', target: 'data', kind: 'ev', source: 'items' }] },
-        { events: ['sourceSaved'], targets: [], emitPubs: [] },
         { events: ['saveDoodle.ok'], targets: [], emitPubs: [] },
       ],
       states: {
@@ -892,7 +889,6 @@ export const StudioShellSpec: RuntimeSpec = {
       'thumbnailReady': { projectId: { kind: 'string' }, url: { kind: 'string' } },
       'doodleSaved': { callId: { kind: 'string' } },
       'focusDirectPromptRequested': {  },
-      'appearanceHydrated': { theme: { kind: 'union', parts: [{ kind: 'literal', value: "dark" }, { kind: 'literal', value: "light" }, { kind: 'literal', value: "atelier" }] }, density: { kind: 'union', parts: [{ kind: 'literal', value: "default" }, { kind: 'literal', value: "compact" }] } },
       'themeSelected': { theme: { kind: 'union', parts: [{ kind: 'literal', value: "dark" }, { kind: 'literal', value: "light" }, { kind: 'literal', value: "atelier" }] } },
       'densitySelected': { density: { kind: 'union', parts: [{ kind: 'literal', value: "default" }, { kind: 'literal', value: "compact" }] } },
       'docVariantsUpdated': { variants: { kind: 'list', inner: { kind: 'string' } } },
@@ -922,8 +918,6 @@ export const StudioShellSpec: RuntimeSpec = {
       'notesPersistRequested': { callId: { kind: 'string' }, notes: { kind: 'list', inner: { kind: 'opaque', name: "NoteItem" } } },
       'doodleSaveRequested': { callId: { kind: 'string' }, projectId: { kind: 'optional', inner: { kind: 'string' } }, title: { kind: 'string' }, dataUrl: { kind: 'string' } },
       'escalationSaveRequested': { callId: { kind: 'string' }, projectId: { kind: 'string' }, projectTitle: { kind: 'string' }, entityId: { kind: 'optional', inner: { kind: 'string' } }, title: { kind: 'string' }, userRequest: { kind: 'string' }, whyBlocked: { kind: 'string' } },
-      'sourcesLoaded': { items: { kind: 'list', inner: { kind: 'opaque', name: "SourceItem" } } },
-      'sourceSaved': { source: { kind: 'opaque', name: "SourceItem" }, callId: { kind: 'optional', inner: { kind: 'string' } } },
       'pendingStarted': { callId: { kind: 'string' }, what: { kind: 'string' } },
       'pendingCleared': { callId: { kind: 'string' } },
       'pendingFailed': { callId: { kind: 'string' }, said: { kind: 'string' } },
@@ -931,6 +925,9 @@ export const StudioShellSpec: RuntimeSpec = {
       'noticeCleared': {  },
     },
     crossFacts: {
+      'stage/cutoutTimedOut': {  },
+      'stage/exportTimedOut': {  },
+      'designer/turnTimedOut': { callId: { kind: 'string' } },
     },
     effects: {
       'fetchStandards': { ok: { standards: { kind: 'optional', inner: { kind: 'opaque', name: "WorkspaceAiStandardsConfig" } }, tomlSnippet: { kind: 'optional', inner: { kind: 'string' } }, syncedToDisk: { kind: 'bool' } }, fail: {  }, emits: {  } },
@@ -952,7 +949,6 @@ export interface StudioShellPureContract<TKernels extends StudioShellKernels = S
   readonly shell: {
     readonly root: {
       readonly 'appearanceSync.hydrated'?: (state: StudioShellShellState, ev: { readonly type: 'appearanceSync.hydrated'; readonly $id: string; readonly $at: number; readonly key: string; readonly theme: 'dark' | 'light' | 'atelier'; readonly density: 'default' | 'compact' }, data: StudioShellShellData, kernels: TKernels) => void;
-      readonly 'appearanceHydrated'?: (state: StudioShellShellState, ev: { readonly type: 'appearanceHydrated'; readonly $id: string; readonly $at: number; readonly theme: 'dark' | 'light' | 'atelier'; readonly density: 'default' | 'compact' }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'copyText.ok'?: (state: StudioShellShellState, ev: { readonly type: 'copyText.ok'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => StudioShellStay }, data: StudioShellShellData, kernels: TKernels) => StudioShellStay;
       readonly 'copyText.fail'?: (state: StudioShellShellState, ev: { readonly type: 'copyText.fail'; readonly $id: string; readonly $at: number }, next: { readonly stay: () => StudioShellStay }, data: StudioShellShellData, kernels: TKernels) => StudioShellStay;
       readonly 'persistNotes.ok': (state: StudioShellShellState, ev: { readonly type: 'persistNotes.ok'; readonly $id: string; readonly $at: number; readonly callId: string }, data: StudioShellShellData, kernels: TKernels) => void;
@@ -962,6 +958,9 @@ export interface StudioShellPureContract<TKernels extends StudioShellKernels = S
       readonly 'saveEscalation.ok': (state: StudioShellShellState, ev: { readonly type: 'saveEscalation.ok'; readonly $id: string; readonly $at: number; readonly callId: string; readonly escalation: EscalationItem }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'saveEscalation.fail': (state: StudioShellShellState, ev: { readonly type: 'saveEscalation.fail'; readonly $id: string; readonly $at: number; readonly callId: string; readonly said: string }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'thumbnailReady': (state: StudioShellShellState, ev: { readonly type: 'thumbnailReady'; readonly $id: string; readonly $at: number; readonly projectId: string; readonly url: string }, data: StudioShellShellData, kernels: TKernels) => void;
+      readonly 'stage/cutoutTimedOut': (state: StudioShellShellState, ev: { readonly type: 'stage/cutoutTimedOut'; readonly $id: string; readonly $at: number }, data: StudioShellShellData, kernels: TKernels) => void;
+      readonly 'stage/exportTimedOut': (state: StudioShellShellState, ev: { readonly type: 'stage/exportTimedOut'; readonly $id: string; readonly $at: number }, data: StudioShellShellData, kernels: TKernels) => void;
+      readonly 'designer/turnTimedOut': (state: StudioShellShellState, ev: { readonly type: 'designer/turnTimedOut'; readonly $id: string; readonly $at: number; readonly callId: string }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'doodleSaved': (state: StudioShellShellState, ev: { readonly type: 'doodleSaved'; readonly $id: string; readonly $at: number; readonly callId: string }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'focusDirectPromptRequested': (state: StudioShellShellState, ev: { readonly type: 'focusDirectPromptRequested'; readonly $id: string; readonly $at: number }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'themeSelected'?: (state: StudioShellShellState, ev: { readonly type: 'themeSelected'; readonly $id: string; readonly $at: number; readonly theme: 'dark' | 'light' | 'atelier' }, data: StudioShellShellData, kernels: TKernels) => void;
@@ -973,7 +972,6 @@ export interface StudioShellPureContract<TKernels extends StudioShellKernels = S
       readonly 'panelResized': (state: StudioShellShellState, ev: { readonly type: 'panelResized'; readonly $id: string; readonly $at: number; readonly side: 'left' | 'right'; readonly width: number }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'panelsAllToggled': (state: StudioShellShellState, ev: { readonly type: 'panelsAllToggled'; readonly $id: string; readonly $at: number }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'canvasResized': (state: StudioShellShellState, ev: { readonly type: 'canvasResized'; readonly $id: string; readonly $at: number; readonly width: number }, data: StudioShellShellData, kernels: TKernels) => void;
-      readonly 'sourceSaved': (state: StudioShellShellState, ev: { readonly type: 'sourceSaved'; readonly $id: string; readonly $at: number; readonly source: SourceItem; readonly callId: (string | null) }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'pendingStarted': (state: StudioShellShellState, ev: { readonly type: 'pendingStarted'; readonly $id: string; readonly $at: number; readonly callId: string; readonly what: string }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'pendingCleared': (state: StudioShellShellState, ev: { readonly type: 'pendingCleared'; readonly $id: string; readonly $at: number; readonly callId: string }, data: StudioShellShellData, kernels: TKernels) => void;
       readonly 'pendingFailed': (state: StudioShellShellState, ev: { readonly type: 'pendingFailed'; readonly $id: string; readonly $at: number; readonly callId: string; readonly said: string }, data: StudioShellShellData, kernels: TKernels) => void;
@@ -1067,8 +1065,6 @@ export interface StudioShellPureContract<TKernels extends StudioShellKernels = S
   };
   readonly persistence: {
     readonly root: {
-      readonly 'sourcesLoaded'?: (state: StudioShellPersistenceState, ev: { readonly type: 'sourcesLoaded'; readonly $id: string; readonly $at: number; readonly items: ReadonlyArray<SourceItem> }, data: StudioShellPersistenceData, kernels: TKernels) => void;
-      readonly 'sourceSaved': (state: StudioShellPersistenceState, ev: { readonly type: 'sourceSaved'; readonly $id: string; readonly $at: number; readonly source: SourceItem; readonly callId: (string | null) }, data: StudioShellPersistenceData, kernels: TKernels) => void;
       readonly 'saveDoodle.ok': (state: StudioShellPersistenceState, ev: { readonly type: 'saveDoodle.ok'; readonly $id: string; readonly $at: number; readonly callId: string; readonly source: SourceItem }, data: StudioShellPersistenceData, kernels: TKernels) => void;
     };
     readonly 'unhydrated': {
@@ -1166,7 +1162,6 @@ export function createStudioShellContext<TKernels extends StudioShellKernels = S
     thumbnailReady: (payload: { readonly projectId: string; readonly url: string }) => rt.dispatch('thumbnailReady', { ...payload }),
     doodleSaved: (payload: { readonly callId: string }) => rt.dispatch('doodleSaved', { ...payload }),
     focusDirectPromptRequested: () => rt.dispatch('focusDirectPromptRequested'),
-    appearanceHydrated: (payload: { readonly theme: 'dark' | 'light' | 'atelier'; readonly density: 'default' | 'compact' }) => rt.dispatch('appearanceHydrated', { ...payload }),
     themeSelected: (payload: { readonly theme: 'dark' | 'light' | 'atelier' }) => rt.dispatch('themeSelected', { ...payload }),
     densitySelected: (payload: { readonly density: 'default' | 'compact' }) => rt.dispatch('densitySelected', { ...payload }),
     docVariantsUpdated: (payload: { readonly variants: ReadonlyArray<string> }) => rt.dispatch('docVariantsUpdated', { ...payload }),
@@ -1196,8 +1191,6 @@ export function createStudioShellContext<TKernels extends StudioShellKernels = S
     notesPersistRequested: (payload: { readonly callId: string; readonly notes: ReadonlyArray<NoteItem> }) => rt.dispatch('notesPersistRequested', { ...payload }),
     doodleSaveRequested: (payload: { readonly callId: string; readonly projectId: (string | null); readonly title: string; readonly dataUrl: string }) => rt.dispatch('doodleSaveRequested', { ...payload }),
     escalationSaveRequested: (payload: { readonly callId: string; readonly projectId: string; readonly projectTitle: string; readonly entityId: (string | null); readonly title: string; readonly userRequest: string; readonly whyBlocked: string }) => rt.dispatch('escalationSaveRequested', { ...payload }),
-    sourcesLoaded: (payload: { readonly items: ReadonlyArray<SourceItem> }) => rt.dispatch('sourcesLoaded', { ...payload }),
-    sourceSaved: (payload: { readonly source: SourceItem; readonly callId: (string | null) }) => rt.dispatch('sourceSaved', { ...payload }),
     pendingStarted: (payload: { readonly callId: string; readonly what: string }) => rt.dispatch('pendingStarted', { ...payload }),
     pendingCleared: (payload: { readonly callId: string }) => rt.dispatch('pendingCleared', { ...payload }),
     pendingFailed: (payload: { readonly callId: string; readonly said: string }) => rt.dispatch('pendingFailed', { ...payload }),
