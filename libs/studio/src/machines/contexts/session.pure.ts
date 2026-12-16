@@ -492,12 +492,6 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       'workspaceChannel.doodleCleared'(_st, ev, data) {
         applyDoodleClear(data, ev.docPath);
       },
-      'workspaceChannel.pendingArtboardUpserted'(_st, ev, data) {
-        applyPendingArtboardUpsert(data, ev.artboard);
-      },
-      'workspaceChannel.pendingArtboardSettled'(_st, ev, data) {
-        applyPendingArtboardSettle(data, ev.id);
-      },
       'workspaceChannel.readCursorsUpdated'(_st, ev, data) {
         data.readCursorsByThread = {
           ...data.readCursorsByThread,
@@ -554,7 +548,7 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
             : reads.presenceSync.state.state === 'scheduled'
               ? 'scheduled'
               : 'idle',
-        followingPeerId: reads.channel.data.lastSentFollowTarget,
+        followingPeerId: reads.channel.data.desiredFollowTarget,
         settlingCount,
       };
     },

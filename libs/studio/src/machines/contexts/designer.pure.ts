@@ -99,12 +99,15 @@ function loadActiveTurnData(
 function drainOrGoIdle<TCap, TIdle>(
   data: DesignerTurnData,
   next: {
-    readonly capturingFrames: (fields: {
+    readonly 'active.capturingFrames': (fields: {
       readonly callId: string;
       readonly projectId: string;
       readonly targetEntityId: string | null;
       readonly pinId: string | null;
+      readonly hostGeneration: number;
+      readonly docRevision: number;
       readonly phase: 'drafting' | 'watching' | 'refining';
+      readonly isDrained: boolean;
     }) => TCap;
     readonly idle: () => TIdle;
   },
@@ -128,16 +131,40 @@ function drainOrGoIdle<TCap, TIdle>(
         attachments: batch.combinedAttachments,
         projectId: batch.projectId,
       });
-      return next.capturingFrames({
+      return next['active.capturingFrames']({
         callId,
         projectId: batch.projectId,
         targetEntityId: batch.entityId,
         pinId: batch.pinId,
+        hostGeneration: data.latestHostGeneration,
+        docRevision: data.latestDocRevision,
         phase: 'drafting',
+        isDrained: true,
       });
     }
   }
   return next.idle();
+}
+
+function resolveFreshToken(
+  st: {
+    readonly projectId: string;
+    readonly hostGeneration: number;
+    readonly docRevision: number;
+    readonly isDrained: boolean;
+  },
+  data: DesignerTurnData,
+): { readonly hostGeneration: number; readonly docRevision: number } {
+  if (st.isDrained && data.latestStageProjectId === st.projectId) {
+    return {
+      hostGeneration: data.latestHostGeneration,
+      docRevision: data.latestDocRevision,
+    };
+  }
+  return {
+    hostGeneration: st.hostGeneration,
+    docRevision: st.docRevision,
+  };
 }
 
 export const designerPure = defineDesignerPure<{ readonly designerKernel: DesignerKernel }>({
@@ -169,12 +196,15 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           attachments: ev.attachments,
           projectId: ev.projectId,
         });
-        return next.capturingFrames({
+        return next['active.capturingFrames']({
           callId,
           projectId: ev.projectId,
           targetEntityId: ev.entityId,
           pinId: ev.pinId,
+          hostGeneration: ev.hostGeneration,
+          docRevision: ev.docRevision,
           phase: 'drafting',
+          isDrained: false,
         });
       },
       queueDrained(_st, ev, next, data, kernels) {
@@ -191,12 +221,15 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           attachments: ev.attachments,
           projectId: ev.projectId,
         });
-        return next.capturingFrames({
+        return next['active.capturingFrames']({
           callId,
           projectId: ev.projectId,
           targetEntityId: ev.entityId,
           pinId: ev.pinId,
+          hostGeneration: ev.hostGeneration,
+          docRevision: ev.docRevision,
           phase: 'drafting',
+          isDrained: false,
         });
       },
       messageQueued(_st, ev, data) {
@@ -227,16 +260,25 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
           attachments: ev.attachments,
           projectId: ev.projectId,
         });
-        return next.capturingFrames({
+        return next['active.capturingFrames']({
           callId,
           projectId: ev.projectId,
           targetEntityId: ev.entityId,
           pinId: ev.pinId,
+          hostGeneration: ev.hostGeneration,
+          docRevision: ev.docRevision,
           phase: 'drafting',
+          isDrained: false,
         });
       },
     },
-    capturingFrames: {
+    active: {
+      queuedMessageSteered(_st, ev, next, data) {
+        removeQueuedById(data, ev.id);
+        return next.stay();
+      },
+    },
+    'active.capturingFrames': {
       phaseObserved(st, ev) {
         if (st.callId === ev.callId) {
           st.phase = ev.phase;
@@ -247,12 +289,60 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
         data.lastError = ev.error;
         return next.idle();
       },
-      queuedMessageSteered(_st, ev, next, data) {
-        removeQueuedById(data, ev.id);
-        return next.stay();
+      'after:4s'(st, _ev, next, data) {
+        data.activeFrames = [];
+        const tok = resolveFreshToken(st, data);
+        return next.running({
+          callId: st.callId,
+          projectId: st.projectId,
+          targetEntityId: st.targetEntityId,
+          pinId: st.pinId,
+          hostGeneration: tok.hostGeneration,
+          docRevision: tok.docRevision,
+          phase: st.phase,
+          isDrained: st.isDrained,
+        });
+      },
+      'captureFrames.ok'(st, ev, next, data) {
+        data.activeFrames = [...ev.frames];
+        const tok = resolveFreshToken(st, data);
+        return next.running({
+          callId: st.callId,
+          projectId: st.projectId,
+          targetEntityId: st.targetEntityId,
+          pinId: st.pinId,
+          hostGeneration: tok.hostGeneration,
+          docRevision: tok.docRevision,
+          phase: st.phase,
+          isDrained: st.isDrained,
+        });
+      },
+      'captureFrames.fail'(st, _ev, next, data) {
+        data.activeFrames = [];
+        const tok = resolveFreshToken(st, data);
+        return next.running({
+          callId: st.callId,
+          projectId: st.projectId,
+          targetEntityId: st.targetEntityId,
+          pinId: st.pinId,
+          hostGeneration: tok.hostGeneration,
+          docRevision: tok.docRevision,
+          phase: st.phase,
+          isDrained: st.isDrained,
+        });
       },
     },
-    running: {
+    'active.running': {
+      phaseObserved(st, ev) {
+        if (st.callId === ev.callId) {
+          st.phase = ev.phase;
+        }
+      },
+      turnSettled(st, ev, next, data) {
+        if (st.callId !== ev.callId) return next.stay();
+        data.lastError = ev.error;
+        return next.idle();
+      },
       'executeTurn.ok'(_st, ev, next, data, kernels) {
         data.lastNoteId = ev.noteId;
         data.lastReply = ev.reply;
@@ -262,20 +352,6 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
       'executeTurn.fail'(_st, ev, next, data, kernels) {
         data.lastError = ev.said;
         return drainOrGoIdle(data, next, kernels, ev.$id, ev.$at);
-      },
-      phaseObserved(st, ev) {
-        if (st.callId === ev.callId) {
-          st.phase = ev.phase;
-        }
-      },
-      turnSettled(st, ev, next, data) {
-        if (st.callId !== ev.callId) return next.stay();
-        data.lastError = ev.error;
-        return next.idle();
-      },
-      queuedMessageSteered(_st, ev, next, data) {
-        removeQueuedById(data, ev.id);
-        return next.stay();
       },
     },
     properties: {
@@ -287,7 +363,10 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
         _before,
         after: DesignerSnapshot,
       ) {
-        if (after.turn.state === 'capturingFrames' || after.turn.state === 'running') {
+        if (
+          after.turn.state === 'active.capturingFrames' ||
+          after.turn.state === 'active.running'
+        ) {
           return (
             after.turn.callId.length > 0 &&
             after.turn.projectId === (after.turnData.activeProjectIdForDrain ?? '')
@@ -311,7 +390,7 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
         runSettings: td.runSettings ?? kernels.designerKernel.defaultRunSettings,
         responderMode: td.responderMode,
         turn:
-          ts.state === 'capturingFrames'
+          ts.state === 'active.capturingFrames'
             ? {
                 status: 'capturingFrames',
                 callId: ts.callId,
@@ -320,7 +399,7 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
                 pinId: ts.pinId,
                 phase: ts.phase,
               }
-            : ts.state === 'running'
+            : ts.state === 'active.running'
               ? {
                   status: 'running',
                   callId: ts.callId,

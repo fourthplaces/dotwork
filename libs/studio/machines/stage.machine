@@ -51,6 +51,13 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     pcInspectedStyleMixin: PcInspectedStyleMixin?,
   }
 
+  struct StageDocTokenView {
+    activeProjectId: string?,
+    hostGeneration: u64,
+    docRevision: u64,
+    lastRejectedAiPatchCallId: string?,
+  }
+
   struct StageSliceView {
     loading: bool,
     progressText: string,
@@ -59,6 +66,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     playing: bool,
     timelinePlaying: bool,
     timelineTimeSeconds: f64?,
+    timelineDirection: "forward" | "reverse",
     activeDockLens: string?,
     autoKey: bool,
     selectedTimelineItem: SelectedTimelineItem?,
@@ -151,9 +159,10 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
   in nodeRectsCaptured(nodeRects: Map<string, NodeRect>)
   in instanceRectsCaptured(instanceRects: Map<string, InstanceRect[]>)
   in playtestSynced(playtest: PlaytestStateSnapshot)
-  in hostAttached(hasAuthoring: bool)
+  in hostAttached(hasAuthoring: bool, hostGeneration: u64)
+  in hostDetached(hostGeneration: u64)
   in boardSynced(canvases: BoardCanvasItem[], activeCanvasId: string?)
-  in boardSnapshotted(projectId: string, snapshot: PersistedBoardSnapshot)
+  in boardSnapshotted(projectId: string, hostGeneration: u64, snapshot: PersistedBoardSnapshot)
   in rollModeChanged(mode: RollMode)
   in historySynced(canUndo: bool, canRedo: bool)
   in sessionSynced(
@@ -173,7 +182,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
   in playToggled
   in timelinePlayToggled
   in timelineSeeked(timeSeconds: f64)
-  in timelineTicked(timeSeconds: f64, ended: bool)
+  in timelineTicked(timeSeconds: f64, ended: bool, direction: "forward" | "reverse"?)
   in timelineSelected
   in scopeRemapped(idRemap: Map<string, string>)
   in dockLensChanged(lens: string?)
@@ -263,6 +272,19 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     evAt: string,
     isSessionDoc: bool,
   )
+  in aiPatchProposed(
+    callId: string,
+    projectId: string,
+    hostGeneration: u64,
+    docRevision: u64,
+    hostPatch: AiHostPatchProposal?,
+    translatedPatch: DesignerPatch?,
+    project: StageProjectRef?,
+    paintings: RuntimePaintingMap?,
+    evId: string,
+    evAt: string,
+    isSessionDoc: bool,
+  )
   in historyUndone(projectId: string?, project: StageProjectRef?, isSessionDoc: bool)
   in historyRedone(projectId: string?, project: StageProjectRef?, isSessionDoc: bool)
   in historyScrubbed(projectId: string?, project: StageProjectRef?, cursor: f64, isSessionDoc: bool)
@@ -276,7 +298,13 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
   in variantsReset
   in previewViewportWidthSelected(widthPx: f64?)
   in docVariantToggled(name: string, exclusivePeers: string[]?)
-  in cutoutRequested(dataUrl: string)
+  in cutoutRequested(dataUrl: string, projectId: string?, hostGeneration: u64)
+  in cutoutAssetsProposed(
+    projectId: string?,
+    hostGeneration: u64,
+    maskDataUrl: string?,
+    cutoutDataUrl: string?,
+  )
   in exportRequested(bundleJson: string, filename: string, destination: "download" | "embed")
   in sessionUndoRequested
   in sessionRedoRequested
@@ -299,8 +327,15 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
   )
   in pcStyleMixinCleared
 
+  pub fact cutoutTimedOut
+  pub fact exportTimedOut
+
   machine board {
     data {
+      activeProjectId: string? = null
+      hostGeneration: u64 = 0
+      docRevision: u64 = 0
+      lastRejectedAiPatchCallId: string? = null
       loading: bool = false
       progressText: string = ""
       progressDetail: string = ""
@@ -308,6 +343,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       playing: bool = true
       timelinePlaying: bool = false
       timelineTimeSeconds: f64? = null
+      timelineDirection: "forward" | "reverse" = "forward"
       activeDockLens: string? = null
       autoKey: bool = false
       selectedTimelineItem: SelectedTimelineItem? = null
@@ -355,10 +391,13 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
 
     states initial ready {
       ready {
+        initial idle
+
         on renderBoardSeeded
         on storeHydrated
-        on projectOpened
-        on homePressed set {
+        on projectOpened -> ready.idle
+        on homePressed -> ready.idle set {
+          activeProjectId: null,
           loading: false,
           progressText: "",
           progressDetail: "",
@@ -369,6 +408,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
           playtest: null,
           timelinePlaying: false,
           timelineTimeSeconds: null,
+          timelineDirection: "forward",
           activeDockLens: null,
           selectedTimelineItem: null,
           renderInspectorSections: [],
@@ -397,7 +437,11 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on nodeRectsCaptured
         on instanceRectsCaptured
         on playtestSynced
-        on hostAttached set { hasAuthoring: ev.hasAuthoring }
+        on hostAttached -> ready.idle set {
+          hasAuthoring: ev.hasAuthoring,
+          hostGeneration: ev.hostGeneration,
+        }
+        on hostDetached -> ready.idle
         on boardSynced set { canvases: ev.canvases, activeCanvasId: ev.activeCanvasId }
         on boardSnapshotted
         on rollModeChanged set { rollMode: ev.mode }
@@ -421,6 +465,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on timelineSelected set {
           timelinePlaying: false,
           timelineTimeSeconds: 0,
+          timelineDirection: "forward",
           selectedTimelineItem: null,
         }
         on scopeRemapped
@@ -447,6 +492,8 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on inspectorControlReset
         on inspectorControlChanged
         on patchProposed
+        on aiPatchProposed -> ready.applyingAiPatch | stay
+        on cutoutAssetsProposed -> ready.applyingCutout | stay
         on historyUndone
         on historyRedone
         on historyScrubbed
@@ -457,6 +504,16 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on variantsReset set { activeDocVariants: [] }
         on previewViewportWidthSelected
         on docVariantToggled
+
+        idle {}
+
+        applyingAiPatch(cmd: FilteredAiHostCommand) {
+          on applyAiHostCommand.ok | applyAiHostCommand.fail -> idle
+        }
+
+        applyingCutout(assets: CutoutAssetApply) {
+          on applyCutoutAssets.ok | applyCutoutAssets.fail -> idle
+        }
       }
     }
 
@@ -492,17 +549,23 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
   machine cutout {
     data {
       pendingDataUrl: string = ""
+      pendingProjectId: string? = null
+      pendingHostGeneration: u64 = 0
       lastOk: bool = false
       lastText: string = ""
     }
 
-    on cutoutRequested -> running set { pendingDataUrl: ev.dataUrl }
+    on cutoutRequested -> running set {
+      pendingDataUrl: ev.dataUrl,
+      pendingProjectId: ev.projectId,
+      pendingHostGeneration: ev.hostGeneration,
+    }
 
     states initial idle {
       idle {}
 
       running {
-        after 60s -> idle set { lastOk: false, lastText: "Vision cutout timed out." }
+        after 60s -> idle emit pub cutoutTimedOut set { lastOk: false, lastText: "Vision cutout timed out." }
         on cutoutFinished | projectOpened | homePressed -> idle
         on runCutout.ok -> idle set { lastOk: true, lastText: ev.text }
         on runCutout.fail -> idle set { lastOk: false, lastText: ev.text }
@@ -531,7 +594,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       idle {}
 
       running {
-        after 60s -> idle set { lastOk: false, lastText: "Bundle export timed out." }
+        after 60s -> idle emit pub exportTimedOut set { lastOk: false, lastText: "Bundle export timed out." }
         on runExport.ok -> idle set { lastOk: true, lastText: ev.text }
         on runExport.fail -> idle set { lastOk: false, lastText: ev.text }
       }
@@ -688,9 +751,27 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     fail ()
   }
 
+  effect applyAiHostCommand (in: board.ready.applyingAiPatch, concurrency: latest, uses: [stageHost]) {
+    on enter board.ready.applyingAiPatch
+    ok ()
+    fail ()
+  }
+
+  effect applyCutoutAssets (in: board.ready.applyingCutout, concurrency: latest, uses: [stageHost]) {
+    on enter board.ready.applyingCutout
+    ok ()
+    fail ()
+  }
+
   effect runCutout (in: cutout.running, concurrency: latest, uses: [stageHost]) {
     on enter cutout.running
-    ok (text: string)
+    ok (
+      projectId: string?,
+      hostGeneration: u64,
+      text: string,
+      maskDataUrl: string?,
+      cutoutDataUrl: string?,
+    )
     fail (text: string)
   }
 
@@ -732,4 +813,5 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
 
   pub view ui: StageAsyncUiView reads capabilities, cutout, exportJob, sessionHistory, pcInterfaceSync, pcInspectSync, pcStyleMixinSync
   pub view slice: StageSliceView reads board, capabilities, cutout, pcInterfaceSync, pcInspectSync, pcStyleMixinSync
+  pub view docToken: StageDocTokenView reads board
 }

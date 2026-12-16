@@ -91,6 +91,9 @@ import type { SelectedTimelineItem as _SelectedTimelineItem } from '../../domain
 import type { RuntimePaintingMap as _RuntimePaintingMap } from '../../domains/stage/state.ts';
 import type { StageProjectRef as _StageProjectRef } from '../../domains/stage/stageLogic.ts';
 import type { StudioSessionSnapshot as _StudioSessionSnapshot } from '../../session/types.ts';
+import type { AiHostPatchProposal as _AiHostPatchProposal } from '../../domains/designer/patchTranslator.ts';
+import type { FilteredAiHostCommand as _FilteredAiHostCommand } from '../../domains/designer/patchTranslator.ts';
+import type { CutoutAssetApply as _CutoutAssetApply } from '../../domains/designer/patchTranslator.ts';
 
 export type InspectorControlValue = Readonly<_InspectorControlValue>;
 
@@ -273,4 +276,10 @@ export type RuntimePaintingMap = Readonly<_RuntimePaintingMap>;
 export type StageProjectRef = Readonly<_StageProjectRef>;
 
 export type StudioSessionSnapshot = Readonly<_StudioSessionSnapshot>;
+
+export type AiHostPatchProposal = Readonly<_AiHostPatchProposal>;
+
+export type FilteredAiHostCommand = Readonly<_FilteredAiHostCommand>;
+
+export type CutoutAssetApply = Readonly<_CutoutAssetApply>;
 

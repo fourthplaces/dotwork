@@ -26,9 +26,13 @@ export interface SessionHostPort {
     lastPreviewAtMs: number,
     signal: AbortSignal,
   ) => Promise<{ readonly didPreview: boolean }>;
-  readonly syncFollowTarget: (peerId: string | null) => Promise<void> | void;
+  readonly syncFollowTarget: (
+    peerId: string | null,
+    signal: AbortSignal,
+  ) => Promise<boolean> | boolean;
   readonly switchFollowPcPage: (path: string, targetNodeId?: string) => void;
   readonly connectWorkspaceChannel: (emit: {
+    readonly welcome: () => void;
     readonly collaboratorsUpdated: (collaborators: ReadonlyArray<ParticipantPresence>) => void;
     readonly doodleStrokesReplaced: (strokes: ReadonlyArray<DoodleStroke>) => void;
     readonly doodleStrokeUpserted: (stroke: DoodleStroke) => void;
@@ -74,10 +78,15 @@ export const sessionIo = defineSessionIo<{ readonly sessionHost: SessionHostPort
         );
       }
     },
-    async syncFollowTarget(input, ctx) {
+    async syncFollowTarget(_input, ctx) {
+      const target = ctx.data.channel.desiredFollowTarget;
+      const ack = ctx.data.channel.acknowledgedFollowTarget;
+      const ready = ctx.data.channel.channelReady;
+      if (!ready) return ctx.fail();
+      if (target === ack) return ctx.ok(target);
       try {
-        await ctx.sessionHost.syncFollowTarget(input.peerId);
-        return ctx.ok();
+        const sent = await ctx.sessionHost.syncFollowTarget(target, ctx.signal);
+        return sent ? ctx.ok(target) : ctx.fail();
       } catch {
         return ctx.fail();
       }
@@ -113,6 +122,9 @@ export const sessionIo = defineSessionIo<{ readonly sessionHost: SessionHostPort
     },
     workspaceChannel(_item, ctx) {
       return ctx.sessionHost.connectWorkspaceChannel({
+        welcome: () => {
+          if (!ctx.signal.aborted) ctx.emit.welcome();
+        },
         collaboratorsUpdated: (c) => {
           if (!ctx.signal.aborted) ctx.emit.collaboratorsUpdated(c);
         },
@@ -129,7 +141,7 @@ export const sessionIo = defineSessionIo<{ readonly sessionHost: SessionHostPort
           if (!ctx.signal.aborted) ctx.emit.doodleCleared(docPath);
         },
         pendingArtboardUpserted: (artboard) => {
-          if (!ctx.signal.aborted) ctx.emit.pendingArtboardUpserted(artboard);
+          if (!ctx.signal.aborted) ctx.emit.pendingArtboardUpserted(artboard.id, artboard);
         },
         pendingArtboardSettled: (id) => {
           if (!ctx.signal.aborted) ctx.emit.pendingArtboardSettled(id);

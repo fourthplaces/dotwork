@@ -241,17 +241,20 @@ export function createStudioShellHostPort(opts: StudioShellHostOptions): {
       if (!storeEnabled) {
         throw new Error('Standalone HTTP store disabled.');
       }
-      const data = await jsonFetch<{ source: SourceItem }>('/api/doodle', {
+      const data = await jsonFetch<{ sources?: SourceItem[]; source?: SourceItem }>('/api/sources', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           projectId: req.projectId,
-          title: req.title,
+          name: req.title,
+          kind: 'doodle',
           dataUrl: req.dataUrl,
         }),
         signal,
       });
-      return data.source;
+      const saved = data.sources?.[0] ?? data.source;
+      if (!saved) throw new Error('Server returned no source record.');
+      return saved;
     },
     async saveEscalation(req, signal) {
       if (!storeEnabled) {

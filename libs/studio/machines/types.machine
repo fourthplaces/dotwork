@@ -90,4 +90,7 @@ types studioTypes {
   value type RuntimePaintingMap from "../../domains/stage/state.ts"
   value type StageProjectRef from "../../domains/stage/stageLogic.ts"
   value type StudioSessionSnapshot from "../../session/types.ts"
+  value type AiHostPatchProposal from "../../domains/designer/patchTranslator.ts"
+  value type FilteredAiHostCommand from "../../domains/designer/patchTranslator.ts"
+  value type CutoutAssetApply from "../../domains/designer/patchTranslator.ts"
 }

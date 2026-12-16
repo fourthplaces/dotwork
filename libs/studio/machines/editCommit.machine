@@ -63,8 +63,8 @@ context editCommit (layer: core, reaches: [commitPort]) {
         cancelling {
           after 30s -> idle
           on resetRequested
-          on abortInFlight.ok -> stay
-          on abortInFlight.fail -> stay
+          on abortInFlight.ok -> idle
+          on abortInFlight.fail -> idle
         }
 
         on enqueued

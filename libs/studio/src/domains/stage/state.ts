@@ -96,6 +96,7 @@ export type StageState = {
   playing: boolean;
   timelinePlaying: boolean;
   timelineTimeSeconds: number | null;
+  timelineDirection: 'forward' | 'reverse';
   /** Currently expanded lower Morphing Control Bar lens (`null` = resting pill). */
   activeDockLens: ActiveDockLens;
   /** Whether edits at the playhead automatically drop/update keyframes (explicit opt-in). */
@@ -184,6 +185,7 @@ export const initialStageState: StageState = {
   playing: true,
   timelinePlaying: false,
   timelineTimeSeconds: null,
+  timelineDirection: 'forward',
   activeDockLens: null,
   autoKey: false,
   selectedTimelineItem: null,

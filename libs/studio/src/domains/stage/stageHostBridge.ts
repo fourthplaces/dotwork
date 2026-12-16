@@ -88,7 +88,7 @@ function triggerBrowserDownload(filename: string, href: string, revokeAfter = fa
 
 export function createStageHostPort(
   opts: StageHostBridgeOptions,
-  getActiveHost: () => StageHost | null,
+  getHostInfo: () => { readonly host: StageHost | null; readonly hostGeneration: number },
 ): StageAsyncHostPort {
   const client = opts.sessionClient ?? null;
   return {
@@ -105,7 +105,37 @@ export function createStageHostPort(
       const caps = (await res.json()) as { coreMLAvailable?: boolean };
       return Boolean(caps?.coreMLAvailable);
     },
-    async runCutout(dataUrl, signal) {
+    applyAiHostCommand(cmd) {
+      const { host, hostGeneration } = getHostInfo();
+      if (!host || hostGeneration !== cmd.hostGeneration) return;
+      if (cmd.setScene && host.authoring?.setControl) {
+        host.authoring.setControl('render.scene', cmd.setScene);
+      }
+      if (host.authoring?.setControl) {
+        for (const item of cmd.setControls) {
+          host.authoring.setControl(item.id, item.value);
+        }
+      }
+      if (host.authoring?.setParam) {
+        for (const item of cmd.setParams) {
+          host.authoring.setParam(item.key, item.value);
+        }
+      }
+      if (cmd.fireCue) {
+        host.send({ kind: 'fireCue', cueId: cmd.fireCue });
+      }
+    },
+    applyCutoutAssets(assets) {
+      const { host, hostGeneration } = getHostInfo();
+      if (!host || hostGeneration !== assets.hostGeneration) return;
+      if (assets.maskDataUrl) {
+        host.authoring?.setSlotAsset?.('mask', assets.maskDataUrl, 'image/png');
+      }
+      if (assets.cutoutDataUrl) {
+        host.authoring?.setSlotAsset?.('source', assets.cutoutDataUrl, 'image/png');
+      }
+    },
+    async runCutout(req, signal) {
       let result: {
         ok: boolean;
         maskDataUrl?: string;
@@ -114,29 +144,45 @@ export function createStageHostPort(
         error?: string;
       };
       if (opts.runCutout) {
-        result = await opts.runCutout(dataUrl);
+        result = await opts.runCutout(req.dataUrl);
       } else {
         const res = await fetch('/api/vision/cutout', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ dataUrl }),
+          body: JSON.stringify({ dataUrl: req.dataUrl }),
           signal,
         });
         result = (await res.json()) as typeof result;
       }
-      if (signal.aborted) return { ok: false, text: 'Cutout cancelled.' };
+      if (signal.aborted) {
+        return {
+          ok: false,
+          text: 'Cutout cancelled.',
+          projectId: req.projectId,
+          hostGeneration: req.hostGeneration,
+          maskDataUrl: null,
+          cutoutDataUrl: null,
+        };
+      }
       if (!result?.ok || (!result.maskDataUrl && !result.cutoutDataUrl)) {
-        return { ok: false, text: result?.error || 'Vision cutout failed.' };
-      }
-      const host = getActiveHost();
-      if (result.maskDataUrl) {
-        host?.authoring?.setSlotAsset?.('mask', result.maskDataUrl, 'image/png');
-      }
-      if (result.cutoutDataUrl) {
-        host?.authoring?.setSlotAsset?.('source', result.cutoutDataUrl, 'image/png');
+        return {
+          ok: false,
+          text: result?.error || 'Vision cutout failed.',
+          projectId: req.projectId,
+          hostGeneration: req.hostGeneration,
+          maskDataUrl: null,
+          cutoutDataUrl: null,
+        };
       }
       const ms = typeof result.ms === 'number' ? ` (${Math.round(result.ms)}ms)` : '';
-      return { ok: true, text: `Subject cutout ready${ms}.` };
+      return {
+        ok: true,
+        text: `Subject cutout ready${ms}.`,
+        projectId: req.projectId,
+        hostGeneration: req.hostGeneration,
+        maskDataUrl: result.maskDataUrl ?? null,
+        cutoutDataUrl: result.cutoutDataUrl ?? null,
+      };
     },
     async runExport(req) {
       if (opts.onExportBundle) {
@@ -197,6 +243,7 @@ export function createStageHostPort(
 
 export interface StageHostBridge {
   readonly getActiveHost: () => StageHost | null;
+  readonly getHostInfo: () => { readonly host: StageHost | null; readonly hostGeneration: number };
   readonly handleEvent: (event: DotworkEvent, state: DotworkState, before: DotworkState) => void;
   readonly dispose: () => void;
 }
@@ -205,7 +252,11 @@ export function createStageHostBridge(args: {
   readonly dispatch: Dispatch<DotworkEvent>;
   readonly getState: () => DotworkState;
   readonly opts: StageHostBridgeOptions;
-  readonly onCutoutRequested: (dataUrl: string) => void;
+  readonly onCutoutRequested: (req: {
+    readonly dataUrl: string;
+    readonly projectId: string | null;
+    readonly hostGeneration: number;
+  }) => void;
   readonly onExportRequested: (
     bundleJson: string,
     filename: string,
@@ -217,6 +268,8 @@ export function createStageHostBridge(args: {
 }): StageHostBridge {
   const { dispatch, getState, opts } = args;
   let activeHost: StageHost | null = null;
+  let hostGeneration = 0;
+  let boundProjectId: string | null = null;
   let unsubscribeHost: (() => void) | null = null;
   let lastBookJson = '';
   let lastStyleJson = '';
@@ -227,7 +280,6 @@ export function createStageHostBridge(args: {
   let selectionRevSeq = 0;
   let timelineRafId = 0;
   let timelineLastTs = 0;
-  let timelineDirection: 1 | -1 = 1;
 
   function computeHighlight(state: DotworkState): {
     entityIds: string[] | null;
@@ -329,7 +381,6 @@ export function createStageHostBridge(args: {
     }
     timelineRafId = 0;
     timelineLastTs = 0;
-    timelineDirection = 1;
   }
 
   function syncTimelineLoop(state: DotworkState) {
@@ -385,17 +436,18 @@ export function createStageHostBridge(args: {
           return;
         }
       } else if (loopMode === 'pingpong') {
-        let candidate = prevTime + dt * timelineDirection;
+        let dir: 'forward' | 'reverse' = cur.stage.timelineDirection ?? 'forward';
+        let candidate = prevTime + dt * (dir === 'reverse' ? -1 : 1);
         if (candidate >= dur) {
           candidate = Math.max(0, dur - (candidate - dur));
-          timelineDirection = -1;
+          dir = 'reverse';
         } else if (candidate <= 0) {
           candidate = Math.min(dur, -candidate);
-          timelineDirection = 1;
+          dir = 'forward';
         }
         next = candidate;
         activeHost.send({ kind: 'seek', timeSeconds: next });
-        dispatch({ type: 'stage/timelineTicked', timeSeconds: next });
+        dispatch({ type: 'stage/timelineTicked', timeSeconds: next, direction: dir });
       } else {
         next = (prevTime + dt) % dur;
         activeHost.send({ kind: 'seek', timeSeconds: next });
@@ -408,15 +460,22 @@ export function createStageHostBridge(args: {
 
   function detachHost() {
     stopTimelineRaf();
+    const hadHost = activeHost !== null;
+    const prevGen = hostGeneration;
     unsubscribeHost?.();
     unsubscribeHost = null;
     activeHost = null;
+    boundProjectId = null;
     lastBookJson = '';
     lastStyleJson = '';
     lastHighlightKey = '';
     lastScopedVariantKey = '';
     lastScopedVariantTarget = null;
     lastInspectedNodeKey = undefined;
+    if (hadHost) {
+      hostGeneration = prevGen + 1;
+      dispatch({ type: 'stage/hostDetached', hostGeneration: prevGen });
+    }
   }
 
   function structuralBookSignature(projected: ReturnType<typeof selectProjectedBook>): string {
@@ -446,6 +505,7 @@ export function createStageHostBridge(args: {
       if (bookJson !== lastBookJson) {
         lastBookJson = bookJson;
         lastStyleJson = styleJson;
+        boundProjectId = state.workspace.openProjectId;
         host.send({
           kind: 'setDocument',
           document: projected,
@@ -470,7 +530,14 @@ export function createStageHostBridge(args: {
     if (activeHost === host) return;
     detachHost();
     activeHost = host;
-    dispatch({ type: 'stage/hostAttached', hasAuthoring: Boolean(host.authoring) });
+    hostGeneration += 1;
+    const attachedGen = hostGeneration;
+    boundProjectId = getState().workspace.openProjectId;
+    dispatch({
+      type: 'stage/hostAttached',
+      hasAuthoring: Boolean(host.authoring),
+      hostGeneration: attachedGen,
+    });
     const activeModes = getState().stage.activeDocVariants;
     if (activeModes.length > 0) {
       const val = activeModes.join(' ');
@@ -479,6 +546,7 @@ export function createStageHostBridge(args: {
     }
 
     unsubscribeHost = host.subscribe((fact) => {
+      if (attachedGen !== hostGeneration || activeHost !== host) return;
       switch (fact.kind) {
         case 'documentLoaded':
           publishStageTelemetry({ dotCount: fact.instanceCount });
@@ -546,11 +614,12 @@ export function createStageHostBridge(args: {
           });
           return;
         case 'boardStateSnapshotted': {
-          const pid = getState().workspace.openProjectId;
+          const pid = boundProjectId ?? getState().workspace.openProjectId;
           if (pid) {
             dispatch({
               type: 'stage/boardSnapshotted',
               projectId: pid,
+              hostGeneration: attachedGen,
               snapshot: fact.snapshot,
             });
           }
@@ -588,7 +657,11 @@ export function createStageHostBridge(args: {
             });
             return;
           }
-          args.onCutoutRequested(fact.dataUrl);
+          args.onCutoutRequested({
+            dataUrl: fact.dataUrl,
+            projectId: boundProjectId ?? getState().workspace.openProjectId ?? null,
+            hostGeneration: attachedGen,
+          });
           return;
         case 'outputCaptured': {
           if (!fact.dataUrl) {
@@ -661,6 +734,7 @@ export function createStageHostBridge(args: {
 
   return {
     getActiveHost: () => activeHost,
+    getHostInfo: () => ({ host: activeHost, hostGeneration }),
     handleEvent(event, state, before) {
       const host = reconcileHost();
 

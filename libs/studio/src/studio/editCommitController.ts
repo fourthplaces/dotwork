@@ -11,6 +11,7 @@ import { type ClockPort, createMachineGroup } from '../machines/runtime.ts';
 export type EditCommitExecutor = (
   item: PendingCommitItem,
   signal: AbortSignal,
+  generation: number,
 ) => Promise<void>;
 
 export interface EditCommitController {
@@ -61,7 +62,7 @@ export function createEditCommitController(opts?: {
     enforceProperties: opts?.enforceProperties ?? false,
     ports: {
       commitPort: {
-        async flushBatch(batch, _generation, signal) {
+        async flushBatch(batch, generation, signal) {
           const exec = executor;
           if (!exec || batch.length === 0) return 0;
           const ctl = new AbortController();
@@ -75,8 +76,9 @@ export function createEditCommitController(opts?: {
           let committed = 0;
           try {
             for (const item of batch) {
-              if (ctl.signal.aborted) break;
-              await exec(item, ctl.signal);
+              if (ctl.signal.aborted || context.views.generation() !== generation) break;
+              await exec(item, ctl.signal, generation);
+              if (ctl.signal.aborted || context.views.generation() !== generation) break;
               committed += 1;
             }
             return committed;

@@ -188,7 +188,9 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
   machine channel {
     data {
       lastFollowedKey: string = ""
-      lastSentFollowTarget: string? = null
+      desiredFollowTarget: string? = null
+      acknowledgedFollowTarget: string? = null
+      channelReady: bool = false
       pendingSwitchPath: string? = null
       pendingSwitchTarget: string? = null
       collaborators: ParticipantPresence[] = []
@@ -211,8 +213,9 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       readCursorsByThread: Map<string, Map<string, string>> = {}
     }
 
-    on syncFollowTarget.ok | syncFollowTarget.fail | switchFollowPcPage.ok | switchFollowPcPage.fail -> stay
-    on followTargetUpdated set { lastSentFollowTarget: ev.peerId }
+    on syncFollowTarget.ok set { acknowledgedFollowTarget: ev.peerId }
+    on syncFollowTarget.fail | switchFollowPcPage.ok | switchFollowPcPage.fail -> stay
+    on followTargetUpdated set { desiredFollowTarget: ev.peerId }
     on followPageSwitchEvaluated
     on collaboratorsUpdated
     on followPeerToggled
@@ -260,13 +263,16 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       }
 
       active {
+        on workspaceChannel.welcome set {
+          channelReady: true,
+          acknowledgedFollowTarget: null,
+        }
         on workspaceChannel.collaboratorsUpdated
         on workspaceChannel.doodleStrokesReplaced
         on workspaceChannel.doodleStrokeUpserted
         on workspaceChannel.doodleStrokeErased
         on workspaceChannel.doodleCleared
-        on workspaceChannel.pendingArtboardUpserted
-        on workspaceChannel.pendingArtboardSettled
+        on workspaceChannel.pendingArtboardUpserted | workspaceChannel.pendingArtboardSettled -> stay
         on workspaceChannel.synthesisProgressReceived set { synthesisProgress: ev.progress }
         on workspaceChannel.readCursorsUpdated
         on workspaceChannel.workspaceCommitted
@@ -285,6 +291,7 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       }
 
       loading {
+        after 120s -> idle
         on pendingArtboardUpserted -> stay
         on pendingArtboardSettled -> settling
         on pendingArtboardRemoved -> idle
@@ -309,12 +316,13 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
   }
 
   resource workspaceChannel (in: channel.active, uses: [sessionHost]) {
-    emits collaboratorsUpdated(collaborators: ParticipantPresence[])
+    emits welcome()
+      | collaboratorsUpdated(collaborators: ParticipantPresence[])
       | doodleStrokesReplaced(strokes: DoodleStroke[])
       | doodleStrokeUpserted(stroke: DoodleStroke)
       | doodleStrokeErased(strokeId: string)
       | doodleCleared(docPath: string?)
-      | pendingArtboardUpserted(artboard: SessionPendingArtboard)
+      | pendingArtboardUpserted(id: string, artboard: SessionPendingArtboard)
       | pendingArtboardSettled(id: string)
       | synthesisProgressReceived(progress: SessionSynthesisProgress)
       | readCursorsUpdated(threadId: string, cursors: Map<string, string>)
@@ -337,7 +345,8 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
 
   effect syncFollowTarget (concurrency: latest, uses: [sessionHost]) {
     on followTargetUpdated
-    ok ()
+    on workspaceChannel.welcome
+    ok (peerId: string?)
     fail ()
   }
 

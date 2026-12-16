@@ -39,28 +39,31 @@ export function createHostBridgeObserver(
   initial: DotworkState,
   callbacks: HostBridgeCallbacks,
 ): (state: DotworkState) => void {
-  let lastSelectionId: string | null = null;
+  let lastSelectionKey = '';
   let lastTriggersKey = '';
   let lastActiveCanvas: string | null = null;
   let lastRightTab: RightPanelTab = initial.workspace.rightPanelTab;
   let lastControlVals = new Map<string, unknown>();
   let lastActiveVariantSig = '';
-  let sawInitialSnap = false;
   let lastPlaytest: DotworkState['stage']['playtest'] | undefined = undefined;
   let lastCanvases: DotworkState['stage']['canvases'] | null = null;
   let lastInspectorSections: ReturnType<typeof selectInspectorSections> | null = null;
   let lastInspectorStage: DotworkState['stage'] | null = null;
   let lastInspectorSelection: DotworkState['selection'] | null = null;
   let lastInspectorPcTree: DotworkState['session']['pcTree'] | undefined = undefined;
-  const initialProjectId = callbacks.getProjectId?.() ?? initial.workspace.openProjectId ?? '';
-  let lastSnap = initialProjectId
-    ? initial.stage.renderBoardsByProject[initialProjectId]
+  let lastSnapProjectId = callbacks.getProjectId?.() ?? initial.workspace.openProjectId ?? '';
+  let lastSnap = lastSnapProjectId
+    ? initial.stage.renderBoardsByProject[lastSnapProjectId]
     : undefined;
+  let sawInitialSnap = lastSnap !== undefined;
 
   return (state: DotworkState) => {
     const selId = state.selection.entityId;
-    if (selId !== lastSelectionId) {
-      lastSelectionId = selId;
+    const selKey = selId
+      ? `${selId}|${state.session.activePcPath ?? ''}|${state.stage.sceneIndex}|${state.session.previewRevision}|${state.session.doodleStrokes.length}`
+      : '';
+    if (selKey !== lastSelectionKey) {
+      lastSelectionKey = selKey;
       const entity = selId ? selectSelectedEntity(state) : null;
       const pcNode = entity
         ? resolvePcNodeByRuntimeId(state.session.pcTree, entity.id, state.stage.sceneIndex)
@@ -134,7 +137,11 @@ export function createHostBridgeObserver(
 
     const projId = callbacks.getProjectId?.() ?? state.workspace.openProjectId ?? '';
     const curSnap = projId ? state.stage.renderBoardsByProject[projId] : undefined;
-    if (curSnap && curSnap !== lastSnap) {
+    if (projId !== lastSnapProjectId) {
+      lastSnapProjectId = projId;
+      lastSnap = curSnap;
+      sawInitialSnap = curSnap !== undefined;
+    } else if (curSnap && curSnap !== lastSnap) {
       lastSnap = curSnap;
       if (sawInitialSnap) {
         callbacks.onDirty?.();

@@ -22,7 +22,12 @@ export type StageEvent =
   | { type: 'ui/playToggled' }
   | { type: 'ui/timelinePlayToggled' }
   | { type: 'ui/timelineSeeked'; timeSeconds: number; cueId?: string }
-  | { type: 'stage/timelineTicked'; timeSeconds: number; ended?: boolean }
+  | {
+      type: 'stage/timelineTicked';
+      timeSeconds: number;
+      ended?: boolean;
+      direction?: 'forward' | 'reverse';
+    }
   | { type: 'ui/dockLensChanged'; lens: ActiveDockLens }
   | { type: 'ui/autoKeyToggled'; enabled?: boolean }
   | { type: 'ui/timelineItemSelected'; item: SelectedTimelineItem | null }
@@ -77,7 +82,8 @@ export type StageEvent =
       palette: Swatch[];
       dotCount: number;
     }
-  | { type: 'stage/hostAttached'; hasAuthoring: boolean }
+  | { type: 'stage/hostAttached'; hasAuthoring: boolean; hostGeneration?: number }
+  | { type: 'stage/hostDetached'; hostGeneration: number }
   | { type: 'stage/loadProgress'; detail: string; value: number }
   | { type: 'stage/loadFailed'; said: string }
   | { type: 'stage/rectsCaptured'; rects: Record<string, Box> }
@@ -87,7 +93,12 @@ export type StageEvent =
   | { type: 'stage/inspectorUpdated'; sections: InspectorSection[] }
   | { type: 'stage/layersSynced'; surfaceId: string; layers: LayerNode[] }
   | { type: 'stage/boardSynced'; canvases: BoardCanvasItem[]; activeCanvasId: string }
-  | { type: 'stage/boardSnapshotted'; projectId: string; snapshot: PersistedBoardSnapshot }
+  | {
+      type: 'stage/boardSnapshotted';
+      projectId: string;
+      hostGeneration?: number;
+      snapshot: PersistedBoardSnapshot;
+    }
   | { type: 'stage/historySynced'; canUndo: boolean; canRedo: boolean }
   | {
       type: 'stage/sessionSynced';

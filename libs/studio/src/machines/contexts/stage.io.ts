@@ -1,5 +1,7 @@
 import { defineStageIo } from './stage.gen.ts';
 import type {
+  CutoutAssetApply,
+  FilteredAiHostCommand,
   PcEnvironmentContext,
   PcInspectedNode,
   PcInspectedStyleMixin,
@@ -9,10 +11,23 @@ import type {
 
 export interface StageAsyncHostPort {
   readonly checkCapabilities: (signal: AbortSignal) => Promise<boolean>;
+  readonly applyAiHostCommand?: (cmd: FilteredAiHostCommand) => Promise<void> | void;
+  readonly applyCutoutAssets?: (assets: CutoutAssetApply) => Promise<void> | void;
   readonly runCutout: (
-    dataUrl: string,
+    req: {
+      readonly dataUrl: string;
+      readonly projectId: string | null;
+      readonly hostGeneration: number;
+    },
     signal: AbortSignal,
-  ) => Promise<{ readonly ok: boolean; readonly text: string }>;
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly text: string;
+    readonly projectId: string | null;
+    readonly hostGeneration: number;
+    readonly maskDataUrl: string | null;
+    readonly cutoutDataUrl: string | null;
+  }>;
   readonly runExport: (
     req: {
       readonly bundleJson: string;
@@ -61,10 +76,41 @@ export const stageIo = defineStageIo<{ readonly stageHost: StageAsyncHostPort }>
         return ctx.fail();
       }
     },
+    async applyAiHostCommand(input, ctx) {
+      try {
+        await ctx.stageHost.applyAiHostCommand?.(input.cmd);
+        return ctx.ok();
+      } catch {
+        return ctx.fail();
+      }
+    },
+    async applyCutoutAssets(input, ctx) {
+      try {
+        await ctx.stageHost.applyCutoutAssets?.(input.assets);
+        return ctx.ok();
+      } catch {
+        return ctx.fail();
+      }
+    },
     async runCutout(_input, ctx) {
       try {
-        const res = await ctx.stageHost.runCutout(ctx.data.pendingDataUrl, ctx.signal);
-        return res.ok ? ctx.ok(res.text) : ctx.fail(res.text);
+        const res = await ctx.stageHost.runCutout(
+          {
+            dataUrl: ctx.data.pendingDataUrl,
+            projectId: ctx.data.pendingProjectId,
+            hostGeneration: ctx.data.pendingHostGeneration,
+          },
+          ctx.signal,
+        );
+        return res.ok
+          ? ctx.ok(
+              res.projectId,
+              res.hostGeneration,
+              res.text,
+              res.maskDataUrl,
+              res.cutoutDataUrl,
+            )
+          : ctx.fail(res.text);
       } catch (err) {
         return ctx.fail(err instanceof Error ? err.message : 'Vision cutout failed.');
       }

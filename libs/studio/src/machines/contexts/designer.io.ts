@@ -1,5 +1,6 @@
 import { defineDesignerIo } from './designer.gen.ts';
 import type {
+  AiHostPatchProposal,
   ChatRunSettings,
   DesignerModelOption,
   DesignerPatch,
@@ -27,6 +28,8 @@ export interface DesignerHostPort {
       readonly projectId: string;
       readonly entityId: string | null;
       readonly pinId: string | null;
+      readonly hostGeneration: number;
+      readonly docRevision: number;
       readonly text: string;
       readonly at: string;
       readonly anchor: ThreadAnchor | null;
@@ -36,10 +39,18 @@ export interface DesignerHostPort {
     },
     emit: {
       readonly phaseChanged: (phase: 'drafting' | 'watching' | 'refining') => void;
-      readonly patchProposed: (projectId: string, patch: DesignerPatch) => void;
     },
     signal: AbortSignal,
-  ) => Promise<{ readonly noteId: string; readonly reply: NoteReply }>;
+  ) => Promise<{
+    readonly callId: string;
+    readonly projectId: string;
+    readonly hostGeneration: number;
+    readonly docRevision: number;
+    readonly noteId: string;
+    readonly reply: NoteReply;
+    readonly hostPatch: AiHostPatchProposal | null;
+    readonly translatedPatch: DesignerPatch | null;
+  }>;
   readonly cancelTurn: (signal: AbortSignal) => Promise<void>;
   readonly cancelWorker: (runId: string, workerId: string, signal: AbortSignal) => Promise<void>;
   readonly steerTurn: (
@@ -84,6 +95,8 @@ export const designerIo = defineDesignerIo<{ readonly designerHost: DesignerHost
             projectId: input.projectId,
             entityId: input.targetEntityId,
             pinId: input.pinId,
+            hostGeneration: input.hostGeneration,
+            docRevision: input.docRevision,
             text: ctx.data.activeText,
             at: ctx.data.activeAt,
             anchor: ctx.data.activeAnchor,
@@ -94,9 +107,19 @@ export const designerIo = defineDesignerIo<{ readonly designerHost: DesignerHost
           ctx.emit,
           ctx.signal,
         );
-        return ctx.ok(res.noteId, res.reply);
+        return ctx.ok(
+          res.callId,
+          res.projectId,
+          res.hostGeneration,
+          res.docRevision,
+          res.noteId,
+          res.reply,
+          res.hostPatch,
+          res.translatedPatch,
+        );
       } catch (err) {
         return ctx.fail(
+          input.callId,
           err instanceof Error ? err.message : 'Designer request failed.',
         );
       }

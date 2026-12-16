@@ -356,8 +356,31 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           cId: string,
           val: InspectorControlValue,
           commitSeq?: number,
+          signal?: AbortSignal,
+          generation?: number,
         ) => {
           const st = refs.machineRef.current?.getState();
+          const capturedProjectId = st?.workspace.openProjectId ?? null;
+          const capturedPcPath = st?.session.activePcPath ?? null;
+          const isStale = () => {
+            if (signal?.aborted) return true;
+            if (
+              typeof generation === 'number' &&
+              refs.editCommitRef.current &&
+              refs.editCommitRef.current.context.views.generation() !== generation
+            ) {
+              return true;
+            }
+            const cur = refs.machineRef.current?.getState();
+            if (!cur) return true;
+            if (capturedProjectId !== null && cur.workspace.openProjectId !== capturedProjectId) {
+              return true;
+            }
+            if (capturedPcPath !== null && cur.session.activePcPath !== capturedPcPath) {
+              return true;
+            }
+            return false;
+          };
           const iface = st?.stage.pcInterface ?? null;
           const inspected = st?.stage.pcInspectedNode ?? null;
           const activeNode = inspected;
@@ -412,7 +435,9 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
             }
             return;
           }
-          const snap = await sessionClient.mutatePc(targetPcPath, ops);
+          if (isStale()) return;
+          const snap = await sessionClient.mutatePc(targetPcPath, ops, 'designer', undefined, signal);
+          if (isStale()) return;
           refs.syncSnapshotRef.current?.(snap);
           const inspectVirtId =
             inspected?.virtId ??
@@ -424,17 +449,19 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
             );
           const activeVariants = st ? selectActiveVariantCombo(st) : [];
           const [refreshedIface, refreshedInspected] = await Promise.all([
-            sessionClient.getPcInterface(parentPcPath),
+            sessionClient.getPcInterface(parentPcPath, signal),
             inspectVirtId
               ? sessionClient
                   .inspectPcNode({
                     entry: parentPcPath,
                     virtId: inspectVirtId,
                     activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
+                    signal,
                   })
                   .catch(() => null)
               : Promise.resolve(null),
           ]);
+          if (isStale()) return;
           if (refreshedIface) {
             refs.machineRef.current?.dispatch({
               type: 'stage/pcInterfaceSynced',
@@ -466,8 +493,8 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         // (140ms state-scoped timer), or immediately committed with single-flight launch-fenced coalescing.
         const controller = refs.editCommitRef.current;
         if (!controller) return;
-        controller.setExecutor(async (next, signal) => {
-          if (signal.aborted) return;
+        controller.setExecutor(async (next, signal, generation) => {
+          if (signal.aborted || controller.context.views.generation() !== generation) return;
           try {
             const mutableVal: InspectorControlValue = Array.isArray(next.value)
               ? [next.value[0], next.value[1]]
@@ -477,9 +504,11 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
               next.controlId,
               mutableVal,
               next.clientSeq ?? undefined,
+              signal,
+              generation,
             );
           } catch (err) {
-            if (signal.aborted) return;
+            if (signal.aborted || controller.context.views.generation() !== generation) return;
             const overrideKey = `${next.targetId ?? ''}|${next.controlId}`;
             refs.hostRef.current?.authoring?.clearPreviewControl?.(
               next.controlId,

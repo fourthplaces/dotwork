@@ -215,6 +215,16 @@ export const editCommitPure = defineEditCommitPure({
     resetRequested(_st, _ev, data) {
       clearPending(data);
     },
+    'abortInFlight.ok'(_st, _ev, next, data) {
+      clearPending(data);
+      data.activeBatch = [];
+      return next.idle();
+    },
+    'abortInFlight.fail'(_st, _ev, next, data) {
+      clearPending(data);
+      data.activeBatch = [];
+      return next.idle();
+    },
   },
 
   properties: {

@@ -244,19 +244,19 @@ context notes (layer: domain, kernels: [notesKernel], reaches: [roomHost]) {
     fail (said: string)
   }
 
-  effect commitDoodleStroke (concurrency: latest, uses: [roomHost]) {
+  effect commitDoodleStroke (concurrency: queue_by docPath, uses: [roomHost]) {
     on doodleStrokeCommitRequested
     ok ()
     fail (said: string)
   }
 
-  effect eraseDoodleStroke (concurrency: latest, uses: [roomHost]) {
+  effect eraseDoodleStroke (concurrency: queue_by strokeId, uses: [roomHost]) {
     on doodleEraseRequested
     ok ()
     fail (said: string)
   }
 
-  effect clearDoodle (concurrency: latest, uses: [roomHost]) {
+  effect clearDoodle (concurrency: queue_by docPath, uses: [roomHost]) {
     on doodleClearRequested
     ok ()
     fail (said: string)

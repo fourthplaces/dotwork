@@ -165,8 +165,6 @@ export interface StudioRuntime {
   };
 }
 
-let fallbackEventSeq = 0;
-
 // ── Pure cross-slice projection helpers (read immutable pre-event state only) ──────────
 
 function collectPcSubtreeIds(node: PcLayerNode, out: string[]): void {
@@ -452,7 +450,8 @@ function toStageProjectRef(
 
 export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRuntime {
   const clock = opts.clock ?? realClock;
-  const nextId = opts.ids ?? (() => `ev-${++fallbackEventSeq}`);
+  let localEventSeq = 0; // @wall-allow: scheduler
+  const nextId = opts.ids ?? (() => `ev-${++localEventSeq}`);
   const nowIso = opts.nowIso ?? (() => new Date(clock.now()).toISOString());
   const enforceProperties = opts.enforceProperties ?? false;
   const buildCanvasClampCtx = createCanvasClampCtxBuilder();
@@ -460,6 +459,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     clock,
     maxTraceEvents: opts.maxTraceEvents ?? 0,
   });
+  const bus = group.bus;
   const autoStart = opts.autoStartHostEffects ?? true;
   const enableSelfHostHmr = Boolean(opts.enableSelfHostHmr);
   const pipelineEnabled = Boolean(opts.enabled ?? Boolean(opts.fetchPipeline));
@@ -487,7 +487,10 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
 
   // Live StageHost bridge (created after contexts exist; getter used by stageHostPort)
   let stageBridgeRef: ReturnType<typeof createStageHostBridge> | null = null;
-  const stageHost = createStageHostPort(opts, () => stageBridgeRef?.getActiveHost() ?? null);
+  const stageHost = createStageHostPort(
+    opts,
+    () => stageBridgeRef?.getHostInfo() ?? { host: null, hostGeneration: 0 },
+  );
 
   // ── Instantiate ALL 9 Studio `.machine` contexts (EXACTLY ONE of each!) ──────────────
 
@@ -510,6 +513,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         const cur = getStateImpl();
         const openProj = selectActiveProject(cur);
         group.batch(() => {
+          studioShell.in.storeHydrated({ customProjects: ev.customProjects });
           stage.in.storeHydrated({
             overridesByProject: ev.overridesByProject,
             renderBoardsByProject: ev.renderBoardsByProject,
@@ -610,7 +614,6 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     },
   });
 
-  let lastDesignerCallId = '';
   const designer = createDesignerContext({
     pure: designerPure,
     kernels: { designerKernel: studioDesignerKernel },
@@ -620,20 +623,43 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     enforceProperties,
     onEvent(ev, snap) {
       if (disposed) return;
-      const completedCallId = lastDesignerCallId;
-      if (ev.type === 'executeTurn.patchProposed') {
-        dispatchImpl({
-          type: 'designer/patchProposed',
-          callId: completedCallId,
-          projectId: ev.projectId,
-          patch: ev.patch,
-        });
-      } else if (ev.type === 'executeTurn.ok') {
+      if (ev.type === 'executeTurn.ok') {
+        const cur = getStateImpl();
+        const openProj = selectActiveProject(cur);
+        const isSessionDoc = selectIsSessionUndoDoc(cur);
         group.batch(() => {
+          if (ev.hostPatch || ev.translatedPatch) {
+            stage.in.aiPatchProposed({
+              callId: ev.callId,
+              projectId: ev.projectId,
+              hostGeneration: ev.hostGeneration,
+              docRevision: ev.docRevision,
+              hostPatch: ev.hostPatch,
+              translatedPatch: ev.translatedPatch,
+              project: toStageProjectRef(
+                cur.workspace.projects.find((p) => p.id === ev.projectId) ?? openProj,
+              ),
+              paintings: null,
+              evId: `ai-patch-${ev.callId}`,
+              evAt: nowIso(),
+              isSessionDoc,
+            });
+          }
           notes.in.turnReplyMerged({ noteId: ev.noteId, reply: ev.reply });
-          if (completedCallId) studioShell.in.pendingCleared({ callId: completedCallId });
+          if (ev.callId) studioShell.in.pendingCleared({ callId: ev.callId });
           session.in.turnFinishedDimDoodles();
-          if (snap.turn.state === 'capturingFrames' && snap.turn.callId !== completedCallId) {
+          const tok = stage.views.docToken();
+          designer.in.stageTokenSynced({
+            projectId: tok.activeProjectId,
+            hostGeneration: tok.hostGeneration,
+            docRevision: tok.docRevision,
+          });
+          if (
+            snap.turn.state === 'active.capturingFrames' &&
+            snap.turn.isDrained &&
+            snap.turn.callId !== ev.callId
+          ) {
+            studioShell.in.pendingStarted({ callId: snap.turn.callId, what: 'ui/messageSubmitted' });
             notes.in.messageCommitted({
               id: snap.turn.callId,
               projectId: snap.turn.projectId,
@@ -649,8 +675,13 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         });
       } else if (ev.type === 'executeTurn.fail') {
         group.batch(() => {
-          if (completedCallId) studioShell.in.pendingFailed({ callId: completedCallId, said: ev.said });
-          if (snap.turn.state === 'capturingFrames' && snap.turn.callId !== completedCallId) {
+          if (ev.callId) studioShell.in.pendingFailed({ callId: ev.callId, said: ev.said });
+          if (
+            snap.turn.state === 'active.capturingFrames' &&
+            snap.turn.isDrained &&
+            snap.turn.callId !== ev.callId
+          ) {
+            studioShell.in.pendingStarted({ callId: snap.turn.callId, what: 'ui/messageSubmitted' });
             notes.in.messageCommitted({
               id: snap.turn.callId,
               projectId: snap.turn.projectId,
@@ -664,13 +695,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
             });
           }
         });
-      } else if (ev.type === 'after:180s' && completedCallId) {
-        studioShell.in.pendingFailed({ callId: completedCallId, said: 'Designer turn timed out.' });
-      }
-      if (snap.turn.state === 'running' || snap.turn.state === 'capturingFrames') {
-        lastDesignerCallId = snap.turn.callId;
-      } else if (snap.turn.state === 'idle') {
-        lastDesignerCallId = '';
+      } else if (ev.type === 'after:180s' && snap.turn.state === 'idle') {
+        studioShell.in.noticeShown({ kind: 'error', text: 'Designer turn timed out.' });
       }
     },
   });
@@ -688,10 +714,12 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         const openId = getStateImpl().workspace.openProjectId;
         stage.in.pcPagesLoaded({ hasEntries: true, openProjectId: openId });
       } else if (ev.type === 'workspaceChannel.pendingArtboardUpserted') {
-        session.in.pendingArtboardUpserted({ id: ev.artboard.id, artboard: ev.artboard });
+        session.in.pendingArtboardUpserted({ id: ev.id, artboard: ev.artboard });
       } else if (ev.type === 'workspaceChannel.pendingArtboardSettled') {
         session.in.pendingArtboardSettled({ id: ev.id });
       } else if (ev.type === 'after:380ms' && 'id' in ev && typeof ev.id === 'string') {
+        session.in.pendingArtboardRemoved({ id: ev.id });
+      } else if (ev.type === 'after:120s' && 'id' in ev && typeof ev.id === 'string') {
         session.in.pendingArtboardRemoved({ id: ev.id });
       } else if (ev.type === 'workspaceChannel.roomEntryUpdated') {
         notes.in.roomEntryUpdated({ message: ev.message });
@@ -741,21 +769,21 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     onEvent(ev, snap) {
       if (disposed) return;
       if (ev.type === 'runCutout.ok') {
-        studioShell.in.noticeShown({ kind: 'info', text: ev.text });
+        group.batch(() => {
+          stage.in.cutoutAssetsProposed({
+            projectId: ev.projectId,
+            hostGeneration: ev.hostGeneration,
+            maskDataUrl: ev.maskDataUrl,
+            cutoutDataUrl: ev.cutoutDataUrl,
+          });
+          studioShell.in.noticeShown({ kind: 'info', text: ev.text });
+        });
       } else if (ev.type === 'runCutout.fail') {
         studioShell.in.noticeShown({ kind: 'error', text: ev.text });
       } else if (ev.type === 'runExport.ok') {
         studioShell.in.noticeShown({ kind: 'info', text: ev.text });
       } else if (ev.type === 'runExport.fail') {
         studioShell.in.noticeShown({ kind: 'error', text: ev.text });
-      } else if (ev.type === 'after:60s') {
-        const msg =
-          snap.cutout.state === 'idle' && snap.cutoutData.lastText
-            ? snap.cutoutData.lastText
-            : snap.exportJob.state === 'idle' && snap.exportJobData.lastText
-              ? snap.exportJobData.lastText
-              : null;
-        if (msg) studioShell.in.noticeShown({ kind: 'error', text: msg });
       } else if (ev.type === 'loadInitialSnapshot.ok' && opts.sessionClient) {
         const syncEv = buildStageSessionSyncEvent(ev.snapshot, opts.sessionClient.endpoint);
         stage.in.sessionSynced({
@@ -767,6 +795,22 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         });
       }
     },
+  });
+
+  const unsubBus = bus.subscribe((fact, payload) => {
+    if (disposed) return;
+    if (fact === 'stage/cutoutTimedOut') {
+      studioShell.in.noticeShown({ kind: 'error', text: 'Vision cutout timed out.' });
+    } else if (fact === 'stage/exportTimedOut') {
+      studioShell.in.noticeShown({ kind: 'error', text: 'Bundle export timed out.' });
+    } else if (fact === 'designer/turnTimedOut') {
+      const callId = typeof payload?.callId === 'string' ? payload.callId : '';
+      if (callId) {
+        studioShell.in.pendingFailed({ callId, said: 'Designer turn timed out.' });
+      } else {
+        studioShell.in.noticeShown({ kind: 'error', text: 'Designer turn timed out.' });
+      }
+    }
   });
 
   const selection = createSelectionContext({
@@ -1070,6 +1114,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         playing: stageV.playing,
         timelinePlaying: stageV.timelinePlaying,
         timelineTimeSeconds: stageV.timelineTimeSeconds,
+        timelineDirection: stageV.timelineDirection,
         activeDockLens: stageV.activeDockLens,
         autoKey: stageV.autoKey,
         selectedTimelineItem: stageV.selectedTimelineItem,
@@ -1283,8 +1328,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       lastEvalHistCursor = state.stage.sessionHistoryCursor;
       lastEvalHistLen = state.stage.sessionHistory.length;
 
-      const selectedId = state.selection.entityId;
-      const virtId = selectedId
+      const selectedId = state.selection.focusedEntityId ?? state.selection.entityId ?? null;
+      const inspectVirtId = selectedId
         ? resolveScopedInspectVirtId(
             state.session.pcTree,
             selectedId,
@@ -1292,13 +1337,29 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
             state.selection.selectedRef?.mountPath,
           )
         : null;
+      const resolvedNode =
+        inspectVirtId && state.session.pcTree
+          ? resolvePcNodeByRuntimeId(state.session.pcTree, inspectVirtId, state.stage.sceneIndex)
+          : null;
+      const shadowOwnerNode =
+        inspectVirtId && inspectVirtId.includes('.') && state.session.pcTree
+          ? resolvePcNodeByRuntimeId(
+              state.session.pcTree,
+              inspectVirtId.split('.')[0]!,
+              state.stage.sceneIndex,
+            )
+          : null;
+      const isShadowPath = Boolean(inspectVirtId && inspectVirtId.includes('.') && shadowOwnerNode);
+      const existsInTree =
+        !inspectVirtId || !state.session.pcTree || Boolean(resolvedNode) || Boolean(shadowOwnerNode);
+      const virtId = isShadowPath ? inspectVirtId : (resolvedNode?.virtId ?? inspectVirtId);
       const resolvedEntry =
         state.session.pcTree?.entry ??
-        state.stage.pcInterface?.entry ??
         state.session.activePcPath ??
+        state.stage.pcInterface?.entry ??
         opts.getFallbackPcPath?.() ??
         null;
-      if (!virtId || !resolvedEntry) {
+      if (!virtId || !resolvedEntry || !existsInTree) {
         stage.in.pcInspectCleared();
       } else {
         const activeVariants = selectActiveVariantCombo(state);
@@ -1401,24 +1462,44 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           targetNodeId: peer?.focus?.selectedEntityId ?? null,
         });
       }
-      if (
-        opts.buildFocusContext &&
-        (state.selection.entityId !== before.selection.entityId ||
+      if (opts.buildFocusContext) {
+        if (event.type === 'ui/messageSubmitted' || event.type === 'ui/pinSubmitted') {
+          session.in.presenceSyncFlushed({ forcePreview: true });
+        } else if (
+          (event.type === 'ui/canvasPanned' ||
+            event.type === 'ui/canvasZoomStepped' ||
+            event.type === 'ui/canvasZoomReset' ||
+            event.type === 'canvas/transformSet') &&
+          state.session.collaborators.length > 0
+        ) {
+          session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 450 });
+        } else if (
+          state.selection.entityId !== before.selection.entityId ||
           state.session.activePcPath !== before.session.activePcPath ||
           state.stage.sceneIndex !== before.stage.sceneIndex ||
           state.stage.activeCanvasId !== before.stage.activeCanvasId ||
           state.stage.activeDocVariants !== before.stage.activeDocVariants ||
           event.type === 'stage/loaded' ||
-          event.type === 'stage/playtestSynced')
-      ) {
-        const forcePreview =
-          event.type === 'stage/loaded' ||
-          state.session.activePcPath !== before.session.activePcPath ||
-          state.stage.sceneIndex !== before.stage.sceneIndex;
-        session.in.presenceSyncScheduled({
-          forcePreview,
-          delayMs: forcePreview ? 260 : 160,
-        });
+          event.type === 'stage/playtestSynced' ||
+          event.type === 'ui/rightTabSelected' ||
+          event.type === 'ui/previewToggled' ||
+          event.type === 'ui/playToggled' ||
+          event.type === 'ui/doodleStrokeCommitted' ||
+          event.type === 'ui/doodleStrokeErased' ||
+          event.type === 'session/doodleCleared' ||
+          event.type === 'ui/pinSelected'
+        ) {
+          const forcePreview =
+            event.type === 'stage/loaded' ||
+            state.session.activePcPath !== before.session.activePcPath ||
+            state.stage.sceneIndex !== before.stage.sceneIndex;
+          const isSelectionOnly =
+            state.selection.entityId !== before.selection.entityId && !forcePreview;
+          session.in.presenceSyncScheduled({
+            forcePreview,
+            delayMs: forcePreview ? 260 : isSelectionOnly ? 40 : 160,
+          });
+        }
       }
     }
 
@@ -1450,7 +1531,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     dispatch: (ev) => dispatchImpl(ev),
     getState: assembleState,
     opts,
-    onCutoutRequested: (dataUrl) => stage.in.cutoutRequested({ dataUrl }),
+    onCutoutRequested: (req) => stage.in.cutoutRequested(req),
     onExportRequested: (bundleJson, filename, destination) =>
       stage.in.exportRequested({ bundleJson, filename, destination }),
     onSessionUndoRequested: () => stage.in.sessionUndoRequested(),
@@ -1722,6 +1803,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           clearAttachments: false,
           at: event.at,
         });
+        const tok = stage.views.docToken();
         designer.in.queuedMessageSteered({
           callId: event.id,
           at: event.at,
@@ -1732,6 +1814,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           text: event.text,
           attachments,
           hasLiveAgent,
+          hostGeneration: tok.hostGeneration,
+          docRevision: tok.docRevision,
         });
         return;
       }
@@ -1818,6 +1902,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
             messageId: `msg-${event.id}`,
           });
         }
+        const tokPin = stage.views.docToken();
         designer.in.turnRequested({
           callId: event.id,
           at: event.at,
@@ -1829,6 +1914,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           attachments: [],
           hasLiveAgent,
           noteOnly: event.isRule,
+          hostGeneration: tokPin.hostGeneration,
+          docRevision: tokPin.docRevision,
         });
         if (shellHostBundle.storeEnabled) {
           studioShell.in.notesPersistRequested({
@@ -1865,6 +1952,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
             messageId: `msg-${event.id}`,
           });
         }
+        const tokMsg = stage.views.docToken();
         designer.in.turnRequested({
           callId: event.id,
           at: event.at,
@@ -1876,6 +1964,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           attachments,
           hasLiveAgent,
           noteOnly: false,
+          hostGeneration: tokMsg.hostGeneration,
+          docRevision: tokMsg.docRevision,
         });
         if (shellHostBundle.storeEnabled) {
           studioShell.in.notesPersistRequested({
@@ -2523,6 +2613,9 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         return;
       case 'session/previewRevisionBumped':
         session.in.previewRevisionBumped();
+        if (sessionHostBundle.hasClient) {
+          session.in.pcPagesRefreshRequested();
+        }
         return;
       case 'session/doodleStrokeUpserted':
         session.in.doodleStrokeUpserted({ stroke: event.stroke });
@@ -2636,14 +2729,24 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         stage.in.playtestSynced({ playtest: event.playtest });
         return;
       case 'stage/hostAttached':
-        stage.in.hostAttached({ hasAuthoring: event.hasAuthoring });
+        stage.in.hostAttached({
+          hasAuthoring: event.hasAuthoring,
+          hostGeneration: event.hostGeneration ?? stage.views.docToken().hostGeneration,
+        });
+        return;
+      case 'stage/hostDetached':
+        stage.in.hostDetached({ hostGeneration: event.hostGeneration });
         return;
       case 'stage/boardSynced':
         stage.in.boardSynced({ canvases: event.canvases, activeCanvasId: event.activeCanvasId });
         canvas.in.framesSynced({ canvases: event.canvases, activeCanvasId: event.activeCanvasId });
         return;
       case 'stage/boardSnapshotted':
-        stage.in.boardSnapshotted({ projectId: event.projectId, snapshot: event.snapshot });
+        stage.in.boardSnapshotted({
+          projectId: event.projectId,
+          hostGeneration: event.hostGeneration ?? stage.views.docToken().hostGeneration,
+          snapshot: event.snapshot,
+        });
         return;
       case 'ui/rollModeChanged':
         stage.in.rollModeChanged({ mode: event.mode });
@@ -2697,7 +2800,11 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         stage.in.timelineSeeked({ timeSeconds: event.timeSeconds });
         return;
       case 'stage/timelineTicked':
-        stage.in.timelineTicked({ timeSeconds: event.timeSeconds, ended: Boolean(event.ended) });
+        stage.in.timelineTicked({
+          timeSeconds: event.timeSeconds,
+          ended: Boolean(event.ended),
+          direction: event.direction ?? null,
+        });
         return;
       case 'ui/timelineSelected':
         stage.in.timelineSelected();
@@ -2982,6 +3089,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
             syncSessionFollowAndPresence(stamped, postRouteState, prevState);
           });
           finalState = assembleState();
+          lastAsyncState = finalState;
           stageBridgeRef?.handleEvent(stamped, finalState, prevState);
           hostBridgeObserver(finalState);
         } finally {
@@ -3000,10 +3108,59 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   dispatchImpl = dispatch;
 
   // Subscribe to async `.machine` completions settling outside synchronous `dispatch()`
+  let lastAsyncState = assembleState();
   const unsubGroup = group.subscribe(() => {
     if (disposed || suppressGroupBroadcast) return;
-    const nextState = assembleState();
-    hostBridgeObserver(nextState);
+    const prevAsyncState = lastAsyncState;
+    suppressGroupBroadcast = true;
+    let nextState: DotworkState;
+    try {
+      const midState = assembleState();
+      group.batch(() => {
+        const tok = stage.views.docToken();
+        designer.in.stageTokenSynced({
+          projectId: tok.activeProjectId,
+          hostGeneration: tok.hostGeneration,
+          docRevision: tok.docRevision,
+        });
+        if (midState.store.hydrated && !prevAsyncState.store.hydrated) {
+          triggerBookLoadIfNeeded(midState, false);
+        }
+        syncPaperclipInspection(midState, prevAsyncState);
+        if (
+          opts.sessionClient &&
+          (midState.session.followingPeerId !== prevAsyncState.session.followingPeerId ||
+            midState.session.collaborators !== prevAsyncState.session.collaborators ||
+            midState.session.activePcPath !== prevAsyncState.session.activePcPath)
+        ) {
+          const peerId = midState.session.followingPeerId;
+          const peer = peerId
+            ? midState.session.collaborators.find((p) => p.id === peerId) ?? null
+            : null;
+          session.in.followPageSwitchEvaluated({
+            peerId,
+            peerPath: peer?.focus?.activePcPath ?? null,
+            activePcPath: midState.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null,
+            targetNodeId: peer?.focus?.selectedEntityId ?? null,
+          });
+        }
+      });
+      nextState = assembleState();
+      if (
+        nextState.stage.baseBook !== prevAsyncState.stage.baseBook ||
+        nextState.stage.overridesByProject !== prevAsyncState.stage.overridesByProject
+      ) {
+        stageBridgeRef?.handleEvent(
+          { type: 'stage/playtestSynced', playtest: nextState.stage.playtest! },
+          nextState,
+          prevAsyncState,
+        );
+      }
+      hostBridgeObserver(nextState);
+    } finally {
+      suppressGroupBroadcast = false;
+    }
+    lastAsyncState = nextState;
     for (const listener of Array.from(listeners)) {
       listener(nextState, currentEvent);
     }
@@ -3054,6 +3211,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       queue.length = 0;
       listeners.clear();
       unsubGroup();
+      unsubBus();
       opts.registerPresenceSync?.(null);
       stageBridgeRef?.dispose();
       group.dispose();

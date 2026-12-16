@@ -1,7 +1,9 @@
 // Designer domain `.machine`: owns 100% of `DesignerState` — LLM status probe,
 // responder routing, runSettings patching, queued-message coalescing, 4s frame-capture
-// timeout (`capturingFrames -> running`), abort-fenced turn execution, mid-turn steering,
-// and cooperative cancellation.
+// timeout (`active.capturingFrames -> active.running`), abort-fenced turn execution,
+// mid-turn steering (strictly in `active.running`), and cooperative cancellation.
+// Never mutates `StageHost` directly: emits typed, generation/revision-tagged proposals
+// (`pub fact turnCompleted`) for `stage.machine` to validate against live state & locks.
 
 context designer (layer: domain, kernels: [designerKernel], reaches: [designerHost]) {
   struct DesignerTurnView {
@@ -45,6 +47,8 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     attachments: QueuedMessageAttachment[],
     hasLiveAgent: bool,
     noteOnly: bool,
+    hostGeneration: u64,
+    docRevision: u64,
   )
   in messageQueued(
     id: string,
@@ -66,6 +70,8 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     text: string,
     attachments: QueuedMessageAttachment[],
     hasLiveAgent: bool,
+    hostGeneration: u64,
+    docRevision: u64,
   )
   in queueDrained(
     callId: string,
@@ -77,6 +83,8 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     text: string,
     attachments: QueuedMessageAttachment[],
     hasLiveAgent: bool,
+    hostGeneration: u64,
+    docRevision: u64,
   )
   in phaseObserved(callId: string, phase: "drafting" | "watching" | "refining")
   in turnSettled(callId: string, error: string?)
@@ -87,6 +95,27 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
   in responderModeChanged(mode: "auto" | "built-in" | "external-agent" | "room-only")
   in escalationsLoaded(items: EscalationItem[])
   in escalationSaved(item: EscalationItem)
+  in stageTokenSynced(projectId: string?, hostGeneration: u64, docRevision: u64)
+
+  pub fact turnEntered(
+    callId: string,
+    projectId: string,
+    targetEntityId: string?,
+    pinId: string?,
+    isDrained: bool,
+  )
+  pub fact turnCompleted(
+    callId: string,
+    projectId: string,
+    hostGeneration: u64,
+    docRevision: u64,
+    noteId: string,
+    reply: NoteReply,
+    hostPatch: AiHostPatchProposal?,
+    translatedPatch: DesignerPatch?,
+  )
+  pub fact turnFailed(callId: string, said: string)
+  pub fact turnTimedOut(callId: string)
 
   machine status {
     data {
@@ -152,14 +181,17 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
       activeAttachments: QueuedMessageAttachment[] = []
       activeFrames: string[] = []
       activeProjectIdForDrain: string? = null
+      latestStageProjectId: string? = null
+      latestHostGeneration: u64 = 0
+      latestDocRevision: u64 = 0
       lastNoteId: string? = null
       lastReply: NoteReply? = null
       lastError: string? = null
     }
 
-    on cancelTurn.ok | cancelTurn.fail | cancelWorker.ok | cancelWorker.fail | steerTurn.ok | steerTurn.fail -> stay
-    on turnRequested -> capturingFrames | stay
-    on queueDrained -> capturingFrames | stay
+    on cancelTurn.ok | cancelTurn.fail | cancelWorker.ok | cancelWorker.fail -> stay
+    on turnRequested -> active.capturingFrames | stay
+    on queueDrained -> active.capturingFrames | stay
     on messageQueued
     on queuedMessageRemoved
     on runSettingsChanged set { runSettings: ev.runSettings }
@@ -167,44 +199,61 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     on responderModeChanged set { responderMode: ev.mode }
     on escalationsLoaded set { escalations: ev.items }
     on escalationSaved
+    on stageTokenSynced set {
+      latestStageProjectId: ev.projectId,
+      latestHostGeneration: ev.hostGeneration,
+      latestDocRevision: ev.docRevision,
+    }
 
     states initial idle {
       idle {
-        on queuedMessageSteered -> capturingFrames | stay
+        on queuedMessageSteered -> active.capturingFrames | stay
       }
 
-      capturingFrames(
-        callId: string = "",
-        projectId: string = "",
-        targetEntityId: string? = null,
-        pinId: string? = null,
-        phase: "drafting" | "watching" | "refining" = "drafting",
-      ) {
-        after 4s -> running(callId, projectId, targetEntityId, pinId, phase) set { activeFrames: [] }
-        on captureFrames.ok -> running(callId, projectId, targetEntityId, pinId, phase) set { activeFrames: ev.frames }
-        on captureFrames.fail -> running(callId, projectId, targetEntityId, pinId, phase) set { activeFrames: [] }
-        on phaseObserved
-        on turnSettled -> idle | stay
-        on turnCancelled -> idle
-        on queuedMessageSteered -> stay
-      }
+      active {
+        initial capturingFrames
 
-      running(
-        callId: string = "",
-        projectId: string = "",
-        targetEntityId: string? = null,
-        pinId: string? = null,
-        phase: "drafting" | "watching" | "refining" = "drafting",
-      ) {
-        after 180s -> idle set { lastError: "Designer request timed out." }
-        on executeTurn.phaseChanged set { phase: ev.phase }
-        on executeTurn.patchProposed -> stay
-        on executeTurn.ok -> capturingFrames | idle
-        on executeTurn.fail -> capturingFrames | idle
-        on phaseObserved
-        on turnSettled -> idle | stay
         on turnCancelled -> idle
         on queuedMessageSteered -> stay
+
+        capturingFrames(
+          callId: string = "",
+          projectId: string = "",
+          targetEntityId: string? = null,
+          pinId: string? = null,
+          hostGeneration: u64 = 0,
+          docRevision: u64 = 0,
+          phase: "drafting" | "watching" | "refining" = "drafting",
+          isDrained: bool = false,
+        ) {
+          on_enter emit pub turnEntered(callId, projectId, targetEntityId, pinId, isDrained)
+          after 4s -> running
+          on captureFrames.ok -> running
+          on captureFrames.fail -> running
+          on phaseObserved
+          on turnSettled -> idle | stay
+        }
+
+        running(
+          callId: string = "",
+          projectId: string = "",
+          targetEntityId: string? = null,
+          pinId: string? = null,
+          hostGeneration: u64 = 0,
+          docRevision: u64 = 0,
+          phase: "drafting" | "watching" | "refining" = "drafting",
+          isDrained: bool = false,
+        ) {
+          after 180s -> idle emit pub turnTimedOut(callId) set { lastError: "Designer request timed out." }
+          on steerTurn.ok | steerTurn.fail -> stay
+          on executeTurn.phaseChanged set { phase: ev.phase }
+          on executeTurn.ok -> active.capturingFrames emit pub turnCompleted(callId, projectId, hostGeneration, docRevision, noteId, reply, hostPatch, translatedPatch)
+                             | idle emit pub turnCompleted(callId, projectId, hostGeneration, docRevision, noteId, reply, hostPatch, translatedPatch)
+          on executeTurn.fail -> active.capturingFrames emit pub turnFailed(callId, said)
+                               | idle emit pub turnFailed(callId, said)
+          on phaseObserved
+          on turnSettled -> idle | stay
+        }
       }
     }
 
@@ -224,17 +273,26 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     fail ()
   }
 
-  effect captureFrames (in: turn.capturingFrames, concurrency: latest, uses: [designerHost]) {
-    on enter turn.capturingFrames
+  effect captureFrames (in: turn.active.capturingFrames, concurrency: latest, uses: [designerHost]) {
+    on enter turn.active.capturingFrames
     ok (frames: string[])
     fail ()
   }
 
-  effect executeTurn (in: turn.running, concurrency: latest, uses: [designerHost]) {
-    on enter turn.running
-    emits phaseChanged(phase: "drafting" | "watching" | "refining") | patchProposed(projectId: string, patch: DesignerPatch)
-    ok (noteId: string, reply: NoteReply)
-    fail (said: string)
+  effect executeTurn (in: turn.active.running, concurrency: latest, uses: [designerHost]) {
+    on enter turn.active.running
+    emits phaseChanged(phase: "drafting" | "watching" | "refining")
+    ok (
+      callId: string,
+      projectId: string,
+      hostGeneration: u64,
+      docRevision: u64,
+      noteId: string,
+      reply: NoteReply,
+      hostPatch: AiHostPatchProposal?,
+      translatedPatch: DesignerPatch?,
+    )
+    fail (callId: string, said: string)
   }
 
   effect cancelTurn (concurrency: latest, uses: [designerHost]) {
@@ -249,7 +307,7 @@ context designer (layer: domain, kernels: [designerKernel], reaches: [designerHo
     fail ()
   }
 
-  effect steerTurn (concurrency: latest, uses: [designerHost]) {
+  effect steerTurn (in: turn.active.running, concurrency: latest, uses: [designerHost]) {
     on queuedMessageSteered
     ok (steeredActiveTurn: bool)
     fail ()

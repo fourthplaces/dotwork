@@ -1,4 +1,8 @@
 // Designer host port adapter for `designer.machine` (`reaches: [designerHost]`).
+// Strictly read-only with respect to `StageHost`: `executeTurn` returns a typed,
+// generation/revision-tagged proposal (`hostPatch` + `translatedPatch`) so `stage.machine`
+// validates project, host generation, document revision, and live control locks before any
+// `StageHost` authoring mutation can occur.
 
 import type { StageHost } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
@@ -6,7 +10,11 @@ import { selectEntityRows } from '../../app/selectors.ts';
 import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
 import type { ChatRunSettings, DesignerModelOption } from '../../session/types.ts';
 import type { DesignerHostPort } from '../../machines/contexts/designer.io.ts';
-import { translateBackendPatch, type BackendPatch } from './patchTranslator.ts';
+import {
+  translateBackendPatch,
+  type AiHostPatchProposal,
+  type BackendPatch,
+} from './patchTranslator.ts';
 
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
 
@@ -48,6 +56,30 @@ export type DesignerHostOptions = {
   sessionCancel?: () => Promise<void>;
   sessionCancelWorker?: (runId: string, workerId: string) => Promise<void>;
 };
+
+function extractHostPatchProposal(
+  patch:
+    | {
+        setParams?: Record<string, unknown>;
+        setRoles?: Record<string, string>;
+        setScene?: string | null;
+        fireCue?: string | null;
+      }
+    | undefined,
+): AiHostPatchProposal | null {
+  if (!patch) return null;
+  const hasScene = typeof patch.setScene === 'string' && patch.setScene.length > 0;
+  const hasRoles = Boolean(patch.setRoles && Object.keys(patch.setRoles).length > 0);
+  const hasParams = Boolean(patch.setParams && Object.keys(patch.setParams).length > 0);
+  const hasCue = typeof patch.fireCue === 'string' && patch.fireCue.length > 0;
+  if (!hasScene && !hasRoles && !hasParams && !hasCue) return null;
+  return {
+    ...(hasScene ? { setScene: patch.setScene } : {}),
+    ...(hasRoles ? { setRoles: { ...patch.setRoles } } : {}),
+    ...(hasParams ? { setParams: { ...patch.setParams } } : {}),
+    ...(hasCue ? { fireCue: patch.fireCue } : {}),
+  };
+}
 
 export function createDesignerHostPort(
   getState: () => DotworkState,
@@ -149,47 +181,12 @@ export function createDesignerHostPort(
       if (signal.aborted) {
         throw new Error('Cancelled');
       }
-      const host = opts.getStageHost?.() ?? null;
-      if (host && res.patch) {
-        const lockedBare = new Set<string>();
-        for (const sec of state.stage.renderInspectorSections) {
-          for (const c of sec.controls) {
-            if ('locked' in c && c.locked) {
-              lockedBare.add(c.id);
-              const bare = c.id.includes('.') ? (c.id.split('.').pop() ?? c.id) : c.id;
-              lockedBare.add(bare);
-            }
-          }
-        }
-        if (res.patch.setScene && host.authoring?.setControl) {
-          host.authoring.setControl('render.scene', res.patch.setScene);
-        }
-        if (res.patch.setRoles && host.authoring?.setControl) {
-          for (const [role, hex] of Object.entries(res.patch.setRoles)) {
-            const cid = `role.${role}`;
-            if (lockedBare.has(cid) || lockedBare.has(role)) continue;
-            host.authoring.setControl(cid, hex);
-          }
-        }
-        if (res.patch.setParams && host.authoring) {
-          for (const [k, v] of Object.entries(res.patch.setParams)) {
-            const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
-            if (lockedBare.has(k) || lockedBare.has(bare)) continue;
-            if ((k.includes('.') || k.includes(':')) && host.authoring.setControl) {
-              host.authoring.setControl(k, v as number | string | boolean);
-            } else {
-              host.authoring.setParam?.(k, v);
-            }
-          }
-        }
-        if (res.patch.fireCue) {
-          host.send({ kind: 'fireCue', cueId: res.patch.fireCue });
-        }
-        const translated = translateBackendPatch(res.patch as BackendPatch);
-        if (translated) {
-          emit.phaseChanged('refining');
-          emit.patchProposed(req.projectId, translated);
-        }
+      const hostPatch = extractHostPatchProposal(res.patch);
+      const translatedPatch = res.patch
+        ? translateBackendPatch(res.patch as BackendPatch)
+        : null;
+      if (hostPatch || translatedPatch) {
+        emit.phaseChanged('refining');
       }
       const reply: NoteReply = {
         id: `reply-${req.callId}`,
@@ -199,7 +196,16 @@ export function createDesignerHostPort(
         ...(res.quickReplies && res.quickReplies.length > 0 ? { quickReplies: res.quickReplies } : {}),
         ...(res.agentSteps && res.agentSteps.length > 0 ? { agentSteps: res.agentSteps } : {}),
       };
-      return { noteId, reply };
+      return {
+        callId: req.callId,
+        projectId: req.projectId,
+        hostGeneration: req.hostGeneration,
+        docRevision: req.docRevision,
+        noteId,
+        reply,
+        hostPatch,
+        translatedPatch,
+      };
     },
     async cancelTurn() {
       await opts.sessionCancel?.();

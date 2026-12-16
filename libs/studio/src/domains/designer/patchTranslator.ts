@@ -175,3 +175,93 @@ export function translateBackendPatch(raw: BackendPatch | null | undefined): Des
   if (ops.length === 0 && !look) return null;
   return { summary: raw.summary, look, ops };
 }
+
+export type AiHostPatchProposal = {
+  readonly setScene?: string | null;
+  readonly setRoles?: Readonly<Record<string, string>>;
+  readonly setParams?: Readonly<Record<string, unknown>>;
+  readonly fireCue?: string | null;
+};
+
+export type FilteredAiHostCommand = {
+  readonly callId: string;
+  readonly hostGeneration: number;
+  readonly setScene: string | null;
+  readonly setControls: ReadonlyArray<{
+    readonly id: string;
+    readonly value: number | string | boolean;
+  }>;
+  readonly setParams: ReadonlyArray<{ readonly key: string; readonly value: unknown }>;
+  readonly fireCue: string | null;
+};
+
+export type CutoutAssetApply = {
+  readonly projectId: string | null;
+  readonly hostGeneration: number;
+  readonly maskDataUrl: string | null;
+  readonly cutoutDataUrl: string | null;
+};
+
+/**
+ * Pure lock-filtering helper evaluated inside `stage.machine` against CURRENT
+ * `renderInspectorSections` at commit time (never pre-await in `designer/hostPort.ts`).
+ */
+export function filterAiHostPatchByLocks(
+  callId: string,
+  hostGeneration: number,
+  proposal: AiHostPatchProposal,
+  sections: ReadonlyArray<{ readonly controls: ReadonlyArray<{ readonly id: string; readonly locked?: boolean }> }>,
+): FilteredAiHostCommand | null {
+  const lockedBare = new Set<string>();
+  for (const sec of sections) {
+    for (const c of sec.controls) {
+      if (c.locked) {
+        lockedBare.add(c.id);
+        const bare = c.id.includes('.') ? (c.id.split('.').pop() ?? c.id) : c.id;
+        lockedBare.add(bare);
+      }
+    }
+  }
+  const setScene =
+    typeof proposal.setScene === 'string' && proposal.setScene.length > 0
+      ? proposal.setScene
+      : null;
+  const setControls: Array<{ readonly id: string; readonly value: number | string | boolean }> = [];
+  const setParams: Array<{ readonly key: string; readonly value: unknown }> = [];
+
+  if (proposal.setRoles) {
+    for (const [role, hex] of Object.entries(proposal.setRoles)) {
+      const cid = `role.${role}`;
+      if (lockedBare.has(cid) || lockedBare.has(role)) continue;
+      setControls.push({ id: cid, value: hex });
+    }
+  }
+  if (proposal.setParams) {
+    for (const [k, v] of Object.entries(proposal.setParams)) {
+      const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
+      if (lockedBare.has(k) || lockedBare.has(bare)) continue;
+      if (
+        (k.includes('.') || k.includes(':')) &&
+        (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean')
+      ) {
+        setControls.push({ id: k, value: v });
+      } else {
+        setParams.push({ key: k, value: v });
+      }
+    }
+  }
+  const fireCue =
+    typeof proposal.fireCue === 'string' && proposal.fireCue.length > 0 ? proposal.fireCue : null;
+
+  if (!setScene && setControls.length === 0 && setParams.length === 0 && !fireCue) {
+    return null;
+  }
+  return {
+    callId,
+    hostGeneration,
+    setScene,
+    setControls,
+    setParams,
+    fireCue,
+  };
+}

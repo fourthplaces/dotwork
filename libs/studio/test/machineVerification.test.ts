@@ -142,25 +142,27 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.equal(ctrl.hasPending(), true);
 
     // Batch 2 commits radius=16; cancelPendingAndAwaitIdle MUST enter busy.cancelling,
-    // fire AbortSignal, and NOT resolve until batch 2 actually settles!
+    // fire AbortSignal, increment generation, and settle promptly to idle (never hanging 30s
+    // if an executor ignores abort) while discarding late stale completions!
     clock.advance(140);
     assert.equal(ctrl.isCommitting(), true);
+    const genBeforeCancel = ctrl.context.views.generation();
 
     let cancelResolved = false;
     const cancelP = ctrl.cancelPendingAndAwaitIdle().then(() => {
       cancelResolved = true;
     });
-    assert.equal(ctrl.context.getSnapshot().queue.state, 'busy.cancelling');
-    assert.equal(ctrl.context.views.isIdle(), false);
     assert.equal(abortedCount, 1);
-    await tick();
-    assert.equal(cancelResolved, false, 'cancelPendingAndAwaitIdle must wait until in-flight settles');
-
-    resolveSecond();
     await cancelP;
-    await p1;
-    assert.equal(cancelResolved, true);
+    assert.equal(cancelResolved, true, 'cancelPendingAndAwaitIdle must settle promptly without 30s hang');
     assert.equal(ctrl.context.views.isIdle(), true);
+    assert.ok(ctrl.context.views.generation() > genBeforeCancel, 'generation must advance on cancel');
+
+    // Late resolution of the cancelled batch must be discarded cleanly
+    resolveSecond();
+    await p1;
+    assert.equal(ctrl.context.views.isIdle(), true);
+    assert.deepEqual(committed, []);
     ctrl.dispose();
   });
 
@@ -431,15 +433,15 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
 
     const designerReport = await autoVerifyContext(DesignerSpec, designerPure, {
       steps: 2500,
-      seed: 307,
+      seed: 313,
       kernels: { designerKernel: studioDesignerKernel },
       requiredStates: [
         'status.unknown',
         'status.loading',
         'status.loaded',
         'turn.idle',
-        'turn.capturingFrames',
-        'turn.running',
+        'turn.active.capturingFrames',
+        'turn.active.running',
       ],
     });
     assert.ok(
@@ -663,8 +665,8 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     );
 
     const stageReport = await autoVerifyContext(StageSpec, stagePure, {
-      steps: 3500,
-      seed: 324,
+      steps: 4500,
+      seed: 329,
       kernels: { stageKernel: studioStageKernel },
       valueSamples: {
         BookDocument: [{ scenes: [{ id: 's0', name: 'Scene 1', holds: {} }] }],
@@ -809,6 +811,321 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       'drained queued turn #2 must be committed to notes ledger',
     );
     unsub();
+    rt.dispose();
+  });
+
+  it('P0 AI stale-write fence: rejects stale project/host/docRevision proposals and enforces live mid-turn locks', async () => {
+    const createMockHost = () => {
+      const controlCalls: Array<{ id: string; value: unknown }> = [];
+      const paramCalls: Array<{ key: string; value: unknown }> = [];
+      const sentCommands: Array<Record<string, unknown>> = [];
+      const subs = new Set<(fact: any) => void>();
+      return {
+        controlCalls,
+        paramCalls,
+        sentCommands,
+        host: {
+          send(cmd: Record<string, unknown>) {
+            sentCommands.push(cmd);
+          },
+          subscribe(fn: (fact: any) => void) {
+            subs.add(fn);
+            return () => subs.delete(fn);
+          },
+          emit(fact: any) {
+            for (const fn of Array.from(subs)) fn(fact);
+          },
+          authoring: {
+            setControl(id: string, value: unknown) {
+              controlCalls.push({ id, value });
+            },
+            setParam(key: string, value: unknown) {
+              paramCalls.push({ key, value });
+            },
+          },
+        },
+      };
+    };
+
+    const hostA = createMockHost();
+    const hostB = createMockHost();
+    let currentHost = hostA.host;
+    let releaseTurn!: () => void;
+
+    const rt = createStudioRuntime({
+      enforceProperties: true,
+      autoStartHostEffects: false,
+      supportsFrameCapture: () => false,
+      getStageHost: () => currentHost as any,
+      sessionTurn: async () => {
+        await new Promise<void>((r) => {
+          releaseTurn = r;
+        });
+        return {
+          reply: 'Applied changes',
+          patch: {
+            setScene: 'night',
+            setRoles: { accent: '#ff0000', primary: '#00ff00' },
+            setParams: { glow: 0.9 },
+            fireCue: 'burst',
+          },
+        };
+      },
+    });
+
+    const projA = {
+      id: 'proj-a',
+      title: 'A',
+      collectionTitle: '',
+      bookId: 'proj-a',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pipeline: [],
+      engine: 'render-module' as const,
+    };
+    const projB = {
+      id: 'proj-b',
+      title: 'B',
+      collectionTitle: '',
+      bookId: 'proj-b',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pipeline: [],
+      engine: 'render-module' as const,
+    };
+    rt.dispatch({ type: 'ui/appOpened', projectId: 'proj-a', projects: [projA, projB] });
+
+    // Start AI turn on Host A / Project A
+    rt.dispatch({
+      type: 'ui/messageSubmitted',
+      projectId: 'proj-a',
+      text: 'make it glow',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Switch project & attach Host B while AI turn is in flight!
+    currentHost = hostB.host;
+    rt.dispatch({ type: 'ui/projectOpened', projectId: 'proj-b' });
+
+    // AI finishes with Host A's stale proposal -> MUST NOT touch Host A or Host B!
+    releaseTurn();
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(hostA.controlCalls.length, 0, 'stale AI proposal must not mutate Host A');
+    assert.equal(hostB.controlCalls.length, 0, 'stale AI proposal must NEVER mutate Host B');
+    assert.equal(hostB.paramCalls.length, 0, 'stale AI proposal must NEVER set params on Host B');
+    assert.equal(
+      hostB.sentCommands.filter((c) => c.kind === 'fireCue').length,
+      0,
+      'stale AI proposal must NEVER fire cues on Host B',
+    );
+    assert.ok(
+      rt.contexts.stage.views.docToken().lastRejectedAiPatchCallId,
+      'stage.machine must record the rejected stale callId',
+    );
+
+    // Now test LIVE mid-turn lock enforcement on Host B / Project B
+    rt.dispatch({
+      type: 'ui/messageSubmitted',
+      projectId: 'proj-b',
+      text: 'recolor accent and primary',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // User locks `role.accent` WHILE AI is still thinking!
+    hostB.host.emit({
+      kind: 'inspectorUpdated',
+      sections: [
+        {
+          id: 'palette',
+          label: 'Palette',
+          controls: [
+            { id: 'role.accent', kind: 'color', label: 'Accent', value: '#111111', locked: true },
+            { id: 'role.primary', kind: 'color', label: 'Primary', value: '#222222', locked: false },
+          ],
+        },
+      ],
+    });
+    releaseTurn();
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(
+      hostB.controlCalls.some((c) => c.id === 'role.accent'),
+      false,
+      'control locked mid-turn MUST NOT be written by AI',
+    );
+    assert.equal(
+      hostB.controlCalls.some((c) => c.id === 'role.primary' && c.value === '#00ff00'),
+      true,
+      'unlocked control on matching project/host/revision MUST apply cleanly',
+    );
+    assert.equal(
+      hostB.controlCalls.some((c) => c.id === 'render.scene' && c.value === 'night'),
+      true,
+    );
+    assert.equal(
+      hostB.sentCommands.some((c) => c.kind === 'fireCue' && c.cueId === 'burst'),
+      true,
+    );
+    rt.dispose();
+  });
+
+  it('P1 hostBridge detects the very first edit on pre-seeded board snapshots and resets baseline across project switch', async () => {
+    const { createHostBridgeObserver } = await import('../src/session/hostBridge.ts');
+    const rt = createStudioRuntime({ autoStartHostEffects: false, enforceProperties: true });
+    const projA = {
+      id: 'proj-a',
+      title: 'A',
+      collectionTitle: '',
+      bookId: 'proj-a',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pipeline: [],
+      engine: 'render-module' as const,
+    };
+    const projB = {
+      id: 'proj-b',
+      title: 'B',
+      collectionTitle: '',
+      bookId: 'proj-b',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pipeline: [],
+      engine: 'render-module' as const,
+    };
+    rt.dispatch({ type: 'ui/appOpened', projectId: 'proj-a', projects: [projA, projB] });
+    rt.contexts.stage.in.renderBoardSeeded({
+      projectId: 'proj-a',
+      snapshot: { version: 1, canvases: [], activeCanvasId: null } as any,
+    });
+
+    let dirtyCount = 0;
+    const observe = createHostBridgeObserver(rt.getState(), {
+      onDirty: () => {
+        dirtyCount += 1;
+      },
+    });
+
+    // First real edit on pre-seeded project MUST trigger onDirty immediately!
+    rt.dispatch({
+      type: 'stage/boardSnapshotted',
+      projectId: 'proj-a',
+      snapshot: { version: 1, canvases: [{ id: 'c1' }], activeCanvasId: 'c1' } as any,
+    });
+    observe(rt.getState());
+    assert.equal(dirtyCount, 1, 'very first board edit on seeded project must trigger onDirty');
+
+    // Switching to unseeded project B and receiving its initial snapshot must NOT falsely trigger onDirty
+    rt.dispatch({ type: 'ui/projectOpened', projectId: 'proj-b' });
+    observe(rt.getState());
+    rt.dispatch({
+      type: 'stage/boardSnapshotted',
+      projectId: 'proj-b',
+      snapshot: { version: 1, canvases: [], activeCanvasId: null } as any,
+    });
+    observe(rt.getState());
+    assert.equal(dirtyCount, 1, 'initial baseline snapshot on switched project must not mark dirty');
+
+    // Subsequent edit on project B triggers onDirty
+    rt.dispatch({
+      type: 'stage/boardSnapshotted',
+      projectId: 'proj-b',
+      snapshot: { version: 1, canvases: [{ id: 'c2' }], activeCanvasId: 'c2' } as any,
+    });
+    observe(rt.getState());
+    assert.equal(dirtyCount, 2);
+    rt.dispose();
+  });
+
+  it('P1 session reconciles follow intent requested before welcome and hydrates custom projects on Home', async () => {
+    const followedCalls: Array<string | null> = [];
+    let emitChannelWelcome!: () => void;
+
+    const rt = createStudioRuntime({
+      enforceProperties: true,
+      autoStartHostEffects: true,
+      storeEnabled: true,
+      standardsEndpoint: null,
+      fetchFn: (async () => ({
+        ok: true,
+        json: async () => ({
+          overrides: {},
+          customProjects: [{ id: 'custom-1', title: 'Custom', subtitle: '', cover: '' }],
+          notes: [],
+          escalations: [],
+        }),
+      })) as unknown as typeof fetch,
+      sessionClient: {
+        endpoint: 'http://localhost:0',
+        workspaceChannelUrl: () => 'ws://localhost:0/channel',
+        workspaceId: () => 'ws-1',
+        listPcFiles: async () => ({ entries: [], index: null }),
+        getSnapshot: async () => ({ rev: 1, history: [], cursor: 0, canUndo: false, canRedo: false, sources: [] }),
+        getPcInterface: async () => null,
+      } as any,
+      createChannelClient: ((cOpts: any) => {
+        const fake = {
+          currentSessionId: null as string | null,
+          connect() {},
+          close() {},
+          dispose() {},
+          async follow(peerId: string | null) {
+            followedCalls.push(peerId);
+          },
+        };
+        emitChannelWelcome = () => {
+          fake.currentSessionId = 'self-1';
+          cOpts.onWelcome?.({ roster: [], doodleStrokes: [] });
+        };
+        return fake as any;
+      }) as any,
+    });
+
+    // Hydrate store with custom-1 project while on Home -> clicking custom-1 MUST open it!
+    rt.dispatch({
+      type: 'ui/appOpened',
+      projectId: null,
+      projects: [
+        {
+          id: 'builtin-1',
+          title: 'Built-in',
+          collectionTitle: '',
+          bookId: 'builtin-1',
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: [],
+        },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    rt.dispatch({ type: 'ui/projectOpened', projectId: 'custom-1' });
+    assert.equal(
+      rt.getState().workspace.openProjectId,
+      'custom-1',
+      'hydrated custom project on Home must open cleanly',
+    );
+
+    // Request follow BEFORE channel welcome -> must NOT be dropped, must reconcile on welcome!
+    rt.dispatch({ type: 'session/followPeerToggled', peerId: 'peer-42' });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(followedCalls, [], 'not connected yet: cannot send follow before welcome');
+
+    emitChannelWelcome();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(followedCalls, ['peer-42'], 'welcome must reconcile desiredFollowTarget');
+
+    // Reconnect welcome must ALSO re-reconcile desiredFollowTarget
+    emitChannelWelcome();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(followedCalls, ['peer-42', 'peer-42'], 'reconnect welcome must re-send desiredFollowTarget');
     rt.dispose();
   });
 });

@@ -4,9 +4,12 @@ import {
   type StageSnapshot,
 } from './stage.gen.ts';
 import type {
+  AiHostPatchProposal,
   Box,
   DesignerPatch,
+  FilteredAiHostCommand,
   InspectorControlValue,
+  InspectorSection,
   NodeRect,
   PersistedBoardSnapshot,
   ProjectOverrides,
@@ -142,6 +145,12 @@ export interface StageKernel {
     cursor: number | null,
     isSessionDoc: boolean,
   ) => StageMutationPatch | null;
+  readonly filterAiHostPatchByLocks: (
+    callId: string,
+    hostGeneration: number,
+    proposal: AiHostPatchProposal,
+    sections: ReadonlyArray<InspectorSection>,
+  ) => FilteredAiHostCommand | null;
   readonly reconcile: <T>(prev: T, next: T) => T;
   readonly reconcileKeyed: <T>(
     prev: ReadonlyArray<T>,
@@ -199,6 +208,9 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         };
       },
       storeHydrated(_st, ev, data, kernels) {
+        if (ev.openProjectId && !data.activeProjectId) {
+          data.activeProjectId = ev.openProjectId;
+        }
         const purgeId =
           data.holdTransformRoute?.projectId ?? (ev.isSessionDoc ? ev.openProjectId : null);
         const res = kernels.stageKernel.hydrateStores(
@@ -211,7 +223,9 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.overridesByProject = res.overridesByProject;
         data.renderBoardsByProject = res.renderBoardsByProject;
       },
-      projectOpened(_st, ev, data, kernels) {
+      projectOpened(_st, ev, next, data, kernels) {
+        data.activeProjectId = ev.projectId;
+        data.docRevision += 1;
         data.loading = true;
         data.progressText = 'Opening project';
         data.progressDetail = 'Preparing workspace…';
@@ -231,6 +245,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.playtest = null;
         data.timelinePlaying = false;
         data.timelineTimeSeconds = null;
+        data.timelineDirection = 'forward';
         data.activeDockLens = null;
         data.selectedTimelineItem = null;
         data.renderInspectorSections = [];
@@ -247,9 +262,18 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
             ev.projectId,
           );
         }
+        return next['ready.idle']();
+      },
+      hostDetached(_st, ev, next, data) {
+        if (ev.hostGeneration >= data.hostGeneration) {
+          data.hasAuthoring = false;
+          data.hostGeneration = ev.hostGeneration + 1;
+        }
+        return next['ready.idle']();
       },
       variationPicked(_st, ev, data, kernels) {
         if (!ev.projectId) return;
+        data.docRevision += 1;
         const res = kernels.stageKernel.applyVariationPick(
           data.overridesByProject,
           ev.projectId,
@@ -284,6 +308,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
       },
       bookLoaded(_st, ev, data, kernels) {
         if (ev.openProjectId !== ev.projectId) return;
+        if (!data.activeProjectId) data.activeProjectId = ev.projectId;
         const ensured = kernels.stageKernel.ensureOverrides(
           data.overridesByProject,
           ev.projectId,
@@ -336,6 +361,9 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         }
       },
       boardSnapshotted(_st, ev, data) {
+        if (ev.hostGeneration !== data.hostGeneration) return;
+        if (data.activeProjectId !== null && ev.projectId !== data.activeProjectId) return;
+        data.docRevision += 1;
         data.renderBoardsByProject = {
           ...data.renderBoardsByProject,
           [ev.projectId]: ev.snapshot,
@@ -384,20 +412,25 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         if (!tl || tl.durationSeconds <= 0) {
           data.timelinePlaying = false;
           data.timelineTimeSeconds = null;
+          data.timelineDirection = 'forward';
           return;
         }
         data.timelinePlaying = !data.timelinePlaying;
-        if (data.timelinePlaying && data.timelineTimeSeconds === null) {
+        if (!data.timelinePlaying) {
+          data.timelineDirection = 'forward';
+        } else if (data.timelineTimeSeconds === null) {
           data.timelineTimeSeconds = tl.currentTimeSeconds;
         }
       },
       timelineSeeked(_st, ev, data) {
         data.timelinePlaying = false;
         data.timelineTimeSeconds = Math.max(0, ev.timeSeconds);
+        data.timelineDirection = 'forward';
       },
       timelineTicked(_st, ev, data) {
         if (data.timelinePlaying) {
           data.timelineTimeSeconds = Math.max(0, ev.timeSeconds);
+          if (ev.direction) data.timelineDirection = ev.direction;
           if (ev.ended) data.timelinePlaying = false;
         }
       },
@@ -499,6 +532,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       entityVisibilityToggled(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyEntityVisibilityToggle(
@@ -513,6 +547,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       entityDeleted(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyEntityDelete(
@@ -527,6 +562,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       layerDepthAdjusted(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyLayerDepthAdjust(
@@ -543,6 +579,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       activePcPathChanged(_st, ev, data, kernels) {
+        data.docRevision += 1;
         data.liveControlOverrides = {};
         data.runtimeLayers = [];
         data.computedByVirtId = {};
@@ -599,6 +636,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         }
       },
       inspectorControlChanged(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyInspectorControlChange(
@@ -619,6 +657,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       patchProposed(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyDesignerPatch(
@@ -633,7 +672,67 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           ),
         );
       },
+      aiPatchProposed(_st, ev, next, data, kernels) {
+        const projectMatches =
+          data.activeProjectId === null || ev.projectId === data.activeProjectId;
+        const hostMatches = ev.hostGeneration === data.hostGeneration;
+        const revMatches = ev.docRevision === data.docRevision;
+        if (!projectMatches || !hostMatches || !revMatches) {
+          data.lastRejectedAiPatchCallId = ev.callId;
+          return next.stay();
+        }
+        data.docRevision += 1;
+        if (ev.translatedPatch) {
+          applyMutationPatch(
+            data,
+            kernels.stageKernel.applyDesignerPatch(
+              toMutationSlice(data),
+              ev.projectId,
+              ev.project,
+              ev.translatedPatch,
+              ev.paintings,
+              ev.evId,
+              ev.evAt,
+              ev.isSessionDoc,
+            ),
+          );
+        }
+        if (ev.hostPatch) {
+          const cmd = kernels.stageKernel.filterAiHostPatchByLocks(
+            ev.callId,
+            ev.hostGeneration,
+            ev.hostPatch,
+            data.renderInspectorSections,
+          );
+          if (cmd) {
+            return next['ready.applyingAiPatch']({ cmd });
+          }
+        }
+        return next.stay();
+      },
+      cutoutAssetsProposed(_st, ev, next, data) {
+        const hostMatches = ev.hostGeneration === data.hostGeneration;
+        const projectMatches =
+          ev.projectId === null ||
+          data.activeProjectId === null ||
+          ev.projectId === data.activeProjectId;
+        if (!hostMatches || !projectMatches) {
+          return next.stay();
+        }
+        if (!ev.maskDataUrl && !ev.cutoutDataUrl) {
+          return next.stay();
+        }
+        return next['ready.applyingCutout']({
+          assets: {
+            projectId: ev.projectId,
+            hostGeneration: ev.hostGeneration,
+            maskDataUrl: ev.maskDataUrl,
+            cutoutDataUrl: ev.cutoutDataUrl,
+          },
+        });
+      },
       historyUndone(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyLocalHistory(
@@ -647,6 +746,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       historyRedone(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyLocalHistory(
@@ -660,6 +760,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       historyScrubbed(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyLocalHistory(
@@ -1038,6 +1139,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         playing: b.playing,
         timelinePlaying: b.timelinePlaying,
         timelineTimeSeconds: b.timelineTimeSeconds,
+        timelineDirection: b.timelineDirection,
         activeDockLens: b.activeDockLens,
         autoKey: b.autoKey,
         selectedTimelineItem: b.selectedTimelineItem,
@@ -1086,6 +1188,14 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         liveControlSeq: b.liveControlSeq,
         holdTransformRoute: b.holdTransformRoute,
         pendingHoldTransforms: b.pendingHoldTransforms,
+      };
+    },
+    docToken(_st, b) {
+      return {
+        activeProjectId: b.activeProjectId,
+        hostGeneration: b.hostGeneration,
+        docRevision: b.docRevision,
+        lastRejectedAiPatchCallId: b.lastRejectedAiPatchCallId,
       };
     },
   },

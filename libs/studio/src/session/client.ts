@@ -264,11 +264,13 @@ export class DotworkSessionClient {
     params: Record<string, unknown> = {},
     origin: 'designer' | 'host' = 'designer',
     expectedRev?: number,
+    signal?: AbortSignal,
   ): Promise<StudioSessionSnapshot> {
     const res = await this.http(`${this.endpoint}/command`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ command, params, origin, expectedRev }),
+      ...(signal ? { signal } : {}),
     });
     const body = (await res.json()) as { ok?: boolean; error?: string; snapshot?: StudioSessionSnapshot };
     if (!body.ok || !body.snapshot) {
@@ -1293,10 +1295,13 @@ export class DotworkSessionClient {
   }
 
   /** Fetch the target-agnostic inferred Paperclip component, prop, variant, and token interface. */
-  async getPcInterface(file?: string): Promise<PcGraphInterface | null> {
+  async getPcInterface(file?: string, signal?: AbortSignal): Promise<PcGraphInterface | null> {
     try {
       const qs = file ? `?file=${encodeURIComponent(file)}` : '';
-      const res = await this.http(`${this.endpoint}/pc/interface${qs}`, { method: 'GET' });
+      const res = await this.http(`${this.endpoint}/pc/interface${qs}`, {
+        method: 'GET',
+        ...(signal ? { signal } : {}),
+      });
       if (!res.ok) return null;
       const body = (await res.json()) as { ok?: boolean; interface?: PcGraphInterface };
       if (!body.ok || !body.interface) return null;
@@ -1350,6 +1355,7 @@ export class DotworkSessionClient {
     virtId: string;
     activeVariants?: string[];
     environment?: import('@dotwork/stage-protocol').PcEnvironmentContext;
+    signal?: AbortSignal;
   }): Promise<import('./types.ts').PcInspectedNode | null> {
     try {
       const qs = new URLSearchParams();
@@ -1375,6 +1381,7 @@ export class DotworkSessionClient {
       }
       const res = await this.http(`${this.endpoint}/pc/inspect?${qs.toString()}`, {
         method: 'GET',
+        ...(req.signal ? { signal: req.signal } : {}),
       });
       if (!res.ok) return null;
       const body = (await res.json()) as {
@@ -1495,8 +1502,15 @@ export class DotworkSessionClient {
     ops: PcMutationOp[],
     origin: 'designer' | 'host' = 'designer',
     label?: string,
+    signal?: AbortSignal,
   ): Promise<StudioSessionSnapshot> {
-    return this.dispatch('pc.mutate', { path, ops, ...(label ? { label } : {}) }, origin);
+    return this.dispatch(
+      'pc.mutate',
+      { path, ops, ...(label ? { label } : {}) },
+      origin,
+      undefined,
+      signal,
+    );
   }
 
   /** Persist a Brushwork hold move/resize/depth edit into its `.pc` call site as one undoable command. */

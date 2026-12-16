@@ -46,7 +46,6 @@ export function createSessionHostPort(
   const hasChannel = Boolean(client && channelUrl && workspaceId);
 
   let channel: WorkspaceChannelClient | null = null;
-  let lastSentFollowTarget: string | null = null;
   const selfWindowId = opts.windowId?.trim() || null;
 
   const isSelfParticipant = (p: ParticipantPresence): boolean => {
@@ -116,11 +115,10 @@ export function createSessionHostPort(
       await client.syncContext(focus, png ?? null);
       return { didPreview: Boolean(png) };
     },
-    async syncFollowTarget(target) {
-      if (target === lastSentFollowTarget) return;
-      if (!channel?.currentSessionId) return;
+    async syncFollowTarget(target, signal) {
+      if (signal.aborted || !channel?.currentSessionId) return false;
       await channel.follow(target);
-      lastSentFollowTarget = target;
+      return !signal.aborted;
     },
     switchFollowPcPage(path, targetNodeId) {
       opts.onFollowSwitchPcPage?.(path, targetNodeId);
@@ -206,11 +204,7 @@ export function createSessionHostPort(
           if (Array.isArray(welcome.doodleStrokes)) {
             emit.doodleStrokesReplaced(welcome.doodleStrokes);
           }
-          if (lastSentFollowTarget && chClient.currentSessionId) {
-            void chClient.follow(lastSentFollowTarget).catch((err) => {
-              console.debug('[dotwork:channel] presence.follow skipped:', err);
-            });
-          }
+          emit.welcome();
         },
         onResyncRequired: () => {
           emit.resyncRequired();
@@ -371,7 +365,8 @@ export function createSessionHostPort(
 
       channel = chClient;
       opts.onChannelClientChanged?.(chClient);
-      const unbindChannel = client.bindChannel(chClient);
+      const unbindChannel =
+        typeof client.bindChannel === 'function' ? client.bindChannel(chClient) : () => {};
       chClient.connect();
 
       return () => {
