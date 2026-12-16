@@ -89,14 +89,21 @@ export function isWhenContextActive(when: CommandWhen, state: DotworkState): boo
     case 'workspace':
       return inWorkspace;
     case 'canvas':
-      return inWorkspace && !inPreview && !state.modals.doodle && !state.modals.newProject;
+      return (
+        inWorkspace &&
+        !inPreview &&
+        !state.modals.doodle &&
+        !state.modals.newProject &&
+        !state.modals.quickFind
+      );
     case 'selection.entity':
       return (
         inWorkspace &&
         !inPreview &&
         Boolean(state.selection.entityId) &&
         !state.modals.doodle &&
-        !state.modals.newProject
+        !state.modals.newProject &&
+        !state.modals.quickFind
       );
     case 'panel.chat':
       return inWorkspace && !inPreview && state.workspace.rightPanelOpen && state.workspace.rightPanelTab === 'chat';
@@ -114,7 +121,7 @@ function buildCommandEnv(state: DotworkState): CoreCommandEnv {
     inWorkspace: state.workspace.screen === 'workspace',
     inPreview: Boolean(state.workspace.previewMode),
     modalDoodle: Boolean(state.modals.doodle),
-    modalNewProject: Boolean(state.modals.newProject),
+    modalNewProject: Boolean(state.modals.newProject || state.modals.quickFind),
     hasSelectedEntity: Boolean(state.selection.entityId),
     rightPanelOpen: Boolean(state.workspace.rightPanelOpen),
     rightPanelTab: state.workspace.rightPanelTab,
@@ -235,11 +242,22 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       id: 'view.shortcuts',
       label: 'Keyboard Shortcuts',
       category: 'View',
-      shortcut: 'Mod+/',
-      aliases: ['?'],
+      shortcut: '?',
+      aliases: ['Shift+?'],
       when: 'workspace',
       run: ({ toggleShortcuts }) => {
         toggleShortcuts?.();
+        return true;
+      },
+    },
+    {
+      id: 'view.settings',
+      label: 'AI Standards & Settings',
+      category: 'View',
+      shortcut: 'Mod+,',
+      when: 'workspace',
+      run: ({ dispatch }) => {
+        dispatch({ type: 'ui/quickFindToggled', initialQuery: 'AI Standards' });
         return true;
       },
     },
@@ -401,15 +419,13 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
     },
     {
       id: 'panel.search_pages',
-      label: 'Search Pages, Components & Tokens',
+      label: 'Quick Find (Components, Files, Tokens & AI)',
       category: 'Panels & Tools',
       shortcut: 'Mod+K',
+      aliases: ['Mod+/'],
       when: 'workspace',
-      run: ({ state, dispatch, focusFilesSearch }) => {
-        if (!state.workspace.leftPanelOpen) {
-          dispatch({ type: 'ui/panelToggled', side: 'left' });
-        }
-        focusFilesSearch?.();
+      run: ({ dispatch }) => {
+        dispatch({ type: 'ui/quickFindToggled' });
         return true;
       },
     },

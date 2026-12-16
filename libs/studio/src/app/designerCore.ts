@@ -179,7 +179,7 @@ export function buildEscapeContext(
     historyActive: Boolean(shell?.historyActive),
     historyPrepared: Boolean(shell?.historyPrepared),
     modalDoodle: Boolean(state.modals.doodle),
-    modalNewProject: Boolean(state.modals.newProject),
+    modalNewProject: Boolean(state.modals.newProject || state.modals.quickFind),
     placingComment: Boolean(state.canvas.placingComment),
     previewMode: Boolean(state.workspace.previewMode),
     hasDesignPopover: state.workspace.designPopover !== null,

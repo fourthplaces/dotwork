@@ -54,6 +54,7 @@ import { roomEngine } from '../domains/notes/roomEngine.ts';
 import { pipelineEngine } from '../domains/pipeline/engine.ts';
 import { sessionEngine } from '../domains/session/engine.ts';
 import { channelEngine } from '../domains/session/channelEngine.ts';
+import { workspaceEngine } from '../domains/workspace/engine.ts';
 import { hostBridgeEngine } from '../session/hostBridgeEngine.ts';
 import type { EmbeddedEngineDeps, StudioSelectionContext } from './studioTypes.ts';
 
@@ -198,11 +199,14 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       roomEngine,
       sessionEngine,
       channelEngine,
+      workspaceEngine,
       hostBridgeEngine,
     ],
     initialState: seedState,
     deps: {
       sessionClient,
+      fetchImpl,
+      standardsEndpoint: endpoint ? `${endpoint.replace(/\/+$/, '')}/standards` : undefined,
       windowId,
       windowBound,
       onChannelClientChanged: (client) => {

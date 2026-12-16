@@ -101,54 +101,24 @@ export function StageTopBar(props: {
   const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
   const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
   const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
+  const studioTheme = useDotwork((s) => s.workspace.studioTheme);
+  const studioDensity = useDotwork((s) => s.workspace.studioDensity);
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
   const [stateMenuOpen, setStateMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [studioTheme, setStudioTheme] = useState<'dark' | 'light' | 'atelier'>(() => {
-    if (typeof document === 'undefined') return 'dark';
-    const tokens = (document.documentElement.getAttribute('data-pc-variant') ?? '').split(/\s+/);
-    if (tokens.includes('light')) return 'light';
-    if (tokens.includes('atelier')) return 'atelier';
-    return 'dark';
-  });
-  const [studioDensity, setStudioDensity] = useState<'default' | 'compact'>(() => {
-    if (typeof document === 'undefined') return 'default';
-    const tokens = (document.documentElement.getAttribute('data-pc-variant') ?? '').split(/\s+/);
-    return tokens.includes('compact') ? 'compact' : 'default';
-  });
-
-  const syncDocumentAppearance = useCallback(
-    (theme: 'dark' | 'light' | 'atelier', density: 'default' | 'compact') => {
-      if (typeof document === 'undefined') return;
-      const existing = (document.documentElement.getAttribute('data-pc-variant') ?? '')
-        .split(/\s+/)
-        .filter((t) => Boolean(t) && t !== 'light' && t !== 'atelier' && t !== 'compact');
-      if (theme === 'light') existing.push('light');
-      if (theme === 'atelier') existing.push('atelier');
-      if (density === 'compact') existing.push('compact');
-      if (existing.length > 0) {
-        document.documentElement.setAttribute('data-pc-variant', existing.join(' '));
-      } else {
-        document.documentElement.removeAttribute('data-pc-variant');
-      }
-    },
-    [],
-  );
 
   const applyStudioTheme = useCallback(
     (next: 'dark' | 'light' | 'atelier') => {
-      setStudioTheme(next);
-      syncDocumentAppearance(next, studioDensity);
+      send({ type: 'ui/studioThemeSelected', theme: next });
     },
-    [studioDensity, syncDocumentAppearance],
+    [send],
   );
 
   const applyStudioDensity = useCallback(
     (next: 'default' | 'compact') => {
-      setStudioDensity(next);
-      syncDocumentAppearance(studioTheme, next);
+      send({ type: 'ui/studioDensitySelected', density: next });
     },
-    [studioTheme, syncDocumentAppearance],
+    [send],
   );
 
   const historyItems =

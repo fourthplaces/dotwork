@@ -253,6 +253,7 @@ export function ComponentLivePreviewImage(props: {
   width?: number;
   height?: number;
   debounceMs?: number;
+  isLightTheme?: boolean;
   fallback: React.ReactNode;
 }) {
   const {
@@ -265,14 +266,19 @@ export function ComponentLivePreviewImage(props: {
     width = 340,
     height = 196,
     debounceMs = 60,
+    isLightTheme,
     fallback,
   } = props;
 
   const envKey =
-    typeof document !== 'undefined' &&
-    (document.documentElement.getAttribute('data-pc-variant') ?? '').includes('light')
-      ? 'light'
-      : 'dark';
+    typeof isLightTheme === 'boolean'
+      ? isLightTheme
+        ? 'light'
+        : 'dark'
+      : typeof document !== 'undefined' &&
+          (document.documentElement.getAttribute('data-pc-variant') ?? '').includes('light')
+        ? 'light'
+        : 'dark';
   const cacheKey = `${file}::${name}::${targetId}::${previewRevision}::${envKey}::${width}x${height}`;
   const syncHit = livePreviewMemoryCache.get(cacheKey) ?? null;
   const [asyncEntry, setAsyncEntry] = useState<{

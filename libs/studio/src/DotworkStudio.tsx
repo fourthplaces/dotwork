@@ -205,9 +205,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         hot?.off?.('paperclip:bundler-confirm', onBundlerConfirm);
         ctrl.dispose();
         liveCssOverlayRef.current = null;
-        if (typeof document !== 'undefined') {
-          document.documentElement.removeAttribute('data-pc-variant');
-        }
       };
     }, [enableSelfHostHmr]);
 

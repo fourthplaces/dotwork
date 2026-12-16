@@ -13,6 +13,7 @@ import type { SessionEngineDeps } from '../domains/session/engine.ts';
 import type { StageEngineDeps } from '../domains/stage/engine.ts';
 import type { StageSessionSyncDeps } from '../domains/stage/pcSyncEngine.ts';
 import type { StoreEngineDeps } from '../domains/store/engine.ts';
+import type { WorkspaceEngineDeps } from '../domains/workspace/engine.ts';
 import type { RightPanelTab } from '../domains/workspace/state.ts';
 import type { StudioProject } from '../app/projectFactories.ts';
 import type { CommandListEntry } from '../commands/registry.ts';
@@ -34,7 +35,8 @@ export type EmbeddedEngineDeps = CatalogEngineDeps &
   PipelineEngineDeps &
   SessionEngineDeps &
   ChannelEngineDeps &
-  HostBridgeEngineDeps;
+  HostBridgeEngineDeps &
+  WorkspaceEngineDeps;
 
 export interface DotworkStudioHandle {
   /** Captures a PNG data URL from the live WebGL2/WebGPU canvas for `.dotproj` thumbnails. */

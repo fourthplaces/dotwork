@@ -7,11 +7,11 @@ import {
   type QuickFindItem,
 } from '@dotwork/ui';
 import type { ComponentPreviewProvider, DropSource } from '@dotwork/stage-protocol';
-import { useAiStandards } from '../session/useAiStandards.ts';
 import {
   resolveComponentInsertPlan,
   resolvePcNodeByRuntimeId,
 } from '../session/pcLayerTree.ts';
+import { buildInsertComponentOp } from '../session/pcInspector.ts';
 import type { PcMutationOp, PcProjectIndex } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { searchQuickFindCore, type CoreQuickFindItem } from '../app/designerCore.ts';
@@ -70,19 +70,7 @@ function formatTokenJsonValue(val: unknown): string {
   return '';
 }
 
-const EMPTY_QUICK_FIND_ITEMS: QuickFindItem[] = [];
-
 export type QuickFindHostProps = {
-  open: boolean;
-  initialQuery?: string;
-  aiStandards: ReturnType<typeof useAiStandards>['standards'];
-  standardsToml?: string | null;
-  standardsSaving?: boolean;
-  standardsSynced?: boolean;
-  onChangeStandards: ReturnType<typeof useAiStandards>['updateStandards'];
-  onOpenSettings: () => void;
-  onToggleOpen: () => void;
-  onClose: () => void;
   activeEngineId?: string | null;
   previewProvider?: ComponentPreviewProvider | null;
   previewRevision?: number;
@@ -96,28 +84,20 @@ export type QuickFindHostProps = {
 };
 
 /**
- * Visibility-gated QuickFind (`⌘/`) host: subscribes to ZERO `pcTree`, `pcInterface`,
+ * Visibility-gated QuickFind (`⌘K` / `⌘/`) host: subscribes to ZERO `pcTree`, `pcInterface`,
  * `pcProjectIndex`, or selection slices while closed.
  */
 export function QuickFindHost(props: QuickFindHostProps) {
-  if (!props.open) {
-    return (
-      <QuickFindModal
-        open={false}
-        items={EMPTY_QUICK_FIND_ITEMS}
-        onToggleOpen={props.onToggleOpen}
-        onOpenSettingsShortcut={props.onOpenSettings}
-        onClose={props.onClose}
-        onGoToSource={() => {}}
-        onUseItem={() => {}}
-      />
-    );
-  }
+  const open = useDotwork((s) => s.modals.quickFind);
+  if (!open) return null;
   return <QuickFindOpenHost {...props} />;
 }
 
-function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
+function QuickFindOpenHost(props: QuickFindHostProps) {
   const send = useSend();
+  const initialQuery = useDotwork((s) => s.modals.quickFindInitialQuery);
+  const studioTheme = useDotwork((s) => s.workspace.studioTheme);
+  const aiStandardsState = useDotwork((s) => s.workspace.aiStandards);
   const openProjectId = useDotwork((s) => s.workspace.openProjectId);
   const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
   const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
@@ -134,7 +114,16 @@ function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
   const effectivePcIndex = props.pcProjectIndex ?? storePcProjectIndex;
   const effectiveActivePcPath = props.activePcPagePath ?? storeActivePcPath;
   const effectivePreviewRevision = props.previewRevision ?? storePreviewRevision;
-  const { aiStandards, onChangeStandards, onOpenSettings } = props;
+  const aiStandards = aiStandardsState.config;
+  const onChangeStandards = useCallback(
+    (next: typeof aiStandards) => send({ type: 'ui/aiStandardsChanged', standards: next }),
+    [send],
+  );
+  const onClose = useCallback(() => send({ type: 'ui/quickFindClosed' }), [send]);
+  const onOpenSettings = useCallback(
+    () => send({ type: 'ui/quickFindOpened', initialQuery: 'AI Standards' }),
+    [send],
+  );
 
   const quickFindItems = useMemo<QuickFindItem[]>(() => {
     const out: QuickFindItem[] = [];
@@ -329,20 +318,11 @@ function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
           if (parentId) {
             const ops: PcMutationOp[] = [];
             if (plan.ensureImport) ops.push(plan.ensureImport);
-            ops.push({
-              op: 'insertChildElement',
-              parentId,
-              element: {
-                id: `${item.name.toLowerCase()}-${Math.random().toString(36).slice(2, 8)}`,
-                ...(plan.namespace ? { namespace: plan.namespace } : {}),
-                tag: plan.tag,
-                name: null,
-                args: [],
-                styles: [],
-                overrides: [],
-                children: [],
-              },
-            });
+            ops.push(
+              buildInsertComponentOp(parentId, plan.tag, {
+                namespace: plan.namespace,
+              }),
+            );
             props.onPcLayerMutate(ops, `Insert ${item.name}`);
             return;
           }
@@ -367,9 +347,7 @@ function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
           );
           return;
         }
-        if (typeof navigator !== 'undefined' && navigator.clipboard) {
-          void navigator.clipboard.writeText(item.name).catch(() => {});
-        }
+        send({ type: 'ui/textCopied', text: item.name });
       }
     },
     [effectiveActivePcPath, pcInterface, pcTree, props, selectedPcNode, send],
@@ -420,9 +398,9 @@ function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
             filterQuery={query}
             focusedKnobKey={knobKeyById[item.id] ?? null}
             standards={aiStandards}
-            tomlSnippet={props.standardsToml}
-            saving={props.standardsSaving}
-            syncedToDisk={props.standardsSynced}
+            tomlSnippet={aiStandardsState.tomlSnippet}
+            saving={aiStandardsState.saving}
+            syncedToDisk={aiStandardsState.syncedToDisk}
             onChangeStandards={onChangeStandards}
           />
         );
@@ -434,12 +412,12 @@ function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
             tokenItems={tokenQuickFindItems}
             onSelectToken={(tok) => {
               handleQuickFindGoToSource(tok);
-              props.onClose();
+              onClose();
             }}
             onOpenInspector={() => {
               if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
               send({ type: 'ui/rightTabSelected', tab: 'design' });
-              props.onClose();
+              onClose();
             }}
           />
         );
@@ -448,9 +426,12 @@ function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
     },
     [
       aiStandards,
+      aiStandardsState.saving,
+      aiStandardsState.syncedToDisk,
+      aiStandardsState.tomlSnippet,
       handleQuickFindGoToSource,
       onChangeStandards,
-      props,
+      onClose,
       rightPanelOpen,
       send,
       tokenQuickFindItems,
@@ -459,15 +440,16 @@ function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
 
   return (
     <QuickFindModal
+      key={initialQuery}
       open
-      initialQuery={props.initialQuery}
+      initialQuery={initialQuery}
+      isLightTheme={studioTheme === 'light'}
       items={quickFindItems}
       previewProvider={props.previewProvider}
       previewRevision={effectivePreviewRevision}
       defaultTargetId={props.activeEngineId ?? pcTree?.target ?? 'html'}
-      onToggleOpen={props.onToggleOpen}
-      onOpenSettingsShortcut={props.onOpenSettings}
-      onClose={props.onClose}
+      onOpenSettingsShortcut={onOpenSettings}
+      onClose={onClose}
       onGoToSource={handleQuickFindGoToSource}
       onUseItem={handleQuickFindUseItem}
       onDragStartItem={props.onComponentDragStart}

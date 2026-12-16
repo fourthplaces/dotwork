@@ -1,7 +1,8 @@
 // Outbound host bridge engine for DotworkStudio.
 // Dispatches ZERO events — strictly projects committed state transitions out to outer host
 // callbacks (`onSelectionContext`, `onRightTabChange`, `onDirty`, `onTriggersChange`,
-// `onSelectTrigger`), taste/activity edit log, and optional self-host HMR `data-pc-variant` mirror.
+// `onSelectTrigger`) and the taste/activity edit log.
+// Note: `document.documentElement` `data-pc-variant` sync lives exclusively in `workspaceEngine`.
 
 import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../app/state.ts';
@@ -50,7 +51,6 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
   let lastControlVals = new Map<string, unknown>();
   let lastActiveVariantSig = '';
   let sawInitialSnap = false;
-  let lastDocVariants: DotworkState['stage']['activeDocVariants'] | null = null;
   let lastPlaytest: DotworkState['stage']['playtest'] | undefined = undefined;
   let lastCanvases: DotworkState['stage']['canvases'] | null = null;
   let lastInspectorSections: ReturnType<typeof selectInspectorSections> | null = null;
@@ -62,21 +62,8 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
     ? initial.stage.renderBoardsByProject[initialProjectId]
     : undefined;
 
-  const syncSelfHostDomVariants = (state: DotworkState) => {
-    if (!deps.enableSelfHostHmr || typeof document === 'undefined') return;
-    if (state.stage.activeDocVariants === lastDocVariants) return;
-    lastDocVariants = state.stage.activeDocVariants;
-    const val = state.stage.activeDocVariants.join(' ');
-    if (val) document.documentElement.setAttribute('data-pc-variant', val);
-    else document.documentElement.removeAttribute('data-pc-variant');
-  };
-
-  syncSelfHostDomVariants(initial);
-
   return {
     handleEvent(_event, state) {
-      syncSelfHostDomVariants(state);
-
       // 1. Rich selection context callback for outer host / Mothership / embedded agent chrome
       const selId = state.selection.entityId;
       if (selId !== lastSelectionId) {
@@ -186,11 +173,6 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
       if (state.stage.activeCanvasId && state.stage.activeCanvasId !== lastActiveCanvas) {
         lastActiveCanvas = state.stage.activeCanvasId;
         deps.onSelectTrigger?.(state.stage.activeCanvasId);
-      }
-    },
-    dispose() {
-      if (deps.enableSelfHostHmr && typeof document !== 'undefined') {
-        document.documentElement.removeAttribute('data-pc-variant');
       }
     },
   };
