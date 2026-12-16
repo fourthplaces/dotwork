@@ -162,8 +162,8 @@ export const projectDrawerPure = defineProjectDrawerPure({
 
   saving: {
     'savePc.ok'(_s, ev, next, data) {
-      data.pcFiles = { ...data.pcFiles, [data.activePcPath]: data.pcDraft };
-      data.pcDirty = false;
+      data.pcFiles = { ...data.pcFiles, [ev.savedPath]: ev.savedDraft };
+      data.pcDirty = data.pcDraft !== (data.pcFiles[data.activePcPath] ?? '');
       data.pcDiagnostics = ev.diagnostics;
       data.htmlPatchCount = ev.patchesApplied;
       data.pendingRefresh = false;
@@ -218,7 +218,9 @@ export const projectDrawerPure = defineProjectDrawerPure({
   properties: {
     'save clears pcDirty and htmlCompiled resets htmlPatchCount'(_before, after, ev) {
       if (ev.type === 'savePc.ok') {
-        return !after.drawerData.pcDirty && after.drawer.state === 'loading';
+        const expectedDirty =
+          after.drawerData.pcDraft !== (after.drawerData.pcFiles[after.drawerData.activePcPath] ?? '');
+        return after.drawerData.pcDirty === expectedDirty && after.drawer.state === 'loading';
       }
       if (ev.type === 'htmlStage.compiled') {
         return after.drawerData.htmlPatchCount === 0;

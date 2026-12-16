@@ -672,4 +672,236 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     assert.equal(abortedCalls, 0, 'single refresh must never self-abort');
     m.dispose();
   });
+
+  it('P0 menuAction isolation: Cmd+Z / Cmd+S keep drawer open and never trigger closeTab, gallery reload, or plugin refetch', async () => {
+    let menuCb: ((action: string) => void) | null = null;
+    let loadGalleryCalls = 0;
+    let loadPluginsCalls = 0;
+    let closeTabCalls = 0;
+    let saveTabCalls = 0;
+    const studioCommands: string[] = [];
+
+    const tab: OpenedTab = {
+      sessionId: 'sess-menu',
+      endpoint: 'http://127.0.0.1:8651/api/dotwork/sessions/sess-menu',
+      title: 'Demo',
+      path: '/tmp/demo.dotproj',
+      engine: 'brushwork',
+      targetId: 'dotwork/brushwork',
+      snapshot: {} as never,
+    };
+
+    const host: DesktopCombinedHostPort = {
+      ...noopDesktopHostPort,
+      async loadGallery() {
+        loadGalleryCalls += 1;
+        return {
+          info: { version: '1.0.0', projectsDir: '/tmp', port: 8651 } as never,
+          projects: [],
+          initialOpenPath: null,
+          initialDeepLink: null,
+        };
+      },
+      async openProject() {
+        return { opened: tab, sessionId: tab.sessionId, notice: null, deepLinkUrl: null };
+      },
+      async loadCustomPlugins() {
+        loadPluginsCalls += 1;
+        return [];
+      },
+      async closeTab() {
+        closeTabCalls += 1;
+      },
+      async saveTab() {
+        saveTabCalls += 1;
+        return { saved: true, filename: 'demo.dotproj' };
+      },
+      executeStudioCommand(_sid, action) {
+        studioCommands.push(action);
+      },
+      subscribeNativeEvents(cbs) {
+        menuCb = cbs.onMenuAction;
+        return () => {
+          menuCb = null;
+        };
+      },
+    };
+
+    const m = createDesktopMachine({ host, enforceProperties: true });
+    m.dispatch({ type: 'ui/booted' });
+    await tick();
+    m.dispatch({ type: 'ui/projectOpenRequested', path: '/tmp/demo.dotproj' });
+    await tick();
+    await tick();
+    m.dispatch({ type: 'ui/projectDrawerToggled', open: true });
+    assert.equal(m.getState().projectDrawerOpen, true);
+
+    const galleryBefore = loadGalleryCalls;
+    const pluginsBefore = loadPluginsCalls;
+
+    // Cmd+Z (edit.undo) must only invoke executeStudioCommand
+    menuCb?.('edit.undo');
+    await tick();
+    await tick();
+    assert.deepEqual(studioCommands, ['edit.undo']);
+    assert.equal(closeTabCalls, 0, 'Cmd+Z must never invoke closeTab');
+    assert.equal(m.getState().projectDrawerOpen, true, 'Cmd+Z must keep project drawer open');
+    assert.equal(loadGalleryCalls, galleryBefore, 'Cmd+Z must not reload gallery');
+    assert.equal(loadPluginsCalls, pluginsBefore, 'Cmd+Z must not refetch custom plugins');
+
+    // Cmd+S (file.save) must save without closing drawer or refetching plugins
+    menuCb?.('file.save');
+    await tick();
+    await tick();
+    assert.equal(saveTabCalls, 1);
+    assert.equal(closeTabCalls, 0);
+    assert.equal(m.getState().projectDrawerOpen, true, 'Cmd+S must keep project drawer open');
+    assert.equal(loadPluginsCalls, pluginsBefore, 'Cmd+S must not refetch custom plugins');
+
+    m.dispose();
+  });
+
+  it('P1 revision-based dirty tracking & gallery action FIFO queue preserve concurrent edits and actions', async () => {
+    const tab: OpenedTab = {
+      sessionId: 'sess-rev',
+      endpoint: 'http://127.0.0.1:8651/api/dotwork/sessions/sess-rev',
+      title: 'Rev',
+      path: '/tmp/rev.dotproj',
+      engine: 'brushwork',
+      targetId: 'dotwork/brushwork',
+      snapshot: {} as never,
+    };
+    const saveResolvers: Array<() => void> = [];
+    const galleryActions: string[] = [];
+    const galleryResolvers: Array<() => void> = [];
+
+    const host: DesktopCombinedHostPort = {
+      ...noopDesktopHostPort,
+      async loadGallery() {
+        return {
+          info: { version: '1.0.0', projectsDir: '/tmp', port: 8651 } as never,
+          projects: [],
+          initialOpenPath: null,
+          initialDeepLink: null,
+        };
+      },
+      async openProject() {
+        return { opened: tab, sessionId: tab.sessionId, notice: null, deepLinkUrl: null };
+      },
+      saveTab() {
+        return new Promise((resolve) => {
+          saveResolvers.push(() => resolve({ saved: true, filename: 'rev.dotproj' }));
+        });
+      },
+      runGalleryAction(action) {
+        galleryActions.push(`${action.kind}:${'path' in action ? action.path : ''}`);
+        return new Promise((resolve) => {
+          galleryResolvers.push(() => resolve({ closedPaths: [], notice: null }));
+        });
+      },
+    };
+
+    const m = createDesktopMachine({ host, enforceProperties: true });
+    m.dispatch({ type: 'ui/booted' });
+    await tick();
+    m.dispatch({ type: 'ui/projectOpenRequested', path: '/tmp/rev.dotproj' });
+    await tick();
+
+    // Edit #1 -> start save #1 -> Edit #2 arrives while save #1 is in flight!
+    m.dispatch({ type: 'ui/tabDirtyMarked', sessionId: tab.sessionId });
+    m.dispatch({ type: 'ui/tabSaveRequested', tab });
+    assert.equal(saveResolvers.length, 1);
+    m.dispatch({ type: 'ui/tabDirtyMarked', sessionId: tab.sessionId });
+
+    // Resolve save #1 -> tab MUST remain dirty because Edit #2 occurred after save #1 launched!
+    saveResolvers.shift()!();
+    await tick();
+    assert.equal(
+      m.getState().dirtyByTab[tab.sessionId],
+      true,
+      'tab must stay dirty when edits occurred during in-flight save',
+    );
+
+    // Save #2 persists Edit #2 -> clears dirty cleanly.
+    m.dispatch({ type: 'ui/tabSaveRequested', tab });
+    saveResolvers.shift()!();
+    await tick();
+    assert.equal(m.getState().dirtyByTab[tab.sessionId], undefined);
+
+    // Rapid gallery actions serialize FIFO without dropping the second action!
+    const p1 = { path: '/tmp/a.dotproj', title: 'A', isArchived: false } as never;
+    const p2 = { path: '/tmp/b.dotproj', title: 'B', isArchived: true } as never;
+    m.dispatch({ type: 'ui/archiveProjectRequested', project: p1 });
+    m.dispatch({ type: 'ui/deleteProjectPermanentRequested', project: p2 });
+    assert.deepEqual(galleryActions, ['archive:/tmp/a.dotproj']);
+    galleryResolvers.shift()!();
+    await tick();
+    await tick();
+    assert.deepEqual(galleryActions, ['archive:/tmp/a.dotproj', 'deletePermanent:/tmp/b.dotproj']);
+    galleryResolvers.shift()!();
+    await tick();
+
+    m.dispose();
+  });
+
+  it('P1 ProjectDrawer preserves pcDirty when user types during an in-flight savePc', async () => {
+    const group = createMachineGroup({ clock: createFakeClock() });
+    let diskContent = 'v1';
+    let resolveSave: (() => void) | null = null;
+    const ctx = createProjectDrawerContext({
+      pure: projectDrawerPure,
+      io: projectDrawerIo,
+      group,
+      enforceProperties: true,
+      ports: {
+        drawerHost: {
+          async loadAll() {
+            return {
+              sources: [],
+              suggestions: null,
+              pcEntries: [{ path: 'main.pc', target: 'html', isDom: true } as never],
+              pcFiles: { 'main.pc': diskContent },
+              pcIndex: null,
+              messages: [],
+              history: null,
+              activePcTarget: 'html',
+              activePcIsDom: true,
+            };
+          },
+          savePc(_path, draft) {
+            return new Promise((resolve) => {
+              resolveSave = () => {
+                diskContent = draft;
+                resolve({ diagnostics: [], patchesApplied: 0 });
+              };
+            });
+          },
+          async runMutation() {
+            return { clearedNote: false, createdPath: null, createdContent: null, createdDiagnostics: null };
+          },
+          syncHtmlVariants() {},
+          mountHtmlStage() {
+            return () => {};
+          },
+        },
+      },
+    });
+
+    ctx.in.booted();
+    await tick();
+    ctx.in.pcDraftEdited({ draft: 'v2' });
+    assert.equal(ctx.views.state().pcDirty, true);
+
+    ctx.in.pcSaveRequested();
+    // User keeps typing v3 while v2 is being saved!
+    ctx.in.pcDraftEdited({ draft: 'v3' });
+    resolveSave?.();
+    await tick();
+
+    assert.equal(ctx.views.state().pcFiles['main.pc'], 'v2');
+    assert.equal(ctx.views.state().pcDraft, 'v3');
+    assert.equal(ctx.views.state().pcDirty, true, 'newer v3 draft must stay dirty after v2 finishes saving');
+
+    group.dispose();
+  });
 });

@@ -194,6 +194,7 @@ export function createProjectDrawerMachine(
 
     async savePc(activePcPath, draft, signal) {
       const tab = deps.getTab();
+      const targetHost = activeHtmlHost;
       const res = await fetchJsonChecked<Record<string, unknown>>(
         `${tab.endpoint}/pc/${activePcPath}`,
         {
@@ -208,12 +209,14 @@ export function createProjectDrawerMachine(
         throw new Error(typeof res.error === 'string' ? res.error : 'Failed to save .pc file');
       }
       let patchesApplied = 0;
-      if (activeHtmlHost && Array.isArray(res.htmlPatches)) {
+      const hostStillCurrent = Boolean(targetHost && targetHost === activeHtmlHost && !signal.aborted);
+      if (hostStillCurrent && targetHost && Array.isArray(res.htmlPatches)) {
         const patches = res.htmlPatches as HtmlPatch[];
-        activeHtmlHost.send({ kind: 'applyPatches', patches });
+        targetHost.send({ kind: 'applyPatches', patches });
         patchesApplied = patches.length;
       } else if (
-        activeHtmlHost &&
+        hostStillCurrent &&
+        targetHost &&
         res.htmlPatchesByCanvas &&
         typeof res.htmlPatchesByCanvas === 'object' &&
         Array.isArray((res.htmlPatchesByCanvas as Record<string, unknown>)[activePcPath])
@@ -221,10 +224,10 @@ export function createProjectDrawerMachine(
         const canvasPatches = (res.htmlPatchesByCanvas as Record<string, HtmlPatch[]>)[
           activePcPath
         ]!;
-        activeHtmlHost.send({ kind: 'applyPatches', patches: canvasPatches });
+        targetHost.send({ kind: 'applyPatches', patches: canvasPatches });
         patchesApplied = canvasPatches.length;
-      } else if (activeHtmlHost && res.htmlOutput) {
-        activeHtmlHost.send({
+      } else if (hostStillCurrent && targetHost && res.htmlOutput) {
+        targetHost.send({
           kind: 'applyPayload',
           payload: res.htmlOutput as HtmlCssOutput,
         });

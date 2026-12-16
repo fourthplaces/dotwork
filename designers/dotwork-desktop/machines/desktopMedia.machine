@@ -73,6 +73,10 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
           on_enter emit pub noticeEmitted(notice)
         }
 
+        timedOut(msg: string) {
+          on_enter emit pub errorEmitted(msg)
+        }
+
         on createFromMediaDialogRequested -> ingesting emit pub errorCleared
         on droppedMediaReceived -> ingesting emit pub errorCleared | stay
         on tabFilesDropped -> ingesting emit pub errorCleared | stay
@@ -85,7 +89,7 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
       }
 
       ingesting(label: string, request: IngestRequest) {
-        after 60s -> idle.ready
+        after 60s -> idle.timedOut set { msg: "Media import timed out." }
         on ingestMedia.ok -> confirmingStyle emit pub galleryChanged
                           | confirmingDropAction emit pub drawerRefreshed
                           | runningPipeline emit pub drawerRefreshed
@@ -138,7 +142,7 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
         }
 
         on dropActionDismissed -> idle.ready
-        after 120s -> idle.ready
+        after 120s -> idle.timedOut set { msg: "Media pipeline timed out." }
         on executeDropAction.ok -> idle.synthesized | idle.notified
         on executeDropAction.fail -> idle.ready emit pub errorEmitted(msg)
       }

@@ -754,7 +754,9 @@ export function createContextRuntime(spec: RuntimeSpec, opts: RuntimeOptions): R
   }
 
   function isStateActive(inst: MachineInstance, scopeState: string | null): number | null {
-    if (!scopeState) return inst.stack[0]?.activationId ?? 0;
+    // Unscoped effects/resources (scopeState === null) live for the context/instance
+    // lifetime, not for whichever top-level state happens to be active on stack[0].
+    if (!scopeState) return 0;
     const node = activeNodeFor(inst, scopeState);
     return node ? node.activationId : null;
   }
@@ -1264,20 +1266,28 @@ export function createContextRuntime(spec: RuntimeSpec, opts: RuntimeOptions): R
       }
     } else if (conc.kind === 'queue_by') {
       const qKey = JSON.stringify([machineName, instKey, scopeState ?? '', actId, emeta.name, concKey]);
-      const busy = Array.from(activeEffects.values()).some(
-        (fx) =>
-          !fx.settled &&
-          fx.effectName === emeta.name &&
-          fx.machineName === machineName &&
-          fx.instanceKey === instKey &&
-          fx.activationId === actId &&
-          fx.concKey === concKey,
-      );
+      const busy =
+        (effectQueues.get(qKey)?.length ?? 0) > 0 ||
+        Array.from(activeEffects.values()).some(
+          (fx) =>
+            !fx.settled &&
+            fx.effectName === emeta.name &&
+            fx.machineName === machineName &&
+            fx.instanceKey === instKey &&
+            fx.activationId === actId &&
+            fx.concKey === concKey,
+        );
       if (busy) {
         const q = effectQueues.get(qKey) ?? [];
         q.push(() => {
-          if (!disposed && isStateActive(inst, scopeState) === actId) {
+          if (
+            !disposed &&
+            instances.get(machineName)?.get(instKey) === inst &&
+            isStateActive(inst, scopeState) === actId
+          ) {
             runEffectNow(emeta, evPayload, machineName, inst, actId, scopeState, concKey, qKey);
+          } else {
+            effectQueues.delete(qKey);
           }
         });
         effectQueues.set(qKey, q);
@@ -1392,11 +1402,22 @@ export function createContextRuntime(spec: RuntimeSpec, opts: RuntimeOptions): R
       .finally(() => {
         activeEffects.delete(launchId);
         if (qKey) {
-          const q = effectQueues.get(qKey);
-          if (q && q.length > 0) {
-            const nextRun = q.shift()!;
-            if (q.length === 0) effectQueues.delete(qKey);
-            nextRun();
+          const stillBusy = Array.from(activeEffects.values()).some(
+            (fx) =>
+              !fx.settled &&
+              fx.effectName === emeta.name &&
+              fx.machineName === machineName &&
+              fx.instanceKey === instKey &&
+              fx.activationId === actId &&
+              fx.concKey === concKey,
+          );
+          if (!stillBusy) {
+            const q = effectQueues.get(qKey);
+            if (q && q.length > 0) {
+              const nextRun = q.shift()!;
+              if (q.length === 0) effectQueues.delete(qKey);
+              nextRun();
+            }
           }
         }
       });
@@ -2131,6 +2152,7 @@ export function createContextRuntime(spec: RuntimeSpec, opts: RuntimeOptions): R
       attachedCrossContexts.clear();
       subscribers.clear();
       viewSubscribers.clear();
+      eagerViewSubscribers.clear();
       viewCache.clear();
       effectQueues.clear();
       queue.length = 0;

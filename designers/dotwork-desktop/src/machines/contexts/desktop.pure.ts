@@ -69,6 +69,14 @@ function deleteSessionEntries(data: DesktopTabsData, sessionId: string): void {
   delete dirty[sessionId];
   data.dirtyByTab = dirty;
 
+  const editRev = { ...data.editRevByTab };
+  delete editRev[sessionId];
+  data.editRevByTab = editRev;
+
+  const savedRev = { ...data.savedRevByTab };
+  delete savedRev[sessionId];
+  data.savedRevByTab = savedRev;
+
   const right = { ...data.rightTabByTab };
   delete right[sessionId];
   data.rightTabByTab = right;
@@ -194,6 +202,9 @@ export const desktopPure = defineDesktopPure({
       'openProject.ok'(_s, ev, next) {
         return ev.opened && ev.sessionId ? next.loading() : next.stay();
       },
+      'closeTab.ok'(_s, ev, next) {
+        return ev.sessionId ? next.loading() : next.stay();
+      },
       'saveTab.ok'(_s, ev, next) {
         return ev.saved ? next.loading() : next.stay();
       },
@@ -235,6 +246,8 @@ export const desktopPure = defineDesktopPure({
   tabs: {
     root: {
       tabDirtyMarked(_s, ev, data) {
+        const nextRev = (data.editRevByTab[ev.sessionId] ?? 0) + 1;
+        data.editRevByTab = { ...data.editRevByTab, [ev.sessionId]: nextRev };
         data.dirtyByTab = { ...data.dirtyByTab, [ev.sessionId]: true };
       },
       tabRightTabChanged(_s, ev, data) {
@@ -256,9 +269,15 @@ export const desktopPure = defineDesktopPure({
       },
       'saveTab.ok'(_s, ev, data) {
         if (!ev.saved || !ev.sessionId) return;
-        const dirty = { ...data.dirtyByTab };
-        delete dirty[ev.sessionId];
-        data.dirtyByTab = dirty;
+        const prevSaved = data.savedRevByTab[ev.sessionId] ?? 0;
+        const nextSaved = Math.max(prevSaved, ev.savedRev);
+        data.savedRevByTab = { ...data.savedRevByTab, [ev.sessionId]: nextSaved };
+        const currentEditRev = data.editRevByTab[ev.sessionId] ?? 0;
+        if (currentEditRev <= nextSaved) {
+          const dirty = { ...data.dirtyByTab };
+          delete dirty[ev.sessionId];
+          data.dirtyByTab = dirty;
+        }
       },
       'switchTabTarget.ok'(_s, ev, data) {
         data.tabs = data.tabs.map((t) =>
@@ -282,9 +301,15 @@ export const desktopPure = defineDesktopPure({
           );
         }
         if (ev.saved) {
-          const dirty = { ...data.dirtyByTab };
-          delete dirty[ev.sessionId];
-          data.dirtyByTab = dirty;
+          const prevSaved = data.savedRevByTab[ev.sessionId] ?? 0;
+          const nextSaved = Math.max(prevSaved, ev.savedRev);
+          data.savedRevByTab = { ...data.savedRevByTab, [ev.sessionId]: nextSaved };
+          const currentEditRev = data.editRevByTab[ev.sessionId] ?? 0;
+          if (currentEditRev <= nextSaved) {
+            const dirty = { ...data.dirtyByTab };
+            delete dirty[ev.sessionId];
+            data.dirtyByTab = dirty;
+          }
         }
         data.drawerRefreshToken += 1;
       },
@@ -401,15 +426,13 @@ export const desktopPure = defineDesktopPure({
       },
       'closeTab.ok'(s, ev, next, data) {
         if (!ev.sessionId) {
-          return s.state === 'viewingTab' && data.tabs.some((t) => t.sessionId === s.sessionId)
-            ? next.viewingTab({ sessionId: s.sessionId })
-            : next.home();
+          return next.stay();
         }
         data.tabs = data.tabs.filter((t) => t.sessionId !== ev.sessionId);
         deleteSessionEntries(data, ev.sessionId);
         if (s.state === 'viewingTab' && s.sessionId !== ev.sessionId) {
           if (data.tabs.some((t) => t.sessionId === s.sessionId)) {
-            return next.viewingTab({ sessionId: s.sessionId });
+            return next.stay();
           }
         }
         const fallback = data.tabs[data.tabs.length - 1];
@@ -432,7 +455,7 @@ export const desktopPure = defineDesktopPure({
           }
         }
         if (s.state === 'viewingTab' && data.tabs.some((t) => t.sessionId === s.sessionId)) {
-          return next.viewingTab({ sessionId: s.sessionId });
+          return next.stay();
         }
         const fallback = data.tabs[data.tabs.length - 1];
         if (fallback) {
@@ -441,31 +464,6 @@ export const desktopPure = defineDesktopPure({
         }
         data.activeSessionId = null;
         return next.home();
-      },
-      'nativeEvents.menuAction'(_s, ev, next, data) {
-        if (ev.action === 'view.home') {
-          data.pendingOpen = null;
-          data.activeSessionId = null;
-          return next.home();
-        }
-        if (ev.action === 'file.new') {
-          data.pendingOpen = {
-            kind: 'create',
-            title: `Untitled ${data.tabs.length + 1}`,
-            starter: 'blank',
-          };
-          return next.stay();
-        }
-        if (ev.action === 'file.open') {
-          data.pendingOpen = { kind: 'openFromDisk' };
-          return next.stay();
-        }
-        if (ev.action === 'file.import_dotwork') {
-          data.pendingOpen = { kind: 'importDotwork' };
-          return next.stay();
-        }
-        data.pendingOpen = null;
-        return next.stay();
       },
     },
 
@@ -574,20 +572,12 @@ export const desktopPure = defineDesktopPure({
       tabStyleApplied(s, _ev, next) {
         return s.state === 'drawer' ? next.none() : next.stay();
       },
-      'closeTab.ok'(s, _ev, next) {
+      'closeTab.ok'(s, ev, next) {
+        if (!ev.sessionId) return next.stay();
         return s.state === 'drawer' || s.state === 'exportPopover' ? next.none() : next.stay();
       },
       tabSelected(s, ev, next) {
         if (ev.tabId === 'home' && (s.state === 'drawer' || s.state === 'exportPopover')) {
-          return next.none();
-        }
-        return next.stay();
-      },
-      'nativeEvents.menuAction'(s, ev, next) {
-        if (ev.action === 'file.export') {
-          return s.state === 'exportPopover' ? next.none() : next.exportPopover();
-        }
-        if (ev.action === 'view.home') {
           return next.none();
         }
         return next.stay();

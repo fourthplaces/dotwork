@@ -154,9 +154,24 @@ export const desktopIo = defineDesktopIo<TypedDesktopPorts>({
       }
     },
 
-    async runGalleryAction(_input, ctx) {
+    async runGalleryAction(input, ctx) {
       try {
-        const action = ctx.data.gallery.pendingAction;
+        let action: GalleryActionRequest | null = null;
+        if (input.kind === 'archive') {
+          action = { kind: 'archive', path: input.path, title: input.title };
+        } else if (input.kind === 'restore') {
+          action = { kind: 'restore', path: input.path, title: input.title };
+        } else if (input.kind === 'deletePermanent') {
+          action = { kind: 'deletePermanent', path: input.path, title: input.title };
+        } else if (input.kind === 'revealInFinder') {
+          action = { kind: 'revealInFinder', path: input.path };
+        } else if (input.kind === 'emptyArchive') {
+          const archivedPaths = ctx.data.gallery.projects
+            .filter((p) => p.isArchived)
+            .map((p) => p.path);
+          action =
+            archivedPaths.length > 0 ? { kind: 'emptyArchive', paths: archivedPaths } : null;
+        }
         if (!action) return ctx.ok([], null);
         const res = await ctx.desktopHost.runGalleryAction(
           action,
@@ -182,12 +197,7 @@ export const desktopIo = defineDesktopIo<TypedDesktopPorts>({
 
     async closeTab(input, ctx) {
       try {
-        const sessionId =
-          'sessionId' in input
-            ? input.sessionId
-            : 'action' in input && input.action === 'file.close_tab'
-              ? (ctx.data.tabs.activeSessionId ?? '')
-              : '';
+        const sessionId = input.sessionId;
         if (!sessionId) return ctx.ok('');
         await ctx.desktopHost.closeTab(sessionId, ctx.signal);
         return ctx.ok(sessionId);
@@ -198,15 +208,11 @@ export const desktopIo = defineDesktopIo<TypedDesktopPorts>({
 
     async saveTab(input, ctx) {
       try {
-        const tab =
-          'tab' in input
-            ? input.tab
-            : 'action' in input && input.action === 'file.save'
-              ? findActiveTab(ctx.data.tabs.tabs, ctx.data.tabs.activeSessionId)
-              : null;
-        if (!tab) return ctx.ok(false, '', null);
+        const tab = input.tab;
+        if (!tab) return ctx.ok(false, '', null, 0);
+        const savedRev = ctx.data.tabs.editRevByTab[tab.sessionId] ?? 0;
         const res = await ctx.desktopHost.saveTab(tab, ctx.signal);
-        return ctx.ok(res.saved, tab.sessionId, res.filename);
+        return ctx.ok(res.saved, tab.sessionId, res.filename, savedRev);
       } catch (err) {
         return ctx.fail(err instanceof Error ? err.message : String(err));
       }
@@ -243,6 +249,7 @@ export const desktopIo = defineDesktopIo<TypedDesktopPorts>({
 
     async syncSessionMutation(input, ctx) {
       try {
+        const savedRev = ctx.data.tabs.editRevByTab[input.sessionId] ?? 0;
         const res = await ctx.desktopHost.syncSessionMutation(
           {
             tab: input.tab,
@@ -252,7 +259,7 @@ export const desktopIo = defineDesktopIo<TypedDesktopPorts>({
           },
           ctx.signal,
         );
-        return ctx.ok(input.sessionId, res.updated, res.saved, res.bumpReload);
+        return ctx.ok(input.sessionId, res.updated, res.saved, res.bumpReload, savedRev);
       } catch (err) {
         return ctx.fail(err instanceof Error ? err.message : String(err));
       }

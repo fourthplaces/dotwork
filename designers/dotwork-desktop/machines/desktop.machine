@@ -22,11 +22,12 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
   in navFilterSelected(filter: "all" | "recents" | "local" | "archive")
   in searchChanged(query: string)
   in dragStateChanged(target: "gallery" | "blank", dragging: bool)
-  in archiveProjectRequested(project: GalleryProjectCard, path: string, title: string)
-  in restoreProjectRequested(project: GalleryProjectCard, path: string, title: string)
-  in deleteProjectPermanentRequested(project: GalleryProjectCard, path: string, title: string)
-  in emptyArchiveRequested
-  in revealInFinderRequested(path: string)
+  in archiveProjectRequested(queueKey: string, kind: "archive", project: GalleryProjectCard, path: string, title: string)
+  in restoreProjectRequested(queueKey: string, kind: "restore", project: GalleryProjectCard, path: string, title: string)
+  in deleteProjectPermanentRequested(queueKey: string, kind: "deletePermanent", project: GalleryProjectCard, path: string, title: string)
+  in emptyArchiveRequested(queueKey: string, kind: "emptyArchive")
+  in revealInFinderRequested(queueKey: string, kind: "revealInFinder", path: string)
+  in studioCommandRequested(action: string)
 
   // Tabs & projects
   in tabSelected(tabId: string)
@@ -112,7 +113,8 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
 
       ready {
         on openProject.ok -> loading | stay
-        on closeTab.ok | syncSessionMutation.ok | tabStyleApplied | desktopMedia/galleryChanged | desktopMedia/tabReady | desktopMedia/tabSynthesized | desktopMedia/tabBlankFallback -> loading
+        on closeTab.ok -> loading | stay
+        on syncSessionMutation.ok | tabStyleApplied | desktopMedia/galleryChanged | desktopMedia/tabReady | desktopMedia/tabSynthesized | desktopMedia/tabBlankFallback -> loading
         on saveTab.ok -> loading | stay
         on loadGallery.ok set {
           info: ev.info,
@@ -160,6 +162,8 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
       tabs: OpenedTab[] = []
       activeSessionId: string? = null
       dirtyByTab: Map<string, bool> = {}
+      editRevByTab: Map<string, u64> = {}
+      savedRevByTab: Map<string, u64> = {}
       rightTabByTab: Map<string, "design" | "properties" | "chat"> = {}
       customPluginsBySession: Map<string, RenderEnginePlugin[]> = {}
       drawerRefreshToken: u64 = 0
@@ -170,7 +174,7 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
     on tabRightTabChanged
     on tabReloadRequested
     on tabStyleApplied -> viewingTab | stay
-    on tabSaveRequested | saveTab.fail | tabTargetSwitchRequested | switchTabTarget.fail | sessionMutated | syncSessionMutation.fail | executeStudioCommand.ok | executeStudioCommand.fail | tabCloseRequested | closeTab.fail -> stay
+    on tabSaveRequested | saveTab.fail | tabTargetSwitchRequested | switchTabTarget.fail | sessionMutated | syncSessionMutation.fail | studioCommandRequested | executeStudioCommand.ok | executeStudioCommand.fail | tabCloseRequested | closeTab.fail | nativeEvents.menuAction -> stay
     on saveTab.ok
     on switchTabTarget.ok
     on syncSessionMutation.ok
@@ -189,9 +193,8 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
     on nativeEvents.openFileReceived
     on nativeEvents.deepLinkReceived -> viewingTab | stay
     on nativeEvents.nativeFilesDropped -> viewingTab | stay
-    on closeTab.ok -> home | viewingTab
-    on runGalleryAction.ok -> home | viewingTab
-    on nativeEvents.menuAction -> home | stay
+    on closeTab.ok -> home | viewingTab | stay
+    on runGalleryAction.ok -> home | viewingTab | stay
 
     states initial home {
       home {
@@ -246,7 +249,6 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
     on tabStyleApplied -> none | stay
     on closeTab.ok -> none | stay
     on tabSelected -> none | stay
-    on nativeEvents.menuAction -> exportPopover | none | stay
 
     states initial none {
       none {
@@ -342,27 +344,27 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
     fail (msg: string)
   }
 
-  effect runGalleryAction (concurrency: leading, uses: [desktopHost]) {
+  effect runGalleryAction (concurrency: queue_by queueKey, uses: [desktopHost]) {
     on archiveProjectRequested | restoreProjectRequested | deleteProjectPermanentRequested | emptyArchiveRequested | revealInFinderRequested
     ok (closedPaths: string[], notice: string?)
     fail (msg: string)
   }
 
   effect openProject (concurrency: latest, uses: [desktopHost]) {
-    on projectOpenRequested | openFromDiskRequested | importDotworkRequested | projectCreateRequested | droppedDotworkReceived | nativeEvents.openFileReceived | nativeEvents.deepLinkReceived | nativeEvents.nativeFilesDropped | nativeEvents.menuAction
+    on projectOpenRequested | openFromDiskRequested | importDotworkRequested | projectCreateRequested | droppedDotworkReceived | nativeEvents.openFileReceived | nativeEvents.deepLinkReceived | nativeEvents.nativeFilesDropped
     ok (opened: OpenedTab?, sessionId: string?, notice: string?, deepLinkUrl: string?)
     fail (msg: string)
   }
 
   effect closeTab (concurrency: queue_by sessionId, uses: [desktopHost]) {
-    on tabCloseRequested | nativeEvents.menuAction
+    on tabCloseRequested
     ok (sessionId: string)
     fail (msg: string)
   }
 
-  effect saveTab (concurrency: leading_by sessionId, uses: [desktopHost]) {
-    on tabSaveRequested | nativeEvents.menuAction
-    ok (saved: bool, sessionId: string, filename: string?)
+  effect saveTab (concurrency: queue_by sessionId, uses: [desktopHost]) {
+    on tabSaveRequested
+    ok (saved: bool, sessionId: string, filename: string?, savedRev: u64)
     fail (msg: string)
   }
 
@@ -380,12 +382,12 @@ context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
 
   effect syncSessionMutation (concurrency: latest, uses: [desktopHost]) {
     on sessionMutated
-    ok (sessionId: string, updated: OpenedTab?, saved: bool, bumpReload: bool)
+    ok (sessionId: string, updated: OpenedTab?, saved: bool, bumpReload: bool, savedRev: u64)
     fail (msg: string)
   }
 
   effect executeStudioCommand (concurrency: latest, uses: [desktopHost]) {
-    on nativeEvents.menuAction
+    on studioCommandRequested
     ok ()
     fail (msg: string)
   }

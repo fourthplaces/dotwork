@@ -121,9 +121,48 @@ export function createDesktopMachine(opts?: {
     group,
     enforceProperties: enforce,
     onEvent(ev, snap) {
-      // Forward the 2 OS-level native events that initiate media workflows into desktopMedia.
-      if (ev.type === 'nativeEvents.menuAction' && ev.action === 'file.new_from_media') {
-        media.in.createFromMediaDialogRequested();
+      // Route OS-level native menu actions cleanly to their exact typed input
+      // (preventing Cmd+Z / Cmd+S from triggering unrelated closeTab/openProject effects).
+      if (ev.type === 'nativeEvents.menuAction') {
+        const activeTab = desktop.views.activeTab();
+        switch (ev.action) {
+          case 'file.new':
+            desktop.in.projectCreateRequested({
+              title: `Untitled ${snap.tabsData.tabs.length + 1}`,
+              starter: 'blank',
+            });
+            return;
+          case 'file.new_from_media':
+            media.in.createFromMediaDialogRequested();
+            return;
+          case 'file.open':
+            desktop.in.openFromDiskRequested();
+            return;
+          case 'file.import_dotwork':
+            desktop.in.importDotworkRequested();
+            return;
+          case 'file.save':
+            if (activeTab) {
+              desktop.in.tabSaveRequested({ tab: activeTab, sessionId: activeTab.sessionId });
+            }
+            return;
+          case 'file.close_tab':
+            if (activeTab) {
+              desktop.in.tabCloseRequested({ sessionId: activeTab.sessionId });
+            }
+            return;
+          case 'file.export':
+            desktop.in.exportPopoverToggled({ open: null });
+            return;
+          case 'view.home':
+            desktop.in.tabSelected({ tabId: 'home' });
+            return;
+          default:
+            if (activeTab) {
+              desktop.in.studioCommandRequested({ action: ev.action });
+            }
+            return;
+        }
       } else if (ev.type === 'nativeEvents.nativeDragHover' && ev.active) {
         const mediaUi = media.views.ui();
         if (mediaUi.pendingMedia || mediaUi.mediaBusy) return;
@@ -243,6 +282,8 @@ export function createDesktopMachine(opts?: {
         return;
       case 'ui/archiveProjectRequested':
         desktop.in.archiveProjectRequested({
+          queueKey: 'gallery',
+          kind: 'archive',
           project: event.project,
           path: event.project.path,
           title: event.project.title,
@@ -250,6 +291,8 @@ export function createDesktopMachine(opts?: {
         return;
       case 'ui/restoreProjectRequested':
         desktop.in.restoreProjectRequested({
+          queueKey: 'gallery',
+          kind: 'restore',
           project: event.project,
           path: event.project.path,
           title: event.project.title,
@@ -257,16 +300,22 @@ export function createDesktopMachine(opts?: {
         return;
       case 'ui/deleteProjectPermanentRequested':
         desktop.in.deleteProjectPermanentRequested({
+          queueKey: 'gallery',
+          kind: 'deletePermanent',
           project: event.project,
           path: event.project.path,
           title: event.project.title,
         });
         return;
       case 'ui/emptyArchiveRequested':
-        desktop.in.emptyArchiveRequested();
+        desktop.in.emptyArchiveRequested({ queueKey: 'gallery', kind: 'emptyArchive' });
         return;
       case 'ui/revealInFinderRequested':
-        desktop.in.revealInFinderRequested({ path: event.path });
+        desktop.in.revealInFinderRequested({
+          queueKey: 'gallery',
+          kind: 'revealInFinder',
+          path: event.path,
+        });
         return;
       case 'ui/tabDirtyMarked':
         desktop.in.tabDirtyMarked({ sessionId: event.sessionId });

@@ -81,6 +81,11 @@ export interface DesktopMediaPipelineIdleNotifiedState {
   notice: string;
 }
 
+export interface DesktopMediaPipelineIdleTimedOutState {
+  state: 'idle.timedOut';
+  msg: string;
+}
+
 export interface DesktopMediaPipelineIngestingState {
   state: 'ingesting';
   label: string;
@@ -131,7 +136,8 @@ export type DesktopMediaPipelineIdleState =
   | DesktopMediaPipelineIdleTabBlankedState
   | DesktopMediaPipelineIdleAttachedState
   | DesktopMediaPipelineIdleSynthesizedState
-  | DesktopMediaPipelineIdleNotifiedState;
+  | DesktopMediaPipelineIdleNotifiedState
+  | DesktopMediaPipelineIdleTimedOutState;
 
 export type DesktopMediaPipelineRunningPipelineState =
   | DesktopMediaPipelineRunningPipelineSteppingState;
@@ -168,6 +174,11 @@ export interface DesktopMediaPipelineGoIdleSynthesized {
 
 export interface DesktopMediaPipelineGoIdleNotified {
   readonly __target: 'idle.notified';
+  readonly fields: Record<string, unknown>;
+}
+
+export interface DesktopMediaPipelineGoIdleTimedOut {
+  readonly __target: 'idle.timedOut';
   readonly fields: Record<string, unknown>;
 }
 
@@ -213,6 +224,7 @@ export type DesktopMediaPipelineState =
   | DesktopMediaPipelineIdleAttachedState
   | DesktopMediaPipelineIdleSynthesizedState
   | DesktopMediaPipelineIdleNotifiedState
+  | DesktopMediaPipelineIdleTimedOutState
   | DesktopMediaPipelineIngestingState
   | DesktopMediaPipelineConfirmingStyleState
   | DesktopMediaPipelineSynthesizingState
@@ -412,6 +424,20 @@ export const DesktopMediaSpec: RuntimeSpec = {
           transitions: [
           ],
         },
+        'idle.timedOut': {
+          path: 'idle.timedOut',
+          parent: 'idle',
+          initialChild: null,
+          ownFields: ["msg"],
+          defaults: () => ({
+          }),
+          onEnterHooks: [],
+          onEnterPub: [{ fact: 'desktopMedia/errorEmitted', args: ["msg"] }],
+          onExitPub: [],
+          timers: [],
+          transitions: [
+          ],
+        },
         'ingesting': {
           path: 'ingesting',
           parent: null,
@@ -422,7 +448,7 @@ export const DesktopMediaSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['idle.ready'], autoBind: { target: 'idle.ready', args: [] } }],
+          timers: [{ key: 'after:60s', delay: { kind: 'fixed', ms: 60000 }, targets: ['idle.timedOut'], autoBind: { target: 'idle.timedOut', args: [] }, set: [{ field: 'msg', target: 'state', kind: 'lit', value: () => ("Media import timed out.") }] }],
           transitions: [
             { events: ['ingestMedia.ok'], targets: ['confirmingStyle', 'confirmingDropAction', 'runningPipeline', 'idle.tabOpened', 'idle.attached', 'idle.ready'], emitPubs: [{ target: 'confirmingStyle', fact: 'galleryChanged', args: [] }, { target: 'confirmingDropAction', fact: 'drawerRefreshed', args: [] }, { target: 'runningPipeline', fact: 'drawerRefreshed', args: [] }] },
             { events: ['ingestMedia.fail'], targets: ['idle.ready'], emitPubs: [{ target: 'idle.ready', fact: 'errorEmitted', args: ["msg"] }], autoBind: { target: 'idle.ready', args: [] } },
@@ -501,7 +527,7 @@ export const DesktopMediaSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:120s', delay: { kind: 'fixed', ms: 120000 }, targets: ['idle.ready'], autoBind: { target: 'idle.ready', args: [] } }],
+          timers: [{ key: 'after:120s', delay: { kind: 'fixed', ms: 120000 }, targets: ['idle.timedOut'], autoBind: { target: 'idle.timedOut', args: [] }, set: [{ field: 'msg', target: 'state', kind: 'lit', value: () => ("Media pipeline timed out.") }] }],
           transitions: [
             { events: ['dropActionDismissed'], targets: ['idle.ready'], emitPubs: [], autoBind: { target: 'idle.ready', args: [] } },
             { events: ['executeDropAction.ok'], targets: ['idle.synthesized', 'idle.notified'], emitPubs: [] },
@@ -519,7 +545,7 @@ export const DesktopMediaSpec: RuntimeSpec = {
           onEnterHooks: [],
           onEnterPub: [],
           onExitPub: [],
-          timers: [{ key: 'after:700ms', delay: { kind: 'fixed', ms: 700 }, targets: ['runningPipeline.stepping'], autoBind: { target: 'runningPipeline.stepping', args: [] } }],
+          timers: [{ key: 'after:700ms', delay: { kind: 'fixed', ms: 700 }, targets: ['runningPipeline.stepping'] }],
           transitions: [
           ],
         },
@@ -581,7 +607,7 @@ export interface DesktopMediaPureContract {
       readonly 'clearPendingSources.fail'?: (state: DesktopMediaPipelineIdleState, ev: { readonly type: 'clearPendingSources.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: DesktopMediaPipelineData) => void;
     };
     readonly 'ingesting': {
-      readonly 'after:60s'?: (state: DesktopMediaPipelineIngestingState, ev: { readonly type: 'after:60s'; readonly $id: string; readonly $at: number }, next: { readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleReady;
+      readonly 'after:60s'?: (state: DesktopMediaPipelineIngestingState, ev: { readonly type: 'after:60s'; readonly $id: string; readonly $at: number }, next: { readonly 'idle.timedOut': (fields: { readonly msg: string }) => DesktopMediaPipelineGoIdleTimedOut }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleTimedOut;
       readonly 'ingestMedia.ok': (state: DesktopMediaPipelineIngestingState, ev: { readonly type: 'ingestMedia.ok'; readonly $id: string; readonly $at: number; readonly outcome: 'cancelled' | 'stylePicker' | 'dropPrompt' | 'autoPipeline' | 'openedTab' | 'attachedOnly'; readonly pendingMedia: (CreatedFromMediaReply | null); readonly pendingDrop: (PendingDropAction | null); readonly autoTab: (OpenedTab | null); readonly autoSessionId: (string | null); readonly autoAction: (DropActionSpec | null); readonly autoLabel: (string | null); readonly autoStages: ReadonlyArray<string>; readonly openedTab: (OpenedTab | null); readonly openedSessionId: (string | null) }, next: { readonly confirmingStyle: (fields: { readonly pending: CreatedFromMediaReply }) => DesktopMediaPipelineGoConfirmingStyle; readonly confirmingDropAction: (fields: { readonly pending: PendingDropAction }) => DesktopMediaPipelineGoConfirmingDropAction; readonly runningPipeline: (fields: { readonly sessionId: string; readonly label: string; readonly stages: ReadonlyArray<string>; readonly tab: OpenedTab; readonly action: DropActionSpec; readonly activeIdx?: number }) => DesktopMediaPipelineGoRunningPipeline; readonly 'idle.tabOpened': (fields: { readonly updated: OpenedTab; readonly sessionId: string; readonly setChatTab: boolean; readonly bumpDrawer: boolean }) => DesktopMediaPipelineGoIdleTabOpened; readonly 'idle.attached': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleAttached; readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoConfirmingStyle | DesktopMediaPipelineGoConfirmingDropAction | DesktopMediaPipelineGoRunningPipeline | DesktopMediaPipelineGoIdleTabOpened | DesktopMediaPipelineGoIdleAttached | DesktopMediaPipelineGoIdleReady;
       readonly 'ingestMedia.fail'?: (state: DesktopMediaPipelineIngestingState, ev: { readonly type: 'ingestMedia.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleReady;
     };
@@ -603,13 +629,13 @@ export interface DesktopMediaPureContract {
       readonly 'dropActionDismissed'?: (state: DesktopMediaPipelineConfirmingDropActionState, ev: { readonly type: 'dropActionDismissed'; readonly $id: string; readonly $at: number }, next: { readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleReady;
     };
     readonly 'runningPipeline': {
-      readonly 'after:120s'?: (state: DesktopMediaPipelineRunningPipelineState, ev: { readonly type: 'after:120s'; readonly $id: string; readonly $at: number }, next: { readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleReady;
+      readonly 'after:120s'?: (state: DesktopMediaPipelineRunningPipelineState, ev: { readonly type: 'after:120s'; readonly $id: string; readonly $at: number }, next: { readonly 'idle.timedOut': (fields: { readonly msg: string }) => DesktopMediaPipelineGoIdleTimedOut }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleTimedOut;
       readonly 'dropActionDismissed'?: (state: DesktopMediaPipelineRunningPipelineState, ev: { readonly type: 'dropActionDismissed'; readonly $id: string; readonly $at: number }, next: { readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleReady;
       readonly 'executeDropAction.ok': (state: DesktopMediaPipelineRunningPipelineState, ev: { readonly type: 'executeDropAction.ok'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly synthesized: boolean; readonly notice: string }, next: { readonly 'idle.synthesized': (fields: { readonly sessionId: string; readonly notice: string }) => DesktopMediaPipelineGoIdleSynthesized; readonly 'idle.notified': (fields: { readonly notice: string }) => DesktopMediaPipelineGoIdleNotified }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleSynthesized | DesktopMediaPipelineGoIdleNotified;
       readonly 'executeDropAction.fail'?: (state: DesktopMediaPipelineRunningPipelineState, ev: { readonly type: 'executeDropAction.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly 'idle.ready': (fields?: Record<string, never>) => DesktopMediaPipelineGoIdleReady }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoIdleReady;
     };
-    readonly 'runningPipeline.stepping'?: {
-      readonly 'after:700ms'?: (state: DesktopMediaPipelineRunningPipelineSteppingState, ev: { readonly type: 'after:700ms'; readonly $id: string; readonly $at: number }, next: { readonly stepping: (fields?: { readonly activeIdx?: number }) => DesktopMediaPipelineGoRunningPipelineStepping }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoRunningPipelineStepping;
+    readonly 'runningPipeline.stepping': {
+      readonly 'after:700ms': (state: DesktopMediaPipelineRunningPipelineSteppingState, ev: { readonly type: 'after:700ms'; readonly $id: string; readonly $at: number }, next: { readonly stepping: (fields?: { readonly activeIdx?: number }) => DesktopMediaPipelineGoRunningPipelineStepping }, data: DesktopMediaPipelineData) => DesktopMediaPipelineGoRunningPipelineStepping;
     };
     readonly properties: {
       readonly "mediaBusy is true only in ingesting, synthesizing, or settling and dropActionDismissed exits confirmingDropAction": (before: DesktopMediaSnapshot, after: DesktopMediaSnapshot, ev: DesktopMediaEvent) => boolean;

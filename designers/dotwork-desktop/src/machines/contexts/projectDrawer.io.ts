@@ -89,13 +89,15 @@ export const projectDrawerIo = defineProjectDrawerIo<TypedProjectDrawerPorts>({
     },
 
     async savePc(_input, ctx) {
+      const savedPath = ctx.data.activePcPath;
+      const savedDraft = ctx.data.pcDraft;
       try {
         const res = await ctx.drawerHost.savePc(
-          ctx.data.activePcPath,
-          ctx.data.pcDraft,
+          savedPath,
+          savedDraft,
           ctx.signal,
         );
-        return ctx.ok(res.diagnostics, res.patchesApplied);
+        return ctx.ok(savedPath, savedDraft, res.diagnostics, res.patchesApplied);
       } catch (err) {
         return ctx.fail(err instanceof Error ? err.message : String(err));
       }

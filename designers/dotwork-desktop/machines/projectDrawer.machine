@@ -125,7 +125,7 @@ context projectDrawer (layer: ui, reaches: [drawerHost]) {
 
   effect savePc (in: drawer.saving, concurrency: leading, uses: [drawerHost]) {
     on enter drawer.saving
-    ok (diagnostics: PcDiagnostic[], patchesApplied: u64)
+    ok (savedPath: string, savedDraft: string, diagnostics: PcDiagnostic[], patchesApplied: u64)
     fail (msg: string)
   }
 

@@ -199,15 +199,33 @@ export function createTauriDesktopHostPort(deps: CreateDesktopHostDeps): Combine
       }
     },
 
-    async openProject(request, openTabs) {
+    async openProject(request, openTabs, signal) {
+      const cleanupIfAborted = async (
+        opened: OpenedTab | null,
+      ): Promise<{
+        readonly opened: OpenedTab | null;
+        readonly sessionId: string | null;
+        readonly notice: string | null;
+        readonly deepLinkUrl: string | null;
+      } | null> => {
+        if (!signal.aborted) return null;
+        if (opened && !openTabs.some((t) => t.sessionId === opened.sessionId)) {
+          await invoke('gallery_close', { sessionId: opened.sessionId }).catch(() => {});
+        }
+        return { opened: null, sessionId: null, notice: null, deepLinkUrl: null };
+      };
       switch (request.kind) {
         case 'openPath': {
           const opened = await invoke<OpenedTab>('gallery_open', { path: request.path });
+          const aborted = await cleanupIfAborted(opened);
+          if (aborted) return aborted;
           return { opened, sessionId: opened.sessionId, notice: null, deepLinkUrl: null };
         }
         case 'openFromDisk': {
           const picked = await invoke<OpenedTab | null>('pick_open_dotproj');
           if (!picked) return { opened: null, sessionId: null, notice: null, deepLinkUrl: null };
+          const aborted = await cleanupIfAborted(picked);
+          if (aborted) return aborted;
           const already = openTabs.find((t) => t.path === picked.path);
           if (already) {
             await invoke('gallery_close', { sessionId: picked.sessionId }).catch(() => {});
@@ -218,6 +236,8 @@ export function createTauriDesktopHostPort(deps: CreateDesktopHostDeps): Combine
         case 'importDotwork': {
           const picked = await invoke<OpenedTab | null>('pick_import_dotwork');
           if (!picked) return { opened: null, sessionId: null, notice: null, deepLinkUrl: null };
+          const aborted = await cleanupIfAborted(picked);
+          if (aborted) return aborted;
           return { opened: picked, sessionId: picked.sessionId, notice: null, deepLinkUrl: null };
         }
         case 'create': {
@@ -225,16 +245,23 @@ export function createTauriDesktopHostPort(deps: CreateDesktopHostDeps): Combine
             title: request.title,
             starter: request.starter,
           });
+          const aborted = await cleanupIfAborted(raw);
+          if (aborted) return aborted;
           const opened = request.starter === 'blank' ? { ...raw, isBlank: true } : raw;
           return { opened, sessionId: opened.sessionId, notice: null, deepLinkUrl: null };
         }
         case 'fromDotworkFile': {
           const buf = await request.file.arrayBuffer();
+          if (signal.aborted) {
+            return { opened: null, sessionId: null, notice: null, deepLinkUrl: null };
+          }
           const b64 = uint8ToBase64(new Uint8Array(buf));
           const opened = await invoke<OpenedTab>('gallery_create_from_dotwork', {
             filename: request.file.name,
             dotworkBase64: b64,
           });
+          const aborted = await cleanupIfAborted(opened);
+          if (aborted) return aborted;
           return {
             opened,
             sessionId: opened.sessionId,
@@ -248,6 +275,8 @@ export function createTauriDesktopHostPort(deps: CreateDesktopHostDeps): Combine
           const attached = await invoke<OpenedTab>('gallery_attach_session', {
             sessionId: parsed.sessionId,
           });
+          const aborted = await cleanupIfAborted(attached);
+          if (aborted) return aborted;
           return {
             opened: attached,
             sessionId: attached.sessionId,
