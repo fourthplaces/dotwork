@@ -1,0 +1,300 @@
+// Stage & Paperclip Sync `.machine`: owns StageHost capabilities probe, Vision cutout,
+// bundle export job, session-backed undo/redo/restore operations, and all 3 `latest`-fenced
+// Paperclip inspection lanes (`pcInterface`, `pcInspectedNode`, `pcStyleMixin`) plus initial
+// session snapshot hydration (replaces `domains/stage/pcSyncEngine.ts` manual gen/key caches
+// and `domains/stage/engine.ts` async job lifecycles).
+
+context stage (layer: domain, reaches: [stageHost]) {
+  struct StageAsyncUiView {
+    coreMLAvailable: bool,
+    cutoutRunning: bool,
+    exportRunning: bool,
+    historyBusy: bool,
+    pcInterfaceLoading: bool,
+    pcInspectLoading: bool,
+    pcStyleMixinLoading: bool,
+    pcInterface: PcGraphInterface?,
+    pcInspectedNode: PcInspectedNode?,
+    pcInspectedStyleMixin: PcInspectedStyleMixin?,
+  }
+
+  in booted(hasSessionClient: bool, initialEntry: string?, initialRev: u64)
+  in cutoutRequested(dataUrl: string)
+  in exportRequested(bundleJson: string, filename: string, destination: "download" | "embed")
+  in sessionUndoRequested
+  in sessionRedoRequested
+  in sessionHistoryRestoreRequested(cursor: u64)
+  in pcInterfaceRequested(entry: string?, rev: u64)
+  in pcInspectRequested(
+    evalKey: string,
+    entry: string,
+    virtId: string,
+    activeVariants: string[],
+    environment: PcEnvironmentContext,
+  )
+  in pcInspectCleared
+  in pcStyleMixinRequested(
+    styleKey: string,
+    entry: string?,
+    file: string,
+    name: string,
+    activeVariants: string[],
+  )
+  in pcStyleMixinCleared
+
+  machine capabilities {
+    data {
+      coreMLAvailable: bool = false
+    }
+
+    states initial unknown {
+      unknown {
+        on booted -> checking
+      }
+
+      checking {
+        after 10s -> ready
+        on checkCapabilities.ok -> ready
+        on checkCapabilities.fail -> ready
+      }
+
+      ready {
+        on booted -> stay
+      }
+    }
+
+    property "capabilities never regresses from ready to unknown"
+  }
+
+  machine cutout {
+    data {
+      pendingDataUrl: string = ""
+      lastOk: bool = false
+      lastText: string = ""
+    }
+
+    states initial idle {
+      idle {
+        on cutoutRequested -> running
+      }
+
+      running {
+        after 60s -> idle
+        on cutoutRequested -> running
+        on runCutout.ok -> idle
+        on runCutout.fail -> idle
+      }
+    }
+
+    property "cutout settlement always returns cutout to idle"
+  }
+
+  machine exportJob {
+    data {
+      pendingBundleJson: string = ""
+      pendingFilename: string = ""
+      pendingDestination: "download" | "embed" = "download"
+      lastOk: bool = false
+      lastText: string = ""
+    }
+
+    states initial idle {
+      idle {
+        on exportRequested -> running
+      }
+
+      running {
+        after 60s -> idle
+        on exportRequested -> running
+        on runExport.ok -> idle
+        on runExport.fail -> idle
+      }
+    }
+
+    property "exportJob settlement always returns exportJob to idle"
+  }
+
+  machine sessionHistory {
+    data {
+      opKind: "undo" | "redo" | "restore" = "undo"
+      targetCursor: u64 = 0
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on sessionUndoRequested -> busy
+        on sessionRedoRequested -> busy
+        on sessionHistoryRestoreRequested -> busy
+      }
+
+      busy {
+        after 30s -> idle
+        on sessionUndoRequested -> busy
+        on sessionRedoRequested -> busy
+        on sessionHistoryRestoreRequested -> busy
+        on runHistoryOp.ok -> idle
+        on runHistoryOp.fail -> idle
+      }
+    }
+
+    property "sessionHistory settlement always returns to idle"
+  }
+
+  machine snapshotBoot {
+    data {
+      snapshot: StudioSessionSnapshot? = null
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on booted -> loading | done
+      }
+
+      loading {
+        after 15s -> done
+        on loadInitialSnapshot.ok -> done
+        on loadInitialSnapshot.fail -> done
+      }
+
+      done {
+        on booted -> stay
+      }
+    }
+
+    property "snapshotBoot never reverts from done back to loading"
+  }
+
+  machine pcInterfaceSync {
+    data {
+      lastEntry: string? = null
+      lastRev: u64 = 0
+      hasFetched: bool = false
+      pcInterface: PcGraphInterface? = null
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on booted -> fetching | stay
+        on pcInterfaceRequested -> fetching | stay
+      }
+
+      fetching(entry: string? = null, rev: u64 = 0) {
+        after 15s -> idle
+        on pcInterfaceRequested -> fetching | stay
+        on fetchPcInterface.ok -> idle
+        on fetchPcInterface.fail -> idle
+      }
+    }
+
+    property "fetchPcInterface completion always returns pcInterfaceSync to idle"
+  }
+
+  machine pcInspectSync {
+    data {
+      lastEvalKey: string = ""
+      pendingEntry: string = ""
+      pendingVirtId: string = ""
+      pendingVariants: string[] = []
+      pendingEnvironment: PcEnvironmentContext? = null
+      pcInspectedNode: PcInspectedNode? = null
+    }
+
+    states initial idle {
+      idle {
+        on pcInspectRequested -> inspecting | stay
+        on pcInspectCleared
+      }
+
+      inspecting(evalKey: string = "") {
+        after 15s -> idle
+        on pcInspectRequested -> inspecting | stay
+        on pcInspectCleared -> idle
+        on inspectPcNode.ok -> idle
+        on inspectPcNode.fail -> idle
+      }
+    }
+
+    property "pcInspectCleared always returns pcInspectSync to idle and clears inspected node"
+  }
+
+  machine pcStyleMixinSync {
+    data {
+      lastStyleKey: string = ""
+      pendingEntry: string? = null
+      pendingFile: string = ""
+      pendingName: string = ""
+      pendingVariants: string[] = []
+      pcInspectedStyleMixin: PcInspectedStyleMixin? = null
+    }
+
+    states initial idle {
+      idle {
+        on pcStyleMixinRequested -> inspecting | stay
+        on pcStyleMixinCleared
+      }
+
+      inspecting(styleKey: string = "") {
+        after 15s -> idle
+        on pcStyleMixinRequested -> inspecting | stay
+        on pcStyleMixinCleared -> idle
+        on inspectPcStyleMixin.ok -> idle
+        on inspectPcStyleMixin.fail -> idle
+      }
+    }
+
+    property "pcStyleMixinCleared always returns pcStyleMixinSync to idle and clears mixin"
+  }
+
+  effect checkCapabilities (in: capabilities.checking, concurrency: leading, uses: [stageHost]) {
+    on enter capabilities.checking
+    ok (coreMLAvailable: bool)
+    fail ()
+  }
+
+  effect runCutout (in: cutout.running, concurrency: latest, uses: [stageHost]) {
+    on enter cutout.running
+    ok (text: string)
+    fail (text: string)
+  }
+
+  effect runExport (in: exportJob.running, concurrency: latest, uses: [stageHost]) {
+    on enter exportJob.running
+    ok (text: string)
+    fail (text: string)
+  }
+
+  effect runHistoryOp (in: sessionHistory.busy, concurrency: latest, uses: [stageHost]) {
+    on enter sessionHistory.busy
+    ok ()
+    fail (said: string)
+  }
+
+  effect loadInitialSnapshot (in: snapshotBoot.loading, concurrency: leading, uses: [stageHost]) {
+    on enter snapshotBoot.loading
+    ok (snapshot: StudioSessionSnapshot)
+    fail (said: string)
+  }
+
+  effect fetchPcInterface (in: pcInterfaceSync.fetching, concurrency: latest, uses: [stageHost]) {
+    on enter pcInterfaceSync.fetching
+    ok (pcInterface: PcGraphInterface?)
+    fail (said: string)
+  }
+
+  effect inspectPcNode (in: pcInspectSync.inspecting, concurrency: latest, uses: [stageHost]) {
+    on enter pcInspectSync.inspecting
+    ok (pcInspectedNode: PcInspectedNode?)
+    fail (said: string)
+  }
+
+  effect inspectPcStyleMixin (in: pcStyleMixinSync.inspecting, concurrency: latest, uses: [stageHost]) {
+    on enter pcStyleMixinSync.inspecting
+    ok (pcInspectedStyleMixin: PcInspectedStyleMixin?)
+    fail (said: string)
+  }
+
+  pub view ui: StageAsyncUiView reads capabilities, cutout, exportJob, sessionHistory, pcInterfaceSync, pcInspectSync, pcStyleMixinSync
+}

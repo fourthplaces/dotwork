@@ -1,6 +1,7 @@
-// Stage session/Paperclip sync engine — owns initial session snapshot hydration
-// (`stage/sessionSynced`), Paperclip interface hydration (`stage/pcInterfaceSynced`), and
-// live selected-node Tier 2 inspection (`stage/pcInspectedSynced`). Dispatches ONLY `stage/*` events.
+// Stage session/Paperclip sync engine — thin `.machine` bridge backed 100% by `stage.machine`
+// (`snapshotBoot` + 3 `latest`-fenced Paperclip inspection lanes: `pcInterfaceSync`,
+// `pcInspectSync`, `pcStyleMixinSync`). Zero manual `interfaceFetchGen`, `lastEvalKey`,
+// `lastStyleMixinKey`, or `disposed` flags.
 
 import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
@@ -12,6 +13,9 @@ import {
   resolveScopedInspectVirtId,
 } from '../../session/pcLayerTree.ts';
 import type { StudioSessionSnapshot } from '../../session/types.ts';
+import { createStageContext } from '../../machines/contexts/stage.gen.ts';
+import { stageIo, type StageAsyncHostPort } from '../../machines/contexts/stage.io.ts';
+import { stagePure } from '../../machines/contexts/stage.pure.ts';
 
 export type StageSessionSyncDeps = {
   sessionClient?: DotworkSessionClient | null;
@@ -23,7 +27,6 @@ export function buildStageSessionSyncEvent(
   endpoint: string,
 ): Extract<DotworkEvent, { type: 'stage/sessionSynced' }> {
   const rawHistory = snap.history ?? [];
-  // StageChrome renders index 0 ("Original") itself and maps 1..N to props.history.
   const steps = rawHistory.slice(1).map((h) => ({
     id: h.id,
     label: h.label,
@@ -62,15 +65,8 @@ export const stageSessionSyncEngine: EngineCreator<
     return {};
   }
 
-  let disposed = false;
-  let lastInterfaceEntry: string | undefined = undefined;
-  let lastInterfaceRev = -1;
-  let interfaceFetchGen = 0;
-  let lastEvalKey = '';
-  let lastStyleMixinKey = '';
-  // Slice-reference sentinels so high-frequency non-Paperclip events (120Hz `ui/canvasPanned`,
-  // 60fps `stage/timelineTicked`, `session/collaboratorsUpdated`, `notes/chatDeltaReceived`)
-  // short-circuit in O(1) without walking `pcTree` or allocating arrays.
+  // O(1) slice-reference sentinels so 120Hz `ui/canvasPanned` / 60fps `stage/timelineTicked`
+  // never walk `pcTree` or build eval keys.
   let lastEvalSelection: DotworkState['selection'] | null = null;
   let lastEvalPcTree: DotworkState['session']['pcTree'] | undefined = undefined;
   let lastEvalActivePcPath: string | null | undefined = undefined;
@@ -88,29 +84,69 @@ export const stageSessionSyncEngine: EngineCreator<
   let lastMixinHistCursor = -1;
   let lastMixinHistLen = -1;
 
-  const logWarn = (label: string, err: unknown) => {
-    if (typeof console !== 'undefined' && console.warn) {
-      console.warn(`[stageSessionSyncEngine] ${label}`, err);
-    }
+  const stageHost: StageAsyncHostPort = {
+    async checkCapabilities() {
+      return false;
+    },
+    async runCutout() {
+      return { ok: false, text: '' };
+    },
+    async runExport() {
+      return { ok: false, text: '' };
+    },
+    async runHistoryOp() {},
+    async loadInitialSnapshot() {
+      return client.getSnapshot();
+    },
+    async fetchPcInterface(entry) {
+      return client.getPcInterface(entry ?? undefined);
+    },
+    async inspectPcNode(req) {
+      return client.inspectPcNode({
+        entry: req.entry,
+        virtId: req.virtId,
+        activeVariants: req.activeVariants.length > 0 ? [...req.activeVariants] : undefined,
+        environment: req.environment ?? undefined,
+      });
+    },
+    async inspectPcStyleMixin(req) {
+      return client.inspectPcStyleMixin({
+        entry: req.entry ?? undefined,
+        file: req.file,
+        name: req.name,
+        activeVariants: req.activeVariants.length > 0 ? [...req.activeVariants] : undefined,
+      });
+    },
   };
 
-  const fetchPcInterface = (entry: string | undefined, rev: number) => {
-    if (disposed) return;
-    lastInterfaceEntry = entry;
-    lastInterfaceRev = rev;
-    const gen = ++interfaceFetchGen;
-    void client
-      .getPcInterface(entry)
-      .then((iface) => {
-        if (!disposed && gen === interfaceFetchGen) {
-          dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
-        }
-      })
-      .catch((err) => logWarn('getPcInterface failed', err));
-  };
+  const ctx = createStageContext({
+    pure: stagePure,
+    io: stageIo,
+    ports: { stageHost },
+    onEvent(ev) {
+      if (ev.type === 'loadInitialSnapshot.ok') {
+        dispatch(buildStageSessionSyncEvent(ev.snapshot, client.endpoint));
+      } else if (ev.type === 'fetchPcInterface.ok') {
+        dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: ev.pcInterface });
+      } else if (ev.type === 'inspectPcNode.ok') {
+        dispatch({
+          type: 'stage/pcInspectedSynced',
+          pcInspectedNode: ev.pcInspectedNode ?? null,
+        });
+      } else if (ev.type === 'inspectPcNode.fail') {
+        dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: null });
+      } else if (ev.type === 'inspectPcStyleMixin.ok') {
+        dispatch({
+          type: 'stage/pcStyleMixinInspectedSynced',
+          pcInspectedStyleMixin: ev.pcInspectedStyleMixin ?? null,
+        });
+      } else if (ev.type === 'inspectPcStyleMixin.fail') {
+        dispatch({ type: 'stage/pcStyleMixinInspectedSynced', pcInspectedStyleMixin: null });
+      }
+    },
+  });
 
   const syncSelectedEval = (state: DotworkState) => {
-    if (disposed) return;
     const entry =
       state.session.pcTree?.entry ??
       state.session.activePcPath ??
@@ -128,8 +164,6 @@ export const stageSessionSyncEngine: EngineCreator<
       inspectVirtId && state.session.pcTree
         ? resolvePcNodeByRuntimeId(state.session.pcTree, inspectVirtId, state.stage.sceneIndex)
         : null;
-    // Dotted `virtId`s (`<instId>.<shadowChildId>`) represent deep-selected shadow descendants
-    // inside a component instance; allow Tier 2 inspection whenever the owning instance exists in `pcTree`.
     const shadowOwnerNode =
       inspectVirtId && inspectVirtId.includes('.') && state.session.pcTree
         ? resolvePcNodeByRuntimeId(
@@ -141,12 +175,10 @@ export const stageSessionSyncEngine: EngineCreator<
     const isShadowPath = Boolean(inspectVirtId && inspectVirtId.includes('.') && shadowOwnerNode);
     const existsInTree =
       !inspectVirtId || !state.session.pcTree || Boolean(resolvedNode) || Boolean(shadowOwnerNode);
-    // Preserve dotted `<instId>.<childId>` for shadow children so `/pc/inspect` returns
-    // `ownerInstanceSourceId` + caller-side overrides instead of the bare defining component node!
     const canonicalVirtId = isShadowPath ? inspectVirtId : (resolvedNode?.virtId ?? inspectVirtId);
     if (!entry || !canonicalVirtId || !existsInTree) {
-      if (lastEvalKey !== '') {
-        lastEvalKey = '';
+      if (ctx.getSnapshot().pcInspectSyncData.lastEvalKey !== '') {
+        ctx.in.pcInspectCleared();
         dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: null });
       }
       return;
@@ -185,35 +217,20 @@ export const stageSessionSyncEngine: EngineCreator<
       viewportWidth ?? '',
     ].join(':');
     const evalKey = `${entry}::${canonicalVirtId}::${activeVariants.join(',')}::env=${envKey}::rev=${treeRev}::hist=${histKey}`;
-    if (evalKey === lastEvalKey) return;
-    lastEvalKey = evalKey;
-
-    void client
-      .inspectPcNode({
-        entry,
-        virtId: canonicalVirtId,
-        activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
-        environment,
-      })
-      .then((inspected) => {
-        if (disposed || lastEvalKey !== evalKey) return;
-        // Always sync (including `null` on miss/deletion) so deleted nodes never leave a stale Right Panel.
-        dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: inspected ?? null });
-      })
-      .catch((err) => {
-        logWarn('inspectPcNode failed', err);
-        if (!disposed && lastEvalKey === evalKey) {
-          dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: null });
-        }
-      });
+    ctx.in.pcInspectRequested({
+      evalKey,
+      entry,
+      virtId: canonicalVirtId,
+      activeVariants,
+      environment,
+    });
   };
 
   const syncSelectedStyleMixin = (state: DotworkState) => {
-    if (disposed) return;
     const sel = state.stage.selectedStyleMixin;
     if (!sel) {
-      if (lastStyleMixinKey !== '') {
-        lastStyleMixinKey = '';
+      if (ctx.getSnapshot().pcStyleMixinSyncData.lastStyleKey !== '') {
+        ctx.in.pcStyleMixinCleared();
         dispatch({ type: 'stage/pcStyleMixinInspectedSynced', pcInspectedStyleMixin: null });
       }
       return;
@@ -223,7 +240,7 @@ export const stageSessionSyncEngine: EngineCreator<
       state.session.activePcPath ??
       state.stage.pcInterface?.entry ??
       deps.getFallbackPcPath?.() ??
-      undefined;
+      null;
     const activeVariants = [
       ...state.stage.activeDocVariants,
       ...(sel.activeVariant ? [sel.activeVariant] : []),
@@ -231,50 +248,24 @@ export const stageSessionSyncEngine: EngineCreator<
     const treeRev = state.session.pcTree?.revision ?? 0;
     const histKey = `${state.stage.sessionHistoryCursor}/${state.stage.sessionHistory.length}`;
     const styleKey = `${sel.file}::${sel.name}::${activeVariants.join(',')}::rev=${treeRev}::hist=${histKey}`;
-    if (styleKey === lastStyleMixinKey) return;
-    lastStyleMixinKey = styleKey;
-
-    void client
-      .inspectPcStyleMixin({
-        entry,
-        file: sel.file,
-        name: sel.name,
-        activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
-      })
-      .then((inspected) => {
-        if (disposed || lastStyleMixinKey !== styleKey) return;
-        dispatch({
-          type: 'stage/pcStyleMixinInspectedSynced',
-          pcInspectedStyleMixin: inspected ?? null,
-        });
-      })
-      .catch((err) => {
-        logWarn('inspectPcStyleMixin failed', err);
-        if (!disposed && lastStyleMixinKey === styleKey) {
-          dispatch({ type: 'stage/pcStyleMixinInspectedSynced', pcInspectedStyleMixin: null });
-        }
-      });
+    ctx.in.pcStyleMixinRequested({
+      styleKey,
+      entry,
+      file: sel.file,
+      name: sel.name,
+      activeVariants,
+    });
   };
 
-  // Boot: hydrate initial session snapshot and Paperclip interface
-  void client
-    .getSnapshot()
-    .then((snap) => {
-      if (!disposed) {
-        dispatch(buildStageSessionSyncEvent(snap, client.endpoint));
-      }
-    })
-    .catch((err) => logWarn('getSnapshot failed', err));
-
   const bootState = getState();
-  fetchPcInterface(
-    bootState.session.activePcPath ?? deps.getFallbackPcPath?.() ?? undefined,
-    bootState.session.pcTree?.revision ?? 0,
-  );
+  ctx.in.booted({
+    hasSessionClient: true,
+    initialEntry: bootState.session.activePcPath ?? deps.getFallbackPcPath?.() ?? null,
+    initialRev: bootState.session.pcTree?.revision ?? 0,
+  });
 
   return {
     handleEvent(event, state) {
-      if (disposed) return;
       if (
         event.type === 'session/activePcPathChanged' ||
         event.type === 'session/pcPagesLoaded' ||
@@ -284,14 +275,12 @@ export const stageSessionSyncEngine: EngineCreator<
           state.session.activePcPath ??
           state.session.pcTree?.entry ??
           deps.getFallbackPcPath?.() ??
-          undefined;
+          null;
         const rev = state.session.pcTree?.revision ?? 0;
-        if (entry !== lastInterfaceEntry || (rev > 0 && rev !== lastInterfaceRev)) {
-          if (entry !== lastInterfaceEntry) {
-            lastEvalKey = '';
-          }
-          fetchPcInterface(entry, rev);
+        if (entry !== ctx.getSnapshot().pcInterfaceSyncData.lastEntry) {
+          ctx.in.pcInspectCleared();
         }
+        ctx.in.pcInterfaceRequested({ entry, rev });
       }
       if (
         state.selection !== lastEvalSelection ||
@@ -335,7 +324,7 @@ export const stageSessionSyncEngine: EngineCreator<
       }
     },
     dispose() {
-      disposed = true;
+      ctx.dispose();
     },
   };
 };

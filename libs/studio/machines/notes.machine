@@ -29,11 +29,11 @@ context notes (layer: domain, reaches: [roomHost]) {
   in gallerySelectRequested(entryId: string, galleryId: string, itemId: string)
   in entryReactRequested(entryId: string, emoji: string)
   in threadMarkReadRequested(threadId: string, lastEntryId: string)
-  in threadUploadRequested(threadId: string, fileRef: string)
+  in threadUploadRequested(threadId: string, file: UploadBlobInput)
   in doodleLiveStrokeUpdated(stroke: LiveDoodleStroke?)
   in doodleStrokeCommitRequested(
     kind: DoodleStrokeKind,
-    pointsJson: string,
+    points: DoodleStrokePoints,
     pointTimesMs: f64[]?,
     durationMs: f64?,
     targetId: string?,

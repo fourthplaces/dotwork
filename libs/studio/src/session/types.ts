@@ -206,6 +206,8 @@ export interface GalleryItem {
 }
 
 export type DoodleStrokeKind = 'stroke' | 'arrow' | 'callout';
+export type DoodleStrokePoints = ReadonlyArray<readonly [number, number]>;
+export type UploadBlobInput = File;
 
 export interface DoodleStroke {
   id: string;

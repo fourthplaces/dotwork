@@ -26,6 +26,18 @@ import { sessionPure } from '../src/machines/contexts/session.pure.ts';
 import { createNotesContext, NotesSpec } from '../src/machines/contexts/notes.gen.ts';
 import { notesIo } from '../src/machines/contexts/notes.io.ts';
 import { notesPure } from '../src/machines/contexts/notes.pure.ts';
+import { SelectionSpec } from '../src/machines/contexts/selection.gen.ts';
+import {
+  selectionPure,
+  type DesignerCoreSelectionKernel,
+} from '../src/machines/contexts/selection.pure.ts';
+import { CanvasSpec } from '../src/machines/contexts/canvas.gen.ts';
+import { canvasPure, type CanvasMathKernel } from '../src/machines/contexts/canvas.pure.ts';
+import { StageSpec } from '../src/machines/contexts/stage.gen.ts';
+import { stagePure } from '../src/machines/contexts/stage.pure.ts';
+import { transitionSelectionCore } from '../src/app/designerCore.ts';
+import { initialSelectionState } from '../src/domains/selection/state.ts';
+import { centerTransformZoom } from '@dotwork/stage-protocol';
 import {
   formatWorkspaceStandardsToml,
   MAX_SIDEBAR_WIDTH,
@@ -538,5 +550,141 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.deepEqual(sent[sent.length - 1], { threadId: 'main', typing: false });
     assert.deepEqual(notesCtx.views.ui().activeTypingThreads, []);
     notesCtx.dispose();
+  });
+
+  it('passes non-vacuous autoVerifyContext chaos fuzzing with strict requiredStates on Wave 3c contexts (selection over real Rust WASM, canvas math kernel, stage)', async () => {
+    const designerCoreKernel: DesignerCoreSelectionKernel = {
+      selectEntity(currentIds, entityId, additive) {
+        const res = transitionSelectionCore(
+          {
+            ...initialSelectionState,
+            entityId: currentIds[0] ?? null,
+            entityIds: [...currentIds],
+          },
+          {
+            type: 'entitySelected',
+            entityId,
+            mode: additive ? 'toggle' : 'replace',
+          },
+        );
+        return res.state.entityIds;
+      },
+      removeEntity(currentIds, entityId) {
+        const res = transitionSelectionCore(
+          {
+            ...initialSelectionState,
+            entityId: currentIds[0] ?? null,
+            entityIds: [...currentIds],
+          },
+          {
+            type: 'entitySelectionRemoved',
+            entityId,
+          },
+        );
+        return res.state.entityIds;
+      },
+    };
+    const selectionReport = await autoVerifyContext(SelectionSpec, selectionPure, {
+      steps: 2000,
+      seed: 321,
+      kernels: { designerCoreKernel },
+      requiredStates: [
+        'pick.empty',
+        'pick.selected',
+        'marquee.idle',
+        'marquee.dragging',
+        'pinDraft.idle',
+        'pinDraft.drafting',
+      ],
+    });
+    assert.ok(
+      selectionReport.propertyMutationCatches[
+        'entityId always equals entityIds[0] or null and matches pick state'
+      ] >= 1,
+    );
+
+    const clampZoom = (z: number) => Math.min(256, Math.max(0.05, z));
+    const canvasKernel: CanvasMathKernel = {
+      clampZoom,
+      panOrZoom(cur, ev) {
+        if (ev.zoomGesture) {
+          const factor = Math.exp(-ev.dy * 0.01);
+          const nextZ = clampZoom(cur.z * factor);
+          return centerTransformZoom(cur, { width: 1280, height: 800 }, nextZ, {
+            x: ev.mouseX,
+            y: ev.mouseY,
+          });
+        }
+        return { x: cur.x - ev.dx, y: cur.y - ev.dy, z: cur.z };
+      },
+      stepZoom(cur, w, h, dir, cx, cy) {
+        const nextZ = clampZoom(dir === 'in' ? cur.z * 1.25 : cur.z / 1.25);
+        return centerTransformZoom(cur, { width: w, height: h }, nextZ, {
+          x: cx ?? w / 2,
+          y: cy ?? h / 2,
+        });
+      },
+      fitBox(vw, vh, box) {
+        const w = Math.max(240, vw || 1000);
+        const h = Math.max(200, vh || 700);
+        const bw = Math.max(1, box?.width || 100);
+        const bh = Math.max(1, box?.height || 100);
+        const z = clampZoom(Math.min(1, (w * 0.9) / bw, (h * 0.88) / bh));
+        return {
+          x: Math.round(w / 2 - ((box?.x || 0) + bw / 2) * z),
+          y: Math.round(h / 2 - ((box?.y || 0) + bh / 2) * z),
+          z,
+        };
+      },
+    };
+    const canvasReport = await autoVerifyContext(CanvasSpec, canvasPure, {
+      steps: 2000,
+      seed: 322,
+      kernels: { canvasKernel },
+      requiredStates: [
+        'viewport.unmeasured',
+        'viewport.measured',
+        'fit.idle',
+        'fit.pendingAll',
+        'fit.pendingTarget',
+        'commentTool.off',
+        'commentTool.placing',
+      ],
+    });
+    assert.ok(
+      canvasReport.propertyMutationCatches[
+        'viewport zoom always stays strictly clamped between 0.05 and 256'
+      ] >= 1,
+    );
+
+    const stageReport = await autoVerifyContext(StageSpec, stagePure, {
+      steps: 3500,
+      seed: 324,
+      requiredStates: [
+        'capabilities.unknown',
+        'capabilities.checking',
+        'capabilities.ready',
+        'cutout.idle',
+        'cutout.running',
+        'exportJob.idle',
+        'exportJob.running',
+        'sessionHistory.idle',
+        'sessionHistory.busy',
+        'snapshotBoot.idle',
+        'snapshotBoot.loading',
+        'snapshotBoot.done',
+        'pcInterfaceSync.idle',
+        'pcInterfaceSync.fetching',
+        'pcInspectSync.idle',
+        'pcInspectSync.inspecting',
+        'pcStyleMixinSync.idle',
+        'pcStyleMixinSync.inspecting',
+      ],
+    });
+    assert.ok(
+      stageReport.propertyMutationCatches[
+        'pcInspectCleared always returns pcInspectSync to idle and clears inspected node'
+      ] >= 1,
+    );
   });
 });

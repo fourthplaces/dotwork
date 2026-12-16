@@ -23,6 +23,9 @@ import {
   selectProjectedBook,
   selectRenderStyle,
 } from '../../app/selectors.ts';
+import { createStageContext } from '../../machines/contexts/stage.gen.ts';
+import { stageIo, type StageAsyncHostPort } from '../../machines/contexts/stage.io.ts';
+import { stagePure } from '../../machines/contexts/stage.pure.ts';
 
 export type StageEngineDeps = {
   getStageHost: () => StageHost | null;
@@ -94,102 +97,101 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       .replace(/^-+|-+$/g, '') || 'dotwork';
   }
 
-  async function runCoreMLCutout(dataUrl: string) {
-    if (deps.runCutout) {
-      try {
+  const stageAsyncHost: StageAsyncHostPort = {
+    async checkCapabilities(signal) {
+      if (deps.checkCapabilities) {
+        const data = await deps.checkCapabilities();
+        return Boolean(data?.coreMLAvailable);
+      }
+      if (typeof document !== 'undefined' && typeof fetch === 'function') {
+        const r = await fetch('/api/render/capabilities', { signal });
+        const data = r.ok ? ((await r.json()) as { coreMLAvailable?: boolean }) : { coreMLAvailable: false };
+        return Boolean(data?.coreMLAvailable);
+      }
+      return false;
+    },
+    async runCutout(dataUrl, signal) {
+      if (deps.runCutout) {
         const res = await deps.runCutout(dataUrl);
         if (!res.ok || (!res.maskDataUrl && !res.cutoutDataUrl)) {
-          dispatch({
-            type: 'stage/cutoutFinished',
-            ok: false,
-            text: res.error || 'Vision cutout failed.',
-          });
-          return;
+          return { ok: false, text: res.error || 'Vision cutout failed.' };
         }
         if (res.maskDataUrl) activeHost?.authoring?.setSlotAsset?.('mask', res.maskDataUrl, 'image/png');
         if (res.cutoutDataUrl) activeHost?.authoring?.setSlotAsset?.('source', res.cutoutDataUrl, 'image/png');
         const msLabel = typeof res.ms === 'number' ? `${Math.round(res.ms)}ms` : 'done';
-        dispatch({
-          type: 'stage/cutoutFinished',
-          ok: true,
-          text: `Vision foreground mask applied (${msLabel}).`,
-        });
-      } catch (err) {
-        dispatch({
-          type: 'stage/cutoutFinished',
-          ok: false,
-          text: err instanceof Error ? err.message : 'Vision cutout failed.',
-        });
+        return { ok: true, text: `Vision foreground mask applied (${msLabel}).` };
       }
-      return;
-    }
-    if (typeof fetch !== 'function') {
-      dispatch({ type: 'stage/cutoutFinished', ok: false, text: 'Cutout requires browser fetch.' });
-      return;
-    }
-    try {
+      if (typeof fetch !== 'function') {
+        return { ok: false, text: 'Cutout requires browser fetch.' };
+      }
       const resp = await fetch('/api/render/cutout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dataUrl }),
+        signal,
       });
       const json = (await resp.json()) as {
         ok?: boolean;
         error?: string;
         ms?: number;
-        faces?: number;
         maskDataUrl?: string;
-        cutoutDataUrl?: string;
       };
       if (!resp.ok || !json.ok || !json.maskDataUrl) {
-        dispatch({
-          type: 'stage/cutoutFinished',
-          ok: false,
-          text: json.error || `Core ML cutout failed (${resp.status})`,
-        });
-        return;
+        return { ok: false, text: json.error || `Core ML cutout failed (${resp.status})` };
       }
       activeHost?.authoring?.setSlotAsset?.('mask', json.maskDataUrl, 'image/png');
       const msLabel = typeof json.ms === 'number' ? `${Math.round(json.ms)}ms` : 'done';
-      dispatch({
-        type: 'stage/cutoutFinished',
-        ok: true,
-        text: `Core ML foreground mask applied (${msLabel}).`,
-      });
-    } catch (err) {
-      dispatch({
-        type: 'stage/cutoutFinished',
-        ok: false,
-        text: err instanceof Error ? err.message : 'Core ML cutout failed.',
-      });
-    }
-  }
+      return { ok: true, text: `Core ML foreground mask applied (${msLabel}).` };
+    },
+    async runExport() {
+      return { ok: true, text: '' };
+    },
+    async runHistoryOp(kind, cursor) {
+      if (kind === 'undo') {
+        await deps.sessionUndo?.();
+      } else if (kind === 'redo') {
+        await deps.sessionRedo?.();
+      } else {
+        await deps.sessionRestoreHistory?.(cursor);
+      }
+    },
+    async loadInitialSnapshot() {
+      throw new Error('Snapshot boot handled by stageSessionSyncEngine');
+    },
+    async fetchPcInterface() {
+      return null;
+    },
+    async inspectPcNode() {
+      return null;
+    },
+    async inspectPcStyleMixin() {
+      return null;
+    },
+  };
 
-  if (deps.checkCapabilities) {
-    void deps
-      .checkCapabilities()
-      .then((data) => {
-        dispatch({
-          type: 'stage/capabilitiesChecked',
-          coreMLAvailable: Boolean(data?.coreMLAvailable),
-        });
-      })
-      .catch(() => {
+  const stageAsyncCtx = createStageContext({
+    pure: stagePure,
+    io: stageIo,
+    ports: { stageHost: stageAsyncHost },
+    onEvent(ev) {
+      if (ev.type === 'checkCapabilities.ok') {
+        dispatch({ type: 'stage/capabilitiesChecked', coreMLAvailable: ev.coreMLAvailable });
+      } else if (ev.type === 'checkCapabilities.fail') {
         dispatch({ type: 'stage/capabilitiesChecked', coreMLAvailable: false });
-      });
-  } else if (typeof document !== 'undefined' && typeof fetch === 'function') {
-    void fetch('/api/render/capabilities')
-      .then((r) => (r.ok ? r.json() : { coreMLAvailable: false }))
-      .then((data: { coreMLAvailable?: boolean }) => {
-        dispatch({
-          type: 'stage/capabilitiesChecked',
-          coreMLAvailable: Boolean(data?.coreMLAvailable),
-        });
-      })
-      .catch((err) => {
-        console.warn('[dotwork/stage] capabilities check unavailable:', err);
-        dispatch({ type: 'stage/capabilitiesChecked', coreMLAvailable: false });
-      });
+      } else if (ev.type === 'runCutout.ok') {
+        dispatch({ type: 'stage/cutoutFinished', ok: true, text: ev.text });
+      } else if (ev.type === 'runCutout.fail') {
+        dispatch({ type: 'stage/cutoutFinished', ok: false, text: ev.text });
+      }
+    },
+  });
+
+  if (deps.checkCapabilities || (typeof document !== 'undefined' && typeof fetch === 'function')) {
+    stageAsyncCtx.in.booted({
+      hasSessionClient: false,
+      initialEntry: null,
+      initialRev: 0,
+    });
   }
 
   function computeHighlight(state: DotworkState): {
@@ -526,7 +528,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             dispatch({ type: 'stage/cutoutFinished', ok: false, text: 'Could not read source frame for cutout.' });
             return;
           }
-          void runCoreMLCutout(fact.dataUrl);
+          stageAsyncCtx.in.cutoutRequested({ dataUrl: fact.dataUrl });
           return;
         case 'outputCaptured': {
           if (!fact.dataUrl) {
@@ -771,7 +773,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             if (before.stage.authoringCanUndo && host.authoring?.undo) {
               host.authoring.undo();
             } else if (before.stage.sessionCanUndo && deps.sessionUndo) {
-              void deps.sessionUndo();
+              stageAsyncCtx.in.sessionUndoRequested();
             }
             return;
           }
@@ -789,7 +791,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             if (before.stage.authoringCanRedo && host.authoring?.redo) {
               host.authoring.redo();
             } else if (before.stage.sessionCanRedo && deps.sessionRedo) {
-              void deps.sessionRedo();
+              stageAsyncCtx.in.sessionRedoRequested();
             }
             return;
           }
@@ -800,7 +802,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         }
         case 'ui/historyScrubbed':
           if (before.stage.sessionHistory.length > 0 && deps.sessionRestoreHistory) {
-            void deps.sessionRestoreHistory(event.cursor);
+            stageAsyncCtx.in.sessionHistoryRestoreRequested({ cursor: event.cursor });
           }
           return;
         case 'ui/paramsRolled':
@@ -1108,6 +1110,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       }
     },
     dispose() {
+      stageAsyncCtx.dispose();
       stopWaitingForHost?.();
       detachHost();
       resetStageTelemetry();

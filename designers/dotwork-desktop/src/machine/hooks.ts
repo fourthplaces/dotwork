@@ -14,7 +14,6 @@ import type { DesktopState } from './state.ts';
 export const desktopMachineHooks = createMachineReactHooks(useSyncExternalStore);
 export const {
   useMachineView,
-  useOptionalMachineView,
   useMachineSnapshot,
   useMachineInspector,
 } = desktopMachineHooks;

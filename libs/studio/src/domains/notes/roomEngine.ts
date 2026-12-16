@@ -91,8 +91,6 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
   deps,
 ) => {
   const client = deps.sessionClient ?? null;
-  const pendingFiles = new Map<string, File>();
-  let uploadSeq = 0;
 
   const roomHost: RoomHostPort = {
     subscribeRoomLiveViews(onSynced) {
@@ -159,17 +157,13 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
       await deps.onRoomMarkRead?.(req);
     },
     async uploadFile(req) {
-      const file = pendingFiles.get(req.fileRef);
-      pendingFiles.delete(req.fileRef);
-      if (file) {
-        await deps.onThreadUploadFile?.({ threadId: req.threadId, file });
-      }
+      await deps.onThreadUploadFile?.({ threadId: req.threadId, file: req.file });
     },
     publishLiveStroke(stroke) {
       deps.onDoodleLiveStroke?.(stroke);
     },
     async commitDoodleStroke(req) {
-      const points = JSON.parse(req.pointsJson) as Array<[number, number]>;
+      const points: Array<[number, number]> = req.points.map((pt) => [pt[0], pt[1]]);
       await deps.onDoodleStrokeCommit?.({
         kind: req.kind,
         points,
@@ -298,11 +292,9 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
       }
 
       if (event.type === 'ui/threadFileUploadRequested' && deps.onThreadUploadFile) {
-        const fileRef = `upload-${++uploadSeq}`;
-        pendingFiles.set(fileRef, event.file);
         ctx.in.threadUploadRequested({
           threadId: event.threadId,
-          fileRef,
+          file: event.file,
         });
         return;
       }
@@ -315,7 +307,7 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
       if (event.type === 'ui/doodleStrokeCommitted' && deps.onDoodleStrokeCommit) {
         ctx.in.doodleStrokeCommitRequested({
           kind: event.kind,
-          pointsJson: JSON.stringify(event.points),
+          points: event.points,
           pointTimesMs: event.pointTimesMs ?? null,
           durationMs: event.durationMs ?? null,
           targetId: event.targetId ?? null,
@@ -357,7 +349,6 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
       }
     },
     dispose() {
-      pendingFiles.clear();
       ctx.dispose();
     },
   };

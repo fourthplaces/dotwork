@@ -1,0 +1,116 @@
+// Selection domain `.machine`: owns canonical selection set (`entityIds`, `selectedRef`),
+// unified editing scope stack, marquee drag origin snapshot, and comment pin drafting,
+// delegating pure selection algebra directly to Rust WASM `dotwork-designer-core` via
+// `kernels: [designerCoreKernel]`.
+
+context selection (layer: core, kernels: [designerCoreKernel]) {
+  struct SelectionUiView {
+    entityId: string?,
+    entityIds: string[],
+    selectedRef: NodeRef?,
+    marqueeActive: bool,
+    scopeDepth: u64,
+    scopeStack: EditingScope[],
+    focusedEntityId: string?,
+    hoveredEntityId: string?,
+    pinId: string?,
+    draftPin: DraftPin?,
+  }
+
+  in entitySelected(entityId: string?, additive: bool, ref: NodeRef?)
+  in entitySelectionRemoved(entityId: string)
+  in selectionCleared
+  in entityHovered(entityId: string?)
+  in scopeEntered(scope: EditingScope)
+  in scopeExited
+  in scopeReset
+  in marqueeStarted
+  in marqueeUpdated(entityIds: string[], additive: bool)
+  in marqueeFinished
+  in marqueeCancelled
+  in pinSelected(pinId: string?)
+  in pinDraftStarted(draftPin: DraftPin)
+  in pinDraftCancelled
+  in pinDraftSubmitted
+
+  machine pick {
+    data {
+      entityId: string? = null
+      entityIds: string[] = []
+      selectedRef: NodeRef? = null
+      scopeStack: EditingScope[] = []
+      focusedEntityId: string? = null
+      hoveredEntityId: string? = null
+      pinId: string? = null
+    }
+
+    states initial empty {
+      empty {
+        on entitySelected -> selected | stay
+        on entityHovered
+        on scopeEntered
+        on scopeExited
+        on scopeReset
+        on marqueeUpdated -> selected | stay
+        on pinSelected
+      }
+
+      selected {
+        on entitySelected -> selected | empty
+        on entitySelectionRemoved -> selected | empty
+        on selectionCleared -> empty
+        on entityHovered
+        on scopeEntered
+        on scopeExited
+        on scopeReset
+        on marqueeUpdated -> selected | empty
+        on pinSelected
+      }
+    }
+
+    property "entityId always equals entityIds[0] or null and matches pick state"
+  }
+
+  machine marquee {
+    data {
+      origin: MarqueeOriginSnapshot? = null
+    }
+
+    states initial idle {
+      idle {
+        on marqueeStarted -> dragging
+      }
+
+      dragging {
+        on marqueeFinished -> idle
+        on marqueeCancelled -> idle
+        on selectionCleared -> idle
+      }
+    }
+
+    property "marqueeCancelled and marqueeFinished always return marquee to idle"
+  }
+
+  machine pinDraft {
+    data {
+      draft: DraftPin? = null
+    }
+
+    states initial idle {
+      idle {
+        on pinDraftStarted -> drafting
+      }
+
+      drafting {
+        on pinDraftStarted
+        on pinDraftCancelled -> idle
+        on pinDraftSubmitted -> idle
+        on scopeReset -> idle
+      }
+    }
+
+    property "pinDraftCancelled always returns pinDraft to idle and clears draft"
+  }
+
+  pub view ui: SelectionUiView reads pick, marquee, pinDraft
+}

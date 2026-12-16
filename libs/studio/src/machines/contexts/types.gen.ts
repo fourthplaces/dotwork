@@ -40,12 +40,27 @@ import type { PcProjectIndex as _PcProjectIndex } from '../../session/types.ts';
 import type { ParticipantPresence as _ParticipantPresence } from '../../session/types.ts';
 import type { DoodleStroke as _DoodleStroke } from '../../session/types.ts';
 import type { DoodleStrokeKind as _DoodleStrokeKind } from '../../session/types.ts';
+import type { DoodleStrokePoints as _DoodleStrokePoints } from '../../session/types.ts';
 import type { LiveDoodleStroke as _LiveDoodleStroke } from '../../session/types.ts';
+import type { UploadBlobInput as _UploadBlobInput } from '../../session/types.ts';
 import type { RoomThread as _RoomThread } from '../../session/types.ts';
 import type { RoomMessage as _RoomMessage } from '../../session/types.ts';
 import type { SessionPendingArtboard as _SessionPendingArtboard } from '../../domains/session/state.ts';
 import type { SessionSynthesisProgress as _SessionSynthesisProgress } from '../../domains/session/state.ts';
 import type { FollowModeState as _FollowModeState } from '../../session/attentionTypes.ts';
+import type { Box as _Box } from '@dotwork/stage-protocol';
+import type { Size as _Size } from '@dotwork/stage-protocol';
+import type { Transform as _Transform } from '@dotwork/stage-protocol';
+import type { BoardFrame as _BoardFrame } from '@dotwork/stage-protocol';
+import type { NodeRef as _NodeRef } from '@dotwork/stage-protocol';
+import type { PcEnvironmentContext as _PcEnvironmentContext } from '@dotwork/stage-protocol';
+import type { PcGraphInterface as _PcGraphInterface } from '../../session/types.ts';
+import type { PcInspectedNode as _PcInspectedNode } from '@dotwork/stage-protocol';
+import type { PcInspectedStyleMixin as _PcInspectedStyleMixin } from '@dotwork/stage-protocol';
+import type { DraftPin as _DraftPin } from '../../domains/selection/state.ts';
+import type { EditingScope as _EditingScope } from '../../domains/selection/state.ts';
+import type { MarqueeOriginSnapshot as _MarqueeOriginSnapshot } from '../../domains/selection/state.ts';
+import type { StudioSessionSnapshot as _StudioSessionSnapshot } from '../../session/types.ts';
 
 export type InspectorControlValue = Readonly<_InspectorControlValue>;
 
@@ -127,7 +142,11 @@ export type DoodleStroke = Readonly<_DoodleStroke>;
 
 export type DoodleStrokeKind = Readonly<_DoodleStrokeKind>;
 
+export type DoodleStrokePoints = Readonly<_DoodleStrokePoints>;
+
 export type LiveDoodleStroke = Readonly<_LiveDoodleStroke>;
+
+export type UploadBlobInput = Readonly<_UploadBlobInput>;
 
 export type RoomThread = Readonly<_RoomThread>;
 
@@ -138,4 +157,30 @@ export type SessionPendingArtboard = Readonly<_SessionPendingArtboard>;
 export type SessionSynthesisProgress = Readonly<_SessionSynthesisProgress>;
 
 export type FollowModeState = Readonly<_FollowModeState>;
+
+export type Box = Readonly<_Box>;
+
+export type Size = Readonly<_Size>;
+
+export type Transform = Readonly<_Transform>;
+
+export type BoardFrame = Readonly<_BoardFrame>;
+
+export type NodeRef = Readonly<_NodeRef>;
+
+export type PcEnvironmentContext = Readonly<_PcEnvironmentContext>;
+
+export type PcGraphInterface = Readonly<_PcGraphInterface>;
+
+export type PcInspectedNode = Readonly<_PcInspectedNode>;
+
+export type PcInspectedStyleMixin = Readonly<_PcInspectedStyleMixin>;
+
+export type DraftPin = Readonly<_DraftPin>;
+
+export type EditingScope = Readonly<_EditingScope>;
+
+export type MarqueeOriginSnapshot = Readonly<_MarqueeOriginSnapshot>;
+
+export type StudioSessionSnapshot = Readonly<_StudioSessionSnapshot>;
 

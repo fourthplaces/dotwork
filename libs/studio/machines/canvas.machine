@@ -1,0 +1,109 @@
+// Canvas domain `.machine`: owns infinite-canvas viewport transform (`x, y, z`),
+// measured size, armed `pendingFit` fulfillment lifecycle, comment placement tool mode,
+// and editor viewport frames — delegating geometry/framing math to `kernels: [canvasKernel]`.
+
+context canvas (layer: core, kernels: [canvasKernel]) {
+  struct CanvasUiView {
+    size: Size,
+    hasMeasuredSize: bool,
+    transform: Transform,
+    pendingFitKind: "none" | "all" | "target",
+    pendingFitTargetId: string?,
+    placingComment: bool,
+    frames: BoardFrame[],
+    activeFrameId: string?,
+  }
+
+  in canvasResized(width: f64, height: f64)
+  in canvasPanned(dx: f64, dy: f64, mouseX: f64, mouseY: f64, zoomGesture: bool)
+  in canvasZoomStepped(direction: "in" | "out", centerX: f64?, centerY: f64?)
+  in canvasZoomReset
+  in transformSet(x: f64, y: f64, z: f64)
+  in fitAllArmed
+  in fitTargetArmed(targetId: string, fitZoom: bool)
+  in fitFulfilled(box: Box, leftOpen: bool, rightOpen: bool, leftWidth: f64, rightWidth: f64)
+  in fitCleared
+  in commentModeToggled(active: bool?)
+  in commentModeExited
+  in framesReplaced(frames: BoardFrame[], activeFrameId: string?)
+
+  machine viewport {
+    data {
+      width: f64 = 1280
+      height: f64 = 800
+      x: f64 = 0
+      y: f64 = 0
+      z: f64 = 1
+      frames: BoardFrame[] = []
+      activeFrameId: string? = null
+    }
+
+    states initial unmeasured {
+      unmeasured {
+        on canvasResized -> measured
+        on canvasPanned
+        on canvasZoomStepped
+        on canvasZoomReset
+        on transformSet
+        on fitFulfilled
+        on framesReplaced
+      }
+
+      measured {
+        on canvasResized
+        on canvasPanned
+        on canvasZoomStepped
+        on canvasZoomReset
+        on transformSet
+        on fitFulfilled
+        on framesReplaced
+      }
+    }
+
+    property "viewport zoom always stays strictly clamped between 0.05 and 256"
+  }
+
+  machine fit {
+    states initial pendingAll {
+      idle {
+        on fitAllArmed -> pendingAll
+        on fitTargetArmed -> pendingTarget
+      }
+
+      pendingAll {
+        on fitFulfilled -> idle
+        on fitCleared -> idle
+        on canvasPanned -> idle
+        on transformSet -> idle
+        on fitTargetArmed -> pendingTarget
+      }
+
+      pendingTarget(targetId: string = "", fitZoom: bool = true) {
+        on fitFulfilled -> idle
+        on fitCleared -> idle
+        on canvasPanned -> idle
+        on transformSet -> idle
+        on fitAllArmed -> pendingAll
+      }
+    }
+
+    property "fitFulfilled and fitCleared always return fit to idle"
+  }
+
+  machine commentTool {
+    states initial off {
+      off {
+        on commentModeToggled -> placing | stay
+      }
+
+      placing {
+        on commentModeToggled -> off | stay
+        on commentModeExited -> off
+      }
+    }
+
+    property "commentModeExited always returns commentTool to off"
+  }
+
+  pub view ui: CanvasUiView reads viewport, fit, commentTool
+}

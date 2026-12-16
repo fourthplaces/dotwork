@@ -1,10 +1,12 @@
 import { defineNotesIo } from './notes.gen.ts';
 import type {
   DoodleStrokeKind,
+  DoodleStrokePoints,
   LiveDoodleStroke,
   RoomMessage,
   RoomThread,
   ThreadAnchor,
+  UploadBlobInput,
 } from './types.gen.ts';
 
 export interface RoomHostPort {
@@ -54,12 +56,12 @@ export interface RoomHostPort {
   }) => Promise<void> | void;
   readonly uploadFile: (req: {
     readonly threadId: string;
-    readonly fileRef: string;
+    readonly file: UploadBlobInput;
   }) => Promise<void> | void;
   readonly publishLiveStroke: (stroke: LiveDoodleStroke | null) => Promise<void> | void;
   readonly commitDoodleStroke: (req: {
     readonly kind: DoodleStrokeKind;
-    readonly pointsJson: string;
+    readonly points: DoodleStrokePoints;
     readonly pointTimesMs: readonly number[] | null;
     readonly durationMs: number | null;
     readonly targetId: string | null;
