@@ -45,10 +45,10 @@ jobs:
           TINKER_DIR="${RUNNER_TEMP}/tinkertank"
           rm -rf "${TINKER_DIR}"
           git clone --depth 1 "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/tinkertank.git" "${TINKER_DIR}"
-          (cd "${TINKER_DIR}/state-machine-language/v0" && cargo build --release)
+          (cd "${TINKER_DIR}" && cargo build --release)
           echo "TINKERTANK_DIR=${TINKER_DIR}" >> "$GITHUB_ENV"
-          echo "MACHINE_BIN_DIR=${TINKER_DIR}/state-machine-language/v0/target/release" >> "$GITHUB_ENV"
-          TINKERTANK_DIR="${TINKER_DIR}" MACHINE_BIN_DIR="${TINKER_DIR}/state-machine-language/v0/target/release" node scripts/machine-build.mjs
+          echo "MACHINE_BIN_DIR=${TINKER_DIR}/target/release" >> "$GITHUB_ENV"
+          TINKERTANK_DIR="${TINKER_DIR}" MACHINE_BIN_DIR="${TINKER_DIR}/target/release" node scripts/machine-build.mjs
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
       - name: Architecture walls, spec checks & generated runtime
@@ -101,10 +101,10 @@ jobs:
           TINKER_DIR="${RUNNER_TEMP}/tinkertank"
           rm -rf "${TINKER_DIR}"
           git clone --depth 1 "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/tinkertank.git" "${TINKER_DIR}"
-          (cd "${TINKER_DIR}/state-machine-language/v0" && cargo build --release)
+          (cd "${TINKER_DIR}" && cargo build --release)
           echo "TINKERTANK_DIR=${TINKER_DIR}" >> "$GITHUB_ENV"
-          echo "MACHINE_BIN_DIR=${TINKER_DIR}/state-machine-language/v0/target/release" >> "$GITHUB_ENV"
-          TINKERTANK_DIR="${TINKER_DIR}" MACHINE_BIN_DIR="${TINKER_DIR}/state-machine-language/v0/target/release" node scripts/machine-build.mjs
+          echo "MACHINE_BIN_DIR=${TINKER_DIR}/target/release" >> "$GITHUB_ENV"
+          TINKERTANK_DIR="${TINKER_DIR}" MACHINE_BIN_DIR="${TINKER_DIR}/target/release" node scripts/machine-build.mjs
       - name: Install JS dependencies & build generated web/WASM/Paperclip artifacts
         run: |
           pnpm install --frozen-lockfile

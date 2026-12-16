@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // `.machine` compiler runner for Dotwork (modeled on Mothership's `scripts/machine-build.mjs`).
 // Resolves `machine` binary from: MACHINE_BIN_DIR > sibling
-// ../tinkertank/state-machine-language/v0/target/release > .../debug > PATH.
+// ../tinkertank/target/release > .../debug > PATH.
 //
 // Usage:
 //   node scripts/machine-build.mjs          # sync runtime + build all targets + closed-world check
@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const BIN_NAME = `machine${process.platform === 'win32' ? '.exe' : ''}`;
-const TINKERTANK_V0_REL = 'tinkertank/state-machine-language/v0';
+const TINKERTANK_DIR_NAME = 'tinkertank';
 
 const TS_TARGETS = [
   {
@@ -36,18 +36,15 @@ const TS_TARGETS = [
   },
 ];
 
-export function findSiblingTinkertankV0(root = ROOT, env = process.env) {
+export function findSiblingTinkertank(root = ROOT, env = process.env) {
   if (env.TINKERTANK_DIR) {
     const explicit = resolve(env.TINKERTANK_DIR);
-    const v0 = existsSync(join(explicit, 'Cargo.toml'))
-      ? explicit
-      : join(explicit, 'state-machine-language/v0');
-    if (existsSync(join(v0, 'Cargo.toml'))) return v0;
+    if (existsSync(join(explicit, 'libs/compiler/Cargo.toml'))) return explicit;
   }
   let dir = root;
   for (let i = 0; i < 6; i++) {
-    const candidate = resolve(dir, '..', TINKERTANK_V0_REL);
-    if (existsSync(join(candidate, 'Cargo.toml'))) return candidate;
+    const candidate = resolve(dir, '..', TINKERTANK_DIR_NAME);
+    if (existsSync(join(candidate, 'libs/compiler/Cargo.toml'))) return candidate;
     const parent = resolve(dir, '..');
     if (parent === dir) break;
     dir = parent;
@@ -72,33 +69,35 @@ function newestMtimeMs(dir) {
 }
 
 export function resolveMachineBinary(root = ROOT, env = process.env) {
-  const v0Dir = findSiblingTinkertankV0(root, env);
+  const tinkerDir = findSiblingTinkertank(root, env);
   if (env.MACHINE_BIN_DIR) {
     const p = resolve(env.MACHINE_BIN_DIR, BIN_NAME);
-    return { bin: p, v0Dir, exists: existsSync(p) };
+    return { bin: p, tinkerDir, exists: existsSync(p) };
   }
-  if (v0Dir) {
-    const relBin = join(v0Dir, 'target/release', BIN_NAME);
-    const dbgBin = join(v0Dir, 'target/debug', BIN_NAME);
+  if (tinkerDir) {
+    const relBin = join(tinkerDir, 'target/release', BIN_NAME);
+    const dbgBin = join(tinkerDir, 'target/debug', BIN_NAME);
     const srcMtime = Math.max(
-      newestMtimeMs(join(v0Dir, 'src')),
-      existsSync(join(v0Dir, 'Cargo.toml')) ? statSync(join(v0Dir, 'Cargo.toml')).mtimeMs : 0,
+      newestMtimeMs(join(tinkerDir, 'libs/compiler/src')),
+      existsSync(join(tinkerDir, 'libs/compiler/Cargo.toml'))
+        ? statSync(join(tinkerDir, 'libs/compiler/Cargo.toml')).mtimeMs
+        : 0,
     );
     const needRebuild = !existsSync(relBin) || statSync(relBin).mtimeMs < srcMtime;
     if (needRebuild && env.MACHINE_AUTO_BUILD !== '0') {
       const res = spawnSync('cargo', ['build', '--release'], {
-        cwd: v0Dir,
+        cwd: tinkerDir,
         env: { ...env, RUSTC_WRAPPER: '', CARGO_INCREMENTAL: '0' },
         stdio: 'inherit',
       });
       if (res.status === 0 && existsSync(relBin)) {
-        return { bin: relBin, v0Dir, exists: true };
+        return { bin: relBin, tinkerDir, exists: true };
       }
     }
-    if (existsSync(relBin)) return { bin: relBin, v0Dir, exists: true };
-    if (existsSync(dbgBin)) return { bin: dbgBin, v0Dir, exists: true };
+    if (existsSync(relBin)) return { bin: relBin, tinkerDir, exists: true };
+    if (existsSync(dbgBin)) return { bin: dbgBin, tinkerDir, exists: true };
   }
-  return { bin: BIN_NAME, v0Dir, exists: false };
+  return { bin: BIN_NAME, tinkerDir, exists: false };
 }
 
 function listMachineFiles(dir) {
@@ -131,7 +130,7 @@ function mtimeMs(p) {
   }
 }
 
-function targetFresh(target, files, v0Dir) {
+function targetFresh(target, files, tinkerDir) {
   const inputs = [...files];
   const outputs = [];
   if (target.syncRuntime && target.runtimeDir) {
@@ -140,11 +139,11 @@ function targetFresh(target, files, v0Dir) {
       join(target.runtimeDir, 'react.ts'),
       join(target.runtimeDir, 'testing.ts'),
     );
-    if (v0Dir) {
+    if (tinkerDir) {
       inputs.push(
-        join(v0Dir, 'runtime/index.ts'),
-        join(v0Dir, 'runtime/react.ts'),
-        join(v0Dir, 'runtime/testing.ts'),
+        join(tinkerDir, 'libs/runtime/index.ts'),
+        join(tinkerDir, 'libs/runtime/react.ts'),
+        join(tinkerDir, 'libs/runtime/testing.ts'),
       );
     }
   }
@@ -169,17 +168,17 @@ function targetFresh(target, files, v0Dir) {
 function main() {
   const mode = process.argv[2] ?? '--build';
   if (mode === '--ensure') {
-    const v0Dir = findSiblingTinkertankV0(ROOT);
+    const tinkerDir = findSiblingTinkertank(ROOT);
     const stale = TS_TARGETS.filter((t) => {
       const files = listMachineFiles(t.machinesDir);
-      return files.length > 0 && !targetFresh(t, files, v0Dir);
+      return files.length > 0 && !targetFresh(t, files, tinkerDir);
     });
     if (stale.length === 0) return;
   }
 
-  const { bin, v0Dir, exists } = resolveMachineBinary();
+  const { bin, tinkerDir, exists } = resolveMachineBinary();
   if (!exists && !process.env.MACHINE_BIN_DIR) {
-    console.error('[machine-build] Could not locate `machine` binary in sibling tinkertank/state-machine-language/v0');
+    console.error('[machine-build] Could not locate `machine` binary in sibling tinkertank/');
     process.exit(1);
   }
 
@@ -222,11 +221,11 @@ function main() {
   for (const target of TS_TARGETS) {
     const files = listMachineFiles(target.machinesDir);
     if (files.length === 0) continue;
-    if (v0Dir && target.syncRuntime && target.runtimeDir) {
-      copyIfChanged(join(v0Dir, 'runtime/index.ts'), join(target.runtimeDir, 'runtime.ts'));
-      copyIfChanged(join(v0Dir, 'runtime/react.ts'), join(target.runtimeDir, 'react.ts'));
-      if (existsSync(join(v0Dir, 'runtime/testing.ts'))) {
-        copyIfChanged(join(v0Dir, 'runtime/testing.ts'), join(target.runtimeDir, 'testing.ts'));
+    if (tinkerDir && target.syncRuntime && target.runtimeDir) {
+      copyIfChanged(join(tinkerDir, 'libs/runtime/index.ts'), join(target.runtimeDir, 'runtime.ts'));
+      copyIfChanged(join(tinkerDir, 'libs/runtime/react.ts'), join(target.runtimeDir, 'react.ts'));
+      if (existsSync(join(tinkerDir, 'libs/runtime/testing.ts'))) {
+        copyIfChanged(join(tinkerDir, 'libs/runtime/testing.ts'), join(target.runtimeDir, 'testing.ts'));
       }
     }
     mkdirSync(target.outDir, { recursive: true });
