@@ -53,7 +53,11 @@ mod brushwork_bundle_tests {
         assert_eq!(packed.bundle.skin_hash, exported.skin_hash);
         assert!(packed.bundle.unknown.contains_key("portableGpu"), "GPU payload travels");
         let caps = packed.bundle.required_capabilities().expect("capabilities");
-        assert!(caps.capabilities.iter().any(|c| c.as_str() == "brushwork-gpu"));
+        assert!(
+            caps.capabilities.iter().any(|c| c.as_str() == "brushwork-js"),
+            "books with visible image-only backplates honestly declare brushwork-js capability: {:?}",
+            caps.capabilities
+        );
         assert_eq!(packed.behavior_js.as_deref(), Some("export default {};"));
         assert_eq!(packed.bundle.skin.document.interface.cues[0].id, "bloom");
         assert_eq!(packed.bundle.skin.document.scenes.len(), 2);
@@ -71,11 +75,23 @@ mod brushwork_bundle_tests {
         let (mime, bytes) = packed.poster().expect("poster");
         assert_eq!((mime, bytes), ("image/png", poster.as_slice()));
 
-        // The public wrapper keeps its signature and filename for a Book without images.
-        let legacy = pack_brushwork_dotwork("Fallback", br#"{"entities":{},"scenes":[{"name":"Only"}]}"#, None, None)
+        // The public wrapper keeps its signature and filename for a Book without images,
+        // and pure-painted books without image-only backplates declare `brushwork-gpu`.
+        let legacy = pack_brushwork_dotwork(
+            "Fallback",
+            br#"{"entities":{"orb":{"forms":{"main":{"painting":{"shape":"ball","dots":32}}}}},"scenes":[{"name":"Only","holds":{"orb":{"at":[0.0,0.0],"size":0.4}}}]}"#,
+            None,
+            None,
+        )
             .expect("pack untitled book");
         assert_eq!(legacy.filename, "fallback.dotwork");
-        PackedBundle::from_bytes(&legacy.bytes, None, ReadLimits::default()).expect("reads back");
+        let pure_packed = PackedBundle::from_bytes(&legacy.bytes, None, ReadLimits::default()).expect("reads back");
+        let pure_caps = pure_packed.bundle.required_capabilities().expect("pure capabilities");
+        assert!(
+            pure_caps.capabilities.iter().any(|c| c.as_str() == "brushwork-gpu"),
+            "pure procedural/painted book must declare brushwork-gpu: {:?}",
+            pure_caps.capabilities
+        );
     }
 
     fn test_session_store() -> Arc<SessionStore> {
@@ -468,7 +484,7 @@ public component BgArtwork {
   render Book(name: "BgArtwork", transparent: true) {
     Entity(id: "orb", kind: "disc", color: ink)
     Scene(name: "Base") {
-      Hold(entity: "orb", x: 0.5, y: 0.5, r: 0.2)
+      Hold orb(at: [0.5, 0.5], size: 0.2)
     }
   }
 }
@@ -519,7 +535,7 @@ public component Stage {
         );
 
         // 2. Editing the mounted child `.pc` file refreshes `mounted_artifacts_updated` atomically.
-        let bg_pc_v2 = bg_pc.replace("r: 0.2", "r: 0.35");
+        let bg_pc_v2 = bg_pc.replace("size: 0.2", "size: 0.35");
         let outcome = store
             .write_pc_file(&sid, "bg.pc", &bg_pc_v2, "designer")
             .expect("edit bg.pc");

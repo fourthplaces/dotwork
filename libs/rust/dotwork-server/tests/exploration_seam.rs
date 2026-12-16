@@ -3244,10 +3244,16 @@ async fn audit3_interaction_mode_and_brushwork_look_filter_parity() {
         .compile_pc_engine(&ws, "brushwork.pc")
         .expect("promoted brushwork.pc must compile cleanly");
     assert_eq!(live_res["targetId"], "dotwork/brushwork");
+    let live_look = live_res["payload"]["look"]
+        .as_object()
+        .expect("Live compiled brushwork payload must hydrate book.look from assets/book.json!");
     assert!(
-        live_res["payload"]["look"]["preset"].is_string(),
-        "Live compiled brushwork payload must hydrate book.look from assets/book.json! got: {}",
-        live_res["payload"]["look"]
+        live_look.get("preset").is_none()
+            && live_look.get("paper").and_then(|v| v.as_f64()).is_some()
+            && live_look.get("relief").and_then(|v| v.as_f64()).is_some()
+            && live_look.get("grain").and_then(|v| v.as_f64()).is_some()
+            && live_look.get("ground").is_some(),
+        "Live compiled brushwork payload must hydrate concrete book.look knobs without legacy preset! got: {live_look:?}"
     );
 }
 
@@ -3853,7 +3859,10 @@ mod brushwork_peel_living_actors {
             .unwrap_or_else(|| panic!("lowered .pc book must contain actor `{id}`"));
         let lowered_swing = ent
             .unknown
-            .get("swing")
+            .get("forms")
+            .and_then(|f| f.get("main"))
+            .and_then(|m| m.get("swing"))
+            .or_else(|| ent.unknown.get("swing"))
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_else(|| panic!("lowered `{id}` must carry Bone swing data"));

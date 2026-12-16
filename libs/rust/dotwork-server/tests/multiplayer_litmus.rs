@@ -1097,6 +1097,7 @@ async fn l9_loop_breaker_forged_revision_cross_origin_ws_and_safe_avatars() {
     let svg_resp = http
         .post(format!("http://{host}/api/dotwork/avatars"))
         .header("Authorization", "Bearer launch-secret-99")
+        .header("Content-Type", "image/png")
         .body("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
         .send()
         .await
@@ -1111,6 +1112,7 @@ async fn l9_loop_breaker_forged_revision_cross_origin_ws_and_safe_avatars() {
     let ok_resp = http
         .post(format!("http://{host}/api/dotwork/avatars"))
         .header("Authorization", "Bearer launch-secret-99")
+        .header("Content-Type", "image/png")
         .body(png_bytes)
         .send()
         .await
@@ -2001,7 +2003,7 @@ async fn l15_feature_flags_blob_attachments_prompt_first_wins_gallery_reactions_
         .send()
         .await
         .unwrap();
-    assert_eq!(svg_resp.status(), 400, "SVG XSS upload must be rejected with 400");
+    assert_eq!(svg_resp.status(), 415, "SVG XSS upload must be rejected at Content-Type gate with 415");
 
     let html_resp = http
         .post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/blobs?name=evil.html"))
@@ -2011,7 +2013,7 @@ async fn l15_feature_flags_blob_attachments_prompt_first_wins_gallery_reactions_
         .send()
         .await
         .unwrap();
-    assert_eq!(html_resp.status(), 400, "HTML XSS upload must be rejected with 400");
+    assert_eq!(html_resp.status(), 415, "HTML XSS upload must be rejected at Content-Type gate with 415");
 
     let png_upload: Value = http
         .post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/blobs?name=sketch.png"))

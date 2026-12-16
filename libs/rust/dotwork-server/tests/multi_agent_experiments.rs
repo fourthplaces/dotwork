@@ -980,6 +980,7 @@ async fn exp6_live_session_store_and_http_routes_end_to_end() {
     // 7. Standard `/history/undo` reverts the landed commit in 1× Undo back to exact `main_sha_before`!
     let r_undo: Value = client
         .post(format!("{base}/history/undo"))
+        .json(&json!({}))
         .send()
         .await
         .unwrap()

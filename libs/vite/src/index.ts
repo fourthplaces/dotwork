@@ -228,16 +228,27 @@ interface StatelessPcCompileResult {
 }
 
 function resolveDotworkCliBinary(rootDir: string, options: DotworkViteOptions): string {
-  const candidates: string[] = [];
-  if (options.cliBinaryPath) candidates.push(options.cliBinaryPath);
-  if (process.env.DOTWORK_CLI_BIN) candidates.push(process.env.DOTWORK_CLI_BIN);
+  const explicit: string[] = [];
+  if (options.cliBinaryPath) explicit.push(options.cliBinaryPath);
+  if (process.env.DOTWORK_CLI_BIN) explicit.push(process.env.DOTWORK_CLI_BIN);
   if (options.binaryPath) {
-    candidates.push(path.join(path.dirname(options.binaryPath), 'dotwork'));
+    explicit.push(path.join(path.dirname(options.binaryPath), 'dotwork'));
   }
+  for (const cand of explicit) {
+    if (cand && fs.existsSync(cand)) return cand;
+  }
+
+  // Pick the newest of release vs debug so local dev rebuilds always take effect immediately.
+  const localBuilt: string[] = [];
   let dir = path.resolve(rootDir);
   for (let i = 0; i < 8; i += 1) {
-    candidates.push(path.join(dir, 'libs', 'rust', 'target', 'release', 'dotwork'));
-    candidates.push(path.join(dir, 'libs', 'rust', 'target', 'debug', 'dotwork'));
+    for (const rel of [
+      path.join('libs', 'rust', 'target', 'release', 'dotwork'),
+      path.join('libs', 'rust', 'target', 'debug', 'dotwork'),
+    ]) {
+      const full = path.join(dir, rel);
+      if (fs.existsSync(full)) localBuilt.push(full);
+    }
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
@@ -245,14 +256,24 @@ function resolveDotworkCliBinary(rootDir: string, options: DotworkViteOptions): 
   const moduleDir = path.dirname(new URL(import.meta.url).pathname);
   let modWalk = path.resolve(moduleDir);
   for (let i = 0; i < 6; i += 1) {
-    candidates.push(path.join(modWalk, 'libs', 'rust', 'target', 'release', 'dotwork'));
-    candidates.push(path.join(modWalk, 'libs', 'rust', 'target', 'debug', 'dotwork'));
+    for (const rel of [
+      path.join('libs', 'rust', 'target', 'release', 'dotwork'),
+      path.join('libs', 'rust', 'target', 'debug', 'dotwork'),
+    ]) {
+      const full = path.join(modWalk, rel);
+      if (fs.existsSync(full)) localBuilt.push(full);
+    }
     const parent = path.dirname(modWalk);
     if (parent === modWalk) break;
     modWalk = parent;
   }
-  for (const cand of candidates) {
-    if (cand && fs.existsSync(cand)) return cand;
+  if (localBuilt.length > 0) {
+    localBuilt.sort((a, b) => {
+      const ma = fs.statSync(a).mtimeMs;
+      const mb = fs.statSync(b).mtimeMs;
+      return mb - ma;
+    });
+    return localBuilt[0]!;
   }
   return 'dotwork';
 }

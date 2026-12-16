@@ -167,7 +167,12 @@ impl SessionStore {
         };
 
         if let Some(behavior_js) = self.bundle_session_behavior_js(session_id)? {
-            final_packed.behavior_js = Some(behavior_js);
+            final_packed.add_script(
+                dotwork_runtime::schema::ScriptRole::Behavior,
+                dotwork_compiler::export::container::BEHAVIOR_ENTRY,
+                behavior_js,
+                None,
+            );
         }
 
         let bytes = final_packed

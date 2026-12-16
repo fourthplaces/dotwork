@@ -1166,6 +1166,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-env"
+version = "0.1.0"
+dependencies = [
+ "paperclip",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "dotwork-mcp-schema"
 version = "0.1.0"
 dependencies = [
@@ -1215,6 +1225,7 @@ dependencies = [
  "collab-guard",
  "dotwork-brushwork",
  "dotwork-compiler",
+ "dotwork-env",
  "dotwork-mcp-schema",
  "dotwork-paperclip",
  "dotwork-player-ffi",

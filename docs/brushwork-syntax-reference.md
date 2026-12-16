@@ -52,7 +52,7 @@ Strict elements reject args not listed below. Non-strict elements also accept ot
 
 | Tag | Args |
 |---|---|
-| `Book` | `name`, `title`, `change`, `transparent` |
+| `Book` | `name`, `title`, `change`, `transparent`, `look` |
 | `Backplate` | `id`, `label`, `role`, `image`, `imageUrl`, `painting`, `color`, `depth`, `size`, `parallax`, `parallaxDuration`, `drift`, `sway`, `pulse`, `wrap`, `opacity`, `visible` |
 | `Scene` | `name`, `bg`, `ambient`, `wind`, `look`, `paper`, `duration`, `change`, `wide`, `after`, `brush` |
 | `Entity` | `kind`, `dots`, `painting`, `source`, `label` |
