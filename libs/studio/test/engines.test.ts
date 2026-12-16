@@ -68,7 +68,7 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
       loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
     });
 
-    machine.dispatch({ type: 'ui/appOpened', projectId: 'yang-yin', projects: [PROJ] });
+    machine.actions.appOpened({ projectId: 'yang-yin', projects: [PROJ] });
     // Wait a microtask for async loadBook to resolve
     await new Promise((r) => setTimeout(r, 10));
 
@@ -93,9 +93,7 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     assert.deepEqual(machine.getState().stage.rects.sun, ENTITIES[0].normRect);
 
     // Applying an AI designer patch re-projects Book and sends updated setDocument
-    machine.dispatch({
-      type: 'designer/patchProposed',
-      callId: 'c1',
+    machine.actions.proposePatch({
       projectId: 'yang-yin',
       patch: {
         ops: [{ op: 'update_hold', entityId: 'sun', hold: { at: [0.1, -0.1], size: 0.45 } }],
@@ -107,7 +105,7 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     assert.equal((setDocCmds2[1].document as BookDocument).scenes[0].holds?.sun?.size, 0.45);
 
     // Toggling play sends setPlaying command cleanly
-    machine.dispatch({ type: 'ui/playToggled' });
+    machine.contexts.stage.in.playToggled();
     assert.equal(fakeHost.commands.at(-1)?.kind, 'setPlaying');
     machine.dispose();
   });
@@ -129,7 +127,7 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
       },
     });
 
-    machine.dispatch({ type: 'ui/appOpened', projectId: 'yang-yin', projects: [PROJ] });
+    machine.actions.appOpened({ projectId: 'yang-yin', projects: [PROJ] });
     await new Promise((r) => setTimeout(r, 15));
     fakeHost.emit({
       kind: 'documentLoaded',
@@ -140,9 +138,8 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
       instanceCount: 10000,
     });
 
-    machine.dispatch({ type: 'ui/entitySelected', entityId: 'sun' });
-    machine.dispatch({
-      type: 'ui/messageSubmitted',
+    machine.actions.selectEntity('sun');
+    machine.actions.submitMessage({
       projectId: 'yang-yin',
       text: 'make this smaller please',
       isRule: false,
@@ -184,18 +181,16 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
       },
     });
 
-    machine.dispatch({ type: 'ui/appOpened', projectId: 'yang-yin', projects: [PROJ] });
+    machine.actions.appOpened({ projectId: 'yang-yin', projects: [PROJ] });
     await new Promise((r) => setTimeout(r, 15));
 
     // Attach a live external agent collaborator
-    machine.dispatch({
-      type: 'session/collaboratorsUpdated',
+    machine.contexts.session.in.collaboratorsUpdated({
       collaborators: [{ id: 'mcp:claude', kind: 'agent', name: 'Claude' }],
     });
 
     // In default 'auto' mode with live external agent, built-in designer stays passive
-    machine.dispatch({
-      type: 'ui/messageSubmitted',
+    machine.actions.submitMessage({
       projectId: 'yang-yin',
       text: 'tighten spacing',
       isRule: false,
@@ -207,9 +202,8 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     assert.equal(seenTurns.length, 0);
 
     // Explicit 'built-in' mode runs built-in fast designer even while Claude is connected
-    machine.dispatch({ type: 'ui/responderModeSelected', mode: 'built-in' });
-    machine.dispatch({
-      type: 'ui/messageSubmitted',
+    machine.contexts.designer.in.responderModeChanged({ mode: 'built-in' });
+    machine.actions.submitMessage({
       projectId: 'yang-yin',
       text: 'warm up the palette',
       isRule: false,
@@ -221,10 +215,9 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     assert.deepEqual(seenTurns, ['warm up the palette']);
 
     // Explicit 'room-only' mode stays passive even with zero external agents
-    machine.dispatch({ type: 'session/collaboratorsUpdated', collaborators: [] });
-    machine.dispatch({ type: 'ui/responderModeSelected', mode: 'room-only' });
-    machine.dispatch({
-      type: 'ui/messageSubmitted',
+    machine.contexts.session.in.collaboratorsUpdated({ collaborators: [] });
+    machine.contexts.designer.in.responderModeChanged({ mode: 'room-only' });
+    machine.actions.submitMessage({
       projectId: 'yang-yin',
       text: 'note for design review tomorrow',
       isRule: false,

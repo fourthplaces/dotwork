@@ -28,7 +28,7 @@ import type {
   PcRefactorResult,
   StudioRecentEdit,
 } from '../session/types.ts';
-import { useDotwork, useSend } from '../app/hooks.ts';
+import { useDotwork, useStudio } from '../app/hooks.ts';
 import type { DotworkState } from '../app/state.ts';
 import { LeftPanel } from './LeftPanel.tsx';
 import { QuickFindHost } from './QuickFindHost.tsx';
@@ -38,7 +38,7 @@ import { Stage, StageBottomBar } from './Stage.tsx';
 import { Modals } from './Modals.tsx';
 
 function HomeLibraryHost() {
-  const send = useSend();
+  const studio = useStudio();
   const projects = useDotwork((s) => s.workspace.projects);
   const thumbnails = useDotwork((s) => s.workspace.thumbnails);
   return (
@@ -60,9 +60,9 @@ function HomeLibraryHost() {
       })}
       workspace={[]}
       workspaceOpening={null}
-      onOpenProject={(projectId) => send({ type: 'ui/projectOpened', projectId })}
+      onOpenProject={(projectId) => studio.actions.openProject(projectId)}
       onOpenWorkspaceCard={() => {}}
-      onNewProject={() => send({ type: 'ui/modalOpened', modal: 'newProject' })}
+      onNewProject={() => studio.contexts.studioShell.in.modalOpened({ modal: 'newProject' })}
     />
   );
 }
@@ -72,7 +72,7 @@ function HistoryTopBannerHost(props: {
   availableRefs: string[];
   activePcPagePath?: string | null;
 }) {
-  const send = useSend();
+  const studio = useStudio();
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const pcTree = useDotwork((s) => s.session.pcTree);
@@ -111,7 +111,7 @@ function HistoryTopBannerHost(props: {
       liveUpdatesBehind={props.historyReel.state.liveUpdatesBehind}
       onRefreshLive={() => void props.historyReel.actions.refreshLiveBeats()}
       placingComment={placingComment}
-      onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
+      onToggleCommentMode={() => studio.actions.toggleCommentMode()}
       onExit={() => void props.historyReel.actions.exitHistoryMode()}
     />
   );
@@ -169,7 +169,7 @@ export function App(props: {
   historyReel?: UseHistoryReelResult;
   onCancelSwarmWorker?: (runId: string, workerId: string) => void;
 }) {
-  const send = useSend();
+  const studio = useStudio();
   const screen = useDotwork((s) => s.workspace.screen);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const isFileDragging = useDotwork((s) => s.workspace.isFileDragging);
@@ -341,7 +341,9 @@ export function App(props: {
                 pcSearchSymbols={props.pcSearchSymbols}
                 onSelectPcPage={props.onSelectPcPage}
                 onCreatePcPage={props.onCreatePcPage}
-                onOpenQuickFind={() => send({ type: 'ui/quickFindOpened' })}
+                onOpenQuickFind={() =>
+                  studio.contexts.studioShell.in.quickFindOpened({ initialQuery: '' })
+                }
               />
             )
           }

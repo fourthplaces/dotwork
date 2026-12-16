@@ -1,8 +1,8 @@
 import type { DropSource, DropTarget, RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
 import type { SaveColorTokenRequest, SaveColorTokenResult } from '@dotwork/ui';
-import type { DotworkEvent } from '../app/events.ts';
 import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
+import type { StudioRuntime } from '../studio/studioRuntime.ts';
 import type { PendingCanvasFit } from '../domains/canvas/state.ts';
 import { pruneNestedTransformRoots } from '../domains/stage/propResolution.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
@@ -103,7 +103,7 @@ export function resolveEditableBatchPcTargets(
 export interface PcActionsDeps {
   sessionClient: DotworkSessionClient | null;
   getState: () => DotworkState;
-  dispatch: (event: DotworkEvent) => void;
+  studio: StudioRuntime;
   getProject: () => ProjectSummary;
   getHost: () => StageHost | null;
   getActiveEngineId: () => string | null | undefined;
@@ -166,7 +166,7 @@ export function createPcActions(deps: PcActionsDeps) {
       .then((snap) => {
         deps.syncSnapshot(snap);
         if (snap.idRemap) {
-          deps.dispatch({ type: 'ui/scopeRemapped', idRemap: snap.idRemap });
+          deps.studio.actions.remapScope(snap.idRemap);
         }
         deps.recordRecentEdit({ kind: 'dial', target: label ?? ops[ops.length - 1]!.op });
         const postSt = deps.getState();
@@ -224,14 +224,13 @@ export function createPcActions(deps: PcActionsDeps) {
             : Promise.resolve(null),
         ]).then(([iface, inspected, inspectedMixin]) => {
           if (iface) {
-            deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+            deps.studio.contexts.stage.in.pcInterfaceSynced({ pcInterface: iface });
           }
           if (inspected) {
-            deps.dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: inspected });
+            deps.studio.contexts.stage.in.pcInspectedSynced({ pcInspectedNode: inspected });
           }
           if (inspectedMixin) {
-            deps.dispatch({
-              type: 'stage/pcStyleMixinInspectedSynced',
+            deps.studio.contexts.stage.in.pcStyleMixinInspectedSynced({
               pcInspectedStyleMixin: inspectedMixin,
             });
           }
@@ -252,7 +251,7 @@ export function createPcActions(deps: PcActionsDeps) {
             if (curSel !== null && curSel !== selectionBefore && curSel !== remappedBefore) {
               return;
             }
-            deps.dispatch({ type: 'ui/entitySelected', entityId: node.virtId, mode: 'replace' });
+            deps.studio.actions.selectEntity(node.virtId, { mode: 'replace' });
           });
         }
       })
@@ -266,7 +265,7 @@ export function createPcActions(deps: PcActionsDeps) {
     if (target.acceptance.status !== 'accepted') return;
     const { sessionClient } = deps;
     if (!sessionClient) {
-      deps.dispatch({ type: 'ui/pcComponentInserted', componentName: source.name });
+      deps.studio.actions.insertPcComponent(source.name);
       return;
     }
     const st = deps.getState();
@@ -324,18 +323,18 @@ export function createPcActions(deps: PcActionsDeps) {
         if (!res) return;
         deps.syncSnapshot(res.snapshot);
         if (res.idRemap) {
-          deps.dispatch({ type: 'ui/scopeRemapped', idRemap: res.idRemap });
+          deps.studio.actions.remapScope(res.idRemap);
         }
         const curSel = deps.getState().selection.entityId;
         if (curSel && res.idRemap[curSel]) {
-          deps.dispatch({ type: 'ui/entitySelected', entityId: res.idRemap[curSel] });
+          deps.studio.actions.selectEntity(res.idRemap[curSel]!);
         }
         deps.recordRecentEdit({ kind: 'dial', target: `Override ${slotName}` });
         void sessionClient
           .getPcInterface(pcPath)
           .then((iface) => {
             if (iface) {
-              deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+              deps.studio.contexts.stage.in.pcInterfaceSynced({ pcInterface: iface });
             }
           })
           .catch(() => {});
@@ -380,7 +379,7 @@ export function createPcActions(deps: PcActionsDeps) {
     const runtimeId = findRuntimeIdForPcNode(st.session.pcTree, selId) ?? selId;
     const box = st.stage.rects[runtimeId] ?? st.stage.rects[selId];
     if (!box) return false;
-    deps.dispatch({ type: 'ui/canvasCenterBox', box, fitZoom: false });
+    deps.studio.actions.centerBox(box, false);
     return true;
   };
 
@@ -397,7 +396,7 @@ export function createPcActions(deps: PcActionsDeps) {
       const res = snap.refactorResult ?? { ok: true, dryRun: options.dryRun };
       if (!options.dryRun) {
         deps.syncSnapshot(snap);
-        deps.dispatch({ type: 'session/pcPagesRefreshRequested' });
+        deps.studio.contexts.session.in.pcPagesRefreshRequested();
         const st = deps.getState();
         const pcPath =
           st.session.pcTree?.entry ??
@@ -410,7 +409,7 @@ export function createPcActions(deps: PcActionsDeps) {
             .getPcInterface(pcPath)
             .then((iface) => {
               if (iface) {
-                deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+                deps.studio.contexts.stage.in.pcInterfaceSynced({ pcInterface: iface });
               }
             })
             .catch((err) => console.warn('[dotwork] post-refactor getPcInterface failed:', err));
@@ -444,7 +443,7 @@ export function createPcActions(deps: PcActionsDeps) {
     const label =
       targets.length === 1 ? `Delete ${targets[0]!.label}` : `Delete ${targets.length} items`;
     handlePcLayerMutate(ops, label);
-    deps.dispatch({ type: 'ui/entitySelected', entityId: null });
+    deps.studio.actions.selectEntity(null);
     return true;
   };
 
@@ -480,14 +479,14 @@ export function createPcActions(deps: PcActionsDeps) {
     if (!sessionClient) return;
     const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');
     if (!opts?.preserveFollow && deps.getState().session.followingPeerId) {
-      deps.dispatch({ type: 'session/followPeerToggled', peerId: null });
+      deps.studio.actions.toggleFollowPeer(null);
     }
-    deps.dispatch({ type: 'session/activePcPathChanged', path: clean });
-    deps.dispatch({ type: 'ui/entitySelected', entityId: focusNodeId ?? null });
+    deps.studio.actions.setActivePcPath(clean);
+    deps.studio.actions.selectEntity(focusNodeId ?? null);
     // Placements must never persist into the previously selected `.pc`: drop its Brushwork
     // route (and transient previews) now; it is re-established once this page compiles.
     if (deps.getState().stage.holdTransformRoute) {
-      deps.dispatch({ type: 'stage/holdTransformRouteSynced', route: null });
+      deps.studio.contexts.stage.in.holdTransformRouteSynced({ route: null });
     }
 
     const st = deps.getState();
@@ -509,7 +508,7 @@ export function createPcActions(deps: PcActionsDeps) {
       targetEntry.target !== currentTarget &&
       deps.onSelectEngine
     ) {
-      deps.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
+      deps.studio.actions.requestAutoFit({ kind: 'all' });
       deps.onSelectEngine(targetEntry.target);
       return;
     }
@@ -523,7 +522,7 @@ export function createPcActions(deps: PcActionsDeps) {
           let targetFrameId: string | null = null;
           let pendingTarget: PendingCanvasFit = { kind: 'all' };
           if (focusNodeId) {
-            deps.dispatch({ type: 'ui/entitySelected', entityId: focusNodeId });
+            deps.studio.actions.selectEntity(focusNodeId);
             pendingTarget = { kind: 'target', targetId: focusNodeId, fitZoom: false };
           } else if (focusComponent) {
             const payloadObj = compiled.payload as { components?: Array<{ name: string }> };
@@ -532,7 +531,7 @@ export function createPcActions(deps: PcActionsDeps) {
             );
             if (compIdx >= 0) {
               targetFrameId = `frame:${compIdx}`;
-              deps.dispatch({ type: 'ui/entitySelected', entityId: targetFrameId });
+              deps.studio.actions.selectEntity(targetFrameId);
               pendingTarget = { kind: 'target', targetId: targetFrameId, fitZoom: true };
             } else {
               const compNode = deps
@@ -541,11 +540,11 @@ export function createPcActions(deps: PcActionsDeps) {
                   (n) => n.kind === 'component' && n.label === focusComponent,
                 );
               if (compNode) {
-                deps.dispatch({ type: 'ui/entitySelected', entityId: compNode.virtId });
+                deps.studio.actions.selectEntity(compNode.virtId);
               }
             }
           }
-          deps.dispatch({ type: 'ui/canvasAutoFitRequested', target: pendingTarget });
+          deps.studio.actions.requestAutoFit(pendingTarget);
           const cur = deps.getState();
           const currentPlugin = currentTarget ? deps.getEnginePlugin?.(currentTarget) : undefined;
           hydrator.apply({
@@ -555,7 +554,7 @@ export function createPcActions(deps: PcActionsDeps) {
             plugin: currentPlugin,
             host: deps.getHost(),
             state: cur,
-            dispatch: deps.dispatch,
+            studio: deps.studio,
             attachPcPathToPayload: true,
             syncHoldTransformRoute: true,
           });
@@ -587,7 +586,7 @@ export function createPcActions(deps: PcActionsDeps) {
       .writePcFile(clean, starter)
       .then((ok) => {
         if (!ok) return;
-        deps.dispatch({ type: 'session/pcPagesRefreshRequested' });
+        deps.studio.contexts.session.in.pcPagesRefreshRequested();
         handleSelectPcPage(clean);
       })
       .catch(() => {});
@@ -640,16 +639,14 @@ export function createPcActions(deps: PcActionsDeps) {
     if (activePcPath) {
       const refreshedIface = await sessionClient.getPcInterface(activePcPath).catch(() => null);
       if (refreshedIface) {
-        deps.dispatch({
-          type: 'stage/pcInterfaceSynced',
+        deps.studio.contexts.stage.in.pcInterfaceSynced({
           pcInterface: refreshedIface,
         });
       }
     }
 
     if (req.controlId.startsWith('pc.') || req.controlId.startsWith('schemaArg.')) {
-      deps.dispatch({
-        type: 'ui/inspectorControlChanged',
+      deps.studio.actions.changeInspectorControl({
         targetId: req.targetId,
         controlId: req.controlId,
         value: plan.varRef,

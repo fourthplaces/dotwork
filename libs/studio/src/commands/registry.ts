@@ -6,7 +6,7 @@
 // - Extensible host / plugin commands via `registry.register(...)`
 
 import type { DotworkState } from '../app/state.ts';
-import type { DotworkEvent } from '../app/events.ts';
+import type { StudioRuntime } from '../studio/studioRuntime.ts';
 import {
   formatShortcutLabelCore,
   transitionKeymapCore,
@@ -33,7 +33,8 @@ export type CommandWhen =
 
 export type StudioCommandContext = {
   state: DotworkState;
-  dispatch: (event: DotworkEvent) => void;
+  studio: StudioRuntime;
+  handleHistoryEscape?: () => boolean;
   createComponentFromSelection?: () => boolean | void;
   centerSelectedInCanvas?: () => boolean | void;
   deleteSelectedPcNode?: () => boolean | void;
@@ -189,8 +190,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+=',
       aliases: ['Mod++', '+', '='],
       when: 'canvas',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/canvasZoomStepped', direction: 'in' });
+      run: ({ studio }) => {
+        studio.actions.stepZoom('in');
         return true;
       },
     },
@@ -201,8 +202,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+-',
       aliases: ['-'],
       when: 'canvas',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/canvasZoomStepped', direction: 'out' });
+      run: ({ studio }) => {
+        studio.actions.stepZoom('out');
         return true;
       },
     },
@@ -213,8 +214,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+0',
       aliases: ['Shift+0'],
       when: 'canvas',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/canvasZoomReset' });
+      run: ({ studio }) => {
+        studio.actions.resetZoom();
         return true;
       },
     },
@@ -224,9 +225,9 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+[',
       when: 'workspace',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (state.workspace.previewMode) return false;
-        dispatch({ type: 'ui/panelToggled', side: 'left' });
+        studio.contexts.studioShell.in.panelToggled({ side: 'left' });
         return true;
       },
     },
@@ -236,9 +237,9 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+]',
       when: 'workspace',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (state.workspace.previewMode) return false;
-        dispatch({ type: 'ui/panelToggled', side: 'right' });
+        studio.contexts.studioShell.in.panelToggled({ side: 'right' });
         return true;
       },
     },
@@ -248,9 +249,9 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+\\',
       when: 'workspace',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (state.workspace.previewMode) return false;
-        dispatch({ type: 'ui/panelsAllToggled' });
+        studio.contexts.studioShell.in.panelsAllToggled();
         return true;
       },
     },
@@ -260,8 +261,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+P',
       when: 'workspace',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/previewToggled' });
+      run: ({ studio }) => {
+        studio.actions.togglePreview();
         return true;
       },
     },
@@ -272,9 +273,9 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: '?',
       aliases: ['Shift+?'],
       when: 'workspace',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (state.workspace.previewMode) return false;
-        dispatch({ type: 'ui/shortcutsToggled' });
+        studio.contexts.studioShell.in.shortcutsToggled();
         return true;
       },
     },
@@ -285,13 +286,13 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+ArrowLeft',
       when: 'workspace',
       whenLabel: 'Preview mode',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (!state.workspace.previewMode) return false;
         const scenes = listPreviewSceneIndices(state);
         if (scenes.length <= 1) return false;
         const idx = Math.max(0, scenes.indexOf(state.stage.sceneIndex));
         const prev = (idx - 1 + scenes.length) % scenes.length;
-        dispatch({ type: 'ui/sceneTapped', sceneIndex: scenes[prev]! });
+        studio.actions.tapScene(scenes[prev]!);
         return true;
       },
     },
@@ -302,13 +303,13 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+ArrowRight',
       when: 'workspace',
       whenLabel: 'Preview mode',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (!state.workspace.previewMode) return false;
         const scenes = listPreviewSceneIndices(state);
         if (scenes.length <= 1) return false;
         const idx = Math.max(0, scenes.indexOf(state.stage.sceneIndex));
         const next = (idx + 1) % scenes.length;
-        dispatch({ type: 'ui/sceneTapped', sceneIndex: scenes[next]! });
+        studio.actions.tapScene(scenes[next]!);
         return true;
       },
     },
@@ -318,9 +319,9 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'View',
       shortcut: 'Mod+,',
       when: 'workspace',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (state.workspace.previewMode) return false;
-        dispatch({ type: 'ui/quickFindToggled', initialQuery: 'AI Standards' });
+        studio.contexts.studioShell.in.quickFindToggled({ initialQuery: 'AI Standards' });
         return true;
       },
     },
@@ -332,16 +333,16 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'Edit',
       shortcut: 'Mod+Z',
       when: 'workspace',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         const docStrokes = filterDoodleStrokesForDoc(
           state.session.doodleStrokes,
           state.session.activePcPath,
         );
         if (state.session.doodleMode !== 'off' && docStrokes.length > 0) {
-          dispatch({ type: 'ui/doodleUndoRequested' });
+          studio.actions.undoDoodle();
           return true;
         }
-        dispatch({ type: 'ui/historyUndone' });
+        studio.actions.undo();
         return true;
       },
     },
@@ -352,8 +353,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+Shift+Z',
       aliases: ['Mod+Y'],
       when: 'workspace',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/historyRedone' });
+      run: ({ studio }) => {
+        studio.actions.redo();
         return true;
       },
     },
@@ -365,7 +366,7 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       aliases: ['Delete'],
       when: 'selection.entity',
       whenLabel: 'Layer selected',
-      run: ({ state, dispatch, deleteSelectedPcNode }) => {
+      run: ({ state, studio, deleteSelectedPcNode }) => {
         const ids =
           state.selection.entityIds.length > 0
             ? state.selection.entityIds
@@ -375,7 +376,7 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
         if (ids.length === 0) return false;
         if (deleteSelectedPcNode?.() === true) return true;
         for (const id of ids) {
-          dispatch({ type: 'ui/entityDeleted', entityId: id });
+          studio.actions.deleteEntity(id);
         }
         return true;
       },
@@ -400,8 +401,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'Selection & Layers',
       shortcut: 'Mod+A',
       when: 'canvas',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/selectAllRequested' });
+      run: ({ studio }) => {
+        studio.actions.selectAll();
         return true;
       },
     },
@@ -413,13 +414,13 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       when: 'selection.entity',
       whenLabel: 'Layer selected',
       hold: true,
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (!state.selection.entityId) return false;
-        dispatch({ type: 'ui/entityIsolateStarted' });
+        studio.contexts.selection.in.entityIsolateStarted();
         return true;
       },
-      release: ({ dispatch }) => {
-        dispatch({ type: 'ui/entityIsolateEnded' });
+      release: ({ studio }) => {
+        studio.contexts.selection.in.entityIsolateEnded();
       },
     },
     {
@@ -429,9 +430,9 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Shift+H',
       when: 'selection.entity',
       whenLabel: 'Layer selected',
-      run: ({ state, dispatch }) => {
+      run: ({ state, studio }) => {
         if (!state.selection.entityId) return false;
-        dispatch({ type: 'ui/entityVisibilityToggled', entityId: state.selection.entityId });
+        studio.actions.toggleEntityVisibility(state.selection.entityId);
         return true;
       },
     },
@@ -453,8 +454,9 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'Selection & Layers',
       shortcut: 'Escape',
       when: 'workspace',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/escapePressed' });
+      run: ({ studio, handleHistoryEscape }) => {
+        if (handleHistoryEscape?.()) return true;
+        studio.actions.escapePressed();
         return true;
       },
     },
@@ -466,8 +468,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'Panels & Tools',
       shortcut: 'C',
       when: 'canvas',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/commentModeToggled' });
+      run: ({ studio }) => {
+        studio.actions.toggleCommentMode();
         return true;
       },
     },
@@ -487,8 +489,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+K',
       aliases: ['Mod+/'],
       when: 'workspace',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/quickFindToggled' });
+      run: ({ studio }) => {
+        studio.contexts.studioShell.in.quickFindToggled({ initialQuery: null });
         return true;
       },
     },
@@ -498,8 +500,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'Panels & Tools',
       shortcut: 'Mod+J',
       when: 'canvas',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/focusDirectPromptRequested' });
+      run: ({ studio }) => {
+        studio.contexts.studioShell.in.focusDirectPromptRequested();
         return true;
       },
     },
@@ -510,11 +512,13 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Alt+1',
       aliases: ['D'],
       when: 'canvas',
-      run: ({ state, dispatch }) => {
-        if (!state.workspace.rightPanelOpen) {
-          dispatch({ type: 'ui/panelToggled', side: 'right' });
-        }
-        dispatch({ type: 'ui/rightTabSelected', tab: 'design' });
+      run: ({ state, studio }) => {
+        studio.group.batch(() => {
+          if (!state.workspace.rightPanelOpen) {
+            studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+          }
+          studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+        });
         return true;
       },
     },
@@ -525,11 +529,13 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Alt+2',
       aliases: ['P'],
       when: 'canvas',
-      run: ({ state, dispatch }) => {
-        if (!state.workspace.rightPanelOpen) {
-          dispatch({ type: 'ui/panelToggled', side: 'right' });
-        }
-        dispatch({ type: 'ui/rightTabSelected', tab: 'properties' });
+      run: ({ state, studio }) => {
+        studio.group.batch(() => {
+          if (!state.workspace.rightPanelOpen) {
+            studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+          }
+          studio.contexts.studioShell.in.rightTabSelected({ tab: 'properties' });
+        });
         return true;
       },
     },
@@ -540,11 +546,13 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Alt+3',
       aliases: ['T'],
       when: 'canvas',
-      run: ({ state, dispatch }) => {
-        if (!state.workspace.rightPanelOpen) {
-          dispatch({ type: 'ui/panelToggled', side: 'right' });
-        }
-        dispatch({ type: 'ui/rightTabSelected', tab: 'chat' });
+      run: ({ state, studio }) => {
+        studio.group.batch(() => {
+          if (!state.workspace.rightPanelOpen) {
+            studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+          }
+          studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
+        });
         return true;
       },
     },
@@ -556,8 +564,8 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'Playback',
       shortcut: 'Space',
       when: 'canvas',
-      run: ({ dispatch }) => {
-        dispatch({ type: 'ui/playToggled' });
+      run: ({ studio }) => {
+        studio.contexts.stage.in.playToggled();
         return true;
       },
     },

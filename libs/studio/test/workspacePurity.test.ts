@@ -1,7 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
 import { DEFAULT_WORKSPACE_AI_STANDARDS } from '../src/domains/workspace/state.ts';
 import { createStudioCommandRegistry, isWhenContextActive } from '../src/commands/registry.ts';
 
@@ -66,7 +65,7 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
     const reg = createStudioCommandRegistry();
     const cmdK = reg.matchKeyEvent(fakeKeyEvent({ key: 'k', code: 'KeyK', metaKey: true }), m.getState(), false);
     assert.equal(cmdK?.id, 'panel.search_pages');
-    cmdK?.run({ state: m.getState(), dispatch: (e) => m.dispatch(e) });
+    cmdK?.run({ state: m.getState(), studio: m });
     assert.equal(m.getState().modals.quickFind, true);
     assert.equal(m.getState().modals.quickFindInitialQuery, '');
 
@@ -81,11 +80,11 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
       false,
     );
     assert.equal(cmdComma?.id, 'view.settings');
-    cmdComma?.run({ state: m.getState(), dispatch: (e) => m.dispatch(e) });
+    cmdComma?.run({ state: m.getState(), studio: m });
     assert.equal(m.getState().modals.quickFind, true);
     assert.equal(m.getState().modals.quickFindInitialQuery, 'AI Standards');
 
-    cmdComma?.run({ state: m.getState(), dispatch: (e) => m.dispatch(e) });
+    cmdComma?.run({ state: m.getState(), studio: m });
     assert.equal(m.getState().modals.quickFind, false);
     assert.equal(m.getState().modals.quickFindInitialQuery, '');
 
@@ -96,12 +95,11 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
       false,
     );
     assert.equal(cmdSlash?.id, 'panel.search_pages');
-    cmdSlash?.run({ state: m.getState(), dispatch: (e) => m.dispatch(e) });
+    cmdSlash?.run({ state: m.getState(), studio: m });
     assert.equal(m.getState().modals.quickFind, true);
 
     // Stack an active spatial beacon + QuickFind: Esc 1 closes QuickFind ONLY; Esc 2 clears beacon!
-    m.dispatch({
-      type: 'session/attentionBeaconSet',
+    m.contexts.session.in.attentionBeaconSet({
       beacon: {
         id: 'b-1',
         authorId: 'agent-1',
@@ -124,11 +122,11 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
     });
     assert.ok(m.getState().session.activeBeacon);
 
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().modals.quickFind, false);
     assert.ok(m.getState().session.activeBeacon, 'Escape 1 must not double-dismiss activeBeacon while closing QuickFind');
 
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().session.activeBeacon, null, 'Escape 2 dismisses activeBeacon cleanly');
   });
 
@@ -146,13 +144,13 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
       assert.equal(getAttr(), 'host-ext light compact');
 
       // Switching theme + activating self-host doc variant composes without clobbering.
-      m.dispatch({ type: 'ui/studioThemeSelected', theme: 'atelier' });
+      m.contexts.studioShell.in.themeSelected({ theme: 'atelier' });
       assert.equal(getAttr(), 'host-ext atelier compact');
 
-      m.dispatch({ type: 'ui/docVariantToggled', name: 'highContrast' });
+      m.contexts.stage.in.docVariantToggled({ name: 'highContrast', exclusivePeers: null });
       assert.equal(getAttr(), 'host-ext highContrast atelier compact');
 
-      m.dispatch({ type: 'ui/studioDensitySelected', density: 'default' });
+      m.contexts.studioShell.in.densitySelected({ density: 'default' });
       assert.equal(getAttr(), 'host-ext highContrast atelier');
 
       // Dispose strips self-host doc variants while preserving Studio theme/density + external token.
@@ -183,7 +181,7 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
       });
       const baselineWrites = writeCount;
       for (let i = 0; i < 20; i += 1) {
-        m.dispatch({ type: 'ui/entityHovered', entityId: i % 2 === 0 ? 'a' : 'b' });
+        m.contexts.selection.in.entityHovered({ entityId: i % 2 === 0 ? 'a' : 'b' });
       }
       assert.equal(writeCount, baselineWrites, '120Hz non-appearance events must not thrash documentElement');
       m.dispose();
@@ -240,7 +238,7 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
 
     // User edits standards BEFORE initial GET resolves: POST fires and invalidates the stale GET!
     const nextCfg = { ...DEFAULT_WORKSPACE_AI_STANDARDS, posture: 'strict' as const };
-    m.dispatch({ type: 'ui/aiStandardsChanged', standards: nextCfg });
+    m.contexts.studioShell.in.aiStandardsChanged({ standards: nextCfg });
     assert.equal(m.getState().workspace.aiStandards.config.posture, 'strict');
     assert.equal(m.getState().workspace.aiStandards.saving, true);
 
@@ -261,13 +259,13 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
     assert.equal(m.getState().workspace.aiStandards.tomlSnippet, '[paperclip.lint]\npreset = "strict"');
 
     // Opening QuickFind triggers a fresh GET refresh.
-    m.dispatch({ type: 'ui/quickFindOpened' });
+    m.contexts.studioShell.in.quickFindOpened({ initialQuery: '' });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(m.getState().workspace.aiStandards.config.opticalCraft, true);
     assert.equal(m.getState().workspace.aiStandards.tomlSnippet, '[paperclip.lint]\n# refreshed');
 
     // Clipboard copy fact routes cleanly through workspaceEngine.
-    m.dispatch({ type: 'ui/textCopied', text: '$brandAccent' });
+    m.contexts.studioShell.in.textCopied({ text: '$brandAccent' });
     assert.deepEqual(copied, ['$brandAccent']);
 
     m.dispose();
@@ -279,8 +277,7 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
       autoStartHostEffects: false,
       seed: { projects: [], openProjectId: 'test-proj' },
     });
-    m.dispatch({
-      type: 'stage/playtestSynced',
+    m.contexts.stage.in.playtestSynced({
       playtest: {
         scenes: [],
         activeSceneIndex: 0,
@@ -299,40 +296,41 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
       },
     });
 
-    // `?` command toggles modals.shortcuts purely via ui/shortcutsToggled; Escape unwinds it cleanly via designerCore.
+    // `?` command toggles modals.shortcuts purely via shortcutsToggled; Escape unwinds it cleanly via designerCore.
     assert.equal(m.getState().modals.shortcuts, false);
-    assert.equal(reg.execute('view.shortcuts', { state: m.getState(), dispatch: m.dispatch }), true);
+    assert.equal(reg.execute('view.shortcuts', { state: m.getState(), studio: m }), true);
     assert.equal(m.getState().modals.shortcuts, true);
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().modals.shortcuts, false);
 
-    // Mod+J increments workspace.directPromptFocusNonce purely via ui/focusDirectPromptRequested.
+    // Mod+J increments workspace.directPromptFocusNonce purely via focusDirectPromptRequested.
     assert.equal(m.getState().workspace.directPromptFocusNonce, 0);
-    assert.equal(reg.execute('ai.direct_selection', { state: m.getState(), dispatch: m.dispatch }), true);
+    assert.equal(reg.execute('ai.direct_selection', { state: m.getState(), studio: m }), true);
     assert.equal(m.getState().workspace.directPromptFocusNonce, 1);
 
     // Preview Mod+ArrowLeft / Mod+ArrowRight no-op outside preview mode and wrap cleanly inside preview mode.
     const tappedScenes: number[] = [];
-    const dispatchAndTrack = (ev: DotworkEvent) => {
-      if (ev.type === 'ui/sceneTapped') {
-        tappedScenes.push(ev.sceneIndex);
-        m.dispatch(ev);
-        const curPlaytest = m.getState().stage.playtest;
-        if (curPlaytest) {
-          m.dispatch({
-            type: 'stage/playtestSynced',
-            playtest: { ...curPlaytest, activeSceneIndex: ev.sceneIndex },
-          });
-        }
-        return;
-      }
-      m.dispatch(ev);
+    const trackedStudio = {
+      ...m,
+      actions: {
+        ...m.actions,
+        tapScene(sceneIndex: number) {
+          tappedScenes.push(sceneIndex);
+          m.actions.tapScene(sceneIndex);
+          const curPlaytest = m.getState().stage.playtest;
+          if (curPlaytest) {
+            m.contexts.stage.in.playtestSynced({
+              playtest: { ...curPlaytest, activeSceneIndex: sceneIndex },
+            });
+          }
+        },
+      },
     };
-    assert.equal(reg.execute('preview.next_canvas', { state: m.getState(), dispatch: dispatchAndTrack }), false);
-    m.dispatch({ type: 'ui/previewToggled', active: true });
-    assert.equal(reg.execute('preview.next_canvas', { state: m.getState(), dispatch: dispatchAndTrack }), true);
-    assert.equal(reg.execute('preview.prev_canvas', { state: m.getState(), dispatch: dispatchAndTrack }), true);
-    assert.equal(reg.execute('preview.prev_canvas', { state: m.getState(), dispatch: dispatchAndTrack }), true);
+    assert.equal(reg.execute('preview.next_canvas', { state: m.getState(), studio: trackedStudio }), false);
+    m.actions.togglePreview(true);
+    assert.equal(reg.execute('preview.next_canvas', { state: m.getState(), studio: trackedStudio }), true);
+    assert.equal(reg.execute('preview.prev_canvas', { state: m.getState(), studio: trackedStudio }), true);
+    assert.equal(reg.execute('preview.prev_canvas', { state: m.getState(), studio: trackedStudio }), true);
     assert.deepEqual(tappedScenes, [1, 0, 2]);
 
     m.dispose();

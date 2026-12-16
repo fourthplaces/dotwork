@@ -59,7 +59,6 @@ import {
   type StageHost,
 } from '@dotwork/stage-protocol';
 import { skinEnginePlugin } from '@dotwork/render-host';
-import type { DotworkEvent } from './app/events.ts';
 import { registerEnginePluginMeta } from './app/inspector.ts';
 import {
   buildEscapeContext,
@@ -167,8 +166,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const ctrl = createLiveCssOverlayController({
         showSafeModePill: false,
         onPickSource: (picked) => {
-          machineRef.current?.dispatch({
-            type: 'canvas/targetFocused',
+          machineRef.current?.actions.focusTarget({
             targetId: picked.component,
             select: true,
           });
@@ -210,8 +208,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const pendingEngineSnapshotRef = useRef<Map<string, unknown>>(new Map());
 
     const recordRecentEdit = useCallback((entry: Omit<StudioRecentEdit, 'at'>) => {
-      machineRef.current?.dispatch({
-        type: 'session/recentEditRecorded',
+      machineRef.current?.contexts.session.in.recentEditRecorded({
         entry: { ...entry, at: Date.now() },
       });
     }, []);
@@ -253,7 +250,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
       void editCommitRef.current?.endControlDrag(controlId, docGen);
       holdTransformCommitterRef.current?.flush();
-      machineRef.current?.dispatch({ type: 'stage/controlDragReleased', controlId });
+      machineRef.current?.contexts.stage.in.controlDragReleased({ controlId });
     }, []);
 
     const sessionClient = useMemo(
@@ -322,7 +319,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                         plugin,
                         host: expectedHost,
                         state: cur,
-                        dispatch: (ev) => m.dispatch(ev),
+                        studio: m,
                       });
                     })
                     .catch(() => {});
@@ -475,7 +472,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const syncSnapshotRef = useRef<((snap: StudioSessionSnapshot) => void) | null>(null);
     const channelClientRef = useRef<WorkspaceChannelClient | null>(null);
     const attentionHandleRef = useRef<StudioAttentionHandle | null>(null);
-    const machineDispatchRef = useRef<((ev: DotworkEvent) => void) | null>(null);
     const projectRef = useRef(project);
     projectRef.current = project;
 
@@ -505,7 +501,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         plugin,
         host: hostRef.current,
         state: st,
-        dispatch: (ev) => m.dispatch(ev),
+        studio: m,
       });
     }, [sessionClient, engineRegistry, payloadHydrator]);
     const reloadRoutedBookRef = useRef(reloadRoutedBook);
@@ -520,8 +516,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 syncSnapshotRef.current?.(snap);
                 notifySessionMutated(snap, 'turn');
                 await reloadRoutedBookRef.current();
-                machineRef.current?.dispatch({
-                  type: 'stage/holdTransformSettled',
+                machineRef.current?.contexts.stage.in.holdTransformSettled({
                   key: commit.key,
                   seq: commit.seq,
                 });
@@ -537,17 +532,17 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 if (targetId) {
                   hostRef.current?.authoring?.clearPreviewControl?.(undefined, targetId);
                 }
-                machineRef.current?.dispatch({
-                  type: 'stage/holdTransformSettled',
-                  key: commit.key,
-                  seq: commit.seq,
-                });
-                machineRef.current?.dispatch({
-                  type: 'store/noticeShown',
-                  kind: 'error',
-                  text: `Could not save ${targetId ?? 'entity'} placement: ${
-                    err instanceof Error ? err.message : String(err)
-                  }`,
+                machineRef.current?.group.batch(() => {
+                  machineRef.current?.contexts.stage.in.holdTransformSettled({
+                    key: commit.key,
+                    seq: commit.seq,
+                  });
+                  machineRef.current?.contexts.studioShell.in.noticeShown({
+                    kind: 'error',
+                    text: `Could not save ${targetId ?? 'entity'} placement: ${
+                      err instanceof Error ? err.message : String(err)
+                    }`,
+                  });
                 });
               },
             })
@@ -583,7 +578,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           projectRef,
           sessionIdRef,
           channelClientRef,
-          machineDispatchRef,
           syncSnapshotRef,
           reloadRoutedBookRef,
           localCursorRef,
@@ -614,7 +608,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     // Sync server session history & immutable sources into Studio machine.
     const syncSnapshotIntoMachine = useCallback(
       (snap: StudioSessionSnapshot) => {
-        machine.dispatch(buildStageSessionSyncEvent(snap, sessionClient?.endpoint ?? ''));
+        machine.contexts.stage.in.sessionSynced(
+          buildStageSessionSyncEvent(snap, sessionClient?.endpoint ?? ''),
+        );
       },
       [machine, sessionClient],
     );
@@ -640,13 +636,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         return;
       }
       const current = projectRef.current;
-      machine.dispatch({
-        type: 'ui/appOpened',
+      machine.actions.appOpened({
         projectId: current.id,
         projects: [current],
       });
       if (initialRightTabRef.current) {
-        machine.dispatch({ type: 'ui/rightTabSelected', tab: initialRightTabRef.current });
+        machine.contexts.studioShell.in.rightTabSelected({ tab: initialRightTabRef.current });
       }
       return () => {
         disposedMachineRef.current = machine;
@@ -664,51 +659,50 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     useEffect(() => {
       const s = machine.getState();
       if (project.pcPath && project.pcPath !== s.session.activePcPath) {
-        machine.dispatch({ type: 'session/activePcPathChanged', path: project.pcPath });
+        machine.actions.setActivePcPath(project.pcPath);
       }
       const targetTab =
         hideChat && initialRightTab === 'chat' ? 'design' : initialRightTab;
       if (targetTab && s.workspace.rightPanelTab !== targetTab) {
-        machine.dispatch({ type: 'ui/rightTabSelected', tab: targetTab });
+        machine.contexts.studioShell.in.rightTabSelected({ tab: targetTab });
       } else if (hideChat && s.workspace.rightPanelTab === 'chat') {
-        machine.dispatch({ type: 'ui/rightTabSelected', tab: 'design' });
+        machine.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
       }
       const wantLeft = layout === 'full';
       const wantRight = layout !== 'canvas';
       if (s.workspace.leftPanelOpen !== wantLeft) {
-        machine.dispatch({ type: 'ui/panelToggled', side: 'left' });
+        machine.contexts.studioShell.in.panelToggled({ side: 'left' });
       }
       if (s.workspace.rightPanelOpen !== wantRight) {
-        machine.dispatch({ type: 'ui/panelToggled', side: 'right' });
+        machine.contexts.studioShell.in.panelToggled({ side: 'right' });
       }
       if (activeTrigger) {
         if (
           s.stage.canvases.some((c) => c.id === activeTrigger) &&
           s.stage.activeCanvasId !== activeTrigger
         ) {
-          machine.dispatch({ type: 'ui/canvasSelected', canvasId: activeTrigger });
+          machine.actions.selectCanvas(activeTrigger);
         } else if (s.stage.playtest?.cues.some((c) => c.id === activeTrigger)) {
-          machine.dispatch({ type: 'ui/cueFired', cueId: activeTrigger });
+          machine.actions.fireCue(activeTrigger);
         }
       }
     }, [project.pcPath, initialRightTab, hideChat, layout, activeTrigger, machine]);
-
-    machineDispatchRef.current = machine.dispatch;
 
     const requestEngineAiFix = useCallback(
       (err: import('@dotwork/stage-protocol').EngineAiFixError) => {
         const curState = machine.getState();
         const activeProj = selectActiveProject(curState) ?? projectRef.current;
         const loc = err.file ? ` at ${err.file}${err.line ? `:${err.line}` : ''}` : '';
-        machine.dispatch({ type: 'ui/rightTabSelected', tab: 'chat' });
-        machine.dispatch({
-          type: 'ui/messageSubmitted',
-          projectId: activeProj.id,
-          entityId: null,
-          pinId: null,
-          text: `Fix custom engine error in ${err.moduleName}${loc} (${err.phase}): ${err.message}`,
-          isRule: false,
-          attachments: [],
+        machine.group.batch(() => {
+          machine.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
+          machine.actions.submitMessage({
+            projectId: activeProj.id,
+            entityId: null,
+            pinId: null,
+            text: `Fix custom engine error in ${err.moduleName}${loc} (${err.phase}): ${err.message}`,
+            isRule: false,
+            attachments: [],
+          });
         });
       },
       [machine],
@@ -723,7 +717,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
       },
       onSnapshotApplied: (snap) => syncSnapshotRef.current?.(snap),
-      onNotice: (kind, text) => machine.dispatch({ type: 'store/noticeShown', kind, text }),
+      onNotice: (kind, text) => machine.contexts.studioShell.in.noticeShown({ kind, text }),
       onElementScopeActivated: (target) => {
         // 1:1 Selection <-> History Invariant: if History resolved a deep-selected shadow child
         // (e.g. Cmd-clicked `instId/leafId` or `instId.leafId`) or bare text leaf to its owning
@@ -732,11 +726,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (target.rectKey && machine.getState().selection.entityId !== target.rectKey) {
           syncingScopeRectKeyRef.current = target.rectKey;
           try {
-            machine.dispatch({
-              type: 'ui/entitySelected',
-              entityId: target.rectKey,
-              mode: 'replace',
-            });
+            machine.actions.selectEntity(target.rectKey, { mode: 'replace' });
           } finally {
             syncingScopeRectKeyRef.current = null;
           }
@@ -794,7 +784,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const wsCleanup = attachStudioSessionWs({
         sessionClient,
         getState: () => machine.getState(),
-        dispatch: (ev) => machine.dispatch(ev),
+        studio: machine,
         getProject: () => projectRef.current,
         getHost: () => hostRef.current,
         setHost: (nextHost) => {
@@ -866,13 +856,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
 
     const handleComponentDragStart = useCallback((source: DropSource) => {
-      machineRef.current?.dispatch({ type: 'ui/dragSourceChanged', source });
+      machineRef.current?.contexts.studioShell.in.dragSourceChanged({ source });
       dragLockedRef.current = true;
       hostRef.current?.authoring?.setDragInflation?.(true);
     }, []);
 
     const handleComponentDragEnd = useCallback(() => {
-      machineRef.current?.dispatch({ type: 'ui/dragSourceChanged', source: null });
+      machineRef.current?.contexts.studioShell.in.dragSourceChanged({ source: null });
       dragLockedRef.current = false;
       hostRef.current?.authoring?.setDragInflation?.(false);
       flushBufferedHostCommands();
@@ -883,7 +873,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         createPcActions({
           sessionClient,
           getState: () => machine.getState(),
-          dispatch: (ev) => machine.dispatch(ev),
+          studio: machine,
           getProject: () => projectRef.current,
           getHost: () => hostRef.current,
           getActiveEngineId: () => activeEngineId,
@@ -894,7 +884,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           clearDragAndFlush: () => {
             dragLockedRef.current = false;
             hostRef.current?.authoring?.setDragInflation?.(false);
-            machineRef.current?.dispatch({ type: 'ui/dragSourceChanged', source: null });
+            machineRef.current?.contexts.studioShell.in.dragSourceChanged({ source: null });
             flushBufferedHostCommands();
           },
           payloadHydrator,
@@ -925,30 +915,31 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     handleSelectPcPageRef.current = handleSelectPcPage;
     handlePcLayerMutateRef.current = handlePcLayerMutate;
 
+    const handleHistoryEscape = useCallback((): boolean => {
+      const hr = historyReelRef.current;
+      const decision = decideEscapeCore(
+        buildEscapeContext(machine.getState(), {
+          historyActive: hr.isActiveRef.current,
+          historyPrepared: Boolean(hr.state.prepared || hr.state.preparing),
+        }),
+      );
+      if (decision.kind === 'dismissHistoryPrepared') {
+        hr.actions.dismissPrepared();
+        return true;
+      }
+      if (decision.kind === 'exitHistoryMode') {
+        void hr.actions.exitHistoryMode();
+        return true;
+      }
+      return false;
+    }, [machine]);
+
     // Bind context-aware Studio keymap (zoom, undo/redo, hold-to-isolate, comment tool, panels, shortcuts)
     useEffect(() => {
       return bindStudioKeymap(commandRegistry, () => ({
         state: machine.getState(),
-        dispatch: (ev) => {
-          if (ev.type === 'ui/escapePressed') {
-            const hr = historyReelRef.current;
-            const decision = decideEscapeCore(
-              buildEscapeContext(machine.getState(), {
-                historyActive: hr.isActiveRef.current,
-                historyPrepared: Boolean(hr.state.prepared || hr.state.preparing),
-              }),
-            );
-            if (decision.kind === 'dismissHistoryPrepared') {
-              hr.actions.dismissPrepared();
-              return;
-            }
-            if (decision.kind === 'exitHistoryMode') {
-              void hr.actions.exitHistoryMode();
-              return;
-            }
-          }
-          machine.dispatch(ev);
-        },
+        studio: machine,
+        handleHistoryEscape,
         createComponentFromSelection,
         centerSelectedInCanvas,
         deleteSelectedPcNode,
@@ -957,6 +948,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     }, [
       commandRegistry,
       machine,
+      handleHistoryEscape,
       createComponentFromSelection,
       centerSelectedInCanvas,
       deleteSelectedPcNode,
@@ -999,26 +991,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         executeCommand(commandId: string): boolean {
           return commandRegistry.execute(commandId, {
             state: machine.getState(),
-            dispatch: (ev) => {
-              if (ev.type === 'ui/escapePressed') {
-                const hr = historyReelRef.current;
-                const decision = decideEscapeCore(
-                  buildEscapeContext(machine.getState(), {
-                    historyActive: hr.isActiveRef.current,
-                    historyPrepared: Boolean(hr.state.prepared || hr.state.preparing),
-                  }),
-                );
-                if (decision.kind === 'dismissHistoryPrepared') {
-                  hr.actions.dismissPrepared();
-                  return;
-                }
-                if (decision.kind === 'exitHistoryMode') {
-                  void hr.actions.exitHistoryMode();
-                  return;
-                }
-              }
-              machine.dispatch(ev);
-            },
+            studio: machine,
+            handleHistoryEscape,
             createComponentFromSelection,
             centerSelectedInCanvas,
             deleteSelectedPcNode,
@@ -1031,7 +1005,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         followPrincipal(principalId: string | null): void {
           const wanted = principalId?.trim() || null;
           if (!wanted) {
-            machine.dispatch({ type: 'session/followPeerToggled', peerId: null });
+            machine.actions.toggleFollowPeer(null);
             return;
           }
           const st = machine.getState();
@@ -1046,8 +1020,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             );
           });
           if (hit) {
-            machine.dispatch({
-              type: 'session/followModeUpdated',
+            machine.contexts.session.in.followModeUpdated({
               mode: { kind: 'peer', peerId: hit.id, paused: false },
             });
           }
@@ -1059,6 +1032,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         createComponentFromSelection,
         deleteSelectedPcNode,
         duplicateSelectedPcNode,
+        handleHistoryEscape,
         isMacPlatform,
         machine,
         sessionClient,
@@ -1126,12 +1100,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 plugin: registeredPlugin,
                 host: created,
                 state: machine.getState(),
-                dispatch: (ev) => machine.dispatch(ev),
+                studio: machine,
                 sceneIndex: activeProject.sceneIndex ?? 0,
                 syncHoldTransformRoute: true,
               });
               if (targetCaps?.surfaceKind === 'dom') {
-                machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
+                machine.actions.requestAutoFit({ kind: 'all' });
               }
             })
             .catch(() => {});
@@ -1143,8 +1117,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           const r = measureTarget.getBoundingClientRect();
           const vp = viewportTarget.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) {
-            machine.dispatch({
-              type: 'ui/canvasResized',
+            machine.actions.resizeCanvas({
               size: { width: r.width, height: r.height },
               viewportWidth: vp.width > 0 ? vp.width : r.width,
             });
@@ -1170,7 +1143,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       (e: React.DragEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        machineRef.current?.dispatch({ type: 'ui/fileDragChanged', dragging: false });
+        machineRef.current?.contexts.studioShell.in.fileDragChanged({ dragging: false });
         const files = Array.from(e.dataTransfer.files);
         if (files.length === 0) return;
 
@@ -1225,7 +1198,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const handleCaptureFilmstrip = useCallback(() => {
       if (!hostRef.current) return;
-      machine.dispatch({ type: 'ui/filmstripCaptureStarted' });
+      machine.contexts.session.in.filmstripCaptureStarted();
     }, [machine]);
 
     const handleScrubFilmstripTime = useCallback((timeSecs: number) => {
@@ -1238,7 +1211,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     useEffect(() => {
       const ctrl = createStudioAttentionController({
         getState: () => machine.getState(),
-        dispatch: (ev) => machine.dispatch(ev),
+        studio: machine,
         getHost: () => hostRef.current,
         getMySessionId: () => channelClientRef.current?.currentSessionId ?? null,
         getMyPrincipalId: () => channelClientRef.current?.currentPrincipalId ?? null,
@@ -1464,12 +1437,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         onDragOver={(e) => {
           if (Array.from(e.dataTransfer.types).includes('Files')) {
             e.preventDefault();
-            machineRef.current?.dispatch({ type: 'ui/fileDragChanged', dragging: true });
+            machineRef.current?.contexts.studioShell.in.fileDragChanged({ dragging: true });
           }
         }}
         onDragLeave={(e) => {
           if (e.currentTarget === e.target) {
-            machineRef.current?.dispatch({ type: 'ui/fileDragChanged', dragging: false });
+            machineRef.current?.contexts.studioShell.in.fileDragChanged({ dragging: false });
           }
         }}
         onDrop={handleDrop}

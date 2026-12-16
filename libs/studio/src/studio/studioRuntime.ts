@@ -1,19 +1,30 @@
 // Canonical Studio runtime backed 100% by ONE Tinkertank `MachineGroup` + ONE `ContextBus`.
-// Zero `cow.ts`, zero `rootReducer`, zero legacy `createMachine`, zero duplicate contexts:
+// Zero `DotworkEvent`, zero `switch (event.type)`, zero `cow.ts`, zero `rootReducer`, zero legacy glue:
 // - Owns exactly ONE instance of each Studio `.machine` context (`studioShell`, `catalog`,
 //   `pipeline`, `designer`, `session`, `notes`, `stage`, `selection`, `canvas`).
+// - Callers invoke typed `contexts.<ctx>.in.<fact>(...)` directly for single-context inputs and
+//   `actions.<op>(...)` for atomic multi-context transactions (`group.batch`) & StageHost commands.
 // - `getState()` assembles a memoized `DotworkState` preserving exact `===` references on
 //   every untouched slice for 120Hz pan/zoom performance.
-// - `dispatch(event)` runs FIFO-queued inside `group.batch(...)` so multi-context updates
-//   commit atomically and React `useSyncExternalStore` subscribers notify once at quiescence.
 
 import {
   boxArea,
   boxIntersectsPoint,
   getScaledPoint,
   normalizedBoxToStage,
+  type BookDocument,
 } from '@dotwork/particle-host/protocol';
-import type { Box, NodeRef, PcEnvironmentContext, Point } from '@dotwork/stage-protocol';
+import type {
+  Box,
+  InspectorControlValue,
+  NodeRef,
+  PcEnvironmentContext,
+  PersistedBoardSnapshot,
+  Point,
+  RollMode,
+  SelectionGesturePhase,
+  TimelineEditCommand,
+} from '@dotwork/stage-protocol';
 import {
   buildEscapeContext,
   decideEscapeCore,
@@ -21,7 +32,6 @@ import {
   type CoreSelectionContext,
   type EscapeDecision,
 } from '../app/designerCore.ts';
-import type { DotworkEvent } from '../app/events.ts';
 import {
   selectActiveBranch,
   selectActiveProject,
@@ -36,6 +46,7 @@ import {
 } from '../domains/canvas/math.ts';
 import { createCatalogHostPort, type CatalogHostOptions } from '../domains/catalog/hostPort.ts';
 import { createDesignerHostPort, type DesignerHostOptions } from '../domains/designer/hostPort.ts';
+import type { AttachmentRef, NoteReply } from '../domains/notes/state.ts';
 import { createNotesHostPort, type NotesHostOptions } from '../domains/notes/hostPort.ts';
 import { createPipelineHostPort, type PipelineHostOptions } from '../domains/pipeline/hostPort.ts';
 import {
@@ -52,12 +63,13 @@ import {
   createStageHostPort,
   type StageHostBridgeOptions,
 } from '../domains/stage/stageHostBridge.ts';
+import type { DesignerPatch, ProjectOverrides } from '../domains/stage/state.ts';
 import {
   createStudioShellHostPort,
   readInitialDomAppearance,
   type StudioShellHostOptions,
 } from '../domains/store/hostPort.ts';
-import { DEFAULT_WORKSPACE_AI_STANDARDS } from '../domains/workspace/state.ts';
+import { DEFAULT_WORKSPACE_AI_STANDARDS, type ProjectSummary } from '../domains/workspace/state.ts';
 import { createCanvasContext } from '../machines/contexts/canvas.gen.ts';
 import { canvasPure } from '../machines/contexts/canvas.pure.ts';
 import { createCatalogContext } from '../machines/contexts/catalog.gen.ts';
@@ -83,6 +95,13 @@ import { stagePure } from '../machines/contexts/stage.pure.ts';
 import { createStudioShellContext } from '../machines/contexts/studioShell.gen.ts';
 import { studioShellIo } from '../machines/contexts/studioShell.io.ts';
 import { studioShellPure } from '../machines/contexts/studioShell.pure.ts';
+import type {
+  AiHostPatchProposal,
+  BoardCanvasItem,
+  PcEntryInfo,
+  RuntimePaintingMap,
+  SessionSynthesisProgress,
+} from '../machines/contexts/types.gen.ts';
 import {
   studioCanvasKernel,
   studioDesignerKernel,
@@ -96,6 +115,7 @@ import {
   createMachineGroup,
   realClock,
   type ClockPort,
+  type ContextBus,
   type MachineGroup,
 } from '../machines/runtime.ts';
 import { createHostBridgeObserver, type HostBridgeCallbacks } from '../session/hostBridge.ts';
@@ -105,11 +125,56 @@ import {
 } from '../session/pcLayerTree.ts';
 import { isDomSurfaceProject, resolveTargetSelectionBox } from '../session/peerSelection.ts';
 import { readThreadAnchorTarget } from '../session/roomAnchors.ts';
-import { filterDoodleStrokesForDoc, type PcLayerNode, type PcLayerTree } from '../session/types.ts';
+import {
+  filterDoodleStrokesForDoc,
+  type DoodleStrokeKind,
+  type PcLayerNode,
+  type PcLayerTree,
+  type PcProjectIndex,
+  type RoomMessage,
+  type RoomThread,
+  type ThreadAnchor,
+} from '../session/types.ts';
 
-export type StampedEvent<E extends { readonly type: string } = DotworkEvent> = E & {
-  readonly id: string;
-  readonly at: string;
+export type MarqueeActionRequest = {
+  readonly start: Point;
+  readonly current: Point;
+  readonly additive: boolean;
+  readonly deep: boolean;
+  readonly resolvedHits?: ReadonlyArray<{ readonly id: string; readonly ref?: NodeRef | null }>;
+};
+
+export type CanvasClickHitTarget = {
+  readonly entityId?: string | null;
+  readonly label?: string | null;
+  readonly ref?: NodeRef | null;
+  readonly box?: Box | null;
+};
+
+export type CanvasClickActionRequest = {
+  readonly point: Point;
+  readonly shiftKey?: boolean;
+  readonly hitTarget?: CanvasClickHitTarget | null;
+};
+
+export type InspectorControlChangeRequest = {
+  readonly controlId: string;
+  readonly value: InspectorControlValue;
+  readonly targetId: string | null;
+  readonly coalesceKey?: string;
+  readonly gesturePhase?: SelectionGesturePhase;
+};
+
+export type DoodleStrokeCommitRequest = {
+  readonly kind: DoodleStrokeKind;
+  readonly points: Array<[number, number]>;
+  readonly pointTimesMs?: number[];
+  readonly durationMs?: number;
+  readonly targetId?: string | null;
+  readonly targetLabel?: string | null;
+  readonly color?: string | null;
+  readonly width?: number | null;
+  readonly docPath?: string | null;
 };
 
 export interface StudioRuntimeOptions
@@ -138,20 +203,227 @@ export interface StudioRuntimeOptions
     } | null;
     readonly initialPcPath?: string | null;
   };
-  /** Optional initial subscriber attached from event #1. */
-  readonly listener?: (state: DotworkState, event: StampedEvent<DotworkEvent> | null) => void;
+  /** Optional initial subscriber attached from commit #1. */
+  readonly listener?: (state: DotworkState) => void;
   /** Enable automatic host/HTTP boot probes (AI standards, capabilities, session streams). Default: true when host deps provided. */
   readonly autoStartHostEffects?: boolean;
 }
 
+export interface StudioActions {
+  // Workspace & Lifecycle
+  readonly appOpened: (req: {
+    readonly projects: ProjectSummary[];
+    readonly projectId?: string | null;
+  }) => void;
+  readonly openProject: (projectId: string) => void;
+  readonly goHome: () => void;
+  readonly submitNewProject: (req: {
+    readonly title: string;
+    readonly imageDataUrl?: string | null;
+  }) => void;
+  readonly saveDoodle: (req: { readonly title: string; readonly dataUrl: string }) => void;
+  readonly togglePreview: (active?: boolean) => void;
+  readonly hydrateStore: (req: {
+    readonly customProjects: ProjectSummary[];
+    readonly overridesByProject: Record<string, ProjectOverrides>;
+    readonly renderBoardsByProject?: Record<string, PersistedBoardSnapshot> | null;
+  }) => void;
+  readonly escapePressed: () => void;
+
+  // Designer & Notes
+  readonly queueMessage: (req: {
+    readonly projectId: string;
+    readonly entityId: string | null;
+    readonly pinId: string | null;
+    readonly text: string;
+    readonly attachments?: AttachmentRef[];
+  }) => void;
+  readonly steerQueuedMessage: (req: {
+    readonly queueId: string;
+    readonly projectId: string;
+    readonly entityId: string | null;
+    readonly pinId: string | null;
+    readonly text: string;
+    readonly attachments?: AttachmentRef[];
+  }) => void;
+  readonly cancelTurn: () => void;
+  readonly flagRefinement: (req: {
+    readonly projectId: string;
+    readonly projectTitle: string;
+    readonly entityId: string | null;
+    readonly title: string;
+    readonly userRequest: string;
+    readonly whyBlocked: string;
+  }) => void;
+  readonly proposePatch: (req: {
+    readonly projectId: string;
+    readonly patch: DesignerPatch;
+    readonly paintings?: RuntimePaintingMap | null;
+  }) => void;
+  readonly finishTurn: (req: {
+    readonly callId: string;
+    readonly noteId: string;
+    readonly reply: NoteReply;
+  }) => void;
+  readonly failTurn: (req: { readonly callId: string; readonly said: string }) => void;
+  readonly submitPin: (req: {
+    readonly projectId: string;
+    readonly entityId: string | null;
+    readonly x: number;
+    readonly y: number;
+    readonly anchor?: ThreadAnchor | null;
+    readonly isRule: boolean;
+    readonly text: string;
+  }) => void;
+  readonly submitMessage: (req: {
+    readonly projectId: string;
+    readonly entityId: string | null;
+    readonly pinId: string | null;
+    readonly isRule: boolean;
+    readonly text: string;
+    readonly attachments?: AttachmentRef[];
+  }) => void;
+  readonly resolvePin: (threadId: string, resolved: boolean) => void;
+  readonly cancelPin: (threadId: string) => void;
+  readonly revertPin: (txId: string, txGroupId?: string | null) => void;
+  readonly syncRoom: (req: {
+    readonly projectId: string;
+    readonly threads: RoomThread[];
+    readonly messages: RoomMessage[];
+  }) => void;
+  readonly receiveChatDelta: (req: {
+    readonly turnId: string;
+    readonly threadId?: string | null;
+    readonly text: string;
+    readonly streaming: boolean;
+  }) => void;
+  readonly pickVariation: (req: {
+    readonly noteId: string;
+    readonly replyId: string;
+    readonly choiceId: string;
+    readonly choiceUrl?: string | null;
+    readonly choiceLabel?: string | null;
+  }) => void;
+
+  // Selection & Canvas
+  readonly pushScope: (scope: EditingScope) => void;
+  readonly remapScope: (
+    idRemap: Record<string, string>,
+    validVirtIds?: readonly string[] | null,
+  ) => void;
+  readonly selectEntity: (
+    entityId: string | null,
+    opts?: { readonly ref?: NodeRef | null; readonly mode?: 'replace' | 'toggle' },
+  ) => void;
+  readonly startMarquee: (req: MarqueeActionRequest) => void;
+  readonly updateMarquee: (req: MarqueeActionRequest) => void;
+  readonly commitMarquee: (req: MarqueeActionRequest) => void;
+  readonly cancelMarquee: () => void;
+  readonly selectAll: () => void;
+  readonly removeEntitySelection: (entityId: string) => void;
+  readonly selectCanvas: (canvasId: string) => void;
+  readonly moveCanvas: (canvasId: string, x: number, y: number) => void;
+  readonly deleteEntity: (entityId: string) => void;
+  readonly selectPin: (pinId: string | null) => void;
+  readonly toggleCommentMode: () => void;
+  readonly clickCanvas: (req: CanvasClickActionRequest) => void;
+  readonly resizeCanvas: (req: {
+    readonly size: { readonly width: number; readonly height: number };
+    readonly viewportWidth?: number;
+  }) => void;
+  readonly requestAutoFit: (
+    target?: { readonly kind: 'all' } | { readonly kind: 'target'; readonly targetId: string; readonly fitZoom: boolean },
+  ) => void;
+  readonly panCanvas: (req: {
+    readonly delta: Point;
+    readonly mousePosition: Point;
+    readonly zoomFactor?: number;
+    readonly metaKey?: boolean;
+    readonly ctrlKey?: boolean;
+  }) => void;
+  readonly stepZoom: (direction: 'in' | 'out') => void;
+  readonly resetZoom: () => void;
+  readonly centerBox: (box: Box, fitZoom?: boolean) => void;
+  readonly setTransform: (transform: { readonly x: number; readonly y: number; readonly z: number }) => void;
+  readonly focusTarget: (req: {
+    readonly targetId: string;
+    readonly instanceIndex?: number;
+    readonly select?: boolean;
+  }) => void;
+
+  // Session & Doodle
+  readonly toggleFollowPeer: (peerId: string | null) => void;
+  readonly resumeFollow: () => void;
+  readonly setActivePcPath: (path: string | null) => void;
+  readonly loadPcPages: (entries: readonly PcEntryInfo[], index?: PcProjectIndex | null) => void;
+  readonly bumpPreviewRevision: () => void;
+  readonly setDoodleMode: (mode: 'off' | 'stroke' | 'arrow') => void;
+  readonly commitDoodleStroke: (req: DoodleStrokeCommitRequest) => void;
+  readonly undoDoodle: () => void;
+  readonly clearDoodle: () => void;
+  readonly setSynthesisProgress: (progress: SessionSynthesisProgress | null) => void;
+
+  // Stage & StageHost commands
+  readonly captureRects: (rects: Record<string, Box>) => void;
+  readonly syncBoard: (
+    canvases: readonly BoardCanvasItem[],
+    activeCanvasId: string | null,
+  ) => void;
+  readonly proposeWsCommandPatch: (req: {
+    readonly callId: string;
+    readonly projectId: string | null;
+    readonly proposal: AiHostPatchProposal;
+    readonly draggingControls?: readonly string[];
+  }) => void;
+  readonly requestVariationPreview: (req: {
+    readonly projectId: string | null;
+    readonly patch: AiHostPatchProposal | null;
+    readonly apply?: boolean;
+  }) => void;
+  readonly tapScene: (sceneIndex: number) => void;
+  readonly seekTimeline: (timeSeconds: number, cueId?: string) => void;
+  readonly selectTimeline: (timelineId: string) => void;
+  readonly morphCandidates: (fromId: string, toId: string, t: number) => void;
+  readonly saveVariant: (label?: string) => void;
+  readonly renameVariant: (variantId: string, label: string) => void;
+  readonly removeVariant: (variantId: string) => void;
+  readonly resetVariants: () => void;
+  readonly toggleEntityVisibility: (entityId: string) => void;
+  readonly adjustLayerDepth: (projectId: string, layerId: string, depth: number) => void;
+  readonly changeInspectorControl: (req: InspectorControlChangeRequest) => void;
+  readonly resetInspectorControl: (targetId: string | null, controlId: string) => void;
+  readonly undo: () => void;
+  readonly redo: () => void;
+  readonly scrubHistory: (cursor: number) => void;
+  readonly fireCue: (cueId: string) => void;
+  readonly changeDriver: (driver: string, value: number) => void;
+  readonly resetSim: () => void;
+  readonly rollParams: (mode?: RollMode, groupId?: string | null) => void;
+  readonly toggleVariant: (variantId: string, active: boolean, group?: string) => void;
+  readonly selectVariantCombo: (variantIds: readonly string[]) => void;
+  readonly removeVariantCombo: (comboId: string) => void;
+  readonly promoteCandidate: (candidateId: string, label?: string) => void;
+  readonly openVariantAsCanvas: (variantId: string) => void;
+  readonly toggleInspectorLock: (controlId: string, locked?: boolean) => void;
+  readonly sweepCandidates: (count?: number, explore?: boolean) => void;
+  readonly previewCandidate: (candidateId: string | null) => void;
+  readonly applyCandidate: (candidateId: string, subset?: string[]) => void;
+  readonly addCanvas: () => void;
+  readonly duplicateCanvas: (canvasId: string) => void;
+  readonly removeCanvas: (canvasId: string) => void;
+  readonly toggleCanvasLayer: (canvasId: string, layerId: string) => void;
+  readonly activateCanvasLayer: (canvasId: string, layerId: string) => void;
+  readonly insertPcComponent: (componentName: string) => void;
+  readonly requestTimelineEdit: (command: TimelineEditCommand) => void;
+}
+
 export interface StudioRuntime {
   readonly getState: () => DotworkState;
-  readonly dispatch: (event: DotworkEvent) => void;
-  readonly subscribe: (
-    listener: (state: DotworkState, event: StampedEvent<DotworkEvent> | null) => void,
-  ) => () => void;
+  readonly subscribe: (listener: (state: DotworkState) => void) => () => void;
   readonly dispose: () => void;
   readonly group: MachineGroup;
+  readonly bus: ContextBus;
+  readonly actions: StudioActions;
   readonly contexts: {
     readonly studioShell: ReturnType<typeof createStudioShellContext>;
     readonly catalog: ReturnType<typeof createCatalogContext>;
@@ -470,8 +742,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
 
   // @wall-allow-block: scheduler
   let disposed = false;
-  let currentEvent: StampedEvent<DotworkEvent> | null = null;
-  const listeners = new Set<(state: DotworkState, event: StampedEvent<DotworkEvent> | null) => void>();
+  const listeners = new Set<(state: DotworkState) => void>();
   if (opts.listener) listeners.add(opts.listener);
 
   // Lazy reference so host ports can read latest assembled DotworkState
@@ -479,7 +750,6 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   let getStateImpl: () => DotworkState = () => {
     throw new Error('StudioRuntime accessed before initialization');
   };
-  let dispatchImpl: (event: DotworkEvent) => void = () => {};
 
   // Build unified host ports (ONE port per context)
   const domInitial = autoStart ? readInitialDomAppearance() : { theme: 'dark' as const, density: 'default' as const };
@@ -749,39 +1019,44 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   });
 
   // Native ContextBus bridge for catalog -> stage book loading facts
-  // (`stage/cutoutTimedOut`, `stage/exportTimedOut`, and `designer/turnTimedOut`
-  // route natively into `studioShell` via `allow:`).
+  // (`catalog/thumbnailReady`, `stage/cutoutTimedOut`, `stage/exportTimedOut`, and
+  // `designer/turnTimedOut` route natively into `studioShell` via `allow:`).
   const unsubBus = bus.subscribe((fact, payload) => {
     if (disposed) return;
     if (fact === 'catalog/bookLoadStarted') {
-      dispatchImpl({
-        type: 'catalog/bookLoadStarted',
-        projectId: String(payload.projectId ?? ''),
-        branchId: String(payload.branchId ?? ''),
-        progressText: String(payload.progressText ?? ''),
-        progressDetail: String(payload.progressDetail ?? ''),
-        progressValue: typeof payload.progressValue === 'number' ? payload.progressValue : null,
+      group.batch(() => {
+        studioShell.in.noticeCleared();
+        stage.in.bookLoadStarted({
+          progressText: String(payload.progressText ?? ''),
+          progressDetail: String(payload.progressDetail ?? ''),
+          progressValue: typeof payload.progressValue === 'number' ? payload.progressValue : null,
+        });
       });
     } else if (fact === 'catalog/bookLoadProgress') {
-      dispatchImpl({
-        type: 'catalog/bookLoadProgress',
+      stage.in.bookLoadProgress({
         projectId: String(payload.projectId ?? ''),
+        openProjectId: getStateImpl().workspace.openProjectId,
         detail: String(payload.detail ?? ''),
         value: typeof payload.value === 'number' ? payload.value : null,
       });
     } else if (fact === 'catalog/bookLoaded') {
-      dispatchImpl({
-        type: 'catalog/bookLoaded',
+      const cur = getStateImpl();
+      const openProj = selectActiveProject(cur);
+      stage.in.bookLoaded({
         projectId: String(payload.projectId ?? ''),
-        branchId: String(payload.branchId ?? ''),
-        book: payload.book as import('@dotwork/particle-host/protocol').BookDocument,
+        openProjectId: cur.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        branchId: typeof payload.branchId === 'string' ? payload.branchId : null,
+        book: payload.book as BookDocument,
         sceneIndex: Number(payload.sceneIndex ?? 0),
       });
     } else if (fact === 'catalog/bookLoadFailed') {
-      dispatchImpl({
-        type: 'catalog/bookLoadFailed',
-        projectId: String(payload.projectId ?? ''),
-        said: String(payload.said ?? 'Book load failed.'),
+      group.batch(() => {
+        stage.in.bookLoadFailed();
+        studioShell.in.noticeShown({
+          kind: 'error',
+          text: String(payload.said ?? 'Book load failed.'),
+        });
       });
     }
   });
@@ -1399,11 +1674,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     }
   }
 
-  function syncSessionFollowAndPresence(
-    event: DotworkEvent,
-    state: DotworkState,
-    before: DotworkState,
-  ): void {
+  function syncSessionFollowAndPresence(state: DotworkState, before: DotworkState): void {
     if (opts.sessionClient) {
       if (state.session.followingPeerId !== before.session.followingPeerId) {
         session.in.followTargetUpdated({ peerId: state.session.followingPeerId });
@@ -1425,43 +1696,32 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         });
       }
       if (opts.buildFocusContext) {
-        if (event.type === 'ui/messageSubmitted' || event.type === 'ui/pinSubmitted') {
-          session.in.presenceSyncFlushed({ forcePreview: true });
-        } else if (
-          (event.type === 'ui/canvasPanned' ||
-            event.type === 'ui/canvasZoomStepped' ||
-            event.type === 'ui/canvasZoomReset' ||
-            event.type === 'canvas/transformSet') &&
-          state.session.collaborators.length > 0
-        ) {
-          session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 450 });
-        } else if (
-          state.selection.entityId !== before.selection.entityId ||
+        const forcePreview =
           state.session.activePcPath !== before.session.activePcPath ||
-          state.stage.sceneIndex !== before.stage.sceneIndex ||
+          state.stage.sceneIndex !== before.stage.sceneIndex;
+        const focusChanged =
+          forcePreview ||
+          state.selection.entityId !== before.selection.entityId ||
+          state.selection.pinId !== before.selection.pinId ||
           state.stage.activeCanvasId !== before.stage.activeCanvasId ||
           state.stage.activeDocVariants !== before.stage.activeDocVariants ||
-          event.type === 'stage/loaded' ||
-          event.type === 'stage/playtestSynced' ||
-          event.type === 'ui/rightTabSelected' ||
-          event.type === 'ui/previewToggled' ||
-          event.type === 'ui/playToggled' ||
-          event.type === 'ui/doodleStrokeCommitted' ||
-          event.type === 'ui/doodleUndoRequested' ||
-          event.type === 'ui/doodleClearRequested' ||
-          event.type === 'session/doodleCleared' ||
-          event.type === 'ui/pinSelected'
-        ) {
-          const forcePreview =
-            event.type === 'stage/loaded' ||
-            state.session.activePcPath !== before.session.activePcPath ||
-            state.stage.sceneIndex !== before.stage.sceneIndex;
+          state.stage.playtest !== before.stage.playtest ||
+          state.workspace.rightPanelTab !== before.workspace.rightPanelTab ||
+          state.workspace.previewMode !== before.workspace.previewMode ||
+          state.stage.playing !== before.stage.playing ||
+          state.session.doodleStrokes !== before.session.doodleStrokes;
+        if (focusChanged) {
           const isSelectionOnly =
             state.selection.entityId !== before.selection.entityId && !forcePreview;
           session.in.presenceSyncScheduled({
             forcePreview,
             delayMs: forcePreview ? 260 : isSelectionOnly ? 40 : 160,
           });
+        } else if (
+          state.canvas.transform !== before.canvas.transform &&
+          state.session.collaborators.length > 0
+        ) {
+          session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 450 });
         }
       }
     }
@@ -1488,10 +1748,128 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     }
   }
 
+  // ── Shared multi-context helpers ─────────────────────────────────────────────────────
+
+  function captureRectsImpl(rects: Record<string, Box>): void {
+    const prev = assembleState();
+    group.batch(() => {
+      stage.in.rectsCaptured({ rects });
+      if (prev.canvas.pendingFit) {
+        const { box, preserveLowerZoom } = resolvePendingFitTargetBox(prev, rects);
+        if (box && prev.canvas.size.width > 0 && prev.canvas.size.height > 0) {
+          canvas.in.fitFulfilled({
+            box,
+            preserveLowerZoom,
+            clearWhenApplied: prev.canvas.hasMeasuredSize,
+            leftOpen: prev.workspace.leftPanelOpen,
+            rightOpen: prev.workspace.rightPanelOpen,
+            leftWidth: prev.workspace.leftPanelWidth,
+            rightWidth: prev.workspace.rightPanelWidth,
+          });
+        } else if (prev.session.followingPeerId) {
+          canvas.in.fitCleared();
+        }
+      }
+    });
+  }
+
+  function syncBoardImpl(
+    canvases: readonly BoardCanvasItem[],
+    activeCanvasId: string | null,
+  ): void {
+    group.batch(() => {
+      stage.in.boardSynced({ canvases: [...canvases], activeCanvasId });
+      canvas.in.framesSynced({ canvases: [...canvases], activeCanvasId });
+    });
+  }
+
   // ── Create live StageHost bridge & read-only HostBridge observer ─────────────────────
 
   stageBridgeRef = createStageHostBridge({
-    dispatch: (ev) => dispatchImpl(ev),
+    sinks: {
+      onHostAttached(hasAuthoring, hostGeneration) {
+        stage.in.hostAttached({ hasAuthoring, hostGeneration });
+      },
+      onHostDetached(hostGeneration) {
+        stage.in.hostDetached({ hostGeneration });
+      },
+      onDocumentLoaded(payload) {
+        group.batch(() => {
+          stage.in.stageLoaded({
+            sceneIndex: payload.sceneIndex,
+            entities: [...payload.entities],
+            rects: { ...payload.rects },
+            palette: [...payload.palette],
+            dotCount: payload.dotCount,
+          });
+          studioShell.in.noticeCleared();
+          if (opts.sessionClient && opts.buildFocusContext) {
+            session.in.presenceSyncScheduled({ forcePreview: true, delayMs: 260 });
+          }
+        });
+      },
+      onLoadProgress(detail, value) {
+        stage.in.stageLoadProgress({ detail, value });
+      },
+      onLoadFailed(said) {
+        group.batch(() => {
+          stage.in.stageLoadFailed();
+          studioShell.in.noticeShown({ kind: "error", text: said });
+        });
+      },
+      onRectsCaptured(rects) {
+        captureRectsImpl({ ...rects });
+      },
+      onNodeRectsCaptured(nodeRects) {
+        stage.in.nodeRectsCaptured({ nodeRects: { ...nodeRects } });
+      },
+      onInstanceRectsCaptured(instanceRects) {
+        stage.in.instanceRectsCaptured({ instanceRects: { ...instanceRects } });
+      },
+      onPlaytestSynced(playtest) {
+        stage.in.playtestSynced({ playtest });
+      },
+      onInspectorUpdated(sections) {
+        stage.in.inspectorUpdated({ sections: [...sections] });
+      },
+      onComputedSynced(byNodeId, selectionRev) {
+        stage.in.computedSynced({
+          byNodeId: { ...byNodeId },
+          selectionRev: selectionRev ?? null,
+        });
+      },
+      onBoardSynced(canvases, activeCanvasId) {
+        syncBoardImpl(canvases, activeCanvasId);
+      },
+      onBoardSnapshotted(projectId, hostGeneration, snapshot) {
+        stage.in.boardSnapshotted({ projectId, hostGeneration, snapshot });
+      },
+      onLayersSynced(_surfaceId, layers) {
+        stage.in.layersSynced({ layers: [...layers] });
+      },
+      onHistorySynced(canUndo, canRedo) {
+        stage.in.historySynced({ canUndo, canRedo });
+      },
+      onCueFlashed(cueId, source) {
+        stage.in.cueFlashed({ cueId, source });
+      },
+      onCutoutFinished(ok, text) {
+        group.batch(() => {
+          stage.in.cutoutFinished();
+          studioShell.in.noticeShown({ kind: ok ? "info" : "error", text });
+        });
+      },
+      onExportFinished(ok, text) {
+        studioShell.in.noticeShown({ kind: ok ? "info" : "error", text });
+      },
+      onTimelineTicked(timeSeconds, tickOpts) {
+        stage.in.timelineTicked({
+          timeSeconds,
+          ended: Boolean(tickOpts?.ended),
+          direction: tickOpts?.direction ?? null,
+        });
+      },
+    },
     getState: assembleState,
     getInspectSelectionRev: () => stage.views.docToken().inspectSelectionRev,
     opts,
@@ -1510,36 +1888,108 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
 
   const hostBridgeObserver = createHostBridgeObserver(assembleState(), opts);
 
-  // ── Core typed event router (100% explicit, zero `in command`, zero `cow.ts`) ────────
+  // ── Unified reactive reconciliation on every MachineGroup commit ─────────────────────
 
-  function routeStampedEvent(event: StampedEvent<DotworkEvent>, prev: DotworkState): void {
-    const topScope = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
-    const openProj = prev.workspace.projects.find((p) => p.id === prev.workspace.openProjectId) ?? null;
-    const isSessionDoc = selectIsSessionUndoDoc(prev);
-    const hasLiveAgent = prev.session.collaborators.some((c) => c.kind === 'agent');
+  // @wall-allow-block: scheduler
+  let lastCommittedState = assembleState();
+  let lastSyncedTokenKey = "";
+  let reconciling = false;
+  let needsReconcileAgain = false;
 
-    switch (event.type) {
-      // ── App / Workspace / Shell ──────────────────────────────────────────────────────
-      case 'ui/appOpened': {
-        const openedProj = event.projectId
-          ? event.projects.find((p) => p.id === event.projectId) ?? null
-          : null;
+  function reconcileAfterCommit(): void {
+    if (disposed) return;
+    if (reconciling) {
+      needsReconcileAgain = true;
+      return;
+    }
+    reconciling = true;
+    let finalState = lastCommittedState;
+    try {
+      let pass = 0;
+      do {
+        needsReconcileAgain = false;
+        const prev = lastCommittedState;
+        const mid = assembleState();
+
+        group.batch(() => {
+          const tok = stage.views.docToken();
+          const tokenKey = `${tok.activeProjectId ?? ""}|${tok.hostGeneration}|${tok.docRevision}`;
+          if (tokenKey !== lastSyncedTokenKey) {
+            lastSyncedTokenKey = tokenKey;
+            designer.in.stageTokenSynced({
+              projectId: tok.activeProjectId,
+              hostGeneration: tok.hostGeneration,
+              docRevision: tok.docRevision,
+            });
+          }
+
+          if (
+            mid.workspace.screen !== prev.workspace.screen ||
+            mid.workspace.openProjectId !== prev.workspace.openProjectId ||
+            mid.store.hydrated !== prev.store.hydrated ||
+            mid.workspace.projects !== prev.workspace.projects ||
+            mid.stage.overridesByProject !== prev.stage.overridesByProject ||
+            mid.pipeline.layerModesByKey !== prev.pipeline.layerModesByKey ||
+            mid.pipeline.reloadNonce !== prev.pipeline.reloadNonce
+          ) {
+            triggerBookLoadIfNeeded(mid, false);
+          }
+
+          syncPaperclipInspection(mid, prev);
+          syncSessionFollowAndPresence(mid, prev);
+        });
+
+        const next = assembleState();
+        lastCommittedState = next;
+        finalState = next;
+        stageBridgeRef?.syncState(next, prev);
+        hostBridgeObserver(next);
+        pass += 1;
+      } while (needsReconcileAgain && !disposed && pass < 8);
+    } finally {
+      reconciling = false;
+      needsReconcileAgain = false;
+    }
+
+    if (!disposed) {
+      for (const listener of Array.from(listeners)) {
+        listener(finalState);
+      }
+    }
+  }
+
+  const unsubGroup = group.subscribe(reconcileAfterCommit);
+
+  // ── Atomic multi-context actions & direct StageHost commands ─────────────────────────
+
+  const actions: StudioActions = {
+    appOpened(req) {
+      if (disposed) return;
+      const at = nowIso();
+      const openedProj = req.projectId
+        ? req.projects.find((p) => p.id === req.projectId) ?? null
+        : null;
+      group.batch(() => {
         studioShell.in.appOpened({
           storeEnabled: shellHostBundle.storeEnabled,
-          projectId: event.projectId ?? null,
-          projects: event.projects,
-          now: event.at,
+          projectId: req.projectId ?? null,
+          projects: req.projects,
+          now: at,
         });
         pipeline.in.appOpened({ enabled: Boolean(pipelineEnabled && hasPipelineFetch) });
         if (opts.sessionStatus) designer.in.appOpened();
         if (openedProj) {
-          notes.in.seedEnsured({ project: openedProj, at: event.at });
+          notes.in.seedEnsured({ project: openedProj, at });
         }
-        return;
-      }
-      case 'ui/projectOpened': {
-        const targetProj = prev.workspace.projects.find((p) => p.id === event.projectId) ?? null;
-        studioShell.in.projectOpened({ projectId: event.projectId, now: event.at });
+      });
+    },
+    openProject(projectId) {
+      if (disposed) return;
+      const prev = assembleState();
+      const at = nowIso();
+      const targetProj = prev.workspace.projects.find((p) => p.id === projectId) ?? null;
+      group.batch(() => {
+        studioShell.in.projectOpened({ projectId, now: at });
         if (!targetProj && prev.workspace.projects.length > 0) return;
         const nextIsSessionDoc = Boolean(
           targetProj?.pcPath ||
@@ -1549,388 +1999,343 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         pipeline.in.resetToCanvas();
         selection.in.selectionReset();
         canvas.in.projectOpened();
-        stage.in.projectOpened({ projectId: event.projectId, isSessionDoc: nextIsSessionDoc });
+        stage.in.projectOpened({ projectId, isSessionDoc: nextIsSessionDoc });
         if (targetProj) {
-          notes.in.seedEnsured({ project: targetProj, at: event.at });
+          notes.in.seedEnsured({ project: targetProj, at });
         }
-        return;
-      }
-      case 'ui/homePressed': {
-        studioShell.in.homePressed({ now: event.at });
+      });
+    },
+    goHome() {
+      if (disposed) return;
+      const at = nowIso();
+      group.batch(() => {
+        studioShell.in.homePressed({ now: at });
         pipeline.in.resetToCanvas();
         selection.in.selectionReset();
         canvas.in.homePressed();
         stage.in.homePressed();
-        return;
-      }
-      case 'ui/newProjectSubmitted': {
-        const newId = `custom-${event.id}`;
+      });
+    },
+    submitNewProject(req) {
+      if (disposed) return;
+      const id = nextId();
+      const at = nowIso();
+      const newId = `custom-${id}`;
+      group.batch(() => {
         studioShell.in.newProjectSubmitted({
-          id: event.id,
-          title: event.title,
-          imageDataUrl: event.imageDataUrl ?? null,
-          now: event.at,
+          id,
+          title: req.title,
+          imageDataUrl: req.imageDataUrl ?? null,
+          now: at,
         });
         pipeline.in.resetToCanvas();
         selection.in.selectionReset();
         canvas.in.projectOpened();
         stage.in.projectOpened({ projectId: newId, isSessionDoc: false });
-        return;
-      }
-      case 'ui/doodleSaved': {
-        studioShell.in.doodleSaved({ callId: event.id });
+      });
+    },
+    saveDoodle(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const id = nextId();
+      group.batch(() => {
+        studioShell.in.doodleSaved({ callId: id });
         notes.in.attachmentAdded({
-          id: event.id,
-          name: event.title,
-          url: event.dataUrl,
-          kind: 'image',
+          id,
+          name: req.title,
+          url: req.dataUrl,
+          kind: "image",
         });
         if (shellHostBundle.storeEnabled) {
           studioShell.in.doodleSaveRequested({
-            callId: event.id,
+            callId: id,
             projectId: prev.workspace.openProjectId,
-            title: event.title,
-            dataUrl: event.dataUrl,
+            title: req.title,
+            dataUrl: req.dataUrl,
           });
         }
-        return;
-      }
-      case 'ui/rightTabSelected':
-        studioShell.in.rightTabSelected({ tab: event.tab });
-        return;
-      case 'ui/designPopoverToggled':
-        studioShell.in.designPopoverToggled({ popover: event.popover });
-        return;
-      case 'ui/previewToggled': {
-        const nextPreview =
-          typeof event.active === 'boolean' ? event.active : !prev.workspace.previewMode;
-        studioShell.in.previewToggled({ active: event.active ?? null });
+      });
+    },
+    togglePreview(active) {
+      if (disposed) return;
+      const prev = assembleState();
+      const nextPreview = typeof active === "boolean" ? active : !prev.workspace.previewMode;
+      group.batch(() => {
+        studioShell.in.previewToggled({ active: active ?? null });
         selection.in.pinDraftDismissed();
         canvas.in.commentModeExited();
         stage.in.previewToggled({ enteringPreview: nextPreview });
-        return;
-      }
-      case 'ui/previewViewportChanged':
-        studioShell.in.previewViewportChanged({ viewport: event.viewport });
-        return;
-      case 'ui/studioThemeSelected':
-        studioShell.in.themeSelected({ theme: event.theme });
-        return;
-      case 'ui/studioDensitySelected':
-        studioShell.in.densitySelected({ density: event.density });
-        return;
-      case 'ui/aiStandardsChanged':
-        studioShell.in.aiStandardsChanged({ standards: event.standards });
-        return;
-      case 'ui/textCopied':
-        studioShell.in.textCopied({ text: event.text });
-        return;
-      case 'ui/focusDirectPromptRequested':
-        studioShell.in.focusDirectPromptRequested();
-        return;
-      case 'ui/fileDragChanged':
-        studioShell.in.fileDragChanged({ dragging: event.dragging });
-        return;
-      case 'ui/dragSourceChanged':
-        studioShell.in.dragSourceChanged({ source: event.source });
-        return;
-      case 'ui/panelToggled':
-        studioShell.in.panelToggled({ side: event.side });
-        return;
-      case 'ui/panelResized':
-        studioShell.in.panelResized({ side: event.side, width: event.width });
-        return;
-      case 'ui/panelsAllToggled':
-        studioShell.in.panelsAllToggled();
-        return;
-
-      // ── Modals ───────────────────────────────────────────────────────────────────────
-      case 'ui/modalOpened':
-        studioShell.in.modalOpened({ modal: event.modal });
-        return;
-      case 'ui/modalClosed':
-        studioShell.in.modalClosed({ modal: event.modal });
-        return;
-      case 'ui/shortcutsToggled':
-        studioShell.in.shortcutsToggled();
-        return;
-      case 'ui/quickFindOpened':
-        studioShell.in.quickFindOpened({ initialQuery: event.initialQuery ?? '' });
-        return;
-      case 'ui/quickFindClosed':
-        studioShell.in.quickFindClosed();
-        return;
-      case 'ui/quickFindToggled':
-        studioShell.in.quickFindToggled({ initialQuery: event.initialQuery ?? null });
-        return;
-
-      // ── Store / Sources ──────────────────────────────────────────────────────────────
-      case 'store/hydrated': {
-        studioShell.in.storeHydrated({ customProjects: event.customProjects });
+      });
+    },
+    hydrateStore(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const isSessionDoc = selectIsSessionUndoDoc(prev);
+      group.batch(() => {
+        studioShell.in.storeHydrated({ customProjects: req.customProjects });
         stage.in.storeHydrated({
-          overridesByProject: event.overridesByProject,
-          renderBoardsByProject: event.renderBoardsByProject ?? null,
+          overridesByProject: req.overridesByProject,
+          renderBoardsByProject: req.renderBoardsByProject ?? null,
           openProjectId: prev.workspace.openProjectId,
           isSessionDoc,
         });
-        return;
-      }
-      case 'store/noticeShown':
-        studioShell.in.noticeShown({ kind: event.kind, text: event.text });
-        return;
+      });
+    },
+    escapePressed() {
+      if (disposed) return;
+      const prev = assembleState();
+      const decision: EscapeDecision = decideEscapeCore(buildEscapeContext(prev));
+      group.batch(() => {
+        switch (decision.kind) {
+          case "exitPreviewMode":
+            studioShell.in.previewExited();
+            return;
+          case "closeDesignPopover":
+            studioShell.in.designPopoverClosed();
+            return;
+          case "closeShortcutsModal":
+            studioShell.in.shortcutsModalClosed();
+            return;
+          case "closeBlockingModal":
+            studioShell.in.blockingModalsClosed();
+            return;
+          case "exitCommentPlacement":
+            canvas.in.commentModeExited();
+            return;
+          case "exitDoodleMode":
+            session.in.doodleModeChanged({ mode: "off" });
+            stage.in.escapeApplied({ kind: "exitDoodleMode" });
+            return;
+          case "exitFollowMode":
+            session.in.followEscaped();
+            return;
+          case "clearTimelineSelection":
+            stage.in.escapeApplied({ kind: "clearTimelineSelection" });
+            return;
+          case "closeDockLens":
+            stage.in.escapeApplied({ kind: "closeDockLens" });
+            return;
+          case "clearStyleMixin":
+            stage.in.escapeApplied({ kind: "clearStyleMixin" });
+            return;
+          case "unwindSelection":
+            selection.in.unwindRequested();
+            return;
+          case "noop":
+            session.in.attentionDismissed();
+            return;
+        }
+      });
+    },
 
-      // ── Catalog ──────────────────────────────────────────────────────────────────────
-      case 'catalog/bookLoadStarted':
-        studioShell.in.noticeCleared();
-        stage.in.bookLoadStarted({
-          progressText: event.progressText,
-          progressDetail: event.progressDetail ?? '',
-          progressValue: event.progressValue ?? null,
-        });
-        return;
-      case 'catalog/bookLoadProgress':
-        stage.in.bookLoadProgress({
-          projectId: event.projectId,
-          openProjectId: prev.workspace.openProjectId,
-          detail: event.detail,
-          value: event.value,
-        });
-        return;
-      case 'catalog/bookLoaded':
-        stage.in.bookLoaded({
-          projectId: event.projectId,
-          openProjectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          branchId: event.branchId ?? null,
-          book: event.book,
-          sceneIndex: event.sceneIndex,
-        });
-        return;
-      case 'catalog/bookLoadFailed':
-        stage.in.bookLoadFailed();
-        studioShell.in.noticeShown({ kind: 'error', text: event.said });
-        return;
-
-      // ── Pipeline ─────────────────────────────────────────────────────────────────────
-      case 'ui/pipelineStageSelected':
-        pipeline.in.stageSelected({ stage: event.stage });
-        return;
-      case 'ui/layerRenderModeChanged':
-        pipeline.in.layerRenderModeChanged({
-          projectId: event.projectId,
-          branchId: event.branchId,
-          layerId: event.layerId,
-          mode: event.mode,
-        });
-        return;
-      case 'ui/playbookLayerSaved':
-        pipeline.in.playbookLayerSaved({
-          projectTitle: event.projectTitle,
-          layerId: event.layerId,
-          entry: { id: event.layerId, ...event.entry },
-        });
-        return;
-      case 'ui/layersRechoreographRequested':
-        pipeline.in.rechoreographRequested({
-          cacheKey: event.cacheKey,
-          label: event.label ?? '',
-        });
-        return;
-
-      // ── Designer ─────────────────────────────────────────────────────────────────────
-      case 'ui/swarmSettingsUpdated':
-        designer.in.runSettingsPatched({ patch: event.patch });
-        return;
-      case 'ui/responderModeSelected':
-        designer.in.responderModeChanged({ mode: event.mode });
-        return;
-      case 'ui/messageQueued': {
-        const attachments = event.attachments ?? [];
+    // ── Designer & Notes ───────────────────────────────────────────────────────────────
+    queueMessage(req) {
+      if (disposed) return;
+      const id = nextId();
+      const at = nowIso();
+      const attachments = req.attachments ?? [];
+      group.batch(() => {
         designer.in.messageQueued({
-          id: `queue-${event.id}`,
-          projectId: event.projectId,
-          entityId: event.entityId,
-          pinId: event.pinId,
-          text: event.text,
+          id: `queue-${id}`,
+          projectId: req.projectId,
+          entityId: req.entityId,
+          pinId: req.pinId,
+          text: req.text,
           attachments,
-          queuedAt: event.at,
+          queuedAt: at,
         });
         notes.in.attachmentsCleared();
-        return;
-      }
-      case 'ui/queuedMessageRemoved':
-        designer.in.queuedMessageRemoved({ id: event.queueId });
-        return;
-      case 'ui/queuedMessageSteered': {
-        const attachments = event.attachments ?? [];
+      });
+    },
+    steerQueuedMessage(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const id = nextId();
+      const at = nowIso();
+      const attachments = req.attachments ?? [];
+      const hasLiveAgent = prev.session.collaborators.some((c) => c.kind === "agent");
+      group.batch(() => {
         notes.in.messageCommitted({
-          id: event.id,
-          projectId: event.projectId,
-          entityId: event.entityId,
-          pinId: event.pinId,
+          id,
+          projectId: req.projectId,
+          entityId: req.entityId,
+          pinId: req.pinId,
           isRule: false,
-          text: event.text,
+          text: req.text,
           attachments,
           clearAttachments: false,
-          at: event.at,
+          at,
         });
         const tok = stage.views.docToken();
         designer.in.queuedMessageSteered({
-          callId: event.id,
-          at: event.at,
-          id: event.queueId,
-          projectId: event.projectId,
-          entityId: event.entityId,
-          pinId: event.pinId,
-          text: event.text,
+          callId: id,
+          at,
+          id: req.queueId,
+          projectId: req.projectId,
+          entityId: req.entityId,
+          pinId: req.pinId,
+          text: req.text,
           attachments,
           hasLiveAgent,
           hostGeneration: tok.hostGeneration,
           docRevision: tok.docRevision,
         });
-        return;
-      }
-      case 'ui/turnCancelled':
+      });
+    },
+    cancelTurn() {
+      if (disposed) return;
+      group.batch(() => {
         designer.in.turnCancelled();
         session.in.turnCancelled();
-        return;
-      case 'ui/swarmWorkerCancelled':
-        designer.in.swarmWorkerCancelled({ runId: event.runId, workerId: event.workerId });
-        return;
-      case 'ui/refinementFlagged':
-        studioShell.in.pendingStarted({ callId: event.id, what: event.type });
+      });
+    },
+    flagRefinement(req) {
+      if (disposed) return;
+      const id = nextId();
+      group.batch(() => {
+        studioShell.in.pendingStarted({ callId: id, what: "refinementFlagged" });
         if (shellHostBundle.storeEnabled) {
           studioShell.in.escalationSaveRequested({
-            callId: event.id,
-            projectId: event.projectId,
-            projectTitle: event.projectTitle,
-            entityId: event.entityId,
-            title: event.title,
-            userRequest: event.userRequest,
-            whyBlocked: event.whyBlocked,
+            callId: id,
+            projectId: req.projectId,
+            projectTitle: req.projectTitle,
+            entityId: req.entityId,
+            title: req.title,
+            userRequest: req.userRequest,
+            whyBlocked: req.whyBlocked,
           });
         }
-        return;
-      case 'designer/phaseChanged':
-        designer.in.phaseObserved({ callId: event.callId, phase: event.phase });
-        return;
-      case 'designer/patchProposed':
-        stage.in.patchProposed({
-          projectId: event.projectId,
-          project: toStageProjectRef(
-            prev.workspace.projects.find((p) => p.id === event.projectId) ?? openProj,
-          ),
-          patch: event.patch,
-          paintings: event.paintings ?? null,
-          evId: event.id,
-          evAt: event.at,
-          isSessionDoc,
-        });
-        return;
-      case 'designer/turnFinished':
-        designer.in.turnSettled({ callId: event.callId, error: null });
-        notes.in.turnReplyMerged({ noteId: event.noteId, reply: event.reply });
-        studioShell.in.pendingCleared({ callId: event.callId });
+      });
+    },
+    proposePatch(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const openProj = selectActiveProject(prev);
+      const isSessionDoc = selectIsSessionUndoDoc(prev);
+      stage.in.patchProposed({
+        projectId: req.projectId,
+        project: toStageProjectRef(
+          prev.workspace.projects.find((p) => p.id === req.projectId) ?? openProj,
+        ),
+        patch: req.patch,
+        paintings: req.paintings ?? null,
+        evId: nextId(),
+        evAt: nowIso(),
+        isSessionDoc,
+      });
+    },
+    finishTurn(req) {
+      if (disposed) return;
+      group.batch(() => {
+        designer.in.turnSettled({ callId: req.callId, error: null });
+        notes.in.turnReplyMerged({ noteId: req.noteId, reply: req.reply });
+        studioShell.in.pendingCleared({ callId: req.callId });
         session.in.turnFinishedDimDoodles();
-        return;
-      case 'designer/turnFailed':
-        designer.in.turnSettled({ callId: event.callId, error: event.said });
-        studioShell.in.pendingFailed({ callId: event.callId, said: event.said });
-        return;
-
-      // ── Notes & Room ─────────────────────────────────────────────────────────────────
-      case 'ui/attachmentAdded':
-        notes.in.attachmentAdded({
-          id: event.id,
-          name: event.name,
-          url: event.url,
-          kind: event.kind ?? null,
-        });
-        return;
-      case 'ui/attachmentRemoved':
-        notes.in.attachmentRemoved({ attachmentId: event.attachmentId });
-        return;
-      case 'ui/pinSubmitted': {
-        const pinId = `pin-${event.id}`;
-        studioShell.in.pendingStarted({ callId: event.id, what: event.type });
+      });
+    },
+    failTurn(req) {
+      if (disposed) return;
+      group.batch(() => {
+        designer.in.turnSettled({ callId: req.callId, error: req.said });
+        studioShell.in.pendingFailed({ callId: req.callId, said: req.said });
+      });
+    },
+    submitPin(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const id = nextId();
+      const at = nowIso();
+      const pinId = `pin-${id}`;
+      const hasLiveAgent = prev.session.collaborators.some((c) => c.kind === "agent");
+      group.batch(() => {
+        studioShell.in.pendingStarted({ callId: id, what: "pinSubmitted" });
         selection.in.pinDraftDismissed();
         notes.in.pinSubmitted({
-          id: event.id,
-          projectId: event.projectId,
-          entityId: event.entityId,
-          x: event.x,
-          y: event.y,
-          anchor: event.anchor ?? null,
-          isRule: event.isRule,
-          text: event.text,
-          at: event.at,
+          id,
+          projectId: req.projectId,
+          entityId: req.entityId,
+          x: req.x,
+          y: req.y,
+          anchor: req.anchor ?? null,
+          isRule: req.isRule,
+          text: req.text,
+          at,
         });
         if (opts.onRoomCreateThread) {
           notes.in.threadCreateRequested({
             id: pinId,
-            anchor: event.anchor ?? null,
-            text: event.text,
-            messageId: `msg-${event.id}`,
+            anchor: req.anchor ?? null,
+            text: req.text,
+            messageId: `msg-${id}`,
           });
         }
         const tokPin = stage.views.docToken();
         designer.in.turnRequested({
-          callId: event.id,
-          at: event.at,
-          projectId: event.projectId,
-          entityId: event.entityId,
+          callId: id,
+          at,
+          projectId: req.projectId,
+          entityId: req.entityId,
           pinId,
-          text: event.text,
-          anchor: event.anchor ?? null,
+          text: req.text,
+          anchor: req.anchor ?? null,
           attachments: [],
           hasLiveAgent,
-          noteOnly: event.isRule,
+          noteOnly: req.isRule,
           hostGeneration: tokPin.hostGeneration,
           docRevision: tokPin.docRevision,
         });
         if (shellHostBundle.storeEnabled) {
           studioShell.in.notesPersistRequested({
-            callId: event.id,
+            callId: id,
             notes: notes.views.slice().items.filter((n) => !n.isSeed),
           });
         }
-        return;
-      }
-      case 'ui/messageSubmitted': {
-        const attachments = event.attachments ?? [];
-        studioShell.in.pendingStarted({ callId: event.id, what: event.type });
+        if (opts.sessionClient && opts.buildFocusContext) {
+          session.in.presenceSyncFlushed({ forcePreview: true });
+        }
+      });
+    },
+    submitMessage(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const id = nextId();
+      const at = nowIso();
+      const attachments = req.attachments ?? [];
+      const hasLiveAgent = prev.session.collaborators.some((c) => c.kind === "agent");
+      group.batch(() => {
+        studioShell.in.pendingStarted({ callId: id, what: "messageSubmitted" });
         notes.in.messageCommitted({
-          id: event.id,
-          projectId: event.projectId,
-          entityId: event.entityId,
-          pinId: event.pinId,
-          isRule: event.isRule,
-          text: event.text,
+          id,
+          projectId: req.projectId,
+          entityId: req.entityId,
+          pinId: req.pinId,
+          isRule: req.isRule,
+          text: req.text,
           attachments,
           clearAttachments: true,
-          at: event.at,
+          at,
         });
         if (opts.onRoomPostMessage) {
           const activeDoc = prev.session.activePcPath ?? null;
           const visibleDoodles = filterDoodleStrokesForDoc(prev.session.doodleStrokes, activeDoc);
           const messageText =
-            !event.pinId && visibleDoodles.length > 0 && !prev.session.doodlesDimmed
-              ? `[Canvas sketches attached: ${visibleDoodles.length} stroke${visibleDoodles.length === 1 ? '' : 's'} on ${activeDoc ?? 'active canvas'}]\n\n${event.text}`
-              : event.text;
+            !req.pinId && visibleDoodles.length > 0 && !prev.session.doodlesDimmed
+              ? `[Canvas sketches attached: ${visibleDoodles.length} stroke${visibleDoodles.length === 1 ? "" : "s"} on ${activeDoc ?? "active canvas"}]\n\n${req.text}`
+              : req.text;
           notes.in.messagePostRequested({
-            threadId: event.pinId ?? 'main',
+            threadId: req.pinId ?? "main",
             text: messageText,
-            messageId: `msg-${event.id}`,
+            messageId: `msg-${id}`,
           });
         }
         const tokMsg = stage.views.docToken();
         designer.in.turnRequested({
-          callId: event.id,
-          at: event.at,
-          projectId: event.projectId,
-          entityId: event.entityId,
-          pinId: event.pinId,
-          text: event.text,
+          callId: id,
+          at,
+          projectId: req.projectId,
+          entityId: req.entityId,
+          pinId: req.pinId,
+          text: req.text,
           anchor: null,
           attachments,
           hasLiveAgent,
@@ -1940,410 +2345,367 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         });
         if (shellHostBundle.storeEnabled) {
           studioShell.in.notesPersistRequested({
-            callId: event.id,
+            callId: id,
             notes: notes.views.slice().items.filter((n) => !n.isSeed),
           });
         }
-        return;
-      }
-      case 'ui/pinResolved':
-        notes.in.pinResolved({ threadId: event.threadId, resolved: event.resolved });
+        if (opts.sessionClient && opts.buildFocusContext) {
+          session.in.presenceSyncFlushed({ forcePreview: true });
+        }
+      });
+    },
+    resolvePin(threadId, resolved) {
+      if (disposed) return;
+      group.batch(() => {
+        notes.in.pinResolved({ threadId, resolved });
         if (opts.onRoomResolveThread) {
-          notes.in.threadResolveRequested({ threadId: event.threadId, resolved: event.resolved });
+          notes.in.threadResolveRequested({ threadId, resolved });
         }
-        return;
-      case 'ui/pinCancelRequested':
-        if (opts.onRoomCancelThread) {
-          notes.in.threadCancelRequested({ threadId: event.threadId });
-        }
-        return;
-      case 'ui/pinRevertRequested':
-        if (opts.onRoomRevertTx) {
-          notes.in.txRevertRequested({ txId: event.txId, txGroupId: event.txGroupId ?? null });
-        }
-        return;
-      case 'ui/typingChanged':
-        notes.in.typingChanged({ threadId: event.threadId, typing: event.typing });
-        return;
-      case 'ui/promptAnswered':
-        notes.in.promptAnswerRequested({
-          entryId: event.entryId,
-          promptId: event.promptId,
-          selectedIds: event.selectedIds ?? null,
-          value: event.value ?? null,
-          note: event.note ?? null,
-        });
-        return;
-      case 'ui/galleryItemSelected':
-        notes.in.gallerySelectRequested({
-          entryId: event.entryId,
-          galleryId: event.galleryId,
-          itemId: event.itemId,
-        });
-        return;
-      case 'ui/entryReacted':
-        notes.in.entryReactRequested({ entryId: event.entryId, emoji: event.emoji });
-        return;
-      case 'ui/threadReadMarked':
-        notes.in.threadMarkReadRequested({
-          threadId: event.threadId,
-          lastEntryId: event.lastEntryId,
-        });
-        return;
-      case 'ui/threadFileUploadRequested':
-        notes.in.threadUploadRequested({ threadId: event.threadId, file: event.file });
-        return;
-      case 'notes/roomSynced':
+      });
+    },
+    cancelPin(threadId) {
+      if (disposed || !opts.onRoomCancelThread) return;
+      notes.in.threadCancelRequested({ threadId });
+    },
+    revertPin(txId, txGroupId) {
+      if (disposed || !opts.onRoomRevertTx) return;
+      notes.in.txRevertRequested({ txId, txGroupId: txGroupId ?? null });
+    },
+    syncRoom(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const openProj = selectActiveProject(prev);
+      group.batch(() => {
         notes.in.roomSynced({
-          projectId: event.projectId,
-          threads: event.threads,
-          messages: event.messages,
-          activeProject: openProj,
-          at: event.at,
+          projectId: req.projectId,
+          threads: req.threads,
+          messages: req.messages,
+          activeProject: openProj ?? null,
+          at: nowIso(),
         });
-        session.in.roomThreadsReadCursorsSynced({ threads: event.threads });
-        return;
-      case 'notes/chatDeltaReceived':
-        notes.in.chatDeltaReceived({
-          projectId: prev.workspace.openProjectId,
-          turnId: event.turnId,
-          threadId: event.threadId ?? null,
-          text: event.text,
-          streaming: event.streaming,
-          at: event.at,
-        });
-        return;
-      case 'ui/variationPicked': {
-        const note = prev.notes.items.find((n) => n.id === event.noteId);
-        const reply = note?.replies.find((r) => r.id === event.replyId);
-        const choice = reply?.choices?.find((c) => c.id === event.choiceId);
+        session.in.roomThreadsReadCursorsSynced({ threads: req.threads });
+      });
+    },
+    receiveChatDelta(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      notes.in.chatDeltaReceived({
+        projectId: prev.workspace.openProjectId,
+        turnId: req.turnId,
+        threadId: req.threadId ?? null,
+        text: req.text,
+        streaming: req.streaming,
+        at: nowIso(),
+      });
+    },
+    pickVariation(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const openProj = selectActiveProject(prev);
+      const isSessionDoc = selectIsSessionUndoDoc(prev);
+      const note = prev.notes.items.find((n) => n.id === req.noteId);
+      const reply = note?.replies.find((r) => r.id === req.replyId);
+      const choice = reply?.choices?.find((c) => c.id === req.choiceId);
+      group.batch(() => {
         notes.in.variationPicked({
-          noteId: event.noteId,
-          replyId: event.replyId,
-          choiceId: event.choiceId,
+          noteId: req.noteId,
+          replyId: req.replyId,
+          choiceId: req.choiceId,
           isCraftedCanvas: Boolean(openProj?.pipeline?.canvas),
         });
         selection.in.selectionReset();
         stage.in.variationPicked({
           projectId: prev.workspace.openProjectId,
           project: toStageProjectRef(openProj),
-          choiceId: event.choiceId,
-          choiceUrl: event.choiceUrl ?? choice?.url ?? null,
-          choiceLabel: event.choiceLabel ?? choice?.label ?? null,
+          choiceId: req.choiceId,
+          choiceUrl: req.choiceUrl ?? choice?.url ?? null,
+          choiceLabel: req.choiceLabel ?? choice?.label ?? null,
           isSessionDoc,
         });
-        return;
-      }
+      });
+    },
 
-      // ── Selection ────────────────────────────────────────────────────────────────────
-      case 'ui/scopePushed': {
-        const inspectedArgs =
-          prev.stage.pcInspectedNode?.args &&
-          Object.keys(prev.stage.pcInspectedNode.args).length > 0
-            ? { ...prev.stage.pcInspectedNode.args }
-            : null;
-        selection.in.scopePushed({ scope: event.scope, inspectedMountArgs: inspectedArgs });
-        return;
-      }
-      case 'ui/componentScopeEntered':
-        selection.in.componentScopeEntered({ root: event.root ?? null, scope: event.scope });
-        return;
-      case 'ui/componentScopeViewModeChanged':
-        selection.in.componentScopeViewModeChanged({ viewMode: event.viewMode });
-        return;
-      case 'ui/componentVariantToggled':
-        selection.in.componentVariantToggled({
-          name: event.name,
-          exclusiveGroupStates: event.exclusiveGroupStates ?? null,
-          stack: Boolean(event.stack),
-        });
-        return;
-      case 'ui/componentVariantsReset':
-        selection.in.componentVariantsReset();
-        return;
-      case 'ui/scopePopped':
-        selection.in.scopePopped();
-        return;
-      case 'ui/scopeReset':
-        selection.in.scopeReset({ root: event.root ?? null });
-        return;
-      case 'ui/scopeRemapped':
+    // ── Selection & Canvas ─────────────────────────────────────────────────────────────
+    pushScope(scope) {
+      if (disposed) return;
+      const prev = assembleState();
+      const inspectedArgs =
+        prev.stage.pcInspectedNode?.args &&
+        Object.keys(prev.stage.pcInspectedNode.args).length > 0
+          ? { ...prev.stage.pcInspectedNode.args }
+          : null;
+      selection.in.scopePushed({ scope, inspectedMountArgs: inspectedArgs });
+    },
+    remapScope(idRemap, validVirtIds) {
+      if (disposed) return;
+      group.batch(() => {
         selection.in.scopeRemapped({
-          idRemap: event.idRemap,
-          validVirtIds: event.validVirtIds ?? null,
+          idRemap,
+          validVirtIds: validVirtIds ? [...validVirtIds] : null,
         });
-        stage.in.scopeRemapped({ idRemap: event.idRemap });
-        return;
-      case 'ui/entityHovered':
-        selection.in.entityHovered({ entityId: event.entityId });
-        return;
-      case 'ui/entitySelected': {
-        const resolvedId =
-          event.entityId ?? (event.ref ? (event.ref.virtId ?? event.ref.runtimeId) : null);
-        const canonicalAliases = buildCanonicalAliases(prev, [resolvedId]);
-        const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, topScope);
-        const ctx: CoreSelectionContext | null =
-          canonicalAliases || componentScopeMembers !== null
-            ? { canonicalAliases, componentScopeMembers }
-            : null;
-        selection.in.entitySelected({
-          entityId: resolvedId,
-          ref: event.ref ?? null,
-          mode: event.mode ?? 'replace',
-          ctx,
-        });
-        stage.in.entitySelected({
-          hasTarget: Boolean(event.entityId || event.ref),
-          mode: event.mode ?? 'replace',
-        });
-        return;
-      }
-      case 'ui/marqueeStarted': {
-        const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(prev, event);
-        const baseIds =
-          prev.selection.entityIds.length > 0
-            ? prev.selection.entityIds
-            : prev.selection.entityId
-              ? [prev.selection.entityId]
-              : [];
-        const mergedFallback =
-          fallbackNodeRefs ?? buildBatchFallbackRefs(prev, hits, event.additive ? baseIds : []);
-        selection.in.marqueeStarted({
-          additive: event.additive,
-          hits,
-          ctx: {
-            canonicalAliases: buildCanonicalAliases(prev, hits.map((h) => h.id)),
-            componentScopeMembers: collectComponentScopeMembers(prev.session.pcTree, topScope),
-            fallbackNodeRefs: mergedFallback,
-          },
-        });
-        return;
-      }
-      case 'ui/marqueeUpdated': {
-        const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(prev, event);
-        const baseIds = prev.selection.marqueeOrigin?.entityIds ?? [];
-        const mergedFallback =
-          fallbackNodeRefs ?? buildBatchFallbackRefs(prev, hits, event.additive ? baseIds : []);
-        selection.in.marqueeUpdated({
-          additive: event.additive,
-          hits,
-          ctx: {
-            canonicalAliases: buildCanonicalAliases(prev, hits.map((h) => h.id)),
-            componentScopeMembers: collectComponentScopeMembers(prev.session.pcTree, topScope),
-            fallbackNodeRefs: mergedFallback,
-          },
-        });
-        return;
-      }
-      case 'ui/marqueeCommitted': {
-        const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(prev, event);
-        const baseIds = prev.selection.marqueeOrigin?.entityIds ?? [];
-        const mergedFallback =
-          fallbackNodeRefs ?? buildBatchFallbackRefs(prev, hits, event.additive ? baseIds : []);
-        selection.in.marqueeCommitted({
-          additive: event.additive,
-          hits,
-          ctx: {
-            canonicalAliases: buildCanonicalAliases(prev, hits.map((h) => h.id)),
-            componentScopeMembers: collectComponentScopeMembers(prev.session.pcTree, topScope),
-            fallbackNodeRefs: mergedFallback,
-          },
-        });
-        return;
-      }
-      case 'ui/marqueeCancelled':
-        selection.in.marqueeCancelled({ validEntityIds: collectValidEntityIds(prev) });
-        return;
-      case 'ui/selectAllRequested': {
-        const currentIds =
-          prev.selection.entityIds.length > 0
-            ? prev.selection.entityIds
-            : prev.selection.entityId
-              ? [prev.selection.entityId]
-              : [];
-        const pid = prev.workspace.openProjectId;
-        const hidden = new Set(pid ? prev.stage.overridesByProject[pid]?.hiddenEntityIds ?? [] : []);
-        const ids = resolveSelectAllIds({
-          pcTree: prev.session.pcTree,
-          selectedEntityIds: currentIds,
-          scopeStack: prev.selection.scopeStack,
-          entities: prev.session.pcTree
-            ? undefined
-            : prev.stage.entities.map((e) => ({
-                id: e.id,
-                hidden: hidden.has(e.id),
-                isBackdrop: e.isBackdrop,
-              })),
-        });
-        const hits: CoreMarqueeHit[] = ids.map((id) => ({ id }));
-        selection.in.batchSelected({
-          additive: false,
-          hits,
-          ctx: {
-            canonicalAliases: buildCanonicalAliases(prev, ids),
-            componentScopeMembers: collectComponentScopeMembers(prev.session.pcTree, topScope),
-            fallbackNodeRefs: buildBatchFallbackRefs(prev, hits, []),
-          },
-        });
-        return;
-      }
-      case 'ui/entitySelectionRemoved': {
-        const canonicalAliases = buildCanonicalAliases(prev, [event.entityId]);
-        selection.in.entitySelectionRemoved({
-          entityId: event.entityId,
-          ctx: canonicalAliases ? { canonicalAliases } : null,
-        });
-        return;
-      }
-      case 'ui/canvasSelected':
+        stage.in.scopeRemapped({ idRemap });
+      });
+    },
+    selectEntity(entityId, selectOpts) {
+      if (disposed) return;
+      const prev = assembleState();
+      const topScope = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
+      const ref = selectOpts?.ref ?? null;
+      const mode = selectOpts?.mode ?? "replace";
+      const resolvedId = entityId ?? (ref ? (ref.virtId ?? ref.runtimeId) : null);
+      const canonicalAliases = buildCanonicalAliases(prev, [resolvedId]);
+      const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, topScope);
+      const ctx: CoreSelectionContext | null =
+        canonicalAliases || componentScopeMembers !== null
+          ? { canonicalAliases, componentScopeMembers }
+          : null;
+      group.batch(() => {
+        selection.in.entitySelected({ entityId: resolvedId, ref, mode, ctx });
+        stage.in.entitySelected({ hasTarget: Boolean(entityId || ref), mode });
+      });
+    },
+    startMarquee(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const topScope = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
+      const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(prev, req);
+      const baseIds =
+        prev.selection.entityIds.length > 0
+          ? prev.selection.entityIds
+          : prev.selection.entityId
+            ? [prev.selection.entityId]
+            : [];
+      const mergedFallback =
+        fallbackNodeRefs ?? buildBatchFallbackRefs(prev, hits, req.additive ? baseIds : []);
+      selection.in.marqueeStarted({
+        additive: req.additive,
+        hits,
+        ctx: {
+          canonicalAliases: buildCanonicalAliases(prev, hits.map((h) => h.id)),
+          componentScopeMembers: collectComponentScopeMembers(prev.session.pcTree, topScope),
+          fallbackNodeRefs: mergedFallback,
+        },
+      });
+    },
+    updateMarquee(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const topScope = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
+      const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(prev, req);
+      const baseIds = prev.selection.marqueeOrigin?.entityIds ?? [];
+      const mergedFallback =
+        fallbackNodeRefs ?? buildBatchFallbackRefs(prev, hits, req.additive ? baseIds : []);
+      selection.in.marqueeUpdated({
+        additive: req.additive,
+        hits,
+        ctx: {
+          canonicalAliases: buildCanonicalAliases(prev, hits.map((h) => h.id)),
+          componentScopeMembers: collectComponentScopeMembers(prev.session.pcTree, topScope),
+          fallbackNodeRefs: mergedFallback,
+        },
+      });
+    },
+    commitMarquee(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const topScope = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
+      const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(prev, req);
+      const baseIds = prev.selection.marqueeOrigin?.entityIds ?? [];
+      const mergedFallback =
+        fallbackNodeRefs ?? buildBatchFallbackRefs(prev, hits, req.additive ? baseIds : []);
+      selection.in.marqueeCommitted({
+        additive: req.additive,
+        hits,
+        ctx: {
+          canonicalAliases: buildCanonicalAliases(prev, hits.map((h) => h.id)),
+          componentScopeMembers: collectComponentScopeMembers(prev.session.pcTree, topScope),
+          fallbackNodeRefs: mergedFallback,
+        },
+      });
+    },
+    cancelMarquee() {
+      if (disposed) return;
+      const prev = assembleState();
+      selection.in.marqueeCancelled({ validEntityIds: collectValidEntityIds(prev) });
+    },
+    selectAll() {
+      if (disposed) return;
+      const prev = assembleState();
+      const topScope = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
+      const currentIds =
+        prev.selection.entityIds.length > 0
+          ? prev.selection.entityIds
+          : prev.selection.entityId
+            ? [prev.selection.entityId]
+            : [];
+      const pid = prev.workspace.openProjectId;
+      const hidden = new Set(pid ? prev.stage.overridesByProject[pid]?.hiddenEntityIds ?? [] : []);
+      const ids = resolveSelectAllIds({
+        pcTree: prev.session.pcTree,
+        selectedEntityIds: currentIds,
+        scopeStack: prev.selection.scopeStack,
+        entities: prev.session.pcTree
+          ? undefined
+          : prev.stage.entities.map((e) => ({
+              id: e.id,
+              hidden: hidden.has(e.id),
+              isBackdrop: e.isBackdrop,
+            })),
+      });
+      const hits: CoreMarqueeHit[] = ids.map((id) => ({ id }));
+      selection.in.batchSelected({
+        additive: false,
+        hits,
+        ctx: {
+          canonicalAliases: buildCanonicalAliases(prev, ids),
+          componentScopeMembers: collectComponentScopeMembers(prev.session.pcTree, topScope),
+          fallbackNodeRefs: buildBatchFallbackRefs(prev, hits, []),
+        },
+      });
+    },
+    removeEntitySelection(entityId) {
+      if (disposed) return;
+      const prev = assembleState();
+      const canonicalAliases = buildCanonicalAliases(prev, [entityId]);
+      selection.in.entitySelectionRemoved({
+        entityId,
+        ctx: canonicalAliases ? { canonicalAliases } : null,
+      });
+    },
+    selectCanvas(canvasId) {
+      if (disposed) return;
+      group.batch(() => {
         selection.in.canvasSelected();
-        canvas.in.frameSelected({ frameId: event.canvasId });
+        canvas.in.frameSelected({ frameId: canvasId });
         stage.in.canvasSelected();
-        return;
-      case 'ui/entityFocusToggled':
-        selection.in.entityFocusToggled({
-          entityId: event.entityId,
-          preserveSelection: Boolean(event.preserveSelection),
-        });
-        return;
-      case 'ui/entityFocusExited':
-        selection.in.entityFocusExited();
-        return;
-      case 'ui/entityIsolateStarted':
-        selection.in.entityIsolateStarted();
-        return;
-      case 'ui/entityIsolateEnded':
-        selection.in.entityIsolateEnded();
-        return;
-      case 'ui/entityDeleted': {
-        const canonicalAliases = buildCanonicalAliases(prev, [event.entityId]);
+      });
+      stageBridgeRef?.commands.selectCanvas(canvasId);
+    },
+    moveCanvas(canvasId, x, y) {
+      if (disposed) return;
+      canvas.in.frameMoved({ frameId: canvasId, x, y });
+      stageBridgeRef?.commands.moveCanvas(canvasId, x, y);
+    },
+    deleteEntity(entityId) {
+      if (disposed) return;
+      const prev = assembleState();
+      const openProj = selectActiveProject(prev);
+      const isSessionDoc = selectIsSessionUndoDoc(prev);
+      const canonicalAliases = buildCanonicalAliases(prev, [entityId]);
+      group.batch(() => {
         selection.in.entityDeleted({
-          entityId: event.entityId,
+          entityId,
           ctx: canonicalAliases ? { canonicalAliases } : null,
         });
         stage.in.entityDeleted({
           projectId: prev.workspace.openProjectId,
           project: toStageProjectRef(openProj),
-          entityId: event.entityId,
-          evId: event.id,
-          evAt: event.at,
+          entityId,
+          evId: nextId(),
+          evAt: nowIso(),
           isSessionDoc,
+        });
+      });
+      stageBridgeRef?.commands.flushEntityHoldTransform(
+        entityId,
+        "entity.delete",
+        prev,
+        assembleState(),
+      );
+    },
+    selectPin(pinId) {
+      if (disposed) return;
+      const prev = assembleState();
+      const pin = pinId ? prev.notes.items.find((n) => n.id === pinId) : null;
+      const targetEntityId =
+        pin?.entityId ?? readThreadAnchorTarget(pin?.anchor)?.entityId ?? null;
+      selection.in.pinSelected({ pinId, targetEntityId });
+    },
+    toggleCommentMode() {
+      if (disposed) return;
+      const prev = assembleState();
+      group.batch(() => {
+        if (prev.canvas.placingComment) selection.in.pinDraftDismissed();
+        canvas.in.commentModeToggled({ active: null });
+        session.in.doodleModeChanged({ mode: "off" });
+      });
+    },
+    clickCanvas(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const topScope = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
+      const activeTransform = prev.workspace.previewMode
+        ? { x: 0, y: 0, z: 1 }
+        : prev.canvas.transform;
+      const stagePoint = getScaledPoint(req.point, activeTransform);
+      const nx = Math.max(
+        0.03,
+        Math.min(0.97, stagePoint.x / Math.max(1, prev.canvas.size.width)),
+      );
+      const ny = Math.max(
+        0.08,
+        Math.min(0.92, stagePoint.y / Math.max(1, prev.canvas.size.height)),
+      );
+      const hit = hitTestEntity(prev, req.point);
+
+      if (prev.canvas.placingComment) {
+        const hitTarget = req.hitTarget ?? null;
+        const selectedVirtualLayer =
+          prev.selection.entityId &&
+          prev.stage.runtimeLayers.some((l) => l.id === prev.selection.entityId)
+            ? prev.selection.entityId
+            : null;
+        const entityId =
+          hitTarget?.ref?.virtId ??
+          hitTarget?.ref?.runtimeId ??
+          hitTarget?.entityId ??
+          hit?.id ??
+          (req.hitTarget === undefined ? selectedVirtualLayer : null);
+        const pcNode = entityId
+          ? resolvePcNodeByRuntimeId(prev.session.pcTree, entityId, prev.stage.sceneIndex)
+          : null;
+        const entityName = entityId
+          ? hitTarget?.label ??
+            prev.stage.entities.find((e) => e.id === entityId)?.name ??
+            prev.stage.runtimeLayers.find((l) => l.id === entityId)?.name ??
+            pcNode?.label ??
+            entityId
+          : null;
+        const sourceId = hitTarget?.ref?.sourceId ?? pcNode?.sourceId ?? null;
+        const sourceFile = hitTarget?.ref?.sourceFile ?? pcNode?.sourceFile ?? null;
+        const targetBox =
+          hitTarget?.box ?? (entityId ? prev.stage.rects[entityId] ?? null : null);
+        selection.in.pinDraftStarted({
+          draftPin: {
+            x: nx,
+            y: ny,
+            worldX: stagePoint.x,
+            worldY: stagePoint.y,
+            entityId,
+            entityName,
+            sourceId,
+            sourceFile,
+            targetRef: hitTarget?.ref ?? null,
+            targetBox,
+          },
+          entityId,
+          selectedRef: hitTarget?.ref ?? null,
         });
         return;
       }
-      case 'ui/pinSelected': {
-        const pin = event.pinId ? prev.notes.items.find((n) => n.id === event.pinId) : null;
-        const targetEntityId =
-          pin?.entityId ?? readThreadAnchorTarget(pin?.anchor)?.entityId ?? null;
-        selection.in.pinSelected({ pinId: event.pinId, targetEntityId });
-        return;
-      }
-      case 'ui/commentModeToggled': {
-        if (prev.canvas.placingComment) selection.in.pinDraftDismissed();
-        canvas.in.commentModeToggled({ active: null });
-        session.in.doodleModeChanged({ mode: 'off' });
-        return;
-      }
-      case 'ui/draftPinDismissed':
+      if (prev.selection.draftPin) {
         selection.in.pinDraftDismissed();
         return;
-      case 'ui/canvasClicked': {
-        const activeTransform = prev.workspace.previewMode
-          ? { x: 0, y: 0, z: 1 }
-          : prev.canvas.transform;
-        const stagePoint = getScaledPoint(event.point, activeTransform);
-        const nx = Math.max(
-          0.03,
-          Math.min(0.97, stagePoint.x / Math.max(1, prev.canvas.size.width)),
-        );
-        const ny = Math.max(
-          0.08,
-          Math.min(0.92, stagePoint.y / Math.max(1, prev.canvas.size.height)),
-        );
-        const hit = hitTestEntity(prev, event.point);
-
-        if (prev.canvas.placingComment) {
-          const hitTarget = event.hitTarget ?? null;
-          const selectedVirtualLayer =
-            prev.selection.entityId &&
-            prev.stage.runtimeLayers.some((l) => l.id === prev.selection.entityId)
-              ? prev.selection.entityId
-              : null;
-          const entityId =
-            hitTarget?.ref?.virtId ??
-            hitTarget?.ref?.runtimeId ??
-            hitTarget?.entityId ??
-            hit?.id ??
-            (event.hitTarget === undefined ? selectedVirtualLayer : null);
-          const pcNode = entityId
-            ? resolvePcNodeByRuntimeId(prev.session.pcTree, entityId, prev.stage.sceneIndex)
-            : null;
-          const entityName = entityId
-            ? hitTarget?.label ??
-              prev.stage.entities.find((e) => e.id === entityId)?.name ??
-              prev.stage.runtimeLayers.find((l) => l.id === entityId)?.name ??
-              pcNode?.label ??
-              entityId
-            : null;
-          const sourceId = hitTarget?.ref?.sourceId ?? pcNode?.sourceId ?? null;
-          const sourceFile = hitTarget?.ref?.sourceFile ?? pcNode?.sourceFile ?? null;
-          const targetBox =
-            hitTarget?.box ?? (entityId ? prev.stage.rects[entityId] ?? null : null);
-          selection.in.pinDraftStarted({
-            draftPin: {
-              x: nx,
-              y: ny,
-              worldX: stagePoint.x,
-              worldY: stagePoint.y,
-              entityId,
-              entityName,
-              sourceId,
-              sourceFile,
-              targetRef: hitTarget?.ref ?? null,
-              targetBox,
-            },
-            entityId,
-            selectedRef: hitTarget?.ref ?? null,
-          });
-          return;
-        }
-        if (prev.selection.draftPin) {
-          selection.in.pinDraftDismissed();
-          return;
-        }
-        if (prev.selection.pinId) {
-          selection.in.pinClosed();
-          return;
-        }
-        if (hit) {
-          if (event.shiftKey) {
-            const canonicalAliases = buildCanonicalAliases(prev, [hit.id]);
-            const componentScopeMembers =
-              topScope?.kind === 'component'
-                ? topScope.liveInstanceEntityId
-                  ? [topScope.liveInstanceEntityId]
-                  : []
-                : null;
-            selection.in.entitySelected({
-              entityId: hit.id,
-              ref: null,
-              mode: 'toggle',
-              ctx: { canonicalAliases, componentScopeMembers },
-            });
-            return;
-          }
-          if (
-            topScope?.kind === 'component' &&
-            topScope.liveInstanceEntityId &&
-            hit.id === topScope.liveInstanceEntityId
-          ) {
-            selection.in.componentLiveInstanceClicked({
-              entityId: topScope.componentVirtId ?? prev.selection.entityId,
-            });
-            return;
-          }
+      }
+      if (prev.selection.pinId) {
+        selection.in.pinClosed();
+        return;
+      }
+      if (hit) {
+        if (req.shiftKey) {
+          const canonicalAliases = buildCanonicalAliases(prev, [hit.id]);
           const componentScopeMembers =
-            topScope?.kind === 'component'
+            topScope?.kind === "component"
               ? topScope.liveInstanceEntityId
                 ? [topScope.liveInstanceEntityId]
                 : []
@@ -2351,32 +2713,53 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           selection.in.entitySelected({
             entityId: hit.id,
             ref: null,
-            mode: 'replace',
-            ctx: componentScopeMembers !== null ? { componentScopeMembers } : null,
+            mode: "toggle",
+            ctx: { canonicalAliases, componentScopeMembers },
           });
           return;
         }
-        if (event.shiftKey) return;
-        selection.in.entitySelected({ entityId: null, ref: null, mode: 'replace', ctx: null });
+        if (
+          topScope?.kind === "component" &&
+          topScope.liveInstanceEntityId &&
+          hit.id === topScope.liveInstanceEntityId
+        ) {
+          selection.in.componentLiveInstanceClicked({
+            entityId: topScope.componentVirtId ?? prev.selection.entityId,
+          });
+          return;
+        }
+        const componentScopeMembers =
+          topScope?.kind === "component"
+            ? topScope.liveInstanceEntityId
+              ? [topScope.liveInstanceEntityId]
+              : []
+            : null;
+        selection.in.entitySelected({
+          entityId: hit.id,
+          ref: null,
+          mode: "replace",
+          ctx: componentScopeMembers !== null ? { componentScopeMembers } : null,
+        });
         return;
       }
-      case 'ui/scopeBackPressed':
-        selection.in.unwindRequested();
-        return;
-
-      // ── Canvas ───────────────────────────────────────────────────────────────────────
-      case 'ui/canvasResized': {
-        const nextWidth = event.viewportWidth ?? event.size.width;
+      if (req.shiftKey) return;
+      selection.in.entitySelected({ entityId: null, ref: null, mode: "replace", ctx: null });
+    },
+    resizeCanvas(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const nextWidth = req.viewportWidth ?? req.size.width;
+      group.batch(() => {
         studioShell.in.canvasResized({ width: nextWidth });
         const afterShell = studioShell.views.ui();
-        const validSize = event.size.width > 0 && event.size.height > 0;
+        const validSize = req.size.width > 0 && req.size.height > 0;
         const { box: fitBox, preserveLowerZoom } =
           validSize && prev.canvas.pendingFit
             ? resolvePendingFitTargetBox(prev, prev.stage.rects)
             : { box: null, preserveLowerZoom: false };
         canvas.in.canvasResized({
-          width: event.size.width,
-          height: event.size.height,
+          width: req.size.width,
+          height: req.size.height,
           fitBox,
           preserveLowerZoom,
           leftOpen: afterShell.leftPanelOpen,
@@ -2384,47 +2767,54 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           leftWidth: afterShell.leftPanelWidth,
           rightWidth: afterShell.rightPanelWidth,
         });
-        return;
+      });
+    },
+    requestAutoFit(target) {
+      if (disposed) return;
+      const resolved = target ?? { kind: "all" as const };
+      if (resolved.kind === "target") {
+        canvas.in.fitTargetArmed({ targetId: resolved.targetId, fitZoom: resolved.fitZoom });
+      } else {
+        canvas.in.fitAllArmed();
       }
-      case 'ui/canvasAutoFitRequested': {
-        const target = event.target ?? { kind: 'all' as const };
-        if (target.kind === 'target') {
-          canvas.in.fitTargetArmed({ targetId: target.targetId, fitZoom: target.fitZoom });
-        } else {
-          canvas.in.fitAllArmed();
-        }
-        return;
-      }
-      case 'ui/canvasMoved':
-        canvas.in.frameMoved({ frameId: event.canvasId, x: event.x, y: event.y });
-        return;
-      case 'ui/canvasPanned':
+    },
+    panCanvas(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      group.batch(() => {
         canvas.in.canvasPanned({
-          dx: event.delta.x,
-          dy: event.delta.y,
-          mouseX: event.mousePosition.x,
-          mouseY: event.mousePosition.y,
-          zoomFactor: event.zoomFactor ?? null,
-          zoomGesture: Boolean(event.metaKey || event.ctrlKey),
+          dx: req.delta.x,
+          dy: req.delta.y,
+          mouseX: req.mousePosition.x,
+          mouseY: req.mousePosition.y,
+          zoomFactor: req.zoomFactor ?? null,
+          zoomGesture: Boolean(req.metaKey || req.ctrlKey),
           clampCtx: buildCanvasClampCtx(prev),
         });
-        if (prev.session.followMode.kind !== 'off') {
+        if (prev.session.followMode.kind !== "off") {
           session.in.followYielded();
         }
-        return;
-      case 'ui/canvasZoomStepped':
-        canvas.in.canvasZoomStepped({
-          direction: event.direction,
-          centerX: null,
-          centerY: null,
-          clampCtx: buildCanvasClampCtx(prev),
-        });
-        return;
-      case 'ui/canvasZoomReset': {
-        const allFramesBox =
-          openProj && isDomSurfaceProject(openProj)
-            ? computeAllFramesUnionBox(prev.stage.rects)
-            : null;
+      });
+    },
+    stepZoom(direction) {
+      if (disposed) return;
+      const prev = assembleState();
+      canvas.in.canvasZoomStepped({
+        direction,
+        centerX: null,
+        centerY: null,
+        clampCtx: buildCanvasClampCtx(prev),
+      });
+    },
+    resetZoom() {
+      if (disposed) return;
+      const prev = assembleState();
+      const openProj = selectActiveProject(prev);
+      const allFramesBox =
+        openProj && isDomSurfaceProject(openProj)
+          ? computeAllFramesUnionBox(prev.stage.rects)
+          : null;
+      group.batch(() => {
         canvas.in.canvasZoomReset({
           allFramesBox,
           leftOpen: prev.workspace.leftPanelOpen,
@@ -2432,740 +2822,453 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           leftWidth: prev.workspace.leftPanelWidth,
           rightWidth: prev.workspace.rightPanelWidth,
         });
-        if (prev.session.followMode.kind !== 'off') {
+        if (prev.session.followMode.kind !== "off") {
           session.in.followYielded();
         }
-        return;
-      }
-      case 'ui/canvasCenterBox':
-        canvas.in.canvasCenterBox({
-          box: event.box,
-          fitZoom: Boolean(event.fitZoom),
+      });
+    },
+    centerBox(box, fitZoom) {
+      if (disposed) return;
+      const prev = assembleState();
+      canvas.in.canvasCenterBox({
+        box,
+        fitZoom: Boolean(fitZoom),
+        leftOpen: prev.workspace.leftPanelOpen,
+        rightOpen: prev.workspace.rightPanelOpen,
+        leftWidth: prev.workspace.leftPanelWidth,
+        rightWidth: prev.workspace.rightPanelWidth,
+      });
+    },
+    setTransform(transform) {
+      if (disposed) return;
+      const prev = assembleState();
+      canvas.in.transformSet({
+        x: transform.x,
+        y: transform.y,
+        z: transform.z,
+        clampCtx: buildCanvasClampCtx(prev),
+      });
+    },
+    focusTarget(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      const openProj = selectActiveProject(prev);
+      const topScope = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
+      const resolved = resolveTargetSelectionBox({
+        rawTarget: req.targetId,
+        rects: prev.stage.rects,
+        instanceRects: prev.stage.instanceRects,
+        instanceIndex: req.instanceIndex,
+        pcInterface: prev.stage.pcInterface,
+        entities: prev.stage.entities,
+        isSurfaceEngine: isDomSurfaceProject(openProj),
+        stageSize: prev.canvas.size,
+      });
+      if (!resolved) return;
+      group.batch(() => {
+        if (req.select !== false && resolved.entityId) {
+          const componentScopeMembers = collectComponentScopeMembers(
+            prev.session.pcTree,
+            topScope,
+          );
+          selection.in.targetFocusedSelected({
+            entityId: resolved.entityId,
+            ctx: componentScopeMembers !== null ? { componentScopeMembers } : null,
+          });
+        }
+        canvas.in.targetFocused({
+          box: resolved.box,
           leftOpen: prev.workspace.leftPanelOpen,
           rightOpen: prev.workspace.rightPanelOpen,
           leftWidth: prev.workspace.leftPanelWidth,
           rightWidth: prev.workspace.rightPanelWidth,
         });
-        return;
-      case 'canvas/transformSet':
-        canvas.in.transformSet({
-          x: event.transform.x,
-          y: event.transform.y,
-          z: event.transform.z,
-          clampCtx: buildCanvasClampCtx(prev),
-        });
-        return;
-      case 'canvas/targetFocused': {
-        const resolved = resolveTargetSelectionBox({
-          rawTarget: event.targetId,
-          rects: prev.stage.rects,
-          instanceRects: prev.stage.instanceRects,
-          instanceIndex: event.instanceIndex,
-          pcInterface: prev.stage.pcInterface,
-          entities: prev.stage.entities,
-          isSurfaceEngine: isDomSurfaceProject(openProj),
-          stageSize: prev.canvas.size,
-        });
-        if (resolved) {
-          if (event.select !== false && resolved.entityId) {
-            const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, topScope);
-            selection.in.targetFocusedSelected({
-              entityId: resolved.entityId,
-              ctx: componentScopeMembers !== null ? { componentScopeMembers } : null,
-            });
-          }
-          canvas.in.targetFocused({
-            box: resolved.box,
-            leftOpen: prev.workspace.leftPanelOpen,
-            rightOpen: prev.workspace.rightPanelOpen,
-            leftWidth: prev.workspace.leftPanelWidth,
-            rightWidth: prev.workspace.rightPanelWidth,
-          });
-        }
-        return;
-      }
+      });
+    },
 
-      // ── Session & Attention & Doodle ─────────────────────────────────────────────────
-      case 'session/stagingUpdated':
-        session.in.stagingUpdated({ staging: event.staging });
-        return;
-      case 'session/stagingPreviewChanged':
-        session.in.stagingPreviewChanged({ previewingId: event.previewingId });
-        return;
-      case 'session/stagingCleared':
-        session.in.stagingCleared();
-        return;
-      case 'session/collaboratorsUpdated':
-        session.in.collaboratorsUpdated({ collaborators: event.collaborators });
-        return;
-      case 'session/followPeerToggled':
-        if (event.peerId) {
-          session.in.followPeerToggled({ peerId: event.peerId });
+    // ── Session & Doodle ───────────────────────────────────────────────────────────────
+    toggleFollowPeer(peerId) {
+      if (disposed) return;
+      group.batch(() => {
+        if (peerId) {
+          session.in.followPeerToggled({ peerId });
         } else {
           session.in.followEscaped();
         }
         canvas.in.fitCleared();
-        return;
-      case 'session/autoFollowToggled':
-        session.in.autoFollowToggled();
-        return;
-      case 'session/followResumed':
+      });
+    },
+    resumeFollow() {
+      if (disposed) return;
+      group.batch(() => {
         session.in.followResumed();
         canvas.in.fitCleared();
-        return;
-      case 'session/followModeUpdated':
-        session.in.followModeUpdated({ mode: event.mode });
-        return;
-      case 'session/attentionBeaconSet':
-        session.in.attentionBeaconSet({ beacon: event.beacon });
-        return;
-      case 'session/attentionNudgeSet':
-        session.in.attentionNudgeSet({ nudge: event.nudge });
-        return;
-      case 'session/backSnapshotPushed':
-        session.in.backSnapshotPushed({ snapshot: event.snapshot });
-        return;
-      case 'session/backSnapshotPopped':
-        session.in.backSnapshotPopped();
-        return;
-      case 'session/steeringPeerMuted':
-        session.in.steeringPeerMuted({ peerId: event.peerId });
-        return;
-      case 'session/agentStepReceived':
-        session.in.agentStepReceived({ step: event.step });
-        return;
-      case 'session/agentStepsCleared':
-        session.in.agentStepsCleared();
-        return;
-      case 'session/swarmStarted':
-        session.in.swarmStarted({ runId: event.runId, mode: event.mode });
-        return;
-      case 'session/swarmWorkerUpdated':
-        session.in.swarmWorkerUpdated({ runId: event.runId, worker: event.worker });
-        return;
-      case 'session/swarmFinished':
-        session.in.swarmFinished({ runId: event.runId });
-        return;
-      case 'session/pendingArtboardUpserted':
-        session.in.pendingArtboardUpserted({ id: event.artboard.id, artboard: event.artboard });
-        return;
-      case 'session/pendingArtboardSettled':
-        session.in.pendingArtboardSettled({ id: event.id });
-        return;
-      case 'session/pendingArtboardRemoved':
-        session.in.pendingArtboardRemoved({ id: event.id });
-        return;
-      case 'ui/filmstripCaptureStarted':
-        session.in.filmstripCaptureStarted();
-        return;
-      case 'session/filmstripCaptured':
-        session.in.filmstripCaptured({ frames: event.frames });
-        return;
-      case 'ui/filmstripCleared':
-        session.in.filmstripCleared();
-        return;
-      case 'session/pcTreeUpdated':
-        session.in.pcTreeUpdated({ tree: event.tree });
-        return;
-      case 'session/activePcPathChanged':
-        session.in.activePcPathChanged({ path: event.path });
+      });
+    },
+    setActivePcPath(path) {
+      if (disposed) return;
+      const prev = assembleState();
+      group.batch(() => {
+        session.in.activePcPathChanged({ path });
         selection.in.activePathReset();
-        stage.in.activePcPathChanged({ path: event.path, openProjectId: prev.workspace.openProjectId });
-        return;
-      case 'session/pcPagesLoaded':
-        session.in.pcPagesLoaded({ entries: event.entries, index: event.index });
+        stage.in.activePcPathChanged({ path, openProjectId: prev.workspace.openProjectId });
+      });
+    },
+    loadPcPages(entries, index) {
+      if (disposed) return;
+      const prev = assembleState();
+      group.batch(() => {
+        session.in.pcPagesLoaded({ entries: [...entries], index: index ?? null });
         stage.in.pcPagesLoaded({
-          hasEntries: event.entries.length > 0,
+          hasEntries: entries.length > 0,
           openProjectId: prev.workspace.openProjectId,
         });
-        return;
-      case 'session/pcPagesRefreshRequested':
-        session.in.pcPagesRefreshRequested();
-        return;
-      case 'session/previewRevisionBumped':
+      });
+    },
+    bumpPreviewRevision() {
+      if (disposed) return;
+      group.batch(() => {
         session.in.previewRevisionBumped();
         if (sessionHostBundle.hasClient) {
           session.in.pcPagesRefreshRequested();
         }
-        return;
-      case 'session/doodleStrokeUpserted':
-        session.in.doodleStrokeUpserted({ stroke: event.stroke });
-        return;
-      case 'session/doodleCleared':
-        session.in.doodleCleared({ docPath: event.docPath ?? null });
-        return;
-      case 'ui/doodleModeChanged':
-        session.in.doodleModeChanged({ mode: event.mode });
-        if (event.mode !== 'off') canvas.in.commentModeExited();
-        stage.in.doodleModeChanged({ mode: event.mode });
-        return;
-      case 'ui/doodleColorChanged':
-        session.in.doodleColorChanged({ color: event.color });
-        return;
-      case 'ui/doodlesDimmedToggled':
-        session.in.doodlesDimmedToggled({ dimmed: event.dimmed ?? null });
-        return;
-      case 'ui/doodleLiveStrokeUpdated':
-        notes.in.doodleLiveStrokeUpdated({ stroke: event.stroke });
-        return;
-      case 'ui/doodleStrokeCommitted':
+      });
+    },
+    setDoodleMode(mode) {
+      if (disposed) return;
+      group.batch(() => {
+        session.in.doodleModeChanged({ mode });
+        if (mode !== "off") canvas.in.commentModeExited();
+        stage.in.doodleModeChanged({ mode });
+      });
+    },
+    commitDoodleStroke(req) {
+      if (disposed) return;
+      const prev = assembleState();
+      group.batch(() => {
         notes.in.doodleStrokeCommitRequested({
-          kind: event.kind,
-          points: event.points,
-          pointTimesMs: event.pointTimesMs ?? null,
-          durationMs: event.durationMs ?? null,
-          targetId: event.targetId ?? null,
-          targetLabel: event.targetLabel ?? null,
-          color: event.color ?? null,
-          width: event.width ?? null,
-          docPath: event.docPath ?? prev.session.activePcPath ?? null,
+          kind: req.kind,
+          points: req.points,
+          pointTimesMs: req.pointTimesMs ?? null,
+          durationMs: req.durationMs ?? null,
+          targetId: req.targetId ?? null,
+          targetLabel: req.targetLabel ?? null,
+          color: req.color ?? null,
+          width: req.width ?? null,
+          docPath: req.docPath ?? prev.session.activePcPath ?? null,
         });
-        return;
-      case 'ui/doodleUndoRequested': {
-        const activeDoc = prev.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null;
-        const visible = filterDoodleStrokesForDoc(prev.session.doodleStrokes, activeDoc);
-        const lastStroke = visible[visible.length - 1];
-        if (lastStroke) {
-          notes.in.doodleEraseRequested({ strokeId: lastStroke.id });
+        if (opts.sessionClient && opts.buildFocusContext) {
+          session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 160 });
         }
-        return;
-      }
-      case 'ui/doodleClearRequested':
+      });
+    },
+    undoDoodle() {
+      if (disposed) return;
+      const prev = assembleState();
+      const activeDoc = prev.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null;
+      const visible = filterDoodleStrokesForDoc(prev.session.doodleStrokes, activeDoc);
+      const lastStroke = visible[visible.length - 1];
+      if (!lastStroke) return;
+      group.batch(() => {
+        notes.in.doodleEraseRequested({ strokeId: lastStroke.id });
+        if (opts.sessionClient && opts.buildFocusContext) {
+          session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 160 });
+        }
+      });
+    },
+    clearDoodle() {
+      if (disposed) return;
+      const prev = assembleState();
+      group.batch(() => {
         notes.in.doodleClearRequested({
           docPath: prev.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null,
         });
-        return;
-      case 'session/synthesisProgressReceived':
-        if (event.progress === null) {
-          session.in.synthesisProgressCleared();
-        } else {
-          session.in.synthesisProgressReceived({ progress: event.progress });
-        }
-        return;
-      case 'session/synthesisProgressCleared':
-        session.in.synthesisProgressCleared();
-        return;
-      case 'session/workspaceCommitted':
-        session.in.workspaceCommitted();
-        return;
-      case 'session/readCursorsUpdated':
-        session.in.readCursorsUpdated({ threadId: event.threadId, cursors: event.cursors });
-        return;
-      case 'session/recentEditRecorded':
-        session.in.recentEditRecorded({ entry: event.entry });
-        return;
-
-      // ── Stage ────────────────────────────────────────────────────────────────────────
-      case 'stage/loadProgress':
-        stage.in.stageLoadProgress({ detail: event.detail, value: event.value });
-        return;
-      case 'stage/loaded':
-        stage.in.stageLoaded({
-          sceneIndex: event.sceneIndex,
-          entities: event.entities,
-          rects: event.rects,
-          palette: event.palette,
-          dotCount: event.dotCount,
-        });
-        studioShell.in.noticeCleared();
-        return;
-      case 'stage/loadFailed':
-        stage.in.stageLoadFailed();
-        studioShell.in.noticeShown({ kind: 'error', text: event.said });
-        return;
-      case 'stage/rectsCaptured': {
-        stage.in.rectsCaptured({ rects: event.rects });
-        if (prev.canvas.pendingFit) {
-          const { box, preserveLowerZoom } = resolvePendingFitTargetBox(prev, event.rects);
-          if (box && prev.canvas.size.width > 0 && prev.canvas.size.height > 0) {
-            canvas.in.fitFulfilled({
-              box,
-              preserveLowerZoom,
-              clearWhenApplied: prev.canvas.hasMeasuredSize,
-              leftOpen: prev.workspace.leftPanelOpen,
-              rightOpen: prev.workspace.rightPanelOpen,
-              leftWidth: prev.workspace.leftPanelWidth,
-              rightWidth: prev.workspace.rightPanelWidth,
-            });
-          } else if (prev.session.followingPeerId) {
-            canvas.in.fitCleared();
-          }
-        }
-        return;
-      }
-      case 'stage/nodeRectsCaptured':
-        stage.in.nodeRectsCaptured({ nodeRects: event.nodeRects });
-        return;
-      case 'stage/instanceRectsCaptured':
-        stage.in.instanceRectsCaptured({ instanceRects: event.instanceRects });
-        return;
-      case 'stage/playtestSynced':
-        stage.in.playtestSynced({ playtest: event.playtest });
-        return;
-      case 'stage/hostAttached':
-        stage.in.hostAttached({
-          hasAuthoring: event.hasAuthoring,
-          hostGeneration: event.hostGeneration ?? stage.views.docToken().hostGeneration,
-        });
-        return;
-      case 'stage/hostDetached':
-        stage.in.hostDetached({ hostGeneration: event.hostGeneration });
-        return;
-      case 'stage/boardSynced':
-        stage.in.boardSynced({ canvases: event.canvases, activeCanvasId: event.activeCanvasId });
-        canvas.in.framesSynced({ canvases: event.canvases, activeCanvasId: event.activeCanvasId });
-        return;
-      case 'stage/boardSnapshotted':
-        stage.in.boardSnapshotted({
-          projectId: event.projectId,
-          hostGeneration: event.hostGeneration ?? stage.views.docToken().hostGeneration,
-          snapshot: event.snapshot,
-        });
-        return;
-      case 'ui/rollModeChanged':
-        stage.in.rollModeChanged({ mode: event.mode });
-        return;
-      case 'stage/historySynced':
-        stage.in.historySynced({ canUndo: event.canUndo, canRedo: event.canRedo });
-        return;
-      case 'stage/sessionSynced':
-        stage.in.sessionSynced({
-          history: event.history,
-          cursor: event.cursor,
-          canUndo: event.canUndo,
-          canRedo: event.canRedo,
-          sources: event.sources,
-        });
-        return;
-      case 'stage/synthesisProgress':
-        stage.in.synthesisProgress({
-          label: event.label,
-          detail: event.detail,
-          value: event.value,
-          done: Boolean(event.done),
-        });
-        return;
-      case 'stage/inspectorUpdated':
-        stage.in.inspectorUpdated({ sections: event.sections });
-        return;
-      case 'stage/layersSynced':
-        stage.in.layersSynced({ layers: event.layers });
-        return;
-      case 'stage/cueFlashed':
-        stage.in.cueFlashed({ cueId: event.cueId, source: event.source });
-        return;
-      case 'stage/cutoutFinished':
-        stage.in.cutoutFinished();
-        studioShell.in.noticeShown({ kind: event.ok ? 'info' : 'error', text: event.text });
-        return;
-      case 'stage/wsCommandPatchProposed': {
-        const tok = stage.views.docToken();
-        stage.in.wsCommandPatchProposed({
-          callId: event.callId,
-          projectId: event.projectId,
-          hostGeneration: tok.hostGeneration,
-          docRevision: tok.docRevision,
-          proposal: event.proposal,
-          draggingControls: event.draggingControls ? [...event.draggingControls] : [],
-        });
-        return;
-      }
-      case 'stage/controlDragReleased':
-        stage.in.controlDragReleased({ controlId: event.controlId });
-        return;
-      case 'stage/variationPreviewRequested': {
-        const tok = stage.views.docToken();
-        stage.in.variationPreviewRequested({
-          projectId: event.projectId,
-          hostGeneration: tok.hostGeneration,
-          docRevision: tok.docRevision,
-          patch: event.patch,
-          apply: Boolean(event.apply),
-        });
-        return;
-      }
-      case 'stage/exportFinished':
-        studioShell.in.noticeShown({ kind: event.ok ? 'info' : 'error', text: event.text });
-        return;
-      case 'ui/candidateMorphed':
-        stage.in.candidateMorphed({ t: event.t });
-        return;
-      case 'ui/playToggled':
-        stage.in.playToggled();
-        return;
-      case 'ui/timelinePlayToggled':
-        stage.in.timelinePlayToggled();
-        return;
-      case 'ui/timelineSeeked':
-        stage.in.timelineSeeked({ timeSeconds: event.timeSeconds });
-        return;
-      case 'stage/timelineTicked':
-        stage.in.timelineTicked({
-          timeSeconds: event.timeSeconds,
-          ended: Boolean(event.ended),
-          direction: event.direction ?? null,
-        });
-        return;
-      case 'ui/timelineSelected':
-        stage.in.timelineSelected();
-        return;
-      case 'ui/dockLensChanged':
-        stage.in.dockLensChanged({ lens: event.lens });
-        return;
-      case 'ui/autoKeyToggled':
-        stage.in.autoKeyToggled({ enabled: event.enabled ?? null });
-        return;
-      case 'ui/timelineItemSelected':
-        stage.in.timelineItemSelected({ item: event.item });
-        return;
-      case 'ui/variantSaved':
-        stage.in.variantSaved({
-          projectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          label: event.label ?? null,
-          evId: event.id,
-          evAt: event.at,
-          isSessionDoc,
-        });
-        return;
-      case 'ui/variantRenamed':
-        stage.in.variantRenamed({
-          projectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          variantId: event.variantId,
-          label: event.label,
-          evId: event.id,
-          evAt: event.at,
-          isSessionDoc,
-        });
-        return;
-      case 'ui/variantRemoved':
-        stage.in.variantRemoved({
-          projectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          variantId: event.variantId,
-          evId: event.id,
-          evAt: event.at,
-          isSessionDoc,
-        });
-        return;
-      case 'ui/entityVisibilityToggled':
-        stage.in.entityVisibilityToggled({
-          projectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          entityId: event.entityId,
-          evId: event.id,
-          evAt: event.at,
-          isSessionDoc,
-        });
-        return;
-      case 'ui/layerDepthAdjusted':
-        stage.in.layerDepthAdjusted({
-          projectId: event.projectId,
-          openProjectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          layerId: event.layerId,
-          depth: event.depth,
-          evId: event.id,
-          evAt: event.at,
-          isSessionDoc,
-        });
-        return;
-      case 'ui/sceneTapped':
-        stage.in.sceneTapped();
-        return;
-      case 'stage/holdTransformRouteSynced':
-        stage.in.holdTransformRouteSynced({ route: event.route });
-        return;
-      case 'stage/holdTransformSettled':
-        stage.in.holdTransformSettled({ key: event.key, seq: event.seq });
-        return;
-      case 'stage/liveControlCommitted':
-        stage.in.liveControlCommitted({ key: event.key, seq: event.seq });
-        return;
-      case 'ui/inspectorControlReset':
-        stage.in.inspectorControlReset({ targetId: event.targetId, controlId: event.controlId });
-        return;
-      case 'ui/inspectorControlChanged':
-        stage.in.inspectorControlChanged({
-          projectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          targetId: event.targetId,
-          controlId: event.controlId,
-          value: event.value,
-          coalesceKey: event.coalesceKey ?? null,
-          gesturePhase:
-            event.gesturePhase === 'move' ? 'update' : (event.gesturePhase ?? null),
-          evId: event.id,
-          evAt: event.at,
-          isSessionDoc,
-        });
-        return;
-      case 'ui/historyUndone':
-        stage.in.historyUndone({
-          projectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          isSessionDoc,
-        });
-        return;
-      case 'ui/historyRedone':
-        stage.in.historyRedone({
-          projectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          isSessionDoc,
-        });
-        return;
-      case 'ui/historyScrubbed':
-        stage.in.historyScrubbed({
-          projectId: prev.workspace.openProjectId,
-          project: toStageProjectRef(openProj),
-          cursor: event.cursor,
-          isSessionDoc,
-        });
-        return;
-      case 'stage/pcInterfaceSynced':
-        stage.in.pcInterfaceSynced({ pcInterface: event.pcInterface });
-        return;
-      case 'stage/pcInspectedSynced':
-        stage.in.pcInspectedSynced({ pcInspectedNode: event.pcInspectedNode });
-        return;
-      case 'ui/styleMixinSelected':
-        stage.in.styleMixinSelected({
-          mixin: event.mixin
-            ? {
-                file: event.mixin.file,
-                name: event.mixin.name,
-                activeVariant: event.mixin.activeVariant ?? null,
-              }
-            : null,
-        });
-        return;
-      case 'stage/pcStyleMixinInspectedSynced':
-        stage.in.pcStyleMixinInspectedSynced({
-          pcInspectedStyleMixin: event.pcInspectedStyleMixin,
-        });
-        return;
-      case 'stage/computedSynced':
-        stage.in.computedSynced({
-          byNodeId: event.byNodeId,
-          selectionRev: event.selectionRev ?? null,
-        });
-        return;
-      case 'stage/pcDiagnosticsSynced':
-        stage.in.pcDiagnosticsSynced({ diagnostics: event.diagnostics });
-        return;
-      case 'stage/mountedArtifactsSynced':
-        stage.in.mountedArtifactsSynced({
-          artifacts: event.artifacts,
-          merge: Boolean(event.merge),
-        });
-        return;
-      case 'ui/variantsReset':
-        stage.in.variantsReset();
-        return;
-      case 'ui/previewViewportWidthSelected':
-        stage.in.previewViewportWidthSelected({ widthPx: event.widthPx });
-        return;
-      case 'ui/docVariantToggled':
-        stage.in.docVariantToggled({
-          name: event.name,
-          exclusivePeers: event.exclusivePeers ?? null,
-        });
-        return;
-
-      // ── Canonical single-layer Escape routing via Rust `dotwork-designer-core` ───────
-      case 'ui/escapePressed': {
-        const decision: EscapeDecision = decideEscapeCore(buildEscapeContext(prev));
-        switch (decision.kind) {
-          case 'exitPreviewMode':
-            studioShell.in.previewExited();
-            return;
-          case 'closeDesignPopover':
-            studioShell.in.designPopoverClosed();
-            return;
-          case 'closeShortcutsModal':
-            studioShell.in.shortcutsModalClosed();
-            return;
-          case 'closeBlockingModal':
-            studioShell.in.blockingModalsClosed();
-            return;
-          case 'exitCommentPlacement':
-            canvas.in.commentModeExited();
-            return;
-          case 'exitDoodleMode':
-            session.in.doodleModeChanged({ mode: 'off' });
-            stage.in.escapeApplied({ kind: 'exitDoodleMode' });
-            return;
-          case 'exitFollowMode':
-            session.in.followEscaped();
-            return;
-          case 'clearTimelineSelection':
-            stage.in.escapeApplied({ kind: 'clearTimelineSelection' });
-            return;
-          case 'closeDockLens':
-            stage.in.escapeApplied({ kind: 'closeDockLens' });
-            return;
-          case 'clearStyleMixin':
-            stage.in.escapeApplied({ kind: 'clearStyleMixin' });
-            return;
-          case 'unwindSelection':
-            selection.in.unwindRequested();
-            return;
-          case 'noop':
-            session.in.attentionDismissed();
-            return;
-        }
-        return;
-      }
-
-      // ── StageHost-only imperative UI commands (handled cleanly in stageHostBridge) ───
-      case 'ui/cueFired':
-      case 'ui/driverChanged':
-      case 'ui/simReset':
-      case 'ui/paramsRolled':
-      case 'ui/variantToggled':
-      case 'ui/variantComboSelected':
-      case 'ui/variantComboRemoved':
-      case 'ui/candidatePromoted':
-      case 'ui/variantOpenedAsCanvas':
-      case 'ui/inspectorLockToggled':
-      case 'ui/candidateSwept':
-      case 'ui/candidatePreviewed':
-      case 'ui/candidateApplied':
-      case 'ui/canvasAdded':
-      case 'ui/canvasDuplicated':
-      case 'ui/canvasRemoved':
-      case 'ui/canvasLayerToggled':
-      case 'ui/canvasLayerActivated':
-      case 'ui/pcComponentInserted':
-      case 'ui/timelineEditRequested':
-        return;
-    }
-  }
-
-  // ── FIFO Re-entrant Safe Dispatch Loop (wrapped in atomic `group.batch`) ─────────────
-
-  // @wall-allow-block: scheduler
-  const queue: DotworkEvent[] = [];
-  let draining = false;
-  let suppressGroupBroadcast = false;
-
-  const dispatch = (event: DotworkEvent): void => {
-    if (disposed) return;
-    queue.push(event);
-    if (draining) return;
-    draining = true;
-    try {
-      while (!disposed && queue.length > 0) {
-        const nextEv = queue.shift()!;
-        const stamped: StampedEvent<DotworkEvent> = {
-          ...nextEv,
-          id: nextId(),
-          at: nowIso(),
-        };
-        const prevState = assembleState();
-        currentEvent = stamped;
-        let finalState: DotworkState;
-        suppressGroupBroadcast = true;
-        try {
-          group.batch(() => {
-            routeStampedEvent(stamped, prevState);
-          });
-          const postRouteState = assembleState();
-
-          // Trigger declarative post-commit `.machine` reactions & StageHost commands
-          // while still suppressing duplicate `group.subscribe` notifications.
-          group.batch(() => {
-            if (
-              stamped.type === 'ui/appOpened' ||
-              stamped.type === 'ui/projectOpened' ||
-              stamped.type === 'ui/homePressed' ||
-              stamped.type === 'ui/variationPicked' ||
-              stamped.type === 'ui/layerRenderModeChanged' ||
-              stamped.type === 'store/hydrated'
-            ) {
-              triggerBookLoadIfNeeded(postRouteState, false);
-            }
-            syncPaperclipInspection(postRouteState, prevState);
-            syncSessionFollowAndPresence(stamped, postRouteState, prevState);
-          });
-          finalState = assembleState();
-          lastAsyncState = finalState;
-          stageBridgeRef?.handleEvent(stamped, finalState, prevState);
-          hostBridgeObserver(finalState);
-        } finally {
-          suppressGroupBroadcast = false;
-        }
-
-        for (const listener of Array.from(listeners)) {
-          listener(finalState, stamped);
-        }
-        currentEvent = null;
-      }
-    } finally {
-      draining = false;
-    }
-  };
-  dispatchImpl = dispatch;
-
-  // Subscribe to async `.machine` completions settling outside synchronous `dispatch()`
-  let lastAsyncState = assembleState(); // @wall-allow: scheduler
-  const unsubGroup = group.subscribe(() => {
-    if (disposed || suppressGroupBroadcast) return;
-    const prevAsyncState = lastAsyncState;
-    suppressGroupBroadcast = true;
-    let nextState: DotworkState;
-    try {
-      const midState = assembleState();
-      group.batch(() => {
-        const tok = stage.views.docToken();
-        designer.in.stageTokenSynced({
-          projectId: tok.activeProjectId,
-          hostGeneration: tok.hostGeneration,
-          docRevision: tok.docRevision,
-        });
-        if (midState.store.hydrated && !prevAsyncState.store.hydrated) {
-          triggerBookLoadIfNeeded(midState, false);
-        }
-        syncPaperclipInspection(midState, prevAsyncState);
-        if (
-          opts.sessionClient &&
-          (midState.session.followingPeerId !== prevAsyncState.session.followingPeerId ||
-            midState.session.collaborators !== prevAsyncState.session.collaborators ||
-            midState.session.activePcPath !== prevAsyncState.session.activePcPath)
-        ) {
-          const peerId = midState.session.followingPeerId;
-          const peer = peerId
-            ? midState.session.collaborators.find((p) => p.id === peerId) ?? null
-            : null;
-          session.in.followPageSwitchEvaluated({
-            peerId,
-            peerPath: peer?.focus?.activePcPath ?? null,
-            activePcPath: midState.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null,
-            targetNodeId: peer?.focus?.selectedEntityId ?? null,
-          });
+        if (opts.sessionClient && opts.buildFocusContext) {
+          session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 160 });
         }
       });
-      nextState = assembleState();
-      if (
-        nextState.stage.baseBook !== prevAsyncState.stage.baseBook ||
-        nextState.stage.overridesByProject !== prevAsyncState.stage.overridesByProject
-      ) {
-        stageBridgeRef?.handleEvent(
-          { type: 'stage/playtestSynced', playtest: nextState.stage.playtest! },
-          nextState,
-          prevAsyncState,
-        );
+    },
+    setSynthesisProgress(progress) {
+      if (disposed) return;
+      if (progress === null) {
+        session.in.synthesisProgressCleared();
+      } else {
+        session.in.synthesisProgressReceived({ progress });
       }
-      hostBridgeObserver(nextState);
-    } finally {
-      suppressGroupBroadcast = false;
-    }
-    lastAsyncState = nextState;
-    for (const listener of Array.from(listeners)) {
-      listener(nextState, currentEvent);
-    }
-  });
+    },
+
+    // ── Stage & StageHost commands ─────────────────────────────────────────────────────
+    captureRects: captureRectsImpl,
+    syncBoard: syncBoardImpl,
+    proposeWsCommandPatch(req) {
+      if (disposed) return;
+      const tok = stage.views.docToken();
+      stage.in.wsCommandPatchProposed({
+        callId: req.callId,
+        projectId: req.projectId,
+        hostGeneration: tok.hostGeneration,
+        docRevision: tok.docRevision,
+        proposal: req.proposal,
+        draggingControls: req.draggingControls ? [...req.draggingControls] : [],
+      });
+    },
+    requestVariationPreview(req) {
+      if (disposed) return;
+      const tok = stage.views.docToken();
+      stage.in.variationPreviewRequested({
+        projectId: req.projectId,
+        hostGeneration: tok.hostGeneration,
+        docRevision: tok.docRevision,
+        patch: req.patch,
+        apply: Boolean(req.apply),
+      });
+    },
+    tapScene(sceneIndex) {
+      if (disposed) return;
+      stage.in.sceneTapped();
+      stageBridgeRef?.commands.goToScene(sceneIndex);
+    },
+    seekTimeline(timeSeconds, cueId) {
+      if (disposed) return;
+      stage.in.timelineSeeked({ timeSeconds });
+      stageBridgeRef?.commands.seekTimeline(timeSeconds, cueId);
+    },
+    selectTimeline(timelineId) {
+      if (disposed) return;
+      stage.in.timelineSelected();
+      stageBridgeRef?.commands.selectTimeline(timelineId);
+    },
+    morphCandidates(fromId, toId, t) {
+      if (disposed) return;
+      stage.in.candidateMorphed({ t });
+      stageBridgeRef?.commands.morphCandidates(fromId, toId, t);
+    },
+    saveVariant(label) {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.variantSaved({
+        projectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        label: label ?? null,
+        evId: nextId(),
+        evAt: nowIso(),
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.saveVariant(label ?? "", before, assembleState());
+    },
+    renameVariant(variantId, label) {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.variantRenamed({
+        projectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        variantId,
+        label,
+        evId: nextId(),
+        evAt: nowIso(),
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.renameVariant(variantId, label, before, assembleState());
+    },
+    removeVariant(variantId) {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.variantRemoved({
+        projectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        variantId,
+        evId: nextId(),
+        evAt: nowIso(),
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.removeVariant(variantId, before, assembleState());
+    },
+    resetVariants() {
+      if (disposed) return;
+      stage.in.variantsReset();
+      stageBridgeRef?.commands.resetVariants();
+    },
+    toggleEntityVisibility(entityId) {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.entityVisibilityToggled({
+        projectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        entityId,
+        evId: nextId(),
+        evAt: nowIso(),
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.flushEntityHoldTransform(
+        entityId,
+        "entity.visible",
+        before,
+        assembleState(),
+      );
+    },
+    adjustLayerDepth(projectId, layerId, depth) {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.layerDepthAdjusted({
+        projectId,
+        openProjectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        layerId,
+        depth,
+        evId: nextId(),
+        evAt: nowIso(),
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.flushEntityHoldTransform(
+        layerId,
+        "entity.depth",
+        before,
+        assembleState(),
+      );
+    },
+    changeInspectorControl(req) {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.inspectorControlChanged({
+        projectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        targetId: req.targetId,
+        controlId: req.controlId,
+        value: req.value,
+        coalesceKey: req.coalesceKey ?? null,
+        gesturePhase: req.gesturePhase === "move" ? "update" : (req.gesturePhase ?? null),
+        evId: nextId(),
+        evAt: nowIso(),
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.changeInspectorControl(req, before, assembleState());
+    },
+    resetInspectorControl(targetId, controlId) {
+      if (disposed) return;
+      stage.in.inspectorControlReset({ targetId, controlId });
+      stageBridgeRef?.commands.resetInspectorControl(targetId, controlId);
+    },
+    undo() {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.historyUndone({
+        projectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.undo(before);
+    },
+    redo() {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.historyRedone({
+        projectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.redo(before);
+    },
+    scrubHistory(cursor) {
+      if (disposed) return;
+      const before = assembleState();
+      const openProj = selectActiveProject(before);
+      stage.in.historyScrubbed({
+        projectId: before.workspace.openProjectId,
+        project: toStageProjectRef(openProj),
+        cursor,
+        isSessionDoc: selectIsSessionUndoDoc(before),
+      });
+      stageBridgeRef?.commands.scrubHistory(before, cursor);
+    },
+    fireCue(cueId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.fireCue(cueId);
+    },
+    changeDriver(driver, value) {
+      if (disposed) return;
+      stageBridgeRef?.commands.setDriver(driver, value);
+    },
+    resetSim() {
+      if (disposed) return;
+      stageBridgeRef?.commands.resetSim();
+    },
+    rollParams(mode, groupId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.rollParams(mode, groupId);
+    },
+    toggleVariant(variantId, active, variantGroup) {
+      if (disposed) return;
+      stageBridgeRef?.commands.toggleVariant(variantId, active, variantGroup);
+    },
+    selectVariantCombo(variantIds) {
+      if (disposed) return;
+      stageBridgeRef?.commands.selectVariantCombo(variantIds);
+    },
+    removeVariantCombo(comboId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.removeVariantCombo(comboId);
+    },
+    promoteCandidate(candidateId, label) {
+      if (disposed) return;
+      stageBridgeRef?.commands.promoteCandidate(candidateId, label);
+    },
+    openVariantAsCanvas(variantId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.openVariantAsCanvas(variantId);
+    },
+    toggleInspectorLock(controlId, locked) {
+      if (disposed) return;
+      stageBridgeRef?.commands.toggleInspectorLock(controlId, locked);
+    },
+    sweepCandidates(count, explore) {
+      if (disposed) return;
+      stageBridgeRef?.commands.sweepCandidates(count, explore);
+    },
+    previewCandidate(candidateId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.previewCandidate(candidateId);
+    },
+    applyCandidate(candidateId, subset) {
+      if (disposed) return;
+      stageBridgeRef?.commands.applyCandidate(candidateId, subset);
+    },
+    addCanvas() {
+      if (disposed) return;
+      stageBridgeRef?.commands.addCanvas();
+    },
+    duplicateCanvas(canvasId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.duplicateCanvas(canvasId);
+    },
+    removeCanvas(canvasId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.removeCanvas(canvasId);
+    },
+    toggleCanvasLayer(canvasId, layerId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.toggleCanvasLayer(canvasId, layerId);
+    },
+    activateCanvasLayer(canvasId, layerId) {
+      if (disposed) return;
+      stageBridgeRef?.commands.activateCanvasLayer(canvasId, layerId);
+    },
+    insertPcComponent(componentName) {
+      if (disposed) return;
+      stageBridgeRef?.commands.insertPcComponent(componentName);
+    },
+    requestTimelineEdit(command) {
+      if (disposed) return;
+      stageBridgeRef?.commands.applyTimelineEdit(command);
+    },
+  };
 
   // ── Start host effects on boot (100% controlled by `.machine` contexts) ──────────────
 
@@ -3199,7 +3302,6 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
 
   return {
     getState: assembleState,
-    dispatch,
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -3209,7 +3311,6 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     dispose() {
       if (disposed) return;
       disposed = true;
-      queue.length = 0;
       listeners.clear();
       unsubGroup();
       unsubBus();
@@ -3219,6 +3320,8 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       shellHostBundle.cleanupAppearance();
     },
     group,
+    bus,
+    actions,
     contexts: {
       studioShell,
       catalog,

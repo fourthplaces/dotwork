@@ -4,13 +4,24 @@
 // inspection lane to the ONE `stage.machine` context inside `StudioMachineGroup`.
 
 import type {
+  Box,
+  ComputedNodeState,
   InspectorControlValue,
+  InspectorSection,
+  InstanceRect,
+  LayerNode,
+  NodeRect,
+  PersistedBoardSnapshot,
+  PlaytestStateSnapshot,
+  RollMode,
   SelectionGesturePhase,
   StageHost,
+  Swatch,
+  TimelineEditCommand,
 } from '@dotwork/stage-protocol';
-import type { DotworkEvent } from '../../app/events.ts';
+import type { BoardCanvasItem } from '../../machines/contexts/types.gen.ts';
+import type { RenderedEntity } from '@dotwork/particle-host/protocol';
 import { findStyleSchemaForControl } from '../../app/inspector.ts';
-import type { Dispatch } from '../../app/machineTypes.ts';
 import {
   selectActiveComponentScope,
   selectEntityRows,
@@ -247,15 +258,122 @@ export function createStageHostPort(
   };
 }
 
+export interface StageHostBridgeSinks {
+  readonly onHostAttached: (hasAuthoring: boolean, hostGeneration: number) => void;
+  readonly onHostDetached: (hostGeneration: number) => void;
+  readonly onDocumentLoaded: (payload: {
+    readonly sceneIndex: number;
+    readonly entities: readonly RenderedEntity[];
+    readonly rects: Readonly<Record<string, Box>>;
+    readonly palette: readonly Swatch[];
+    readonly dotCount: number;
+  }) => void;
+  readonly onLoadProgress: (detail: string, value: number | null) => void;
+  readonly onLoadFailed: (said: string) => void;
+  readonly onRectsCaptured: (rects: Readonly<Record<string, Box>>) => void;
+  readonly onNodeRectsCaptured: (nodeRects: Readonly<Record<string, NodeRect>>) => void;
+  readonly onInstanceRectsCaptured: (
+    instanceRects: Readonly<Record<string, readonly InstanceRect[]>>,
+  ) => void;
+  readonly onPlaytestSynced: (playtest: PlaytestStateSnapshot) => void;
+  readonly onInspectorUpdated: (sections: readonly InspectorSection[]) => void;
+  readonly onComputedSynced: (
+    byNodeId: Readonly<Record<string, ComputedNodeState>>,
+    selectionRev?: number,
+  ) => void;
+  readonly onBoardSynced: (
+    canvases: readonly BoardCanvasItem[],
+    activeCanvasId: string | null,
+  ) => void;
+  readonly onBoardSnapshotted: (
+    projectId: string,
+    hostGeneration: number,
+    snapshot: PersistedBoardSnapshot,
+  ) => void;
+  readonly onLayersSynced: (surfaceId: string | null, layers: readonly LayerNode[]) => void;
+  readonly onHistorySynced: (canUndo: boolean, canRedo: boolean) => void;
+  readonly onCueFlashed: (cueId: string, source: 'manual' | 'crossing') => void;
+  readonly onCutoutFinished: (ok: boolean, text: string) => void;
+  readonly onExportFinished: (ok: boolean, text: string) => void;
+  readonly onTimelineTicked: (
+    timeSeconds: number,
+    opts?: { readonly ended?: boolean; readonly direction?: 'forward' | 'reverse' },
+  ) => void;
+}
+
+export interface StageHostCommands {
+  readonly goToScene: (sceneIndex: number) => void;
+  readonly fireCue: (cueId: string) => void;
+  readonly seekTimeline: (timeSeconds: number, cueId?: string) => void;
+  readonly setDriver: (driver: string, value: number) => void;
+  readonly resetSim: () => void;
+  readonly selectTimeline: (timelineId: string) => void;
+  readonly undo: (before: DotworkState) => void;
+  readonly redo: (before: DotworkState) => void;
+  readonly scrubHistory: (before: DotworkState, cursor: number) => void;
+  readonly rollParams: (mode?: RollMode, groupId?: string | null) => void;
+  readonly saveVariant: (label: string, before: DotworkState, after: DotworkState) => void;
+  readonly renameVariant: (
+    variantId: string,
+    label: string,
+    before: DotworkState,
+    after: DotworkState,
+  ) => void;
+  readonly removeVariant: (
+    variantId: string,
+    before: DotworkState,
+    after: DotworkState,
+  ) => void;
+  readonly toggleVariant: (variantId: string, active: boolean, group?: string) => void;
+  readonly selectVariantCombo: (variantIds: readonly string[]) => void;
+  readonly removeVariantCombo: (comboId: string) => void;
+  readonly resetVariants: () => void;
+  readonly promoteCandidate: (candidateId: string, label?: string) => void;
+  readonly openVariantAsCanvas: (variantId: string) => void;
+  readonly toggleInspectorLock: (controlId: string, locked?: boolean) => void;
+  readonly sweepCandidates: (count?: number, explore?: boolean) => void;
+  readonly previewCandidate: (candidateId: string | null) => void;
+  readonly applyCandidate: (candidateId: string, subset?: string[]) => void;
+  readonly morphCandidates: (fromId: string, toId: string, t: number) => void;
+  readonly addCanvas: () => void;
+  readonly duplicateCanvas: (canvasId: string) => void;
+  readonly removeCanvas: (canvasId: string) => void;
+  readonly selectCanvas: (canvasId: string) => void;
+  readonly moveCanvas: (canvasId: string, x: number, y: number) => void;
+  readonly toggleCanvasLayer: (canvasId: string, layerId: string) => void;
+  readonly activateCanvasLayer: (canvasId: string, layerId: string) => void;
+  readonly flushEntityHoldTransform: (
+    entityId: string,
+    controlId: 'entity.delete' | 'entity.visible' | 'entity.depth',
+    before: DotworkState,
+    after: DotworkState,
+  ) => void;
+  readonly changeInspectorControl: (
+    req: {
+      readonly controlId: string;
+      readonly value: InspectorControlValue;
+      readonly targetId: string | null;
+      readonly coalesceKey?: string;
+      readonly gesturePhase?: SelectionGesturePhase;
+    },
+    before: DotworkState,
+    after: DotworkState,
+  ) => void;
+  readonly resetInspectorControl: (targetId: string | null, controlId: string) => void;
+  readonly insertPcComponent: (componentName: string) => void;
+  readonly applyTimelineEdit: (command: TimelineEditCommand) => void;
+}
+
 export interface StageHostBridge {
   readonly getActiveHost: () => StageHost | null;
   readonly getHostInfo: () => { readonly host: StageHost | null; readonly hostGeneration: number };
-  readonly handleEvent: (event: DotworkEvent, state: DotworkState, before: DotworkState) => void;
+  readonly syncState: (state: DotworkState, before: DotworkState) => void;
+  readonly commands: StageHostCommands;
   readonly dispose: () => void;
 }
 
 export function createStageHostBridge(args: {
-  readonly dispatch: Dispatch<DotworkEvent>;
+  readonly sinks: StageHostBridgeSinks;
   readonly getState: () => DotworkState;
   readonly getInspectSelectionRev?: () => number;
   readonly opts: StageHostBridgeOptions;
@@ -273,7 +391,7 @@ export function createStageHostBridge(args: {
   readonly onSessionRedoRequested: () => void;
   readonly onSessionHistoryRestoreRequested: (cursor: number) => void;
 }): StageHostBridge {
-  const { dispatch, getState, opts } = args;
+  const { sinks, getState, opts } = args;
   // @wall-allow-block: io-handle
   let activeHost: StageHost | null = null;
   let hostGeneration = 0;
@@ -413,7 +531,7 @@ export function createStageHostBridge(args: {
       (state.stage.timelineTimeSeconds ?? tl.currentTimeSeconds ?? 0) >= tl.durationSeconds - 0.005
     ) {
       activeHost?.send({ kind: 'seek', timeSeconds: 0 });
-      dispatch({ type: 'stage/timelineTicked', timeSeconds: 0 });
+      sinks.onTimelineTicked(0);
     }
     const tick = (now: number) => {
       timelineRafId = 0;
@@ -439,7 +557,7 @@ export function createStageHostBridge(args: {
         next = Math.min(dur, prevTime + dt);
         const ended = next >= dur - 1e-4;
         activeHost.send({ kind: 'seek', timeSeconds: next });
-        dispatch({ type: 'stage/timelineTicked', timeSeconds: next, ended });
+        sinks.onTimelineTicked(next, { ended });
         if (ended) {
           timelineLastTs = 0;
           return;
@@ -456,11 +574,11 @@ export function createStageHostBridge(args: {
         }
         next = candidate;
         activeHost.send({ kind: 'seek', timeSeconds: next });
-        dispatch({ type: 'stage/timelineTicked', timeSeconds: next, direction: dir });
+        sinks.onTimelineTicked(next, { direction: dir });
       } else {
         next = (prevTime + dt) % dur;
         activeHost.send({ kind: 'seek', timeSeconds: next });
-        dispatch({ type: 'stage/timelineTicked', timeSeconds: next });
+        sinks.onTimelineTicked(next);
       }
       timelineRafId = requestAnimationFrame(tick);
     };
@@ -483,7 +601,7 @@ export function createStageHostBridge(args: {
     lastInspectedNodeKey = undefined;
     if (hadHost) {
       hostGeneration = prevGen + 1;
-      dispatch({ type: 'stage/hostDetached', hostGeneration: prevGen });
+      sinks.onHostDetached(prevGen);
     }
   }
 
@@ -542,11 +660,7 @@ export function createStageHostBridge(args: {
     hostGeneration += 1;
     const attachedGen = hostGeneration;
     boundProjectId = getState().workspace.openProjectId;
-    dispatch({
-      type: 'stage/hostAttached',
-      hasAuthoring: Boolean(host.authoring),
-      hostGeneration: attachedGen,
-    });
+    sinks.onHostAttached(Boolean(host.authoring), attachedGen);
     const activeModes = getState().stage.activeDocVariants;
     if (activeModes.length > 0) {
       const val = activeModes.join(' ');
@@ -559,45 +673,40 @@ export function createStageHostBridge(args: {
       switch (fact.kind) {
         case 'documentLoaded':
           publishStageTelemetry({ dotCount: fact.instanceCount });
-          dispatch({
-            type: 'stage/loaded',
+          sinks.onDocumentLoaded({
             sceneIndex: fact.sceneIndex,
-            entities: fact.entities as import('@dotwork/particle-host/protocol').RenderedEntity[],
+            entities: fact.entities as RenderedEntity[],
             rects: fact.rects,
             palette: fact.palette,
             dotCount: fact.instanceCount,
           });
           return;
         case 'loadProgress':
-          dispatch({ type: 'stage/loadProgress', detail: fact.detail, value: fact.value });
+          sinks.onLoadProgress(fact.detail, fact.value ?? null);
           return;
         case 'loadFailed':
-          dispatch({ type: 'stage/loadFailed', said: fact.message });
+          sinks.onLoadFailed(fact.message);
           return;
         case 'rectsUpdated':
-          dispatch({ type: 'stage/rectsCaptured', rects: fact.rects });
+          sinks.onRectsCaptured(fact.rects);
           return;
         case 'nodeRectsUpdated':
-          dispatch({ type: 'stage/nodeRectsCaptured', nodeRects: fact.rects });
+          sinks.onNodeRectsCaptured(fact.rects);
           return;
         case 'instanceRectsUpdated':
-          dispatch({ type: 'stage/instanceRectsCaptured', instanceRects: fact.instanceRects });
+          sinks.onInstanceRectsCaptured(fact.instanceRects);
           return;
         case 'statsSampled':
           publishStageTelemetry({ fps: fact.fps, dotCount: fact.instanceCount });
           return;
         case 'playtestSynced':
-          dispatch({ type: 'stage/playtestSynced', playtest: fact.playtest });
+          sinks.onPlaytestSynced(fact.playtest);
           return;
         case 'inspectorUpdated':
-          dispatch({ type: 'stage/inspectorUpdated', sections: fact.sections });
+          sinks.onInspectorUpdated(fact.sections);
           return;
         case 'computedBatchUpdated':
-          dispatch({
-            type: 'stage/computedSynced',
-            byNodeId: fact.byNodeId,
-            selectionRev: fact.selectionRev,
-          });
+          sinks.onComputedSynced(fact.byNodeId, fact.selectionRev);
           return;
         case 'computedUpdated': {
           const st = getState().stage;
@@ -608,29 +717,16 @@ export function createStageHostBridge(args: {
           ) {
             return;
           }
-          dispatch({
-            type: 'stage/computedSynced',
-            byNodeId: { [fact.state.nodeId]: fact.state },
-            selectionRev: fact.state.selectionRev,
-          });
+          sinks.onComputedSynced({ [fact.state.nodeId]: fact.state }, fact.state.selectionRev);
           return;
         }
         case 'boardSynced':
-          dispatch({
-            type: 'stage/boardSynced',
-            canvases: fact.canvases,
-            activeCanvasId: fact.activeCanvasId,
-          });
+          sinks.onBoardSynced(fact.canvases, fact.activeCanvasId);
           return;
         case 'boardStateSnapshotted': {
           const pid = boundProjectId ?? getState().workspace.openProjectId;
           if (pid) {
-            dispatch({
-              type: 'stage/boardSnapshotted',
-              projectId: pid,
-              hostGeneration: attachedGen,
-              snapshot: fact.snapshot,
-            });
+            sinks.onBoardSnapshotted(pid, attachedGen, fact.snapshot);
           }
           return;
         }
@@ -638,32 +734,20 @@ export function createStageHostBridge(args: {
         case 'authoringSynced':
           return;
         case 'layersSynced':
-          dispatch({
-            type: 'stage/layersSynced',
-            surfaceId: fact.surfaceId,
-            layers: fact.layers,
-          });
+          sinks.onLayersSynced(fact.surfaceId ?? null, fact.layers);
           return;
         case 'pcMutationRequested':
           opts.onPcLayerMutate?.(fact.ops, fact.label);
           return;
         case 'historySynced':
-          dispatch({
-            type: 'stage/historySynced',
-            canUndo: fact.canUndo,
-            canRedo: fact.canRedo,
-          });
+          sinks.onHistorySynced(fact.canUndo, fact.canRedo);
           return;
         case 'cueFired':
-          dispatch({ type: 'stage/cueFlashed', cueId: fact.cueId, source: fact.source });
+          sinks.onCueFlashed(fact.cueId, fact.source);
           return;
         case 'sourceSlotRead':
           if (!fact.dataUrl) {
-            dispatch({
-              type: 'stage/cutoutFinished',
-              ok: false,
-              text: 'Could not read source frame for cutout.',
-            });
+            sinks.onCutoutFinished(false, 'Could not read source frame for cutout.');
             return;
           }
           args.onCutoutRequested({
@@ -674,25 +758,17 @@ export function createStageHostBridge(args: {
           return;
         case 'outputCaptured': {
           if (!fact.dataUrl) {
-            dispatch({
-              type: 'stage/exportFinished',
-              ok: false,
-              text: 'Could not capture PNG frame.',
-            });
+            sinks.onExportFinished(false, 'Could not capture PNG frame.');
             return;
           }
           const name = `${slugTitle(getState())}.${fact.format}`;
           triggerBrowserDownload(name, fact.dataUrl);
-          dispatch({ type: 'stage/exportFinished', ok: true, text: `Exported ${name}` });
+          sinks.onExportFinished(true, `Exported ${name}`);
           return;
         }
         case 'bundleExported': {
           if (!fact.bundleJson) {
-            dispatch({
-              type: 'stage/exportFinished',
-              ok: false,
-              text: 'Bundle export returned empty payload.',
-            });
+            sinks.onExportFinished(false, 'Bundle export returned empty payload.');
             return;
           }
           const name = `${slugTitle(getState())}.dotwork`;
@@ -701,9 +777,9 @@ export function createStageHostBridge(args: {
         }
         case 'exportFailed':
           if (getState().stage.cutoutBusy) {
-            dispatch({ type: 'stage/cutoutFinished', ok: false, text: fact.message });
+            sinks.onCutoutFinished(false, fact.message);
           } else {
-            dispatch({ type: 'stage/exportFinished', ok: false, text: fact.message });
+            sinks.onExportFinished(false, fact.message);
           }
           return;
         case 'framesCaptured':
@@ -741,10 +817,297 @@ export function createStageHostBridge(args: {
 
   const stopWaitingForHost = opts.onStageHostReady?.((host) => attachHost(host));
 
+  const commands: StageHostCommands = {
+    goToScene(sceneIndex) {
+      reconcileHost()?.send({ kind: 'goToScene', sceneIndex });
+    },
+    fireCue(cueId) {
+      reconcileHost()?.send({ kind: 'fireCue', cueId });
+    },
+    seekTimeline(timeSeconds, cueId) {
+      const host = reconcileHost();
+      if (!host) return;
+      stopTimelineRaf();
+      if (cueId) host.send({ kind: 'fireCue', cueId });
+      host.send({ kind: 'seek', timeSeconds });
+    },
+    setDriver(driver, value) {
+      reconcileHost()?.send({ kind: 'setDriver', driver, value });
+    },
+    resetSim() {
+      reconcileHost()?.send({ kind: 'resetSim' });
+    },
+    selectTimeline(timelineId) {
+      const host = reconcileHost();
+      if (!host) return;
+      stopTimelineRaf();
+      host.send({ kind: 'selectTimeline', timelineId });
+    },
+    undo(before) {
+      const host = reconcileHost();
+      if (!host) return;
+      const isSessionDoc =
+        Boolean(before.stage.holdTransformRoute) ||
+        Boolean(before.session.activePcPath) ||
+        before.stage.sessionHistory.length > 0;
+      if (isSessionDoc) {
+        if (before.stage.authoringCanUndo && host.authoring?.undo) {
+          host.authoring.undo();
+        } else if (before.stage.sessionCanUndo && opts.sessionUndo) {
+          args.onSessionUndoRequested();
+        }
+        return;
+      }
+      if (before.stage.authoringCanUndo) host.authoring?.undo?.();
+    },
+    redo(before) {
+      const host = reconcileHost();
+      if (!host) return;
+      const isSessionDoc =
+        Boolean(before.stage.holdTransformRoute) ||
+        Boolean(before.session.activePcPath) ||
+        before.stage.sessionHistory.length > 0;
+      if (isSessionDoc) {
+        if (before.stage.authoringCanRedo && host.authoring?.redo) {
+          host.authoring.redo();
+        } else if (before.stage.sessionCanRedo && opts.sessionRedo) {
+          args.onSessionRedoRequested();
+        }
+        return;
+      }
+      if (before.stage.authoringCanRedo) host.authoring?.redo?.();
+    },
+    scrubHistory(before, cursor) {
+      const host = reconcileHost();
+      if (!host) return;
+      if (before.stage.sessionHistory.length > 0 && opts.sessionRestoreHistory) {
+        args.onSessionHistoryRestoreRequested(cursor);
+      }
+    },
+    rollParams(mode, groupId) {
+      const host = reconcileHost();
+      if (!host) return;
+      host.authoring?.rollParams?.(mode ?? getState().stage.rollMode, groupId ?? null);
+    },
+    saveVariant(label, before, after) {
+      const host = reconcileHost();
+      if (!host) return;
+      const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
+      const entry = after.stage.pendingHoldTransforms[key];
+      if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+        opts.onHoldTransform?.({ key, entry, controlId: 'scene.add', gesturePhase: 'end' });
+        return;
+      }
+      host.authoring?.saveCurrentVariant?.(label);
+    },
+    renameVariant(variantId, label, before, after) {
+      const host = reconcileHost();
+      if (!host) return;
+      const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
+      const entry = after.stage.pendingHoldTransforms[key];
+      if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+        opts.onHoldTransform?.({ key, entry, controlId: 'scene.rename', gesturePhase: 'end' });
+        return;
+      }
+      host.authoring?.renameVariant?.(variantId, label);
+    },
+    removeVariant(variantId, before, after) {
+      const host = reconcileHost();
+      if (!host) return;
+      const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
+      const entry = after.stage.pendingHoldTransforms[key];
+      if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+        opts.onHoldTransform?.({ key, entry, controlId: 'scene.remove', gesturePhase: 'end' });
+        return;
+      }
+      host.authoring?.removeVariant?.(variantId);
+    },
+    toggleVariant(variantId, active, group) {
+      const host = reconcileHost();
+      if (!host) return;
+      const all = getState().stage.playtest?.variants ?? [];
+      const next: Record<string, boolean> = {};
+      for (const v of all) {
+        if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
+          next[v.id] = Boolean(v.active);
+        }
+      }
+      if (group) {
+        for (const v of all) {
+          if (v.group === group) next[v.id] = false;
+        }
+      }
+      next[variantId] = active;
+      host.send({ kind: 'setVariants', variants: next });
+    },
+    selectVariantCombo(variantIds) {
+      const host = reconcileHost();
+      if (!host) return;
+      const all = getState().stage.playtest?.variants ?? [];
+      const target = new Set(variantIds);
+      const next: Record<string, boolean> = {};
+      for (const v of all) {
+        if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
+          next[v.id] = target.has(v.id);
+        }
+      }
+      for (const id of variantIds) next[id] = true;
+      host.send({ kind: 'setVariants', variants: next });
+    },
+    removeVariantCombo(comboId) {
+      reconcileHost()?.authoring?.removeVariantCombo?.(comboId);
+    },
+    resetVariants() {
+      const host = reconcileHost();
+      if (!host) return;
+      if (host.authoring?.setControl) host.authoring.setControl('docVariants', '');
+      else host.send({ kind: 'setControl', controlId: 'docVariants', value: '' });
+      const state = getState();
+      const all = state.stage.playtest?.variants ?? [];
+      const next: Record<string, boolean> = {};
+      let hadFlagsOrGroups = false;
+      for (const v of all) {
+        if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
+          next[v.id] = false;
+          hadFlagsOrGroups = true;
+        }
+      }
+      if (hadFlagsOrGroups) host.send({ kind: 'setVariants', variants: next });
+      else if (state.stage.playtest && state.stage.playtest.activeSceneIndex > 0) {
+        host.send({ kind: 'goToScene', sceneIndex: 0 });
+      }
+    },
+    promoteCandidate(candidateId, label) {
+      reconcileHost()?.authoring?.promoteCandidate?.(candidateId, label);
+    },
+    openVariantAsCanvas(variantId) {
+      reconcileHost()?.authoring?.spawnSurface?.(`canvas-${Date.now().toString(36)}`, {
+        kind: 'variant',
+        variantId,
+      });
+    },
+    toggleInspectorLock(controlId, locked) {
+      reconcileHost()?.authoring?.toggleParamLock?.(controlId, Boolean(locked));
+    },
+    sweepCandidates(count, explore) {
+      reconcileHost()?.authoring?.sweepCandidates?.(
+        count,
+        explore ?? false,
+        getState().stage.rollMode,
+      );
+    },
+    previewCandidate(candidateId) {
+      reconcileHost()?.authoring?.previewCandidate?.(candidateId);
+    },
+    applyCandidate(candidateId, subset) {
+      reconcileHost()?.authoring?.applyCandidate?.(candidateId, subset);
+    },
+    morphCandidates(fromId, toId, t) {
+      reconcileHost()?.authoring?.morphCandidates?.(fromId, toId, t);
+    },
+    addCanvas() {
+      reconcileHost()?.authoring?.addCanvas?.();
+    },
+    duplicateCanvas(canvasId) {
+      reconcileHost()?.authoring?.duplicateCanvas?.(canvasId);
+    },
+    removeCanvas(canvasId) {
+      reconcileHost()?.authoring?.removeCanvas?.(canvasId);
+    },
+    selectCanvas(canvasId) {
+      reconcileHost()?.authoring?.selectCanvas?.(canvasId);
+    },
+    moveCanvas(canvasId, x, y) {
+      reconcileHost()?.authoring?.moveCanvas?.(canvasId, x, y);
+    },
+    toggleCanvasLayer(canvasId, layerId) {
+      reconcileHost()?.authoring?.toggleCanvasLayer?.(canvasId, layerId);
+    },
+    activateCanvasLayer(canvasId, layerId) {
+      reconcileHost()?.authoring?.activateCanvasLayer?.(canvasId, layerId);
+    },
+    flushEntityHoldTransform(entityId, controlId, before, after) {
+      const host = reconcileHost();
+      if (!host) return;
+      const key = holdTransformKey(after.stage.sceneIndex, entityId);
+      const entry = after.stage.pendingHoldTransforms[key];
+      if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+        opts.onHoldTransform?.({ key, entry, controlId, gesturePhase: 'end' });
+      }
+    },
+    changeInspectorControl(req, before, after) {
+      const host = reconcileHost();
+      if (!host) return;
+      if (
+        req.controlId.startsWith('pc.') ||
+        req.controlId.startsWith('schemaArg.') ||
+        Boolean(findStyleSchemaForControl(req.controlId))
+      ) {
+        host.authoring?.previewControl?.(req.controlId, req.value, req.targetId);
+        const key = `${req.targetId ?? ''}|${req.controlId}`;
+        const seq = after.stage.liveControlOverrides[key]?.seq;
+        void opts.onPcControlChange?.(req.targetId, req.controlId, req.value, req.coalesceKey, seq);
+        return;
+      }
+      if (!req.targetId && req.controlId.startsWith('style.')) {
+        const key = holdTransformKey(after.stage.sceneIndex, '__book_look__');
+        const entry = after.stage.pendingHoldTransforms[key];
+        if (entry !== before.stage.pendingHoldTransforms[key]) {
+          if (!entry) host.authoring?.clearPreviewControl?.(req.controlId, null);
+          else host.authoring?.previewControl?.(req.controlId, req.value, null);
+          opts.onHoldTransform?.({
+            key,
+            entry: entry ?? null,
+            controlId: req.controlId,
+            coalesceKey: req.coalesceKey,
+            gesturePhase: req.gesturePhase,
+          });
+          return;
+        }
+      }
+      if (req.targetId) {
+        const key = holdTransformKey(after.stage.sceneIndex, req.targetId);
+        const entry = after.stage.pendingHoldTransforms[key];
+        if (entry !== before.stage.pendingHoldTransforms[key]) {
+          if (!entry) host.authoring?.clearPreviewControl?.(undefined, req.targetId);
+          else host.authoring?.previewControl?.(req.controlId, req.value, req.targetId);
+          opts.onHoldTransform?.({
+            key,
+            entry: entry ?? null,
+            controlId: req.controlId,
+            coalesceKey: req.coalesceKey,
+            gesturePhase: req.gesturePhase,
+          });
+          return;
+        }
+      }
+      if (host.authoring?.setControl) {
+        host.authoring.setControl(req.controlId, req.value, req.targetId);
+      } else {
+        host.send({ kind: 'setControl', controlId: req.controlId, value: req.value });
+      }
+    },
+    resetInspectorControl(targetId, controlId) {
+      if (
+        controlId.startsWith('pc.') ||
+        controlId.startsWith('schemaArg.') ||
+        Boolean(findStyleSchemaForControl(controlId))
+      ) {
+        void opts.onPcControlReset?.(targetId, controlId);
+      }
+    },
+    insertPcComponent(componentName) {
+      void opts.onPcComponentInsert?.(componentName);
+    },
+    applyTimelineEdit(command) {
+      void reconcileHost()?.applyTimelineEdit?.(command);
+    },
+  };
+
   return {
     getActiveHost: () => activeHost,
     getHostInfo: () => ({ host: activeHost, hostGeneration }),
-    handleEvent(event, state, before) {
+    syncState(state, before) {
       const host = reconcileHost();
 
       if (
@@ -781,7 +1144,7 @@ export function createStageHostBridge(args: {
       }
 
       if (
-        event.type === 'catalog/bookLoaded' ||
+        state.stage.baseBook !== before.stage.baseBook ||
         state.stage.overridesByProject !== before.stage.overridesByProject ||
         state.stage.runtimePaintings !== before.stage.runtimePaintings ||
         state.selection.focusedEntityId !== before.selection.focusedEntityId
@@ -809,331 +1172,32 @@ export function createStageHostBridge(args: {
 
       if (host && state.selection.scopeStack !== before.selection.scopeStack) {
         syncScopedVariantsToHost(host, state);
+        const stack = state.selection.scopeStack;
+        const top = stack.length > 1 ? stack[stack.length - 1] : null;
+        const val = top?.instanceVirtId ?? '';
+        if (host.authoring?.setControl) host.authoring.setControl('activeMountScope', val);
+        else host.send({ kind: 'setControl', controlId: 'activeMountScope', value: val });
       }
 
-      if (!host) return;
+      if (host && state.stage.previewViewportWidth !== before.stage.previewViewportWidth) {
+        const val = state.stage.previewViewportWidth ?? 0;
+        if (host.authoring?.setControl) host.authoring.setControl('previewViewportWidth', val);
+        else host.send({ kind: 'setControl', controlId: 'previewViewportWidth', value: val });
+      }
 
-      if (event.type === 'store/hydrated') {
+      if (host && state.stage.activeDocVariants !== before.stage.activeDocVariants) {
+        const val = state.stage.activeDocVariants.join(' ');
+        if (host.authoring?.setControl) host.authoring.setControl('docVariants', val);
+        else host.send({ kind: 'setControl', controlId: 'docVariants', value: val });
+      }
+
+      if (host && state.store.hydrated && !before.store.hydrated) {
         const pid = state.workspace.openProjectId;
         const snap = pid ? state.stage.renderBoardsByProject[pid] : null;
         if (snap) host.authoring?.hydrateSnapshot?.(snap);
-        return;
-      }
-
-      switch (event.type) {
-        case 'ui/sceneTapped':
-          host.send({ kind: 'goToScene', sceneIndex: event.sceneIndex });
-          return;
-        case 'ui/cueFired':
-          host.send({ kind: 'fireCue', cueId: event.cueId });
-          return;
-        case 'ui/timelineSeeked':
-          stopTimelineRaf();
-          if (event.cueId) host.send({ kind: 'fireCue', cueId: event.cueId });
-          host.send({ kind: 'seek', timeSeconds: event.timeSeconds });
-          return;
-        case 'ui/driverChanged':
-          host.send({ kind: 'setDriver', driver: event.driver, value: event.value });
-          return;
-        case 'ui/simReset':
-          host.send({ kind: 'resetSim' });
-          return;
-        case 'ui/historyUndone': {
-          const isSessionDoc =
-            Boolean(before.stage.holdTransformRoute) ||
-            Boolean(before.session.activePcPath) ||
-            before.stage.sessionHistory.length > 0;
-          if (isSessionDoc) {
-            if (before.stage.authoringCanUndo && host.authoring?.undo) {
-              host.authoring.undo();
-            } else if (before.stage.sessionCanUndo && opts.sessionUndo) {
-              args.onSessionUndoRequested();
-            }
-            return;
-          }
-          if (before.stage.authoringCanUndo) host.authoring?.undo?.();
-          return;
-        }
-        case 'ui/historyRedone': {
-          const isSessionDoc =
-            Boolean(before.stage.holdTransformRoute) ||
-            Boolean(before.session.activePcPath) ||
-            before.stage.sessionHistory.length > 0;
-          if (isSessionDoc) {
-            if (before.stage.authoringCanRedo && host.authoring?.redo) {
-              host.authoring.redo();
-            } else if (before.stage.sessionCanRedo && opts.sessionRedo) {
-              args.onSessionRedoRequested();
-            }
-            return;
-          }
-          if (before.stage.authoringCanRedo) host.authoring?.redo?.();
-          return;
-        }
-        case 'ui/historyScrubbed':
-          if (before.stage.sessionHistory.length > 0 && opts.sessionRestoreHistory) {
-            args.onSessionHistoryRestoreRequested(event.cursor);
-          }
-          return;
-        case 'ui/paramsRolled':
-          host.authoring?.rollParams?.(event.mode ?? state.stage.rollMode, event.groupId ?? null);
-          return;
-        case 'ui/variantSaved': {
-          const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
-          const entry = state.stage.pendingHoldTransforms[key];
-          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            opts.onHoldTransform?.({ key, entry, controlId: 'scene.add', gesturePhase: 'end' });
-            return;
-          }
-          host.authoring?.saveCurrentVariant?.(event.label);
-          return;
-        }
-        case 'ui/variantToggled': {
-          const all = state.stage.playtest?.variants ?? [];
-          const next: Record<string, boolean> = {};
-          for (const v of all) {
-            if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
-              next[v.id] = Boolean(v.active);
-            }
-          }
-          if (event.group) {
-            for (const v of all) {
-              if (v.group === event.group) next[v.id] = false;
-            }
-          }
-          next[event.variantId] = event.active;
-          host.send({ kind: 'setVariants', variants: next });
-          return;
-        }
-        case 'ui/variantComboSelected': {
-          const all = state.stage.playtest?.variants ?? [];
-          const target = new Set(event.variantIds);
-          const next: Record<string, boolean> = {};
-          for (const v of all) {
-            if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
-              next[v.id] = target.has(v.id);
-            }
-          }
-          for (const id of event.variantIds) next[id] = true;
-          host.send({ kind: 'setVariants', variants: next });
-          return;
-        }
-        case 'ui/variantComboRemoved':
-          host.authoring?.removeVariantCombo?.(event.comboId);
-          return;
-        case 'ui/variantsReset': {
-          if (host.authoring?.setControl) host.authoring.setControl('docVariants', '');
-          else host.send({ kind: 'setControl', controlId: 'docVariants', value: '' });
-          const all = state.stage.playtest?.variants ?? [];
-          const next: Record<string, boolean> = {};
-          let hadFlagsOrGroups = false;
-          for (const v of all) {
-            if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
-              next[v.id] = false;
-              hadFlagsOrGroups = true;
-            }
-          }
-          if (hadFlagsOrGroups) host.send({ kind: 'setVariants', variants: next });
-          else if (state.stage.playtest && state.stage.playtest.activeSceneIndex > 0) {
-            host.send({ kind: 'goToScene', sceneIndex: 0 });
-          }
-          return;
-        }
-        case 'ui/candidatePromoted':
-          host.authoring?.promoteCandidate?.(event.candidateId, event.label);
-          return;
-        case 'ui/variantRenamed': {
-          const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
-          const entry = state.stage.pendingHoldTransforms[key];
-          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            opts.onHoldTransform?.({ key, entry, controlId: 'scene.rename', gesturePhase: 'end' });
-            return;
-          }
-          host.authoring?.renameVariant?.(event.variantId, event.label);
-          return;
-        }
-        case 'ui/variantRemoved': {
-          const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
-          const entry = state.stage.pendingHoldTransforms[key];
-          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            opts.onHoldTransform?.({ key, entry, controlId: 'scene.remove', gesturePhase: 'end' });
-            return;
-          }
-          host.authoring?.removeVariant?.(event.variantId);
-          return;
-        }
-        case 'ui/variantOpenedAsCanvas':
-          host.authoring?.spawnSurface?.(`canvas-${Date.now().toString(36)}`, {
-            kind: 'variant',
-            variantId: event.variantId,
-          });
-          return;
-        case 'ui/inspectorLockToggled':
-          host.authoring?.toggleParamLock?.(event.controlId, event.locked);
-          return;
-        case 'ui/candidateSwept':
-          host.authoring?.sweepCandidates?.(event.count, event.explore, state.stage.rollMode);
-          return;
-        case 'ui/candidatePreviewed':
-          host.authoring?.previewCandidate?.(event.candidateId);
-          return;
-        case 'ui/candidateApplied':
-          host.authoring?.applyCandidate?.(event.candidateId, event.subset);
-          return;
-        case 'ui/candidateMorphed':
-          host.authoring?.morphCandidates?.(event.fromId, event.toId, event.t);
-          return;
-        case 'ui/canvasAdded':
-          host.authoring?.addCanvas?.();
-          return;
-        case 'ui/canvasDuplicated':
-          host.authoring?.duplicateCanvas?.(event.canvasId);
-          return;
-        case 'ui/canvasRemoved':
-          host.authoring?.removeCanvas?.(event.canvasId);
-          return;
-        case 'ui/canvasSelected':
-          host.authoring?.selectCanvas?.(event.canvasId);
-          return;
-        case 'ui/canvasMoved':
-          host.authoring?.moveCanvas?.(event.canvasId, event.x, event.y);
-          return;
-        case 'ui/canvasLayerToggled':
-          host.authoring?.toggleCanvasLayer?.(event.canvasId, event.layerId);
-          return;
-        case 'ui/canvasLayerActivated':
-          host.authoring?.activateCanvasLayer?.(event.canvasId, event.layerId);
-          return;
-        case 'ui/entityVisibilityToggled':
-        case 'ui/entityDeleted': {
-          const key = holdTransformKey(state.stage.sceneIndex, event.entityId);
-          const entry = state.stage.pendingHoldTransforms[key];
-          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            opts.onHoldTransform?.({
-              key,
-              entry,
-              controlId: event.type === 'ui/entityDeleted' ? 'entity.delete' : 'entity.visible',
-              gesturePhase: 'end',
-            });
-          }
-          return;
-        }
-        case 'ui/layerDepthAdjusted': {
-          const key = holdTransformKey(state.stage.sceneIndex, event.layerId);
-          const entry = state.stage.pendingHoldTransforms[key];
-          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            opts.onHoldTransform?.({
-              key,
-              entry,
-              controlId: 'entity.depth',
-              gesturePhase: 'end',
-            });
-          }
-          return;
-        }
-        case 'ui/inspectorControlChanged': {
-          if (
-            event.controlId.startsWith('pc.') ||
-            event.controlId.startsWith('schemaArg.') ||
-            Boolean(findStyleSchemaForControl(event.controlId))
-          ) {
-            host.authoring?.previewControl?.(event.controlId, event.value, event.targetId);
-            const key = `${event.targetId ?? ''}|${event.controlId}`;
-            const seq = state.stage.liveControlOverrides[key]?.seq;
-            void opts.onPcControlChange?.(
-              event.targetId,
-              event.controlId,
-              event.value,
-              event.coalesceKey,
-              seq,
-            );
-            return;
-          }
-          if (!event.targetId && event.controlId.startsWith('style.')) {
-            const key = holdTransformKey(state.stage.sceneIndex, '__book_look__');
-            const entry = state.stage.pendingHoldTransforms[key];
-            if (entry !== before.stage.pendingHoldTransforms[key]) {
-              if (!entry) host.authoring?.clearPreviewControl?.(event.controlId, null);
-              else host.authoring?.previewControl?.(event.controlId, event.value, null);
-              opts.onHoldTransform?.({
-                key,
-                entry: entry ?? null,
-                controlId: event.controlId,
-                coalesceKey: event.coalesceKey,
-                gesturePhase: event.gesturePhase,
-              });
-              return;
-            }
-          }
-          if (event.targetId) {
-            const key = holdTransformKey(state.stage.sceneIndex, event.targetId);
-            const entry = state.stage.pendingHoldTransforms[key];
-            if (entry !== before.stage.pendingHoldTransforms[key]) {
-              if (!entry) host.authoring?.clearPreviewControl?.(undefined, event.targetId);
-              else host.authoring?.previewControl?.(event.controlId, event.value, event.targetId);
-              opts.onHoldTransform?.({
-                key,
-                entry: entry ?? null,
-                controlId: event.controlId,
-                coalesceKey: event.coalesceKey,
-                gesturePhase: event.gesturePhase,
-              });
-              return;
-            }
-          }
-          if (host.authoring?.setControl) {
-            host.authoring.setControl(event.controlId, event.value, event.targetId);
-          } else {
-            host.send({ kind: 'setControl', controlId: event.controlId, value: event.value });
-          }
-          return;
-        }
-        case 'ui/inspectorControlReset':
-          if (
-            event.controlId.startsWith('pc.') ||
-            event.controlId.startsWith('schemaArg.') ||
-            Boolean(findStyleSchemaForControl(event.controlId))
-          ) {
-            void opts.onPcControlReset?.(event.targetId, event.controlId);
-          }
-          return;
-        case 'ui/pcComponentInserted':
-          void opts.onPcComponentInsert?.(event.componentName);
-          return;
-        case 'ui/timelineEditRequested':
-          void host.applyTimelineEdit?.(event.command);
-          return;
-        case 'ui/timelineSelected':
-          stopTimelineRaf();
-          host.send({ kind: 'selectTimeline', timelineId: event.timelineId });
-          return;
-        case 'ui/previewViewportWidthSelected': {
-          const val = state.stage.previewViewportWidth ?? 0;
-          if (host.authoring?.setControl) host.authoring.setControl('previewViewportWidth', val);
-          else host.send({ kind: 'setControl', controlId: 'previewViewportWidth', value: val });
-          return;
-        }
-        case 'ui/docVariantToggled': {
-          const val = state.stage.activeDocVariants.join(' ');
-          if (host.authoring?.setControl) host.authoring.setControl('docVariants', val);
-          else host.send({ kind: 'setControl', controlId: 'docVariants', value: val });
-          return;
-        }
-        case 'ui/scopePushed':
-        case 'ui/scopePopped':
-        case 'ui/scopeReset':
-        case 'ui/scopeRemapped':
-        case 'ui/scopeBackPressed':
-        case 'ui/escapePressed': {
-          const stack = state.selection.scopeStack;
-          const top = stack.length > 1 ? stack[stack.length - 1] : null;
-          const val = top?.instanceVirtId ?? '';
-          if (host.authoring?.setControl) host.authoring.setControl('activeMountScope', val);
-          else host.send({ kind: 'setControl', controlId: 'activeMountScope', value: val });
-          return;
-        }
       }
     },
+    commands,
     dispose() {
       stopWaitingForHost?.();
       detachHost();

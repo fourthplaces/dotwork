@@ -831,9 +831,7 @@ describe('Paperclip Figma-style Layers AST projection', () => {
       const rowId = 'mB::scene:1:hold:her';
       const parsed = parseMountedChildLayerId(rowId)!;
       // Mirrors LeftPanel `onSelectEntity` for mounted rows.
-      m.dispatch({
-        type: 'ui/entitySelected',
-        entityId: rowId,
+      m.actions.selectEntity(rowId, {
         ref: {
           targetId: 'dotwork/brushwork',
           surfaceId: 'main',

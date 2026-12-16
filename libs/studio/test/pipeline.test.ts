@@ -88,33 +88,33 @@ describe('Dotwork pipeline stage, backplates projection & Playbook', () => {
       enabled: true,
     });
 
-    machine.dispatch({
-      type: 'ui/appOpened',
+    const project = {
+      id: 'story:0',
+      title: "The Tree at Land's Edge",
+      collectionTitle: 'Story',
+      bookId: 'story',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pipeline: { illustration: '/natural-motion/studies/ghibli-maple-tree.jpg', canvas: true },
+    };
+
+    machine.actions.appOpened({
       projectId: 'story:0',
-      projects: [
-        {
-          id: 'story:0',
-          title: "The Tree at Land's Edge",
-          collectionTitle: 'Story',
-          bookId: 'story',
-          sceneIndex: 0,
-          defaultLook: 'brushed',
-          pipeline: { illustration: '/natural-motion/studies/ghibli-maple-tree.jpg', canvas: true },
-        },
-      ],
+      projects: [project],
     });
 
     const book = makeHybridBook();
-    machine.dispatch({
-      type: 'catalog/bookLoaded',
+    machine.contexts.stage.in.bookLoaded({
       projectId: 'story:0',
+      openProjectId: 'story:0',
+      project,
       branchId: 'v1',
       book,
       sceneIndex: 0,
     });
 
     // 1. Stage switching Doodle -> Study -> Layers -> Canvas
-    machine.dispatch({ type: 'ui/pipelineStageSelected', stage: 'layers' });
+    machine.contexts.pipeline.in.stageSelected({ stage: 'layers' });
     assert.equal(machine.getState().pipeline.activeStage, 'layers');
 
     // 2. Backplates appear in entity list with renderMode: 'plane'
@@ -125,20 +125,19 @@ describe('Dotwork pipeline stage, backplates projection & Playbook', () => {
     assert.equal(rows[2].id, 'maple_foliage');
 
     // 3. Adjusting depth updates backplate depth cleanly & supports undo
-    machine.dispatch({ type: 'ui/layerDepthAdjusted', projectId: 'story:0', layerId: 'far_mountains', depth: 0.42 });
+    machine.actions.adjustLayerDepth('story:0', 'far_mountains', 0.42);
     const proj1 = projectBook(book, 0, machine.getState().stage.overridesByProject['story:0'], null);
     const mtn1 = proj1.backplates?.find((b) => b.id === 'far_mountains');
     assert.equal(mtn1?.depth, 0.42);
     // Original immutable pixel buffer is preserved by reference without cloning
     assert.equal(mtn1?.pixels, book.backplates?.[1].pixels);
 
-    machine.dispatch({ type: 'ui/historyUndone' });
+    machine.actions.undo();
     const projUndo = projectBook(book, 0, machine.getState().stage.overridesByProject['story:0'], null);
     assert.equal(projUndo.backplates?.find((b) => b.id === 'far_mountains')?.depth, 0.30);
 
     // 4. Toggling Plane <-> Particles records per-layer mode override
-    machine.dispatch({
-      type: 'ui/layerRenderModeChanged',
+    machine.contexts.pipeline.in.layerRenderModeChanged({
       projectId: 'story:0',
       branchId: 'v1',
       layerId: 'far_mountains',
@@ -147,12 +146,11 @@ describe('Dotwork pipeline stage, backplates projection & Playbook', () => {
     assert.equal(machine.getState().pipeline.layerModesByKey['story:0::v1']?.far_mountains, 'particles');
 
     // 5. Saving a layer to Studio Playbook persists & updates state
-    machine.dispatch({
-      type: 'ui/playbookLayerSaved',
-      projectId: 'story:0',
+    machine.contexts.pipeline.in.playbookLayerSaved({
       projectTitle: "The Tree at Land's Edge",
       layerId: 'maple_foliage',
       entry: {
+        id: 'pb_maple_foliage',
         layerId: 'maple_foliage',
         layerLabel: 'Maple Foliage',
         role: 'foliage',

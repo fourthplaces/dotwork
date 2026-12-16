@@ -7,13 +7,43 @@ function makeMachine() {
   return createStudioRuntime({ autoStartHostEffects: false });
 }
 
+function makeChannelMachine(extraOpts: Parameters<typeof createStudioRuntime>[0] = {}) {
+  let capturedOpts: any = null;
+  const fakeChannel: any = {
+    currentSessionId: 'self-1',
+    connect() {},
+    dispose() {},
+    follow: async () => ({}),
+  };
+  const fakeSessionClient: any = {
+    workspaceChannelUrl: () => 'ws://127.0.0.1:9999/api/dotwork/workspaces/w-test/channel',
+    workspaceId: () => 'w-test',
+    bindChannel: () => () => {},
+  };
+  const m = createStudioRuntime({
+    autoStartHostEffects: false,
+    sessionClient: fakeSessionClient,
+    createChannelClient: (opts: any) => {
+      capturedOpts = opts;
+      return fakeChannel;
+    },
+    ...extraOpts,
+  });
+  m.contexts.session.in.started({
+    hasClient: false,
+    hasChannel: true,
+    initialPcPath: null,
+    enableInitialPresence: false,
+  });
+  return { m, channelOpts: capturedOpts };
+}
+
 describe('Studio session domain reducer (pure .machine slice)', () => {
   it('reduces staging proposals, preview changes, and clear cleanly', () => {
     const m = makeMachine();
     assert.deepEqual(m.getState().session.staging, { proposals: [], previewingId: null });
 
-    m.dispatch({
-      type: 'session/stagingUpdated',
+    m.contexts.session.in.stagingUpdated({
       staging: {
         proposals: [
           { id: 'v1', label: 'Warm Lantern', rationale: 'Softer golden rim', patch: {} },
@@ -25,18 +55,17 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.equal(m.getState().session.staging.proposals.length, 2);
     assert.equal(m.getState().session.staging.previewingId, null);
 
-    m.dispatch({ type: 'session/stagingPreviewChanged', previewingId: 'v2' });
+    m.contexts.session.in.stagingPreviewChanged({ previewingId: 'v2' });
     assert.equal(m.getState().session.staging.previewingId, 'v2');
 
-    m.dispatch({ type: 'session/stagingCleared' });
+    m.contexts.session.in.stagingCleared();
     assert.deepEqual(m.getState().session.staging, { proposals: [], previewingId: null });
   });
 
   it('reduces collaborator presence and deduplicated sorted agent steps', () => {
     const m = makeMachine();
 
-    m.dispatch({
-      type: 'session/collaboratorsUpdated',
+    m.contexts.session.in.collaboratorsUpdated({
       collaborators: [
         { id: 'agent:claude', name: 'Claude', kind: 'agent', activity: { status: 'proposing', label: 'Refining aura' } },
       ],
@@ -45,16 +74,11 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.equal(m.getState().session.collaborators[0]?.name, 'Claude');
 
     // Unified Follow Collaborator toggle + pure canvas framing + automatic clear on peer disconnect
-    m.dispatch({
-      type: 'ui/canvasResized',
+    m.actions.resizeCanvas({
       size: { width: 1000, height: 700 },
     });
-    m.dispatch({
-      type: 'stage/rectsCaptured',
-      rects: { 'frame:1': { x: 344, y: 32, width: 300, height: 396 } },
-    });
-    m.dispatch({
-      type: 'session/collaboratorsUpdated',
+    m.actions.captureRects({ 'frame:1': { x: 344, y: 32, width: 300, height: 396 } });
+    m.contexts.session.in.collaboratorsUpdated({
       collaborators: [
         {
           id: 'agent:claude',
@@ -71,12 +95,11 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
         },
       ],
     });
-    m.dispatch({ type: 'session/followPeerToggled', peerId: 'agent:claude' });
+    m.actions.toggleFollowPeer('agent:claude');
     assert.equal(m.getState().session.followingPeerId, 'agent:claude');
 
     // When a brand-new artboard rect mounts while following, canvas automatically frames it
-    m.dispatch({
-      type: 'session/collaboratorsUpdated',
+    m.contexts.session.in.collaboratorsUpdated({
       collaborators: [
         {
           id: 'agent:claude',
@@ -93,19 +116,15 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
         },
       ],
     });
-    m.dispatch({
-      type: 'stage/rectsCaptured',
-      rects: {
-        'frame:1': { x: 344, y: 32, width: 300, height: 396 },
-        'frame:2': { x: 680, y: 32, width: 472, height: 224 },
-      },
+    m.actions.captureRects({
+      'frame:1': { x: 344, y: 32, width: 300, height: 396 },
+      'frame:2': { x: 680, y: 32, width: 472, height: 224 },
     });
     const framedX = m.getState().canvas.transform.x;
     assert.notEqual(framedX, 0, 'following peer must re-frame when new artboard rect arrives');
 
     // Manual pan immediately disengages Follow mode so camera never fights the user
-    m.dispatch({
-      type: 'ui/canvasPanned',
+    m.actions.panCanvas({
       delta: { x: 20, y: 10 },
       mousePosition: { x: 500, y: 350 },
       metaKey: false,
@@ -118,21 +137,18 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.ok(peerAccentColor('mcp:agent-1').stroke.startsWith('#'));
 
     // Re-follow and verify peer disconnect clears followingPeerId cleanly
-    m.dispatch({ type: 'session/followPeerToggled', peerId: 'agent:claude' });
+    m.actions.toggleFollowPeer('agent:claude');
     assert.equal(m.getState().session.followingPeerId, 'agent:claude');
-    m.dispatch({ type: 'session/collaboratorsUpdated', collaborators: [] });
+    m.contexts.session.in.collaboratorsUpdated({ collaborators: [] });
     assert.equal(m.getState().session.followingPeerId, null);
 
-    m.dispatch({
-      type: 'session/agentStepReceived',
+    m.contexts.session.in.agentStepReceived({
       step: { step: 2, action: 'pc_mutate', label: 'Updated Paperclip', ok: true },
     });
-    m.dispatch({
-      type: 'session/agentStepReceived',
+    m.contexts.session.in.agentStepReceived({
       step: { step: 1, action: 'observe', label: 'Captured canvas', ok: true },
     });
-    m.dispatch({
-      type: 'session/agentStepReceived',
+    m.contexts.session.in.agentStepReceived({
       step: { step: 2, action: 'pc_mutate', label: 'Updated Paperclip', detail: '2 ops', ok: true },
     });
     assert.deepEqual(
@@ -143,19 +159,35 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
       ],
     );
 
-    m.dispatch({ type: 'session/agentStepsCleared' });
+    m.contexts.session.in.agentStepsCleared();
     assert.deepEqual(m.getState().session.liveAgentSteps, []);
   });
 
   it('reduces doodle mode, per-document stroke scoping, and filmstrip capture lifecycle', async () => {
     const { filterDoodleStrokesForDoc } = await import('../src/session/types.ts');
-    const m = makeMachine();
+    let capturedReqId: string | null = null;
+    const stageListeners = new Set<(fact: any) => void>();
+    const fakeStageHost: any = {
+      subscribe(fn: (fact: any) => void) {
+        stageListeners.add(fn);
+        return () => stageListeners.delete(fn);
+      },
+      send(cmd: any) {
+        if (cmd.kind === 'captureFrames') {
+          capturedReqId = cmd.requestId;
+        }
+      },
+    };
+    const m = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => fakeStageHost,
+    });
 
-    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'arrow' });
+    m.actions.setDoodleMode('arrow');
     assert.equal(m.getState().session.doodleMode, 'arrow');
-    m.dispatch({ type: 'ui/doodleColorChanged', color: '#fcd34d' });
+    m.contexts.session.in.doodleColorChanged({ color: '#fcd34d' });
     assert.equal(m.getState().session.doodleColor, '#fcd34d');
-    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'off' });
+    m.actions.setDoodleMode('off');
     assert.equal(m.getState().session.doodleMode, 'off');
 
     const scoped = filterDoodleStrokesForDoc(
@@ -192,51 +224,89 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
       ['a'],
     );
 
-    m.dispatch({ type: 'ui/filmstripCaptureStarted' });
+    m.contexts.session.in.filmstripCaptureStarted();
     assert.equal(m.getState().session.filmstripLoading, true);
+    assert.ok(capturedReqId);
 
-    m.dispatch({
-      type: 'session/filmstripCaptured',
-      frames: [
-        { time: 0, url: 'data:image/png;base64,AAA' },
-        { time: 0.4, url: 'data:image/png;base64,BBB' },
-      ],
-    });
+    for (const fn of stageListeners) {
+      fn({
+        kind: 'framesCaptured',
+        requestId: capturedReqId,
+        frames: ['data:image/png;base64,AAA', 'data:image/png;base64,BBB'],
+      });
+    }
+    await new Promise((r) => setTimeout(r, 0));
     assert.equal(m.getState().session.filmstripLoading, false);
     assert.equal(m.getState().session.filmstripFrames.length, 2);
 
-    m.dispatch({ type: 'ui/filmstripCleared' });
+    m.contexts.session.in.filmstripCleared();
     assert.deepEqual(m.getState().session.filmstripFrames, []);
     assert.equal(m.getState().session.filmstripLoading, false);
+    m.dispose();
   });
 
-  it('reduces Paperclip Layer Tree LiveView updates cleanly', () => {
-    const m = makeMachine();
+  it('reduces Paperclip Layer Tree LiveView updates cleanly', async () => {
+    const queue: Array<{ type: 'replace'; cursor: string; value: any }> = [];
+    let notify: (() => void) | null = null;
+    const pushFrame = (cursor: string, value: any) => {
+      queue.push({ type: 'replace', cursor, value });
+      const fn = notify;
+      notify = null;
+      fn?.();
+    };
+    const fakeSessionClient: any = {
+      pcTreeLiveView: () => ({
+        async *watch(_query: unknown, opts?: { signal?: AbortSignal }) {
+          while (!opts?.signal?.aborted) {
+            if (queue.length === 0) {
+              await new Promise<void>((resolve) => {
+                notify = resolve;
+                opts?.signal?.addEventListener('abort', () => resolve(), { once: true });
+              });
+            }
+            while (queue.length > 0 && !opts?.signal?.aborted) {
+              yield queue.shift()!;
+            }
+          }
+        },
+        read: async () => ({ cursor: '0', value: null }),
+      }),
+    };
+    const m = createStudioRuntime({
+      autoStartHostEffects: false,
+      sessionClient: fakeSessionClient,
+    });
+    m.contexts.session.in.started({
+      hasClient: true,
+      hasChannel: false,
+      initialPcPath: null,
+      enableInitialPresence: false,
+    });
     assert.equal(m.getState().session.pcTree, null);
 
-    m.dispatch({
-      type: 'session/pcTreeUpdated',
-      tree: {
-        entry: 'scene.pc',
-        target: 'dotwork/brushwork',
-        nodes: [
-          {
-            virtId: 'c1',
-            sourceId: 'c1',
-            kind: 'component',
-            label: 'GlowOrb',
-            tagType: 'Entity',
-            isPublic: true,
-            children: [],
-          },
-        ],
-      },
+    pushFrame('1', {
+      entry: 'scene.pc',
+      target: 'dotwork/brushwork',
+      nodes: [
+        {
+          virtId: 'c1',
+          sourceId: 'c1',
+          kind: 'component',
+          label: 'GlowOrb',
+          tagType: 'Entity',
+          isPublic: true,
+          children: [],
+        },
+      ],
     });
+    await new Promise((r) => setTimeout(r, 10));
     assert.equal(m.getState().session.pcTree?.entry, 'scene.pc');
     assert.equal(m.getState().session.pcTree?.nodes[0]?.kind, 'component');
 
-    m.dispatch({ type: 'session/pcTreeUpdated', tree: null });
+    pushFrame('2', null);
+    await new Promise((r) => setTimeout(r, 10));
     assert.equal(m.getState().session.pcTree, null);
+    m.dispose();
   });
 
   it('toggles Interactive Preview mode, restores panels on Escape, and switches viewport framing', () => {
@@ -245,87 +315,91 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.equal(m.getState().workspace.leftPanelOpen, true);
     assert.equal(m.getState().workspace.rightPanelOpen, true);
 
-    m.dispatch({ type: 'ui/previewToggled', active: true });
+    m.actions.togglePreview(true);
     assert.equal(m.getState().workspace.previewMode, true);
     assert.equal(m.getState().workspace.leftPanelOpen, false);
     assert.equal(m.getState().workspace.rightPanelOpen, false);
     assert.equal(m.getState().stage.playing, true);
 
-    m.dispatch({ type: 'ui/previewViewportChanged', viewport: '16:9' });
+    m.contexts.studioShell.in.previewViewportChanged({ viewport: '16:9' });
     assert.equal(m.getState().workspace.previewViewport, '16:9');
 
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().workspace.previewMode, false);
     assert.equal(m.getState().workspace.leftPanelOpen, true);
     assert.equal(m.getState().workspace.rightPanelOpen, true);
   });
 
   it('purely reduces doodle pen toggle, Escape exit, synthesisProgress, and readCursors', () => {
-    const m = makeMachine();
+    const { m, channelOpts } = makeChannelMachine();
 
-    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+    m.actions.setDoodleMode('stroke');
     assert.equal(m.getState().session.doodleMode, 'stroke');
 
-    m.dispatch({
-      type: 'session/doodleStrokeUpserted',
-      stroke: {
-        id: 'st-1',
-        kind: 'arrow',
-        authorId: 'p:human',
-        authorName: 'Designer',
-        color: '#7dd3fc',
-        width: 3,
-        points: [
-          [10, 20],
-          [80, 40],
-        ],
-        createdAtMs: 1,
-        updatedAtMs: 1,
+    channelOpts.onDurableEvent({
+      eventType: 'doodle_stroke_upserted',
+      payload: {
+        stroke: {
+          id: 'st-1',
+          kind: 'arrow',
+          authorId: 'p:human',
+          authorName: 'Designer',
+          color: '#7dd3fc',
+          width: 3,
+          points: [
+            [10, 20],
+            [80, 40],
+          ],
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        },
       },
     });
     assert.equal(m.getState().session.doodleStrokes.length, 1);
 
     // Pressing Escape or receiving a workspace commit cleanly tucks the pen away.
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().session.doodleMode, 'off');
 
-    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'arrow' });
+    m.actions.setDoodleMode('arrow');
     assert.equal(m.getState().session.doodleMode, 'arrow');
-    m.dispatch({ type: 'session/workspaceCommitted' });
+    channelOpts.onDurableEvent({
+      eventType: 'reconcile_committed',
+      payload: {},
+    });
     assert.equal(m.getState().session.doodleMode, 'off');
 
     // Synthesis progress & read cursors reduce purely.
-    m.dispatch({
-      type: 'session/synthesisProgressReceived',
-      progress: {
-        runId: 'r1',
-        targetId: 'custom/watercolor',
-        styleId: 'watercolor-dawn',
-        styleLabel: 'Golden Dawn',
-        stepIndex: 1,
-        totalSteps: 4,
-        steps: ['Read', 'Map', 'Verify', 'Publish'],
-        label: 'Mapping Washes & GPU Wind Vector',
-        fraction: 0.55,
-      },
+    m.actions.setSynthesisProgress({
+      runId: 'r1',
+      targetId: 'custom/watercolor',
+      styleId: 'watercolor-dawn',
+      styleLabel: 'Golden Dawn',
+      stepIndex: 1,
+      totalSteps: 4,
+      steps: ['Read', 'Map', 'Verify', 'Publish'],
+      label: 'Mapping Washes & GPU Wind Vector',
+      fraction: 0.55,
     });
     assert.equal(m.getState().session.synthesisProgress?.label, 'Mapping Washes & GPU Wind Vector');
 
-    m.dispatch({
-      type: 'session/readCursorsUpdated',
-      threadId: 'main',
-      cursors: { 'p:atelier': 'msg-42' },
+    channelOpts.onDurableEvent({
+      eventType: 'room_read_updated',
+      payload: {
+        threadId: 'main',
+        readCursors: { 'p:atelier': 'msg-42' },
+      },
     });
     assert.deepEqual(m.getState().session.readCursorsByThread.main, { 'p:atelier': 'msg-42' });
 
-    m.dispatch({ type: 'session/synthesisProgressCleared' });
+    m.actions.setSynthesisProgress(null);
     assert.equal(m.getState().session.synthesisProgress, null);
+    m.dispose();
   });
 
   it('routes doodle, upload, and read side effects exclusively through StudioMachineGroup notes context', async () => {
     const calls: string[] = [];
-    const m = createStudioRuntime({
-      autoStartHostEffects: false,
+    const { m, channelOpts } = makeChannelMachine({
       onDoodleLiveStroke: (st) => calls.push(`live:${Boolean(st)}`),
       onDoodleStrokeCommit: async (req) => {
         calls.push(`commit:${req.kind}`);
@@ -344,29 +418,29 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
       },
     });
 
-    m.dispatch({
-      type: 'session/doodleStrokeUpserted',
-      stroke: {
-        id: 'st-2',
-        kind: 'stroke',
-        authorId: 'p:human',
-        authorName: 'Designer',
-        color: '#f472b6',
-        width: 3,
-        points: [
-          [1, 2],
-          [8, 9],
-        ],
-        createdAtMs: 1,
-        updatedAtMs: 1,
+    channelOpts.onDurableEvent({
+      eventType: 'doodle_stroke_upserted',
+      payload: {
+        stroke: {
+          id: 'st-2',
+          kind: 'stroke',
+          authorId: 'p:human',
+          authorName: 'Designer',
+          color: '#f472b6',
+          width: 3,
+          points: [
+            [1, 2],
+            [8, 9],
+          ],
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        },
       },
     });
-    m.dispatch({
-      type: 'ui/doodleLiveStrokeUpdated',
+    m.contexts.notes.in.doodleLiveStrokeUpdated({
       stroke: { strokeId: 's1', kind: 'stroke', color: '#6ee7b7', width: 3, points: [[0, 0]] },
     });
-    m.dispatch({
-      type: 'ui/doodleStrokeCommitted',
+    m.actions.commitDoodleStroke({
       kind: 'arrow',
       points: [
         [0, 0],
@@ -374,14 +448,13 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
       ],
       docPath: 'scene.pc',
     });
-    m.dispatch({ type: 'ui/doodleUndoRequested' });
-    m.dispatch({ type: 'ui/doodleClearRequested' });
-    m.dispatch({
-      type: 'ui/threadFileUploadRequested',
+    m.actions.undoDoodle();
+    m.actions.clearDoodle();
+    m.contexts.notes.in.threadUploadRequested({
       threadId: 'main',
       file: new File(['hello'], 'mood.png', { type: 'image/png' }),
     });
-    m.dispatch({ type: 'ui/threadReadMarked', threadId: 'main', lastEntryId: 'msg-9' });
+    m.contexts.notes.in.threadMarkReadRequested({ threadId: 'main', lastEntryId: 'msg-9' });
 
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(calls, [
@@ -552,39 +625,40 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
   });
 
   it('keeps doodle strokes across Comment/Pen mode switches, auto-dims after AI reply, and un-dims on draw or toggle', () => {
-    const m = makeMachine();
+    const { m, channelOpts } = makeChannelMachine();
 
-    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+    m.actions.setDoodleMode('stroke');
     assert.equal(m.getState().session.doodleMode, 'stroke');
     assert.equal(m.getState().canvas.placingComment, false);
 
-    m.dispatch({
-      type: 'session/doodleStrokeUpserted',
-      stroke: {
-        id: 'st-arrow-1',
-        kind: 'stroke',
-        authorId: 'human:craig',
-        authorName: 'Craig',
-        color: '#f472b6',
-        width: 3,
-        points: [[100, 200], [300, 100]],
-        createdAtMs: 1,
-        updatedAtMs: 1,
+    channelOpts.onDurableEvent({
+      eventType: 'doodle_stroke_upserted',
+      payload: {
+        stroke: {
+          id: 'st-arrow-1',
+          kind: 'stroke',
+          authorId: 'human:craig',
+          authorName: 'Craig',
+          color: '#f472b6',
+          width: 3,
+          points: [[100, 200], [300, 100]],
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        },
       },
     });
     assert.equal(m.getState().session.doodleStrokes.length, 1);
     assert.equal(m.getState().session.doodlesDimmed, false);
 
     // Switching to Comment tool exits Pen mode while keeping strokes visible & crisp
-    m.dispatch({ type: 'ui/commentModeToggled' });
+    m.actions.toggleCommentMode();
     assert.equal(m.getState().canvas.placingComment, true);
     assert.equal(m.getState().session.doodleMode, 'off');
     assert.equal(m.getState().session.doodleStrokes.length, 1);
     assert.equal(m.getState().session.doodlesDimmed, false);
 
     // AI turn finishes -> automatically dims fulfilled sketch strokes
-    m.dispatch({
-      type: 'designer/turnFinished',
+    m.actions.finishTurn({
       callId: 'c-doodle',
       noteId: 'note-1',
       reply: {
@@ -597,22 +671,26 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.equal(m.getState().session.doodlesDimmed, true);
 
     // Manual Show/Dim toggle works cleanly
-    m.dispatch({ type: 'ui/doodlesDimmedToggled' });
+    m.contexts.session.in.doodlesDimmedToggled({ dimmed: null });
     assert.equal(m.getState().session.doodlesDimmed, false);
-    m.dispatch({ type: 'ui/doodlesDimmedToggled' });
+    m.contexts.session.in.doodlesDimmedToggled({ dimmed: null });
     assert.equal(m.getState().session.doodlesDimmed, true);
 
     // Re-opening Pen tool exits Comment mode AND un-dims strokes back to full opacity
-    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+    m.actions.setDoodleMode('stroke');
     assert.equal(m.getState().canvas.placingComment, false);
     assert.equal(m.getState().session.doodleMode, 'stroke');
     assert.equal(m.getState().session.doodlesDimmed, false);
 
     // Clearing strokes resets dimmed state
-    m.dispatch({ type: 'ui/doodlesDimmedToggled', dimmed: true });
-    m.dispatch({ type: 'session/doodleCleared' });
+    m.contexts.session.in.doodlesDimmedToggled({ dimmed: true });
+    channelOpts.onDurableEvent({
+      eventType: 'doodle_cleared',
+      payload: {},
+    });
     assert.equal(m.getState().session.doodleStrokes.length, 0);
     assert.equal(m.getState().session.doodlesDimmed, false);
+    m.dispose();
   });
 
   it('forwards stroke tempo pointTimesMs, durationMs, and selected layer target through StudioMachineGroup notes context', () => {
@@ -623,8 +701,7 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
         committed.push(req as unknown as Record<string, unknown>);
       },
     });
-    m.dispatch({
-      type: 'ui/doodleStrokeCommitted',
+    m.actions.commitDoodleStroke({
       kind: 'stroke',
       color: '#f472b6',
       width: 3,
@@ -640,5 +717,6 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.equal(committed[0]?.durationMs, 260);
     assert.equal(committed[0]?.targetId, 'lagoon');
     assert.equal(committed[0]?.targetLabel, 'Wash lagoon');
+    m.dispose();
   });
 });

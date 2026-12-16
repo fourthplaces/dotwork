@@ -13,7 +13,7 @@ import {
   StageToolSep,
 } from '@dotwork/ui';
 import { toVariantIdentifier } from '../app/componentWorkshop.ts';
-import { useDotwork, useSend } from '../app/hooks.ts';
+import { useDotwork, useStudio } from '../app/hooks.ts';
 import {
   selectActiveBranch,
   selectActiveComponentScope,
@@ -84,7 +84,7 @@ export function StageTopBar(props: {
   activeTakes?: ReadonlyArray<{ refName: string; beatId: string; label?: string; author?: string }>;
   onOpenTake?: (refName: string) => void;
 }) {
-  const send = useSend();
+  const studio = useStudio();
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
@@ -109,16 +109,16 @@ export function StageTopBar(props: {
 
   const applyStudioTheme = useCallback(
     (next: 'dark' | 'light' | 'atelier') => {
-      send({ type: 'ui/studioThemeSelected', theme: next });
+      studio.contexts.studioShell.in.themeSelected({ theme: next });
     },
-    [send],
+    [studio],
   );
 
   const applyStudioDensity = useCallback(
     (next: 'default' | 'compact') => {
-      send({ type: 'ui/studioDensitySelected', density: next });
+      studio.contexts.studioShell.in.densitySelected({ density: next });
     },
-    [send],
+    [studio],
   );
 
   const historyItems =
@@ -142,25 +142,20 @@ export function StageTopBar(props: {
     (pill: DerivedPlaytestPill) => {
       setStateMenuOpen(false);
       if (pill.kind === 'cue') {
-        send({ type: 'ui/cueFired', cueId: pill.id });
+        studio.actions.fireCue(pill.id);
         return;
       }
       if (pill.kind === 'variant') {
         const matched = playtest?.variants?.find((v) => v.id === pill.id);
-        send({
-          type: 'ui/variantToggled',
-          variantId: pill.id,
-          active: !pill.active,
-          group: matched?.group ?? null,
-        });
+        studio.actions.toggleVariant(pill.id, !pill.active, matched?.group ?? undefined);
         return;
       }
       const idx = Number(pill.id);
       if (Number.isFinite(idx)) {
-        send({ type: 'ui/sceneTapped', sceneIndex: idx });
+        studio.actions.tapScene(idx);
       }
     },
-    [playtest?.variants, send],
+    [playtest?.variants, studio],
   );
 
   const workshopComponent = useMemo(() => {
@@ -289,7 +284,7 @@ export function StageTopBar(props: {
               active
               root={{
                 'data-testid': 'follow-mode-resume-btn',
-                onClick: () => send({ type: 'session/followResumed' }),
+                onClick: () => studio.actions.resumeFollow(),
               }}
             >
               Resume
@@ -301,8 +296,8 @@ export function StageTopBar(props: {
               'data-testid': 'follow-mode-stop-btn',
               onClick: () =>
                 followMode.kind === 'auto'
-                  ? send({ type: 'session/autoFollowToggled' })
-                  : send({ type: 'session/followPeerToggled', peerId: null }),
+                  ? studio.contexts.session.in.autoFollowToggled()
+                  : studio.actions.toggleFollowPeer(null),
             }}
           >
             {isPaused ? 'Exit' : 'Stop Following'}
@@ -328,16 +323,13 @@ export function StageTopBar(props: {
             activeCaps?.workshop?.dimInContext || activeCaps?.workshop?.isolate,
           )}
           canAddVariant={Boolean(props.onPcLayerMutate)}
-          onBack={() => send({ type: 'ui/scopePopped' })}
-          onResetVariants={() => send({ type: 'ui/componentVariantsReset' })}
+          onBack={() => studio.contexts.selection.in.scopePopped()}
+          onResetVariants={() => studio.contexts.selection.in.componentVariantsReset()}
           onToggleVariant={(name, options) =>
-            send({
-              type: 'ui/componentVariantToggled',
+            studio.contexts.selection.in.componentVariantToggled({
               name,
-              ...(options?.stack ? { stack: true } : {}),
-              ...(options?.exclusiveGroupStates
-                ? { exclusiveGroupStates: options.exclusiveGroupStates }
-                : {}),
+              stack: Boolean(options?.stack),
+              exclusiveGroupStates: options?.exclusiveGroupStates ?? null,
             })
           }
           onAddVariant={
@@ -351,12 +343,16 @@ export function StageTopBar(props: {
                     { op: 'addVariant', component: workshopComponent.name, name: ident },
                     `Add variant ${ident}`,
                   );
-                  send({ type: 'ui/componentVariantToggled', name: ident });
+                  studio.contexts.selection.in.componentVariantToggled({
+                    name: ident,
+                    exclusiveGroupStates: null,
+                    stack: false,
+                  });
                 }
               : undefined
           }
           onChangeViewMode={(viewMode) =>
-            send({ type: 'ui/componentScopeViewModeChanged', viewMode })
+            studio.contexts.selection.in.componentScopeViewModeChanged({ viewMode })
           }
         />
       );
@@ -376,7 +372,7 @@ export function StageTopBar(props: {
         >
           <StageModeBtn
             root={{
-              onClick: () => send({ type: 'ui/scopePopped' }),
+              onClick: () => studio.contexts.selection.in.scopePopped(),
             }}
           >
             ← Exit (Esc)
@@ -398,7 +394,7 @@ export function StageTopBar(props: {
                   'data-testid': 'drill-in-open-source',
                   onClick: () => {
                     const file = activeDrillScope.sourceFile;
-                    send({ type: 'ui/scopePopped' });
+                    studio.contexts.selection.in.scopePopped();
                     props.onSelectPcPage?.(file, activeDrillScope.label);
                   },
                 }}
@@ -565,8 +561,7 @@ export function StageTopBar(props: {
                         mode.id === 'preview'
                           ? 'Interactive Preview Mode (⌘P)'
                           : 'Design Mode (⌘P)',
-                      onClick: () =>
-                        send({ type: 'ui/previewToggled', active: mode.id === 'preview' }),
+                      onClick: () => studio.actions.togglePreview(mode.id === 'preview'),
                     }}
                   >
                     {mode.id === 'design' ? (
@@ -680,9 +675,7 @@ export function StageTopBar(props: {
                         step={1}
                         value={historyCursor}
                         aria-label="Scrub history"
-                        onChange={(e) =>
-                          send({ type: 'ui/historyScrubbed', cursor: Number(e.target.value) })
-                        }
+                        onChange={(e) => studio.actions.scrubHistory(Number(e.target.value))}
                       />
                       <span className="dw-history-count">
                         {historyCursor}/{historyTotal}
@@ -692,7 +685,7 @@ export function StageTopBar(props: {
                       <button
                         type="button"
                         className={`dw-history-row${historyCursor === 0 ? ' dw-history-row--active' : ''}`}
-                        onClick={() => send({ type: 'ui/historyScrubbed', cursor: 0 })}
+                        onClick={() => studio.actions.scrubHistory(0)}
                       >
                         <span className="dw-history-idx">0</span>
                         <span className="dw-history-lbl">Original</span>
@@ -706,7 +699,7 @@ export function StageTopBar(props: {
                             key={item.id}
                             type="button"
                             className={`dw-history-row${active ? ' dw-history-row--active' : ''}${future ? ' dw-history-row--future' : ''}`}
-                            onClick={() => send({ type: 'ui/historyScrubbed', cursor: step })}
+                            onClick={() => studio.actions.scrubHistory(step)}
                           >
                             <span className="dw-history-idx">{step}</span>
                             <span className="dw-history-lbl">{item.label}</span>
@@ -964,7 +957,7 @@ export function StageTopBar(props: {
                         className={`dw-peer-popover-btn${isFollowing ? ' dw-peer-popover-btn--active' : ''}`}
                         data-testid={`presence-follow-btn-${peer.id}`}
                         onClick={() => {
-                          send({ type: 'session/followPeerToggled', peerId: peer.id });
+                          studio.actions.toggleFollowPeer(peer.id);
                           setOpenPeerId(null);
                         }}
                       >

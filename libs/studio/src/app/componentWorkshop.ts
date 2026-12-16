@@ -2,7 +2,7 @@
 // Stage, RightPanel, and LeftPanel (single canonical path, zero duplication).
 
 import type { Box } from '@dotwork/stage-protocol';
-import type { DotworkEvent } from './events.ts';
+import type { StudioRuntime } from '../studio/studioRuntime.ts';
 import type { DotworkState } from './state.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
 import { buildComponentScopeFromParts, type EntityRow } from './selectors.ts';
@@ -35,7 +35,7 @@ export type EnterComponentWorkshopArgs = {
   entityRows: EntityRow[];
   project: ProjectSummary | null;
   stageRects: Record<string, Box>;
-  send: (event: DotworkEvent) => void;
+  studio: StudioRuntime;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   fallbackSelectEntity?: boolean;
 };
@@ -58,7 +58,7 @@ export function enterComponentWorkshop(args: EnterComponentWorkshopArgs): boolea
     entityRows,
     project,
     stageRects,
-    send,
+    studio,
     onSelectPcPage,
     fallbackSelectEntity,
   } = args;
@@ -73,7 +73,7 @@ export function enterComponentWorkshop(args: EnterComponentWorkshopArgs): boolea
   const targetFile = normalizePcRelPath(rawFile);
 
   if (targetFile && activeEntry && targetFile !== activeEntry && onSelectPcPage) {
-    send({ type: 'ui/canvasZoomReset' });
+    studio.actions.resetZoom();
     onSelectPcPage(rawFile, bareName);
     return true;
   }
@@ -88,10 +88,13 @@ export function enterComponentWorkshop(args: EnterComponentWorkshopArgs): boolea
     },
   );
   if (built) {
-    send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
+    studio.contexts.selection.in.componentScopeEntered({
+      root: built.root ?? null,
+      scope: built.scope,
+    });
     const compBox = built.scope.componentVirtId ? stageRects[built.scope.componentVirtId] : null;
     if (compBox) {
-      send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
+      studio.actions.centerBox(compBox, false);
     }
     return true;
   }
@@ -104,10 +107,7 @@ export function enterComponentWorkshop(args: EnterComponentWorkshopArgs): boolea
           n.label === componentName ||
           n.label === bareName),
     );
-    send({
-      type: 'ui/entitySelected',
-      entityId: compNode?.virtId ?? componentSourceId ?? bareName,
-    });
+    studio.actions.selectEntity(compNode?.virtId ?? componentSourceId ?? bareName);
     return true;
   }
   return false;

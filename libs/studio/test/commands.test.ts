@@ -6,7 +6,7 @@ import {
   isWhenContextActive,
 } from '../src/commands/registry.ts';
 import { initialState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
+import { createStudioRuntime, type StudioRuntime } from '../src/studio/studioRuntime.ts';
 
 function fakeKeyEvent(init: {
   key: string;
@@ -51,13 +51,35 @@ describe('Studio CommandRegistry & Context-Aware Keymap', () => {
     assert.equal(hit.id, 'layer.isolate');
     assert.equal(hit.hold, true);
 
-    const dispatched: DotworkEvent[] = [];
-    hit.run({ state: withSelection, dispatch: (e) => dispatched.push(e) });
-    hit.release?.({ state: withSelection, dispatch: (e) => dispatched.push(e) });
-    assert.deepEqual(
-      dispatched.map((e) => e.type),
-      ['ui/entityIsolateStarted', 'ui/entityIsolateEnded'],
-    );
+    const studio = createStudioRuntime({ autoStartHostEffects: false });
+    studio.actions.selectEntity('clouds');
+    const calls: string[] = [];
+    const instrumentedStudio: StudioRuntime = {
+      ...studio,
+      contexts: {
+        ...studio.contexts,
+        selection: {
+          ...studio.contexts.selection,
+          in: {
+            ...studio.contexts.selection.in,
+            entityIsolateStarted: () => {
+              calls.push('entityIsolateStarted');
+              studio.contexts.selection.in.entityIsolateStarted();
+            },
+            entityIsolateEnded: () => {
+              calls.push('entityIsolateEnded');
+              studio.contexts.selection.in.entityIsolateEnded();
+            },
+          },
+        },
+      },
+    };
+    hit.run({ state: withSelection, studio: instrumentedStudio });
+    assert.equal(studio.getState().selection.focusedEntityId, 'clouds');
+    hit.release?.({ state: withSelection, studio: instrumentedStudio });
+    assert.equal(studio.getState().selection.focusedEntityId, null);
+    assert.deepEqual(calls, ['entityIsolateStarted', 'entityIsolateEnded']);
+    studio.dispose();
   });
 
   it('routes zoom, panel, and undo commands cleanly and respects typing inputs', () => {
@@ -116,15 +138,17 @@ describe('Studio CommandRegistry & Context-Aware Keymap', () => {
     assert.equal(reg.matchKeyEvent(fakeKeyEvent({ key: 'd', code: 'KeyD', metaKey: true }), ws, false), null);
     const hit = reg.matchKeyEvent(fakeKeyEvent({ key: 'd', code: 'KeyD', metaKey: true }), selected, false);
     assert.equal(hit?.id, 'edit.duplicate_selected');
+    const studio = createStudioRuntime({ autoStartHostEffects: false });
     let duplicated = false;
     hit?.run({
       state: selected,
-      dispatch: () => {},
+      studio,
       duplicateSelectedPcNode: () => {
         duplicated = true;
         return true;
       },
     });
     assert.equal(duplicated, true);
+    studio.dispose();
   });
 });

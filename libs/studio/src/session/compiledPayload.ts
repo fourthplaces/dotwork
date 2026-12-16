@@ -1,8 +1,8 @@
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type { CompiledMountArtifact, RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
-import type { DotworkEvent } from '../app/events.ts';
-import { selectActiveBranch } from '../app/selectors.ts';
+import { selectActiveBranch, selectActiveProject } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
+import type { StudioRuntime } from '../studio/studioRuntime.ts';
 import type { PcDiagnosticItem } from './types.ts';
 
 export type CompiledPcPayloadResult = {
@@ -20,7 +20,7 @@ export type ApplyCompiledPayloadOptions = {
   plugin?: RenderEnginePlugin | null;
   host?: StageHost | null;
   state: DotworkState;
-  dispatch: (ev: DotworkEvent) => void;
+  studio: StudioRuntime;
   /** Optional explicit scene index (e.g. initial project mount); defaults to preserving clamped current scene. */
   sceneIndex?: number;
   /** Attach `pcPath` onto object payloads forwarded via `applyPayload` (used on page switches). */
@@ -70,7 +70,7 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
         plugin,
         host,
         state,
-        dispatch,
+        studio,
         sceneIndex,
         attachPcPathToPayload,
         syncHoldTransformRoute,
@@ -86,9 +86,9 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
           kind: 'updateMountedArtifacts',
           artifacts: compiled.mountedArtifacts,
         });
-        dispatch({
-          type: 'stage/mountedArtifactsSynced',
+        studio.contexts.stage.in.mountedArtifactsSynced({
           artifacts: compiled.mountedArtifacts,
+          merge: false,
         });
       }
 
@@ -102,18 +102,29 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
         const rawScene = sceneIndex ?? state.stage.sceneIndex;
         const clampedScene =
           scenesCount > 0 ? Math.max(0, Math.min(rawScene, scenesCount - 1)) : 0;
-        if (syncHoldTransformRoute) {
-          dispatch({
-            type: 'stage/holdTransformRouteSynced',
-            route: described.routePath ? { projectId, path: described.routePath } : null,
+        const openProj = selectActiveProject(state);
+        studio.group.batch(() => {
+          if (syncHoldTransformRoute) {
+            studio.contexts.stage.in.holdTransformRouteSynced({
+              route: described.routePath ? { projectId, path: described.routePath } : null,
+            });
+          }
+          studio.contexts.stage.in.bookLoaded({
+            projectId,
+            openProjectId: state.workspace.openProjectId,
+            project: openProj
+              ? {
+                  id: openProj.id,
+                  title: openProj.title,
+                  defaultLook: openProj.defaultLook,
+                  targetId: openProj.targetId,
+                  pipeline: openProj.pipeline,
+                }
+              : null,
+            branchId: selectActiveBranch(state).id,
+            book: doc,
+            sceneIndex: clampedScene,
           });
-        }
-        dispatch({
-          type: 'catalog/bookLoaded',
-          projectId,
-          branchId: selectActiveBranch(state).id,
-          book: doc,
-          sceneIndex: clampedScene,
         });
       } else if (host) {
         const payload =
@@ -127,8 +138,7 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
       }
 
       if (Array.isArray(compiled.diagnostics)) {
-        dispatch({
-          type: 'stage/pcDiagnosticsSynced',
+        studio.contexts.stage.in.pcDiagnosticsSynced({
           diagnostics: compiled.diagnostics as PcDiagnosticItem[],
         });
       }

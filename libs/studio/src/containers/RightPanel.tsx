@@ -50,7 +50,7 @@ import {
   type PcMutationOp,
   type PcProjectIndex,
 } from '../session/types.ts';
-import { useDotwork, useSend } from '../app/hooks.ts';
+import { useDotwork, useStudio } from '../app/hooks.ts';
 import { getEngineCapabilities } from '../app/inspector.ts';
 
 const COMMA_JOINED_STYLE_PROPS = new Set([
@@ -186,7 +186,7 @@ import {
  * in the bottom-right corner even when the right sidebar is collapsed.
  */
 function RightRailMinimap(props: { engineRegistry?: RenderEngineRegistry }) {
-  const send = useSend();
+  const studio = useStudio();
   const project = useDotwork(selectActiveProject);
   const transform = useDotwork((s) => s.canvas.transform);
   const stageSize = useDotwork((s) => s.canvas.size);
@@ -289,21 +289,18 @@ function RightRailMinimap(props: { engineRegistry?: RenderEngineRegistry }) {
       const visRight = Math.max(visLeft + 80, stageSize.width - rightInset);
       const visCenterX = (visLeft + visRight) / 2;
       const visCenterY = stageSize.height / 2;
-      send({
-        type: 'canvas/transformSet',
-        transform: {
-          x: Math.round(visCenterX - worldCenter.x * z),
-          y: Math.round(visCenterY - worldCenter.y * z),
-          z,
-        },
+      studio.actions.setTransform({
+        x: Math.round(visCenterX - worldCenter.x * z),
+        y: Math.round(visCenterY - worldCenter.y * z),
+        z,
       });
     },
-    [leftInset, rightInset, send, stageSize.height, stageSize.width, transform.z],
+    [leftInset, rightInset, studio, stageSize.height, stageSize.width, transform.z],
   );
 
   const handleFitAll = useCallback(() => {
-    send({ type: 'ui/canvasZoomReset' });
-  }, [send]);
+    studio.actions.resetZoom();
+  }, [studio]);
 
   if (minimapFrames.length === 0) return null;
 
@@ -353,7 +350,7 @@ type RightPanelProps = {
  *   subscriptions, so streaming AI chat tokens never re-render the inspector.
  */
 export function RightPanel(props: RightPanelProps = {}) {
-  const send = useSend();
+  const studio = useStudio();
   const hasProjectAndScope = useDotwork(
     (s) => Boolean(selectActiveProject(s)) && Boolean(selectActiveScope(s)),
   );
@@ -369,7 +366,7 @@ export function RightPanel(props: RightPanelProps = {}) {
         <div className="dw-panel-reveal dw-panel-reveal--right">
           <IconButton
             title="Show panel (⌘])"
-            onClick={() => send({ type: 'ui/panelToggled', side: 'right' })}
+            onClick={() => studio.contexts.studioShell.in.panelToggled({ side: 'right' })}
           >
             <IconPanelRight />
           </IconButton>
@@ -399,7 +396,7 @@ const NOOP_INSPECTOR_CHANGE = () => {};
  * `playtest`, or `pcTree`!
  */
 function RightPanelChat(props: RightPanelProps) {
-  const send = useSend();
+  const studio = useStudio();
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
   const width = useDotwork((s) => s.workspace.rightPanelWidth);
@@ -539,8 +536,7 @@ function RightPanelChat(props: RightPanelProps) {
               workingLabel={workingLabel}
               resolveBlobUrl={props.resolveBlobUrl}
               onReply={(text) =>
-                send({
-                  type: 'ui/messageSubmitted',
+                studio.actions.submitMessage({
                   projectId: project.id,
                   text,
                   isRule: false,
@@ -550,37 +546,28 @@ function RightPanelChat(props: RightPanelProps) {
                 })
               }
               onTypingChange={(typing) =>
-                send({ type: 'ui/typingChanged', threadId: pin.id, typing })
+                studio.contexts.notes.in.typingChanged({ threadId: pin.id, typing })
               }
-              onToggleResolve={() =>
-                send({
-                  type: 'ui/pinResolved',
-                  threadId: pin.id,
-                  resolved: !pin.resolved,
-                })
-              }
+              onToggleResolve={() => studio.actions.resolvePin(pin.id, !pin.resolved)}
               onCancelActive={() => {
-                send({ type: 'ui/turnCancelled' });
-                send({ type: 'ui/pinCancelRequested', threadId: pin.id });
+                studio.actions.cancelTurn();
+                studio.actions.cancelPin(pin.id);
               }}
-              onRevertTx={(txId, txGroupId) =>
-                send({ type: 'ui/pinRevertRequested', txId, txGroupId })
-              }
+              onRevertTx={(txId, txGroupId) => studio.actions.revertPin(txId, txGroupId)}
               onAnswerPrompt={(entryId, promptId, answer) =>
-                send({
-                  type: 'ui/promptAnswered',
+                studio.contexts.notes.in.promptAnswerRequested({
                   entryId,
                   promptId,
-                  selectedIds: answer.selectedIds,
-                  value: answer.value,
-                  note: answer.note,
+                  selectedIds: answer.selectedIds ?? null,
+                  value: answer.value ?? null,
+                  note: answer.note ?? null,
                 })
               }
               onSelectGallery={(entryId, galleryId, itemId) =>
-                send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
+                studio.contexts.notes.in.gallerySelectRequested({ entryId, galleryId, itemId })
               }
               onReact={(entryId, emoji) =>
-                send({ type: 'ui/entryReacted', entryId, emoji })
+                studio.contexts.notes.in.entryReactRequested({ entryId, emoji })
               }
               seenBy={Object.keys(readCursorsByThread[pin.id] ?? {})
                 .map(
@@ -589,7 +576,7 @@ function RightPanelChat(props: RightPanelProps) {
                 )
                 .filter((n): n is string => Boolean(n))}
               onUploadFile={(file) =>
-                send({ type: 'ui/threadFileUploadRequested', threadId: pin.id, file })
+                studio.contexts.notes.in.threadUploadRequested({ threadId: pin.id, file })
               }
             />
           );
@@ -610,7 +597,9 @@ function RightPanelChat(props: RightPanelProps) {
     <RightDesignerPanel
       open
       width={width}
-      onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'right', width: nextWidth })}
+      onResize={(nextWidth) =>
+        studio.contexts.studioShell.in.panelResized({ side: 'right', width: nextWidth })
+      }
       belowPanel={<RightRailMinimap engineRegistry={props.engineRegistry} />}
       activeTab="chat"
       hideChat={props.hideChat}
@@ -621,10 +610,10 @@ function RightPanelChat(props: RightPanelProps) {
       typingLabels={activeThreadTypingLabels}
       seenBy={activeThreadSeenBy}
       onUploadFile={(file) =>
-        send({ type: 'ui/threadFileUploadRequested', threadId: pinId ?? 'main', file })
+        studio.contexts.notes.in.threadUploadRequested({ threadId: pinId ?? 'main', file })
       }
       onComposerTyping={(typing) =>
-        send({ type: 'ui/typingChanged', threadId: pinId ?? 'main', typing })
+        studio.contexts.notes.in.typingChanged({ threadId: pinId ?? 'main', typing })
       }
       doodleStrokeCount={filterDoodleStrokesForDoc(doodleStrokes, activePcPath).length}
       doodleColor={doodleColor}
@@ -636,27 +625,26 @@ function RightPanelChat(props: RightPanelProps) {
             ? scopeTitle
             : selectedDisplayLabel
       }
-      onClearSelectedLayer={() => send({ type: 'ui/entitySelected', entityId: null })}
-      onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
-      onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
+      onClearSelectedLayer={() => studio.actions.selectEntity(null)}
+      onClearDoodles={() => studio.actions.clearDoodle()}
+      onToggleDoodlesDimmed={() => studio.contexts.session.in.doodlesDimmedToggled({ dimmed: null })}
       canUndoEdit={canUndoEdit}
-      onUndoEdit={() => send({ type: 'ui/historyUndone' })}
+      onUndoEdit={() => studio.actions.undo()}
       resolveBlobUrl={props.resolveBlobUrl}
       onAnswerPrompt={(entryId, promptId, answer) =>
-        send({
-          type: 'ui/promptAnswered',
+        studio.contexts.notes.in.promptAnswerRequested({
           entryId,
           promptId,
-          selectedIds: answer.selectedIds,
-          value: answer.value,
-          note: answer.note,
+          selectedIds: answer.selectedIds ?? null,
+          value: answer.value ?? null,
+          note: answer.note ?? null,
         })
       }
       onSelectGallery={(entryId, galleryId, itemId) =>
-        send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
+        studio.contexts.notes.in.gallerySelectRequested({ entryId, galleryId, itemId })
       }
       onReact={(entryId, emoji) =>
-        send({ type: 'ui/entryReacted', entryId, emoji })
+        studio.contexts.notes.in.entryReactRequested({ entryId, emoji })
       }
       pendingAttachments={attachments}
       projectSources={sessionSources}
@@ -680,8 +668,7 @@ function RightPanelChat(props: RightPanelProps) {
           attachmentCount: m.attachments.length,
         }))}
       onQueueMessage={(text) =>
-        send({
-          type: 'ui/messageQueued',
+        studio.actions.queueMessage({
           projectId: project.id,
           entityId: targetEntityId,
           pinId,
@@ -689,12 +676,13 @@ function RightPanelChat(props: RightPanelProps) {
           attachments,
         })
       }
-      onRemoveQueuedMessage={(queueId) => send({ type: 'ui/queuedMessageRemoved', queueId })}
+      onRemoveQueuedMessage={(queueId) =>
+        studio.contexts.designer.in.queuedMessageRemoved({ id: queueId })
+      }
       onSteerQueuedMessage={(queueId) => {
         const item = queuedMessages.find((m) => m.id === queueId);
         if (!item) return;
-        send({
-          type: 'ui/queuedMessageSteered',
+        studio.actions.steerQueuedMessage({
           queueId,
           projectId: item.projectId,
           entityId: item.entityId,
@@ -703,14 +691,16 @@ function RightPanelChat(props: RightPanelProps) {
           attachments: item.attachments,
         });
       }}
-      onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
+      onCancelTurn={() => studio.actions.cancelTurn()}
       activeSwarm={activeSwarm}
       onCancelSwarmWorker={(runId, workerId) =>
-        send({ type: 'ui/swarmWorkerCancelled', runId, workerId })
+        studio.contexts.designer.in.swarmWorkerCancelled({ runId, workerId })
       }
       runSettings={runSettings}
       availableModels={availableModels}
-      onUpdateRunSettings={(patch) => send({ type: 'ui/swarmSettingsUpdated', patch })}
+      onUpdateRunSettings={(patch) =>
+        studio.contexts.designer.in.runSettingsPatched({ patch })
+      }
       responderMode={responderMode}
       responderStatusLabel={(() => {
         const liveAgent = collaborators.find((c) => c.kind === 'agent');
@@ -729,31 +719,27 @@ function RightPanelChat(props: RightPanelProps) {
             ? 'Auto → Built-in Fast'
             : 'Auto → Room · queued';
       })()}
-      onSelectResponderMode={(mode) => send({ type: 'ui/responderModeSelected', mode })}
+      onSelectResponderMode={(mode) =>
+        studio.contexts.designer.in.responderModeChanged({ mode })
+      }
       inspectorSections={EMPTY_INSPECTOR_SECTIONS}
       propertiesSections={EMPTY_INSPECTOR_SECTIONS}
       diagnosticsBanner={null}
-      onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}
+      onSelectTab={(tab) => studio.contexts.studioShell.in.rightTabSelected({ tab })}
       onInspectorChange={NOOP_INSPECTOR_CHANGE}
-      onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'right' })}
-      onStepBack={() => send({ type: 'ui/scopeBackPressed' })}
+      onToggleOpen={() => studio.contexts.studioShell.in.panelToggled({ side: 'right' })}
+      onStepBack={() => studio.contexts.selection.in.unwindRequested()}
       pinResolveAction={
         scope.kind === 'pin'
           ? {
               resolved: Boolean(scope.pin.resolved),
               claimedBy: scope.pin.activeClaim?.holder ?? null,
-              onToggle: () =>
-                send({
-                  type: 'ui/pinResolved',
-                  threadId: scope.pin.id,
-                  resolved: !scope.pin.resolved,
-                }),
+              onToggle: () => studio.actions.resolvePin(scope.pin.id, !scope.pin.resolved),
             }
           : null
       }
       onSendMessage={(text) =>
-        send({
-          type: 'ui/messageSubmitted',
+        studio.actions.submitMessage({
           projectId: project.id,
           text,
           isRule: false,
@@ -763,8 +749,7 @@ function RightPanelChat(props: RightPanelProps) {
         })
       }
       onSendQuickReply={(text) =>
-        send({
-          type: 'ui/messageSubmitted',
+        studio.actions.submitMessage({
           projectId: project.id,
           text,
           isRule: false,
@@ -774,8 +759,7 @@ function RightPanelChat(props: RightPanelProps) {
         })
       }
       onResynthesizeFromSources={(text) =>
-        send({
-          type: 'ui/messageSubmitted',
+        studio.actions.submitMessage({
           projectId: project.id,
           text,
           isRule: false,
@@ -785,25 +769,30 @@ function RightPanelChat(props: RightPanelProps) {
         })
       }
       onAddAttachment={(file) =>
-        send({ type: 'ui/attachmentAdded', name: file.name, url: file.url, kind: file.kind })
+        studio.contexts.notes.in.attachmentAdded({
+          id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          url: file.url,
+          kind: file.kind ?? null,
+        })
       }
-      onRemoveAttachment={(attachmentId) => send({ type: 'ui/attachmentRemoved', attachmentId })}
+      onRemoveAttachment={(attachmentId) =>
+        studio.contexts.notes.in.attachmentRemoved({ attachmentId })
+      }
       onPickChoice={(noteId, replyId, choiceId) => {
         const note = notes.find((n) => n.id === noteId);
         const reply = note?.replies.find((r) => r.id === replyId);
         const choice = reply?.choices?.find((c) => c.id === choiceId);
-        send({
-          type: 'ui/variationPicked',
+        studio.actions.pickVariation({
           noteId,
           replyId,
           choiceId,
-          choiceLabel: choice?.label,
-          choiceUrl: choice?.url,
+          choiceLabel: choice?.label ?? null,
+          choiceUrl: choice?.url ?? null,
         });
       }}
       onFlagRefinement={(text) =>
-        send({
-          type: 'ui/refinementFlagged',
+        studio.actions.flagRefinement({
           projectId: project.id,
           projectTitle: project.title,
           entityId: targetEntityId,
@@ -822,7 +811,7 @@ function RightPanelChat(props: RightPanelProps) {
  * collaborators, or doodles!
  */
 function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'properties' }) {
-  const send = useSend();
+  const studio = useStudio();
   const project = useDotwork(selectActiveProject);
   const width = useDotwork((s) => s.workspace.rightPanelWidth);
   const activeTab = props.activeTab;
@@ -881,8 +870,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
     value: InspectorControlValue,
     coalesceKey?: string,
   ) =>
-    send({
-      type: 'ui/inspectorControlChanged',
+    studio.actions.changeInspectorControl({
       targetId,
       controlId,
       value,
@@ -1003,7 +991,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       entityRows,
       project,
       stageRects,
-      send,
+      studio,
     });
   };
 
@@ -1073,7 +1061,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
           entityRows,
           project,
           stageRects,
-          send,
+          studio,
           onSelectPcPage: props.onSelectPcPage,
           fallbackSelectEntity: true,
         });
@@ -1153,9 +1141,12 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
         accentVariants: accentDocVariants,
         previewViewportWidth,
         onToggleDocVariant: (name, exclusivePeers) =>
-          send({ type: 'ui/docVariantToggled', name, exclusivePeers }),
+          studio.contexts.stage.in.docVariantToggled({
+            name,
+            exclusivePeers: exclusivePeers ?? null,
+          }),
         onSelectViewportWidth: (widthPx) =>
-          send({ type: 'ui/previewViewportWidthSelected', widthPx }),
+          studio.contexts.stage.in.previewViewportWidthSelected({ widthPx: widthPx ?? null }),
       }
     : null;
 
@@ -1188,8 +1179,10 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
         selectedComponentInterface ? false : Boolean(playtest?.supportsMultiSurface)
       }
       activePopover={designPopover}
-      onTogglePopover={(popover) => send({ type: 'ui/designPopoverToggled', popover })}
-      onSelectVariant={(variantIndex) => send({ type: 'ui/sceneTapped', sceneIndex: variantIndex })}
+      onTogglePopover={(popover) =>
+        studio.contexts.studioShell.in.designPopoverToggled({ popover })
+      }
+      onSelectVariant={(variantIndex) => studio.actions.tapScene(variantIndex)}
       onToggleVariant={(variantId, active, group) => {
         if (variantId.startsWith('compVariant:') && selectedComponentInterface) {
           const name = variantId.slice('compVariant:'.length);
@@ -1203,18 +1196,21 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
             selectedComponentNode?.sourceId ?? null,
             selectedEntityId,
           );
-          send({
-            type: 'ui/componentVariantToggled',
+          studio.contexts.selection.in.componentVariantToggled({
             name,
-            ...(groupDecl?.states?.length ? { exclusiveGroupStates: groupDecl.states } : {}),
+            exclusiveGroupStates: groupDecl?.states?.length ? groupDecl.states : null,
+            stack: false,
           });
           return;
         }
         if (variantId.startsWith('docVariant:')) {
-          send({ type: 'ui/docVariantToggled', name: variantId.slice('docVariant:'.length) });
+          studio.contexts.stage.in.docVariantToggled({
+            name: variantId.slice('docVariant:'.length),
+            exclusivePeers: null,
+          });
           return;
         }
-        send({ type: 'ui/variantToggled', variantId, active, group });
+        studio.actions.toggleVariant(variantId, active, group ?? undefined);
       }}
       onSelectVariantCombo={(variantIds) => {
         const compNames = variantIds
@@ -1230,29 +1226,31 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
               selectedComponentNode?.sourceId ?? null,
               selectedEntityId,
             );
-            send({ type: 'ui/componentVariantsReset' });
+            studio.contexts.selection.in.componentVariantsReset();
             for (const name of compNames) {
-              send({ type: 'ui/componentVariantToggled', name, stack: true });
+              studio.contexts.selection.in.componentVariantToggled({
+                name,
+                exclusiveGroupStates: null,
+                stack: true,
+              });
             }
           }
           if (docNames.length > 0) {
-            send({ type: 'ui/variantsReset' });
+            studio.actions.resetVariants();
             for (const name of docNames) {
-              send({ type: 'ui/docVariantToggled', name });
+              studio.contexts.stage.in.docVariantToggled({ name, exclusivePeers: null });
             }
           }
           return;
         }
-        send({ type: 'ui/variantComboSelected', variantIds });
+        studio.actions.selectVariantCombo(variantIds);
       }}
-      onRemoveVariantCombo={(comboId) =>
-        send({ type: 'ui/variantComboRemoved', comboId })
-      }
+      onRemoveVariantCombo={(comboId) => studio.actions.removeVariantCombo(comboId)}
       onResetVariants={() => {
         if (activeCompScope) {
-          send({ type: 'ui/componentVariantsReset' });
+          studio.contexts.selection.in.componentVariantsReset();
         }
-        send({ type: 'ui/variantsReset' });
+        studio.actions.resetVariants();
       }}
       onSaveCurrentVariant={(label) => {
         if (selectedComponentInterface && props.onPcLayerMutate) {
@@ -1270,16 +1268,20 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
             selectedEntityId,
           );
           if (!activeCompVariants.includes(name)) {
-            send({ type: 'ui/componentVariantToggled', name });
+            studio.contexts.selection.in.componentVariantToggled({
+              name,
+              exclusiveGroupStates: null,
+              stack: false,
+            });
           }
           return;
         }
-        send({ type: 'ui/variantSaved', label });
+        studio.actions.saveVariant(label);
       }}
       onRenameVariant={
         selectedComponentInterface
           ? undefined
-          : (variantId, label) => send({ type: 'ui/variantRenamed', variantId, label })
+          : (variantId, label) => studio.actions.renameVariant(variantId, label)
       }
       onRemoveVariant={(variantId) => {
         if (selectedComponentInterface && variantId.startsWith('compVariant:') && props.onPcLayerMutate) {
@@ -1300,14 +1302,18 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
               : [declName];
           for (const activeName of toDeactivate) {
             if (activeCompVariants.includes(activeName)) {
-              send({ type: 'ui/componentVariantToggled', name: activeName, stack: true });
+              studio.contexts.selection.in.componentVariantToggled({
+                name: activeName,
+                exclusiveGroupStates: null,
+                stack: true,
+              });
             }
           }
           return;
         }
-        send({ type: 'ui/variantRemoved', variantId });
+        studio.actions.removeVariant(variantId);
       }}
-      onOpenVariantAsCanvas={(variantId) => send({ type: 'ui/variantOpenedAsCanvas', variantId })}
+      onOpenVariantAsCanvas={(variantId) => studio.actions.openVariantAsCanvas(variantId)}
     />
   );
 
@@ -1330,10 +1336,8 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
         crossingFlash={crossingFlash}
         flashedCueId={lastCueFlash?.cueId ?? null}
         onInspectorChange={handleInspectorChange}
-        onDriverChange={(driver, value) =>
-          send({ type: 'ui/driverChanged', driver, value })
-        }
-        onFireCue={(cueId) => send({ type: 'ui/cueFired', cueId })}
+        onDriverChange={(driver, value) => studio.actions.changeDriver(driver, value)}
+        onFireCue={(cueId) => studio.actions.fireCue(cueId)}
       />
     ) : undefined;
 
@@ -1347,21 +1351,19 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
         morphAlpha={morphAlpha}
         transitionSections={transitionSections}
         transitionTitle={transitionTitle}
-        onClose={() => send({ type: 'ui/designPopoverToggled', popover: null })}
-        onChangeRollMode={(mode) => send({ type: 'ui/rollModeChanged', mode })}
-        onRoll={() => send({ type: 'ui/paramsRolled', mode: rollMode })}
-        onSweep={(count, explore) => send({ type: 'ui/candidateSwept', count, explore })}
-        onPreviewCandidate={(candidateId) => send({ type: 'ui/candidatePreviewed', candidateId })}
+        onClose={() => studio.contexts.studioShell.in.designPopoverToggled({ popover: null })}
+        onChangeRollMode={(mode) => studio.contexts.stage.in.rollModeChanged({ mode })}
+        onRoll={() => studio.actions.rollParams(rollMode)}
+        onSweep={(count, explore) => studio.actions.sweepCandidates(count, explore)}
+        onPreviewCandidate={(candidateId) => studio.actions.previewCandidate(candidateId)}
         onApplyCandidate={(candidateId, subset) =>
-          send({ type: 'ui/candidateApplied', candidateId, subset })
+          studio.actions.applyCandidate(candidateId, subset)
         }
         onPromoteCandidate={(candidateId, label) =>
-          send({ type: 'ui/candidatePromoted', candidateId, label })
+          studio.actions.promoteCandidate(candidateId, label)
         }
-        onMorphCandidates={(fromId, toId, t) =>
-          send({ type: 'ui/candidateMorphed', fromId, toId, t })
-        }
-        onSaveCurrentVariant={(label) => send({ type: 'ui/variantSaved', label })}
+        onMorphCandidates={(fromId, toId, t) => studio.actions.morphCandidates(fromId, toId, t)}
+        onSaveCurrentVariant={(label) => studio.actions.saveVariant(label)}
         onInspectorChange={handleInspectorChange}
       />
     ) : null;
@@ -1414,20 +1416,20 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       );
       if (isCompVariant) {
         if (!activeCompVariants.includes(name)) {
-          send({
-            type: 'ui/componentVariantToggled',
+          studio.contexts.selection.in.componentVariantToggled({
             name,
+            exclusiveGroupStates: null,
             stack: variantNames.length > 1,
           });
         }
       } else if (docVariants.some((dv) => dv.name === name) || !selectedComponentInterface) {
         if (!activeDocVariants.includes(name)) {
-          send({ type: 'ui/docVariantToggled', name });
+          studio.contexts.stage.in.docVariantToggled({ name, exclusivePeers: null });
         }
       } else if (!activeCompVariants.includes(name)) {
-        send({
-          type: 'ui/componentVariantToggled',
+        studio.contexts.selection.in.componentVariantToggled({
           name,
+          exclusiveGroupStates: null,
           stack: variantNames.length > 1,
         });
       }
@@ -2056,12 +2058,11 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
               tokenSuggestions={pcTokenSuggestions}
               previewCss={previewCss as React.CSSProperties}
               onSelectVariant={(nextVar) =>
-                send({
-                  type: 'ui/styleMixinSelected',
+                studio.contexts.stage.in.styleMixinSelected({
                   mixin: { ...selectedStyleMixin, activeVariant: nextVar },
                 })
               }
-              onClose={() => send({ type: 'ui/styleMixinSelected', mixin: null })}
+              onClose={() => studio.contexts.stage.in.styleMixinSelected({ mixin: null })}
               onSetDecl={
                 props.onPcLayerMutate
                   ? (property, rawValue) =>
@@ -2181,10 +2182,10 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       duplicateCount={props.onPcLayerMutate ? batchSummary.targets.length : 0}
       deleteCount={batchDeleteCount}
       skippedCount={batchSummary.skippedCount}
-      onClear={() => send({ type: 'ui/entitySelected', entityId: null })}
-      onSoloSelect={(id) => send({ type: 'ui/entitySelected', entityId: id })}
-      onRemoveItem={(id) => send({ type: 'ui/entitySelectionRemoved', entityId: id })}
-      onAskAi={() => send({ type: 'ui/rightTabSelected', tab: 'chat' })}
+      onClear={() => studio.actions.selectEntity(null)}
+      onSoloSelect={(id) => studio.actions.selectEntity(id)}
+      onRemoveItem={(id) => studio.actions.removeEntitySelection(id)}
+      onAskAi={() => studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' })}
       onDuplicate={
         batchSummary.targets.length > 0 && props.onPcLayerMutate
           ? () => {
@@ -2203,10 +2204,10 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
                   batchSummary.targets.map((t) => ({ op: 'deleteNode', nodeId: t.sourceId })),
                   `Delete ${batchSummary.targets.length} items`,
                 );
-                send({ type: 'ui/entitySelected', entityId: null });
+                studio.actions.selectEntity(null);
               } else {
                 for (const id of nonPcDeletableIds) {
-                  send({ type: 'ui/entityDeleted', entityId: id });
+                  studio.actions.deleteEntity(id);
                 }
               }
             }
@@ -2251,7 +2252,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
             type="button"
             className="dw-page-overview-fit"
             title="Fit all artboards (⌘0)"
-            onClick={() => send({ type: 'ui/canvasZoomReset' })}
+            onClick={() => studio.actions.resetZoom()}
           >
             Fit all
           </button>
@@ -2270,9 +2271,9 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
                   type="button"
                   className="dw-page-overview-row"
                   onClick={() => {
-                    send({ type: 'ui/entitySelected', entityId: art.id });
+                    studio.actions.selectEntity(art.id);
                     if (art.rect) {
-                      send({ type: 'ui/canvasCenterBox', box: art.rect, fitZoom: true });
+                      studio.actions.centerBox(art.rect, true);
                     }
                   }}
                 >
@@ -2313,7 +2314,9 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
     <RightDesignerPanel
       open
       width={width}
-      onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'right', width: nextWidth })}
+      onResize={(nextWidth) =>
+        studio.contexts.studioShell.in.panelResized({ side: 'right', width: nextWidth })
+      }
       belowPanel={<RightRailMinimap engineRegistry={props.engineRegistry} />}
       activeTab={activeTab}
       hideChat={props.hideChat}
@@ -2343,18 +2346,13 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       propertiesFooter={isMultiSelect ? undefined : combinedPropertiesFooter}
       onSaveColorToken={props.onSaveColorToken}
       colorTokenTargetLabel={colorTokenTargetLabel}
-      onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}
+      onSelectTab={(tab) => studio.contexts.studioShell.in.rightTabSelected({ tab })}
       onInspectorChange={handleInspectorChange}
       onInspectorReset={(targetId, controlId) =>
-        send({ type: 'ui/inspectorControlReset', targetId, controlId })
+        studio.actions.resetInspectorControl(targetId, controlId)
       }
-      onInspectorLockToggle={(targetId, controlId, locked) =>
-        send({
-          type: 'ui/inspectorLockToggled',
-          targetId,
-          controlId,
-          locked,
-        })
+      onInspectorLockToggle={(_targetId, controlId, locked) =>
+        studio.actions.toggleInspectorLock(controlId, locked)
       }
       onActivateVariant={handleActivateVariant}
       onJumpToSource={
@@ -2362,13 +2360,13 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
           ? (file, comp) => props.onSelectPcPage!(file, comp ?? undefined)
           : undefined
       }
-      onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'right' })}
+      onToggleOpen={() => studio.contexts.studioShell.in.panelToggled({ side: 'right' })}
       onControlDragStateChange={props.onControlDragStateChange}
       onStepBack={() => {
         if (selectedStyleMixin) {
-          send({ type: 'ui/styleMixinSelected', mixin: null });
+          studio.contexts.stage.in.styleMixinSelected({ mixin: null });
         } else {
-          send({ type: 'ui/scopeBackPressed' });
+          studio.contexts.selection.in.unwindRequested();
         }
       }}
       onSendMessage={NOOP_INSPECTOR_CHANGE}

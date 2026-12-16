@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { RendererCommand, StageHost } from '@dotwork/stage-protocol';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { attachStudioSessionWs, type StudioSessionWsDeps } from '../src/session/wsSessionSync.ts';
 import type { CapturePlan, CapturedFramePayload } from '../src/session/types.ts';
 
@@ -68,7 +69,7 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
           }) as unknown as ReturnType<StudioSessionWsDeps['getState']>,
         getProject: () => ({ id: 'proj-1' }) as ReturnType<StudioSessionWsDeps['getProject']>,
         findActiveCanvas: () => fakeCanvas,
-        dispatch: () => {},
+        studio: createStudioRuntime(),
       } as unknown as StudioSessionWsDeps);
 
       const runCapture = capturedHandler as CaptureHandler | null;
@@ -173,7 +174,7 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
           }) as unknown as ReturnType<StudioSessionWsDeps['getState']>,
         getProject: () => ({ id: 'proj-1' }) as ReturnType<StudioSessionWsDeps['getProject']>,
         findActiveCanvas: () => null,
-        dispatch: () => {},
+        studio: createStudioRuntime(),
       } as unknown as StudioSessionWsDeps);
 
       // 1. single(atSecs: 9) with previewPatch uses previewControl + clears it + restores durable param & scene!

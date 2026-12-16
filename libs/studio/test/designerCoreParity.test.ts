@@ -132,36 +132,35 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
       autoStartHostEffects: false,
       seed: { projects: [], openProjectId: 'test-proj' },
     });
-    m.dispatch({ type: 'ui/entitySelected', entityId: 'hero-card' });
-    m.dispatch({ type: 'ui/dockLensChanged', lens: 'animate' });
-    m.dispatch({ type: 'ui/designPopoverToggled', popover: 'explore' });
+    m.actions.selectEntity('hero-card');
+    m.contexts.stage.in.dockLensChanged({ lens: 'animate' });
+    m.contexts.studioShell.in.designPopoverToggled({ popover: 'explore' });
 
     assert.equal(m.getState().workspace.designPopover, 'explore');
     assert.equal(m.getState().stage.activeDockLens, 'animate');
     assert.equal(m.getState().selection.entityId, 'hero-card');
 
     // Esc 1: closes designPopover ONLY
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().workspace.designPopover, null);
     assert.equal(m.getState().stage.activeDockLens, 'animate', 'activeDockLens must survive Esc 1');
     assert.equal(m.getState().selection.entityId, 'hero-card', 'selection must survive Esc 1');
 
     // Esc 2: closes activeDockLens ONLY
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().stage.activeDockLens, null);
     assert.equal(m.getState().selection.entityId, 'hero-card', 'selection must survive Esc 2');
 
     // Esc 3: clears selection
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().selection.entityId, null);
     m.dispose();
   });
 
   it('Corrected Oracle B (live StudioMachineGroup): cancelling an additive marquee NEVER resurrects a concurrently deleted entity', () => {
     const m = createStudioRuntime({ autoStartHostEffects: false });
-    m.dispatch({ type: 'ui/entitySelected', entityId: 'A' });
-    m.dispatch({
-      type: 'ui/marqueeStarted',
+    m.actions.selectEntity('A');
+    m.actions.startMarquee({
       additive: true,
       deep: false,
       start: { x: 0, y: 0 },
@@ -171,12 +170,12 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
     assert.deepEqual(m.getState().selection.entityIds, ['A', 'B']);
 
     // Entity A is deleted mid-marquee
-    m.dispatch({ type: 'ui/entityDeleted', entityId: 'A' });
+    m.actions.deleteEntity('A');
     assert.deepEqual(m.getState().selection.entityIds, ['B']);
     assert.deepEqual(m.getState().selection.marqueeOrigin?.entityIds, []);
 
     // Cancelling marquee must NOT resurrect A!
-    m.dispatch({ type: 'ui/marqueeCancelled' });
+    m.actions.cancelMarquee();
     assert.deepEqual(m.getState().selection.entityIds, []);
     assert.equal(m.getState().selection.entityId, null);
     assert.equal(m.getState().selection.marqueeOrigin, null);
@@ -186,9 +185,8 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
   it('Phase 1D diversity: Brushwork moving entities & live scopeRemapped preserve identity without resurrecting deleted nodes', () => {
     // 1. Brushwork scene with ambient sky backdrop + moving foreground entities
     const m = createStudioRuntime({ autoStartHostEffects: false });
-    m.dispatch({ type: 'ui/canvasResized', size: { width: 800, height: 600 } });
-    m.dispatch({
-      type: 'stage/loaded',
+    m.actions.resizeCanvas({ size: { width: 800, height: 600 } });
+    m.contexts.stage.in.stageLoaded({
       sceneIndex: 0,
       entities: [
         { id: 'sky', name: 'Sky', isBackdrop: true, depth: 0.9, normRect: { x: 0, y: 0, width: 1, height: 1 } } as never,
@@ -199,8 +197,7 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
       palette: [],
       dotCount: 0,
     });
-    m.dispatch({
-      type: 'ui/marqueeStarted',
+    m.actions.startMarquee({
       additive: false,
       deep: false,
       start: { x: 100, y: 80 },
@@ -211,21 +208,16 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
 
     // 2. Live scopeRemapped mid-marquee remaps marqueeOrigin cleanly (fresh Paperclip doc state)
     const p = createStudioRuntime({ autoStartHostEffects: false });
-    p.dispatch({ type: 'ui/entitySelected', entityId: 'frame::old_btn@0' });
-    p.dispatch({
-      type: 'ui/marqueeStarted',
+    p.actions.selectEntity('frame::old_btn@0');
+    p.actions.startMarquee({
       additive: true,
       deep: false,
       start: { x: 0, y: 0 },
       current: { x: 50, y: 50 },
       resolvedHits: [{ id: 'frame::other@0' }],
     });
-    p.dispatch({
-      type: 'ui/scopeRemapped',
-      idRemap: { old_btn: 'new_btn' },
-      validVirtIds: ['frame::new_btn@0'],
-    });
-    p.dispatch({ type: 'ui/marqueeCancelled' });
+    p.actions.remapScope({ old_btn: 'new_btn' }, ['frame::new_btn@0']);
+    p.actions.cancelMarquee();
     assert.deepEqual(p.getState().selection.entityIds, ['frame::new_btn@0']);
     p.dispose();
   });
@@ -234,7 +226,7 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
     const m = createStudioRuntime({ autoStartHostEffects: false });
     // Warm up WASM + V8 JIT across 30 transitions before measuring
     for (let i = 0; i < 30; i += 1) {
-      m.dispatch({ type: 'ui/entitySelected', entityId: `warmup-${i}` });
+      m.actions.selectEntity(`warmup-${i}`);
     }
 
     const wasmTimingsMs: number[] = [];
@@ -257,8 +249,7 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
     // Verify 100 camera pan ticks preserve exact selection object identity
     const selBefore = m.getState().selection;
     for (let i = 0; i < 100; i += 1) {
-      m.dispatch({
-        type: 'ui/canvasPanned',
+      m.actions.panCanvas({
         delta: { x: 2, y: -1 },
         mousePosition: { x: 400, y: 300 },
         metaKey: false,

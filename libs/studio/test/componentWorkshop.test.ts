@@ -127,69 +127,78 @@ test('Component Workshop scope lifecycle, exclusive/stacked variants, and collis
   assert.equal(built.scope.liveInstanceEntityId, 'boat');
   assert.equal(built.scope.usageCount, 1);
 
-  m.dispatch({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
+  m.contexts.selection.in.componentScopeEntered({ root: built.root ?? null, scope: built.scope });
   assert.equal(selectActiveComponentScope(m.getState())?.componentName, 'TheBoat');
   assert.equal(m.getState().selection.entityId, 'comp:TheBoat');
   assert.equal(m.getState().selection.selectedRef, null);
 
   // Single-click boolean flag focuses that variant; ⌘-click stacks combo; exclusive group replaces within group
-  m.dispatch({ type: 'ui/componentVariantToggled', name: 'v180' });
+  m.contexts.selection.in.componentVariantToggled({
+    name: 'v180',
+    exclusiveGroupStates: null,
+    stack: false,
+  });
   assert.deepEqual(selectActiveVariantCombo(m.getState()), ['v180']);
 
-  m.dispatch({ type: 'ui/componentVariantToggled', name: 'stormy', stack: true });
+  m.contexts.selection.in.componentVariantToggled({
+    name: 'stormy',
+    exclusiveGroupStates: null,
+    stack: true,
+  });
   assert.deepEqual(selectActiveVariantCombo(m.getState()), ['v180', 'stormy']);
 
-  m.dispatch({
-    type: 'ui/componentVariantToggled',
+  m.contexts.selection.in.componentVariantToggled({
     name: 'calm',
     exclusiveGroupStates: ['calm', 'dramatic'],
+    stack: false,
   });
   assert.deepEqual(selectActiveVariantCombo(m.getState()), ['v180', 'stormy', 'calm']);
 
-  m.dispatch({
-    type: 'ui/componentVariantToggled',
+  m.contexts.selection.in.componentVariantToggled({
     name: 'dramatic',
     exclusiveGroupStates: ['calm', 'dramatic'],
+    stack: false,
   });
   assert.deepEqual(selectActiveVariantCombo(m.getState()), ['v180', 'stormy', 'dramatic']);
 
   // Reset returns to Base without losing global doc variants
-  m.dispatch({ type: 'ui/docVariantToggled', name: 'dark' });
-  m.dispatch({ type: 'ui/componentVariantsReset' });
+  m.contexts.stage.in.docVariantToggled({ name: 'dark', exclusivePeers: null });
+  m.contexts.selection.in.componentVariantsReset();
   assert.deepEqual(selectActiveVariantCombo(m.getState()), ['dark']);
 
   // Enter Isolate mode + select inner child + enable doodle pen -> test exact Esc unwind order
-  m.dispatch({ type: 'ui/componentScopeViewModeChanged', viewMode: 'isolated' });
+  m.contexts.selection.in.componentScopeViewModeChanged({ viewMode: 'isolated' });
   assert.equal(selectActiveComponentScope(m.getState())?.viewMode, 'isolated');
   assert.equal(m.getState().selection.focusedEntityId, 'boat');
 
-  m.dispatch({ type: 'ui/entitySelected', entityId: 'comp:TheBoat/hull' });
+  m.actions.selectEntity('comp:TheBoat/hull');
   assert.equal(m.getState().selection.entityId, 'comp:TheBoat/hull');
   assert.equal(m.getState().selection.selectedRef, null);
 
-  m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+  m.actions.setDoodleMode('stroke');
   assert.equal(m.getState().session.doodleMode, 'stroke');
 
   // 1st Esc: exits doodle mode ONLY (does not exit isolate or workshop!)
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(m.getState().session.doodleMode, 'off');
   assert.equal(selectActiveComponentScope(m.getState())?.viewMode, 'isolated');
 
   // 2nd Esc: exits Isolate -> In Context (keeps inner child selected)
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(selectActiveComponentScope(m.getState())?.viewMode, 'context');
   assert.equal(m.getState().selection.focusedEntityId, null);
   assert.equal(m.getState().selection.entityId, 'comp:TheBoat/hull');
 
   // 3rd Esc: steps up from inner child to component root
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(m.getState().selection.entityId, 'comp:TheBoat');
   assert.equal(selectActiveComponentScope(m.getState())?.componentName, 'TheBoat');
 
   // 4th Esc: pops Component Workshop and restores `returnEntityId` ('boat')
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(selectActiveComponentScope(m.getState()), null);
   assert.equal(m.getState().selection.entityId, 'boat');
+  m.dispose();
 });
 
 test('selectInspectorSections suppresses Book-level dials inside Component Workshop', () => {
@@ -208,8 +217,7 @@ test('selectInspectorSections suppresses Book-level dials inside Component Works
   });
 
   const m = createStudioRuntime({ autoStartHostEffects: false });
-  m.dispatch({
-    type: 'ui/appOpened',
+  m.actions.appOpened({
     projectId: 'proj-1',
     projects: [
       {
@@ -222,21 +230,28 @@ test('selectInspectorSections suppresses Book-level dials inside Component Works
       } as never,
     ],
   });
-  m.dispatch({
-    type: 'catalog/bookLoaded',
-    book: { name: 'Boat & Ocean', entities: {}, scenes: [] } as never,
+  m.contexts.stage.in.bookLoaded({
     projectId: 'proj-1',
+    openProjectId: m.getState().workspace.openProjectId,
+    project: {
+      id: 'proj-1',
+      title: 'Boat & Ocean',
+      defaultLook: 'brushed',
+      targetId: 'test/workshop-adapter',
+    },
     branchId: 'crafted',
-  } as never);
-  m.dispatch({ type: 'ui/entitySelected', entityId: 'boat' });
+    book: { name: 'Boat & Ocean', entities: {}, scenes: [] } as never,
+    sceneIndex: 0,
+  });
+  m.actions.selectEntity('boat');
 
   // Outside Component Workshop: adapter Book-level sections are present
   const outsideSections = selectInspectorSections(m.getState());
   assert.ok(outsideSections.some((s) => s.id === 'book-look'));
 
   // Inside Component Workshop: Book-level dials must NOT leak into the component inspector
-  m.dispatch({
-    type: 'ui/componentScopeEntered',
+  m.contexts.selection.in.componentScopeEntered({
+    root: null,
     scope: {
       kind: 'component',
       instanceVirtId: 'comp:TheBoat',
@@ -259,6 +274,7 @@ test('selectInspectorSections suppresses Book-level dials inside Component Works
     false,
     'Book-level Look dial should not leak inside Component Workshop',
   );
+  m.dispose();
 });
 
 test('stageEngine sends target-scoped setVariants and mode-aware setHighlight for HTML & Brushwork workshops', () => {
@@ -279,8 +295,8 @@ test('stageEngine sends target-scoped setVariants and mode-aware setHighlight fo
   });
 
   // Enter HTML component workshop (no liveInstanceEntityId -> uses componentVirtId)
-  m.dispatch({
-    type: 'ui/componentScopeEntered',
+  m.contexts.selection.in.componentScopeEntered({
+    root: null,
     scope: {
       kind: 'component',
       instanceVirtId: 'frame:0',
@@ -310,7 +326,7 @@ test('stageEngine sends target-scoped setVariants and mode-aware setHighlight fo
   );
 
   // Switch to Isolate mode -> sends setHighlight with mode: 'isolate'
-  m.dispatch({ type: 'ui/componentScopeViewModeChanged', viewMode: 'isolated' });
+  m.contexts.selection.in.componentScopeViewModeChanged({ viewMode: 'isolated' });
   assert.ok(
     sent.some(
       (c) =>
@@ -323,8 +339,16 @@ test('stageEngine sends target-scoped setVariants and mode-aware setHighlight fo
   );
 
   // Toggle primary + hovered -> sends targetId-scoped setVariants
-  m.dispatch({ type: 'ui/componentVariantToggled', name: 'primary' });
-  m.dispatch({ type: 'ui/componentVariantToggled', name: 'hovered', stack: true });
+  m.contexts.selection.in.componentVariantToggled({
+    name: 'primary',
+    exclusiveGroupStates: null,
+    stack: false,
+  });
+  m.contexts.selection.in.componentVariantToggled({
+    name: 'hovered',
+    exclusiveGroupStates: null,
+    stack: true,
+  });
   const lastScoped = [...sent].reverse().find((c) => c.kind === 'setVariants');
   assert.deepEqual(lastScoped, {
     kind: 'setVariants',
@@ -333,7 +357,7 @@ test('stageEngine sends target-scoped setVariants and mode-aware setHighlight fo
   });
 
   // Exit Workshop -> clears targetId-scoped variants and highlight cleanly
-  m.dispatch({ type: 'ui/scopePopped' });
+  m.contexts.selection.in.scopePopped();
   const afterPopVariants = [...sent].reverse().find((c) => c.kind === 'setVariants');
   assert.deepEqual(afterPopVariants, {
     kind: 'setVariants',
@@ -346,12 +370,12 @@ test('stageEngine sends target-scoped setVariants and mode-aware setHighlight fo
     entityIds: null,
     mode: 'dim',
   });
+  m.dispose();
 });
 
-test('ui/scopePushed snapshots callSiteArgs so mount override badges survive entityId=null', () => {
+test('actions.pushScope snapshots callSiteArgs so mount override badges survive entityId=null', () => {
   const m = createStudioRuntime({ autoStartHostEffects: false });
-  m.dispatch({
-    type: 'stage/pcInspectedSynced',
+  m.contexts.stage.in.pcInspectedSynced({
     pcInspectedNode: {
       virtId: 'mount-v1',
       sourceId: 'src:mount1',
@@ -365,22 +389,20 @@ test('ui/scopePushed snapshots callSiteArgs so mount override badges survive ent
     } as never,
   });
 
-  m.dispatch({
-    type: 'ui/scopePushed',
-    scope: {
-      instanceVirtId: 'mount-v1',
-      artifactKey: 'currents.pc::Currents',
-      targetId: 'dotwork/skin',
-      label: 'Currents',
-      sourceFile: 'currents.pc',
-      readOnly: false,
-      usageCount: 1,
-    },
+  m.actions.pushScope({
+    instanceVirtId: 'mount-v1',
+    artifactKey: 'currents.pc::Currents',
+    targetId: 'dotwork/skin',
+    label: 'Currents',
+    sourceFile: 'currents.pc',
+    readOnly: false,
+    usageCount: 1,
   });
 
   const top = m.getState().selection.scopeStack[0];
   assert.equal(m.getState().selection.entityId, null);
   assert.ok(top?.callSiteArgs && 'flow.lines' in top.callSiteArgs);
+  m.dispose();
 });
 
 test('componentWorkshop helpers normalize paths and sanitize Paperclip variant identifiers', () => {
@@ -554,7 +576,9 @@ test('wrapper components rendering a base component count as usages, badge their
   assert.equal(wrapperLayer?.componentRef, 'DensityColumn');
   assert.equal(wrapperLayer?.componentSourceId, 'comp-density-col');
 
-  const dispatched: Array<{ type: string; [k: string]: unknown }> = [];
+  const studio = createStudioRuntime({ autoStartHostEffects: false });
+  studio.actions.resizeCanvas({ size: { width: 1200, height: 800 } });
+  const beforeTransform = studio.getState().canvas.transform;
   const entered = enterComponentWorkshop({
     componentName: 'ns.DensityColumn',
     componentSourceId: 'comp-density-col',
@@ -566,17 +590,16 @@ test('wrapper components rendering a base component count as usages, badge their
     entityRows: [],
     project: null,
     stageRects: { 'col-root': { x: 2188, y: 0, width: 680, height: 610 } },
-    send: (ev) => dispatched.push(ev as { type: string; [k: string]: unknown }),
+    studio,
   });
 
   assert.equal(entered, true);
-  const scopeEv = dispatched.find((e) => e.type === 'ui/componentScopeEntered') as
-    | { scope?: { componentName?: string; componentVirtId?: string; usageCount?: number; activeVariants?: string[]; returnEntityId?: string } }
-    | undefined;
-  assert.equal(scopeEv?.scope?.componentName, 'DensityColumn');
-  assert.equal(scopeEv?.scope?.componentVirtId, 'col-root');
-  assert.equal(scopeEv?.scope?.usageCount, 2);
-  assert.deepEqual(scopeEv?.scope?.activeVariants, ['studio']);
-  assert.equal(scopeEv?.scope?.returnEntityId, 'inst-studio');
-  assert.ok(dispatched.some((e) => e.type === 'ui/canvasCenterBox'));
+  const activeScope = selectActiveComponentScope(studio.getState());
+  assert.equal(activeScope?.componentName, 'DensityColumn');
+  assert.equal(activeScope?.componentVirtId, 'col-root');
+  assert.equal(activeScope?.usageCount, 2);
+  assert.deepEqual(activeScope?.activeVariants, ['studio']);
+  assert.equal(activeScope?.returnEntityId, 'inst-studio');
+  assert.notDeepEqual(studio.getState().canvas.transform, beforeTransform);
+  studio.dispose();
 });

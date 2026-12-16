@@ -6,7 +6,6 @@ import type {
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
-import type { DotworkEvent } from '../app/events.ts';
 import { findStyleSchemaForControl } from '../app/inspector.ts';
 import { selectActiveVariantCombo } from '../app/selectors.ts';
 import type { StudioProject } from '../app/projectFactories.ts';
@@ -71,7 +70,6 @@ export interface CreateStudioMachineOptions {
     projectRef: MutableRefObject<StudioProject>;
     sessionIdRef: MutableRefObject<string | null>;
     channelClientRef: MutableRefObject<WorkspaceChannelClient | null>;
-    machineDispatchRef: MutableRefObject<((ev: DotworkEvent) => void) | null>;
     syncSnapshotRef: MutableRefObject<((snap: StudioSessionSnapshot) => void) | null>;
     reloadRoutedBookRef: MutableRefObject<() => Promise<void>>;
     localCursorRef: MutableRefObject<[number, number] | null>;
@@ -237,8 +235,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
               if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
                 book = payload;
                 if (Array.isArray(compiled?.diagnostics)) {
-                  refs.machineRef.current?.dispatch({
-                    type: 'stage/pcDiagnosticsSynced',
+                  refs.machineRef.current?.contexts.stage.in.pcDiagnosticsSynced({
                     diagnostics: compiled.diagnostics as PcDiagnosticItem[],
                   });
                 }
@@ -418,8 +415,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           const overrideKey = `${tId ?? ''}|${cId}`;
           if (ops.length === 0) {
             if (typeof commitSeq === 'number') {
-              refs.machineRef.current?.dispatch({
-                type: 'stage/liveControlCommitted',
+              refs.machineRef.current?.contexts.stage.in.liveControlCommitted({
                 key: overrideKey,
                 seq: commitSeq,
               });
@@ -454,14 +450,12 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           ]);
           if (isStale()) return;
           if (refreshedIface) {
-            refs.machineRef.current?.dispatch({
-              type: 'stage/pcInterfaceSynced',
+            refs.machineRef.current?.contexts.stage.in.pcInterfaceSynced({
               pcInterface: refreshedIface,
             });
           }
           if (refreshedInspected) {
-            refs.machineRef.current?.dispatch({
-              type: 'stage/pcInspectedSynced',
+            refs.machineRef.current?.contexts.stage.in.pcInspectedSynced({
               pcInspectedNode: refreshedInspected,
             });
           }
@@ -471,8 +465,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
             if (latestSeq === commitSeq) {
               refs.hostRef.current?.authoring?.clearPreviewControl?.(cId, tId);
             }
-            refs.machineRef.current?.dispatch({
-              type: 'stage/liveControlCommitted',
+            refs.machineRef.current?.contexts.stage.in.liveControlCommitted({
               key: overrideKey,
               seq: commitSeq,
             });
@@ -506,15 +499,13 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
               next.targetId,
             );
             if (typeof next.clientSeq === 'number') {
-              refs.machineRef.current?.dispatch({
-                type: 'stage/liveControlCommitted',
+              refs.machineRef.current?.contexts.stage.in.liveControlCommitted({
                 key: overrideKey,
                 seq: next.clientSeq,
               });
             }
             const detail = err instanceof Error ? err.message : String(err);
-            refs.machineRef.current?.dispatch({
-              type: 'store/noticeShown',
+            refs.machineRef.current?.contexts.studioShell.in.noticeShown({
               kind: 'error',
               text: `Could not save ${next.controlId}: ${detail}`,
             });
@@ -608,8 +599,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         const refreshed = await sessionClient.getPcInterface(parentPcPath);
         if (!isCurrentContext()) return;
         if (refreshed) {
-          refs.machineRef.current?.dispatch({
-            type: 'stage/pcInterfaceSynced',
+          refs.machineRef.current?.contexts.stage.in.pcInterfaceSynced({
             pcInterface: refreshed,
           });
         }
@@ -658,8 +648,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         const refreshed = await sessionClient.getPcInterface(pcPath);
         if (!isCurrentContext()) return;
         if (refreshed) {
-          refs.machineRef.current?.dispatch({
-            type: 'stage/pcInterfaceSynced',
+          refs.machineRef.current?.contexts.stage.in.pcInterfaceSynced({
             pcInterface: refreshed,
           });
         }
@@ -682,11 +671,12 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           : null;
         if (!params) {
           committer.cancel(key);
-          createdMachine.dispatch({ type: 'stage/holdTransformSettled', key, seq: entry.seq });
-          createdMachine.dispatch({
-            type: 'store/noticeShown',
-            kind: 'error',
-            text: `Could not save ${entry.entityId} placement: not found in the loaded Book.`,
+          createdMachine.group.batch(() => {
+            createdMachine.contexts.stage.in.holdTransformSettled({ key, seq: entry.seq });
+            createdMachine.contexts.studioShell.in.noticeShown({
+              kind: 'error',
+              text: `Could not save ${entry.entityId} placement: not found in the loaded Book.`,
+            });
           });
           return;
         }
@@ -821,7 +811,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       sessionTurn: async (prompt, frames, threadId, runSettings) => {
         if (!sessionClient) throw new Error('No session LLM backend connected.');
-        refs.machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
+        refs.machineRef.current?.contexts.session.in.agentStepsCleared();
         const res = await sessionClient.designerTurn(
           prompt,
           frames,
@@ -832,7 +822,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
               }
             : undefined,
         );
-        refs.machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
+        refs.machineRef.current?.contexts.session.in.agentStepsCleared();
         refs.syncSnapshotRef.current?.(res.snapshot);
         if (res.resynthesized) {
           notifySessionMutated(res.snapshot, 'resynthesized');
@@ -861,7 +851,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       sessionCancel: async () => {
         if (!sessionClient) return;
         await sessionClient.cancelDesignerTurn();
-        refs.machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
+        refs.machineRef.current?.contexts.session.in.agentStepsCleared();
       },
       sessionCancelWorker: async (runId, workerId) => {
         if (!sessionClient) return;

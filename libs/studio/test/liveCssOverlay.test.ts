@@ -149,8 +149,7 @@ test('StudioMachineGroup notes context always persists main Chat messages to Roo
   });
 
   // Unified Room Persistence: even solo messages persist to Room `main` so late-connecting MCP agents see full history.
-  m.dispatch({
-    type: 'ui/messageSubmitted',
+  m.actions.submitMessage({
     projectId: 'p1',
     text: 'Hello built-in LLM',
     isRule: false,
@@ -164,12 +163,10 @@ test('StudioMachineGroup notes context always persists main Chat messages to Roo
   assert.equal(posted[0]!.text, 'Hello built-in LLM');
 
   // With a live external MCP agent connected, plain main Chat routes straight to threadId "main"
-  m.dispatch({
-    type: 'session/collaboratorsUpdated',
+  m.contexts.session.in.collaboratorsUpdated({
     collaborators: [{ id: 'mcp:antigravity', kind: 'agent', name: 'Antigravity' }],
   });
-  m.dispatch({
-    type: 'ui/messageSubmitted',
+  m.actions.submitMessage({
     projectId: 'p1',
     text: 'Make the inspector tighter',
     isRule: false,
@@ -183,12 +180,10 @@ test('StudioMachineGroup notes context always persists main Chat messages to Roo
   assert.equal(posted[1]!.text, 'Make the inspector tighter');
 
   // Participant-neutral: a live human peer ALSO routes main Chat straight to threadId "main"
-  m.dispatch({
-    type: 'session/collaboratorsUpdated',
+  m.contexts.session.in.collaboratorsUpdated({
     collaborators: [{ id: 'sess-human-2', kind: 'human', name: 'Alice' }],
   });
-  m.dispatch({
-    type: 'ui/messageSubmitted',
+  m.actions.submitMessage({
     projectId: 'p1',
     text: 'Hey Alice, check the card spacing',
     isRule: false,
@@ -228,16 +223,12 @@ test('canvas/targetFocused resolves direct artboards AND imported componentUsage
       ],
     },
   });
-  m.dispatch({ type: 'ui/canvasResized', size: { width: 1200, height: 800 } });
-  m.dispatch({
-    type: 'stage/rectsCaptured',
-    rects: {
-      'frame:0': { x: 32, y: 32, width: 276, height: 396 },
-      'frame:2': { x: 680, y: 32, width: 580, height: 220 },
-    },
+  m.actions.resizeCanvas({ size: { width: 1200, height: 800 } });
+  m.actions.captureRects({
+    'frame:0': { x: 32, y: 32, width: 276, height: 396 },
+    'frame:2': { x: 680, y: 32, width: 580, height: 220 },
   });
-  m.dispatch({
-    type: 'stage/pcInterfaceSynced',
+  m.contexts.stage.in.pcInterfaceSynced({
     pcInterface: {
       entry: 'studio-showcase.pc',
       target: 'html',
@@ -255,12 +246,11 @@ test('canvas/targetFocused resolves direct artboards AND imported componentUsage
       docVariants: [],
     },
   });
-  m.dispatch({ type: 'canvas/transformSet', transform: { x: 0, y: 0, z: 1 } });
+  m.actions.setTransform({ x: 0, y: 0, z: 1 });
   const beforeTransform = m.getState().canvas.transform;
 
   // Focusing imported component "DiagnosticsBadge" resolves its host artboard StageChromeCanvas (frame:2)
-  m.dispatch({
-    type: 'canvas/targetFocused',
+  m.actions.focusTarget({
     targetId: 'DiagnosticsBadge',
     select: true,
   });

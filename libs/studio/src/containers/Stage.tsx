@@ -56,7 +56,7 @@ import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts'
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
 import { filterDoodleStrokesForDoc, type PcMutationOp, type StudioRecentEdit } from '../session/types.ts';
-import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
+import { useDotwork, useStageTelemetry, useStudio } from '../app/hooks.ts';
 import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import {
   sameNodeRef,
@@ -195,14 +195,14 @@ function StageCameraViewport(props: {
  * and zooming never re-renders `StageBottomBar` or `StageChrome`.
  */
 function StageZoomControls() {
-  const send = useSend();
+  const studio = useStudio();
   const zoomPercent = useDotwork((s) => Math.round((s.canvas.transform.z || 1) * 100));
   return (
     <StageZoomGroup
       zoomPercent={zoomPercent}
-      onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
-      onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
-      onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}
+      onZoomIn={() => studio.actions.stepZoom('in')}
+      onZoomOut={() => studio.actions.stepZoom('out')}
+      onZoomReset={() => studio.actions.resetZoom()}
     />
   );
 }
@@ -230,7 +230,7 @@ export function Stage(props: {
   onRecordHistoryBeatNote?: (beatId: string, text: string, sourceId?: string | null) => void;
   onCancelSwarmWorker?: (runId: string, workerId: string) => void;
 }) {
-  const send = useSend();
+  const studio = useStudio();
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
   const entityRows = useDotwork(selectEntityRows);
@@ -596,8 +596,7 @@ export function Stage(props: {
       props.onPcLayerMutate?.(plan.ops, plan.label);
     } else if (plan.kind === 'controls') {
       for (const u of plan.updates) {
-        send({
-          type: 'ui/inspectorControlChanged',
+        studio.actions.changeInspectorControl({
           targetId: u.targetId,
           controlId: u.controlId,
           value: u.value,
@@ -968,7 +967,7 @@ export function Stage(props: {
       entityRows,
       project,
       stageRects,
-      send,
+      studio,
       onSelectPcPage: props.onSelectPcPage,
     });
 
@@ -1005,16 +1004,16 @@ export function Stage(props: {
   };
 
   const handleStageWheel = useCallback(
-    (payload: StageWheelPayload) => send({ type: 'ui/canvasPanned', ...payload }),
-    [send],
+    (payload: StageWheelPayload) => studio.actions.panCanvas(payload),
+    [studio],
   );
   const handleStageDoubleTapZoomFit = useCallback(
-    () => send({ type: 'ui/canvasZoomReset' }),
-    [send],
+    () => studio.actions.resetZoom(),
+    [studio],
   );
   const handleStageBackgroundClick = useCallback(
-    () => send({ type: 'ui/entitySelected', entityId: null }),
-    [send],
+    () => studio.actions.selectEntity(null),
+    [studio],
   );
 
   return (
@@ -1055,27 +1054,25 @@ export function Stage(props: {
                 onSelectCanvas={
                   previewMode
                     ? () => {}
-                    : (canvasId) => send({ type: 'ui/canvasSelected', canvasId })
+                    : (canvasId) => studio.actions.selectCanvas(canvasId)
                 }
                 onMoveCanvas={
                   previewMode
                     ? () => {}
-                    : (canvasId, x, y) => send({ type: 'ui/canvasMoved', canvasId, x, y })
+                    : (canvasId, x, y) => studio.actions.moveCanvas(canvasId, x, y)
                 }
                 onSurfaceElement={props.onBoardSurfaceElement}
                 onSurfaceClick={
                   previewMode
                     ? undefined
-                    : (canvasId, normPoint, altKey) => {
+                    : (canvasId, normPoint, _altKey) => {
                         const target = canvases.find((c) => c.id === canvasId);
                         if (!target) return;
                         const t = transformRef.current;
                         const screenX = (target.x + normPoint.x * target.width) * t.z + t.x;
                         const screenY = (target.y + normPoint.y * target.height) * t.z + t.y;
-                        send({
-                          type: 'ui/canvasClicked',
+                        studio.actions.clickCanvas({
                           point: { x: screenX, y: screenY },
-                          altKey,
                         });
                       }
                 }
@@ -1086,7 +1083,7 @@ export function Stage(props: {
                         const hit = hitTestBoardEntity(normPoint);
                         if (!hit) return;
                         if (!enterComponentWorkshopForNode(hit.id)) {
-                          send({ type: 'ui/entitySelected', entityId: hit.id });
+                          studio.actions.selectEntity(hit.id);
                         }
                       }
                 }
@@ -1097,7 +1094,7 @@ export function Stage(props: {
                         const hit = hitTestBoardEntity(normPoint);
                         const targetId = hit?.id ?? selectedEntityId ?? null;
                         if (hit) {
-                          send({ type: 'ui/entitySelected', entityId: hit.id });
+                          studio.actions.selectEntity(hit.id);
                         }
                         const ref: NodeRef | null = targetId
                           ? {
@@ -1176,7 +1173,7 @@ export function Stage(props: {
             pendingArtboards={pendingArtboards}
             onCancelPendingArtboard={props.onCancelSwarmWorker}
             onPendingArtboardSettled={(id) =>
-              send({ type: 'session/pendingArtboardRemoved', id })
+              studio.contexts.session.in.pendingArtboardRemoved({ id })
             }
             historySpotlightBoxes={historySpotlightBoxes}
             pins={pinItems}
@@ -1192,8 +1189,8 @@ export function Stage(props: {
                   }
                 : null
             }
-            onCanvasClick={(point, altKey, hitTarget, shiftKey) =>
-              send({ type: 'ui/canvasClicked', point, altKey, shiftKey, hitTarget })
+            onCanvasClick={(point, _altKey, hitTarget, shiftKey) =>
+              studio.actions.clickCanvas({ point, shiftKey, hitTarget })
             }
             toolMode={inlineTextEdit ? 'textEditing' : canvasToolState.mode}
             onToolEvent={dispatchCanvasTool}
@@ -1279,9 +1276,7 @@ export function Stage(props: {
                 : undefined
             }
             onSelectRef={(ref, _label, opts) => {
-              send({
-                type: 'ui/entitySelected',
-                entityId: ref ? (ref.virtId ?? ref.runtimeId) : null,
+              studio.actions.selectEntity(ref ? (ref.virtId ?? ref.runtimeId) : null, {
                 ref,
                 mode: opts?.additive ? 'toggle' : 'replace',
               });
@@ -1299,13 +1294,13 @@ export function Stage(props: {
                         : {}),
                     };
                     if (payload.phase === 'start') {
-                      send({ type: 'ui/marqueeStarted', ...gesture });
+                      studio.actions.startMarquee(gesture);
                     } else if (payload.phase === 'move') {
-                      send({ type: 'ui/marqueeUpdated', ...gesture });
+                      studio.actions.updateMarquee(gesture);
                     } else if (payload.phase === 'commit') {
-                      send({ type: 'ui/marqueeCommitted', ...gesture });
+                      studio.actions.commitMarquee(gesture);
                     } else {
-                      send({ type: 'ui/marqueeCancelled' });
+                      studio.actions.cancelMarquee();
                     }
                   }
                 : undefined
@@ -1326,8 +1321,7 @@ export function Stage(props: {
               previewMode
                 ? undefined
                 : (dxScreen, dyScreen) =>
-                    send({
-                      type: 'ui/canvasPanned',
+                    studio.actions.panCanvas({
                       delta: { x: dxScreen, y: dyScreen },
                       mousePosition: { x: stageSize.width / 2, y: stageSize.height / 2 },
                       metaKey: false,
@@ -1335,9 +1329,7 @@ export function Stage(props: {
                     })
             }
             onSelectFrame={(frameId, opts) =>
-              send({
-                type: 'ui/entitySelected',
-                entityId: frameId,
+              studio.actions.selectEntity(frameId, {
                 mode: opts?.additive ? 'toggle' : 'replace',
               })
             }
@@ -1441,8 +1433,7 @@ export function Stage(props: {
                   pcInterface?.componentUsages?.[mountCompName ?? '']?.length ??
                   1;
                 if (scopeStack.length === 0) {
-                  send({
-                    type: 'ui/scopeReset',
+                  studio.contexts.selection.in.scopeReset({
                     root: {
                       instanceVirtId: null,
                       artifactKey: null,
@@ -1454,17 +1445,14 @@ export function Stage(props: {
                     },
                   });
                 }
-                send({
-                  type: 'ui/scopePushed',
-                  scope: {
-                    instanceVirtId: mountLookupId,
-                    artifactKey,
-                    targetId: artifact.targetId,
-                    label: artifact.artifactKey.componentName,
-                    sourceFile: artifact.artifactKey.sourceFile,
-                    readOnly: Boolean(artifact.readOnly),
-                    usageCount: Math.max(1, usageCount),
-                  },
+                studio.actions.pushScope({
+                  instanceVirtId: mountLookupId,
+                  artifactKey,
+                  targetId: artifact.targetId,
+                  label: artifact.artifactKey.componentName,
+                  sourceFile: artifact.artifactKey.sourceFile,
+                  readOnly: Boolean(artifact.readOnly),
+                  usageCount: Math.max(1, usageCount),
                 });
                 return;
               }
@@ -1663,7 +1651,7 @@ export function Stage(props: {
                           role: 'menuitem',
                           'data-testid': 'canvas-ctx-center',
                           onClick: () => {
-                            send({ type: 'ui/canvasCenterBox', box: targetBox, fitZoom: false });
+                            studio.actions.centerBox(targetBox, false);
                             setCanvasMenu(null);
                           },
                         }}
@@ -1837,7 +1825,7 @@ export function Stage(props: {
                                 { op: 'deleteNode', nodeId: menuNode.sourceId! },
                                 `Delete ${menuNode.label}`,
                               );
-                              send({ type: 'ui/entitySelected', entityId: null });
+                              studio.actions.selectEntity(null);
                               setCanvasMenu(null);
                             },
                           }}
@@ -1917,22 +1905,24 @@ export function Stage(props: {
             }
             onPinClick={(pinId) => {
               const nextPinId = activePinId === pinId ? null : pinId;
-              send({ type: 'ui/pinSelected', pinId: nextPinId });
+              studio.actions.selectPin(nextPinId);
               if (nextPinId) {
                 const targetPin = visiblePins.find((p) => p.id === nextPinId);
                 const lastEntryId =
                   targetPin?.replies[targetPin.replies.length - 1]?.id ?? targetPin?.id;
                 if (lastEntryId) {
-                  send({ type: 'ui/threadReadMarked', threadId: nextPinId, lastEntryId });
+                  studio.contexts.notes.in.threadMarkReadRequested({
+                    threadId: nextPinId,
+                    lastEntryId,
+                  });
                 }
               }
             }}
-            onPinClose={() => send({ type: 'ui/pinSelected', pinId: null })}
+            onPinClose={() => studio.actions.selectPin(null)}
             onPinReply={(pinId, text) => {
               if (!project) return;
               const pinNote = visiblePins.find((p) => p.id === pinId);
-              send({
-                type: 'ui/messageSubmitted',
+              studio.actions.submitMessage({
                 projectId: project.id,
                 entityId: pinNote?.entityId ?? null,
                 pinId,
@@ -1942,36 +1932,33 @@ export function Stage(props: {
               });
             }}
             onPinToggleResolve={(pinId, nextResolved) =>
-              send({ type: 'ui/pinResolved', threadId: pinId, resolved: nextResolved })
+              studio.actions.resolvePin(pinId, nextResolved)
             }
             onPinCancelActive={(pinId) => {
-              send({ type: 'ui/turnCancelled' });
-              send({ type: 'ui/pinCancelRequested', threadId: pinId });
+              studio.actions.cancelTurn();
+              studio.actions.cancelPin(pinId);
             }}
-            onPinRevertTx={(txId, txGroupId) =>
-              send({ type: 'ui/pinRevertRequested', txId, txGroupId })
-            }
+            onPinRevertTx={(txId, txGroupId) => studio.actions.revertPin(txId, txGroupId)}
             onPinTypingChange={(pinId, typing) =>
-              send({ type: 'ui/typingChanged', threadId: pinId, typing })
+              studio.contexts.notes.in.typingChanged({ threadId: pinId, typing })
             }
             onPinAnswerPrompt={(entryId, promptId, answer) =>
-              send({
-                type: 'ui/promptAnswered',
+              studio.contexts.notes.in.promptAnswerRequested({
                 entryId,
                 promptId,
-                selectedIds: answer.selectedIds,
-                value: answer.value,
-                note: answer.note,
+                selectedIds: answer.selectedIds ?? null,
+                value: answer.value ?? null,
+                note: answer.note ?? null,
               })
             }
             onPinSelectGallery={(entryId, galleryId, itemId) =>
-              send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
+              studio.contexts.notes.in.gallerySelectRequested({ entryId, galleryId, itemId })
             }
             onPinReact={(entryId, emoji) =>
-              send({ type: 'ui/entryReacted', entryId, emoji })
+              studio.contexts.notes.in.entryReactRequested({ entryId, emoji })
             }
             onPinUploadFile={(pinId, file) =>
-              send({ type: 'ui/threadFileUploadRequested', threadId: pinId, file })
+              studio.contexts.notes.in.threadUploadRequested({ threadId: pinId, file })
             }
             resolveBlobUrl={props.resolveBlobUrl}
             doodleMode={doodleMode}
@@ -1981,14 +1968,12 @@ export function Stage(props: {
             doodleStrokes={filterDoodleStrokesForDoc(doodleStrokes, localActivePcPath)}
             liveDoodleStrokes={liveDoodleStrokes}
             onDoodleLiveStroke={(stroke) =>
-              send({
-                type: 'ui/doodleLiveStrokeUpdated',
+              studio.contexts.notes.in.doodleLiveStrokeUpdated({
                 stroke: stroke ? { ...stroke, document: localActivePcPath ?? null } : null,
               })
             }
             onDoodleStrokeCommit={(req) =>
-              send({
-                type: 'ui/doodleStrokeCommitted',
+              studio.actions.commitDoodleStroke({
                 kind: req.kind,
                 color: req.color,
                 width: req.width,
@@ -2000,7 +1985,7 @@ export function Stage(props: {
                 docPath: localActivePcPath ?? undefined,
               })
             }
-            onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
+            onDraftPinDismiss={() => studio.contexts.selection.in.pinDraftDismissed()}
             onDraftPinSubmit={(text, isRule) => {
               if (!project || !draftPin) return;
               const anchor =
@@ -2030,15 +2015,12 @@ export function Stage(props: {
               if (hctx) {
                 props.onRecordHistoryBeatNote?.(hctx.beatId, text, draftPin.entityId);
               }
-              send({
-                type: 'ui/pinSubmitted',
+              studio.actions.submitPin({
                 projectId: project.id,
                 text: enrichedText,
                 isRule,
                 x: draftPin.x,
                 y: draftPin.y,
-                worldX: draftPin.worldX,
-                worldY: draftPin.worldY,
                 anchor,
                 entityId: draftPin.entityId,
               });
@@ -2053,17 +2035,17 @@ export function Stage(props: {
             canvases={previewCanvases}
             activeSceneIndex={activeSceneIndex}
             viewport={previewViewport}
-            onSelectCanvas={(sceneIndex) => send({ type: 'ui/sceneTapped', sceneIndex })}
+            onSelectCanvas={(sceneIndex) => studio.actions.tapScene(sceneIndex)}
             onRestart={() => {
               if (previewCanvases.length > 0) {
-                send({ type: 'ui/sceneTapped', sceneIndex: previewCanvases[0]!.sceneIndex });
+                studio.actions.tapScene(previewCanvases[0]!.sceneIndex);
               }
-              send({ type: 'ui/simReset' });
+              studio.actions.resetSim();
             }}
             onChangeViewport={(viewport) =>
-              send({ type: 'ui/previewViewportChanged', viewport })
+              studio.contexts.studioShell.in.previewViewportChanged({ viewport })
             }
-            onExitPreview={() => send({ type: 'ui/previewToggled', active: false })}
+            onExitPreview={() => studio.actions.togglePreview(false)}
           />
         ) : (
         <>
@@ -2085,18 +2067,21 @@ export function Stage(props: {
               playbookCount={pipelineState.playbookEntries.length}
               doodleUrl={project?.pipeline?.sketch ?? null}
               studies={studyOptions}
-              onSelectStage={(stage) => send({ type: 'ui/pipelineStageSelected', stage })}
-              onOpenDoodleEditor={() => send({ type: 'ui/modalOpened', modal: 'doodle' })}
+              onSelectStage={(stage) =>
+                studio.contexts.pipeline.in.stageSelected({ stage })
+              }
+              onOpenDoodleEditor={() =>
+                studio.contexts.studioShell.in.modalOpened({ modal: 'doodle' })
+              }
               onSelectStudy={(study) => {
-                send({
-                  type: 'ui/variationPicked',
+                studio.actions.pickVariation({
                   noteId: 'pipeline-strip',
                   replyId: 'pipeline-study',
                   choiceId: study.id,
                   choiceLabel: study.label,
                   choiceUrl: study.url,
                 });
-                send({ type: 'ui/pipelineStageSelected', stage: 'canvas' });
+                studio.contexts.pipeline.in.stageSelected({ stage: 'canvas' });
               }}
             />
           ) : null}
@@ -2107,11 +2092,10 @@ export function Stage(props: {
             layers={layerCards}
             rechoreographing={pipelineState.rechoreographing}
             playbookCount={pipelineState.playbookEntries.length}
-            onClose={() => send({ type: 'ui/pipelineStageSelected', stage: 'canvas' })}
+            onClose={() => studio.contexts.pipeline.in.stageSelected({ stage: 'canvas' })}
             onToggleMode={(layerId, mode) => {
               if (!project) return;
-              send({
-                type: 'ui/layerRenderModeChanged',
+              studio.contexts.pipeline.in.layerRenderModeChanged({
                 projectId: project.id,
                 branchId: activeBranch.id,
                 layerId,
@@ -2120,28 +2104,27 @@ export function Stage(props: {
             }}
             onChangeDepth={(layerId, depth) => {
               if (!project) return;
-              send({
-                type: 'ui/layerDepthAdjusted',
-                projectId: project.id,
-                layerId,
-                depth,
-              });
+              studio.actions.adjustLayerDepth(project.id, layerId, depth);
             }}
-            onToggleFocus={(layerId) => send({ type: 'ui/entityFocusToggled', entityId: layerId })}
+            onToggleFocus={(layerId) =>
+              studio.contexts.selection.in.entityFocusToggled({
+                entityId: layerId,
+                preserveSelection: false,
+              })
+            }
             onToggleVisibility={(layerId) =>
-              send({ type: 'ui/entityVisibilityToggled', entityId: layerId })
+              studio.actions.toggleEntityVisibility(layerId)
             }
             onSaveToPlaybook={(layerId) => {
               if (!project) return;
               const ml = manifestLayers.find((l) => l.id === layerId);
               const card = layerCards.find((c) => c.id === layerId);
               if (!ml || !card) return;
-              send({
-                type: 'ui/playbookLayerSaved',
-                projectId: project.id,
+              studio.contexts.pipeline.in.playbookLayerSaved({
                 projectTitle: project.title,
                 layerId,
                 entry: {
+                  id: layerId,
                   layerId,
                   layerLabel: card.label,
                   role: card.role,
@@ -2161,8 +2144,7 @@ export function Stage(props: {
             }}
             onRechoreograph={() => {
               if (!manifest?.cacheKey) return;
-              send({
-                type: 'ui/layersRechoreographRequested',
+              studio.contexts.pipeline.in.rechoreographRequested({
                 cacheKey: manifest.cacheKey,
                 label: project?.title || '',
               });
@@ -2175,9 +2157,11 @@ export function Stage(props: {
             placingComment={placingComment}
             doodleActive={doodleMode !== 'off'}
             doodleMode={doodleMode}
-            onDoodleModeChange={(mode) => send({ type: 'ui/doodleModeChanged', mode })}
+            onDoodleModeChange={(mode) => studio.actions.setDoodleMode(mode)}
             doodleColor={doodleColor}
-            onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
+            onDoodleColorChange={(color) =>
+              studio.contexts.session.in.doodleColorChanged({ color })
+            }
             sketchingPath={doodleMode === 'arrow'}
             hasGesturePath={false}
             filmstripFrames={filmstripFrames}
@@ -2198,20 +2182,22 @@ export function Stage(props: {
             }
             canUndoOverride={canUndo}
             canRedoOverride={canRedo}
-            onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
-            onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
-            onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
-            onScrubFilmstripTime={props.onScrubFilmstripTime}
-            onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
-            onOpenDoodle={() =>
-              send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'off' ? 'stroke' : 'off' })
+            onTogglePlay={
+              hasPlaybackClock ? () => studio.contexts.stage.in.playToggled() : undefined
             }
-            onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
-            onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
-            onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}
-            onUndo={() => send({ type: 'ui/historyUndone' })}
-            onRedo={() => send({ type: 'ui/historyRedone' })}
-            onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
+            onResetSim={hasSimulationReset ? () => studio.actions.resetSim() : undefined}
+            onToggleCommentMode={() => studio.actions.toggleCommentMode()}
+            onScrubFilmstripTime={props.onScrubFilmstripTime}
+            onClearFilmstrip={() => studio.contexts.session.in.filmstripCleared()}
+            onOpenDoodle={() =>
+              studio.actions.setDoodleMode(doodleMode === 'off' ? 'stroke' : 'off')
+            }
+            onZoomIn={() => studio.actions.stepZoom('in')}
+            onZoomOut={() => studio.actions.stepZoom('out')}
+            onZoomReset={() => studio.actions.resetZoom()}
+            onUndo={() => studio.actions.undo()}
+            onRedo={() => studio.actions.redo()}
+            onScrubHistory={(cursor) => studio.actions.scrubHistory(cursor)}
           />
         </>
         )
@@ -2250,7 +2236,7 @@ export function StageBottomBar(props: StageBottomBarProps) {
 }
 
 function StageBottomBarOpen(props: StageBottomBarProps) {
-  const send = useSend();
+  const studio = useStudio();
   const directPromptFocusNonce = useDotwork((s) => s.workspace.directPromptFocusNonce);
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
@@ -2406,7 +2392,7 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
                   type="button"
                   className="dw-staging-dismiss"
                   aria-label="Dismiss pipeline progress"
-                  onClick={() => send({ type: 'session/synthesisProgressCleared' })}
+                  onClick={() => studio.actions.setSynthesisProgress(null)}
                 >
                   ✕
                 </button>
@@ -2469,8 +2455,7 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
                         } else if (staging.previewingId === prop.id) {
                           void props.sessionClient?.previewVariation(null).catch(() => {});
                         }
-                        send({
-                          type: 'session/stagingUpdated',
+                        studio.contexts.session.in.stagingUpdated({
                           staging: { proposals: remaining, previewingId: nextPreview },
                         });
                       }}
@@ -2527,14 +2512,16 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
       playing={playing}
       dockLenses={barCaps.lenses}
       activeDockLens={activeDockLens}
-      onSelectDockLens={(lens) => send({ type: 'ui/dockLensChanged', lens })}
+      onSelectDockLens={(lens) => studio.contexts.stage.in.dockLensChanged({ lens })}
       timelineCapability={isMultiSelect ? null : (barCaps.resolved.timeline ?? null)}
       selectedNodeId={isMultiSelect ? null : selectedEntityId}
       autoKey={autoKey}
-      onToggleAutoKey={() => send({ type: 'ui/autoKeyToggled' })}
+      onToggleAutoKey={() => studio.contexts.stage.in.autoKeyToggled({ enabled: null })}
       selectedTimelineItem={selectedTimelineItem}
-      onSelectTimelineItem={(item) => send({ type: 'ui/timelineItemSelected', item })}
-      onSelectTimeline={(timelineId) => send({ type: 'ui/timelineSelected', timelineId })}
+      onSelectTimelineItem={(item) =>
+        studio.contexts.stage.in.timelineItemSelected({ item })
+      }
+      onSelectTimeline={(timelineId) => studio.actions.selectTimeline(timelineId)}
       onTimelineEdit={(command) => {
         if (props.onPcLayerMutate) {
           const translated = translateTimelineEditToPcOp(command, scrubTimeline);
@@ -2543,35 +2530,36 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
             return;
           }
         }
-        send({ type: 'ui/timelineEditRequested', command });
+        studio.actions.requestTimelineEdit(command);
       }}
       timeline={scrubTimeline}
       timelinePlaying={timelinePlaying}
       onToggleTimelinePlay={
-        scrubTimeline ? () => send({ type: 'ui/timelinePlayToggled' }) : undefined
+        scrubTimeline ? () => studio.contexts.stage.in.timelinePlayToggled() : undefined
       }
       onSeekTimeline={
         scrubTimeline
-          ? (timeSeconds) => send({ type: 'ui/timelineSeeked', timeSeconds })
+          ? (timeSeconds) => studio.actions.seekTimeline(timeSeconds)
           : undefined
       }
       onSelectTimelineMarker={
         scrubTimeline
-          ? (markerId, timeSeconds) =>
-              send({ type: 'ui/timelineSeeked', timeSeconds, cueId: markerId })
+          ? (markerId, timeSeconds) => studio.actions.seekTimeline(timeSeconds, markerId)
           : undefined
       }
       placingComment={placingComment}
       doodleActive={doodleMode !== 'off'}
       doodleMode={doodleMode}
-      onDoodleModeChange={(mode) => send({ type: 'ui/doodleModeChanged', mode })}
+      onDoodleModeChange={(mode) => studio.actions.setDoodleMode(mode)}
       doodleColor={doodleColor}
       doodleTokenSwatches={doodleTokenSwatches}
       hasDoodleStrokes={docDoodleStrokes.length > 0}
       doodleStrokeCount={docDoodleStrokes.length}
-      onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
-      onUndoDoodle={() => send({ type: 'ui/doodleUndoRequested' })}
-      onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
+      onDoodleColorChange={(color) =>
+        studio.contexts.session.in.doodleColorChanged({ color })
+      }
+      onUndoDoodle={() => studio.actions.undoDoodle()}
+      onClearDoodles={() => studio.actions.clearDoodle()}
       sketchingPath={doodleMode === 'arrow'}
       hasGesturePath={docDoodleStrokes.some((st) => st.kind === 'arrow')}
       filmstripFrames={filmstripFrames}
@@ -2591,32 +2579,33 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
       historyCursor={sessionHistory.length > 0 ? sessionHistoryCursor : activeBranch.cursor}
       canUndoOverride={canUndo}
       canRedoOverride={canRedo}
-      onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
-      onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
+      onTogglePlay={
+        hasPlaybackClock ? () => studio.contexts.stage.in.playToggled() : undefined
+      }
+      onResetSim={hasSimulationReset ? () => studio.actions.resetSim() : undefined}
       canvasTools={activeCanvasTools}
       activeCanvasToolId={resolvedCanvasToolId}
       onSelectCanvasTool={setSelectedCanvasToolId}
-      onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
+      onToggleCommentMode={() => studio.actions.toggleCommentMode()}
       onScrubFilmstripTime={props.onScrubFilmstripTime}
-      onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
+      onClearFilmstrip={() => studio.contexts.session.in.filmstripCleared()}
       onOpenDoodle={() =>
-        send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'off' ? 'stroke' : 'off' })
+        studio.actions.setDoodleMode(doodleMode === 'off' ? 'stroke' : 'off')
       }
-      onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
-      onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
-      onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}
-      onUndo={() => send({ type: 'ui/historyUndone' })}
-      onRedo={() => send({ type: 'ui/historyRedone' })}
-      onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
+      onZoomIn={() => studio.actions.stepZoom('in')}
+      onZoomOut={() => studio.actions.stepZoom('out')}
+      onZoomReset={() => studio.actions.resetZoom()}
+      onUndo={() => studio.actions.undo()}
+      onRedo={() => studio.actions.redo()}
+      onScrubHistory={(cursor) => studio.actions.scrubHistory(cursor)}
       directPromptTargetLabel={directPromptTargetLabel}
       directPromptBusy={designerTurn !== null}
       directPromptFocusNonce={directPromptFocusNonce}
       onSubmitDirectPrompt={
         project
           ? (text) => {
-              send({ type: 'ui/rightTabSelected', tab: 'chat' });
-              send({
-                type: 'ui/messageSubmitted',
+              studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
+              studio.actions.submitMessage({
                 projectId: project.id,
                 text,
                 isRule: false,

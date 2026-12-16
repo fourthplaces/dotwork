@@ -254,11 +254,6 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
       },
     },
     'active.capturingFrames': {
-      phaseObserved(st, ev) {
-        if (st.callId === ev.callId) {
-          st.phase = ev.phase;
-        }
-      },
       turnSettled(st, ev, next, data) {
         if (st.callId !== ev.callId) return next.stay();
         data.lastError = ev.error;
@@ -308,11 +303,6 @@ export const designerPure = defineDesignerPure<{ readonly designerKernel: Design
       },
     },
     'active.running': {
-      phaseObserved(st, ev) {
-        if (st.callId === ev.callId) {
-          st.phase = ev.phase;
-        }
-      },
       turnSettled(st, ev, next, data) {
         if (st.callId !== ev.callId) return next.stay();
         data.lastError = ev.error;

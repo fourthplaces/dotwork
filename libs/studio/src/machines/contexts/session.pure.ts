@@ -90,7 +90,7 @@ function applyPcTreeUpdate(
   data.pcTree = reconcile(prevTree, next);
 }
 
-function settlePendingArtboardsFromTree(data: SessionChannelData, tree: PcLayerTree | null) {
+function settlePendingArtboardsFromTree(data: SessionStreamsData, tree: PcLayerTree | null) {
   if (!tree || data.pendingArtboards.length === 0 || !Array.isArray(tree.nodes)) return;
   const committedNames = new Set<string>();
   const collectLabels = (nodes: ReadonlyArray<PcLayerTree['nodes'][number]>) => {
@@ -164,7 +164,7 @@ function applyDoodleClear(data: SessionChannelData, docPath: string | null) {
   data.doodlesDimmed = false;
 }
 
-function applyPendingArtboardUpsert(data: SessionChannelData, artboard: SessionPendingArtboard) {
+function applyPendingArtboardUpsert(data: SessionStreamsData, artboard: SessionPendingArtboard) {
   const idx = data.pendingArtboards.findIndex(
     (a) => a.id === artboard.id || a.name === artboard.name,
   );
@@ -177,7 +177,7 @@ function applyPendingArtboardUpsert(data: SessionChannelData, artboard: SessionP
   }
 }
 
-function applyPendingArtboardSettle(data: SessionChannelData, id: string) {
+function applyPendingArtboardSettle(data: SessionStreamsData, id: string) {
   data.pendingArtboards = data.pendingArtboards.map((a) =>
     a.id === id || a.name === id ? { ...a, phase: 'settling' as const } : a,
   );
@@ -199,11 +199,22 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
           data.staging = { proposals: [], previewingId: null };
         }
       },
-      pcTreeUpdated(_st, ev, data, kernels) {
-        applyPcTreeUpdate(data, ev.tree, kernels.sessionKernel.reconcile);
-      },
       previewRevisionBumped(_st, _ev, data) {
         data.previewRevision += 1;
+      },
+      swarmFinished(_st, ev, data) {
+        data.pendingArtboards = data.pendingArtboards.filter((a) => a.runId !== ev.runId);
+      },
+      pendingArtboardUpserted(_st, ev, data) {
+        applyPendingArtboardUpsert(data, ev.artboard);
+      },
+      pendingArtboardSettled(_st, ev, data) {
+        applyPendingArtboardSettle(data, ev.id);
+      },
+      pendingArtboardRemoved(_st, ev, data) {
+        data.pendingArtboards = data.pendingArtboards.filter(
+          (a) => a.id !== ev.id && a.name !== ev.id,
+        );
       },
       recentEditRecorded(_st, ev, data) {
         const list = data.recentEdits;
@@ -233,6 +244,7 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       },
       'pcTreeStream.updated'(_st, ev, data, kernels) {
         applyPcTreeUpdate(data, ev.tree, kernels.sessionKernel.reconcile);
+        settlePendingArtboardsFromTree(data, ev.tree);
       },
     },
     properties: {
@@ -418,27 +430,6 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         if (data.activeSwarm?.runId === ev.runId) {
           data.activeSwarm = null;
         }
-        data.pendingArtboards = data.pendingArtboards.filter((a) => a.runId !== ev.runId);
-      },
-      pendingArtboardUpserted(_st, ev, data) {
-        applyPendingArtboardUpsert(data, ev.artboard);
-      },
-      pendingArtboardSettled(_st, ev, data) {
-        applyPendingArtboardSettle(data, ev.id);
-      },
-      pendingArtboardRemoved(_st, ev, data) {
-        data.pendingArtboards = data.pendingArtboards.filter(
-          (a) => a.id !== ev.id && a.name !== ev.id,
-        );
-      },
-      pcTreeUpdated(_st, ev, data) {
-        settlePendingArtboardsFromTree(data, ev.tree);
-      },
-      doodleStrokeUpserted(_st, ev, data) {
-        applyDoodleUpsert(data, ev.stroke);
-      },
-      doodleCleared(_st, ev, data) {
-        applyDoodleClear(data, ev.docPath);
       },
       doodleModeChanged(_st, ev, data) {
         data.doodleMode = ev.mode;
@@ -450,9 +441,6 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       turnFinishedDimDoodles(_st, _ev, data) {
         if (data.doodleStrokes.length > 0) data.doodlesDimmed = true;
       },
-      workspaceCommitted(_st, _ev, data) {
-        if (data.doodleMode !== 'off') data.doodleMode = 'off';
-      },
       roomThreadsReadCursorsSynced(_st, ev, data) {
         let next: Record<string, Record<string, string>> | null = null;
         for (const thread of ev.threads) {
@@ -462,12 +450,6 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
           }
         }
         if (next) data.readCursorsByThread = next;
-      },
-      readCursorsUpdated(_st, ev, data) {
-        data.readCursorsByThread = {
-          ...data.readCursorsByThread,
-          [ev.threadId]: { ...ev.cursors },
-        };
       },
     },
     disconnected: {
@@ -591,7 +573,7 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         mutedSteeringPeers: c.mutedSteeringPeers,
         liveAgentSteps: c.liveAgentSteps,
         activeSwarm: c.activeSwarm,
-        pendingArtboards: c.pendingArtboards,
+        pendingArtboards: s.pendingArtboards,
         filmstripFrames: reads.filmstrip.data.frames,
         filmstripLoading: reads.filmstrip.state.state === 'capturing',
         doodleStrokes: c.doodleStrokes,

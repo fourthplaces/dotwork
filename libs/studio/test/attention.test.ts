@@ -27,8 +27,6 @@ import {
   computeSmartFraming,
 } from '../src/session/smartFraming.ts';
 import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
-import type { DotworkState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
 import { selectPeerSelectionBoxes } from '../src/app/selectors.ts';
 import type { DotworkSessionClient } from '../src/session/client.ts';
 import type { WorkspaceChannelClientOptions, WorkspaceChannelClient } from '../src/session/channelClient.ts';
@@ -332,17 +330,13 @@ test('PF10: channelEngine preserves pointer across Volatile-before-Durable join 
   assert.equal(claude.pointer?.intent, 'show');
 
   // Verify selectPeerSelectionBoxes hides redundant peer selection box while activeBeacon is active for that peer
-  m.dispatch({
-    type: 'stage/rectsCaptured',
-    rects: {
-      DesktopPreviewArtboard: { x: 100, y: 100, width: 300, height: 200 },
-    },
+  m.actions.captureRects({
+    DesktopPreviewArtboard: { x: 100, y: 100, width: 300, height: 200 },
   });
   assert.equal(selectPeerSelectionBoxes(m.getState()).length, 1);
 
   const stop1 = { target: { kind: 'node' as const, id: 'DesktopPreviewArtboard' }, caption: 'Stop 1' };
-  m.dispatch({
-    type: 'session/attentionBeaconSet',
+  m.contexts.session.in.attentionBeaconSet({
     beacon: {
       id: 'ptr-race-1',
       authorId: 'sess-mcp-1',
@@ -375,12 +369,9 @@ test('PF10: channelEngine preserves pointer across Volatile-before-Durable join 
 test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter (Cmd-Tab, busy lock, Control/Layer pulses, tours, Back restore)', () => {
   const m = createStudioRuntime({ autoStartHostEffects: false });
 
-  m.dispatch({
-    type: 'stage/rectsCaptured',
-    rects: {
-      HeroCard: { x: 400, y: 200, width: 320, height: 180 },
-      FooterBar: { x: 1200, y: 800, width: 480, height: 90 },
-    },
+  m.actions.captureRects({
+    HeroCard: { x: 400, y: 200, width: 320, height: 180 },
+    FooterBar: { x: 1200, y: 800, width: 480, height: 90 },
   });
 
   let visible = false;
@@ -416,7 +407,7 @@ test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter
 
   const controller = createStudioAttentionController({
     getState: () => m.getState(),
-    dispatch: (ev) => m.dispatch(ev),
+    studio: m,
     getHost: () => null,
     getMySessionId: () => 'sess-me',
     getMyPrincipalId: () => 'p:owner',
@@ -430,8 +421,7 @@ test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter
   const cbs = mountedCallbacks as SurfaceAttentionHostCallbacks;
 
   // 1) Cmd-Tab visibility-aware arming: window blurred -> beacon arms as `armed_unseen`, then flips `visible` on focus
-  m.dispatch({
-    type: 'session/collaboratorsUpdated',
+  m.contexts.session.in.collaboratorsUpdated({
     collaborators: [
       {
         id: 'sess-claude',
@@ -473,8 +463,7 @@ test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter
 
   // 3) User busy (typing in input) downgrades even requester-scoped `show` to quiet `user_busy` nudge
   textFocused = true;
-  m.dispatch({
-    type: 'session/collaboratorsUpdated',
+  m.contexts.session.in.collaboratorsUpdated({
     collaborators: [
       {
         id: 'sess-claude',
@@ -516,13 +505,13 @@ test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter
 
 test('T49: Spatial Pointing covers Control, Layer, Region (norm/world 2- & 4-tuple), and read-only PreviewFrame + exact Back restoration', () => {
   const m = createStudioRuntime({ autoStartHostEffects: false });
-  m.dispatch({ type: 'ui/canvasResized', size: { width: 1000, height: 800 } });
-  m.dispatch({ type: 'canvas/transformSet', transform: { x: 0, y: 0, z: 1 } });
-  m.dispatch({ type: 'ui/rightTabSelected', tab: 'chat' });
-  m.dispatch({ type: 'ui/panelToggled', side: 'left' });
-  m.dispatch({ type: 'ui/panelToggled', side: 'right' });
-  m.dispatch({ type: 'ui/docVariantToggled', name: 'compact' });
-  m.dispatch({ type: 'ui/timelineSeeked', timeSeconds: 0.4 });
+  m.actions.resizeCanvas({ size: { width: 1000, height: 800 } });
+  m.actions.setTransform({ x: 0, y: 0, z: 1 });
+  m.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
+  m.contexts.studioShell.in.panelToggled({ side: 'left' });
+  m.contexts.studioShell.in.panelToggled({ side: 'right' });
+  m.contexts.stage.in.docVariantToggled({ name: 'compact', exclusivePeers: null });
+  m.actions.seekTimeline(0.4);
   assert.equal(m.getState().workspace.leftPanelOpen, false);
   assert.equal(m.getState().workspace.rightPanelOpen, false);
 
@@ -546,7 +535,7 @@ test('T49: Spatial Pointing covers Control, Layer, Region (norm/world 2- & 4-tup
 
   const controller = createStudioAttentionController({
     getState: () => m.getState(),
-    dispatch: (ev) => m.dispatch(ev),
+    studio: m,
     getHost: () => fakeHost as never,
     getMySessionId: () => 'sess-me',
     getMyPrincipalId: () => 'user-me',
@@ -668,17 +657,13 @@ test('T49: Spatial Pointing covers Control, Layer, Region (norm/world 2- & 4-tup
 
   // 5) 11/10 polish: Layer target resolves plain display name -> canonical virtual layer ID,
   //    Control target with `pc.prop:*` opens Properties tab & selects `nodeId`, and activeCueId restores on Back
-  m.dispatch({
-    type: 'stage/layersSynced',
-    surfaceId: 'main',
+  m.contexts.stage.in.layersSynced({
     layers: [{ id: 'lottie-layer:2:Rocket Body', name: 'Rocket Body', kind: 'element', virtual: true }],
   });
-  m.dispatch({
-    type: 'stage/rectsCaptured',
-    rects: { badgePill: { x: 100, y: 100, width: 120, height: 24 } },
+  m.actions.captureRects({
+    badgePill: { x: 100, y: 100, width: 120, height: 24 },
   });
-  m.dispatch({
-    type: 'stage/playtestSynced',
+  m.contexts.stage.in.playtestSynced({
     playtest: {
       scenes: [],
       activeSceneIndex: 0,
@@ -733,25 +718,23 @@ test('T49: Spatial Pointing covers Control, Layer, Region (norm/world 2- & 4-tup
 
 test('Window-bound Auto-Follow isolates paired agent from unrelated agents while allowing manual peer follow', () => {
   const m = createStudioRuntime({ autoStartHostEffects: false });
-  m.dispatch({
-    type: 'ui/canvasResized',
+  m.actions.resizeCanvas({
     size: { width: 1200, height: 800 },
     viewportWidth: 1400,
   });
-  m.dispatch({ type: 'session/activePcPathChanged', path: 'screen-a.pc' });
-  m.dispatch({
-    type: 'stage/rectsCaptured',
-    rects: {
-      HeroA: { x: 100, y: 100, width: 300, height: 200 },
-      FooterB: { x: 800, y: 500, width: 300, height: 120 },
-    },
+  m.actions.setActivePcPath('screen-a.pc');
+  m.actions.captureRects({
+    HeroA: { x: 100, y: 100, width: 300, height: 200 },
+    FooterB: { x: 800, y: 500, width: 300, height: 120 },
   });
-  m.dispatch({ type: 'session/followModeUpdated', mode: { kind: 'auto', paused: false, activePeerId: null, speakerLockedUntilMs: 0 } });
+  m.contexts.session.in.followModeUpdated({
+    mode: { kind: 'auto', paused: false, activePeerId: null, speakerLockedUntilMs: 0 },
+  });
 
   const switchedPages: string[] = [];
   const controller = createStudioAttentionController({
     getState: () => m.getState(),
-    dispatch: (ev) => m.dispatch(ev),
+    studio: m,
     getHost: () => null,
     getMySessionId: () => 'sess-win-a',
     getMyPrincipalId: () => 'p:local-owner',
@@ -761,7 +744,7 @@ test('Window-bound Auto-Follow isolates paired agent from unrelated agents while
     getDraggingControls: () => new Set(),
     selectPcPage: (path) => {
       switchedPages.push(path);
-      m.dispatch({ type: 'session/activePcPathChanged', path });
+      m.actions.setActivePcPath(path);
     },
     adapter: {
       prefersReducedMotion: () => true,
@@ -779,8 +762,7 @@ test('Window-bound Auto-Follow isolates paired agent from unrelated agents while
 
   // 1) Unrelated Agent B (`windowId: 'win_chat_b'`) emits an ambient pointer + implicit file focus ->
   //    Window A (`win_chat_a`) MUST ignore it (no beacon, no page switch, no nudge spam).
-  m.dispatch({
-    type: 'session/collaboratorsUpdated',
+  m.contexts.session.in.collaboratorsUpdated({
     collaborators: [
       {
         id: 'sess-agent-b',
@@ -807,8 +789,7 @@ test('Window-bound Auto-Follow isolates paired agent from unrelated agents while
 
   // 1b) Defense-in-depth: even a principal-wide Show without `targetSessionId` from Agent B
   //     (`windowId: 'win_chat_b'`) MUST NOT hijack Window A (`win_chat_a`).
-  m.dispatch({
-    type: 'session/collaboratorsUpdated',
+  m.contexts.session.in.collaboratorsUpdated({
     collaborators: [
       {
         id: 'sess-agent-b',
@@ -833,8 +814,7 @@ test('Window-bound Auto-Follow isolates paired agent from unrelated agents while
   assert.equal(m.getState().session.attentionNudge, null);
 
   // 2) Paired Agent A (`windowId: 'win_chat_a'`) emits an ambient pointer -> Window A follows immediately!
-  m.dispatch({
-    type: 'session/collaboratorsUpdated',
+  m.contexts.session.in.collaboratorsUpdated({
     collaborators: [
       {
         id: 'sess-agent-a',
@@ -858,9 +838,8 @@ test('Window-bound Auto-Follow isolates paired agent from unrelated agents while
   assert.equal(m.getState().session.activeBeacon?.authorName, 'Antigravity A');
 
   // 3) User explicitly switches Window A to follow Agent B manually -> explicit user intent wins!
-  m.dispatch({ type: 'session/followModeUpdated', mode: { kind: 'peer', peerId: 'sess-agent-b', paused: false } });
-  m.dispatch({
-    type: 'session/collaboratorsUpdated',
+  m.contexts.session.in.followModeUpdated({ mode: { kind: 'peer', peerId: 'sess-agent-b', paused: false } });
+  m.contexts.session.in.collaboratorsUpdated({
     collaborators: [
       {
         id: 'sess-agent-b',

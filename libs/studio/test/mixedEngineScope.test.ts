@@ -9,6 +9,7 @@ import {
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
 import { selectMountedArtifactsCommand } from '../src/session/pcHtmlUpdate.ts';
+import type { DotworkSessionClient } from '../src/session/client.ts';
 import type { PcGraphInterface, PcLayerTree } from '../src/session/types.ts';
 
 const sampleArtifact: CompiledMountArtifact = {
@@ -56,8 +57,7 @@ const sampleArtifact: CompiledMountArtifact = {
 test('unified scopeStack pushes child mount scope, pops cleanly on Esc, and auto-pops on mount deletion', () => {
   const m = createStudioRuntime({ autoStartHostEffects: false });
 
-  m.dispatch({
-    type: 'ui/scopeReset',
+  m.contexts.selection.in.scopeReset({
     root: {
       instanceVirtId: null,
       artifactKey: null,
@@ -68,60 +68,47 @@ test('unified scopeStack pushes child mount scope, pops cleanly on Esc, and auto
       usageCount: 1,
     },
   });
-  m.dispatch({
-    type: 'ui/scopePushed',
-    scope: {
-      instanceVirtId: 'mount-v1',
-      artifactKey: 'bg.pc::BgArtwork',
-      targetId: 'dotwork/brushwork',
-      label: 'BgArtwork',
-      sourceFile: 'bg.pc',
-      readOnly: false,
-      usageCount: 2,
-    },
+  m.actions.pushScope({
+    instanceVirtId: 'mount-v1',
+    artifactKey: 'bg.pc::BgArtwork',
+    targetId: 'dotwork/brushwork',
+    label: 'BgArtwork',
+    sourceFile: 'bg.pc',
+    readOnly: false,
+    usageCount: 2,
   });
 
   assert.equal(m.getState().selection.scopeStack.length, 2);
   assert.equal(m.getState().selection.scopeStack[1]?.instanceVirtId, 'mount-v1');
 
   // Selecting an inner entity, then pressing Esc once clears inner selection; second Esc pops scope back to mount!
-  m.dispatch({ type: 'ui/entitySelected', entityId: 'orb' });
+  m.actions.selectEntity('orb');
   assert.equal(m.getState().selection.entityId, 'orb');
 
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(m.getState().selection.entityId, null);
   assert.equal(m.getState().selection.scopeStack.length, 2);
 
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(m.getState().selection.scopeStack.length, 1);
   assert.equal(m.getState().selection.entityId, 'mount-v1');
 
   // Re-drill in, remap virtId, then delete mount -> scope auto-pops cleanly!
-  m.dispatch({
-    type: 'ui/scopePushed',
-    scope: {
-      instanceVirtId: 'mount-v1',
-      artifactKey: 'bg.pc::BgArtwork',
-      targetId: 'dotwork/brushwork',
-      label: 'BgArtwork',
-      sourceFile: 'bg.pc',
-      readOnly: false,
-      usageCount: 2,
-    },
+  m.actions.pushScope({
+    instanceVirtId: 'mount-v1',
+    artifactKey: 'bg.pc::BgArtwork',
+    targetId: 'dotwork/brushwork',
+    label: 'BgArtwork',
+    sourceFile: 'bg.pc',
+    readOnly: false,
+    usageCount: 2,
   });
-  m.dispatch({
-    type: 'ui/scopeRemapped',
-    idRemap: { 'mount-v1': 'mount-v2' },
-    validVirtIds: ['mount-v2'],
-  });
+  m.actions.remapScope({ 'mount-v1': 'mount-v2' }, ['mount-v2']);
   assert.equal(m.getState().selection.scopeStack[1]?.instanceVirtId, 'mount-v2');
 
-  m.dispatch({
-    type: 'ui/scopeRemapped',
-    idRemap: {},
-    validVirtIds: ['other-node'],
-  });
+  m.actions.remapScope({}, ['other-node']);
   assert.equal(m.getState().selection.scopeStack.length, 1);
+  m.dispose();
 });
 
 test('pcLayerTree expands mounted child layers inline and exposes mountable cross-target components', () => {
@@ -220,39 +207,49 @@ test('pcInspector flags overridden props on drill-in and selectMountedArtifactsC
   assert.ok(cmd.artifacts['bg.pc::BgArtwork']);
 });
 
-test('selectInspectorSections wires live Mounted Interface for both outer mount click and inner drill-in', () => {
-  const m = createStudioRuntime({ autoStartHostEffects: false });
-  m.dispatch({
-    type: 'stage/mountedArtifactsSynced',
+test('selectInspectorSections wires live Mounted Interface for both outer mount click and inner drill-in', async () => {
+  const tree: PcLayerTree = {
+    entry: 'stage.pc',
+    target: 'html',
+    nodes: [
+      {
+        virtId: 'mount-1',
+        sourceId: 'm1',
+        kind: 'instance',
+        label: 'BgArtwork',
+        tagType: 'BgArtwork',
+        componentRef: 'BgArtwork',
+        children: [],
+      },
+    ],
+  };
+  const sessionClient = {
+    onLiveSignal: () => () => {},
+    pcTreeLiveView: () => ({
+      read: async () => ({ cursor: '1', value: tree }),
+    }),
+    getSnapshot: async () => ({ rev: 1, history: [], cursor: 0, canUndo: false, canRedo: false, sources: [] }),
+    getPcInterface: async () => null,
+    listPcFiles: async () => ({ entries: [], index: null }),
+  } as unknown as DotworkSessionClient;
+  const m = createStudioRuntime({
+    sessionClient,
+    autoStartHostEffects: true,
+    standardsEndpoint: null,
+  });
+  await new Promise((r) => setImmediate(r));
+  m.contexts.stage.in.mountedArtifactsSynced({
     artifacts: { 'bg.pc::BgArtwork': sampleArtifact },
+    merge: false,
   });
-  m.dispatch({
-    type: 'session/pcTreeUpdated',
-    tree: {
-      entry: 'stage.pc',
-      target: 'html',
-      nodes: [
-        {
-          virtId: 'mount-1',
-          sourceId: 'm1',
-          kind: 'instance',
-          label: 'BgArtwork',
-          tagType: 'BgArtwork',
-          componentRef: 'BgArtwork',
-          children: [],
-        },
-      ],
-    },
-  });
-  m.dispatch({ type: 'ui/entitySelected', entityId: 'mount-1' });
+  m.actions.selectEntity('mount-1');
   const outerSections = selectInspectorSections(m.getState());
   const outerMountSec = outerSections.find((s) => s.id === 'mount-interface:BgArtwork');
   assert.ok(outerMountSec, 'outer single-click on <Mount> must surface Mounted Interface section');
   assert.equal(outerMountSec.controls[0]?.id, 'pc.arg:ink');
 
   // Drill into the mount -> selector automatically switches to inner child defaults!
-  m.dispatch({
-    type: 'ui/scopeReset',
+  m.contexts.selection.in.scopeReset({
     root: {
       instanceVirtId: null,
       artifactKey: null,
@@ -263,20 +260,18 @@ test('selectInspectorSections wires live Mounted Interface for both outer mount 
       usageCount: 1,
     },
   });
-  m.dispatch({
-    type: 'ui/scopePushed',
-    scope: {
-      instanceVirtId: 'mount-1',
-      artifactKey: 'bg.pc::BgArtwork',
-      targetId: 'dotwork/brushwork',
-      label: 'BgArtwork',
-      sourceFile: 'bg.pc',
-      readOnly: false,
-      usageCount: 1,
-    },
+  m.actions.pushScope({
+    instanceVirtId: 'mount-1',
+    artifactKey: 'bg.pc::BgArtwork',
+    targetId: 'dotwork/brushwork',
+    label: 'BgArtwork',
+    sourceFile: 'bg.pc',
+    readOnly: false,
+    usageCount: 1,
   });
   const innerSections = selectInspectorSections(m.getState());
   const innerMountSec = innerSections.find((s) => s.id === 'mount-interface:BgArtwork');
   assert.ok(innerMountSec, 'drilled-in scope must surface child component interface section');
   assert.equal(innerMountSec.controls[0]?.id, 'pc.prop:ink');
+  m.dispose();
 });

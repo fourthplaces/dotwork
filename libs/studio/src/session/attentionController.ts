@@ -5,8 +5,8 @@
 // `SurfaceAttentionAdapter` (`webAttentionAdapter.ts` on Web/Desktop, SwiftUI adapter on Apple).
 
 import { normalizedBoxToStage, type Box, type StageHost } from '@dotwork/stage-protocol';
-import type { DotworkEvent } from '../app/events.ts';
 import type { DotworkState } from '../app/state.ts';
+import type { StudioRuntime } from '../studio/studioRuntime.ts';
 import { selectInspectorSections } from '../app/selectors.ts';
 import type {
   ActiveBeaconState,
@@ -37,7 +37,7 @@ import {
 
 export interface AttentionControllerDeps {
   getState: () => DotworkState;
-  dispatch: (event: DotworkEvent) => void;
+  studio: StudioRuntime;
   getHost: () => StageHost | null;
   getMySessionId: () => string | null;
   getMyPrincipalId: () => string | null;
@@ -167,12 +167,12 @@ export function createStudioAttentionController(
         Math.abs(cur.y - target.y) < 2 &&
         Math.abs(cur.z - target.z) < 0.01)
     ) {
-      deps.dispatch({ type: 'canvas/transformSet', transform: target });
+      deps.studio.actions.setTransform(target);
       return;
     }
     cancelActiveGlide = adapter.animateTransform(cur, target, durationMs, (transform) => {
       if (!disposed) {
-        deps.dispatch({ type: 'canvas/transformSet', transform });
+        deps.studio.actions.setTransform(transform);
       }
     });
   };
@@ -325,7 +325,7 @@ export function createStudioAttentionController(
         activeCueId: s.stage.playtest?.cues.find((c) => c.active)?.id ?? null,
       },
     };
-    deps.dispatch({ type: 'session/backSnapshotPushed', snapshot });
+    deps.studio.contexts.session.in.backSnapshotPushed({ snapshot });
   };
 
   const armBeaconWithVisibility = (beacon: ActiveBeaconState) => {
@@ -336,14 +336,14 @@ export function createStudioAttentionController(
       visibilityPhase: seen ? 'visible' : 'armed_unseen',
       seenAtMs: seen ? Date.now() : null,
     };
-    deps.dispatch({ type: 'session/attentionBeaconSet', beacon: next });
+    deps.studio.contexts.session.in.attentionBeaconSet({ beacon: next });
     // Tours stay open until the user clicks Done/Esc; single beacons fade calmly once seen (and unhovered).
     if (seen && next.stops.length <= 1 && !beaconHovered) {
       fadeTimer = setTimeout(() => {
         if (beaconHovered) return;
         const cur = deps.getState().session.activeBeacon;
         if (cur && cur.id === next.id) {
-          deps.dispatch({ type: 'session/attentionBeaconSet', beacon: null });
+          deps.studio.contexts.session.in.attentionBeaconSet({ beacon: null });
         }
       }, next.ttlMs);
     }
@@ -381,7 +381,7 @@ export function createStudioAttentionController(
   const revealControlRow = (controlId: string, color: string) => {
     const st = deps.getState();
     if (!st.workspace.rightPanelOpen) {
-      deps.dispatch({ type: 'ui/panelToggled', side: 'right' });
+      deps.studio.contexts.studioShell.in.panelToggled({ side: 'right' });
     }
     const bare = controlId.includes('.') ? controlId.split('.').pop() ?? controlId : controlId;
     const sections = selectInspectorSections(st);
@@ -404,7 +404,7 @@ export function createStudioAttentionController(
       }
     }
     if (st.workspace.rightPanelTab !== targetTab) {
-      deps.dispatch({ type: 'ui/rightTabSelected', tab: targetTab });
+      deps.studio.contexts.studioShell.in.rightTabSelected({ tab: targetTab });
     }
     adapter.pulseControlRow(
       resolvedId === controlId ? [controlId] : [resolvedId, controlId],
@@ -415,7 +415,7 @@ export function createStudioAttentionController(
   const revealLayerRow = (layerId: string, color: string) => {
     const st = deps.getState();
     if (!st.workspace.leftPanelOpen) {
-      deps.dispatch({ type: 'ui/panelToggled', side: 'left' });
+      deps.studio.contexts.studioShell.in.panelToggled({ side: 'left' });
     }
     const canonicalId = resolveCanonicalLayerId(st, layerId);
     adapter.pulseLayerRow(canonicalId, color);
@@ -521,7 +521,7 @@ export function createStudioAttentionController(
         }
       }
       if (stop.select && selectEntityId) {
-        deps.dispatch({ type: 'canvas/targetFocused', targetId: selectEntityId, select: true });
+        deps.studio.actions.focusTarget({ targetId: selectEntityId, select: true });
       }
     } else if (t.kind === 'region') {
       const space = t.space === 'world' ? 'world' : 'norm';
@@ -584,7 +584,7 @@ export function createStudioAttentionController(
         if (hit) {
           resolvedBox = hit.box;
           if (hit.entityId && st.selection.entityId !== hit.entityId) {
-            deps.dispatch({ type: 'ui/entitySelected', entityId: hit.entityId });
+            deps.studio.actions.selectEntity(hit.entityId);
           }
         }
       }
@@ -665,7 +665,7 @@ export function createStudioAttentionController(
     });
 
     if (decision.kind === 'follow_stop') {
-      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
+      deps.studio.contexts.session.in.followModeUpdated({ mode: decision.nextMode });
       applyStops(params.stops, { id: params.peerId, name: params.peerName, color: params.color }, {
         pointerId: params.pointerId,
         recordBack: true,
@@ -673,7 +673,7 @@ export function createStudioAttentionController(
       return true;
     }
     if (decision.kind === 'open_tour') {
-      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
+      deps.studio.contexts.session.in.followModeUpdated({ mode: decision.nextMode });
       applyStops(decision.stops, { id: params.peerId, name: params.peerName, color: params.color }, {
         pointerId: params.pointerId,
         recordBack: true,
@@ -681,7 +681,7 @@ export function createStudioAttentionController(
       return true;
     }
     if (decision.kind === 'wait_dwell') {
-      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
+      deps.studio.contexts.session.in.followModeUpdated({ mode: decision.nextMode });
       if (dwellTimer) clearTimeout(dwellTimer);
       dwellTimer = setTimeout(() => {
         if (disposed) return;
@@ -748,8 +748,7 @@ export function createStudioAttentionController(
 
     if (isDirectedAtMe && !isMuted) {
       if (isUserBusy()) {
-        deps.dispatch({
-          type: 'session/attentionNudgeSet',
+        deps.studio.contexts.session.in.attentionNudgeSet({
           nudge: {
             id: pointer.id,
             peerId,
@@ -798,8 +797,7 @@ export function createStudioAttentionController(
     }
 
     // Auto-Follow is OFF: surface a quiet non-intrusive nudge pill (never yank camera!).
-    deps.dispatch({
-      type: 'session/attentionNudgeSet',
+    deps.studio.contexts.session.in.attentionNudgeSet({
       nudge: {
         id: pointer.id,
         peerId,
@@ -871,29 +869,31 @@ export function createStudioAttentionController(
       const snap = st.session.backStack[st.session.backStack.length - 1];
       if (!snap) return;
       lastBackPushAtMs = 0;
-      deps.dispatch({ type: 'session/backSnapshotPopped' });
-      deps.dispatch({ type: 'session/attentionBeaconSet', beacon: null });
+      deps.studio.group.batch(() => {
+        deps.studio.contexts.session.in.backSnapshotPopped();
+        deps.studio.contexts.session.in.attentionBeaconSet({ beacon: null });
+      });
       const curPath = normalizePath(st.session.activePcPath);
       const snapPath = normalizePath(snap.activePcPath);
       if (snapPath && snapPath !== curPath) {
         deps.selectPcPage(snapPath, undefined, undefined, { preserveFollow: true });
       }
       if (st.workspace.leftPanelOpen !== snap.leftPanelOpen) {
-        deps.dispatch({ type: 'ui/panelToggled', side: 'left' });
+        deps.studio.contexts.studioShell.in.panelToggled({ side: 'left' });
       }
       if (st.workspace.rightPanelTab !== snap.rightPanelTab) {
-        deps.dispatch({ type: 'ui/rightTabSelected', tab: snap.rightPanelTab });
+        deps.studio.contexts.studioShell.in.rightTabSelected({ tab: snap.rightPanelTab });
       }
       if (deps.getState().workspace.rightPanelOpen !== snap.rightPanelOpen) {
-        deps.dispatch({ type: 'ui/panelToggled', side: 'right' });
+        deps.studio.contexts.studioShell.in.panelToggled({ side: 'right' });
       }
       if (st.selection.entityId !== snap.selectedEntityId) {
-        deps.dispatch({ type: 'ui/entitySelected', entityId: snap.selectedEntityId });
+        deps.studio.actions.selectEntity(snap.selectedEntityId);
       }
       if (snap.previewPlayback) {
         const host = deps.getHost();
         if (st.stage.sceneIndex !== snap.previewPlayback.sceneIndex) {
-          deps.dispatch({ type: 'ui/sceneTapped', sceneIndex: snap.previewPlayback.sceneIndex });
+          deps.studio.actions.tapScene(snap.previewPlayback.sceneIndex);
         }
         if (snap.previewPlayback.docVariants && host) {
           const restoredVariants = snap.previewPlayback.docVariants.join(' ');
@@ -920,7 +920,7 @@ export function createStudioAttentionController(
     dismissBeacon() {
       beaconHovered = false;
       clearFadeTimer();
-      deps.dispatch({ type: 'session/attentionBeaconSet', beacon: null });
+      deps.studio.contexts.session.in.attentionBeaconSet({ beacon: null });
     },
     setBeaconHover(hovering) {
       beaconHovered = hovering;
@@ -933,7 +933,7 @@ export function createStudioAttentionController(
             if (beaconHovered) return;
             const latest = deps.getState().session.activeBeacon;
             if (latest && latest.id === cur.id) {
-              deps.dispatch({ type: 'session/attentionBeaconSet', beacon: null });
+              deps.studio.contexts.session.in.attentionBeaconSet({ beacon: null });
             }
           }, Math.min(cur.ttlMs, 2500));
         }
@@ -942,7 +942,7 @@ export function createStudioAttentionController(
     acceptNudge() {
       const nudge = deps.getState().session.attentionNudge;
       if (!nudge) return;
-      deps.dispatch({ type: 'session/attentionNudgeSet', nudge: null });
+      deps.studio.contexts.session.in.attentionNudgeSet({ nudge: null });
       applyStops(
         nudge.stops,
         { id: nudge.peerId, name: nudge.authorName, color: nudge.authorColor },
@@ -950,11 +950,13 @@ export function createStudioAttentionController(
       );
     },
     dismissNudge() {
-      deps.dispatch({ type: 'session/attentionNudgeSet', nudge: null });
+      deps.studio.contexts.session.in.attentionNudgeSet({ nudge: null });
     },
     mutePeer(peerId) {
-      deps.dispatch({ type: 'session/steeringPeerMuted', peerId });
-      deps.dispatch({ type: 'session/attentionNudgeSet', nudge: null });
+      deps.studio.group.batch(() => {
+        deps.studio.contexts.session.in.steeringPeerMuted({ peerId });
+        deps.studio.contexts.session.in.attentionNudgeSet({ nudge: null });
+      });
     },
     handleUrlNavigation,
     onCollaboratorsChanged() {

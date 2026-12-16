@@ -103,22 +103,33 @@ test('moved studio domains still enforce sibling imports, purity and dispatch ow
   for (const wall of [1, 6, 7, 12]) assert.match(run.output, new RegExp(`wall ${wall} `));
 });
 
-test('wall 2 + wall 7b + wall 9 ban legacy dual systems, in command escape hatches, impure .pure.ts, and container hostPort imports', () => {
+test('wall 2 + wall 7b + wall 9 ban legacy dual systems, legacy event buses, in command escape hatches, impure .pure.ts, and container hostPort imports', () => {
   const run = check({
     'libs/studio/src/app/cow.ts': 'export function produceCow(x: unknown) { return x; }\n',
     'libs/studio/src/app/reducer.ts': 'export const rootReducer = (s: unknown) => s;\n',
+    'libs/studio/src/app/events.ts': 'export type DotworkEvent = { type: "ui/noop" };\n',
+    'libs/studio/src/app/machineTypes.ts': 'export type LegacyMachine = unknown;\n',
+    'libs/studio/src/domains/stage/events.ts': 'export type StageEvent = { type: "stage/noop" };\n',
     'libs/studio/src/domains/stage/reducer.ts': 'export function stageReducer() {}\n',
     'libs/studio/src/domains/stage/engine.ts': 'export function stageEngine() {}\n',
-    'libs/studio/src/containers/Bad.tsx': "import '../domains/stage/hostPort.ts';\nexport const m = createMachine({ initialState: {} });\n",
+    'designers/dotwork-desktop/src/machine/events.ts': 'export type DesktopEvent = { type: "desktop/noop" };\n',
+    'designers/dotwork-desktop/src/App.tsx': 'export const x = useDesktopSend();\n',
+    'libs/studio/src/containers/Bad.tsx': "import '../domains/stage/hostPort.ts';\nexport const send = useSend();\nexport const m = createMachine({ initialState: {} });\n",
     'libs/studio/machines/bad.machine': 'context bad (layer: domain) { in command(kind: string) }\n',
     'libs/studio/src/machines/contexts/bad.pure.ts': 'export const bad = () => Date.now();\n',
   });
   assert.equal(run.status, 1, run.output);
   assert.match(run.output, /wall 2 .*app\/cow\.ts/, run.output);
   assert.match(run.output, /wall 2 .*app\/reducer\.ts/, run.output);
+  assert.match(run.output, /wall 2 .*app\/events\.ts/, run.output);
+  assert.match(run.output, /wall 2 .*app\/machineTypes\.ts/, run.output);
+  assert.match(run.output, /wall 2 .*domains\/stage\/events\.ts/, run.output);
   assert.match(run.output, /wall 2 .*domains\/stage\/reducer\.ts/, run.output);
   assert.match(run.output, /wall 2 .*domains\/stage\/engine\.ts/, run.output);
-  assert.match(run.output, /wall 2 .*containers\/Bad\.tsx/, run.output);
+  assert.match(run.output, /wall 2 .*machine\/events\.ts/, run.output);
+  assert.match(run.output, /wall 2 .*App\.tsx.*useDesktopSend/, run.output);
+  assert.match(run.output, /wall 2 .*containers\/Bad\.tsx.*useSend/, run.output);
+  assert.match(run.output, /wall 2 .*containers\/Bad\.tsx.*createMachine/, run.output);
   assert.match(run.output, /wall 9 .*containers\/Bad\.tsx/, run.output);
   assert.match(run.output, /wall 2 .*machines\/bad\.machine/, run.output);
   assert.match(run.output, /wall 7 .*contexts\/bad\.pure\.ts/, run.output);

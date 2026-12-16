@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { htmlEnginePlugin } from '@dotwork/html-host';
 import type { CanvasToolGesture, NodeRef } from '@dotwork/stage-protocol';
-import type { DotworkEvent } from '../src/app/events.ts';
+import type { StudioRuntime } from '../src/studio/studioRuntime.ts';
 import { initialState, type DotworkState } from '../src/app/state.ts';
 import type { ProjectSummary } from '../src/domains/workspace/state.ts';
 import type { DotworkSessionClient } from '../src/session/client.ts';
@@ -468,19 +468,33 @@ function setup(selectedId: string | null) {
     session: { ...initialState.session, pcTree: structuredClone(original), activePcPath: FILE },
     selection: { ...initialState.selection, entityId: selectedId },
   };
-  const events: DotworkEvent[] = [];
+  const selectedIds: Array<string | null> = [];
   const fake = createFakeSession(original, (tree) => {
     state = { ...state, session: { ...state.session, pcTree: tree } };
   });
+  const studio = {
+    actions: {
+      selectEntity: (entityId: string | null) => {
+        selectedIds.push(entityId);
+        state = { ...state, selection: { ...state.selection, entityId } };
+      },
+      remapScope: () => {},
+      insertPcComponent: () => {},
+    },
+    contexts: {
+      stage: {
+        in: {
+          pcInterfaceSynced: () => {},
+          pcInspectedSynced: () => {},
+          pcStyleMixinInspectedSynced: () => {},
+        },
+      },
+    },
+  } as unknown as StudioRuntime;
   const actions = createPcActions({
     sessionClient: fake.client as unknown as DotworkSessionClient,
     getState: () => state,
-    dispatch: (event) => {
-      events.push(event);
-      if (event.type === 'ui/entitySelected') {
-        state = { ...state, selection: { ...state.selection, entityId: event.entityId } };
-      }
-    },
+    studio,
     getProject: () => ({ id: 'mothership', title: 'Mothership', pcPath: FILE }) as unknown as ProjectSummary,
     getHost: () => null,
     getActiveEngineId: () => 'html',
@@ -493,18 +507,13 @@ function setup(selectedId: string | null) {
     original,
     fake,
     actions,
-    events,
+    selectedIds,
     getState: () => state,
     setState: (next: DotworkState) => {
       state = next;
     },
   };
 }
-
-const selectedEvents = (events: DotworkEvent[]) =>
-  events.filter(
-    (e): e is Extract<DotworkEvent, { type: 'ui/entitySelected' }> => e.type === 'ui/entitySelected',
-  );
 
 async function until(cond: () => boolean, ms = 1500) {
   const deadline = Date.now() + ms;
@@ -524,15 +533,15 @@ describe('T72 single undoable pc.mutate batch + auto-select after refresh', () =
       editableFile: FILE,
     })!;
     t.actions.handlePcLayerMutate(plan.ops, plan.label, { select: plan.select });
-    await until(() => selectedEvents(t.events).length > 0);
+    await until(() => t.selectedIds.length > 0);
 
     assert.equal(t.fake.calls.length, 1, 'exactly one pc.mutate dispatch');
     assert.equal(t.fake.history.length, 1, 'exactly one history entry');
     const root = t.fake.current().nodes[0]!;
     assert.equal(root.children![1]!.label, 'div1', 'inserted right after `title`');
-    const selected = selectedEvents(t.events)[0]!;
-    assert.equal(selected.entityId, root.children![1]!.virtId);
-    assert.match(selected.entityId ?? '', /^parsed-/, 'selected by name after reparse, not by stale id');
+    const selectedId = t.selectedIds[0]!;
+    assert.equal(selectedId, root.children![1]!.virtId);
+    assert.match(selectedId ?? '', /^parsed-/, 'selected by name after reparse, not by stale id');
 
     await t.fake.client.undo();
     assert.equal(t.fake.history.length, 0);
@@ -552,13 +561,13 @@ describe('T72 single undoable pc.mutate batch + auto-select after refresh', () =
     })!;
     assert.ok(plan.ops.length > 1);
     t.actions.handlePcLayerMutate(plan.ops, plan.label, { select: plan.select });
-    await until(() => selectedEvents(t.events).length > 0);
+    await until(() => t.selectedIds.length > 0);
 
     assert.equal(t.fake.calls.length, 1);
     assert.deepEqual(t.fake.calls[0]!.ops, plan.ops);
     assert.equal(t.fake.calls[0]!.path, FILE);
     const inserted = findInsertedPcNode(t.getState().session.pcTree, plan.select!);
-    assert.equal(selectedEvents(t.events)[0]!.entityId, inserted?.virtId);
+    assert.equal(t.selectedIds[0], inserted?.virtId);
 
     await t.fake.client.undo();
     assert.deepEqual(t.fake.current(), t.original);
@@ -588,7 +597,7 @@ describe('T72 single undoable pc.mutate batch + auto-select after refresh', () =
     t.setState({ ...st, selection: { ...st.selection, entityId: 'el-card-05' } });
     await until(() => findInsertedPcNode(t.getState().session.pcTree, plan.select!) !== null);
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(selectedEvents(t.events).length, 0);
+    assert.equal(t.selectedIds.length, 0);
     assert.equal(t.getState().selection.entityId, 'el-card-05');
   });
 
@@ -706,7 +715,7 @@ describe('T72 follow-up: component insertion / drops target real host elements',
       } as unknown as Parameters<typeof t.actions.handleDropTargetCommit>[0],
       { name: 'Orb', target: 'dotwork/brushwork' } as unknown as Parameters<typeof t.actions.handleDropTargetCommit>[1],
     );
-    await until(() => selectedEvents(t.events).length > 0);
+    await until(() => t.selectedIds.length > 0);
     assert.equal(t.fake.calls.length, 1);
     const op = insertOf(t.fake.calls[0]!.ops);
     assert.equal(op.parentId, 'el-hero-04');

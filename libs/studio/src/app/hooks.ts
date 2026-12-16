@@ -1,35 +1,39 @@
-// Typed Studio hooks backed 100% by `.machine` + React 19 `useSyncExternalStore`.
-// Only Studio containers import `useDotwork`/`useSend` (enforced by scripts/check-walls.mjs).
+// Typed Studio hooks backed 100% by `.machine` contexts + React 19 `useSyncExternalStore`.
+// Zero `DotworkEvent`, zero `useSend`, zero `dispatch`.
+// Only Studio containers import `useDotwork`/`useStudio`/`useMachineView` (enforced by scripts/check-walls.mjs).
 
 import React, { createContext, useCallback, useContext, useRef, useSyncExternalStore } from 'react';
-import type { Dispatch, Machine } from './machineTypes.ts';
+import { createMachineReactHooks } from '../machines/react.ts';
+import type { StudioRuntime } from '../studio/studioRuntime.ts';
 import type { DotworkState } from './state.ts';
-import type { DotworkEvent } from './events.ts';
 import {
   getStageTelemetrySnapshot,
   subscribeStageTelemetry,
   type StageTelemetrySnapshot,
 } from './telemetryBus.ts';
 
-const StudioMachineContext = createContext<Machine<DotworkState, DotworkEvent> | null>(null);
+export const studioMachineHooks = createMachineReactHooks(useSyncExternalStore);
+export const { useMachineView, useMachineSnapshot, useMachineInspector } = studioMachineHooks;
+
+const StudioRuntimeContext = createContext<StudioRuntime | null>(null);
 
 export function StudioMachineProvider(props: {
-  machine: Machine<DotworkState, DotworkEvent>;
+  machine: StudioRuntime;
   children: React.ReactNode;
 }): React.ReactElement {
   return React.createElement(
-    StudioMachineContext.Provider,
+    StudioRuntimeContext.Provider,
     { value: props.machine },
     props.children,
   );
 }
 
-export function useStudioMachine(): Machine<DotworkState, DotworkEvent> {
-  const machine = useContext(StudioMachineContext);
-  if (!machine) {
+export function useStudio(): StudioRuntime {
+  const studio = useContext(StudioRuntimeContext);
+  if (!studio) {
     throw new Error('StudioMachineProvider missing in component tree');
   }
-  return machine;
+  return studio;
 }
 
 function isPlainObject(v: object): boolean {
@@ -68,7 +72,7 @@ export function useDotwork<T>(
   select: (state: DotworkState) => T,
   same: (a: T, b: T) => boolean = shallowEqual,
 ): T {
-  const machine = useStudioMachine();
+  const studio = useStudio();
   const selectRef = useRef(select);
   selectRef.current = select;
   const sameRef = useRef(same);
@@ -79,23 +83,19 @@ export function useDotwork<T>(
   });
 
   const subscribe = useCallback(
-    (onStoreChange: () => void) => machine.subscribe(() => onStoreChange()),
-    [machine],
+    (onStoreChange: () => void) => studio.subscribe(() => onStoreChange()),
+    [studio],
   );
   const getSnapshot = useCallback(() => {
-    const next = selectRef.current(machine.getState());
+    const next = selectRef.current(studio.getState());
     if (cachedRef.current.hasValue && sameRef.current(cachedRef.current.value, next)) {
       return cachedRef.current.value;
     }
     cachedRef.current = { hasValue: true, value: next };
     return next;
-  }, [machine]);
+  }, [studio]);
 
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-export function useSend(): Dispatch<DotworkEvent> {
-  return useStudioMachine().dispatch;
 }
 
 export function useStageTelemetry(): StageTelemetrySnapshot {

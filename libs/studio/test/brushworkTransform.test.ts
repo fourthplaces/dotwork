@@ -285,26 +285,35 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       getStageHost: () => host,
       onHoldTransform: (c) => changes.push(c),
     });
-    machine.dispatch({
-      type: 'ui/appOpened',
+    const project = {
+      id: PROJECT_ID,
+      title: 'Voyage',
+      collectionTitle: 'Test',
+      bookId: 'voyage',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pcPath: PC_PATH,
+      pipeline: { canvas: true, illustration: null, sketch: null },
+    };
+    machine.actions.appOpened({
       projectId: PROJECT_ID,
-      projects: [
-        {
-          id: PROJECT_ID,
-          title: 'Voyage',
-          collectionTitle: 'Test',
-          bookId: 'voyage',
-          sceneIndex: 0,
-          defaultLook: 'brushed',
-          pcPath: PC_PATH,
-          pipeline: { canvas: true, illustration: null, sketch: null },
-        },
-      ],
+      projects: [project],
     });
-    machine.dispatch({ type: 'catalog/bookLoaded', projectId: PROJECT_ID, book: makeBook(), sceneIndex: 0 });
+    machine.contexts.stage.in.bookLoaded({
+      projectId: PROJECT_ID,
+      openProjectId: PROJECT_ID,
+      project: {
+        id: project.id,
+        title: project.title,
+        defaultLook: project.defaultLook,
+        pipeline: project.pipeline,
+      },
+      branchId: null,
+      book: makeBook(),
+      sceneIndex: 0,
+    });
     if (routed) {
-      machine.dispatch({
-        type: 'stage/holdTransformRouteSynced',
+      machine.contexts.stage.in.holdTransformRouteSynced({
         route: { projectId: PROJECT_ID, path: PC_PATH },
       });
     }
@@ -320,7 +329,6 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
 
   const move = (controlId: string, value: number, gesturePhase?: 'move' | 'end' | 'cancel') =>
     ({
-      type: 'ui/inspectorControlChanged',
       targetId: 'clouds',
       controlId,
       value,
@@ -331,9 +339,9 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
   it('keeps a scene-scoped preview (with Z) via zero-recompile previewControl and hands it to the session', () => {
     const { machine, changes, history, setBookCount, previews } = setup(true);
     const beforeSetBooks = setBookCount();
-    machine.dispatch(move('entity.x', 0.3, 'move'));
-    machine.dispatch(move('entity.y', 0.25, 'move'));
-    machine.dispatch(move('entity.size', 1.4, 'end'));
+    machine.actions.changeInspectorControl(move('entity.x', 0.3, 'move'));
+    machine.actions.changeInspectorControl(move('entity.y', 0.25, 'move'));
+    machine.actions.changeInspectorControl(move('entity.size', 1.4, 'end'));
 
     const key = holdTransformKey(0, 'clouds');
     const entry = machine.getState().stage.pendingHoldTransforms[key];
@@ -360,16 +368,16 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     );
 
     // Settling an older seq keeps the newer preview; settling the latest clears it.
-    machine.dispatch({ type: 'stage/holdTransformSettled', key, seq: entry!.seq - 1 });
+    machine.contexts.stage.in.holdTransformSettled({ key, seq: entry!.seq - 1 });
     assert.ok(machine.getState().stage.pendingHoldTransforms[key]);
-    machine.dispatch({ type: 'stage/holdTransformSettled', key, seq: entry!.seq });
+    machine.contexts.stage.in.holdTransformSettled({ key, seq: entry!.seq });
     assert.equal(machine.getState().stage.pendingHoldTransforms[key], undefined);
   });
 
   it('cancelling a gesture drops the preview and calls clearPreviewControl', () => {
     const { machine, changes, cleared } = setup(true);
-    machine.dispatch(move('entity.x', 0.6, 'move'));
-    machine.dispatch(move('entity.x', 0.6, 'cancel'));
+    machine.actions.changeInspectorControl(move('entity.x', 0.6, 'move'));
+    machine.actions.changeInspectorControl(move('entity.x', 0.6, 'cancel'));
     assert.deepEqual(machine.getState().stage.pendingHoldTransforms, {});
     assert.equal(changes.at(-1)?.entry, null);
     assert.deepEqual(cleared, [{ controlId: undefined, targetId: 'clouds' }]);
@@ -377,8 +385,8 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
 
   it('falls back to the local override op log when no session route is declared', () => {
     const { machine, changes, history } = setup(false);
-    machine.dispatch(move('entity.x', 0.3, 'move'));
-    machine.dispatch(move('entity.size', 1.4));
+    machine.actions.changeInspectorControl(move('entity.x', 0.3, 'move'));
+    machine.actions.changeInspectorControl(move('entity.size', 1.4));
     assert.deepEqual(machine.getState().stage.pendingHoldTransforms, {});
     assert.equal(changes.length, 0);
     assert.ok(history().length > 0);
@@ -386,8 +394,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
 
   it('routes hold scalar inspector controls (brush, dots, color), Book style knobs, and Scene ops straight to .pc (zero local op-log)', () => {
     const { machine, changes, history } = setup(true);
-    machine.dispatch({
-      type: 'ui/inspectorControlChanged',
+    machine.actions.changeInspectorControl({
       targetId: 'clouds',
       controlId: 'entity.brush',
       value: 0.4,
@@ -397,8 +404,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       { path: PC_PATH, scene: 'calm', holdId: 'clouds', brush: 0.4 },
     );
 
-    machine.dispatch({
-      type: 'ui/inspectorControlChanged',
+    machine.actions.changeInspectorControl({
       targetId: 'clouds',
       controlId: 'entity.dots',
       value: 1400,
@@ -409,8 +415,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     );
 
     // Style knobs (`style.glow`, `style.ground`) route to Book `style { ... }` in `.pc`.
-    machine.dispatch({
-      type: 'ui/inspectorControlChanged',
+    machine.actions.changeInspectorControl({
       targetId: null,
       controlId: 'style.glow',
       value: 1.5,
@@ -422,20 +427,13 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     );
 
     // Scene add / rename / remove route directly to `.pc` via `sceneOp`.
-    machine.dispatch({
-      type: 'ui/variantSaved',
-      label: 'Storm',
-    });
+    machine.actions.saveVariant('Storm');
     assert.deepEqual(
       buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, changes.at(-1)!.entry!),
       { path: PC_PATH, sceneOp: { kind: 'add', label: 'Storm', fromSceneIndex: 0 } },
     );
 
-    machine.dispatch({
-      type: 'ui/variantRenamed',
-      variantId: 'calm',
-      label: 'Dawn',
-    });
+    machine.actions.renameVariant('calm', 'Dawn');
     assert.deepEqual(
       buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, changes.at(-1)!.entry!),
       { path: PC_PATH, sceneOp: { kind: 'rename', sceneIndex: 0, label: 'Dawn' } },
@@ -446,8 +444,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
 
   it('never writes unsaved shadow VariationBranch.history entries on .pc sessions for unrouted sub-controls', () => {
     const { machine, changes, history } = setup(true);
-    machine.dispatch({
-      type: 'ui/inspectorControlChanged',
+    machine.actions.changeInspectorControl({
       targetId: 'clouds',
       controlId: 'entity.turn.yaw',
       value: 0.5,
@@ -460,40 +457,28 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
   it('routes Layers-drawer depth, entity visibility, entity delete, and Book look straight to .pc (zero local op-log)', () => {
     const { machine, changes, history } = setup(true);
 
-    machine.dispatch({
-      type: 'ui/layerDepthAdjusted',
-      projectId: PROJECT_ID,
-      layerId: 'clouds',
-      depth: 0.42,
-    });
+    machine.actions.adjustLayerDepth(PROJECT_ID, 'clouds', 0.42);
     const depthEntry = changes.at(-1)?.entry;
     assert.deepEqual(
       buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, depthEntry!),
       { path: PC_PATH, scene: 'calm', holdId: 'clouds', depth: 0.42 },
     );
 
-    machine.dispatch({
-      type: 'ui/entityVisibilityToggled',
-      entityId: 'clouds',
-    });
+    machine.actions.toggleEntityVisibility('clouds');
     const visEntry = changes.at(-1)?.entry;
     assert.deepEqual(
       buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, visEntry!),
       { path: PC_PATH, scene: 'calm', holdId: 'clouds', depth: 0.42, visible: false },
     );
 
-    machine.dispatch({
-      type: 'ui/entityDeleted',
-      entityId: 'clouds',
-    });
+    machine.actions.deleteEntity('clouds');
     const delEntry = changes.at(-1)?.entry;
     assert.deepEqual(
       buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, delEntry!),
       { path: PC_PATH, scene: 'calm', holdId: 'clouds', delete: true },
     );
 
-    machine.dispatch({
-      type: 'ui/inspectorControlChanged',
+    machine.actions.changeInspectorControl({
       targetId: null,
       controlId: 'style.paper',
       value: 0.45,
@@ -536,30 +521,28 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
         sessionRedos += 1;
       },
     });
-    routedMachine.dispatch({
-      type: 'stage/holdTransformRouteSynced',
+    routedMachine.contexts.stage.in.holdTransformRouteSynced({
       route: { projectId: PROJECT_ID, path: PC_PATH },
     });
-    routedMachine.dispatch({
-      type: 'stage/sessionSynced',
+    routedMachine.contexts.stage.in.sessionSynced({
       canUndo: true,
       canRedo: true,
       cursor: 1,
       history: [{ id: 'c1', label: 'Move clouds', by: 'user' }],
       sources: [],
     });
-    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: false, canRedo: false });
-    routedMachine.dispatch({ type: 'ui/historyUndone' });
-    routedMachine.dispatch({ type: 'ui/historyRedone' });
+    routedMachine.contexts.stage.in.historySynced({ canUndo: false, canRedo: false });
+    routedMachine.actions.undo();
+    routedMachine.actions.redo();
     assert.equal(sessionUndos, 1);
     assert.equal(sessionRedos, 1);
     assert.equal(hostUndos, 0, 'clean session-backed .pc undo must call sessionUndo');
     assert.equal(hostRedos, 0, 'clean session-backed .pc redo must call sessionRedo');
 
     // When a transient host preview (Roll/Sweep) is active on a session doc, Cmd+Z unwinds it first.
-    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
-    routedMachine.dispatch({ type: 'ui/historyUndone' });
-    routedMachine.dispatch({ type: 'ui/historyRedone' });
+    routedMachine.contexts.stage.in.historySynced({ canUndo: true, canRedo: true });
+    routedMachine.actions.undo();
+    routedMachine.actions.redo();
     assert.equal(hostUndos, 1, 'transient Roll/Sweep preview undo is reachable');
     assert.equal(hostRedos, 1, 'transient Roll/Sweep preview redo is reachable');
 
@@ -568,9 +551,9 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       autoStartHostEffects: false,
       getStageHost: () => host,
     });
-    offlineMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
-    offlineMachine.dispatch({ type: 'ui/historyUndone' });
-    offlineMachine.dispatch({ type: 'ui/historyRedone' });
+    offlineMachine.contexts.stage.in.historySynced({ canUndo: true, canRedo: true });
+    offlineMachine.actions.undo();
+    offlineMachine.actions.redo();
     assert.equal(hostUndos, 2);
     assert.equal(hostRedos, 2);
   });

@@ -53,7 +53,6 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
   in stagingUpdated(staging: StagingSet)
   in stagingPreviewChanged(previewingId: string?)
   in stagingCleared
-  in pcTreeUpdated(tree: PcLayerTree?)
   in previewRevisionBumped
   in presenceSyncScheduled(forcePreview: bool, delayMs: u64)
   in presenceSyncFlushed(forcePreview: bool)
@@ -87,19 +86,14 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
   in pendingArtboardSettled(id: string)
   in pendingArtboardRemoved(id: string)
   in filmstripCaptureStarted
-  in filmstripCaptured(frames: SessionFilmstripFrame[])
   in filmstripCleared
-  in doodleStrokeUpserted(stroke: DoodleStroke)
-  in doodleCleared(docPath: string?)
   in doodleModeChanged(mode: "off" | "stroke" | "arrow")
   in doodleColorChanged(color: string)
   in doodlesDimmedToggled(dimmed: bool?)
   in turnFinishedDimDoodles
   in synthesisProgressReceived(progress: SessionSynthesisProgress)
   in synthesisProgressCleared
-  in workspaceCommitted
   in roomThreadsReadCursorsSynced(threads: RoomThread[])
-  in readCursorsUpdated(threadId: string, cursors: Map<string, string>)
   in recentEditRecorded(entry: StudioRecentEdit)
 
   machine streams {
@@ -108,6 +102,7 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       staging: StagingSet? = null
       pcTree: PcLayerTree? = null
       previewRevision: u64 = 0
+      pendingArtboards: SessionPendingArtboard[] = []
       recentEdits: StudioRecentEdit[] = []
     }
 
@@ -115,8 +110,11 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     on stagingUpdated
     on stagingPreviewChanged
     on stagingCleared
-    on pcTreeUpdated
     on previewRevisionBumped
+    on swarmFinished
+    on pendingArtboardUpserted
+    on pendingArtboardSettled
+    on pendingArtboardRemoved
     on recentEditRecorded
 
     states initial inactive {
@@ -204,7 +202,6 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       mutedSteeringPeers: string[] = []
       liveAgentSteps: SessionAgentStepItem[] = []
       activeSwarm: SessionSwarmState? = null
-      pendingArtboards: SessionPendingArtboard[] = []
       doodleStrokes: DoodleStroke[] = []
       doodleMode: "off" | "stroke" | "arrow" = "off"
       doodleColor: string = "#6ee7b7"
@@ -236,21 +233,13 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     on swarmStarted
     on swarmWorkerUpdated
     on swarmFinished
-    on pendingArtboardUpserted
-    on pendingArtboardSettled
-    on pendingArtboardRemoved
-    on pcTreeUpdated
-    on doodleStrokeUpserted
-    on doodleCleared
     on doodleModeChanged
     on doodleColorChanged set { doodleColor: ev.color }
     on doodlesDimmedToggled
     on turnFinishedDimDoodles
     on synthesisProgressReceived set { synthesisProgress: ev.progress }
     on synthesisProgressCleared set { synthesisProgress: null }
-    on workspaceCommitted
     on roomThreadsReadCursorsSynced
-    on readCursorsUpdated
 
     states initial disconnected {
       disconnected {
@@ -310,7 +299,6 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     states initial idle {
       idle {
         on filmstripCaptureStarted -> capturing
-        on filmstripCaptured set { frames: ev.frames }
         on filmstripCleared set { frames: [] }
       }
 
@@ -319,7 +307,6 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
         on filmstripCaptureStarted -> capturing
         on captureFilmstrip.ok -> idle set { frames: ev.frames }
         on captureFilmstrip.fail -> idle
-        on filmstripCaptured -> idle set { frames: ev.frames }
         on filmstripCleared -> idle set { frames: [] }
       }
     }

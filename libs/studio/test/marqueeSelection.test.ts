@@ -17,6 +17,7 @@ import {
   planMultiSelectionMove,
 } from '../src/domains/selection/groupMove.ts';
 import { createStudioCommandRegistry } from '../src/commands/registry.ts';
+import type { DotworkSessionClient } from '../src/session/client.ts';
 import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 
 function makeRect(nodeId: string, box: Box, sourceId = nodeId): NodeRect {
@@ -97,14 +98,25 @@ function buildSampleTreeAndRects(): {
   return { pcTree, nodeRects };
 }
 
-function createWorkspaceRuntime() {
+async function createWorkspaceRuntime() {
   const { pcTree, nodeRects } = buildSampleTreeAndRects();
+  const sessionClient = {
+    onLiveSignal: () => () => {},
+    pcTreeLiveView: () => ({
+      read: async () => ({ cursor: '1', value: pcTree }),
+    }),
+    getSnapshot: async () => ({ rev: 1, history: [], cursor: 0, canUndo: false, canRedo: false, sources: [] }),
+    getPcInterface: async () => null,
+    listPcFiles: async () => ({ entries: [], index: null }),
+  } as unknown as DotworkSessionClient;
   const m = createStudioRuntime({
-    autoStartHostEffects: false,
+    sessionClient,
+    autoStartHostEffects: true,
+    standardsEndpoint: null,
     seed: { projects: [], openProjectId: 'test-proj' },
   });
-  m.dispatch({ type: 'session/pcTreeUpdated', tree: pcTree });
-  m.dispatch({ type: 'stage/nodeRectsCaptured', nodeRects });
+  await new Promise((r) => setImmediate(r));
+  m.contexts.stage.in.nodeRectsCaptured({ nodeRects });
   return m;
 }
 
@@ -201,12 +213,11 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     assert.deepEqual(hits, ['boat', 'moon']);
   });
 
-  it('reduces marqueeStarted/Updated/Committed/Cancelled purely in StudioMachineGroup with zero-churn updates', () => {
-    const m = createWorkspaceRuntime();
+  it('reduces marqueeStarted/Updated/Committed/Cancelled purely in StudioMachineGroup with zero-churn updates', async () => {
+    const m = await createWorkspaceRuntime();
 
     // 1. Start marquee dragging across both buttons inside `actions`
-    m.dispatch({
-      type: 'ui/marqueeStarted',
+    m.actions.startMarquee({
       start: { x: 106, y: 252 },
       current: { x: 340, y: 286 },
       additive: false,
@@ -218,8 +229,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
 
     // 2. Identical marqueeUpdated produces zero state churn (identical selection reference)
     const beforeSame = m.getState().selection;
-    m.dispatch({
-      type: 'ui/marqueeUpdated',
+    m.actions.updateMarquee({
       start: { x: 106, y: 252 },
       current: { x: 342, y: 286 },
       additive: false,
@@ -228,8 +238,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     assert.equal(m.getState().selection, beforeSame);
 
     // 3. Commit clears marqueeOrigin while preserving selected buttons
-    m.dispatch({
-      type: 'ui/marqueeCommitted',
+    m.actions.commitMarquee({
       start: { x: 106, y: 252 },
       current: { x: 340, y: 286 },
       additive: false,
@@ -239,8 +248,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn']);
 
     // 4. Additive Shift-marquee over header children, live-shrink, then Escape cancel restores buttons
-    m.dispatch({
-      type: 'ui/marqueeStarted',
+    m.actions.startMarquee({
       start: { x: 106, y: 106 },
       current: { x: 300, y: 165 },
       additive: true,
@@ -248,8 +256,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     });
     assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn', 'eyebrow', 'heading']);
 
-    m.dispatch({
-      type: 'ui/marqueeUpdated',
+    m.actions.updateMarquee({
       start: { x: 106, y: 106 },
       current: { x: 160, y: 120 },
       additive: true,
@@ -257,30 +264,30 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     });
     assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn', 'eyebrow']);
 
-    m.dispatch({ type: 'ui/marqueeCancelled' });
+    m.actions.cancelMarquee();
     assert.equal(m.getState().selection.marqueeOrigin, null);
     assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn']);
     m.dispose();
   });
 
-  it('reduces ui/selectAllRequested through StudioMachineGroup with progressive hierarchy step-up', () => {
-    const m = createWorkspaceRuntime();
+  it('reduces selectAll through StudioMachineGroup with progressive hierarchy step-up', async () => {
+    const m = await createWorkspaceRuntime();
 
     // 1. Nothing selected -> selects all top-level artboards
-    m.dispatch({ type: 'ui/selectAllRequested' });
+    m.actions.selectAll();
     assert.deepEqual(m.getState().selection.entityIds, ['card-root', 'site-root']);
 
     // 2. Select nested button `primaryBtn`, then press Select All 3 times to step up hierarchy
-    m.dispatch({ type: 'ui/entitySelected', entityId: 'primaryBtn' });
+    m.actions.selectEntity('primaryBtn');
     assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn']);
 
-    m.dispatch({ type: 'ui/selectAllRequested' });
+    m.actions.selectAll();
     assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn']);
 
-    m.dispatch({ type: 'ui/selectAllRequested' });
+    m.actions.selectAll();
     assert.deepEqual(m.getState().selection.entityIds, ['header', 'actions', 'badge-inst']);
 
-    m.dispatch({ type: 'ui/selectAllRequested' });
+    m.actions.selectAll();
     assert.deepEqual(m.getState().selection.entityIds, ['card-root', 'site-root']);
 
     // 3. Flat-entity fallback skips hidden and backdrop entities
@@ -296,7 +303,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
       ['boat', 'moon'],
     );
 
-    // 4. Command registry routes Mod+A on canvas to ui/selectAllRequested and leaves typing untouched
+    // 4. Command registry routes Mod+A on canvas to studio.actions.selectAll() and leaves typing untouched
     const registry = createStudioCommandRegistry();
     const fakeCtrlA = {
       key: 'a',
@@ -307,17 +314,17 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
       altKey: false,
     } as unknown as KeyboardEvent;
 
+    m.actions.selectEntity('primaryBtn');
     const state = m.getState();
     const matched = registry.matchKeyEvent(fakeCtrlA, state, false);
     assert.equal(matched?.id, 'selection.select_all');
     assert.equal(registry.matchKeyEvent(fakeCtrlA, state, true), null);
 
-    const dispatched: Array<{ type: string }> = [];
     matched!.run({
       state,
-      dispatch: (ev) => dispatched.push(ev),
+      studio: m,
     });
-    assert.deepEqual(dispatched, [{ type: 'ui/selectAllRequested' }]);
+    assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn']);
     m.dispose();
   });
 
@@ -417,7 +424,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     }
   });
 
-  it('supports engine-owned StageGeometryChannel.hitTestBox and preserves engine NodeRef in store', () => {
+  it('supports engine-owned StageGeometryChannel.hitTestBox and preserves engine NodeRef in store', async () => {
     const channel = createStageGeometryChannel({
       targetId: 'custom/demo',
       space: 'world-px',
@@ -447,7 +454,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     );
 
     // Engine-owned resolvedHits preserve exact engine NodeRef (mountPath / componentRef) on single hit
-    const m = createWorkspaceRuntime();
+    const m = await createWorkspaceRuntime();
     const mountRef = {
       targetId: 'custom/demo',
       surfaceId: 'main' as const,
@@ -456,8 +463,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
       virtId: 'btnA',
       sourceId: 'btnA',
     };
-    m.dispatch({
-      type: 'ui/marqueeCommitted',
+    m.actions.commitMarquee({
       start: { x: 60, y: 110 },
       current: { x: 140, y: 160 },
       additive: false,

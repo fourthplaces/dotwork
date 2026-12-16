@@ -18,7 +18,7 @@ import {
   type LeftPcSearchSymbol,
   type LeftSidebarSection,
 } from '@dotwork/ui';
-import { useDotwork, useSend } from '../app/hooks.ts';
+import { useDotwork, useStudio } from '../app/hooks.ts';
 import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import {
   selectActiveComponentScope,
@@ -77,7 +77,7 @@ type LeftPanelProps = {
  * `pcTree`, `entities`, `stage.rects`, or `runtimeLayers` slices and skips `splitPcLayerTree`.
  */
 export function LeftPanel(props: LeftPanelProps = {}) {
-  const send = useSend();
+  const studio = useStudio();
   const hasProject = useDotwork((s) => Boolean(selectActiveProject(s)));
   const open = useDotwork((s) => s.workspace.leftPanelOpen);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
@@ -87,7 +87,7 @@ export function LeftPanel(props: LeftPanelProps = {}) {
   if (!open) {
     const backHome =
       props.onBackHome ??
-      (props.hideHome ? undefined : () => send({ type: 'ui/homePressed' }));
+      (props.hideHome ? undefined : () => studio.actions.goHome());
     return (
       <div className="dw-panel-reveal dw-panel-reveal--left">
         {backHome ? (
@@ -97,7 +97,7 @@ export function LeftPanel(props: LeftPanelProps = {}) {
         ) : null}
         <IconButton
           title="Show layers (⌘[)"
-          onClick={() => send({ type: 'ui/panelToggled', side: 'left' })}
+          onClick={() => studio.contexts.studioShell.in.panelToggled({ side: 'left' })}
         >
           <IconPanelLeft />
         </IconButton>
@@ -109,7 +109,7 @@ export function LeftPanel(props: LeftPanelProps = {}) {
 }
 
 function LeftPanelOpen(props: LeftPanelProps) {
-  const send = useSend();
+  const studio = useStudio();
   const project = useDotwork(selectActiveProject);
   const activeCompScope = useDotwork(selectActiveComponentScope);
   const open = true;
@@ -186,11 +186,13 @@ function LeftPanelOpen(props: LeftPanelProps) {
         onSelect: (item) => {
           const hit = entries.find((e) => `${e.file}::${e.name}` === item.id);
           if (!hit) return;
-          send({ type: 'ui/styleMixinSelected', mixin: { file: hit.file, name: hit.name } });
+          studio.contexts.stage.in.styleMixinSelected({
+            mixin: { file: hit.file, name: hit.name, activeVariant: null },
+          });
         },
       },
     ];
-  }, [pcInterface?.styleMixins, storePcProjectIndex?.styleLibraries, selectedStyleMixin, send]);
+  }, [pcInterface?.styleMixins, storePcProjectIndex?.styleLibraries, selectedStyleMixin, studio]);
 
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
@@ -311,7 +313,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
 
   const backHome =
     props.onBackHome ??
-    (props.hideHome ? undefined : () => send({ type: 'ui/homePressed' }));
+    (props.hideHome ? undefined : () => studio.actions.goHome());
 
   const activeTargetId = project.targetId ?? pcTree?.target ?? null;
   const activeCaps = activeTargetId
@@ -346,7 +348,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
           : null,
     });
     if (!plan) {
-      send({ type: 'ui/pcComponentInserted', componentName });
+      studio.actions.insertPcComponent(componentName);
       return;
     }
     mutate(plan.ops, `Insert ${componentName}`, { select: plan.select });
@@ -354,18 +356,18 @@ function LeftPanelOpen(props: LeftPanelProps) {
   const layerActions: LeftLayerTreeActions = {
     availableComponents,
     activeSceneIndex,
-    onSelectSceneIndex: (sceneIndex) => send({ type: 'ui/sceneTapped', sceneIndex }),
+    onSelectSceneIndex: (sceneIndex) => studio.actions.tapScene(sceneIndex),
     onPreviewCanvas: (sceneIndex) => {
-      send({ type: 'ui/sceneTapped', sceneIndex });
-      send({ type: 'ui/previewToggled', active: true });
+      studio.actions.tapScene(sceneIndex);
+      studio.actions.togglePreview(true);
     },
     onCenterInCanvas: (nodeId) => {
       const runtimeId = findRuntimeIdForPcNode(pcTree, nodeId) ?? nodeId;
       const box = stageRects[runtimeId] ?? stageRects[nodeId];
       if (box) {
-        send({ type: 'ui/canvasCenterBox', box, fitZoom: false });
+        studio.actions.centerBox(box, false);
       } else {
-        send({ type: 'canvas/targetFocused', targetId: runtimeId, select: true });
+        studio.actions.focusTarget({ targetId: runtimeId, select: true });
       }
     },
     onGoToMainComponent: (componentSourceId, componentName, componentFile) => {
@@ -380,7 +382,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
         entityRows: entities,
         project,
         stageRects,
-        send,
+        studio,
         onSelectPcPage: props.onSelectPcPage,
         fallbackSelectEntity: true,
       });
@@ -475,7 +477,9 @@ function LeftPanelOpen(props: LeftPanelProps) {
     <LeftEntitiesPanel
       open={open}
       width={width}
-      onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'left', width: nextWidth })}
+      onResize={(nextWidth) =>
+        studio.contexts.studioShell.in.panelResized({ side: 'left', width: nextWidth })
+      }
       projectTitle={project.title}
       focusedEntityName={focused?.name ?? null}
       entities={entities}
@@ -487,7 +491,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
         activeCompScope?.componentName ??
         null
       }
-      onExitComponentIsolation={() => send({ type: 'ui/scopePopped' })}
+      onExitComponentIsolation={() => studio.contexts.selection.in.scopePopped()}
       revealedLayerId={revealedLayerId}
       previewProvider={props.previewProvider}
       previewRevision={effectivePreviewRevision}
@@ -504,7 +508,11 @@ function LeftPanelOpen(props: LeftPanelProps) {
       pcSearchSymbols={effectivePcSearchSymbols}
       sections={styleSections.length > 0 ? styleSections : undefined}
       onSelectPcPage={props.onSelectPcPage}
-      onSelectStyleMixin={(mixin) => send({ type: 'ui/styleMixinSelected', mixin })}
+      onSelectStyleMixin={(mixin) =>
+        studio.contexts.stage.in.styleMixinSelected({
+          mixin: mixin ? { file: mixin.file, name: mixin.name, activeVariant: null } : null,
+        })
+      }
       onCreatePcPage={props.onCreatePcPage}
       onPreviewRenamePcPage={
         props.onPcRefactor
@@ -557,20 +565,20 @@ function LeftPanelOpen(props: LeftPanelProps) {
       }
       canvases={canvases}
       activeCanvasId={activeCanvasId}
-      onAddCanvas={() => send({ type: 'ui/canvasAdded' })}
-      onDuplicateCanvas={(canvasId) => send({ type: 'ui/canvasDuplicated', canvasId })}
-      onSelectCanvas={(canvasId) => send({ type: 'ui/canvasSelected', canvasId })}
-      onRemoveCanvas={(canvasId) => send({ type: 'ui/canvasRemoved', canvasId })}
+      onAddCanvas={() => studio.actions.addCanvas()}
+      onDuplicateCanvas={(canvasId) => studio.actions.duplicateCanvas(canvasId)}
+      onSelectCanvas={(canvasId) => studio.actions.selectCanvas(canvasId)}
+      onRemoveCanvas={(canvasId) => studio.actions.removeCanvas(canvasId)}
       onToggleCanvasLayer={(canvasId, layerId) =>
-        send({ type: 'ui/canvasLayerToggled', canvasId, layerId })
+        studio.actions.toggleCanvasLayer(canvasId, layerId)
       }
       onActivateCanvasLayer={(canvasId, layerId) =>
-        send({ type: 'ui/canvasLayerActivated', canvasId, layerId })
+        studio.actions.activateCanvasLayer(canvasId, layerId)
       }
-      onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'left' })}
+      onToggleOpen={() => studio.contexts.studioShell.in.panelToggled({ side: 'left' })}
       onOpenQuickFind={props.onOpenQuickFind}
       onBackHome={backHome}
-      onExitFocus={() => send({ type: 'ui/entityFocusExited' })}
+      onExitFocus={() => studio.contexts.selection.in.entityFocusExited()}
       onSelectEntity={(entityId, opts) => {
         const mode = opts?.additive ? 'toggle' : 'replace';
         const parsedMountChild = parseMountedChildLayerId(entityId);
@@ -582,9 +590,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
           // Select the exact scoped row (`<mount>::scene:N:hold:her`), not the bare runtime id,
           // so repeated runtime ids across scenes/mounts never alias. The engine still gets
           // `runtimeId`/`mountPath` via the ref.
-          send({
-            type: 'ui/entitySelected',
-            entityId,
+          studio.actions.selectEntity(entityId, {
             ref: {
               targetId: matchedArt?.targetId ?? 'unknown',
               surfaceId: 'main',
@@ -597,13 +603,15 @@ function LeftPanelOpen(props: LeftPanelProps) {
           });
           return;
         }
-        send({ type: 'ui/entitySelected', entityId, mode });
+        studio.actions.selectEntity(entityId, { mode });
       }}
-      onDeselectEntity={() => send({ type: 'ui/entitySelected', entityId: null })}
-      onHoverEntity={(entityId) => send({ type: 'ui/entityHovered', entityId })}
-      onToggleFocus={(entityId) => send({ type: 'ui/entityFocusToggled', entityId })}
-      onToggleVisibility={(entityId) => send({ type: 'ui/entityVisibilityToggled', entityId })}
-      onDeleteEntity={(entityId) => send({ type: 'ui/entityDeleted', entityId })}
+      onDeselectEntity={() => studio.actions.selectEntity(null)}
+      onHoverEntity={(entityId) => studio.contexts.selection.in.entityHovered({ entityId })}
+      onToggleFocus={(entityId) =>
+        studio.contexts.selection.in.entityFocusToggled({ entityId, preserveSelection: false })
+      }
+      onToggleVisibility={(entityId) => studio.actions.toggleEntityVisibility(entityId)}
+      onDeleteEntity={(entityId) => studio.actions.deleteEntity(entityId)}
     />
   );
 }

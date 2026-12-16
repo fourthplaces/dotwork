@@ -12,11 +12,11 @@ import type {
   SignalBus,
   StageHost,
 } from '@dotwork/stage-protocol';
-import type { DotworkEvent } from '../app/events.ts';
 import { registerEnginePluginMeta } from '../app/inspector.ts';
 import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
+import type { StudioRuntime } from '../studio/studioRuntime.ts';
 import { formatAgentStepBadge } from './agentUi.ts';
 import type { DotworkSessionClient } from './client.ts';
 import {
@@ -53,7 +53,7 @@ import {
 export interface StudioSessionWsDeps {
   sessionClient: DotworkSessionClient;
   getState: () => DotworkState;
-  dispatch: (event: DotworkEvent) => void;
+  studio: StudioRuntime;
   getProject: () => ProjectSummary;
   getHost: () => StageHost | null;
   setHost: (host: StageHost) => void;
@@ -243,8 +243,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   };
 
   const restoreBaseline = () => {
-    deps.dispatch({
-      type: 'stage/variationPreviewRequested',
+    deps.studio.actions.requestVariationPreview({
       projectId: deps.getProject().id,
       patch: null,
       apply: false,
@@ -613,7 +612,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         if (p.kind === 'agent' && p.activity?.status === 'idle') return false;
         return true;
       });
-      deps.dispatch({ type: 'session/collaboratorsUpdated', collaborators: others });
+      deps.studio.contexts.session.in.collaboratorsUpdated({ collaborators: others });
       deps.onPresenceChange?.(others);
     },
     onEvent: (ev) => {
@@ -628,8 +627,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           typeof payload.fraction === 'number' && Number.isFinite(payload.fraction)
             ? payload.fraction
             : null;
-        deps.dispatch({
-          type: 'stage/synthesisProgress',
+        deps.studio.contexts.stage.in.synthesisProgress({
           label,
           detail,
           value: frac,
@@ -639,8 +637,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       }
 
       if (ev.eventType === 'style_synthesized') {
-        deps.dispatch({
-          type: 'stage/synthesisProgress',
+        deps.studio.contexts.stage.in.synthesisProgress({
           label: '',
           detail: '',
           value: null,
@@ -758,7 +755,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                             plugin: reloadedPlugin,
                             host: nextHost,
                             state: deps.getState(),
-                            dispatch: deps.dispatch,
+                            studio: deps.studio,
                             syncHoldTransformRoute: true,
                           });
                         }
@@ -769,11 +766,11 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               } else if (savedSnap !== undefined) {
                 deps.getPendingEngineSnapshotMap().set(reloadedPlugin.targetId, savedSnap);
               }
-              deps.dispatch({ type: 'session/previewRevisionBumped' });
+              deps.studio.actions.bumpPreviewRevision();
             })
             .catch(() => {});
         } else if (payload.schemaUpdated === true) {
-          deps.dispatch({ type: 'session/previewRevisionBumped' });
+          deps.studio.actions.bumpPreviewRevision();
         }
         return;
       }
@@ -795,7 +792,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             if (changedPath) {
               deps.compiledOutputCache.delete(changedPath);
             }
-            deps.dispatch({ type: 'session/previewRevisionBumped' });
+            deps.studio.actions.bumpPreviewRevision();
           }
           const liveOverlay = deps.getLiveCssOverlay();
           if (liveOverlay && Array.isArray(payload.liveEnvelopes)) {
@@ -809,8 +806,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         }
 
         if (Array.isArray(payload.diagnostics)) {
-          deps.dispatch({
-            type: 'stage/pcDiagnosticsSynced',
+          deps.studio.contexts.stage.in.pcDiagnosticsSynced({
             diagnostics: payload.diagnostics as PcDiagnosticItem[],
           });
         }
@@ -820,7 +816,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           } else {
             deps.compiledOutputCache.clear();
           }
-          deps.dispatch({ type: 'session/previewRevisionBumped' });
+          deps.studio.actions.bumpPreviewRevision();
           // Note: `stageSessionSyncEngine` owns deduplicated `getPcInterface` fetches on
           // `session/pcTreeUpdated` — avoid issuing a duplicate HTTP GET here.
         }
@@ -835,8 +831,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         if (host && isDomSurface) {
           const mountCmd = selectMountedArtifactsCommand(payload);
           if (mountCmd) {
-            deps.dispatch({
-              type: 'stage/mountedArtifactsSynced',
+            deps.studio.contexts.stage.in.mountedArtifactsSynced({
               artifacts: mountCmd.artifacts,
               merge: true,
             });
@@ -879,7 +874,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                     plugin: activePlugin,
                     host,
                     state: deps.getState(),
-                    dispatch: deps.dispatch,
+                    studio: deps.studio,
                   });
                 }
               })
@@ -909,7 +904,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                 plugin: activePlugin,
                 host: deps.getHost() === host ? host : null,
                 state: st,
-                dispatch: deps.dispatch,
+                studio: deps.studio,
               });
             })
             .catch(() => {});
@@ -930,8 +925,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         const threadId = typeof payload.threadId === 'string' ? payload.threadId : null;
         const text = typeof payload.text === 'string' ? payload.text : '';
         if (turnId && text) {
-          deps.dispatch({
-            type: 'notes/chatDeltaReceived',
+          deps.studio.actions.receiveChatDelta({
             turnId,
             threadId,
             text,
@@ -945,7 +939,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         const runId = typeof payload.runId === 'string' ? payload.runId : '';
         const mode = typeof payload.mode === 'string' ? payload.mode : 'divide_and_conquer';
         if (runId) {
-          deps.dispatch({ type: 'session/swarmStarted', runId, mode });
+          deps.studio.contexts.session.in.swarmStarted({ runId, mode });
         }
         return;
       }
@@ -964,29 +958,31 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             ? [rawFrame[0] as number, rawFrame[1] as number, rawFrame[2] as number, rawFrame[3] as number]
             : null;
         if (runId && workerId) {
-          deps.dispatch({
-            type: 'session/swarmWorkerUpdated',
-            runId,
-            worker: { workerId, name, model, status: 'running' },
-          });
-          if (frame) {
-            deps.dispatch({
-              type: 'session/pendingArtboardUpserted',
-              artboard: {
-                id: `${runId}:${workerId}`,
-                name,
-                file,
-                frame,
-                agentName: name,
-                model,
-                label: model ? `Generating with ${model}…` : 'Generating…',
-                runId,
-                workerId,
-                phase: 'loading',
-                startedAtMs: Date.now(),
-              },
+          deps.studio.group.batch(() => {
+            deps.studio.contexts.session.in.swarmWorkerUpdated({
+              runId,
+              worker: { workerId, name, model, status: 'running' },
             });
-          }
+            if (frame) {
+              const id = `${runId}:${workerId}`;
+              deps.studio.contexts.session.in.pendingArtboardUpserted({
+                id,
+                artboard: {
+                  id,
+                  name,
+                  file,
+                  frame,
+                  agentName: name,
+                  model,
+                  label: model ? `Generating with ${model}…` : 'Generating…',
+                  runId,
+                  workerId,
+                  phase: 'loading',
+                  startedAtMs: Date.now(),
+                },
+              });
+            }
+          });
         }
         return;
       }
@@ -999,18 +995,19 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         const elapsedMs = typeof payload.elapsedMs === 'number' ? payload.elapsedMs : undefined;
         if (runId && (workerId || name)) {
           const slotId = `${runId}:${workerId || name}`;
-          deps.dispatch({
-            type: 'session/swarmWorkerUpdated',
-            runId,
-            worker: {
-              workerId: workerId || name,
-              name,
-              model,
-              status: 'committed',
-              elapsedMs,
-            },
+          deps.studio.group.batch(() => {
+            deps.studio.contexts.session.in.swarmWorkerUpdated({
+              runId,
+              worker: {
+                workerId: workerId || name,
+                name,
+                model,
+                status: 'committed',
+                elapsedMs,
+              },
+            });
+            deps.studio.contexts.session.in.pendingArtboardSettled({ id: slotId });
           });
-          deps.dispatch({ type: 'session/pendingArtboardSettled', id: slotId });
         }
         return;
       }
@@ -1020,12 +1017,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         const workerId = typeof payload.workerId === 'string' ? payload.workerId : '';
         const name = typeof payload.name === 'string' ? payload.name : workerId;
         if (runId && workerId) {
-          deps.dispatch({
-            type: 'session/swarmWorkerUpdated',
-            runId,
-            worker: { workerId, name, status: 'cancelled' },
+          deps.studio.group.batch(() => {
+            deps.studio.contexts.session.in.swarmWorkerUpdated({
+              runId,
+              worker: { workerId, name, status: 'cancelled' },
+            });
+            deps.studio.contexts.session.in.pendingArtboardRemoved({ id: `${runId}:${workerId}` });
           });
-          deps.dispatch({ type: 'session/pendingArtboardRemoved', id: `${runId}:${workerId}` });
         }
         return;
       }
@@ -1036,12 +1034,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         const name = typeof payload.name === 'string' ? payload.name : workerId;
         const model = typeof payload.model === 'string' ? payload.model : null;
         if (runId && workerId) {
-          deps.dispatch({
-            type: 'session/swarmWorkerUpdated',
-            runId,
-            worker: { workerId, name, model, status: 'failed' },
+          deps.studio.group.batch(() => {
+            deps.studio.contexts.session.in.swarmWorkerUpdated({
+              runId,
+              worker: { workerId, name, model, status: 'failed' },
+            });
+            deps.studio.contexts.session.in.pendingArtboardRemoved({ id: `${runId}:${workerId}` });
           });
-          deps.dispatch({ type: 'session/pendingArtboardRemoved', id: `${runId}:${workerId}` });
         }
         return;
       }
@@ -1061,10 +1060,11 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             ? [rawFrame[0] as number, rawFrame[1] as number, rawFrame[2] as number, rawFrame[3] as number]
             : null;
         if ((id || name) && frame) {
-          deps.dispatch({
-            type: 'session/pendingArtboardUpserted',
+          const slotId = id || name;
+          deps.studio.contexts.session.in.pendingArtboardUpserted({
+            id: slotId,
             artboard: {
-              id: id || name,
+              id: slotId,
               name: name || id,
               file,
               frame,
@@ -1087,7 +1087,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               ? payload.name
               : '';
         if (id) {
-          deps.dispatch({ type: 'session/pendingArtboardSettled', id });
+          deps.studio.contexts.session.in.pendingArtboardSettled({ id });
         }
         return;
       }
@@ -1095,7 +1095,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       if (ev.eventType === 'shotgun_completed') {
         const runId = typeof payload.runId === 'string' ? payload.runId : '';
         if (runId) {
-          deps.dispatch({ type: 'session/swarmFinished', runId });
+          deps.studio.contexts.session.in.swarmFinished({ runId });
         }
         return;
       }
@@ -1112,7 +1112,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           ok,
           result: payload.result,
         });
-        deps.dispatch({ type: 'session/agentStepReceived', step: badge });
+        deps.studio.contexts.session.in.agentStepReceived({ step: badge });
         return;
       }
 
@@ -1140,8 +1140,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       const wsCallId = `ws:${cmd}:${String(ev.seq ?? '')}`;
       if (cmd === 'params.set') {
         const values = (p.values ?? p) as Record<string, unknown>;
-        deps.dispatch({
-          type: 'stage/wsCommandPatchProposed',
+        deps.studio.actions.proposeWsCommandPatch({
           callId: wsCallId,
           projectId,
           proposal: { setParams: values },
@@ -1149,24 +1148,21 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         });
       } else if (cmd === 'roles.set') {
         const roles = (p.roles ?? p) as Record<string, string>;
-        deps.dispatch({
-          type: 'stage/wsCommandPatchProposed',
+        deps.studio.actions.proposeWsCommandPatch({
           callId: wsCallId,
           projectId,
           proposal: { setRoles: roles },
           draggingControls,
         });
       } else if (cmd === 'trigger.select' && typeof p.trigger === 'string') {
-        deps.dispatch({
-          type: 'stage/wsCommandPatchProposed',
+        deps.studio.actions.proposeWsCommandPatch({
           callId: wsCallId,
           projectId,
           proposal: { setScene: p.trigger },
           draggingControls,
         });
       } else if (cmd === 'cue.fire' && typeof p.id === 'string') {
-        deps.dispatch({
-          type: 'stage/wsCommandPatchProposed',
+        deps.studio.actions.proposeWsCommandPatch({
           callId: wsCallId,
           projectId,
           proposal: { fireCue: p.id },
@@ -1180,8 +1176,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         if (focusPath && focusPath !== deps.getState().session.activePcPath && deps.selectPcPage) {
           deps.selectPcPage(focusPath, p.targetId, undefined, { preserveFollow: true });
         } else {
-          deps.dispatch({
-            type: 'canvas/targetFocused',
+          deps.studio.actions.focusTarget({
             targetId: p.targetId,
             select: true,
           });
@@ -1197,8 +1192,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           id: v.id || `var-${idx + 1}`,
         }));
         restoreBaseline();
-        deps.dispatch({
-          type: 'session/stagingUpdated',
+        deps.studio.contexts.session.in.stagingUpdated({
           staging: { proposals: normalized, previewingId: null },
         });
       } else if (cmd === 'variations.preview') {
@@ -1209,22 +1203,20 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         } else {
           const target = cur.proposals.find((item) => item.id === vid);
           if (target) {
-            deps.dispatch({
-              type: 'stage/variationPreviewRequested',
+            deps.studio.actions.requestVariationPreview({
               projectId,
               patch: target.patch,
               apply: false,
             });
           }
         }
-        deps.dispatch({ type: 'session/stagingPreviewChanged', previewingId: vid });
+        deps.studio.contexts.session.in.stagingPreviewChanged({ previewingId: vid });
       } else if (cmd === 'variations.apply') {
         const vid = typeof p.variationId === 'string' ? p.variationId : '';
         const cur = deps.getState().session.staging;
         const target = cur.proposals.find((item) => item.id === vid);
         if (target) {
-          deps.dispatch({
-            type: 'stage/variationPreviewRequested',
+          deps.studio.actions.requestVariationPreview({
             projectId,
             patch: target.patch,
             apply: true,
@@ -1232,10 +1224,10 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         } else {
           restoreBaseline();
         }
-        deps.dispatch({ type: 'session/stagingCleared' });
+        deps.studio.contexts.session.in.stagingCleared();
       } else if (cmd === 'variations.discard') {
         restoreBaseline();
-        deps.dispatch({ type: 'session/stagingCleared' });
+        deps.studio.contexts.session.in.stagingCleared();
       }
     },
   });

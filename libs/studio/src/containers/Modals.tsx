@@ -1,31 +1,28 @@
 import { DoodleOverlay, NewProjectModal, ShortcutsModal } from '@dotwork/ui';
-import { useDotwork, useSend } from '../app/hooks.ts';
+import { useDotwork, useStudio } from '../app/hooks.ts';
 import type { CommandRegistry } from '../commands/registry.ts';
 
 export function Modals(props: {
   commandRegistry?: CommandRegistry;
   isMacPlatform?: boolean;
 }) {
-  const send = useSend();
+  const studio = useStudio();
   const modals = useDotwork((s) => s.modals);
-  const openProjectId = useDotwork((s) => s.workspace.openProjectId);
   const fullState = useDotwork((s) => (s.modals.shortcuts ? s : null));
 
   return (
     <>
       {modals.doodle ? (
         <DoodleOverlay
-          onSave={(title, dataUrl) =>
-            send({ type: 'ui/doodleSaved', projectId: openProjectId, title, dataUrl })
-          }
-          onClose={() => send({ type: 'ui/modalClosed', modal: 'doodle' })}
+          onSave={(title, dataUrl) => studio.actions.saveDoodle({ title, dataUrl })}
+          onClose={() => studio.contexts.studioShell.in.modalClosed({ modal: 'doodle' })}
         />
       ) : null}
 
       {modals.newProject ? (
         <NewProjectModal
-          onSubmit={(title) => send({ type: 'ui/newProjectSubmitted', title })}
-          onClose={() => send({ type: 'ui/modalClosed', modal: 'newProject' })}
+          onSubmit={(title) => studio.actions.submitNewProject({ title })}
+          onClose={() => studio.contexts.studioShell.in.modalClosed({ modal: 'newProject' })}
         />
       ) : null}
 
@@ -37,7 +34,7 @@ export function Modals(props: {
               ? props.commandRegistry.list(fullState, props.isMacPlatform ?? true)
               : []
           }
-          onClose={() => send({ type: 'ui/modalClosed', modal: 'shortcuts' })}
+          onClose={() => studio.contexts.studioShell.in.modalClosed({ modal: 'shortcuts' })}
         />
       ) : null}
     </>

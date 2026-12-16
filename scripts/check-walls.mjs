@@ -747,16 +747,20 @@ for (const f of all) {
     }
   }
 
-  // Wall 2: zero dual state systems — ban immer, legacy @fourthplaces/machine, cow.ts / produceCow,
-  // legacy rootReducer, legacy createMachine(), legacy domains/*/reducer.ts, legacy domains/*/[Ee]ngine.ts,
-  // and `in command` escape hatches in `.machine` files across libs/ and designers/
+  // Wall 2: zero dual state systems & zero legacy event buses — ban immer, legacy @fourthplaces/machine,
+  // cow.ts / produceCow, legacy rootReducer, legacy createMachine(), legacy domains/*/reducer.ts,
+  // legacy domains/*/[Ee]ngine.ts, legacy events.ts / machineTypes.ts / DotworkEvent / DesktopEvent /
+  // ProjectDrawerEvent / useSend / useDesktopSend, and `in command` escape hatches in `.machine` files
   // (100% of FE state management lives in Tinkertank `.machine` contexts + pure Layer 1 kernels)
   if (
     f.rel === 'libs/studio/src/app/cow.ts' ||
     f.rel === 'libs/studio/src/app/reducer.ts' ||
-    /^libs\/studio\/src\/domains\/[^/]+\/(?:reducer|[a-zA-Z]*[Ee]ngine)\.ts$/.test(f.rel)
+    f.rel === 'libs/studio/src/app/events.ts' ||
+    f.rel === 'libs/studio/src/app/machineTypes.ts' ||
+    f.rel === 'designers/dotwork-desktop/src/machine/events.ts' ||
+    /^libs\/studio\/src\/domains\/[^/]+\/(?:reducer|events|[a-zA-Z]*[Ee]ngine)\.ts$/.test(f.rel)
   ) {
-    fail(2, f, 'legacy CoW/reducer/engine file is retired (zero dual systems: use .machine contexts & hostPort.ts)');
+    fail(2, f, 'legacy CoW/reducer/engine/events file is retired (zero dual systems & zero legacy event bus: call .machine `.in.*` / `.actions.*` directly)');
   }
   for (const imp of f.imports) {
     if (imp.spec === 'immer') {
@@ -765,17 +769,25 @@ for (const f of all) {
     if (imp.spec === '@fourthplaces/machine' || imp.spec.startsWith('@fourthplaces/machine/')) {
       fail(2, f, `imports legacy ${imp.spec} (zero dual systems: use .machine contexts instead)`);
     }
-    if (/(?:^|\/)(?:app\/cow|app\/reducer)(?:\.ts)?$/.test(imp.spec)) {
-      fail(2, f, `imports retired legacy store module ${imp.spec} (zero dual systems)`);
+    if (/(?:^|\/)(?:app\/cow|app\/reducer|app\/events|app\/machineTypes)(?:\.ts)?$/.test(imp.spec)) {
+      fail(2, f, `imports retired legacy store/event module ${imp.spec} (zero dual systems)`);
     }
   }
-  for (const [label, re] of [
-    ['produceCow', /\bproduceCow\b/],
-    ['rootReducer', /\brootReducer\b/],
-    ['legacy createMachine()', /\bcreateMachine\s*(?:<[^>]*>)?\s*\(/],
-  ]) {
-    if (re.test(f.code)) {
-      fail(2, f, `uses retired ${label} (zero dual systems: use .machine contexts & StudioMachineGroup)`);
+  if (!f.rel.endsWith('.gen.ts')) {
+    const codeNoComments = stripCommentsPreservingStrings(f.code);
+    for (const [label, re] of [
+      ['produceCow', /\bproduceCow\b/],
+      ['rootReducer', /\brootReducer\b/],
+      ['legacy createMachine()', /\bcreateMachine\s*(?:<[^>]*>)?\s*\(/],
+      ['legacy DotworkEvent', /\bDotworkEvent\b/],
+      ['legacy DesktopEvent', /\bDesktopEvent\b/],
+      ['legacy ProjectDrawerEvent', /\bProjectDrawerEvent\b/],
+      ['legacy useSend', /\buseSend\b/],
+      ['legacy useDesktopSend', /\buseDesktopSend\b/],
+    ]) {
+      if (re.test(codeNoComments)) {
+        fail(2, f, `uses retired ${label} (zero dual systems & zero legacy event bus: use .machine contexts directly)`);
+      }
     }
   }
   // Wall 7b: ALL `.machine` pure handlers (`*.pure.ts`) & `kernels.ts` across Studio & Desktop must remain 100% pure
@@ -981,7 +993,7 @@ for (const f of all) {
     // Wall 8: Retired (legacy domains/*/reducer.ts banned by Wall 2; `.machine` contexts own all domain state).
 
     // Wall 9: stateless containers ONLY use machine hooks; no effects, no fetch, no engines
-    if (!isContainer && !isHooks && /\b(useSelector|useDispatch|useDotwork|useSend)\b/.test(f.code)) {
+    if (!isContainer && !isHooks && /\b(useSelector|useDispatch|useDotwork|useStudio|useSend)\b/.test(f.code)) {
       fail(9, f, 'uses machine React hooks outside containers/');
     }
     if (isContainer) {
@@ -1040,37 +1052,9 @@ for (const f of all) {
   }
 }
 
-// Wall 11 (Unplug loop.md Rule 3): every event declared in domains/*/events.ts has a dispatcher AND a reader
-const dotworkAll = all.filter(
-  (f) => f.pkgRoot === 'libs/studio' || f.pkgRoot === 'designers/dotwork-web/app',
-);
-const dotworkSrc = dotworkAll.filter((f) => isSrc(f));
-const eventFiles = dotworkSrc.filter((f) => /domains\/[^/]+\/events\.ts$/.test(f.rel));
-const dispatchSources = dotworkAll.filter(
-  (f) =>
-    !/domains\/[^/]+\/events\.ts$/.test(f.rel) &&
-    !f.rel.endsWith('/src/app/events.ts'),
-);
-const eventReaders = dotworkSrc.filter(
-  (f) =>
-    f.rel === 'libs/studio/src/studio/studioRuntime.ts' ||
-    f.rel === 'libs/studio/src/domains/stage/stageHostBridge.ts',
-);
-
-for (const ef of eventFiles) {
-  const types = [...new Set([...ef.code.matchAll(/\btype:\s*'([a-z]+\/[A-Za-z]+)'/g)].map((m) => m[1]))];
-  for (const t of types) {
-    const quoted = `'${t}'`;
-    const dispatched = dispatchSources.some((f) =>
-      f.code.split('\n').some((line) => /\btype:/.test(line) && line.includes(quoted)),
-    );
-    const read = eventReaders.some((f) =>
-      new RegExp(`(case|===|==)\\s*${quoted.replace('/', '\\/')}`).test(f.code),
-    );
-    if (!dispatched) fail(11, ef, `event ${t} is declared but never dispatched anywhere in studio`);
-    if (!read) fail(11, ef, `event ${t} is declared but never read by StudioRuntime or stageHostBridge`);
-  }
-}
+// Wall 11: Retired — legacy `domains/*/events.ts`, `app/events.ts`, and `DotworkEvent` are banned
+// by Wall 2. Dead-wire enforcement is handled directly by Tinkertank Static Rule 3b + Wall 2c across
+// all `.machine` contexts (`pub fact` emissions + `in` handlers/callers).
 
 // Wall 2b & 2c: Zero `in command` pass-through escape hatches AND zero dead `pub fact` / `in` wires in `.machine` files
 const nonGenTsCorpus = all

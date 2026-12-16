@@ -36,7 +36,6 @@ import {
   selectVisiblePins,
 } from '../src/app/selectors.ts';
 import { initialState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
 import type { ProjectSummary } from '../src/domains/workspace/state.ts';
 
 registerInspectorAdapter('dotwork/brushwork', particleInspectorAdapter, { isDefault: true });
@@ -151,19 +150,24 @@ function makeStudioMachine() {
     ids: () => `p-${++seq}`,
     nowIso: () => `2026-12-11T10:00:${String(seq).padStart(2, '0')}.000Z`,
   });
-  const send = (ev: DotworkEvent) => machine.dispatch(ev);
-  send({ type: 'ui/appOpened', projectId: PROJECT.id, projects: [PROJECT] });
-  send({ type: 'ui/canvasResized', size: { width: 1000, height: 600 } });
-  send({ type: 'catalog/bookLoaded', projectId: PROJECT.id, book: BOOK, sceneIndex: 0 });
-  send({
-    type: 'stage/loaded',
+  machine.actions.appOpened({ projectId: PROJECT.id, projects: [PROJECT] });
+  machine.actions.resizeCanvas({ size: { width: 1000, height: 600 } });
+  machine.contexts.stage.in.bookLoaded({
+    projectId: PROJECT.id,
+    openProjectId: PROJECT.id,
+    project: PROJECT,
+    branchId: null,
+    book: BOOK,
+    sceneIndex: 0,
+  });
+  machine.contexts.stage.in.stageLoaded({
     sceneIndex: 0,
     entities: ENTITIES,
     rects: Object.fromEntries(ENTITIES.map((e) => [e.id, e.normRect])),
     palette: [{ hex: '#f5d796', entities: ['sun'] }],
     dotCount: 26000,
   });
-  return { machine, send };
+  return { machine };
 }
 
 describe('Studio functional purity, structural sharing & memoization', () => {
@@ -280,10 +284,9 @@ describe('Studio functional purity, structural sharing & memoization', () => {
   });
 
   it('reducers preserve structural sharing on identical stage, session, and notes syncs', () => {
-    const { machine, send } = makeStudioMachine();
+    const { machine } = makeStudioMachine();
 
-    const roomPayload: Extract<DotworkEvent, { type: 'notes/roomSynced' }> = {
-      type: 'notes/roomSynced',
+    const roomPayload: Parameters<typeof machine.actions.syncRoom>[0] = {
       projectId: PROJECT.id,
       threads: [
         {
@@ -311,24 +314,22 @@ describe('Studio functional purity, structural sharing & memoization', () => {
       ],
     };
 
-    send({ type: 'stage/nodeRectsCaptured', nodeRects: makeNodeRects(50) });
-    send({
-      type: 'session/collaboratorsUpdated',
+    machine.contexts.stage.in.nodeRectsCaptured({ nodeRects: makeNodeRects(50) });
+    machine.contexts.session.in.collaboratorsUpdated({
       collaborators: [
         { id: 'peer-1', name: 'Alex', kind: 'human', updatedAtMs: 1733911200000 },
         { id: 'peer-2', name: 'Sam', kind: 'human', updatedAtMs: 1733911200000 },
       ],
     });
-    send(roomPayload);
+    machine.actions.syncRoom(roomPayload);
 
     const before = machine.getState();
 
     // Re-sync identical snapshots -> exact same state slices
-    send({ type: 'stage/nodeRectsCaptured', nodeRects: makeNodeRects(50) });
+    machine.contexts.stage.in.nodeRectsCaptured({ nodeRects: makeNodeRects(50) });
     assert.equal(machine.getState().stage.nodeRects, before.stage.nodeRects);
 
-    send({
-      type: 'session/collaboratorsUpdated',
+    machine.contexts.session.in.collaboratorsUpdated({
       collaborators: [
         { id: 'peer-1', name: 'Alex', kind: 'human', updatedAtMs: 1733911200000 },
         { id: 'peer-2', name: 'Sam', kind: 'human', updatedAtMs: 1733911200000 },
@@ -336,11 +337,11 @@ describe('Studio functional purity, structural sharing & memoization', () => {
     });
     assert.equal(machine.getState().session.collaborators, before.session.collaborators);
 
-    send(structuredClone(roomPayload));
+    machine.actions.syncRoom(structuredClone(roomPayload));
     assert.equal(machine.getState().notes.items, before.notes.items);
 
     // Patching 1 nodeRect out of 50 keeps the other 49 nodeRect references identical
-    send({ type: 'stage/nodeRectsCaptured', nodeRects: makeNodeRects(50, 7, 777) });
+    machine.contexts.stage.in.nodeRectsCaptured({ nodeRects: makeNodeRects(50, 7, 777) });
     const afterRect = machine.getState();
     assert.notEqual(afterRect.stage.nodeRects['node-7'], before.stage.nodeRects['node-7']);
     assert.equal(afterRect.stage.nodeRects['node-0'], before.stage.nodeRects['node-0']);
@@ -348,18 +349,16 @@ describe('Studio functional purity, structural sharing & memoization', () => {
   });
 
   it('all derived selectors remain Object.is-identical across 100 zoom/pan ticks', () => {
-    const { machine, send } = makeStudioMachine();
+    const { machine } = makeStudioMachine();
 
-    send({ type: 'ui/entitySelected', entityId: 'sun' });
-    send({ type: 'ui/entitySelected', entityId: 'moon', mode: 'toggle' });
-    send({
-      type: 'session/collaboratorsUpdated',
+    machine.actions.selectEntity('sun');
+    machine.actions.selectEntity('moon', { mode: 'toggle' });
+    machine.contexts.session.in.collaboratorsUpdated({
       collaborators: [
         { id: 'peer-1', name: 'Alex', kind: 'human', updatedAtMs: 1733911200000 },
       ],
     });
-    send({
-      type: 'notes/roomSynced',
+    machine.actions.syncRoom({
       projectId: PROJECT.id,
       threads: [
         {
@@ -409,8 +408,7 @@ describe('Studio functional purity, structural sharing & memoization', () => {
 
     // Simulate 100 rapid 120Hz trackpad pan + pinch-zoom frames
     for (let i = 0; i < 100; i += 1) {
-      send({
-        type: 'ui/canvasPanned',
+      machine.actions.panCanvas({
         delta: { x: i % 2 === 0 ? 4 : -3, y: i % 3 === 0 ? 2 : -1 },
         mousePosition: { x: 400, y: 300 },
         metaKey: false,
@@ -440,12 +438,12 @@ describe('Studio functional purity, structural sharing & memoization', () => {
   });
 
   it('selectEntityRows preserves per-row === for untouched entities on hover change', () => {
-    const { machine, send } = makeStudioMachine();
+    const { machine } = makeStudioMachine();
 
     const beforeRows = selectEntityRows(machine.getState());
     assert.equal(beforeRows.length, 3);
 
-    send({ type: 'ui/entityHovered', entityId: 'sun' });
+    machine.contexts.selection.in.entityHovered({ entityId: 'sun' });
     const afterRows = selectEntityRows(machine.getState());
 
     assert.equal(afterRows[0], beforeRows[0], 'untouched sky row keeps ===');
@@ -455,8 +453,8 @@ describe('Studio functional purity, structural sharing & memoization', () => {
   });
 
   it('custom engine registry updates bump inspectorRegistryVersion and invalidate selectInspectorSections', () => {
-    const { machine, send } = makeStudioMachine();
-    send({ type: 'ui/entitySelected', entityId: 'sun' });
+    const { machine } = makeStudioMachine();
+    machine.actions.selectEntity('sun');
 
     const s = machine.getState();
     const v0 = getInspectorRegistryVersion();
@@ -515,12 +513,12 @@ describe('Studio functional purity, structural sharing & memoization', () => {
     assert.equal(list1[1]?.meta.v, 99);
   });
 
-  it('ui/typingChanged is a zero-allocation O(1) no-op in rootReducer (nextState === prevState)', () => {
-    const { machine, send } = makeStudioMachine();
+  it('notes typingChanged is a zero-allocation O(1) no-op on assembled DotworkState (nextState === prevState)', () => {
+    const { machine } = makeStudioMachine();
     const before = machine.getState();
-    send({ type: 'ui/typingChanged', threadId: 'main', typing: true });
+    machine.contexts.notes.in.typingChanged({ threadId: 'main', typing: true });
     assert.equal(machine.getState(), before);
-    send({ type: 'ui/typingChanged', threadId: 'main', typing: false });
+    machine.contexts.notes.in.typingChanged({ threadId: 'main', typing: false });
     assert.equal(machine.getState(), before);
   });
 

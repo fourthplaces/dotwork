@@ -82,8 +82,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
   it('projects Room threads + messages live and never auto-resolves pins on reply', () => {
     const m = createStudioRuntime({ autoStartHostEffects: false });
 
-    m.dispatch({
-      type: 'notes/roomSynced',
+    m.actions.syncRoom({
       projectId: 'studio-ui',
       threads: [
         {
@@ -134,8 +133,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
     assert.equal(pin.replies.length, 1);
     assert.ok(pin.replies[0]?.text.includes('Antigravity'));
 
-    m.dispatch({
-      type: 'designer/turnFinished',
+    m.actions.finishTurn({
       callId: 'c-1',
       noteId: 'pin-1',
       reply: {
@@ -147,11 +145,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
     });
     assert.equal(m.getState().notes.items.find((n) => n.id === 'pin-1')?.resolved, false);
 
-    m.dispatch({
-      type: 'ui/pinResolved',
-      threadId: 'pin-1',
-      resolved: true,
-    });
+    m.actions.resolvePin('pin-1', true);
     assert.equal(m.getState().notes.items.find((n) => n.id === 'pin-1')?.resolved, true);
   });
 
@@ -162,9 +156,8 @@ describe('Room HTML pin anchoring & thread projection', () => {
     const replyText = 'Shifted the scene to Golden Dawn and verified the live render.';
     const steps = [{ step: 1, action: 'project_write_pc', label: 'project write pc', ok: true }];
 
-    // Ordering A: ui/messageSubmitted -> notes/roomSynced -> designer/turnFinished -> repeated notes/roomSynced
-    m.dispatch({
-      type: 'ui/messageSubmitted',
+    // Ordering A: submitMessage -> syncRoom -> finishTurn -> repeated syncRoom
+    m.actions.submitMessage({
       projectId: 'watercolor-1',
       text: promptText,
       isRule: false,
@@ -201,8 +194,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
       },
     ];
 
-    m.dispatch({
-      type: 'notes/roomSynced',
+    m.actions.syncRoom({
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: roomMsgs,
@@ -213,8 +205,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
     assert.equal(m.getState().notes.items[0]?.clientNoteId, local1Id);
     assert.equal(m.getState().notes.items[0]?.replies.length, 1);
 
-    m.dispatch({
-      type: 'designer/turnFinished',
+    m.actions.finishTurn({
       callId: 'c-1',
       noteId: local1Id,
       reply: {
@@ -230,8 +221,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
     assert.deepEqual(m.getState().notes.items[0]?.replies[0]?.agentSteps, steps);
 
     // Subsequent roomSynced must preserve agentSteps and never re-duplicate
-    m.dispatch({
-      type: 'notes/roomSynced',
+    m.actions.syncRoom({
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: roomMsgs,
@@ -240,11 +230,10 @@ describe('Room HTML pin anchoring & thread projection', () => {
     assert.equal(m.getState().notes.items[0]?.replies.length, 1);
     assert.deepEqual(m.getState().notes.items[0]?.replies[0]?.agentSteps, steps);
 
-    // Ordering B: ui/messageSubmitted -> designer/turnFinished -> notes/roomSynced
+    // Ordering B: submitMessage -> finishTurn -> syncRoom
     const prompt2 = 'Push the wetness slightly higher';
     const reply2 = 'Increased wetness to 0.84.';
-    m.dispatch({
-      type: 'ui/messageSubmitted',
+    m.actions.submitMessage({
       projectId: 'watercolor-1',
       text: prompt2,
       isRule: false,
@@ -253,8 +242,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
       attachments: [],
     });
     const local2Id = m.getState().notes.items[1]!.id;
-    m.dispatch({
-      type: 'designer/turnFinished',
+    m.actions.finishTurn({
       callId: 'c-2',
       noteId: local2Id,
       reply: {
@@ -265,8 +253,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
         agentSteps: steps,
       },
     });
-    m.dispatch({
-      type: 'notes/roomSynced',
+    m.actions.syncRoom({
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: [
@@ -293,11 +280,10 @@ describe('Room HTML pin anchoring & thread projection', () => {
     assert.deepEqual(m.getState().notes.items[1]?.replies[0]?.agentSteps, steps);
 
     // Ordering C (threads-before-messages race):
-    // ui/messageSubmitted -> roomSynced (user msg only) -> turnFinished -> roomSynced (still user msg only) -> roomSynced (with agent msg)
+    // submitMessage -> syncRoom (user msg only) -> finishTurn -> syncRoom (still user msg only) -> syncRoom (with agent msg)
     const prompt3 = 'Add subtle warm rim glow';
     const reply3 = 'Added a warm rim glow and verified the render.';
-    m.dispatch({
-      type: 'ui/messageSubmitted',
+    m.actions.submitMessage({
       projectId: 'watercolor-1',
       text: prompt3,
       isRule: false,
@@ -330,14 +316,12 @@ describe('Room HTML pin anchoring & thread projection', () => {
         atMs: 5000,
       },
     ];
-    m.dispatch({
-      type: 'notes/roomSynced',
+    m.actions.syncRoom({
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: msgsWithUser3,
     });
-    m.dispatch({
-      type: 'designer/turnFinished',
+    m.actions.finishTurn({
       callId: 'c-3',
       noteId: local3Id,
       reply: {
@@ -349,16 +333,14 @@ describe('Room HTML pin anchoring & thread projection', () => {
       },
     });
     // Intermediate threads sync before msg-105 arrives must NOT drop reply-c-3's agentSteps
-    m.dispatch({
-      type: 'notes/roomSynced',
+    m.actions.syncRoom({
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: msgsWithUser3,
     });
     assert.deepEqual(m.getState().notes.items[2]?.replies[0]?.agentSteps, steps);
     // Final roomMessages sync with msg-105 carries agentSteps onto msg-105 cleanly
-    m.dispatch({
-      type: 'notes/roomSynced',
+    m.actions.syncRoom({
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: [
@@ -451,12 +433,10 @@ describe('Room HTML pin anchoring & thread projection', () => {
         return { reply: 'Updated heading.', provider: 'test', model: 'test' };
       },
     });
-    m.dispatch({ type: 'ui/entitySelected', entityId: 'stale-old-element' });
-    m.dispatch({ type: 'ui/commentModeToggled' });
-    m.dispatch({
-      type: 'ui/canvasClicked',
+    m.actions.selectEntity('stale-old-element');
+    m.actions.toggleCommentMode();
+    m.actions.clickCanvas({
       point: { x: 250, y: 160 },
-      altKey: false,
       hitTarget: {
         ref: {
           targetId: 'html',
@@ -485,15 +465,12 @@ describe('Room HTML pin anchoring & thread projection', () => {
     assert.equal(focus.pin?.sourceFile, 'site.pc');
 
     // 3. Submitting the pin sends the exact element context to the AI designer turn
-    m.dispatch({
-      type: 'ui/pinSubmitted',
+    m.actions.submitPin({
       projectId: 'p1',
       text: 'Make this heading warmer gold',
       isRule: false,
       x: 0.25,
       y: 0.5,
-      worldX: 250,
-      worldY: 160,
       anchor,
       entityId: 'el-heading',
     });
@@ -509,8 +486,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
     );
 
     // 4. Room sync & re-selecting the saved pin keep selection locked on `el-heading` (not `VoyageSite`)
-    m.dispatch({
-      type: 'notes/roomSynced',
+    m.actions.syncRoom({
       projectId: 'p1',
       threads: [
         {
@@ -535,24 +511,22 @@ describe('Room HTML pin anchoring & thread projection', () => {
     });
     const syncedPin = m.getState().notes.items.find((n) => n.id === 'pin-synced-1');
     assert.equal(syncedPin?.entityId, 'el-heading');
-    m.dispatch({ type: 'ui/entitySelected', entityId: null });
-    m.dispatch({ type: 'ui/pinSelected', pinId: 'pin-synced-1' });
+    m.actions.selectEntity(null);
+    m.actions.selectPin('pin-synced-1');
     assert.equal(m.getState().selection.entityId, 'el-heading');
 
     // 5. Preview mode commenting uses identity transform (1:1 viewport px) & Esc cancels commenting without exiting Preview
-    m.dispatch({ type: 'ui/previewToggled', active: true });
-    m.dispatch({ type: 'ui/commentModeToggled' });
+    m.actions.togglePreview(true);
+    m.actions.toggleCommentMode();
     assert.equal(m.getState().workspace.previewMode, true);
     assert.equal(m.getState().canvas.placingComment, true);
-    m.dispatch({ type: 'ui/escapePressed' });
+    m.actions.escapePressed();
     assert.equal(m.getState().canvas.placingComment, false);
     assert.equal(m.getState().workspace.previewMode, true, 'first Esc cancels Comment Mode without exiting Preview');
 
-    m.dispatch({ type: 'ui/commentModeToggled' });
-    m.dispatch({
-      type: 'ui/canvasClicked',
+    m.actions.toggleCommentMode();
+    m.actions.clickCanvas({
       point: { x: 320, y: 180 },
-      altKey: false,
       hitTarget: {
         ref: {
           targetId: 'html',

@@ -152,26 +152,35 @@ describe('session-routed backplate size in the Studio machine', () => {
       getStageHost: () => host,
       onHoldTransform: (c) => changes.push(c),
     });
-    machine.dispatch({
-      type: 'ui/appOpened',
+    const project = {
+      id: PROJECT_ID,
+      title: 'Plates',
+      collectionTitle: 'Test',
+      bookId: 'plates',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pcPath: PC_PATH,
+      pipeline: { canvas: true, illustration: null, sketch: null },
+    };
+    machine.actions.appOpened({
       projectId: PROJECT_ID,
-      projects: [
-        {
-          id: PROJECT_ID,
-          title: 'Plates',
-          collectionTitle: 'Test',
-          bookId: 'plates',
-          sceneIndex: 0,
-          defaultLook: 'brushed',
-          pcPath: PC_PATH,
-          pipeline: { canvas: true, illustration: null, sketch: null },
-        },
-      ],
+      projects: [project],
     });
-    machine.dispatch({ type: 'catalog/bookLoaded', projectId: PROJECT_ID, book: makeBook(), sceneIndex: 0 });
+    machine.contexts.stage.in.bookLoaded({
+      projectId: PROJECT_ID,
+      openProjectId: PROJECT_ID,
+      project: {
+        id: project.id,
+        title: project.title,
+        defaultLook: project.defaultLook,
+        pipeline: project.pipeline,
+      },
+      branchId: null,
+      book: makeBook(),
+      sceneIndex: 0,
+    });
     if (routed) {
-      machine.dispatch({
-        type: 'stage/holdTransformRouteSynced',
+      machine.contexts.stage.in.holdTransformRouteSynced({
         route: { projectId: PROJECT_ID, path: PC_PATH },
       });
     }
@@ -185,7 +194,6 @@ describe('session-routed backplate size in the Studio machine', () => {
 
   const resize = (targetId: string, value: number, gesturePhase?: 'move' | 'end' | 'cancel') =>
     ({
-      type: 'ui/inspectorControlChanged',
       targetId,
       controlId: 'entity.size',
       value,
@@ -196,8 +204,8 @@ describe('session-routed backplate size in the Studio machine', () => {
   it('routes a backplate resize through zero-recompile previewControl and coalesced commit path', () => {
     const { machine, changes, history, setBookCount, previews } = setup(true);
     const beforeSetBooks = setBookCount();
-    machine.dispatch(resize('far', 1.5, 'move'));
-    machine.dispatch(resize('far', 2, 'end'));
+    machine.actions.changeInspectorControl(resize('far', 1.5, 'move'));
+    machine.actions.changeInspectorControl(resize('far', 2, 'end'));
 
     const key = holdTransformKey(0, 'far');
     const entry = machine.getState().stage.pendingHoldTransforms[key];
@@ -221,14 +229,14 @@ describe('session-routed backplate size in the Studio machine', () => {
       { path: PC_PATH, backplateId: 'far', size: 2 },
     );
 
-    machine.dispatch({ type: 'stage/holdTransformSettled', key, seq: entry!.seq });
+    machine.contexts.stage.in.holdTransformSettled({ key, seq: entry!.seq });
     assert.equal(machine.getState().stage.pendingHoldTransforms[key], undefined);
   });
 
   it('cancelling a backplate gesture drops the preview and calls clearPreviewControl', () => {
     const { machine, changes, cleared } = setup(true);
-    machine.dispatch(resize('far', 1.5, 'move'));
-    machine.dispatch(resize('far', 1.5, 'cancel'));
+    machine.actions.changeInspectorControl(resize('far', 1.5, 'move'));
+    machine.actions.changeInspectorControl(resize('far', 1.5, 'cancel'));
     assert.deepEqual(machine.getState().stage.pendingHoldTransforms, {});
     assert.equal(changes.at(-1)?.entry, null);
     assert.deepEqual(cleared, [{ controlId: undefined, targetId: 'far' }]);
@@ -236,7 +244,7 @@ describe('session-routed backplate size in the Studio machine', () => {
 
   it('prefers a matching scene hold over a same-id backplate', () => {
     const { machine } = setup(true);
-    machine.dispatch(resize('mist', 1.3));
+    machine.actions.changeInspectorControl(resize('mist', 1.3));
     const entry = machine.getState().stage.pendingHoldTransforms[holdTransformKey(0, 'mist')];
     assert.deepEqual(entry?.hold, { size: 1.3 });
     assert.equal(entry?.backplateSize, undefined);
@@ -244,13 +252,13 @@ describe('session-routed backplate size in the Studio machine', () => {
 
   it('ignores hidden, ambiguous, or unrouted backplates', () => {
     const routed = setup(true);
-    routed.machine.dispatch(resize('hidden', 1.5));
-    routed.machine.dispatch(resize('twin', 1.5));
+    routed.machine.actions.changeInspectorControl(resize('hidden', 1.5));
+    routed.machine.actions.changeInspectorControl(resize('twin', 1.5));
     assert.deepEqual(routed.machine.getState().stage.pendingHoldTransforms, {});
     assert.equal(routed.changes.length, 0);
 
     const local = setup(false);
-    local.machine.dispatch(resize('far', 1.5));
+    local.machine.actions.changeInspectorControl(resize('far', 1.5));
     assert.deepEqual(local.machine.getState().stage.pendingHoldTransforms, {});
     assert.equal(local.changes.length, 0);
   });

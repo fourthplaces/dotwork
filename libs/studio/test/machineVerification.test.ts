@@ -304,8 +304,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
 
     const t0 = performance.now();
     for (let i = 0; i < 1000; i += 1) {
-      machine.dispatch({
-        type: 'ui/canvasPanned',
+      machine.actions.panCanvas({
         delta: { x: 1.5, y: -0.5 },
         mousePosition: { x: 400, y: 300 },
         metaKey: false,
@@ -784,11 +783,11 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       notifyCount += 1;
     });
 
-    // P1 #4 & #5: ui/panelToggled must notify subscribers ONCE and must NOT dirty persistence!
+    // P1 #4 & #5: panelToggled must notify subscribers ONCE and must NOT dirty persistence!
     notifyCount = 0;
     const prevProjects = rt.getState().workspace.projects;
-    rt.dispatch({ type: 'ui/panelToggled', side: 'left' });
-    assert.equal(notifyCount, 1, 'ui/panelToggled must emit exactly 1 subscriber notification');
+    rt.contexts.studioShell.in.panelToggled({ side: 'left' });
+    assert.equal(notifyCount, 1, 'panelToggled must emit exactly 1 subscriber notification');
     assert.equal(rt.getState().workspace.projects, prevProjects, 'panelToggled must keep projects === identity');
     assert.notEqual(
       rt.contexts.studioShell.getSnapshot().persistence.state,
@@ -797,8 +796,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     );
 
     // P1 #3: Submit turn #1, queue turn #2 while turn #1 is running, then resolve turn #1
-    rt.dispatch({
-      type: 'ui/messageSubmitted',
+    rt.actions.submitMessage({
       projectId: 'p1',
       text: 'First turn',
       isRule: false,
@@ -806,8 +804,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       pinId: null,
       attachments: [],
     });
-    rt.dispatch({
-      type: 'ui/messageQueued',
+    rt.actions.queueMessage({
       projectId: 'p1',
       text: 'Second queued turn',
       entityId: null,
@@ -911,11 +908,10 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       pipeline: { canvas: true },
       engine: 'render-module' as const,
     };
-    rt.dispatch({ type: 'ui/appOpened', projectId: 'proj-a', projects: [projA, projB] });
+    rt.actions.appOpened({ projectId: 'proj-a', projects: [projA, projB] });
 
     // Start AI turn on Host A / Project A
-    rt.dispatch({
-      type: 'ui/messageSubmitted',
+    rt.actions.submitMessage({
       projectId: 'proj-a',
       text: 'make it glow',
       isRule: false,
@@ -927,7 +923,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
 
     // Switch project & attach Host B while AI turn is in flight!
     currentHost = hostB.host;
-    rt.dispatch({ type: 'ui/projectOpened', projectId: 'proj-b' });
+    rt.actions.openProject('proj-b');
 
     // AI finishes with Host A's stale proposal -> MUST NOT touch Host A or Host B!
     releaseTurn();
@@ -947,8 +943,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     );
 
     // Now test LIVE mid-turn lock enforcement on Host B / Project B
-    rt.dispatch({
-      type: 'ui/messageSubmitted',
+    rt.actions.submitMessage({
       projectId: 'proj-b',
       text: 'recolor accent and primary',
       isRule: false,
@@ -1019,7 +1014,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       pipeline: { canvas: true },
       engine: 'render-module' as const,
     };
-    rt.dispatch({ type: 'ui/appOpened', projectId: 'proj-a', projects: [projA, projB] });
+    rt.actions.appOpened({ projectId: 'proj-a', projects: [projA, projB] });
     rt.contexts.stage.in.renderBoardSeeded({
       projectId: 'proj-a',
       snapshot: { version: 1, canvases: [], activeCanvasId: null } as any,
@@ -1033,29 +1028,29 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     });
 
     // First real edit on pre-seeded project MUST trigger onDirty immediately!
-    rt.dispatch({
-      type: 'stage/boardSnapshotted',
+    rt.contexts.stage.in.boardSnapshotted({
       projectId: 'proj-a',
+      hostGeneration: rt.contexts.stage.views.docToken().hostGeneration,
       snapshot: { version: 1, canvases: [{ id: 'c1' }], activeCanvasId: 'c1' } as any,
     });
     observe(rt.getState());
     assert.equal(dirtyCount, 1, 'very first board edit on seeded project must trigger onDirty');
 
     // Switching to unseeded project B and receiving its initial snapshot must NOT falsely trigger onDirty
-    rt.dispatch({ type: 'ui/projectOpened', projectId: 'proj-b' });
+    rt.actions.openProject('proj-b');
     observe(rt.getState());
-    rt.dispatch({
-      type: 'stage/boardSnapshotted',
+    rt.contexts.stage.in.boardSnapshotted({
       projectId: 'proj-b',
+      hostGeneration: rt.contexts.stage.views.docToken().hostGeneration,
       snapshot: { version: 1, canvases: [], activeCanvasId: null } as any,
     });
     observe(rt.getState());
     assert.equal(dirtyCount, 1, 'initial baseline snapshot on switched project must not mark dirty');
 
     // Subsequent edit on project B triggers onDirty
-    rt.dispatch({
-      type: 'stage/boardSnapshotted',
+    rt.contexts.stage.in.boardSnapshotted({
       projectId: 'proj-b',
+      hostGeneration: rt.contexts.stage.views.docToken().hostGeneration,
       snapshot: { version: 1, canvases: [{ id: 'c2' }], activeCanvasId: 'c2' } as any,
     });
     observe(rt.getState());
@@ -1101,15 +1096,17 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
         };
         emitChannelWelcome = () => {
           fake.currentSessionId = 'self-1';
-          cOpts.onWelcome?.({ roster: [], doodleStrokes: [] });
+          cOpts.onWelcome?.({
+            roster: [{ sessionId: 'peer-42', kind: 'human', name: 'Peer 42' }],
+            doodleStrokes: [],
+          });
         };
         return fake as any;
       }) as any,
     });
 
     // Hydrate store with custom-1 project while on Home -> clicking custom-1 MUST open it!
-    rt.dispatch({
-      type: 'ui/appOpened',
+    rt.actions.appOpened({
       projectId: null,
       projects: [
         {
@@ -1124,7 +1121,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       ],
     });
     await new Promise((r) => setTimeout(r, 20));
-    rt.dispatch({ type: 'ui/projectOpened', projectId: 'custom-1' });
+    rt.actions.openProject('custom-1');
     assert.equal(
       rt.getState().workspace.openProjectId,
       'custom-1',
@@ -1132,7 +1129,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     );
 
     // Request follow BEFORE channel welcome -> must NOT be dropped, must reconcile on welcome!
-    rt.dispatch({ type: 'session/followPeerToggled', peerId: 'peer-42' });
+    rt.actions.toggleFollowPeer('peer-42');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(followedCalls, [], 'not connected yet: cannot send follow before welcome');
 
@@ -1146,30 +1143,26 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.deepEqual(followedCalls, ['peer-42', 'peer-42'], 'reconnect welcome must re-send desiredFollowTarget');
 
     // Machine-owned recentEdits (1500ms coalescing), fileDragChanged, and dragSourceChanged
-    rt.dispatch({
-      type: 'session/recentEditRecorded',
+    rt.contexts.session.in.recentEditRecorded({
       entry: { kind: 'dial', target: 'opacity', value: 0.4, at: 1000 },
     });
-    rt.dispatch({
-      type: 'session/recentEditRecorded',
+    rt.contexts.session.in.recentEditRecorded({
       entry: { kind: 'dial', target: 'opacity', value: 0.8, at: 1500 },
     });
-    rt.dispatch({
-      type: 'session/recentEditRecorded',
+    rt.contexts.session.in.recentEditRecorded({
       entry: { kind: 'keep', target: 'Card', at: 4000 },
     });
     assert.equal(rt.getState().session.recentEdits.length, 2);
     assert.equal(rt.getState().session.recentEdits[0]?.value, 0.8);
-    rt.dispatch({ type: 'ui/fileDragChanged', dragging: true });
+    rt.contexts.studioShell.in.fileDragChanged({ dragging: true });
     assert.equal(rt.getState().workspace.isFileDragging, true);
-    rt.dispatch({ type: 'ui/fileDragChanged', dragging: false });
+    rt.contexts.studioShell.in.fileDragChanged({ dragging: false });
     assert.equal(rt.getState().workspace.isFileDragging, false);
-    rt.dispatch({
-      type: 'ui/dragSourceChanged',
+    rt.contexts.studioShell.in.dragSourceChanged({
       source: { kind: 'component', id: 'hero-1', name: 'HeroCard', target: 'html', file: 'src/Hero.pc' },
     });
     assert.equal(rt.getState().workspace.activeDragSource?.kind, 'component');
-    rt.dispatch({ type: 'ui/dragSourceChanged', source: null });
+    rt.contexts.studioShell.in.dragSourceChanged({ source: null });
     assert.equal(rt.getState().workspace.activeDragSource, null);
 
     rt.dispose();
@@ -1257,7 +1250,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       },
     });
 
-    rt.dispatch({ type: 'ui/appOpened', projectId: 'proj-a', projects: [projA, projB] });
+    rt.actions.appOpened({ projectId: 'proj-a', projects: [projA, projB] });
 
     // 1. Lock render.scene -> WS setScene MUST be dropped by stage.machine
     hostA.emit({
@@ -1270,8 +1263,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
         },
       ],
     });
-    rt.dispatch({
-      type: 'stage/wsCommandPatchProposed',
+    rt.actions.proposeWsCommandPatch({
       callId: 'ws-locked-scene',
       projectId: 'proj-a',
       proposal: { setScene: 'S2' },
@@ -1280,8 +1272,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.deepEqual(appliedControls, [], 'locked render.scene must block WS setScene');
 
     // 2. Dragging control `fx.glow` holds WS patch; switching host A -> B drops held param on drag release
-    rt.dispatch({
-      type: 'stage/wsCommandPatchProposed',
+    rt.actions.proposeWsCommandPatch({
       callId: 'ws-held-1',
       projectId: 'proj-a',
       proposal: { setParams: { 'fx.glow': 0.9 } },
@@ -1292,8 +1283,8 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
 
     // Switch project & host A -> B before drag ends
     currentHost = hostB.host;
-    rt.dispatch({ type: 'ui/projectOpened', projectId: 'proj-b' });
-    rt.dispatch({ type: 'stage/controlDragReleased', controlId: 'fx.glow' });
+    rt.actions.openProject('proj-b');
+    rt.contexts.stage.in.controlDragReleased({ controlId: 'fx.glow' });
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(
       appliedControls,
@@ -1302,14 +1293,13 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     );
 
     // Same-host drag release DOES flush held param cleanly to host B
-    rt.dispatch({
-      type: 'stage/wsCommandPatchProposed',
+    rt.actions.proposeWsCommandPatch({
       callId: 'ws-held-2',
       projectId: 'proj-b',
       proposal: { setParams: { 'fx.glow': 0.75 } },
       draggingControls: ['fx.glow'],
     });
-    rt.dispatch({ type: 'stage/controlDragReleased', controlId: 'fx.glow' });
+    rt.contexts.stage.in.controlDragReleased({ controlId: 'fx.glow' });
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(appliedControls, [{ host: 'B', id: 'fx.glow', value: 0.75 }]);
 
@@ -1321,7 +1311,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       dataUrl: 'data:image/png;base64,SRC',
     });
     await new Promise((r) => setTimeout(r, 10));
-    rt.dispatch({ type: 'ui/variantSaved', label: 'V1' });
+    rt.actions.saveVariant('V1');
     assert.ok(
       rt.contexts.stage.views.docToken().docRevision > revBefore,
       'variantSaved must increment docRevision',
@@ -1331,8 +1321,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.equal(appliedCutouts.length, 0, 'in-flight cutout with stale docRevision must be rejected');
 
     // 4. Notes host callback receives live AbortSignal and aborts cleanly on runtime dispose
-    rt.dispatch({
-      type: 'ui/pinSubmitted',
+    rt.actions.submitPin({
       projectId: 'proj-b',
       text: 'Hello',
       isRule: false,
@@ -1406,8 +1395,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
         return null;
       },
     });
-    rt.dispatch({
-      type: 'ui/appOpened',
+    rt.actions.appOpened({
       projectId: 'pc-html-1',
       projects: [
         {

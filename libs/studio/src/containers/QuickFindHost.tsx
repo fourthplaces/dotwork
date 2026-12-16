@@ -13,7 +13,7 @@ import {
 } from '../session/pcLayerTree.ts';
 import { buildInsertComponentOp } from '../session/pcInspector.ts';
 import type { PcMutationOp, PcProjectIndex } from '../session/types.ts';
-import { useDotwork, useSend } from '../app/hooks.ts';
+import { useDotwork, useStudio } from '../app/hooks.ts';
 import { searchQuickFindCore, type CoreQuickFindItem } from '../app/designerCore.ts';
 import { buildQuickFindCommands, runQuickFindCommand } from './quickFindCommands.ts';
 
@@ -94,7 +94,7 @@ export function QuickFindHost(props: QuickFindHostProps) {
 }
 
 function QuickFindOpenHost(props: QuickFindHostProps) {
-  const send = useSend();
+  const studio = useStudio();
   const initialQuery = useDotwork((s) => s.modals.quickFindInitialQuery);
   const studioTheme = useDotwork((s) => s.workspace.studioTheme);
   const aiStandardsState = useDotwork((s) => s.workspace.aiStandards);
@@ -116,13 +116,14 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
   const effectivePreviewRevision = props.previewRevision ?? storePreviewRevision;
   const aiStandards = aiStandardsState.config;
   const onChangeStandards = useCallback(
-    (next: typeof aiStandards) => send({ type: 'ui/aiStandardsChanged', standards: next }),
-    [send],
+    (next: typeof aiStandards) =>
+      studio.contexts.studioShell.in.aiStandardsChanged({ standards: next }),
+    [studio],
   );
-  const onClose = useCallback(() => send({ type: 'ui/quickFindClosed' }), [send]);
+  const onClose = useCallback(() => studio.contexts.studioShell.in.quickFindClosed(), [studio]);
   const onOpenSettings = useCallback(
-    () => send({ type: 'ui/quickFindOpened', initialQuery: 'AI Standards' }),
-    [send],
+    () => studio.contexts.studioShell.in.quickFindOpened({ initialQuery: 'AI Standards' }),
+    [studio],
   );
 
   const quickFindItems = useMemo<QuickFindItem[]>(() => {
@@ -267,13 +268,17 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
           onOpenSettings,
           onChangeStandards,
           onOpenPropertiesInspector: () => {
-            if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
-            send({ type: 'ui/rightTabSelected', tab: 'design' });
+            studio.group.batch(() => {
+              if (!rightPanelOpen) studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+              studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+            });
           },
-          onToggleLeftPanel: () => send({ type: 'ui/panelToggled', side: 'left' }),
+          onToggleLeftPanel: () => studio.contexts.studioShell.in.panelToggled({ side: 'left' }),
           onOpenAiChat: () => {
-            if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
-            send({ type: 'ui/rightTabSelected', tab: 'chat' });
+            studio.group.batch(() => {
+              if (!rightPanelOpen) studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+              studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
+            });
           },
         });
         return;
@@ -287,10 +292,10 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
         return;
       }
       if (item.kind === 'folder') {
-        if (!leftPanelOpen) send({ type: 'ui/panelToggled', side: 'left' });
+        if (!leftPanelOpen) studio.contexts.studioShell.in.panelToggled({ side: 'left' });
       }
     },
-    [aiStandards, leftPanelOpen, onChangeStandards, onOpenSettings, props, rightPanelOpen, send],
+    [aiStandards, leftPanelOpen, onChangeStandards, onOpenSettings, props, rightPanelOpen, studio],
   );
 
   const selectedPcNode = useMemo(
@@ -327,7 +332,7 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
             return;
           }
         }
-        send({ type: 'ui/pcComponentInserted', componentName: item.name });
+        studio.actions.insertPcComponent(item.name);
         return;
       }
       if (item.kind === 'token') {
@@ -347,31 +352,32 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
           );
           return;
         }
-        send({ type: 'ui/textCopied', text: item.name });
+        studio.contexts.studioShell.in.textCopied({ text: item.name });
       }
     },
-    [effectiveActivePcPath, pcInterface, pcTree, props, selectedPcNode, send],
+    [effectiveActivePcPath, pcInterface, pcTree, props, selectedPcNode, studio],
   );
 
   const handleQuickFindAskAi = useCallback(
     (promptText: string) => {
       const trimmed = promptText.trim();
       if (!trimmed) return;
-      if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
-      send({ type: 'ui/rightTabSelected', tab: 'chat' });
-      if (openProjectId) {
-        send({
-          type: 'ui/messageSubmitted',
-          projectId: openProjectId,
-          text: trimmed,
-          isRule: false,
-          entityId: selectedEntityId ?? null,
-          pinId: null,
-          attachments: [],
-        });
-      }
+      studio.group.batch(() => {
+        if (!rightPanelOpen) studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+        studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
+        if (openProjectId) {
+          studio.actions.submitMessage({
+            projectId: openProjectId,
+            text: trimmed,
+            isRule: false,
+            entityId: selectedEntityId ?? null,
+            pinId: null,
+            attachments: [],
+          });
+        }
+      });
     },
-    [openProjectId, rightPanelOpen, selectedEntityId, send],
+    [openProjectId, rightPanelOpen, selectedEntityId, studio],
   );
 
   const tokenQuickFindItems = useMemo(
@@ -415,9 +421,11 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
               onClose();
             }}
             onOpenInspector={() => {
-              if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
-              send({ type: 'ui/rightTabSelected', tab: 'design' });
-              onClose();
+              studio.group.batch(() => {
+                if (!rightPanelOpen) studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+                studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+                onClose();
+              });
             }}
           />
         );
@@ -433,7 +441,7 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
       onChangeStandards,
       onClose,
       rightPanelOpen,
-      send,
+      studio,
       tokenQuickFindItems,
     ],
   );

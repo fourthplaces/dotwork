@@ -149,10 +149,9 @@ test('resolveActiveBarCapabilities resolves Document -> Mounted Child -> Selecte
 
 test('StudioMachineGroup unwinds Esc strictly one layer: timelineItem -> activeDockLens -> selection', () => {
   const m = createStudioRuntime({ autoStartHostEffects: false });
-  m.dispatch({ type: 'ui/entitySelected', entityId: 'rocket-body' });
-  m.dispatch({ type: 'ui/dockLensChanged', lens: 'animate' });
-  m.dispatch({
-    type: 'ui/timelineItemSelected',
+  m.actions.selectEntity('rocket-body');
+  m.contexts.stage.in.dockLensChanged({ lens: 'animate' });
+  m.contexts.stage.in.timelineItemSelected({
     item: { kind: 'keyframe', scopeId: 'custom/lottie', nodeId: 'rocket-body', id: 'kf-1' },
   });
 
@@ -161,18 +160,18 @@ test('StudioMachineGroup unwinds Esc strictly one layer: timelineItem -> activeD
   assert.equal(m.getState().stage.selectedTimelineItem?.id, 'kf-1');
 
   // Esc #1: clears selectedTimelineItem only
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(m.getState().stage.selectedTimelineItem, null);
   assert.equal(m.getState().stage.activeDockLens, 'animate');
   assert.equal(m.getState().selection.entityId, 'rocket-body');
 
   // Esc #2: collapses activeDockLens to null (resting pill) without clearing canvas selection
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(m.getState().stage.activeDockLens, null);
   assert.equal(m.getState().selection.entityId, 'rocket-body');
 
   // Esc #3: clears canvas selection
-  m.dispatch({ type: 'ui/escapePressed' });
+  m.actions.escapePressed();
   assert.equal(m.getState().selection.entityId, null);
   m.dispose();
 });
