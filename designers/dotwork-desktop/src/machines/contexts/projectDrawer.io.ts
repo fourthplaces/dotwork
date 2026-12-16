@@ -1,64 +1,78 @@
+import type { NodeRect } from '@dotwork/stage-protocol';
+import type {
+  ConversationMessage,
+  PcDiagnostic,
+  PcEntrypoint,
+  PcIndexSummary,
+  ProjectSourceItem,
+  StyleSuggestionSet,
+} from '../../ProjectMediaPanels.tsx';
 import {
   defineProjectDrawerIo,
   type DrawerMutation,
   type LoadedHistory,
   type ProjectDrawerPorts,
 } from './projectDrawer.gen.ts';
-import type {
-  ConversationMessage,
-  NodeRect,
-  PcDiagnostic,
-  PcEntrypoint,
-  PcIndexSummary,
-  ProjectSourceItem,
-  StyleSuggestionSet,
-} from './types.gen.ts';
 
-export interface ProjectDrawerLoadedData {
-  readonly sources: ProjectSourceItem[] | null;
+export interface ProjectDrawerLoadResult {
+  readonly sources: readonly ProjectSourceItem[] | null;
   readonly suggestions: StyleSuggestionSet | null;
-  readonly pcEntries: PcEntrypoint[] | null;
-  readonly pcFiles: Record<string, string> | null;
+  readonly pcEntries: readonly PcEntrypoint[] | null;
+  readonly pcFiles: Readonly<Record<string, string>> | null;
   readonly pcIndex: PcIndexSummary | null;
-  readonly messages: ConversationMessage[] | null;
+  readonly messages: readonly ConversationMessage[] | null;
   readonly history: LoadedHistory | null;
+  readonly activePcTarget: string | null;
+  readonly activePcIsDom: boolean | null;
+}
+
+export interface ProjectDrawerSaveResult {
+  readonly diagnostics: readonly PcDiagnostic[];
+  readonly patchesApplied: number;
 }
 
 export interface ProjectDrawerMutationResult {
   readonly clearedNote: boolean;
   readonly createdPath: string | null;
   readonly createdContent: string | null;
-  readonly createdDiagnostics: PcDiagnostic[] | null;
+  readonly createdDiagnostics: readonly PcDiagnostic[] | null;
 }
 
 export interface ProjectDrawerHostPort {
-  loadAll(signal: AbortSignal): Promise<ProjectDrawerLoadedData>;
+  loadAll(activePcPath: string, signal: AbortSignal): Promise<ProjectDrawerLoadResult>;
   savePc(
     activePcPath: string,
     draft: string,
     signal: AbortSignal,
-  ): Promise<{ readonly diagnostics: PcDiagnostic[]; readonly patchesApplied: number }>;
-  runMutation(mutation: DrawerMutation, signal: AbortSignal): Promise<ProjectDrawerMutationResult>;
+  ): Promise<ProjectDrawerSaveResult>;
+  runMutation(
+    mutation: DrawerMutation,
+    signal: AbortSignal,
+  ): Promise<ProjectDrawerMutationResult>;
+  syncHtmlVariants(variants: Readonly<Record<string, boolean>>): void;
   mountHtmlStage(
-    pcPath: string,
+    stageKey: string,
     signal: AbortSignal,
     callbacks: {
-      onCompiled: (variantNames: string[], diagnostics: PcDiagnostic[] | null) => void;
-      onRectsUpdated: (rects: Record<string, NodeRect>) => void;
+      readonly onCompiled: (
+        variantNames: readonly string[],
+        diagnostics: readonly PcDiagnostic[] | null,
+      ) => void;
+      readonly onRectsUpdated: (rects: Readonly<Record<string, NodeRect>>) => void;
     },
   ): () => void;
 }
 
-export interface ProjectDrawerIoPorts extends ProjectDrawerPorts {
+export interface TypedProjectDrawerPorts extends ProjectDrawerPorts {
   readonly drawerHost: ProjectDrawerHostPort;
 }
 
-export const projectDrawerIo = defineProjectDrawerIo<ProjectDrawerIoPorts>({
+export const projectDrawerIo = defineProjectDrawerIo<TypedProjectDrawerPorts>({
   effects: {
-    async loadAll(_input, { drawerHost, signal, ok, fail }) {
+    async loadAll(_input, ctx) {
       try {
-        const res = await drawerHost.loadAll(signal);
-        return ok(
+        const res = await ctx.drawerHost.loadAll(ctx.data.activePcPath, ctx.signal);
+        return ctx.ok(
           res.sources,
           res.suggestions,
           res.pcEntries,
@@ -66,39 +80,60 @@ export const projectDrawerIo = defineProjectDrawerIo<ProjectDrawerIoPorts>({
           res.pcIndex,
           res.messages,
           res.history,
+          res.activePcTarget,
+          res.activePcIsDom,
         );
       } catch (err) {
-        return fail(err instanceof Error ? err.message : String(err));
+        return ctx.fail(err instanceof Error ? err.message : String(err));
       }
     },
-    async savePc(_input, { drawerHost, signal, data, ok, fail }) {
+
+    async savePc(_input, ctx) {
       try {
-        const res = await drawerHost.savePc(data.activePcPath, data.pcDraft, signal);
-        return ok(res.diagnostics, res.patchesApplied);
+        const res = await ctx.drawerHost.savePc(
+          ctx.data.activePcPath,
+          ctx.data.pcDraft,
+          ctx.signal,
+        );
+        return ctx.ok(res.diagnostics, res.patchesApplied);
       } catch (err) {
-        return fail(err instanceof Error ? err.message : String(err));
+        return ctx.fail(err instanceof Error ? err.message : String(err));
       }
     },
-    async runMutation(_input, { drawerHost, signal, data, ok, fail }) {
-      if (!data.pendingMutation) return fail('No pending mutation');
+
+    async runMutation(_input, ctx) {
+      const mutation = ctx.data.pendingMutation;
+      if (!mutation) {
+        return ctx.ok(false, null, null, null);
+      }
       try {
-        const res = await drawerHost.runMutation(data.pendingMutation, signal);
-        return ok(
+        const res = await ctx.drawerHost.runMutation(mutation, ctx.signal);
+        return ctx.ok(
           res.clearedNote,
           res.createdPath,
           res.createdContent,
           res.createdDiagnostics,
         );
       } catch (err) {
-        return fail(err instanceof Error ? err.message : String(err));
+        return ctx.fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+
+    async syncHtmlVariants(_input, ctx) {
+      try {
+        ctx.drawerHost.syncHtmlVariants(ctx.data.htmlVariants);
+        return ctx.ok();
+      } catch (err) {
+        return ctx.fail(err instanceof Error ? err.message : String(err));
       }
     },
   },
+
   resources: {
-    htmlStage(pcPath, { drawerHost, signal, emit }) {
-      return drawerHost.mountHtmlStage(pcPath, signal, {
-        onCompiled: (variantNames, diagnostics) => emit.compiled(variantNames, diagnostics),
-        onRectsUpdated: (rects) => emit.rectsUpdated(rects),
+    htmlStage(stageKey, ctx) {
+      return ctx.drawerHost.mountHtmlStage(stageKey, ctx.signal, {
+        onCompiled: (variantNames, diagnostics) => ctx.emit.compiled(variantNames, diagnostics),
+        onRectsUpdated: (rects) => ctx.emit.rectsUpdated(rects),
       });
     },
   },

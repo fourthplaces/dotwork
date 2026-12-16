@@ -1,0 +1,192 @@
+context desktopMedia (layer: domain, reaches: [desktopHost]) {
+  enum IngestRequest {
+    fromMediaDialog,
+    droppedGalleryFiles(files: BrowserFile[]),
+    droppedTabFiles(tab: OpenedTab, files: BrowserFile[]),
+    pickTabMedia(tab: OpenedTab),
+    nativeDroppedPaths(paths: string[], activeTab: OpenedTab?)
+  }
+
+  struct SynthesisTarget {
+    id: string
+    endpoint: string
+    styleId: string
+    styleLabel: string
+  }
+
+  struct MediaUiView {
+    ingestingLabel: string?
+    pendingMedia: CreatedFromMediaReply?
+    synthesisProgress: SynthesisProgressState?
+    mediaBusy: bool
+    pendingDropAction: PendingDropAction?
+    pipelineRun: PipelineRunState?
+  }
+
+  in createFromMediaDialogRequested
+  in droppedMediaReceived(files: BrowserFile[])
+  in tabFilesDropped(tab: OpenedTab, files: BrowserFile[])
+  in tabMediaPickRequested(tab: OpenedTab)
+  in nativeFilesDropped(paths: string[], activeTab: OpenedTab?)
+  in pendingStyleApplyRequested(styleId: string, artDirection: string?)
+  in pendingMediaClosed
+  in dropActionExecuted(tab: OpenedTab, sessionId: string, action: DropActionSpec, label: string, stages: string[])
+  in dropActionDismissed
+
+  pub fact tabReady(updated: OpenedTab, sessionId: string, setChatTab: bool, bumpDrawer: bool)
+  pub fact tabBlankFallback(opened: OpenedTab, sessionId: string)
+  pub fact tabSynthesized(sessionId: string, notice: string)
+  pub fact galleryChanged
+  pub fact drawerRefreshed
+  pub fact noticeEmitted(notice: string)
+  pub fact errorEmitted(msg: string)
+  pub fact errorCleared
+
+  machine pipeline {
+    data {
+      pendingClearEndpoint: string? = null
+    }
+
+    states initial idle {
+      idle {
+        initial ready
+
+        ready {}
+
+        tabOpened(updated: OpenedTab, sessionId: string, setChatTab: bool, bumpDrawer: bool) {
+          on_enter emit pub tabReady(updated, sessionId, setChatTab, bumpDrawer)
+        }
+
+        tabBlanked(opened: OpenedTab, sessionId: string) {
+          on_enter emit pub tabBlankFallback(opened, sessionId)
+        }
+
+        attached {
+          on_enter emit pub drawerRefreshed
+        }
+
+        synthesized(sessionId: string, notice: string) {
+          on_enter emit pub tabSynthesized(sessionId, notice)
+        }
+
+        notified(notice: string) {
+          on_enter emit pub noticeEmitted(notice)
+        }
+
+        on createFromMediaDialogRequested -> ingesting emit pub errorCleared
+        on droppedMediaReceived -> ingesting emit pub errorCleared | stay
+        on tabFilesDropped -> ingesting emit pub errorCleared | stay
+        on tabMediaPickRequested -> ingesting emit pub errorCleared
+        on nativeFilesDropped -> ingesting emit pub errorCleared | stay
+        on dropActionExecuted -> runningPipeline
+        on dropActionDismissed -> stay
+        on pendingMediaClosed -> stay
+        on clearPendingSources.ok
+        on clearPendingSources.fail
+      }
+
+      ingesting(label: string, request: IngestRequest) {
+        after 60s -> idle.ready
+        on ingestMedia.ok -> confirmingStyle emit pub galleryChanged
+                          | confirmingDropAction emit pub drawerRefreshed
+                          | runningPipeline emit pub drawerRefreshed
+                          | idle.tabOpened
+                          | idle.attached
+                          | idle.ready
+        on ingestMedia.fail -> idle.ready emit pub errorEmitted(msg)
+      }
+
+      confirmingStyle(pending: CreatedFromMediaReply) {
+        on pendingStyleApplyRequested -> synthesizing emit pub errorCleared
+        on pendingMediaClosed -> idle.tabBlanked | idle.ready
+      }
+
+      synthesizing(
+        pending: CreatedFromMediaReply,
+        endpoint: string,
+        styleId: string,
+        styleLabel: string,
+        artDirection: string?,
+        expectedTarget: string?,
+        progress: SynthesisProgressState
+      ) {
+        after 180s -> confirmingStyle
+        on synthesisStream.progress
+        on applyStyle.ok -> settling emit pub tabReady(updated, sessionId, setChatTab, bumpDrawer)
+        on applyStyle.fail -> confirmingStyle emit pub errorEmitted(msg)
+      }
+
+      settling(pending: CreatedFromMediaReply, progress: SynthesisProgressState, notice: string) {
+        after 260ms -> idle.notified
+      }
+
+      confirmingDropAction(pending: PendingDropAction) {
+        on dropActionExecuted -> runningPipeline
+        on dropActionDismissed -> idle.ready
+      }
+
+      runningPipeline(
+        sessionId: string,
+        label: string,
+        stages: string[],
+        tab: OpenedTab,
+        action: DropActionSpec
+      ) {
+        initial stepping
+
+        stepping(activeIdx: u64 = 0) {
+          after 700ms -> stepping
+        }
+
+        on dropActionDismissed -> idle.ready
+        on executeDropAction.ok -> idle.synthesized | idle.notified
+        on executeDropAction.fail -> idle.ready emit pub errorEmitted(msg)
+      }
+    }
+
+    property "mediaBusy is true only in ingesting, synthesizing, or settling and dropActionDismissed exits confirmingDropAction"
+  }
+
+  view synthesisTargets: SynthesisTarget[] reads pipeline
+
+  resource synthesisStream (each: view.synthesisTargets, uses: [desktopHost]) {
+    emits progress(state: SynthesisProgressState)
+  }
+
+  effect ingestMedia (in: pipeline.ingesting, concurrency: latest, uses: [desktopHost]) {
+    on enter pipeline.ingesting
+    ok (
+      outcome: "cancelled" | "stylePicker" | "dropPrompt" | "autoPipeline" | "openedTab" | "attachedOnly",
+      pendingMedia: CreatedFromMediaReply?,
+      pendingDrop: PendingDropAction?,
+      autoTab: OpenedTab?,
+      autoSessionId: string?,
+      autoAction: DropActionSpec?,
+      autoLabel: string?,
+      autoStages: string[],
+      openedTab: OpenedTab?,
+      openedSessionId: string?
+    )
+    fail (msg: string)
+  }
+
+  effect applyStyle (in: pipeline.synthesizing, concurrency: leading, uses: [desktopHost]) {
+    on enter pipeline.synthesizing
+    ok (updated: OpenedTab, sessionId: string, setChatTab: bool, bumpDrawer: bool, notice: string)
+    fail (msg: string)
+  }
+
+  effect clearPendingSources (concurrency: latest, uses: [desktopHost]) {
+    on pendingMediaClosed
+    ok ()
+    fail (msg: string)
+  }
+
+  effect executeDropAction (in: pipeline.runningPipeline, concurrency: leading, uses: [desktopHost]) {
+    on enter pipeline.runningPipeline
+    ok (sessionId: string, synthesized: bool, notice: string)
+    fail (msg: string)
+  }
+
+  pub view ui: MediaUiView reads pipeline
+}

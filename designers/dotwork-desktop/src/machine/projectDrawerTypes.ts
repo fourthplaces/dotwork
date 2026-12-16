@@ -13,56 +13,30 @@ import type {
 export type ProjectDrawerSection = 'sources' | 'pc' | 'log';
 
 export type ProjectDrawerState = {
-  section: ProjectDrawerSection;
-  sources: ProjectSourceItem[];
-  suggestions: StyleSuggestionSet | null;
-  pcEntries: PcEntrypoint[];
-  pcFiles: Record<string, string>;
-  pcIndex: PcIndexSummary | null;
-  activePcPath: string;
-  pcDraft: string;
-  pcDirty: boolean;
-  pcDiagnostics: PcDiagnostic[];
-  messages: ConversationMessage[];
-  historyEntries: HistoryCheckpointItem[];
-  historyCursor: number;
-  canUndo: boolean;
-  canRedo: boolean;
-  noteText: string;
-  busy: boolean;
-  htmlSurfaceMounted: boolean;
-  htmlRects: Record<string, NodeRect>;
-  htmlVariants: Record<string, boolean>;
-  htmlVariantNames: string[];
-  htmlPatchCount: number;
+  readonly section: ProjectDrawerSection;
+  readonly sources: readonly ProjectSourceItem[];
+  readonly suggestions: StyleSuggestionSet | null;
+  readonly pcEntries: readonly PcEntrypoint[];
+  readonly pcFiles: Readonly<Record<string, string>>;
+  readonly pcIndex: PcIndexSummary | null;
+  readonly activePcPath: string;
+  readonly pcDraft: string;
+  readonly pcDirty: boolean;
+  readonly pcDiagnostics: readonly PcDiagnostic[];
+  readonly messages: readonly ConversationMessage[];
+  readonly historyEntries: readonly HistoryCheckpointItem[];
+  readonly historyCursor: number;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly noteText: string;
+  readonly busy: boolean;
+  readonly htmlSurfaceMounted: boolean;
+  readonly htmlRects: Readonly<Record<string, NodeRect>>;
+  readonly htmlVariants: Readonly<Record<string, boolean>>;
+  readonly htmlVariantNames: readonly string[];
+  readonly htmlPatchCount: number;
 };
 
-export const INITIAL_PROJECT_DRAWER_STATE: ProjectDrawerState = {
-  section: 'sources',
-  sources: [],
-  suggestions: null,
-  pcEntries: [],
-  pcFiles: {},
-  pcIndex: null,
-  activePcPath: '',
-  pcDraft: '',
-  pcDirty: false,
-  pcDiagnostics: [],
-  messages: [],
-  historyEntries: [],
-  historyCursor: 0,
-  canUndo: false,
-  canRedo: false,
-  noteText: '',
-  busy: false,
-  htmlSurfaceMounted: false,
-  htmlRects: {},
-  htmlVariants: {},
-  htmlVariantNames: [],
-  htmlPatchCount: 0,
-};
-
-export type ProjectDrawerHostCommand = ProjectDrawerEvent;
 export type ProjectDrawerEvent =
   | { type: 'ui/sectionSelected'; section: ProjectDrawerSection }
   | { type: 'ui/pcFileSelected'; path: string }
@@ -77,37 +51,7 @@ export type ProjectDrawerEvent =
   | { type: 'ui/noteSubmitted' }
   | { type: 'ui/createCanvasRequested'; target: string }
   | { type: 'ui/applyStyleRequested'; styleId: string }
-  | { type: 'ui/historyActionRequested'; action: 'undo' | 'redo' | 'restore'; checkpointId?: string }
-  | { type: 'drawer/busyChanged'; busy: boolean }
-  | {
-      type: 'drawer/loaded';
-      sources?: ProjectSourceItem[];
-      suggestions?: StyleSuggestionSet | null;
-      pcEntries?: PcEntrypoint[];
-      pcFiles?: Record<string, string>;
-      pcIndex?: PcIndexSummary | null;
-      messages?: ConversationMessage[];
-      history?: {
-        entries: HistoryCheckpointItem[];
-        cursor: number;
-        canUndo: boolean;
-        canRedo: boolean;
-      };
-    }
-  | { type: 'drawer/pcSaved'; diagnostics: PcDiagnostic[]; patchesApplied: number }
-  | {
-      type: 'drawer/pcCanvasCreated';
-      path: string;
-      content: string;
-      diagnostics: PcDiagnostic[];
-    }
-  | { type: 'drawer/noteAppended' }
-  | {
-      type: 'drawer/htmlCompiled';
-      variantNames: string[];
-      diagnostics?: PcDiagnostic[];
-    }
-  | { type: 'drawer/htmlRectsUpdated'; rects: Record<string, NodeRect> };
+  | { type: 'ui/historyActionRequested'; action: 'undo' | 'redo' | 'restore'; checkpointId?: string };
 
 export function selectActivePcTarget(state: ProjectDrawerState): string {
   return state.pcEntries.find((e) => e.path === state.activePcPath)?.target ?? 'any';

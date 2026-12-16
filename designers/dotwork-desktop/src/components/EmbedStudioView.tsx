@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildExternalStageUrl,
   buildIsolatedSurfaceUrl,
@@ -15,6 +15,7 @@ import {
   type DotworkStudioHandle,
   type StudioSessionSnapshot,
 } from '@dotwork/studio';
+import { createMachineGroup } from '@dotwork/studio/machine-runtime';
 import {
   COMPACT_CANVAS_BREAKPOINT_PX,
   DEFAULT_SERVER_BASE,
@@ -30,28 +31,23 @@ import {
   SURFACE_PORT_VERSION,
   subscribeSurfacePortHost,
 } from '../embedTarget';
+import { useMachineView, useOwnedDisposable } from '../machine/hooks';
 import { buildRegistryForSession, resolveTargetId, toStudioProject } from '../machine/registry';
 import type { OpenedTab } from '../machine/types';
+import {
+  createEmbedSessionContext,
+  type EmbedSessionContextHandle,
+} from '../machines/contexts/embedSession.gen.ts';
+import {
+  embedSessionIo,
+  type EmbedSessionHostPort,
+} from '../machines/contexts/embedSession.io.ts';
+import { embedSessionPure } from '../machines/contexts/embedSession.pure.ts';
+import type { EmbedResolvedSession, EmbedSessionListItem } from './embedSessionTypes.ts';
 
 export { parseEmbedParams, type EmbedParams };
 
-interface ResolvedSession {
-  sessionId: string;
-  endpoint: string;
-  snapshot: StudioSessionSnapshot;
-  sourcePath: string;
-  customPlugins: RenderEnginePlugin[];
-}
-
-interface SessionListItem {
-  id: string;
-  sessionId?: string;
-  title?: string;
-  engine?: string | null;
-  sourcePath?: string | null;
-}
-
-function snapshotToTab(resolved: ResolvedSession, engineOverride?: string | null): OpenedTab {
+function snapshotToTab(resolved: EmbedResolvedSession, engineOverride?: string | null): OpenedTab {
   const snap = resolved.snapshot as StudioSessionSnapshot & {
     engine?: string | null;
     targetId?: string | null;
@@ -112,34 +108,213 @@ function snapshotToTab(resolved: ResolvedSession, engineOverride?: string | null
   };
 }
 
-function waitMs(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
+function createBrowserEmbedHostPort(
+  studioRef: React.MutableRefObject<DotworkStudioHandle | null>,
+): EmbedSessionHostPort {
+  return {
+    async listSessions(server, signal) {
+      const res = await fetch(`${server}/api/dotwork/sessions`, { signal });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { sessions?: Array<Partial<EmbedSessionListItem>> };
+      const normalized: EmbedSessionListItem[] = [];
+      for (const s of Array.isArray(data.sessions) ? data.sessions : []) {
+        const sid = (s.sessionId || s.id || '').trim();
+        if (sid) {
+          normalized.push({ ...s, id: sid, sessionId: sid });
+        }
+      }
+      return normalized;
+    },
+
+    async openSession({ server, openPath, requestedSessionId }, signal) {
+      const res = await fetch(`${server}/api/dotwork/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourcePath: openPath,
+          ...(requestedSessionId ? { sessionId: requestedSessionId } : {}),
+        }),
+        signal,
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        sessionId?: string;
+        snapshot?: StudioSessionSnapshot;
+      };
+      if (!res.ok || !data.ok || !data.sessionId) {
+        throw new Error(data.error || `Failed to open ${openPath} (${res.status})`);
+      }
+      return {
+        sessionId: data.sessionId,
+        endpoint: `${server}/api/dotwork/sessions/${encodeURIComponent(data.sessionId)}`,
+        snapshot: data.snapshot ?? null,
+        sourcePath: openPath,
+      };
+    },
+
+    async fetchSession({ sessionId, endpoint }, signal) {
+      const res = await fetch(endpoint, { signal });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          sessionId?: string;
+          snapshot?: StudioSessionSnapshot;
+        };
+        if (data.ok === false) {
+          throw new Error(data.error || `Failed to load session ${sessionId}`);
+        }
+        const snapshot = (data.snapshot ?? (data as unknown as StudioSessionSnapshot)) || null;
+        return {
+          found: snapshot !== null,
+          sessionId: data.sessionId || sessionId,
+          snapshot,
+        };
+      }
+      if (res.status === 404) {
+        return { found: false, sessionId, snapshot: null };
+      }
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error || `Failed to load session ${sessionId} (${res.status})`);
+    },
+
+    async loadPlugins({ server, sessionId, endpoint, snapshot, surface }, signal) {
+      const customPlugins: RenderEnginePlugin[] = [];
+      try {
+        const engRes = await fetch(`${endpoint}/engines`, { signal });
+        if (engRes.ok) {
+          const engBody = (await engRes.json()) as {
+            ok?: boolean;
+            engines?: { customEngines?: Array<{ targetId?: string; entryPath?: string | null }> };
+          };
+          const customList = engBody?.engines?.customEngines ?? [];
+          for (const item of customList) {
+            if (signal.aborted) return [];
+            if (!isSafeRelativeEnginePath(item.entryPath)) continue;
+            const entryPath = item.entryPath!;
+            try {
+              const esmUrl = `${endpoint}/engines-esm/${encodeURI(entryPath)}`;
+              const plugin = await loadCustomEnginePlugin(esmUrl);
+              customPlugins.push(plugin);
+            } catch (err) {
+              if (typeof console !== 'undefined' && console.warn) {
+                console.warn('[EmbedStudioView] custom engine load failed:', item.entryPath, err);
+              }
+            }
+          }
+        }
+      } catch {
+        // Custom engine discovery is optional.
+      }
+      if (signal.aborted) return [];
+
+      const snapMeta = snapshot as StudioSessionSnapshot & {
+        engine?: string | null;
+        renderModuleId?: string | null;
+        targetId?: string | null;
+        activePcPath?: string | null;
+        surfaceRunner?: SurfaceRunnerDescriptor | null;
+        surfaceWeb?: { stageUrl?: string | null; sandbox?: string | null } | null;
+      };
+      const isSkinOrBrushwork =
+        Boolean(snapMeta.renderModuleId) ||
+        snapMeta.engine === 'render-module' ||
+        snapMeta.targetId === 'dotwork/skin' ||
+        snapMeta.targetId === 'dotwork/brushwork';
+
+      if (snapMeta.surfaceRunner && snapMeta.activePcPath) {
+        const streamPlugin = createStreamSurfacePluginFromDescriptor(
+          snapMeta.surfaceRunner,
+          endpoint,
+          snapMeta.activePcPath,
+        );
+        const existingIdx = customPlugins.findIndex(
+          (p) => p.targetId === snapMeta.surfaceRunner!.targetId,
+        );
+        if (existingIdx >= 0) customPlugins[existingIdx] = streamPlugin;
+        else customPlugins.push(streamPlugin);
+      } else if (snapMeta.surfaceWeb?.stageUrl && snapMeta.activePcPath && !isSkinOrBrushwork) {
+        const stageTargetId =
+          snapMeta.targetId && snapMeta.targetId !== 'any' ? snapMeta.targetId : 'html';
+        const entryPath = snapMeta.activePcPath;
+        const stageUrl = snapMeta.surfaceWeb.stageUrl;
+        const stageSandbox = snapMeta.surfaceWeb.sandbox ?? undefined;
+        const hostStagePlugin = defineWebSurfacePlugin({
+          targetId: stageTargetId,
+          label: 'Host Web Stage',
+          resolveSurface: () => {
+            const bridgeToken = generateBridgeToken();
+            return {
+              sessionId,
+              bridgeToken,
+              sandbox: stageSandbox,
+              surfaceUrl: buildExternalStageUrl({
+                stageUrl,
+                sessionId,
+                entryPath,
+                mode: 'design',
+                parentOrigin: window.location.origin,
+                bridgeToken,
+              }),
+            };
+          },
+        });
+        const existingIdx = customPlugins.findIndex((p) => p.targetId === stageTargetId);
+        if (existingIdx >= 0) customPlugins[existingIdx] = hostStagePlugin;
+        else customPlugins.push(hostStagePlugin);
+      } else if (surface === 'isolated' && snapMeta.activePcPath && !isSkinOrBrushwork) {
+        const isolatedTargetId =
+          snapMeta.targetId && snapMeta.targetId !== 'any' ? snapMeta.targetId : 'html';
+        const matchedCustom = customPlugins.find((p) => p.targetId === isolatedTargetId) ?? null;
+        const entryPath = snapMeta.activePcPath;
+        const isolatedPlugin = defineWebSurfacePlugin({
+          targetId: isolatedTargetId,
+          label: matchedCustom?.capabilities.label
+            ? `${matchedCustom.capabilities.label} (Isolated)`
+            : isolatedTargetId === 'html'
+              ? 'HTML Surface (Isolated)'
+              : `${isolatedTargetId} (Isolated)`,
+          resolveSurface: () => {
+            const bridgeToken = generateBridgeToken();
+            return {
+              sessionId,
+              bridgeToken,
+              surfaceUrl: buildIsolatedSurfaceUrl({
+                apiBase: server,
+                sessionId,
+                entryPath,
+                surfaceId: `${sessionId}-${isolatedTargetId}`,
+                mode: 'design',
+                parentOrigin: window.location.origin,
+                bridgeToken,
+              }),
+            };
+          },
+        });
+        const existingIdx = customPlugins.findIndex((p) => p.targetId === isolatedTargetId);
+        if (existingIdx >= 0) customPlugins[existingIdx] = isolatedPlugin;
+        else customPlugins.push(isolatedPlugin);
+      }
+
+      return customPlugins;
+    },
+
+    flushHostHandoff({ sessionId, focusUri, followPrincipalId, hasFollow }) {
+      if (focusUri) {
+        dispatchStudioDeepLink(focusUri, sessionId);
+      }
+      if (hasFollow) {
+        studioRef.current?.followPrincipal(followPrincipalId);
+      }
+    },
+  };
 }
 
 /**
  * Single canonical embedded Studio view shared by `/studio/` (`embed.html`) and
- * desktop browser fallback mode. Preserves the complete union contract:
- * - Reverse-proxy `indexOf('/studio')` prefix preservation
- * - `?session=` 1s polling wait until the session opens
- * - Combined `?open=&session=` opening under an explicit session ID
- * - `postContext` (`webkit.messageHandlers[<host>]` + `window.parent.postMessage`) + `data-dw-viewport`
- * - `pcEntries` fallback engine inference + no-params launcher listing active sessions
- * - `?chrome=auto|fixed` responsive canvas + `?rightTab=` + `enableSelfHostHmr` + `engines` + `document.title`
- * - Unified `?chat=1|true|shown|0|false|hidden` contract (defaulting hidden when `?embed=` is present)
+ * desktop browser fallback mode. Session opening, 404 1s polling backoff, plugin discovery,
+ * and SurfacePort host focus/follow handoff are driven 100% by `embedSession.machine`.
  */
 export function EmbedStudioView(): React.ReactElement {
   const { params, target, windowIdentity } = useMemo(() => {
@@ -158,14 +333,39 @@ export function EmbedStudioView(): React.ReactElement {
   }, []);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const studioRef = useRef<DotworkStudioHandle | null>(null);
+  const ctxRef = useRef<EmbedSessionContextHandle | null>(null);
   const [compactViewport, setCompactViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < COMPACT_CANVAS_BREAKPOINT_PX : false,
   );
-  const [resolved, setResolved] = useState<ResolvedSession | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [waitingMessage, setWaitingMessage] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(params.openPath || params.sessionId));
-  const [retryCount, setRetryCount] = useState(0);
+  const [pathInput, setPathInput] = useState('');
+
+  const sessionCtx = useOwnedDisposable(
+    () => {
+      const group = createMachineGroup();
+      const ctx = createEmbedSessionContext({
+        pure: embedSessionPure,
+        io: embedSessionIo,
+        ports: { embedHost: createBrowserEmbedHostPort(studioRef) },
+        group,
+        enforceProperties: false,
+      });
+      ctxRef.current = ctx;
+      return ctx;
+    },
+    (active) => {
+      ctxRef.current = active;
+      active.in.started({
+        server: params.server,
+        openPath: params.openPath ?? null,
+        sessionId: params.sessionId ?? null,
+        surface: params.surface,
+      });
+    },
+  );
+
+  const ui = useMachineView(sessionCtx, 'ui');
+  const { resolved, error, waitingMessage, loading, sessions, engineOverride } = ui;
 
   // Zero-reload responsive chrome: compact tiles show pure canvas; expanding reveals Studio panels.
   useEffect(() => {
@@ -189,244 +389,6 @@ export function EmbedStudioView(): React.ReactElement {
     return () => window.removeEventListener('resize', onResize);
   }, [params.chrome, resolved]);
 
-  // Launcher state when loaded with neither ?open= nor ?session=.
-  const [sessions, setSessions] = useState<SessionListItem[]>([]);
-  const [pathInput, setPathInput] = useState('');
-
-  const loadSession = useCallback(
-    async (signal: AbortSignal) => {
-      if (!params.openPath && !params.sessionId) {
-        setLoading(false);
-        setError(null);
-        setWaitingMessage(null);
-        try {
-          const res = await fetch(`${params.server}/api/dotwork/sessions`, { signal });
-          if (res.ok) {
-            const data = (await res.json()) as { sessions?: Array<Partial<SessionListItem>> };
-            const normalized: SessionListItem[] = [];
-            for (const s of Array.isArray(data.sessions) ? data.sessions : []) {
-              const sid = (s.sessionId || s.id || '').trim();
-              if (sid) {
-                normalized.push({ ...s, id: sid, sessionId: sid });
-              }
-            }
-            setSessions(normalized);
-          }
-        } catch {
-          // Server not reachable yet; launcher still lets the user retry.
-        }
-        return;
-      }
-
-      setLoading(true);
-      setError(null);
-      setWaitingMessage(null);
-      try {
-        let sessionId = params.sessionId;
-        let snapshot: StudioSessionSnapshot | null = null;
-
-        // Combined ?open=&session= (or ?open= alone) opens the project first,
-        // binding to the explicit sessionId when supplied.
-        if (params.openPath) {
-          const res = await fetch(`${params.server}/api/dotwork/sessions`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              sourcePath: params.openPath,
-              ...(sessionId ? { sessionId } : {}),
-            }),
-            signal,
-          });
-          const data = (await res.json()) as {
-            ok?: boolean;
-            error?: string;
-            sessionId?: string;
-            snapshot?: StudioSessionSnapshot;
-          };
-          if (!res.ok || !data.ok || !data.sessionId) {
-            throw new Error(data.error || `Failed to open ${params.openPath} (${res.status})`);
-          }
-          sessionId = data.sessionId;
-          snapshot = data.snapshot ?? null;
-        }
-
-        if (!sessionId) {
-          throw new Error('Pass ?session=<id> or ?open=<path>.');
-        }
-
-        const endpoint = `${params.server}/api/dotwork/sessions/${encodeURIComponent(sessionId)}`;
-        while (!snapshot) {
-          const res = await fetch(endpoint, { signal });
-          if (res.ok) {
-            const data = (await res.json()) as {
-              ok?: boolean;
-              error?: string;
-              sessionId?: string;
-              snapshot?: StudioSessionSnapshot;
-            };
-            if (data.ok === false) {
-              throw new Error(data.error || `Failed to load session ${sessionId}`);
-            }
-            snapshot = (data.snapshot ?? (data as unknown as StudioSessionSnapshot)) || null;
-            if (data.sessionId) sessionId = data.sessionId;
-            break;
-          }
-          if (res.status !== 404) {
-            const body = (await res.json().catch(() => ({}))) as { error?: string };
-            throw new Error(body.error || `Failed to load session ${sessionId} (${res.status})`);
-          }
-          setWaitingMessage(`Waiting for session “${sessionId}” to open…`);
-          await waitMs(1000, signal);
-        }
-
-        if (signal.aborted) return;
-        const customPlugins: RenderEnginePlugin[] = [];
-        try {
-          const engRes = await fetch(`${endpoint}/engines`, { signal });
-          if (engRes.ok) {
-            const engBody = (await engRes.json()) as {
-              ok?: boolean;
-              engines?: { customEngines?: Array<{ targetId?: string; entryPath?: string | null }> };
-            };
-            const customList = engBody?.engines?.customEngines ?? [];
-            for (const item of customList) {
-              if (!isSafeRelativeEnginePath(item.entryPath)) continue;
-              const entryPath = item.entryPath!;
-              try {
-                const esmUrl = `${endpoint}/engines-esm/${encodeURI(entryPath)}`;
-                const plugin = await loadCustomEnginePlugin(esmUrl);
-                customPlugins.push(plugin);
-              } catch (err) {
-                if (typeof console !== 'undefined' && console.warn) {
-                  console.warn('[EmbedStudioView] custom engine load failed:', item.entryPath, err);
-                }
-              }
-            }
-          }
-        } catch {
-          // Custom engine discovery is optional
-        }
-        if (signal.aborted) return;
-        const snapMeta = snapshot as StudioSessionSnapshot & {
-          engine?: string | null;
-          renderModuleId?: string | null;
-          targetId?: string | null;
-          activePcPath?: string | null;
-          surfaceRunner?: SurfaceRunnerDescriptor | null;
-          surfaceWeb?: { stageUrl?: string | null; sandbox?: string | null } | null;
-        };
-        const isSkinOrBrushwork =
-          Boolean(snapMeta.renderModuleId) ||
-          snapMeta.engine === 'render-module' ||
-          snapMeta.targetId === 'dotwork/skin' ||
-          snapMeta.targetId === 'dotwork/brushwork';
-        if (snapMeta.surfaceRunner && snapMeta.activePcPath) {
-          const streamPlugin = createStreamSurfacePluginFromDescriptor(
-            snapMeta.surfaceRunner,
-            endpoint,
-            snapMeta.activePcPath,
-          );
-          const existingIdx = customPlugins.findIndex(
-            (p) => p.targetId === snapMeta.surfaceRunner!.targetId,
-          );
-          if (existingIdx >= 0) customPlugins[existingIdx] = streamPlugin;
-          else customPlugins.push(streamPlugin);
-        } else if (
-          snapMeta.surfaceWeb?.stageUrl &&
-          snapMeta.activePcPath &&
-          !isSkinOrBrushwork
-        ) {
-          const stageTargetId =
-            snapMeta.targetId && snapMeta.targetId !== 'any'
-              ? snapMeta.targetId
-              : 'html';
-          const entryPath = snapMeta.activePcPath;
-          const stageUrl = snapMeta.surfaceWeb.stageUrl;
-          const stageSandbox = snapMeta.surfaceWeb.sandbox ?? undefined;
-          const hostStagePlugin = defineWebSurfacePlugin({
-            targetId: stageTargetId,
-            label: 'Host Web Stage',
-            resolveSurface: () => {
-              const bridgeToken = generateBridgeToken();
-              return {
-                sessionId,
-                bridgeToken,
-                sandbox: stageSandbox,
-                surfaceUrl: buildExternalStageUrl({
-                  stageUrl,
-                  sessionId,
-                  entryPath,
-                  mode: 'design',
-                  parentOrigin: window.location.origin,
-                  bridgeToken,
-                }),
-              };
-            },
-          });
-          const existingIdx = customPlugins.findIndex((p) => p.targetId === stageTargetId);
-          if (existingIdx >= 0) customPlugins[existingIdx] = hostStagePlugin;
-          else customPlugins.push(hostStagePlugin);
-        } else if (params.surface === 'isolated' && snapMeta.activePcPath && !isSkinOrBrushwork) {
-          const isolatedTargetId =
-            snapMeta.targetId && snapMeta.targetId !== 'any'
-              ? snapMeta.targetId
-              : 'html';
-          const matchedCustom = customPlugins.find((p) => p.targetId === isolatedTargetId) ?? null;
-          const entryPath = snapMeta.activePcPath;
-          const isolatedPlugin = defineWebSurfacePlugin({
-            targetId: isolatedTargetId,
-            label: matchedCustom?.capabilities.label
-              ? `${matchedCustom.capabilities.label} (Isolated)`
-              : isolatedTargetId === 'html'
-                ? 'HTML Surface (Isolated)'
-                : `${isolatedTargetId} (Isolated)`,
-            resolveSurface: () => {
-              const bridgeToken = generateBridgeToken();
-              return {
-                sessionId,
-                bridgeToken,
-                surfaceUrl: buildIsolatedSurfaceUrl({
-                  apiBase: params.server,
-                  sessionId,
-                  entryPath,
-                  surfaceId: `${sessionId}-${isolatedTargetId}`,
-                  mode: 'design',
-                  parentOrigin: window.location.origin,
-                  bridgeToken,
-                }),
-              };
-            },
-          });
-          const existingIdx = customPlugins.findIndex((p) => p.targetId === isolatedTargetId);
-          if (existingIdx >= 0) customPlugins[existingIdx] = isolatedPlugin;
-          else customPlugins.push(isolatedPlugin);
-        }
-        setResolved({
-          sessionId,
-          endpoint,
-          snapshot,
-          sourcePath: params.openPath || sessionId,
-          customPlugins,
-        });
-      } catch (err) {
-        if (signal.aborted) return;
-        setResolved(null);
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (!signal.aborted) {
-          setLoading(false);
-        }
-      }
-    },
-    [params.openPath, params.sessionId, params.server, params.surface],
-  );
-
-  useEffect(() => {
-    const ctl = new AbortController();
-    void loadSession(ctl.signal);
-    return () => ctl.abort();
-  }, [loadSession, retryCount]);
-
   useEffect(() => {
     if (!resolved) {
       document.title = 'Dotwork Studio';
@@ -435,12 +397,6 @@ export function EmbedStudioView(): React.ReactElement {
     const title = resolved.snapshot.title || 'Untitled Project';
     document.title = `${title} • Dotwork`;
   }, [resolved]);
-
-  const studioRef = useRef<DotworkStudioHandle | null>(null);
-  const pendingHostFocusRef = useRef<string | null>(null);
-  const pendingHostFollowRef = useRef<string | null | undefined>(undefined);
-  const resolvedSessionIdRef = useRef<string | null>(null);
-  resolvedSessionIdRef.current = resolved?.sessionId ?? null;
 
   // Advertise collaborative capabilities over SurfacePort v1 as soon as the session mounts.
   useEffect(() => {
@@ -491,45 +447,11 @@ export function EmbedStudioView(): React.ReactElement {
 
   useEffect(() => {
     return subscribeSurfacePortHost(target, {
-      onFocus: (uri) => {
-        const sid = resolvedSessionIdRef.current;
-        if (sid) {
-          dispatchStudioDeepLink(uri, sid);
-        } else {
-          pendingHostFocusRef.current = uri;
-        }
-      },
-      onFollow: (targetPrincipalId) => {
-        if (studioRef.current) {
-          studioRef.current.followPrincipal(targetPrincipalId);
-        } else {
-          pendingHostFollowRef.current = targetPrincipalId;
-        }
-      },
+      onFocus: (uri) => ctxRef.current?.in.hostFocusReceived({ uri }),
+      onFollow: (targetPrincipalId) =>
+        ctxRef.current?.in.hostFollowReceived({ targetPrincipalId }),
     });
   }, [target]);
-
-  useEffect(() => {
-    const sid = resolved?.sessionId;
-    if (!sid) return;
-    const queuedFocus = pendingHostFocusRef.current;
-    const queuedFollow = pendingHostFollowRef.current;
-    pendingHostFocusRef.current = null;
-    pendingHostFollowRef.current = undefined;
-    if (!queuedFocus && queuedFollow === undefined) return;
-    // Defer one tick so `<DotworkStudio />`'s WebAttentionAdapter mounts its listener first.
-    const timer = window.setTimeout(() => {
-      if (queuedFocus) dispatchStudioDeepLink(queuedFocus, sid);
-      if (queuedFollow !== undefined) studioRef.current?.followPrincipal(queuedFollow);
-    }, 50);
-    return () => window.clearTimeout(timer);
-  }, [resolved?.sessionId]);
-
-  const [engineOverride, setEngineOverride] = useState<string | null>(null);
-
-  useEffect(() => {
-    setEngineOverride(null);
-  }, [resolved?.sessionId]);
 
   const studioConfig = useMemo(() => {
     if (!resolved) return null;
@@ -570,7 +492,7 @@ export function EmbedStudioView(): React.ReactElement {
         <button
           type="button"
           className="desk-btn-light"
-          onClick={() => setRetryCount((n) => n + 1)}
+          onClick={() => sessionCtx.in.retryRequested()}
         >
           Retry
         </button>
@@ -602,7 +524,9 @@ export function EmbedStudioView(): React.ReactElement {
           enginePlugins={resolved.customPlugins}
           engines={studioConfig.engines}
           activeEngineId={studioConfig.activeEngineId}
-          onSelectEngine={(nextTargetId) => setEngineOverride(nextTargetId)}
+          onSelectEngine={(nextTargetId) =>
+            sessionCtx.in.engineSelected({ targetId: nextTargetId })
+          }
           enableSelfHostHmr={isStudioSelfHostPath(studioConfig.tab.path)}
           onSelectionContext={(ctx) => {
             postContext(target, ctx.label, ctx.data);

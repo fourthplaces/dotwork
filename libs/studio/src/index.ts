@@ -30,7 +30,7 @@ export {
   type StudioProject,
 } from './DotworkStudio.tsx';
 
-export { StudioMachineProvider } from './app/hooks.ts';
+export { StudioMachineProvider, shallowEqual } from './app/hooks.ts';
 export {
   createMachineGroup,
   type ClockPort,

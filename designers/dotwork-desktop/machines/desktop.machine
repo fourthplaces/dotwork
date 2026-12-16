@@ -1,73 +1,72 @@
-context desktop (layer: domain, reaches: [desktopHost]) {
-  struct IngestingLabel {
-    label: string
+context desktop (layer: ui, allow: [desktopMedia], reaches: [desktopHost]) {
+  enum OpenProjectRequest {
+    openPath(path: string),
+    openFromDisk,
+    importDotwork,
+    create(title: string, starter: string),
+    fromDotworkFile(file: BrowserFile),
+    deepLink(rawUrl: string)
   }
 
-  in command(event: DesktopHostCommand)
-  in tabSelected(tabId: string)
+  enum GalleryActionRequest {
+    archive(path: string, title: string),
+    restore(path: string, title: string),
+    deletePermanent(path: string, title: string),
+    emptyArchive(paths: string[]),
+    revealInFinder(path: string)
+  }
+
+  // Lifecycle & gallery navigation
+  in booted
+  in galleryRefreshRequested
   in navFilterSelected(filter: "all" | "recents" | "local" | "archive")
   in searchChanged(query: string)
+  in dragStateChanged(target: "gallery" | "blank", dragging: bool)
+  in archiveProjectRequested(project: GalleryProjectCard, path: string, title: string)
+  in restoreProjectRequested(project: GalleryProjectCard, path: string, title: string)
+  in deleteProjectPermanentRequested(project: GalleryProjectCard, path: string, title: string)
+  in emptyArchiveRequested
+  in revealInFinderRequested(path: string)
+
+  // Tabs & projects
+  in tabSelected(tabId: string)
+  in tabCloseRequested(sessionId: string)
+  in tabSaveRequested(tab: OpenedTab, sessionId: string)
+  in tabTargetSwitchRequested(tab: OpenedTab, sessionId: string, targetId: string)
+  in tabDirtyMarked(sessionId: string)
+  in tabRightTabChanged(sessionId: string, tab: "design" | "properties" | "chat")
+  in tabStyleApplied(updated: OpenedTab, sessionId: string)
+  in tabReloadRequested(sessionId: string)
+  in sessionMutated(
+    tab: OpenedTab,
+    sessionId: string,
+    snapshot: StudioSessionSnapshot,
+    reason: "resynthesized" | "restored" | "turn"
+  )
+  in projectOpenRequested(path: string)
+  in openFromDiskRequested
+  in importDotworkRequested
+  in projectCreateRequested(title: string, starter: string)
+  in droppedDotworkReceived(file: BrowserFile)
+
+  // Overlays & export
   in contextMenuOpened(menu: ContextMenuState)
   in contextMenuClosed
   in projectDrawerToggled(open: bool?)
   in exportPopoverToggled(open: bool?)
   in exportFormUpdated(patch: ExportFormState)
+  in exportRunRequested
+  in dotworkBundleExported(result: ExportDotworkResult)
+  in exportProgressReported(
+    exportId: string,
+    phase: "preparing" | "rendering" | "encoding" | "done" | "error",
+    progress: StudioExportProgress
+  )
   in exportJobDismissed
-  in dragStateChanged(target: "gallery" | "blank", dragging: bool)
-  in dropActionDismissed
-  in tabDirtyMarked(sessionId: string)
-  in tabRightTabChanged(sessionId: string, tab: "design" | "properties" | "chat")
-  in tabStyleApplied(updated: OpenedTab)
-  in tabReloadRequested(sessionId: string)
-  in exportProgressReported(progress: StudioExportProgress)
+
+  // Notices & errors
   in noticeReported(text: string)
   in errorReported(text: string)
-  in archiveContextCleared
-  in galleryLoaded(info: DesktopInfo, projects: GalleryProjectCard[])
-  in tabOpened(tab: OpenedTab)
-  in tabUpdated(sessionId: string, patch: OpenedTab, bumpReload: bool)
-  in tabClosed(sessionId: string)
-  in tabSaved(sessionId: string)
-  in customPluginsLoaded(sessionId: string, plugins: RenderEnginePlugin[])
-  in drawerRefreshed
-  in ingestingChanged(ingesting: IngestingLabel?)
-  in pendingMediaChanged(pending: CreatedFromMediaReply?)
-  in synthesisProgressChanged(progress: SynthesisProgressState?)
-  in mediaBusyChanged(busy: bool)
-  in pendingDropActionChanged(pending: PendingDropAction?)
-  in pipelineRunChanged(run: PipelineRunState?)
-  in exportJobExpired(exportId: string)
-  in noticeCleared(text: string)
-  in errorCleared
-
-  machine tabs {
-    data {
-      tabs: OpenedTab[] = []
-      activeTabId: string = "home"
-      dirtyByTab: Map<string, bool> = {}
-      rightTabByTab: Map<string, "design" | "properties" | "chat"> = {}
-      customPluginsBySession: Map<string, RenderEnginePlugin[]> = {}
-    }
-
-    states initial ready {
-      ready {
-        on tabSelected
-        on tabDirtyMarked
-        on tabRightTabChanged
-        on tabStyleApplied
-        on tabReloadRequested
-        on tabOpened
-        on tabUpdated
-        on tabClosed
-        on tabSaved
-        on customPluginsLoaded
-        on command
-        on hostBridge.fact
-      }
-    }
-
-    property "activeTabId is home or an open tab sessionId"
-  }
 
   machine gallery {
     data {
@@ -77,108 +76,386 @@ context desktop (layer: domain, reaches: [desktopHost]) {
       search: string = ""
       draggingOverGallery: bool = false
       draggingOverBlank: bool = false
+      pendingAction: GalleryActionRequest? = null
+      didBootLaunch: bool = false
+      pendingBootOpenPath: string? = null
+      pendingBootDeepLink: string? = null
     }
 
-    states initial ready {
+    on navFilterSelected
+    on searchChanged
+    on dragStateChanged
+    on nativeEvents.nativeDragHover
+    on nativeEvents.nativeFilesDropped
+    on archiveProjectRequested
+    on restoreProjectRequested
+    on deleteProjectPermanentRequested
+    on emptyArchiveRequested
+    on revealInFinderRequested
+    on runGalleryAction.ok -> loading
+    on runGalleryAction.fail
+
+    states initial idle {
+      idle {
+        on booted -> loading
+        on galleryRefreshRequested -> loading
+        on nativeEvents.windowFocused -> loading
+        on loadGallery.ok -> ready
+        on loadGallery.fail -> ready
+      }
+
+      loading {
+        on booted
+        on galleryRefreshRequested
+        on nativeEvents.windowFocused
+        on loadGallery.ok -> ready
+        on loadGallery.fail -> ready
+      }
+
       ready {
-        on navFilterSelected
-        on searchChanged
-        on dragStateChanged
-        on galleryLoaded
+        on galleryRefreshRequested -> loading
+        on nativeEvents.windowFocused -> loading
+        on openProject.ok -> loading | stay
+        on closeTab.ok -> loading
+        on saveTab.ok -> loading | stay
+        on syncSessionMutation.ok -> loading
+        on tabStyleApplied -> loading
+        on desktopMedia/galleryChanged -> loading
+        on desktopMedia/tabReady -> loading
+        on desktopMedia/tabSynthesized -> loading
+        on desktopMedia/tabBlankFallback -> loading
+        on loadGallery.ok
+        on loadGallery.fail
+      }
+    }
+
+    property "archive filter keeps navFilter valid and loadGallery populates ready state"
+  }
+
+  machine lifecycle {
+    states initial unbooted {
+      unbooted {
+        on booted -> active
+      }
+
+      active {
+        on booted -> stay
+      }
+    }
+  }
+
+  machine bootLaunch {
+    states initial pending {
+      pending {
+        on loadGallery.ok -> launching | done
+      }
+
+      launching(openPath: string?, deepLink: string?) {
+        on launchInitial.ok -> done
+        on launchInitial.fail -> done
+      }
+
+      done {}
+    }
+  }
+
+  machine tabs {
+    data {
+      tabs: OpenedTab[] = []
+      activeSessionId: string? = null
+      dirtyByTab: Map<string, bool> = {}
+      rightTabByTab: Map<string, "design" | "properties" | "chat"> = {}
+      customPluginsBySession: Map<string, RenderEnginePlugin[]> = {}
+      drawerRefreshToken: u64 = 0
+      pendingOpen: OpenProjectRequest? = null
+    }
+
+    on tabDirtyMarked
+    on tabRightTabChanged
+    on tabReloadRequested
+    on tabStyleApplied -> viewingTab | stay
+    on tabSaveRequested
+    on saveTab.ok
+    on saveTab.fail
+    on tabTargetSwitchRequested
+    on switchTabTarget.ok
+    on switchTabTarget.fail
+    on sessionMutated
+    on syncSessionMutation.ok
+    on syncSessionMutation.fail
+    on executeStudioCommand.ok
+    on executeStudioCommand.fail
+    on desktopMedia/tabReady -> viewingTab
+    on desktopMedia/tabBlankFallback -> viewingTab | stay
+    on desktopMedia/tabSynthesized
+    on desktopMedia/drawerRefreshed
+    on launchInitial.ok -> viewingTab | stay
+    on openProject.ok -> viewingTab | stay
+    on openProject.fail
+    on projectOpenRequested -> viewingTab | stay
+    on openFromDiskRequested
+    on importDotworkRequested
+    on projectCreateRequested
+    on droppedDotworkReceived
+    on nativeEvents.openFileReceived
+    on nativeEvents.deepLinkReceived -> viewingTab | stay
+    on nativeEvents.nativeFilesDropped -> viewingTab | stay
+    on tabCloseRequested
+    on closeTab.ok -> home | viewingTab
+    on closeTab.fail
+    on runGalleryAction.ok -> home | viewingTab
+    on nativeEvents.menuAction -> home | stay
+
+    states initial home {
+      home {
+        on tabSelected -> viewingTab | stay
+      }
+
+      viewingTab(sessionId: string) {
+        on tabSelected -> home | viewingTab | stay
+        on loadCustomPlugins.ok
+        on loadCustomPlugins.fail
+      }
+    }
+
+    property "viewingTab sessionId always exists in tabs and closed tabs leak no session maps"
+  }
+
+  machine deepLinkDispatch {
+    states initial idle {
+      idle {
+        on nativeEvents.deepLinkReceived -> firing | stay
+        on openProject.ok -> scheduled | stay
+        on launchInitial.ok -> scheduled | stay
+      }
+
+      scheduled(url: string, sessionId: string) {
+        after 120ms -> firing
+        on nativeEvents.deepLinkReceived -> firing | stay
+        on openProject.ok -> scheduled | stay
+      }
+
+      firing(url: string, sessionId: string) {
+        on dispatchDeepLink.ok -> idle
+        on dispatchDeepLink.fail -> idle
       }
     }
   }
 
   machine overlays {
     data {
-      contextMenu: ContextMenuState? = null
-      projectDrawerOpen: bool = false
-      exportOpen: bool = false
       exportForm: ExportFormState? = null
-      drawerRefreshToken: u64 = 0
-      ingestingMedia: IngestingLabel? = null
-      pendingMedia: CreatedFromMediaReply? = null
-      synthesisProgress: SynthesisProgressState? = null
-      mediaBusy: bool = false
-      pendingDropAction: PendingDropAction? = null
-      pipelineRun: PipelineRunState? = null
       error: string? = null
     }
 
-    states initial ready {
-      ready {
-        on contextMenuOpened
-        on contextMenuClosed
-        on projectDrawerToggled
-        on exportPopoverToggled
-        on exportFormUpdated
-        on dropActionDismissed
-        on tabStyleApplied
-        on errorReported
-        on archiveContextCleared
-        on drawerRefreshed
-        on ingestingChanged
-        on pendingMediaChanged
-        on synthesisProgressChanged
-        on mediaBusyChanged
-        on pendingDropActionChanged
-        on pipelineRunChanged
-        on errorCleared
-        on runCommand.ok
-        on runCommand.fail
+    on exportFormUpdated
+    on errorReported
+    on desktopMedia/errorEmitted
+    on desktopMedia/errorCleared
+    on booted
+    on projectOpenRequested
+    on openFromDiskRequested
+    on importDotworkRequested
+    on projectCreateRequested
+    on droppedDotworkReceived
+    on tabTargetSwitchRequested
+    on exportRunRequested -> none | stay
+    on emptyArchiveRequested
+    on loadGallery.fail
+    on openProject.fail
+    on launchInitial.fail
+    on saveTab.fail
+    on switchTabTarget.fail
+    on syncSessionMutation.fail
+    on runGalleryAction.fail
+    on startExport.ok -> none | stay
+    on startExport.fail
+    on saveDotworkBundle.fail
+    on tabStyleApplied -> none | stay
+    on closeTab.ok -> none | stay
+    on tabSelected -> none | stay
+    on nativeEvents.menuAction -> exportPopover | none | stay
+
+    states initial none {
+      none {
+        on contextMenuOpened -> contextMenu
+        on contextMenuClosed -> stay
+        on projectDrawerToggled -> drawer | stay
+        on exportPopoverToggled -> exportPopover | stay
+      }
+
+      drawer {
+        on contextMenuOpened -> contextMenu
+        on contextMenuClosed -> stay
+        on projectDrawerToggled -> none | stay
+        on exportPopoverToggled -> exportPopover | stay
+      }
+
+      exportPopover {
+        on contextMenuOpened -> contextMenu
+        on contextMenuClosed -> stay
+        on projectDrawerToggled -> drawer | stay
+        on exportPopoverToggled -> none | stay
+      }
+
+      contextMenu(menu: ContextMenuState) {
+        on contextMenuOpened -> contextMenu
+        on contextMenuClosed -> none
+        on projectDrawerToggled -> drawer | stay
+        on exportPopoverToggled -> exportPopover | stay
+        on archiveProjectRequested -> none
+        on restoreProjectRequested -> none
+        on deleteProjectPermanentRequested -> none
+        on emptyArchiveRequested -> none
       }
     }
 
-    property "projectDrawerOpen and exportOpen are never both true"
+    property "contextMenuClosed always returns contextMenu to none and archive actions close contextMenu"
   }
 
   machine notice {
     states initial idle {
       idle {
-        on noticeReported -> showing
+        on noticeReported -> showing(text)
+        on desktopMedia/noticeEmitted -> showing
+        on saveTab.ok -> showing | stay
+        on openProject.ok -> showing | stay
+        on runGalleryAction.ok -> showing | stay
+        on saveDotworkBundle.ok -> showing | stay
+        on desktopMedia/tabSynthesized -> showing
       }
+
       showing(text: string = "") {
         after 2800ms -> idle
-        on noticeReported -> showing
-        on noticeCleared -> idle | stay
+        on noticeReported -> showing(text)
+        on desktopMedia/noticeEmitted -> showing
+        on saveTab.ok -> showing | stay
+        on openProject.ok -> showing | stay
+        on runGalleryAction.ok -> showing | stay
+        on saveDotworkBundle.ok -> showing | stay
+        on desktopMedia/tabSynthesized -> showing
       }
     }
   }
 
   machine exportJob {
-    data {
-      job: StudioExportProgress? = null
-    }
-
     states initial idle {
       idle {
         on exportProgressReported -> running | finished
+        on startExport.ok -> running | stay
+        on exportJobDismissed -> stay
       }
-      running {
+
+      running(exportId: string, job: StudioExportProgress) {
         on exportProgressReported -> running | finished
+        on startExport.ok -> running | stay
         on exportJobDismissed -> idle
-        on exportJobExpired -> idle | stay
       }
-      finished {
+
+      finished(exportId: string, job: StudioExportProgress) {
         after 7s -> idle
         on exportProgressReported -> running | finished
+        on startExport.ok -> running | stay
         on exportJobDismissed -> idle
-        on exportJobExpired -> idle | stay
       }
     }
+
+    property "exportJobDismissed always returns exportJob to idle"
   }
 
-  resource hostBridge (in: tabs.ready, uses: [desktopHost]) {
-    emits fact(event: DesktopHostCommand)
+  view nativeEventKeys: string[] reads lifecycle
+
+  // ---- Resource (auto-mounted on booted, auto-disposed with context) ----
+  resource nativeEvents (each: view.nativeEventKeys, uses: [desktopHost]) {
+    emits windowFocused |
+          menuAction(action: string) |
+          deepLinkReceived(url: string) |
+          openFileReceived(path: string) |
+          nativeDragHover(active: bool) |
+          nativeFilesDropped(paths: string[])
   }
 
-  effect runCommand (in: overlays.ready, uses: [desktopHost]) {
-    on command
+  // ---- Typed Launch-Fenced Effects (zero `in command` escape hatch) ----
+  effect loadGallery (concurrency: latest, uses: [desktopHost]) {
+    on enter gallery.loading | galleryRefreshRequested | nativeEvents.windowFocused
+    ok (info: DesktopInfo, projects: GalleryProjectCard[], initialOpenPath: string?, initialDeepLink: string?)
+    fail (msg: string)
+  }
+
+  effect launchInitial (concurrency: leading, uses: [desktopHost]) {
+    on loadGallery.ok
+    ok (opened: OpenedTab?, sessionId: string?, deepLinkUrl: string?, deepLinkSessionId: string?)
+    fail (msg: string)
+  }
+
+  effect runGalleryAction (concurrency: leading, uses: [desktopHost]) {
+    on archiveProjectRequested | restoreProjectRequested | deleteProjectPermanentRequested | emptyArchiveRequested | revealInFinderRequested
+    ok (closedPaths: string[], notice: string?)
+    fail (msg: string)
+  }
+
+  effect openProject (concurrency: latest, uses: [desktopHost]) {
+    on projectOpenRequested | openFromDiskRequested | importDotworkRequested | projectCreateRequested | droppedDotworkReceived | nativeEvents.openFileReceived | nativeEvents.deepLinkReceived | nativeEvents.nativeFilesDropped | nativeEvents.menuAction
+    ok (opened: OpenedTab?, sessionId: string?, notice: string?, deepLinkUrl: string?)
+    fail (msg: string)
+  }
+
+  effect closeTab (concurrency: queue_by sessionId, uses: [desktopHost]) {
+    on tabCloseRequested | nativeEvents.menuAction
+    ok (sessionId: string)
+    fail (msg: string)
+  }
+
+  effect saveTab (concurrency: leading_by sessionId, uses: [desktopHost]) {
+    on tabSaveRequested | nativeEvents.menuAction
+    ok (saved: bool, sessionId: string, filename: string?)
+    fail (msg: string)
+  }
+
+  effect loadCustomPlugins (in: tabs.viewingTab, concurrency: latest, uses: [desktopHost]) {
+    on enter tabs.viewingTab | syncSessionMutation.ok | switchTabTarget.ok | tabStyleApplied | desktopMedia/tabReady | desktopMedia/tabSynthesized | desktopMedia/drawerRefreshed
+    ok (sessionId: string, plugins: RenderEnginePlugin[])
+    fail (msg: string)
+  }
+
+  effect switchTabTarget (concurrency: latest, uses: [desktopHost]) {
+    on tabTargetSwitchRequested
+    ok (sessionId: string, updated: OpenedTab)
+    fail (msg: string)
+  }
+
+  effect syncSessionMutation (concurrency: latest, uses: [desktopHost]) {
+    on sessionMutated
+    ok (sessionId: string, updated: OpenedTab?, saved: bool, bumpReload: bool)
+    fail (msg: string)
+  }
+
+  effect executeStudioCommand (concurrency: latest, uses: [desktopHost]) {
+    on nativeEvents.menuAction
     ok ()
     fail (msg: string)
   }
 
-  view state: DesktopState reads tabs, gallery, overlays, notice, exportJob
-  view activeTab: OpenedTab? reads tabs
-  view exportRunning: bool reads exportJob
+  effect dispatchDeepLink (in: deepLinkDispatch.firing, concurrency: latest, uses: [desktopHost]) {
+    on enter deepLinkDispatch.firing
+    ok ()
+    fail (msg: string)
+  }
+
+  effect startExport (concurrency: leading, uses: [desktopHost]) {
+    on exportRunRequested
+    ok (started: bool, exportId: string?, progress: StudioExportProgress?)
+    fail (msg: string)
+  }
+
+  effect saveDotworkBundle (concurrency: leading, uses: [desktopHost]) {
+    on dotworkBundleExported
+    ok (notice: string?)
+    fail (msg: string)
+  }
+
+  // ---- Memoized Cross-Context Views ----
+  pub view state: DesktopState reads gallery, tabs, overlays, notice, exportJob, desktopMedia/ui
+  pub view activeTab: OpenedTab? reads tabs
+  pub view exportRunning: bool reads exportJob
 }

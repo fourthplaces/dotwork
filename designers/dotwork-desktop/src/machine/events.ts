@@ -1,4 +1,4 @@
-import type { DropActionSpec, RenderEnginePlugin } from '@dotwork/stage-protocol';
+import type { DropActionSpec } from '@dotwork/stage-protocol';
 import type {
   ExportDotworkResult,
   StudioExportProgress,
@@ -6,19 +6,13 @@ import type {
 } from '@dotwork/studio';
 import type {
   ContextMenuState,
-  CreatedFromMediaReply,
-  DesktopInfo,
   ExportFormState,
   GalleryProjectCard,
   NavFilter,
   OpenedTab,
-  PendingDropAction,
-  PipelineRunState,
   ProjectStarterKind,
-  SynthesisProgressState,
 } from './types';
 
-export type DesktopHostCommand = DesktopEvent;
 export type DesktopEvent =
   // Lifecycle & navigation intents
   | { type: 'ui/booted' }
@@ -72,21 +66,4 @@ export type DesktopEvent =
   | { type: 'ui/tabReloadRequested'; sessionId: string }
   | { type: 'ui/exportProgressReported'; progress: StudioExportProgress }
   | { type: 'ui/noticeReported'; text: string }
-  | { type: 'ui/errorReported'; text: string }
-  // Backend / engine facts
-  | { type: 'desktop/galleryLoaded'; info: DesktopInfo; projects: GalleryProjectCard[] }
-  | { type: 'desktop/tabOpened'; tab: OpenedTab }
-  | { type: 'desktop/tabUpdated'; sessionId: string; patch: Partial<OpenedTab>; bumpReload?: boolean }
-  | { type: 'desktop/tabClosed'; sessionId: string }
-  | { type: 'desktop/tabSaved'; sessionId: string }
-  | { type: 'desktop/customPluginsLoaded'; sessionId: string; plugins: RenderEnginePlugin[] }
-  | { type: 'desktop/drawerRefreshed' }
-  | { type: 'desktop/ingestingChanged'; ingesting: { label: string } | null }
-  | { type: 'desktop/pendingMediaChanged'; pending: CreatedFromMediaReply | null }
-  | { type: 'desktop/synthesisProgressChanged'; progress: SynthesisProgressState | null }
-  | { type: 'desktop/mediaBusyChanged'; busy: boolean }
-  | { type: 'desktop/pendingDropActionChanged'; pending: PendingDropAction | null }
-  | { type: 'desktop/pipelineRunChanged'; run: PipelineRunState | null }
-  | { type: 'desktop/exportJobExpired'; exportId: string }
-  | { type: 'desktop/noticeCleared'; text: string }
-  | { type: 'desktop/errorCleared' };
+  | { type: 'ui/errorReported'; text: string };

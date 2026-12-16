@@ -173,6 +173,7 @@ export function DesktopOverlays(): React.ReactElement {
           key={activeTab.sessionId}
           tab={activeTab}
           engines={buildRegistryForSession(customPluginsBySession, activeTab.sessionId).capabilities()}
+          customPlugins={customPluginsBySession[activeTab.sessionId] ?? []}
           refreshToken={drawerRefreshToken}
           onStyleApplied={(updated) => send({ type: 'ui/tabStyleApplied', updated })}
           onHistoryRestored={(snap) =>

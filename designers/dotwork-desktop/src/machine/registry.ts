@@ -32,7 +32,7 @@ export function inferDropSourceKind(filename: string): DropSourceKind {
 }
 
 let cachedBaseRegistry: RenderEngineRegistry | null = null;
-const customRegistryCache = new WeakMap<RenderEnginePlugin[], RenderEngineRegistry>();
+const customRegistryCache = new WeakMap<readonly RenderEnginePlugin[], RenderEngineRegistry>();
 
 function getBaseRegistry(): RenderEngineRegistry {
   if (!cachedBaseRegistry) {
@@ -46,7 +46,7 @@ function getBaseRegistry(): RenderEngineRegistry {
 }
 
 export function buildRegistryForSession(
-  customPluginsBySession: Record<string, RenderEnginePlugin[]>,
+  customPluginsBySession: Readonly<Record<string, readonly RenderEnginePlugin[]>>,
   sessionId?: string | null,
 ): RenderEngineRegistry {
   const extras = sessionId ? customPluginsBySession[sessionId] : undefined;

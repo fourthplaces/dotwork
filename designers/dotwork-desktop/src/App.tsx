@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { DotworkStudio, type DotworkStudioHandle } from '@dotwork/studio';
 import { DesktopWindow } from '@dotwork/ui';
 import { DesktopOverlays } from './components/DesktopOverlays';
@@ -7,10 +7,15 @@ import { ExportPopover } from './components/ExportPopover';
 import { GalleryView } from './components/GalleryView';
 import { TabBar } from './components/TabBar';
 import { isStudioSelfHostPath, parseEmbedParams, resolveBrowserWindowIdentity } from './embedParams';
-import { createDesktopMachine } from './machine/desktopRuntime';
-import { DesktopMachineProvider, useDesktop, useDesktopSend } from './machine/hooks';
+import { createTauriDesktopHostPort } from './machine/desktopHost';
+import { createDesktopMachine, type DesktopMachineHandle } from './machine/desktopRuntime';
+import {
+  DesktopMachineProvider,
+  useDesktop,
+  useDesktopSend,
+  useOwnedDisposable,
+} from './machine/hooks';
 import { buildRegistryForSession, resolveTargetId, toStudioProject } from './machine/registry';
-import { tauriDesktopEngine } from './machine/tauriEngine';
 
 const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -143,7 +148,7 @@ function WorkspacePanes(props: {
                     windowId={windowIdentity.windowId}
                     windowBound={windowIdentity.windowBound}
                     layout="full"
-                    enginePlugins={customPluginsBySession[tab.sessionId]}
+                    enginePlugins={customPluginsBySession[tab.sessionId] ? [...customPluginsBySession[tab.sessionId]!] : undefined}
                     engines={registeredEngines.map((eng) => ({
                       id: eng.targetId,
                       label: eng.capabilities.label,
@@ -241,33 +246,31 @@ function WorkspacePanes(props: {
   );
 }
 
-export function App(): React.ReactElement {
+function DesktopShell(): React.ReactElement {
   const studioRefs = useRef<Record<string, DotworkStudioHandle | null>>({});
-  const tauriEnv = isTauri();
+  const machineRef = useRef<DesktopMachineHandle | null>(null);
 
-  const machine = useMemo(
-    () =>
-      createDesktopMachine({
-        hostFactory: (ctx) =>
-          tauriDesktopEngine(ctx, {
-            isTauri,
-            getStudioHandle: (sessionId) => studioRefs.current[sessionId] ?? null,
-            clearStudioHandle: (sessionId) => {
-              delete studioRefs.current[sessionId];
-            },
-          }),
-      }),
-    [],
+  const machine = useOwnedDisposable(
+    () => {
+      const created = createDesktopMachine({
+        host: createTauriDesktopHostPort({
+          isTauri,
+          getStudioHandle: (sessionId) => studioRefs.current[sessionId] ?? null,
+          clearStudioHandle: (sessionId) => {
+            delete studioRefs.current[sessionId];
+          },
+          getCustomPluginsBySession: () =>
+            machineRef.current?.getState().customPluginsBySession ?? {},
+        }),
+      });
+      machineRef.current = created;
+      return created;
+    },
+    (active) => {
+      machineRef.current = active;
+      active.dispatch({ type: 'ui/booted' });
+    },
   );
-
-  useEffect(() => {
-    machine.dispatch({ type: 'ui/booted' });
-    return () => machine.dispose();
-  }, [machine]);
-
-  if (!tauriEnv) {
-    return <EmbedStudioView />;
-  }
 
   return (
     <DesktopMachineProvider machine={machine}>
@@ -275,9 +278,16 @@ export function App(): React.ReactElement {
         root={{ className: 'desk-root' }}
         tabBar={<TabBar />}
         popovers={<ExportPopover />}
-        workspace={<WorkspacePanes isTauriEnv={tauriEnv} studioRefs={studioRefs} />}
+        workspace={<WorkspacePanes isTauriEnv studioRefs={studioRefs} />}
         overlays={<DesktopOverlays />}
       />
     </DesktopMachineProvider>
   );
+}
+
+export function App(): React.ReactElement {
+  if (!isTauri()) {
+    return <EmbedStudioView />;
+  }
+  return <DesktopShell />;
 }

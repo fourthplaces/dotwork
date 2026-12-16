@@ -32,6 +32,11 @@ export function useStudioMachine(): Machine<DotworkState, DotworkEvent> {
   return machine;
 }
 
+function isPlainObject(v: object): boolean {
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
 export function shallowEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
@@ -41,6 +46,9 @@ export function shallowEqual(a: unknown, b: unknown): boolean {
       if (!Object.is(a[i], b[i])) return false;
     }
     return true;
+  }
+  if (!isPlainObject(a) || !isPlainObject(b) || Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) {
+    return false;
   }
   const ka = Object.keys(a as Record<string, unknown>);
   const kb = Object.keys(b as Record<string, unknown>);

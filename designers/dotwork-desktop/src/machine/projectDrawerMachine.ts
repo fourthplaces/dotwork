@@ -1,9 +1,8 @@
 // Scoped `.machine`-backed runtime for Desktop's ProjectContextDrawer.
-// All loading/saving/mutation/HTML-preview lifecycles are launch-fenced in `projectDrawer.machine`
-// (zero manual `disposed`, `compileGen`, or `busyChanged` flags).
+// All loading/saving/mutation/HTML-preview lifecycles are launch-fenced in `projectDrawer.machine`.
 
 import { invoke } from '@tauri-apps/api/core';
-import type { StageHost } from '@dotwork/stage-protocol';
+import type { RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
 import type { HtmlCssOutput, HtmlPatch } from '@dotwork/html-host';
 import { createMachineGroup, type MachineGroup } from '@dotwork/studio/machine-runtime';
 import {
@@ -16,9 +15,8 @@ import {
 } from '../machines/contexts/projectDrawer.io.ts';
 import { projectDrawerPure } from '../machines/contexts/projectDrawer.pure.ts';
 import { buildRegistryForSession } from './registry';
-import type { ConversationMessage, OpenedTabInfo } from '../ProjectMediaPanels.tsx';
+import type { ConversationMessage, OpenedTabInfo, PcEntrypoint } from '../ProjectMediaPanels.tsx';
 import {
-  INITIAL_PROJECT_DRAWER_STATE,
   selectActivePcTarget,
   type ProjectDrawerEvent,
   type ProjectDrawerSection,
@@ -26,7 +24,6 @@ import {
 } from './projectDrawerTypes.ts';
 
 export {
-  INITIAL_PROJECT_DRAWER_STATE,
   selectActivePcTarget,
   type ProjectDrawerEvent,
   type ProjectDrawerSection,
@@ -35,6 +32,7 @@ export {
 
 export type ProjectDrawerEngineDeps = {
   getTab: () => OpenedTabInfo;
+  getCustomPlugins?: () => readonly RenderEnginePlugin[];
   getHtmlContainer: () => HTMLDivElement | null;
   onStyleApplied: (updated: OpenedTabInfo) => void;
   onHistoryRestored?: (snapshot: Record<string, unknown>) => void;
@@ -48,15 +46,45 @@ export interface ProjectDrawerMachineHandle {
   readonly group: MachineGroup;
   readonly getState: () => ProjectDrawerState;
   readonly subscribe: (listener: () => void) => () => void;
+  readonly boot: () => void;
   readonly dispatch: (event: ProjectDrawerEvent) => void;
   readonly dispose: () => void;
+}
+
+async function fetchJsonChecked<T>(
+  url: string,
+  init: RequestInit | undefined,
+  fallbackError: string,
+): Promise<T> {
+  const res = await fetch(url, init);
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    if (!res.ok) throw new Error(`${fallbackError} (${res.status})`);
+    throw new Error(`${fallbackError}: invalid JSON response`);
+  }
+  if (!res.ok) {
+    const errMsg =
+      typeof body === 'object' && body !== null && 'error' in body && typeof (body as { error?: unknown }).error === 'string'
+        ? (body as { error: string }).error
+        : `${fallbackError} (${res.status})`;
+    throw new Error(errMsg);
+  }
+  return body as T;
+}
+
+function parseStageKey(stageKey: string): { pcPath: string; target: string } {
+  const parts = stageKey.split('::');
+  const target = parts.length >= 3 ? parts[parts.length - 2]! : 'any';
+  const pcPath = parts.length >= 3 ? parts.slice(0, -2).join('::') : stageKey;
+  return { pcPath, target };
 }
 
 export function createProjectDrawerMachine(
   deps: ProjectDrawerEngineDeps,
 ): ProjectDrawerMachineHandle {
   const group = createMachineGroup();
-  let ctxRef: ProjectDrawerContextHandle | null = null;
   let activeHtmlHost: StageHost | null = null;
 
   const saveDotprojIfNeeded = async (tab: OpenedTabInfo) => {
@@ -70,26 +98,43 @@ export function createProjectDrawerMachine(
   };
 
   const drawerHost: ProjectDrawerHostPort = {
-    async loadAll(signal) {
+    async loadAll(activePcPath, signal) {
       const tab = deps.getTab();
       const [srcRes, pcRes, roomRes, histRes] = await Promise.all([
-        fetch(`${tab.endpoint}/sources`, { signal }).then((r) => r.json()),
-        fetch(`${tab.endpoint}/pc`, { signal }).then((r) => r.json()),
-        fetch(`${tab.endpoint}/room/threads/main/messages`, { signal }).then((r) => r.json()),
-        fetch(`${tab.endpoint}/history`, { signal }).then((r) => r.json()),
+        fetchJsonChecked<Record<string, unknown>>(
+          `${tab.endpoint}/sources`,
+          { signal },
+          'Failed to load project sources',
+        ),
+        fetchJsonChecked<Record<string, unknown>>(
+          `${tab.endpoint}/pc`,
+          { signal },
+          'Failed to load .pc files',
+        ),
+        fetchJsonChecked<Record<string, unknown>>(
+          `${tab.endpoint}/room/threads/main/messages`,
+          { signal },
+          'Failed to load conversation messages',
+        ),
+        fetchJsonChecked<Record<string, unknown>>(
+          `${tab.endpoint}/history`,
+          { signal },
+          'Failed to load history',
+        ),
       ]);
       const roomMessages: ConversationMessage[] | null = roomRes.ok
         ? (Array.isArray(roomRes.messages) ? roomRes.messages : []).map(
             (m: {
               id?: string;
+              atMs?: number;
               ts?: number | string;
               createdAt?: string;
               text?: string;
               author?: string | { name?: string; kind?: string };
               role?: string;
             }) => ({
-              id: m.id,
-              ts: typeof m.ts === 'string' ? m.ts : m.createdAt ?? String(m.ts ?? ''),
+              id: m.id ?? `${m.atMs ?? m.ts ?? ''}`,
+              atMs: typeof m.atMs === 'number' ? m.atMs : typeof m.ts === 'number' ? m.ts : 0,
               role:
                 m.role ??
                 (typeof m.author === 'object' && m.author?.kind === 'agent' ? 'assistant' : 'user'),
@@ -101,12 +146,38 @@ export function createProjectDrawerMachine(
             }),
           )
         : null;
+      const pcEntries = pcRes.ok
+        ? ((Array.isArray(pcRes.entries) ? pcRes.entries : []) as PcEntrypoint[])
+        : null;
+      const pcFiles = pcRes.ok
+        ? ((pcRes.files ?? {}) as Record<string, string>)
+        : null;
+      const resolvedPath =
+        activePcPath && pcFiles && activePcPath in pcFiles
+          ? activePcPath
+          : pcFiles
+            ? (Object.keys(pcFiles).find((k) => k.endsWith('main.pc')) ??
+              Object.keys(pcFiles).find((k) => k.endsWith('.pc')) ??
+              Object.keys(pcFiles)[0] ??
+              '')
+            : activePcPath;
+      const activePcTarget =
+        pcEntries && resolvedPath
+          ? (pcEntries.find((e) => e.path === resolvedPath)?.target ?? 'any')
+          : null;
+      const customPlugins = deps.getCustomPlugins?.() ?? [];
+      const pluginMap = customPlugins.length > 0 ? { [tab.sessionId]: customPlugins } : {};
+      const registry = buildRegistryForSession(pluginMap, tab.sessionId);
+      const activePcIsDom =
+        activePcTarget !== null &&
+        activePcTarget !== 'any' &&
+        registry.get(activePcTarget)?.capabilities.surfaceKind === 'dom';
       return {
-        sources: srcRes.ok ? srcRes.sources ?? [] : null,
-        suggestions: srcRes.ok ? srcRes.styleSuggestions ?? null : null,
-        pcEntries: pcRes.ok ? pcRes.entries ?? [] : null,
-        pcFiles: pcRes.ok ? pcRes.files ?? {} : null,
-        pcIndex: pcRes.ok ? pcRes.index ?? null : null,
+        sources: srcRes.ok ? ((srcRes.sources ?? []) as never[]) : null,
+        suggestions: srcRes.ok ? ((srcRes.styleSuggestions ?? null) as never) : null,
+        pcEntries,
+        pcFiles,
+        pcIndex: pcRes.ok ? ((pcRes.index ?? null) as never) : null,
         messages: roomMessages,
         history: histRes.ok
           ? {
@@ -116,21 +187,25 @@ export function createProjectDrawerMachine(
               canRedo: Boolean(histRes.canRedo),
             }
           : null,
+        activePcTarget,
+        activePcIsDom,
       };
     },
 
     async savePc(activePcPath, draft, signal) {
       const tab = deps.getTab();
-      const res = await fetch(`${tab.endpoint}/pc/${activePcPath}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: draft, author: 'designer' }),
-        signal,
-      }).then((r) => r.json());
+      const res = await fetchJsonChecked<Record<string, unknown>>(
+        `${tab.endpoint}/pc/${activePcPath}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: draft, author: 'designer' }),
+          signal,
+        },
+        'Failed to save .pc file',
+      );
       if (!res.ok) {
-        const msg = res.error ?? 'Failed to save .pc file';
-        deps.onError(msg);
-        throw new Error(msg);
+        throw new Error(typeof res.error === 'string' ? res.error : 'Failed to save .pc file');
       }
       let patchesApplied = 0;
       if (activeHtmlHost && Array.isArray(res.htmlPatches)) {
@@ -140,9 +215,12 @@ export function createProjectDrawerMachine(
       } else if (
         activeHtmlHost &&
         res.htmlPatchesByCanvas &&
-        Array.isArray(res.htmlPatchesByCanvas[activePcPath])
+        typeof res.htmlPatchesByCanvas === 'object' &&
+        Array.isArray((res.htmlPatchesByCanvas as Record<string, unknown>)[activePcPath])
       ) {
-        const canvasPatches = res.htmlPatchesByCanvas[activePcPath] as HtmlPatch[];
+        const canvasPatches = (res.htmlPatchesByCanvas as Record<string, HtmlPatch[]>)[
+          activePcPath
+        ]!;
         activeHtmlHost.send({ kind: 'applyPatches', patches: canvasPatches });
         patchesApplied = canvasPatches.length;
       } else if (activeHtmlHost && res.htmlOutput) {
@@ -172,84 +250,104 @@ export function createProjectDrawerMachine(
         createdContent: null,
         createdDiagnostics: null,
       };
-      try {
-        switch (mutation.kind) {
-          case 'addMedia': {
-            const res = await invoke<Record<string, unknown> | null>('pick_add_media_to_session', {
-              sessionId: tab.sessionId,
-              path: tab.path,
-            });
-            if (res && !signal.aborted) deps.onNotify('Added inspiration media to project');
-            return empty;
-          }
-          case 'setRole': {
-            await fetch(`${tab.endpoint}/sources/${encodeURIComponent(mutation.sourceId)}/role`, {
+      switch (mutation.kind) {
+        case 'addMedia': {
+          const res = await invoke<Record<string, unknown> | null>('pick_add_media_to_session', {
+            sessionId: tab.sessionId,
+            path: tab.path,
+          });
+          if (res && !signal.aborted) deps.onNotify('Added inspiration media to project');
+          return empty;
+        }
+        case 'setRole': {
+          const res = await fetchJsonChecked<Record<string, unknown>>(
+            `${tab.endpoint}/sources/${encodeURIComponent(mutation.sourceId)}/role`,
+            {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ role: mutation.role }),
               signal,
-            });
-            return empty;
+            },
+            'Failed to update source role',
+          );
+          if (res.ok === false) {
+            throw new Error(
+              typeof res.error === 'string' ? res.error : 'Failed to update source role',
+            );
           }
-          case 'submitNote': {
-            const res = await fetch(`${tab.endpoint}/room/threads/main/messages`, {
+          return empty;
+        }
+        case 'submitNote': {
+          const res = await fetchJsonChecked<Record<string, unknown>>(
+            `${tab.endpoint}/room/threads/main/messages`,
+            {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ text: mutation.text.trim() }),
               signal,
-            }).then((r) => r.json());
-            if (!res.ok) return empty;
-            await saveDotprojIfNeeded(tab);
-            return { ...empty, clearedNote: true };
+            },
+            'Failed to post note',
+          );
+          if (!res.ok) {
+            throw new Error(typeof res.error === 'string' ? res.error : 'Failed to post note');
           }
-          case 'createCanvas': {
-            const res = await fetch(`${tab.endpoint}/pc/canvas`, {
+          await saveDotprojIfNeeded(tab);
+          return { ...empty, clearedNote: true };
+        }
+        case 'createCanvas': {
+          const res = await fetchJsonChecked<Record<string, unknown>>(
+            `${tab.endpoint}/pc/canvas`,
+            {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ target: mutation.target, author: 'designer' }),
               signal,
-            }).then((r) => r.json());
-            if (!res.ok) {
-              const msg = res.error ?? 'Failed to create canvas';
-              deps.onError(msg);
-              throw new Error(msg);
-            }
-            await saveDotprojIfNeeded(tab);
-            let content = '';
-            if (typeof res.path === 'string') {
-              const readRes = await fetch(`${tab.endpoint}/pc/${res.path}`, { signal }).then((r) =>
-                r.json(),
-              );
-              content = readRes.ok ? readRes.content : '';
-            }
-            deps.onNotify(`Created ${res.path} (${mutation.target})`);
-            return {
-              clearedNote: false,
-              createdPath: typeof res.path === 'string' ? res.path : null,
-              createdContent: content,
-              createdDiagnostics: Array.isArray(res.diagnostics) ? res.diagnostics : [],
-            };
+            },
+            'Failed to create canvas',
+          );
+          if (!res.ok) {
+            throw new Error(typeof res.error === 'string' ? res.error : 'Failed to create canvas');
           }
-          case 'applyStyle': {
-            const updated = await invoke<OpenedTabInfo>('project_apply_style_and_save', {
-              sessionId: tab.sessionId,
-              path: tab.path,
-              styleId: mutation.styleId,
-            });
-            if (!signal.aborted) {
-              deps.onStyleApplied(updated);
-              deps.onNotify(`Synthesized ${mutation.styleId}`);
-            }
-            return empty;
+          await saveDotprojIfNeeded(tab);
+          let content = '';
+          if (typeof res.path === 'string') {
+            const readRes = await fetchJsonChecked<Record<string, unknown>>(
+              `${tab.endpoint}/pc/${res.path}`,
+              { signal },
+              'Failed to read created canvas',
+            );
+            content = readRes.ok && typeof readRes.content === 'string' ? readRes.content : '';
           }
-          case 'historyAction': {
-            const url =
-              mutation.action === 'undo'
-                ? `${tab.endpoint}/history/undo`
-                : mutation.action === 'redo'
-                  ? `${tab.endpoint}/history/redo`
-                  : `${tab.endpoint}/history/restore`;
-            const res = await fetch(url, {
+          deps.onNotify(`Created ${String(res.path ?? '')} (${mutation.target})`);
+          return {
+            clearedNote: false,
+            createdPath: typeof res.path === 'string' ? res.path : null,
+            createdContent: content,
+            createdDiagnostics: Array.isArray(res.diagnostics) ? res.diagnostics : [],
+          };
+        }
+        case 'applyStyle': {
+          const updated = await invoke<OpenedTabInfo>('project_apply_style_and_save', {
+            sessionId: tab.sessionId,
+            path: tab.path,
+            styleId: mutation.styleId,
+          });
+          if (!signal.aborted) {
+            deps.onStyleApplied(updated);
+            deps.onNotify(`Synthesized ${mutation.styleId}`);
+          }
+          return empty;
+        }
+        case 'historyAction': {
+          const url =
+            mutation.action === 'undo'
+              ? `${tab.endpoint}/history/undo`
+              : mutation.action === 'redo'
+                ? `${tab.endpoint}/history/redo`
+                : `${tab.endpoint}/history/restore`;
+          const res = await fetchJsonChecked<Record<string, unknown>>(
+            url,
+            {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body:
@@ -257,31 +355,38 @@ export function createProjectDrawerMachine(
                   ? JSON.stringify({ checkpointId: mutation.checkpointId })
                   : '{}',
               signal,
-            }).then((r) => r.json());
-            if (!res.ok) {
-              const msg = res.error ?? 'Failed to restore history';
-              deps.onError(msg);
-              throw new Error(msg);
-            }
-            if (res.snapshot) deps.onHistoryRestored?.(res.snapshot);
-            if (res.restored?.label) deps.onNotify(`Restored: ${res.restored.label}`);
-            return empty;
+            },
+            'Failed to restore history',
+          );
+          if (!res.ok) {
+            throw new Error(
+              typeof res.error === 'string' ? res.error : 'Failed to restore history',
+            );
           }
+          if (res.snapshot && typeof res.snapshot === 'object') {
+            deps.onHistoryRestored?.(res.snapshot as Record<string, unknown>);
+          }
+          const restored = res.restored as { label?: string } | undefined;
+          if (restored?.label) deps.onNotify(`Restored: ${restored.label}`);
+          return empty;
         }
-      } catch (err) {
-        if (!signal.aborted) {
-          deps.onError(err instanceof Error ? err.message : String(err));
-        }
-        throw err;
       }
     },
 
-    mountHtmlStage(pcPath, signal, callbacks) {
+    syncHtmlVariants(variants) {
+      activeHtmlHost?.send({
+        kind: 'setVariants',
+        variants: { ...variants },
+      });
+    },
+
+    mountHtmlStage(stageKey, signal, callbacks) {
       const tab = deps.getTab();
       const container = deps.getHtmlContainer();
-      const state = ctxRef?.views.state();
-      const target = state ? selectActivePcTarget(state) : 'any';
-      const registry = buildRegistryForSession({}, tab.sessionId);
+      const { pcPath, target } = parseStageKey(stageKey);
+      const customPlugins = deps.getCustomPlugins?.() ?? [];
+      const pluginMap = customPlugins.length > 0 ? { [tab.sessionId]: customPlugins } : {};
+      const registry = buildRegistryForSession(pluginMap, tab.sessionId);
       const plugin = target ? registry.get(target) : undefined;
       if (!container || plugin?.capabilities.surfaceKind !== 'dom' || !target) {
         return () => {};
@@ -298,11 +403,17 @@ export function createProjectDrawerMachine(
       });
       host.authoring?.attachSurfaceElement?.('pc-preview', container);
 
-      void fetch(`${tab.endpoint}/pc-compile/${pcPath}`, { signal })
-        .then((r) => r.json())
+      void fetchJsonChecked<Record<string, unknown>>(
+        `${tab.endpoint}/pc-compile/${pcPath}`,
+        { signal },
+        'Failed to compile .pc preview',
+      )
         .then((res) => {
-          if (signal.aborted || !res.ok || !res.compiled?.payload) return;
-          const payload = res.compiled.payload as HtmlCssOutput;
+          const compiled = res.compiled as
+            | { payload?: HtmlCssOutput; diagnostics?: unknown[] }
+            | undefined;
+          if (signal.aborted || !res.ok || !compiled?.payload) return;
+          const payload = compiled.payload;
           const names = new Set<string>();
           for (const comp of payload.components ?? []) {
             for (const v of comp.variants ?? []) {
@@ -312,7 +423,7 @@ export function createProjectDrawerMachine(
           }
           callbacks.onCompiled(
             Array.from(names),
-            Array.isArray(res.compiled.diagnostics) ? res.compiled.diagnostics : null,
+            Array.isArray(compiled.diagnostics) ? (compiled.diagnostics as never[]) : null,
           );
           host.send({ kind: 'applyPayload', payload });
         })
@@ -336,8 +447,16 @@ export function createProjectDrawerMachine(
     ports: { drawerHost },
     group,
     enforceProperties: false,
+    onEvent(ev) {
+      if (
+        ev.type === 'loadAll.fail' ||
+        ev.type === 'savePc.fail' ||
+        ev.type === 'runMutation.fail'
+      ) {
+        deps.onError(ev.msg);
+      }
+    },
   });
-  ctxRef = context;
 
   const dispatch = (event: ProjectDrawerEvent): void => {
     switch (event.type) {
@@ -355,10 +474,6 @@ export function createProjectDrawerMachine(
         return;
       case 'ui/htmlVariantToggled':
         context.in.htmlVariantToggled({ name: event.name });
-        activeHtmlHost?.send({
-          kind: 'setVariants',
-          variants: context.views.state().htmlVariants,
-        });
         return;
       case 'ui/htmlSurfaceChanged':
         context.in.htmlSurfaceChanged({ mounted: event.mounted });
@@ -401,8 +516,6 @@ export function createProjectDrawerMachine(
           },
         });
         return;
-      default:
-        return;
     }
   };
 
@@ -411,6 +524,7 @@ export function createProjectDrawerMachine(
     group,
     getState: () => context.views.state(),
     subscribe: (listener) => context.subscribeView('state', listener),
+    boot: () => context.in.booted(),
     dispatch,
     dispose: () => group.dispose(),
   };

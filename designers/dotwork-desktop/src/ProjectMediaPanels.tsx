@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import type { EngineCapabilities } from '@dotwork/stage-protocol';
+import React, { useCallback, useEffect, useReducer, useRef } from 'react';
+import type { EngineCapabilities, RenderEnginePlugin } from '@dotwork/stage-protocol';
+import { useMachineView, useOwnedDisposable } from './machine/hooks';
 import { htmlEnginePlugin } from '@dotwork/html-host';
 import { skinEnginePlugin } from '@dotwork/render-host';
 import { brushworkEnginePlugin } from '@dotwork/particle-host';
@@ -558,6 +559,7 @@ export interface HistoryCheckpointItem {
 export const ProjectContextDrawer: React.FC<{
   tab: OpenedTabInfo;
   engines?: EngineCapabilities[];
+  customPlugins?: readonly RenderEnginePlugin[];
   refreshToken: number;
   onStyleApplied: (updated: OpenedTabInfo) => void;
   onHistoryRestored?: (snapshot: Record<string, unknown>) => void;
@@ -568,6 +570,7 @@ export const ProjectContextDrawer: React.FC<{
 }> = ({
   tab,
   engines,
+  customPlugins,
   refreshToken,
   onStyleApplied,
   onHistoryRestored,
@@ -579,6 +582,7 @@ export const ProjectContextDrawer: React.FC<{
   const htmlContainerRef = useRef<HTMLDivElement | null>(null);
   const propsRef = useRef({
     tab,
+    customPlugins,
     onStyleApplied,
     onHistoryRestored,
     onPcHotReloaded,
@@ -587,6 +591,7 @@ export const ProjectContextDrawer: React.FC<{
   });
   propsRef.current = {
     tab,
+    customPlugins,
     onStyleApplied,
     onHistoryRestored,
     onPcHotReloaded,
@@ -594,43 +599,32 @@ export const ProjectContextDrawer: React.FC<{
     onError,
   };
 
-  const makeDrawerMachine = () =>
-    createProjectDrawerMachine({
-      getTab: () => propsRef.current.tab,
-      getHtmlContainer: () => htmlContainerRef.current,
-      onStyleApplied: (updated) => propsRef.current.onStyleApplied(updated),
-      onHistoryRestored: (snap) => propsRef.current.onHistoryRestored?.(snap),
-      onPcHotReloaded: () => propsRef.current.onPcHotReloaded(),
-      onNotify: (msg) => propsRef.current.onNotify(msg),
-      onError: (msg) => propsRef.current.onError(msg),
-    });
-
   const machineRef = useRef<ProjectDrawerMachineHandle | null>(null);
-  if (!machineRef.current) {
-    machineRef.current = makeDrawerMachine();
-  }
-  const disposedRef = useRef(false);
-  const [, bumpDrawerVersion] = useState(0);
-  useEffect(() => {
-    if (disposedRef.current) {
-      disposedRef.current = false;
-      machineRef.current = makeDrawerMachine();
-      bumpDrawerVersion((v) => v + 1);
-    }
-    const active = machineRef.current!;
-    return () => {
-      disposedRef.current = true;
-      active.dispose();
-    };
-  }, []);
-
-  const machine = machineRef.current;
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => machine.subscribe(onStoreChange),
-    [machine],
+  const machine = useOwnedDisposable(
+    () => {
+      const created = createProjectDrawerMachine({
+        getTab: () => propsRef.current.tab,
+        getCustomPlugins: () => propsRef.current.customPlugins ?? [],
+        getHtmlContainer: () => htmlContainerRef.current,
+        onStyleApplied: (updated) => propsRef.current.onStyleApplied(updated),
+        onHistoryRestored: (snap) => propsRef.current.onHistoryRestored?.(snap),
+        onPcHotReloaded: () => propsRef.current.onPcHotReloaded(),
+        onNotify: (msg) => propsRef.current.onNotify(msg),
+        onError: (msg) => propsRef.current.onError(msg),
+      });
+      machineRef.current = created;
+      return created;
+    },
+    (active) => {
+      machineRef.current = active;
+      active.boot();
+      if (htmlContainerRef.current) {
+        active.dispatch({ type: 'ui/htmlSurfaceChanged', mounted: true });
+      }
+    },
   );
-  const getSnapshot = useCallback(() => machine.getState(), [machine]);
-  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  const state = useMachineView(machine.context, 'state');
   const dispatch = useCallback((event: ProjectDrawerEvent) => {
     machineRef.current?.dispatch(event);
   }, []);

@@ -8,6 +8,8 @@ import type {
 
 export type { CreatedFromMediaReply, SynthesisProgressState };
 
+export type BrowserFile = File;
+
 export type OpenedTab = OpenedTabInfo;
 
 export type NavFilter = 'all' | 'recents' | 'local' | 'archive';

@@ -1,0 +1,142 @@
+context embedSession (layer: ui, reaches: [embedHost]) {
+  struct EmbedView {
+    phase: "idle" | "launcher" | "loading" | "ready" | "error"
+    loading: bool
+    waitingMessage: string?
+    error: string?
+    sessions: EmbedSessionListItem[]
+    resolved: EmbedResolvedSession?
+    engineOverride: string?
+  }
+
+  in started(server: string, openPath: string?, sessionId: string?, surface: string)
+  in retryRequested
+  in engineSelected(targetId: string?)
+  in hostFocusReceived(uri: string)
+  in hostFollowReceived(targetPrincipalId: string?)
+
+  machine session {
+    data {
+      server: string = ""
+      openPath: string? = null
+      requestedSessionId: string? = null
+      surface: string = "inline"
+      sessions: EmbedSessionListItem[] = []
+      resolved: EmbedResolvedSession? = null
+      engineOverride: string? = null
+      waitingMessage: string? = null
+      error: string? = null
+      pendingFocusUri: string? = null
+      pendingFollowPrincipalId: string? = null
+      hasPendingFollow: bool = false
+    }
+
+    on hostFocusReceived
+    on hostFollowReceived
+    on flushHostHandoff.ok
+    on flushHostHandoff.fail
+
+    states initial idle {
+      idle {
+        on started -> launcher | opening | polling
+        on retryRequested -> stay
+        on engineSelected -> stay
+      }
+
+      launcher {
+        on started -> launcher | opening | polling
+        on retryRequested -> launcher
+        on listSessions.ok
+        on listSessions.fail
+      }
+
+      opening {
+        on started -> launcher | opening | polling
+        on retryRequested -> opening
+        on openSession.ok -> loadingPlugins | polling
+        on openSession.fail -> failed
+      }
+
+      polling(sessionId: string, endpoint: string, sourcePath: string) {
+        initial fetching
+
+        fetching {
+          on fetchSession.ok -> loadingPlugins | polling.backoff
+          on fetchSession.fail -> failed
+        }
+
+        backoff {
+          after 1000ms -> polling.fetching
+        }
+
+        on started -> launcher | opening | polling
+        on retryRequested -> polling.fetching
+      }
+
+      loadingPlugins(
+        sessionId: string,
+        endpoint: string,
+        snapshot: StudioSessionSnapshot,
+        sourcePath: string
+      ) {
+        on started -> launcher | opening | polling
+        on retryRequested -> opening | polling
+        on loadPlugins.ok -> ready.settling | ready.active
+        on loadPlugins.fail -> ready.settling | ready.active
+      }
+
+      ready(sessionId: string, endpoint: string, sourcePath: string) {
+        initial active
+
+        settling {
+          after 50ms -> ready.active
+        }
+
+        active {}
+
+        on started -> launcher | opening | polling
+        on retryRequested -> opening | polling
+        on engineSelected
+      }
+
+      failed {
+        on started -> launcher | opening | polling
+        on retryRequested -> launcher | opening | polling
+      }
+    }
+
+    property "ready always holds a resolved session and error phase always carries an error message"
+  }
+
+  effect listSessions (in: session.launcher, concurrency: latest, uses: [embedHost]) {
+    on enter session.launcher
+    ok (sessions: EmbedSessionListItem[])
+    fail (msg: string)
+  }
+
+  effect openSession (in: session.opening, concurrency: latest, uses: [embedHost]) {
+    on enter session.opening
+    ok (sessionId: string, endpoint: string, snapshot: StudioSessionSnapshot?, sourcePath: string)
+    fail (msg: string)
+  }
+
+  effect fetchSession (in: session.polling.fetching, concurrency: latest, uses: [embedHost]) {
+    on enter session.polling.fetching
+    ok (found: bool, sessionId: string, snapshot: StudioSessionSnapshot?)
+    fail (msg: string)
+  }
+
+  effect loadPlugins (in: session.loadingPlugins, concurrency: latest, uses: [embedHost]) {
+    on enter session.loadingPlugins
+    ok (plugins: RenderEnginePlugin[])
+    fail (msg: string)
+  }
+
+  effect flushHostHandoff (concurrency: latest, uses: [embedHost]) {
+    on enter session.ready.active | hostFocusReceived | hostFollowReceived
+    ok ()
+    fail (msg: string)
+  }
+
+  pub view ui: EmbedView reads session
+}

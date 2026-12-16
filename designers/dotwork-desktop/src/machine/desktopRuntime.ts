@@ -1,208 +1,344 @@
-import { createDesktopContext, type DesktopContextHandle } from '../machines/contexts/desktop.gen.ts';
+// Headless Desktop `.machine` composition root wiring `desktopMedia` (layer: domain)
+// and `desktop` (layer: ui, allow: [desktopMedia]) on one shared `MachineGroup` + `ContextBus`.
+// Zero `in command` escape hatch, zero `ctxRef` mount race, zero legacy engine glue.
+
+import {
+  createContextBus,
+  createMachineGroup,
+  type ClockPort,
+  type ContextBus,
+  type MachineGroup,
+} from '@dotwork/studio/machine-runtime';
+import {
+  createDesktopContext,
+  type DesktopContextHandle,
+} from '../machines/contexts/desktop.gen.ts';
 import { desktopIo, type DesktopHostPort } from '../machines/contexts/desktop.io.ts';
 import { desktopPure } from '../machines/contexts/desktop.pure.ts';
-import { createMachineGroup, type ClockPort, type MachineGroup } from '@dotwork/studio/machine-runtime';
+import {
+  createDesktopMediaContext,
+  type DesktopMediaContextHandle,
+} from '../machines/contexts/desktopMedia.gen.ts';
+import {
+  desktopMediaIo,
+  type DesktopMediaHostPort,
+} from '../machines/contexts/desktopMedia.io.ts';
+import { desktopMediaPure } from '../machines/contexts/desktopMedia.pure.ts';
 import type { DesktopEvent } from './events.ts';
 import type { DesktopState } from './state.ts';
 
-export interface DesktopHostAdapter {
-  handleEvent: (event: DesktopEvent) => void;
-  dispose: () => void;
-}
-
-export type DesktopHostFactory = (ctx: {
-  dispatch: (event: DesktopEvent) => void;
-  getState: () => DesktopState;
-}) => DesktopHostAdapter;
+export type DesktopCombinedHostPort = DesktopHostPort & DesktopMediaHostPort;
 
 export interface DesktopMachineHandle {
-  readonly context: DesktopContextHandle;
+  readonly desktop: DesktopContextHandle;
+  readonly media: DesktopMediaContextHandle;
   readonly group: MachineGroup;
+  readonly bus: ContextBus;
   readonly getState: () => DesktopState;
   readonly subscribe: (listener: () => void) => () => void;
   readonly dispatch: (event: DesktopEvent) => void;
   readonly dispose: () => void;
 }
 
-export function dispatchDesktopEvent(ctx: DesktopContextHandle, event: DesktopEvent): void {
-  switch (event.type) {
-    case 'ui/tabSelected':
-      ctx.in.tabSelected({ tabId: event.tabId });
-      break;
-    case 'ui/navFilterSelected':
-      ctx.in.navFilterSelected({ filter: event.filter });
-      break;
-    case 'ui/searchChanged':
-      ctx.in.searchChanged({ query: event.query });
-      break;
-    case 'ui/contextMenuOpened':
-      ctx.in.contextMenuOpened({ menu: event.menu });
-      break;
-    case 'ui/contextMenuClosed':
-      ctx.in.contextMenuClosed();
-      break;
-    case 'ui/projectDrawerToggled':
-      ctx.in.projectDrawerToggled({ open: event.open ?? null });
-      break;
-    case 'ui/exportPopoverToggled':
-      ctx.in.exportPopoverToggled({ open: event.open ?? null });
-      break;
-    case 'ui/exportFormUpdated': {
-      const current = ctx.views.state().exportForm;
-      ctx.in.exportFormUpdated({ patch: { ...current, ...event.patch } });
-      break;
-    }
-    case 'ui/exportJobDismissed':
-      ctx.in.exportJobDismissed();
-      break;
-    case 'ui/dragStateChanged':
-      ctx.in.dragStateChanged({ target: event.target, dragging: event.dragging });
-      break;
-    case 'ui/dropActionDismissed':
-      ctx.in.dropActionDismissed();
-      break;
-    case 'ui/tabDirtyMarked':
-      ctx.in.tabDirtyMarked({ sessionId: event.sessionId });
-      break;
-    case 'ui/tabRightTabChanged':
-      ctx.in.tabRightTabChanged({ sessionId: event.sessionId, tab: event.tab });
-      break;
-    case 'ui/tabStyleApplied':
-      ctx.in.tabStyleApplied({ updated: event.updated });
-      break;
-    case 'ui/tabReloadRequested':
-      ctx.in.tabReloadRequested({ sessionId: event.sessionId });
-      break;
-    case 'ui/exportProgressReported':
-      ctx.in.exportProgressReported({ progress: event.progress });
-      break;
-    case 'ui/noticeReported':
-      ctx.in.noticeReported({ text: event.text });
-      break;
-    case 'ui/errorReported':
-      ctx.in.errorReported({ text: event.text });
-      break;
-    case 'ui/archiveProjectRequested':
-    case 'ui/restoreProjectRequested':
-    case 'ui/deleteProjectPermanentRequested':
-      ctx.in.archiveContextCleared();
-      break;
-    case 'desktop/galleryLoaded':
-      ctx.in.galleryLoaded({ info: event.info, projects: event.projects });
-      break;
-    case 'desktop/tabOpened':
-      ctx.in.tabOpened({ tab: event.tab });
-      break;
-    case 'desktop/tabUpdated': {
-      const existing = ctx.views.state().tabs.find((t) => t.sessionId === event.sessionId);
-      if (existing) {
-        ctx.in.tabUpdated({
-          sessionId: event.sessionId,
-          patch: { ...existing, ...event.patch },
-          bumpReload: Boolean(event.bumpReload),
-        });
-      }
-      break;
-    }
-    case 'desktop/tabClosed':
-      ctx.in.tabClosed({ sessionId: event.sessionId });
-      break;
-    case 'desktop/tabSaved':
-      ctx.in.tabSaved({ sessionId: event.sessionId });
-      break;
-    case 'desktop/customPluginsLoaded':
-      ctx.in.customPluginsLoaded({ sessionId: event.sessionId, plugins: event.plugins });
-      break;
-    case 'desktop/drawerRefreshed':
-      ctx.in.drawerRefreshed();
-      break;
-    case 'desktop/ingestingChanged':
-      ctx.in.ingestingChanged({ ingesting: event.ingesting });
-      break;
-    case 'desktop/pendingMediaChanged':
-      ctx.in.pendingMediaChanged({ pending: event.pending });
-      break;
-    case 'desktop/synthesisProgressChanged':
-      ctx.in.synthesisProgressChanged({ progress: event.progress });
-      break;
-    case 'desktop/mediaBusyChanged':
-      ctx.in.mediaBusyChanged({ busy: event.busy });
-      break;
-    case 'desktop/pendingDropActionChanged':
-      ctx.in.pendingDropActionChanged({ pending: event.pending });
-      break;
-    case 'desktop/pipelineRunChanged':
-      ctx.in.pipelineRunChanged({ run: event.run });
-      break;
-    case 'desktop/exportJobExpired':
-      ctx.in.exportJobExpired({ exportId: event.exportId });
-      break;
-    case 'desktop/noticeCleared':
-      ctx.in.noticeCleared({ text: event.text });
-      break;
-    case 'desktop/errorCleared':
-      ctx.in.errorCleared();
-      break;
-    default:
-      break;
-  }
+export const noopDesktopHostPort: DesktopCombinedHostPort = {
+  async loadGallery() {
+    throw new Error('Desktop host unavailable');
+  },
+  async launchInitial() {
+    return { opened: null, sessionId: null, deepLinkUrl: null, deepLinkSessionId: null };
+  },
+  async runGalleryAction() {
+    return { closedPaths: [], notice: null };
+  },
+  async openProject() {
+    return { opened: null, sessionId: null, notice: null, deepLinkUrl: null };
+  },
+  async closeTab() {},
+  async saveTab() {
+    return { saved: false, filename: null };
+  },
+  async loadCustomPlugins() {
+    return [];
+  },
+  async switchTabTarget(tab) {
+    return tab;
+  },
+  async syncSessionMutation() {
+    return { updated: null, saved: false, bumpReload: false };
+  },
+  executeStudioCommand() {},
+  dispatchDeepLink() {},
+  async startExport() {
+    return { started: false, exportId: null, progress: null };
+  },
+  async saveDotworkBundle() {
+    return { notice: null };
+  },
+  subscribeNativeEvents() {
+    return () => {};
+  },
+  async ingestMedia() {
+    return { outcome: 'cancelled' };
+  },
+  async applyStyle({ pending }) {
+    return { updated: pending.opened, sessionId: pending.opened.sessionId, notice: '' };
+  },
+  async clearPendingSources() {},
+  async executeDropAction({ tab }) {
+    return { sessionId: tab.sessionId, synthesized: false, notice: '' };
+  },
+  subscribeSynthesisStream() {
+    return () => {};
+  },
+};
 
-  // Forward to host I/O effect for Tauri/HTTP side effects
-  if (
-    event.type !== 'desktop/exportJobExpired' &&
-    event.type !== 'desktop/noticeCleared' &&
-    event.type !== 'ui/noticeReported' &&
-    event.type !== 'ui/exportProgressReported'
-  ) {
-    ctx.in.command({ event });
-  }
+function isProjectFilePath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.endsWith('.dotproj') || lower.endsWith('.pc');
 }
 
-export function createDesktopMachine(opts: {
-  hostFactory?: DesktopHostFactory;
-  clock?: ClockPort;
-  enforceProperties?: boolean;
-} = {}): DesktopMachineHandle {
-  const group = createMachineGroup({ clock: opts.clock });
-  let ctxRef: DesktopContextHandle | null = null;
-  let hostAdapter: DesktopHostAdapter | null = null;
+export function createDesktopMachine(opts?: {
+  readonly host?: DesktopCombinedHostPort;
+  readonly clock?: ClockPort;
+  readonly enforceProperties?: boolean;
+}): DesktopMachineHandle {
+  const bus = createContextBus();
+  const group = createMachineGroup({ bus, clock: opts?.clock });
+  const host = opts?.host ?? noopDesktopHostPort;
+  const enforce = opts?.enforceProperties ?? false;
 
-  const desktopHost: DesktopHostPort = {
-    mount(_emitFact) {
-      if (!opts.hostFactory) return () => {};
-      const adapter = opts.hostFactory({
-        dispatch: (ev) => {
-          if (ctxRef) dispatchDesktopEvent(ctxRef, ev);
-        },
-        getState: () => ctxRef!.views.state(),
-      });
-      hostAdapter = adapter;
-      return () => {
-        adapter.dispose();
-        if (hostAdapter === adapter) hostAdapter = null;
-      };
-    },
-    handleEvent(event) {
-      hostAdapter?.handleEvent(event);
-    },
-  };
+  const media = createDesktopMediaContext({
+    pure: desktopMediaPure,
+    io: desktopMediaIo,
+    ports: { desktopHost: host },
+    group,
+    enforceProperties: enforce,
+  });
 
-  const context = createDesktopContext({
+  const desktop = createDesktopContext({
     pure: desktopPure,
     io: desktopIo,
-    ports: { desktopHost },
+    ports: { desktopHost: host },
     group,
-    clock: opts.clock,
-    enforceProperties: opts.enforceProperties ?? false,
+    enforceProperties: enforce,
+    onEvent(ev, snap) {
+      // Forward the 2 OS-level native events that initiate media workflows into desktopMedia.
+      if (ev.type === 'nativeEvents.menuAction' && ev.action === 'file.new_from_media') {
+        media.in.createFromMediaDialogRequested();
+      } else if (ev.type === 'nativeEvents.nativeDragHover' && ev.active) {
+        const mediaUi = media.views.ui();
+        if (mediaUi.pendingMedia || mediaUi.mediaBusy) return;
+        const activeTab = desktop.views.activeTab();
+        if (snap.tabs.state === 'home') {
+          desktop.in.dragStateChanged({ target: 'gallery', dragging: true });
+        } else if (activeTab?.isBlank) {
+          desktop.in.dragStateChanged({ target: 'blank', dragging: true });
+        }
+      } else if (ev.type === 'nativeEvents.nativeFilesDropped') {
+        const mediaUi = media.views.ui();
+        if (mediaUi.pendingMedia || mediaUi.mediaBusy || ev.paths.length === 0) return;
+        const isHomeSingleProject =
+          snap.tabs.state === 'home' &&
+          ev.paths.length === 1 &&
+          isProjectFilePath(ev.paths[0] ?? '');
+        if (!isHomeSingleProject) {
+          media.in.nativeFilesDropped({
+            paths: ev.paths,
+            activeTab: desktop.views.activeTab(),
+          });
+        }
+      }
+    },
   });
-  ctxRef = context;
+
+  const dispatch = (event: DesktopEvent): void => {
+    switch (event.type) {
+      case 'ui/booted':
+        desktop.in.booted();
+        return;
+      case 'ui/galleryRefreshRequested':
+        desktop.in.galleryRefreshRequested();
+        return;
+      case 'ui/tabSelected':
+        desktop.in.tabSelected({ tabId: event.tabId });
+        return;
+      case 'ui/tabCloseRequested':
+        desktop.in.tabCloseRequested({ sessionId: event.sessionId });
+        return;
+      case 'ui/navFilterSelected':
+        desktop.in.navFilterSelected({ filter: event.filter });
+        return;
+      case 'ui/searchChanged':
+        desktop.in.searchChanged({ query: event.query });
+        return;
+      case 'ui/contextMenuOpened':
+        desktop.in.contextMenuOpened({ menu: event.menu });
+        return;
+      case 'ui/contextMenuClosed':
+        desktop.in.contextMenuClosed();
+        return;
+      case 'ui/projectDrawerToggled':
+        desktop.in.projectDrawerToggled({ open: event.open ?? null });
+        return;
+      case 'ui/exportPopoverToggled':
+        desktop.in.exportPopoverToggled({ open: event.open ?? null });
+        return;
+      case 'ui/exportFormUpdated':
+        desktop.in.exportFormUpdated({
+          patch: { ...desktop.views.state().exportForm, ...event.patch },
+        });
+        return;
+      case 'ui/exportRunRequested':
+        desktop.in.exportRunRequested();
+        return;
+      case 'ui/dotworkBundleExported':
+        desktop.in.dotworkBundleExported({ result: event.result });
+        return;
+      case 'ui/exportProgressReported': {
+        const rawPhase = event.progress.phase;
+        const phase: 'preparing' | 'rendering' | 'encoding' | 'done' | 'error' =
+          rawPhase === 'preparing' ||
+          rawPhase === 'rendering' ||
+          rawPhase === 'encoding' ||
+          rawPhase === 'done' ||
+          rawPhase === 'error'
+            ? rawPhase
+            : 'preparing';
+        desktop.in.exportProgressReported({
+          exportId: event.progress.exportId,
+          phase,
+          progress: event.progress,
+        });
+        return;
+      }
+      case 'ui/exportJobDismissed':
+        desktop.in.exportJobDismissed();
+        return;
+      case 'ui/dragStateChanged':
+        desktop.in.dragStateChanged({ target: event.target, dragging: event.dragging });
+        return;
+      case 'ui/projectOpenRequested':
+        desktop.in.projectOpenRequested({ path: event.path });
+        return;
+      case 'ui/openFromDiskRequested':
+        desktop.in.openFromDiskRequested();
+        return;
+      case 'ui/importDotworkRequested':
+        desktop.in.importDotworkRequested();
+        return;
+      case 'ui/projectCreateRequested':
+        desktop.in.projectCreateRequested({ title: event.title, starter: event.starter });
+        return;
+      case 'ui/droppedDotworkReceived':
+        desktop.in.droppedDotworkReceived({ file: event.file });
+        return;
+      case 'ui/tabSaveRequested':
+        desktop.in.tabSaveRequested({ tab: event.tab, sessionId: event.tab.sessionId });
+        return;
+      case 'ui/tabTargetSwitchRequested':
+        desktop.in.tabTargetSwitchRequested({
+          tab: event.tab,
+          sessionId: event.tab.sessionId,
+          targetId: event.targetId,
+        });
+        return;
+      case 'ui/archiveProjectRequested':
+        desktop.in.archiveProjectRequested({
+          project: event.project,
+          path: event.project.path,
+          title: event.project.title,
+        });
+        return;
+      case 'ui/restoreProjectRequested':
+        desktop.in.restoreProjectRequested({
+          project: event.project,
+          path: event.project.path,
+          title: event.project.title,
+        });
+        return;
+      case 'ui/deleteProjectPermanentRequested':
+        desktop.in.deleteProjectPermanentRequested({
+          project: event.project,
+          path: event.project.path,
+          title: event.project.title,
+        });
+        return;
+      case 'ui/emptyArchiveRequested':
+        desktop.in.emptyArchiveRequested();
+        return;
+      case 'ui/revealInFinderRequested':
+        desktop.in.revealInFinderRequested({ path: event.path });
+        return;
+      case 'ui/tabDirtyMarked':
+        desktop.in.tabDirtyMarked({ sessionId: event.sessionId });
+        return;
+      case 'ui/tabRightTabChanged':
+        desktop.in.tabRightTabChanged({ sessionId: event.sessionId, tab: event.tab });
+        return;
+      case 'ui/sessionMutated':
+        desktop.in.sessionMutated({
+          tab: event.tab,
+          sessionId: event.tab.sessionId,
+          snapshot: event.snapshot,
+          reason: event.reason,
+        });
+        return;
+      case 'ui/tabStyleApplied':
+        desktop.in.tabStyleApplied({ updated: event.updated, sessionId: event.updated.sessionId });
+        return;
+      case 'ui/tabReloadRequested':
+        desktop.in.tabReloadRequested({ sessionId: event.sessionId });
+        return;
+      case 'ui/noticeReported':
+        desktop.in.noticeReported({ text: event.text });
+        return;
+      case 'ui/errorReported':
+        desktop.in.errorReported({ text: event.text });
+        return;
+      case 'ui/createFromMediaDialogRequested':
+        media.in.createFromMediaDialogRequested();
+        return;
+      case 'ui/droppedMediaReceived':
+        media.in.droppedMediaReceived({ files: event.files });
+        return;
+      case 'ui/tabFilesDropped':
+        media.in.tabFilesDropped({ tab: event.tab, files: event.files });
+        return;
+      case 'ui/tabMediaPickRequested':
+        media.in.tabMediaPickRequested({ tab: event.tab });
+        return;
+      case 'ui/pendingStyleApplyRequested':
+        media.in.pendingStyleApplyRequested({
+          styleId: event.styleId,
+          artDirection: event.artDirection ?? null,
+        });
+        return;
+      case 'ui/pendingMediaClosed':
+        media.in.pendingMediaClosed();
+        return;
+      case 'ui/dropActionExecuted':
+        media.in.dropActionExecuted({
+          tab: event.tab,
+          sessionId: event.tab.sessionId,
+          action: event.action,
+          label: event.action.label,
+          stages: event.action.pipelineStages ?? [],
+        });
+        return;
+      case 'ui/dropActionDismissed':
+        media.in.dropActionDismissed();
+        return;
+    }
+  };
 
   return {
-    context,
+    desktop,
+    media,
     group,
-    getState: () => context.views.state(),
-    subscribe: (listener) => context.subscribeView('state', listener),
-    dispatch: (event) => dispatchDesktopEvent(context, event),
+    bus,
+    getState: () => desktop.views.state(),
+    subscribe: (listener) => desktop.subscribeView('state', listener),
+    dispatch,
     dispose: () => group.dispose(),
   };
 }

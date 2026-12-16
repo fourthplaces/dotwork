@@ -1,5 +1,4 @@
 types desktopTypes {
-  value type DesktopHostCommand from "../../machine/events.ts"
   value type DesktopState from "../../machine/state.ts"
   value type DesktopInfo from "../../machine/types.ts"
   value type GalleryProjectCard from "../../machine/types.ts"
@@ -10,11 +9,14 @@ types desktopTypes {
   value type PipelineRunState from "../../machine/types.ts"
   value type CreatedFromMediaReply from "../../machine/types.ts"
   value type SynthesisProgressState from "../../machine/types.ts"
+  value type DropActionSpec from "@dotwork/stage-protocol"
   value type RenderEnginePlugin from "@dotwork/stage-protocol"
   value type NodeRect from "@dotwork/stage-protocol"
   value type StudioExportProgress from "@dotwork/studio"
+  value type ExportDotworkResult from "@dotwork/studio"
+  value type StudioSessionSnapshot from "@dotwork/studio"
+  value type BrowserFile from "../../machine/types.ts"
   value type ProjectDrawerState from "../../machine/projectDrawerTypes.ts"
-  value type ProjectDrawerHostCommand from "../../machine/projectDrawerTypes.ts"
   value type ProjectSourceItem from "../../ProjectMediaPanels.tsx"
   value type StyleSuggestionSet from "../../ProjectMediaPanels.tsx"
   value type PcEntrypoint from "../../ProjectMediaPanels.tsx"
@@ -22,4 +24,6 @@ types desktopTypes {
   value type PcDiagnostic from "../../ProjectMediaPanels.tsx"
   value type ConversationMessage from "../../ProjectMediaPanels.tsx"
   value type HistoryCheckpointItem from "../../ProjectMediaPanels.tsx"
+  value type EmbedSessionListItem from "../../components/embedSessionTypes.ts"
+  value type EmbedResolvedSession from "../../components/embedSessionTypes.ts"
 }

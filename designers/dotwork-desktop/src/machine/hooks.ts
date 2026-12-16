@@ -1,7 +1,59 @@
-import React, { createContext, useContext, useRef, useSyncExternalStore } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { createMachineReactHooks, shallowEqual } from '@dotwork/studio';
 import type { DesktopEvent } from './events.ts';
 import type { DesktopMachineHandle } from './desktopRuntime.ts';
 import type { DesktopState } from './state.ts';
+
+export const desktopMachineHooks = createMachineReactHooks(useSyncExternalStore);
+export const {
+  useMachineView,
+  useOptionalMachineView,
+  useMachineSnapshot,
+  useMachineInspector,
+} = desktopMachineHooks;
+
+/**
+ * React 19 StrictMode-safe lifecycle hook for `.machine` context/group handles.
+ * Never allocates side effects during render (all contexts start in `idle`/`unbooted`),
+ * boots inside `useEffect`, disposes cleanly on unmount, and recreates a fresh handle on
+ * StrictMode's mount -> cleanup -> remount cycle so a disposed handle is never reused.
+ */
+export function useOwnedDisposable<T extends { readonly dispose: () => void }>(
+  create: () => T,
+  onMount?: (instance: T) => void,
+): T {
+  const ref = useRef<T | null>(null);
+  const disposedRef = useRef(false);
+  const [, bump] = useState(0);
+
+  if (ref.current === null) {
+    ref.current = create();
+  }
+
+  useEffect(() => {
+    let instance = ref.current;
+    if (!instance || disposedRef.current) {
+      disposedRef.current = false;
+      instance = create();
+      ref.current = instance;
+      bump((v) => v + 1);
+    }
+    onMount?.(instance);
+    return () => {
+      disposedRef.current = true;
+      instance.dispose();
+    };
+  }, []);
+
+  return ref.current;
+}
 
 const DesktopMachineContext = createContext<DesktopMachineHandle | null>(null);
 
@@ -24,36 +76,15 @@ function useDesktopMachine(): DesktopMachineHandle {
   return machine;
 }
 
-function shallowEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-      if (!Object.is(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  const ka = Object.keys(a as Record<string, unknown>);
-  const kb = Object.keys(b as Record<string, unknown>);
-  if (ka.length !== kb.length) return false;
-  for (const k of ka) {
-    if (
-      !Object.prototype.hasOwnProperty.call(b, k) ||
-      !Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export const useDesktop = <T>(
   selector: (state: DesktopState) => T,
   same: (a: T, b: T) => boolean = shallowEqual,
 ): T => {
   const machine = useDesktopMachine();
-  const cachedRef = useRef<{ hasValue: boolean; value: T }>({ hasValue: false, value: undefined as T });
+  const cachedRef = useRef<{ hasValue: boolean; value: T }>({
+    hasValue: false,
+    value: undefined as T,
+  });
   const getSnapshot = () => {
     const next = selector(machine.getState());
     if (cachedRef.current.hasValue && same(cachedRef.current.value, next)) {
