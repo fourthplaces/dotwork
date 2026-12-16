@@ -144,7 +144,6 @@ pub(super) fn build_brushwork_book_and_bundle(
     wind_override: f32,
     density_override: f32,
     depth_override: f32,
-    look_preset_override: Option<&str>,
     paper_override: Option<f32>,
     bristles_override: Option<f32>,
 ) -> Result<BrushworkBuild, String> {
@@ -764,16 +763,7 @@ pub(super) fn build_brushwork_book_and_bundle(
         palette_obj.insert(format!("c{idx}"), Value::String(hex.clone()));
     }
 
-    let look_json = build_book_look_json(
-        recipe,
-        look_preset_override,
-        paper_override,
-        bristles_override,
-    );
-    let active_look_preset = look_json
-        .get("preset")
-        .and_then(Value::as_str)
-        .unwrap_or(recipe.look_preset);
+    let look_json = build_book_look_json(recipe, paper_override, bristles_override);
 
     let mut book_val = json!({
         "title": title,
@@ -882,11 +872,19 @@ pub(super) fn build_brushwork_book_and_bundle(
         ),
     );
     let safe_title = title.replace('"', "'");
-    let safe_look = active_look_preset.replace('"', "'");
+    let paper_val = look_json.get("paper").and_then(Value::as_f64).unwrap_or(recipe.paper as f64);
+    let grain_val = look_json.get("grain").and_then(Value::as_f64).unwrap_or(recipe.bristle as f64);
     pc_files.insert(
         "brushwork.pc".to_string(),
         format!(
-            "target dotwork/brushwork\n\n{pc_component_defs}public component LivingStudy {{\n  render Book(name: \"{safe_title}\", look: \"{safe_look}\") {{\n{pc_backplate_lines}    Scene living(name: \"living\") {{\n{pc_living_holds}    }}\n    Scene calm(name: \"calm\") {{\n{pc_calm_holds}    }}\n  }}\n}}\n"
+            "target dotwork/brushwork\n\n{pc_component_defs}public component LivingStudy {{\n  render Book(name: \"{safe_title}\") {{\n    style {{\n      ground: {}\n      paper: {:.2}\n      relief: {:.2}\n      grain: {:.2}\n      matte: {:.2}\n      glow: {:.2}\n      vivid: {:.2}\n    }}\n{pc_backplate_lines}    Scene living(name: \"living\") {{\n{pc_living_holds}    }}\n    Scene calm(name: \"calm\") {{\n{pc_calm_holds}    }}\n  }}\n}}\n",
+            recipe.bg_hex,
+            paper_val,
+            recipe.relief,
+            grain_val,
+            recipe.matte,
+            recipe.glow,
+            recipe.saturation
         ),
     );
 

@@ -51,7 +51,7 @@ public enum DotworkBrushworkBridgeCommand: Sendable, Equatable {
     case goToScene(id: String, manner: String?)
     case setDriver(id: String, value: Double)
     case fireCue(id: String)
-    case setLookOverrides([String: DotworkValue])
+    case setStyleOverrides([String: DotworkValue])
     case setPlaying(Bool)
     case setCalm(Bool)
 
@@ -69,8 +69,8 @@ public enum DotworkBrushworkBridgeCommand: Sendable, Equatable {
         case let .fireCue(id):
             payload["kind"] = "fireCue"
             payload["cueId"] = id
-        case let .setLookOverrides(params):
-            payload["kind"] = "setLookOverrides"
+        case let .setStyleOverrides(params):
+            payload["kind"] = "setStyleOverrides"
             var overrides: [String: Any] = [:]
             for (k, v) in params {
                 overrides[k] = Self.jsonObject(for: v)
@@ -485,7 +485,7 @@ final class DotworkBrushworkHostUIView: UIView, WKNavigationDelegate {
         lastDrivers = config.drivers
         if config.params != lastParams {
             lastParams = config.params
-            send(.setLookOverrides(config.params))
+            send(.setStyleOverrides(config.params))
         }
         if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
             lastCueNonce = cue.nonce
@@ -628,7 +628,7 @@ final class DotworkBrushworkHostNSView: NSView, WKNavigationDelegate {
         lastDrivers = config.drivers
         if config.params != lastParams {
             lastParams = config.params
-            send(.setLookOverrides(config.params))
+            send(.setStyleOverrides(config.params))
         }
         if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
             lastCueNonce = cue.nonce

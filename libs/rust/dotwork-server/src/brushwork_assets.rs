@@ -5,9 +5,8 @@
 //! of multiplane `backplates`: deleting `Backplate`, `look`, or `changes` from `.pc` deletes them
 //! cleanly and never resurrects stale values from derived `assets/book.json`.
 //!
-//! Only binary/sampled workspace assets (`assets/paintings/*.json` and legacy `paintings` map),
-//! matching preset calibration for an **explicitly authored** `.pc` `look: "<preset>"`, and
-//! `layeredManifest` metadata (filtered strictly to surviving ids) are filled in.
+//! Only binary/sampled workspace assets (`assets/paintings/*.json` and legacy `paintings` map)
+//! and `layeredManifest` metadata (filtered strictly to surviving ids) are filled in.
 //!
 //! A legacy Book read raw from `assets/book.json` (no `.pc`) is its own structure; hydrating it
 //! from the same file changes nothing structural.
@@ -33,7 +32,6 @@ pub fn hydrate<W: WorkspaceReader + ?Sized>(book: &mut Value, workspace: &W) {
 #[derive(Debug, Default)]
 pub(crate) struct Hydration {
     paintings: Map<String, Value>,
-    look: Option<Value>,
     layered_manifest: Option<Value>,
 }
 
@@ -47,9 +45,7 @@ impl Hydration {
             if let Some(Value::Object(map)) = prev.remove("paintings") {
                 out.paintings = map;
             }
-            // Calibrated look object is only used to expand a matching authored `.pc` `look: "<preset>"`.
-            out.look = prev.remove("look").filter(Value::is_object);
-            // `backplates` and `changes` are authored `.pc` structure: never resurrected from `assets/book.json`.
+            // `backplates`, `look`, and `changes` are authored `.pc` structure: never resurrected from `assets/book.json`.
             out.layered_manifest = prev.remove("layeredManifest").filter(Value::is_object);
         }
         // Standalone painting files win over the copy embedded in `book.json`.
@@ -80,26 +76,6 @@ impl Hydration {
                 for (k, v) in &self.paintings {
                     target.entry(k.clone()).or_insert_with(|| v.clone());
                 }
-            }
-        }
-        if let Some(Value::Object(cal_look)) = &self.look {
-            // Expand an explicitly authored `.pc` preset name (or fill missing calibrated keys
-            // under an authored `.pc` look object with matching `preset`); never resurrect a
-            // deleted `look` and never overwrite `.pc`-authored `style { ... }` overrides.
-            let cal_preset = cal_look.get("preset").and_then(Value::as_str);
-            match obj.get_mut("look") {
-                Some(Value::String(preset)) if cal_preset == Some(preset.as_str()) => {
-                    obj.insert("look".to_string(), Value::Object(cal_look.clone()));
-                }
-                Some(Value::Object(authored))
-                    if cal_preset.is_some()
-                        && authored.get("preset").and_then(Value::as_str) == cal_preset =>
-                {
-                    for (k, v) in cal_look {
-                        authored.entry(k.clone()).or_insert_with(|| v.clone());
-                    }
-                }
-                _ => {}
             }
         }
         if let Some(manifest) = &self.layered_manifest {
@@ -191,7 +167,6 @@ mod tests {
             if let Some(Value::Object(p)) = prev.remove("paintings") {
                 h.paintings = p;
             }
-            h.look = prev.remove("look").filter(Value::is_object);
             h.layered_manifest = prev.remove("layeredManifest").filter(Value::is_object);
         }
         h
@@ -284,14 +259,9 @@ mod tests {
         assert!(omitted.get("look").is_none(), "deleted look must not resurrect: {omitted}");
         assert!(omitted.get("changes").is_none(), "deleted changes must not resurrect: {omitted}");
 
-        // When `.pc` authors a matching preset name, its calibrated object expands cleanly.
-        let mut matching = json!({ "look": "gouache studio", "entities": {}, "scenes": [] });
-        h.apply(&mut matching);
-        assert_eq!(matching["look"]["paper"], json!(0.42));
-
-        // When `.pc` authors a different preset name, the stale calibration is ignored.
-        let mut changed = json!({ "look": "watercolour", "entities": {}, "scenes": [] });
-        h.apply(&mut changed);
-        assert_eq!(changed["look"], json!("watercolour"));
+        // Stale calibrated `book.json` look objects are never hydrated onto `.pc` output (`.pc` is sole authority).
+        let mut authored = json!({ "look": { "paper": 0.2 }, "entities": {}, "scenes": [] });
+        h.apply(&mut authored);
+        assert_eq!(authored["look"], json!({ "paper": 0.2 }));
     }
 }

@@ -4,9 +4,9 @@ target dotwork/brushwork
  * Real Dotwork Brushwork engine synthesized directly from the user's rough coastal doodle
  * (`coastal-doodle.png` -> 7,560 environment strokes + 10,440 subject strokes + breeze drift).
  *
- * Exposes live Brushwork filter/look props (`style.look`, `style.ground`, `style.painterly`,
- * `style.brushScale`, `style.fat`, `style.paper`, `style.relief`) so any mounted mobile screen
- * renders the exact synthesized doodle through any real Brushwork look/filter combination.
+ * Exposes live Brushwork surface props (`style.ground`, `style.paper`, `style.relief`,
+ * `style.grain`, `style.glow`) so any mounted mobile screen renders the synthesized doodle
+ * with concrete native Brushwork surface parameters.
  */
 
 public component DoodleEnv {
@@ -32,11 +32,9 @@ public component DoodleSubject {
 
 public component DoodleBrushwork {
   prop scene: string = "doodle" { bind: "scene" }
-  prop look: string = "watercolour" { bind: "style.look" }
   prop ground: color = #f4efe6 { bind: "style.ground" }
-  prop painterly: number = 0.78 { bind: "style.painterly", range: 0..1 }
-  prop brushScale: number = 1.9 { bind: "style.brushScale", range: 0.5..3.5 }
-  prop fat: number = 2.4 { bind: "style.fat", range: 0.5..5 }
+  prop grain: number = 0.45 { bind: "style.grain", range: 0..1 }
+  prop glow: number = 0.18 { bind: "style.glow", range: 0..2 }
   prop paper: number = 0.42 { bind: "style.paper", range: 0..1 }
   prop relief: number = 0.15 { bind: "style.relief", range: 0..1 }
 

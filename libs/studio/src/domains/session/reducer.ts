@@ -114,8 +114,6 @@ export const sessionReducer = (
       return;
     }
     case 'ui/escapePressed': {
-      if (ss.activeBeacon) ss.activeBeacon = null;
-      if (ss.attentionNudge) ss.attentionNudge = null;
       const decision = escapeDecision ?? decideEscapeCore(buildEscapeContext(prev));
       if (decision.kind === 'exitDoodleMode') {
         ss.doodleMode = 'off';
@@ -127,6 +125,13 @@ export const sessionReducer = (
           ss.followMode.kind !== 'off' && ss.followMode.paused
             ? { kind: 'off' }
             : yieldFollowOnUserInput(ss.followMode);
+        return;
+      }
+      // Dismiss spatial attention beacons/nudges only when no higher-priority Escape layer
+      // consumed the keypress, preserving the strict one-layer-per-Escape invariant.
+      if (decision.kind === 'noop') {
+        if (ss.activeBeacon) ss.activeBeacon = null;
+        if (ss.attentionNudge) ss.attentionNudge = null;
       }
       return;
     }

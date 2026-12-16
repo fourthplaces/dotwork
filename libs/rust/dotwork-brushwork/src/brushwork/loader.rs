@@ -6,16 +6,18 @@ use super::bones::decode_swing;
 use super::fields::{synthesize_procedural_cloud, FlowOp, MaterialProfile, ThreadSpec};
 use super::flight::FlightTrack;
 use super::layer_motion::LayerMotion;
+use super::looks::{parse_color_value, resolve_book_look};
 use super::passage::{self, Choice, Passages};
 use super::path::FlowPath;
+use super::schema::{RawBook, RawEntity, RawForm, RawHold, RawRuns, RawScene};
 use super::stream::Streams;
 use super::stroke_motion::{AuthoredStrokes, StrokeControls};
 use super::transition::{TransitionSettings, WindField};
 use super::{
-    compare_holds, default_paint_style_params, pack_params_with_style, BrushworkEngine,
-    BrushworkEntityBounds, BrushworkEntityOverride, EntityDef, EntityForm, PaintedCloud,
-    PrevPositionSlot, RunMotion, SceneDef, SceneHold, BRUSHWORK_INSTANCE_STRIDE_BYTES,
-    MAX_HOLD_EFFECTS, MAX_THREAD_FOLLOWS,
+    compare_holds, pack_params_full, BrushworkEngine, BrushworkEntityBounds,
+    BrushworkEntityOverride, EntityDef, EntityForm, PaintedCloud, PrevPositionSlot, RoleRemapTable,
+    RunMotion, SceneDef, SceneHold, BRUSHWORK_INSTANCE_STRIDE_BYTES, MAX_HOLD_EFFECTS,
+    MAX_THREAD_FOLLOWS,
 };
 
 impl BrushworkEngine {
@@ -57,15 +59,17 @@ impl BrushworkEngine {
         let Some(obj) = root.as_object() else {
             return Err("Brushwork book JSON must be an object.".to_string());
         };
+        let raw_book = RawBook::from_map(obj);
         let max_instances = max_instances.max(1024);
 
         let mut ground = [0.055_f32, 0.071, 0.110];
-        if let Some(hex) = obj
-            .get("palette")
+        if let Some(hex) = raw_book
+            .palette
             .and_then(Value::as_object)
             .and_then(|p| p.get("ground"))
             .and_then(Value::as_str)
-            .or_else(|| obj.get("ground").and_then(Value::as_str))
+            .or_else(|| raw_book.ground.and_then(Value::as_str))
+            .or_else(|| raw_book.bg.and_then(Value::as_str))
         {
             ground = parse_hex_color(hex);
         }
@@ -75,7 +79,7 @@ impl BrushworkEngine {
         let mut painting_names: Vec<&str> = Vec::new();
         let mut painting_parts: Vec<Vec<String>> = Vec::new();
 
-        if let Some(raw_paintings) = obj.get("paintings").and_then(Value::as_object) {
+        if let Some(raw_paintings) = raw_book.paintings.and_then(Value::as_object) {
             for (key, val) in raw_paintings {
                 if let Some(asset_key) = crate::dwpt::dwpt_ref_asset(val) {
                     let bytes = resolve_asset(asset_key).ok_or_else(|| {
@@ -380,31 +384,48 @@ impl BrushworkEngine {
         let mut entity_form_maps: Vec<(Vec<&str>, usize)> = Vec::new();
         let mut def_palettes: Vec<Vec<Option<[u8; 3]>>> = Vec::new();
 
-        if let Some(raw_entities) = obj.get("entities").and_then(Value::as_object) {
+        let reachable = super::looks::reachable_entity_forms(root);
+        if let Some(raw_entities) = raw_book.entities.and_then(Value::as_object) {
             for (eid, val) in raw_entities {
                 let Some(e_obj) = val.as_object() else { continue };
-                let brush = num_f32(e_obj.get("brush"), 0.5);
+                let raw_ent = RawEntity::from_map(e_obj);
+                let brush = num_f32(raw_ent.brush, 0.5);
                 let mut forms: Vec<EntityForm> = Vec::new();
                 let mut form_names: Vec<&str> = Vec::new();
                 let mut default_form_idx = 0usize;
 
-                if let Some(raw_forms) = e_obj.get("forms").and_then(Value::as_object) {
-                    let entity_dots = e_obj
-                        .get("dots")
-                        .and_then(Value::as_u64)
+                if let Some(raw_forms) = raw_ent.forms.and_then(Value::as_object) {
+                    let entity_dots = raw_ent
+                        .dots
+                        .and_then(|v| {
+                            v.as_u64().or_else(|| {
+                                v.as_f64()
+                                    .filter(|f| f.is_finite() && *f >= 1.0)
+                                    .map(|f| f.round() as u64)
+                            })
+                        })
                         .map(|d| d as usize)
                         .unwrap_or(256);
                     for (fname, fval) in raw_forms {
                         let Some(f_obj) = fval.as_object() else { continue };
+                        let raw_form = RawForm::from_map(f_obj);
+                        let is_reachable = reachable.contains(eid, fname);
                         let painting_idx = if let Some(painting_key) =
-                            f_obj.get("painting").and_then(Value::as_str)
+                            raw_form.painting.and_then(Value::as_str)
                         {
                             painting_names.iter().position(|&k| k == painting_key)
                         } else if let Some(proc_spec) =
-                            f_obj.get("painting").and_then(Value::as_object)
+                            raw_form.painting.and_then(Value::as_object)
                         {
-                            synthesize_procedural_cloud(proc_spec, entity_dots, parse_hex_color)?
-                                .map(|pc| {
+                            // Synthesize supported procedural shapes even for initially-hidden holds so
+                            // live `visible: true` preview draws immediately; only suppress unsupported
+                            // shape errors when the form is unreachable (matching `native_gaps()`).
+                            let synth = match synthesize_procedural_cloud(proc_spec, entity_dots, parse_hex_color) {
+                                Ok(opt) => opt,
+                                Err(_) if !is_reachable => None,
+                                Err(e) => return Err(e),
+                            };
+                            synth.map(|pc| {
                                     let idx = paintings.len();
                                     let count = pc.ux.len();
                                     painting_names.push("");
@@ -435,7 +456,7 @@ impl BrushworkEngine {
                         let p_parts = painting_idx.map(|p_idx| &painting_parts[p_idx]);
 
                         let mut swings = Vec::new();
-                        if let Some(raw_swings) = f_obj.get("swing").and_then(Value::as_array) {
+                        if let Some(raw_swings) = raw_form.swing.and_then(Value::as_array) {
                             for sw in raw_swings {
                                 let Some(sw_obj) = sw.as_object() else { continue };
                                 if let Some(swing) = decode_swing(sw_obj, p_parts.map(Vec::as_slice)) {
@@ -444,25 +465,29 @@ impl BrushworkEngine {
                             }
                         }
 
-                        let runs = f_obj.get("runs").and_then(Value::as_object).map(|r_obj| {
-                            let by = r_obj.get("by").and_then(Value::as_array);
-                            RunMotion {
-                                by_x: by.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(-1.0) as f32,
-                                by_y: by.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                                speed: num_f32(r_obj.get("speed"), 0.01),
-                                round: r_obj.get("round").and_then(Value::as_bool).unwrap_or(false),
-                            }
-                        });
+                        let runs = raw_form
+                            .runs
+                            .and_then(Value::as_object)
+                            .map(RawRuns::from_map)
+                            .map(|r| {
+                                let by = r.by.and_then(Value::as_array);
+                                RunMotion {
+                                    by_x: by.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(-1.0) as f32,
+                                    by_y: by.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                                    speed: num_f32(r.speed, 0.01),
+                                    round: r.round.and_then(Value::as_bool).unwrap_or(false),
+                                }
+                            });
 
-                        let raw_arrows = f_obj.get("arrows").and_then(Value::as_array);
+                        let raw_arrows = raw_form.arrows.and_then(Value::as_array);
                         let streams = raw_arrows.zip(painting_idx.map(|p| &paintings[p])).and_then(|(list, cloud)| {
                             Streams::from_arrows(list, &cloud.ux, &cloud.uy, cloud.strokes.is_none())
                         });
                         let flow = raw_arrows.and_then(|list| FlowPath::from_arrows(list));
 
-                        let flows: Vec<FlowOp> = f_obj
-                            .get("flows")
-                            .or_else(|| e_obj.get("flows"))
+                        let flows: Vec<FlowOp> = raw_form
+                            .flows
+                            .or(raw_ent.flows)
                             .and_then(Value::as_array)
                             .map(|arr| {
                                 arr.iter()
@@ -471,8 +496,8 @@ impl BrushworkEngine {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let material = MaterialProfile::decode(e_obj, f_obj);
-                        let thread = ThreadSpec::decode(e_obj, f_obj, parse_hex_color);
+                        let material = MaterialProfile::decode(&raw_ent, &raw_form);
+                        let thread = ThreadSpec::decode(&raw_ent, &raw_form, parse_hex_color);
 
                         let f_idx = forms.len();
                         if f_idx == 0 || fname == "main" {
@@ -481,7 +506,7 @@ impl BrushworkEngine {
                         form_names.push(fname.as_str());
                         forms.push(EntityForm {
                             brush_scale: brush,
-                            palette: hex_palette(f_obj.get("palette")),
+                            palette: hex_palette(raw_form.palette),
                             painting_idx,
                             // Slots are per instance, allocated once the instances are known.
                             prev_slot_idx: None,
@@ -498,7 +523,7 @@ impl BrushworkEngine {
 
                 entity_names.push(eid.as_str());
                 entity_form_maps.push((form_names, default_form_idx));
-                def_palettes.push(hex_palette(e_obj.get("palette")));
+                def_palettes.push(hex_palette(raw_ent.palette));
                 defs.push(EntityDef {
                     id: eid.clone(),
                     forms,
@@ -518,23 +543,23 @@ impl BrushworkEngine {
         // 3. Decode scenes using purely generic painter's order:
         //    depth descending (farthest first) -> explicit `order` ascending -> size descending (broader backdrop behind smaller subject) -> entity_idx.
         let mut scenes = Vec::new();
-        let changes = obj.get("changes").and_then(Value::as_object);
-        let raw_defs = obj.get("entities").and_then(Value::as_object);
-        if let Some(raw_scenes) = obj.get("scenes").and_then(Value::as_array) {
+        let changes = raw_book.changes.and_then(Value::as_object);
+        let raw_defs = raw_book.entities.and_then(Value::as_object);
+        if let Some(raw_scenes) = raw_book.scenes.and_then(Value::as_array) {
             for (idx, sc) in raw_scenes.iter().enumerate() {
                 let Some(sc_obj) = sc.as_object() else { continue };
-                let name = sc_obj
-                    .get("name")
+                let raw_sc = RawScene::from_map(sc_obj);
+                let name = raw_sc
+                    .name
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("scene-{idx}"));
-                let sc_ground = sc_obj
-                    .get("ground")
-                    .and_then(Value::as_str)
-                    .map(parse_hex_color)
-                    .unwrap_or(ground);
+                let sc_ground = raw_sc
+                    .ground
+                    .or(raw_sc.bg)
+                    .and_then(parse_color_value);
                 let mut holds = Vec::new();
-                if let Some(raw_holds) = sc_obj.get("holds").and_then(Value::as_object) {
+                if let Some(raw_holds) = raw_sc.holds.and_then(Value::as_object) {
                     #[derive(Clone, Copy)]
                     struct ParentHoldFrame {
                         entity_idx: usize,
@@ -542,6 +567,7 @@ impl BrushworkEngine {
                         at_y: f32,
                         size: f32,
                         depth: f32,
+                        alpha: f32,
                         effects: [[f32; 4]; MAX_HOLD_EFFECTS],
                         effect_len: usize,
                     }
@@ -561,7 +587,8 @@ impl BrushworkEngine {
                     ) {
                         for (eid, hval) in raw_holds {
                             let Some(h_obj) = hval.as_object() else { continue };
-                            let def_name = h_obj.get("of").and_then(Value::as_str).unwrap_or(eid.as_str());
+                            let raw_hold = RawHold::from_map(h_obj);
+                            let def_name = raw_hold.of.and_then(Value::as_str).unwrap_or(eid.as_str());
                             let Some(def_idx) = entity_names.iter().position(|&k| k == def_name) else { continue };
                             if defs[def_idx].forms.is_empty() {
                                 continue;
@@ -584,11 +611,11 @@ impl BrushworkEngine {
                                     offset
                                 }
                             };
-                            let at = h_obj.get("at").and_then(Value::as_array);
+                            let at = raw_hold.at.and_then(Value::as_array);
                             let local_x = at.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32;
                             let local_y = at.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                            let local_size = num_f32(h_obj.get("size"), 1.0);
-                            let explicit_depth = h_obj.get("depth").and_then(Value::as_f64).map(|v| v as f32);
+                            let local_size = num_f32(raw_hold.size, 1.0);
+                            let explicit_depth = raw_hold.depth.and_then(Value::as_f64).map(|v| v as f32);
                             let (world_x, world_y, world_size, world_depth, share) = match parent {
                                 Some(p) => (
                                     p.at_x + local_x * p.size,
@@ -608,20 +635,20 @@ impl BrushworkEngine {
                                 ),
                             };
                             let (ref form_names, default_form_idx) = entity_form_maps[def_idx];
-                            let form_name = h_obj.get("as").and_then(Value::as_str).unwrap_or("main");
+                            let form_name = raw_hold.as_form.and_then(Value::as_str).unwrap_or("main");
                             let local_form = form_names.iter().position(|&k| k == form_name).unwrap_or(default_form_idx);
                             let form_idx = form_offset + local_form;
                             let palette = resolve_palette(
                                 palettes,
                                 &[
-                                    hex_palette(h_obj.get("palette")).as_slice(),
+                                    hex_palette(raw_hold.palette).as_slice(),
                                     defs[def_idx].forms[local_form].palette.as_slice(),
                                     def_palettes[def_idx].as_slice(),
                                 ],
                             );
-                            let turn = decode_hold_turn(h_obj.get("turn"));
-                            let order = h_obj.get("order").and_then(Value::as_i64).unwrap_or(0) as i32;
-                            let (own_effects, own_len) = decode_hold_effects(h_obj.get("effects"));
+                            let turn = decode_hold_turn(raw_hold.turn);
+                            let order = raw_hold.order.and_then(Value::as_i64).unwrap_or(0) as i32;
+                            let (own_effects, own_len) = decode_hold_effects(raw_hold.effects);
                             let mut effects = [[0.0_f32; 4]; MAX_HOLD_EFFECTS];
                             let mut effect_len = 0usize;
                             if let Some(p) = parent {
@@ -638,16 +665,23 @@ impl BrushworkEngine {
                                 effects[effect_len] = [e[0] * share, e[1] * share, e[2] * share, e[3]];
                                 effect_len += 1;
                             }
-                            let brush_override = h_obj
-                                .get("brush")
+                            let brush_override = raw_hold
+                                .brush
                                 .and_then(Value::as_f64)
                                 .filter(|v| v.is_finite())
                                 .map(|v| (v as f32).clamp(0.0, 2.0));
-                            let dots_override = h_obj
-                                .get("dots")
+                            let dots_override = raw_hold
+                                .dots
                                 .and_then(Value::as_f64)
                                 .filter(|v| v.is_finite() && *v >= 1.0)
                                 .map(|v| v.round() as usize);
+                            let authored_alpha = num_f32(raw_hold.alpha, 1.0);
+                            let own_alpha = if raw_hold.visible.and_then(Value::as_bool) == Some(false) {
+                                0.0
+                            } else {
+                                authored_alpha
+                            };
+                            let world_alpha = (own_alpha * parent.map_or(1.0, |p| p.alpha)).clamp(0.0, 1.0);
                             holds.push(SceneHold {
                                 entity_idx,
                                 parent_entity_idx: parent.map(|p| p.entity_idx),
@@ -657,11 +691,9 @@ impl BrushworkEngine {
                                 at_y: world_y,
                                 size: world_size,
                                 depth: world_depth,
-                                alpha: if h_obj.get("visible").and_then(Value::as_bool) == Some(false) {
-                                    0.0
-                                } else {
-                                    num_f32(h_obj.get("alpha"), 1.0)
-                                },
+                                has_explicit_depth: explicit_depth.is_some(),
+                                alpha: world_alpha,
+                                own_alpha: own_alpha.clamp(0.0, 1.0),
                                 follows: [0; MAX_THREAD_FOLLOWS],
                                 follows_len: 0,
                                 effects,
@@ -669,13 +701,16 @@ impl BrushworkEngine {
                                 palette,
                                 turn,
                                 rules: passage::hold_rules(
-                                    h_obj.get("transition"),
-                                    raw_defs.and_then(|d| d.get(def_name)).and_then(|d| d.get("transition")),
+                                    raw_hold.transition,
+                                    raw_defs
+                                        .and_then(|d| d.get(def_name))
+                                        .and_then(Value::as_object)
+                                        .and_then(|d| RawEntity::from_map(d).transition),
                                 ),
                                 brush_override,
                                 dots_override,
                             });
-                            if let Some(children) = h_obj.get("children").and_then(Value::as_object) {
+                            if let Some(children) = raw_hold.children.and_then(Value::as_object) {
                                 decode_holds_recursive(
                                     children,
                                     Some(ParentHoldFrame {
@@ -684,6 +719,7 @@ impl BrushworkEngine {
                                         at_y: world_y,
                                         size: world_size,
                                         depth: world_depth,
+                                        alpha: world_alpha,
                                         effects,
                                         effect_len,
                                     }),
@@ -721,7 +757,8 @@ impl BrushworkEngine {
                     ) {
                         for (hk, hval) in holds_map {
                             let Some(hobj) = hval.as_object() else { continue };
-                            if let Some(arr) = hobj.get("follows").and_then(Value::as_array) {
+                            let raw_hold = RawHold::from_map(hobj);
+                            if let Some(arr) = raw_hold.follows.and_then(Value::as_array) {
                                 if let Some(ent_idx) = entities.iter().position(|e| e.id == *hk) {
                                     if let Some(sh) = holds.iter_mut().find(|h| h.entity_idx == ent_idx) {
                                         let mut len = 0usize;
@@ -744,7 +781,7 @@ impl BrushworkEngine {
                                     }
                                 }
                             }
-                            if let Some(ch) = hobj.get("children").and_then(Value::as_object) {
+                            if let Some(ch) = raw_hold.children.and_then(Value::as_object) {
                                 resolve_follows_recursive(ch, entities, holds);
                             }
                         }
@@ -756,14 +793,14 @@ impl BrushworkEngine {
                     name,
                     ground_rgb: sc_ground,
                     holds,
-                    change: passage::change_of(sc_obj.get("change"), changes),
+                    change: passage::change_of(raw_sc.change, changes),
                 });
             }
         }
 
         // 3b. Multiplane backplates: each raw web `Backplate` whose `id` names a natively painted
         //     entity (instance) drives its layer motion (first match wins; others are web-only).
-        if let Some(raw_backplates) = obj.get("backplates").and_then(Value::as_array) {
+        if let Some(raw_backplates) = raw_book.backplates.and_then(Value::as_array) {
             for bp in raw_backplates {
                 let Some(id) = bp.get("id").and_then(Value::as_str) else { continue };
                 let Some(ent) = entities.iter_mut().find(|e| e.id == id) else { continue };
@@ -823,22 +860,17 @@ impl BrushworkEngine {
         let reserve_instances = (total_dots.max(paired_dots) + thread_dots).min(max_instances);
         let entity_count = entities.len();
 
-        let (mut paint_style_params, mut glow, look_ground) = apply_book_look_params(
-            obj.get("look"),
-            default_paint_style_params(
-                obj.get("transparent").and_then(Value::as_bool).unwrap_or(false),
-            ),
-        );
-        let mut ground = ground;
-        if let Some(lg) = look_ground {
-            ground = lg;
-            for sc in &mut scenes {
-                // Scenes that didn't specify a custom `bg` inherit the book-level look ground.
-                if sc.ground_rgb == [0.055, 0.071, 0.11] {
-                    sc.ground_rgb = lg;
-                }
-            }
-        }
+        let authored_transparent = raw_book.transparent.and_then(Value::as_bool).unwrap_or(false);
+        let authored_look_val = raw_book.look.or(raw_book.style);
+        let authored_look_raw = authored_look_val
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let resolved_look = resolve_book_look(authored_look_val, authored_transparent);
+        let mut paint_style_params = resolved_look.paint_style_params;
+        let depth_params = resolved_look.depth_params;
+        let mut glow = resolved_look.glow;
+        let ground = resolved_look.ground_rgb.unwrap_or(ground);
         // Keep `paint_style_params` & `glow` finite and bounded.
         glow = glow.clamp(0.0, 3.0);
         for v in &mut paint_style_params {
@@ -846,18 +878,37 @@ impl BrushworkEngine {
                 *v = 0.0;
             }
         }
-        let initial_params = pack_params_with_style(ground, glow, &paint_style_params);
+        let authored_look = super::looks::BaseBookLook {
+            ground_rgb: ground,
+            paint_style_params,
+            depth_params,
+            glow,
+            wide_by: resolved_look.wide_by,
+            strength: resolved_look.strength,
+            vary: resolved_look.vary,
+        };
+        let initial_params = pack_params_full(ground, depth_params, glow, &paint_style_params);
         let modes = scenes.iter().flat_map(|s| {
             let held = s.holds.iter().flat_map(|h| h.rules.iter().flatten().map(|r| r.mode));
             s.change.map(|r| r.mode).into_iter().chain(held)
         });
-        let book_change = passage::change_of(obj.get("change"), changes);
+        let book_change = passage::change_of(raw_book.change, changes);
         // A book that authors any passage (a book or scene `change`, or a hold rule) starts on
         // its own styles for named navigation; an unauthored one keeps the legacy dt easing.
         let authored = book_change.is_some()
             || scenes
                 .iter()
                 .any(|s| s.change.is_some() || s.holds.iter().any(|h| h.rules.iter().any(Option::is_some)));
+        let role_defaults: Vec<(String, [f32; 3])> = raw_book
+            .role_defaults
+            .and_then(Value::as_object)
+            .or_else(|| raw_book.palette.and_then(Value::as_object))
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(k, v)| parse_color_value(v).map(|rgb| (k.clone(), rgb)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let passages = Passages::new(book_change, modes);
         Ok(Self {
             paintings,
@@ -871,12 +922,28 @@ impl BrushworkEngine {
             scratch_hold_b: vec![None; entity_count],
             scratch_ordered: Vec::with_capacity(entity_count),
             scratch_eff_depth: vec![0.0; entity_count],
+            scratch_eff_delta_depth: vec![0.0; entity_count],
+            scratch_eff_delta_at: vec![[0.0; 2]; entity_count],
+            scratch_eff_hidden: vec![false; entity_count],
+            scratch_eff_alpha_mul: vec![1.0; entity_count],
+            scratch_eff_scale_mul: vec![1.0; entity_count],
             scratch_demand: vec![0; entity_count],
             scratch_quota: vec![0; entity_count],
             scratch_live_pos: vec![[0.0; 3]; entity_count],
             scratch_thread_anchors: Vec::with_capacity(MAX_THREAD_FOLLOWS),
+            authored_look,
+            authored_look_raw,
+            authored_transparent,
             paint_style_params,
+            depth_params,
             glow,
+            look_wide_by: resolved_look.wide_by,
+            look_strength: resolved_look.strength,
+            look_vary: resolved_look.vary,
+            role_defaults,
+            durable_role_overrides: std::collections::BTreeMap::new(),
+            preview_role_overrides: std::collections::BTreeMap::new(),
+            role_remaps: RoleRemapTable::default(),
             current_scene_pos: 0.0,
             target_scene_index: 0,
             last_scene_index: None,
@@ -1005,14 +1072,16 @@ pub(super) fn pair_f32(val: Option<&Value>) -> Option<[f32; 2]> {
     }
 }
 
-/// A Paperclip-resolved `["#rrggbb", ...]` palette as painted bytes (the paintings' rounding);
-/// an entry that is not a `#rrggbb` string is `None` and keeps the painted colour.
+/// A Paperclip-resolved `["#rrggbb", ...]` (or `#rgb`) palette as painted bytes;
+/// an entry that is not a `#rgb`/`#rrggbb` string is `None` and keeps the painted colour.
 pub(super) fn hex_palette(val: Option<&Value>) -> Vec<Option<[u8; 3]>> {
     let Some(arr) = val.and_then(Value::as_array) else { return Vec::new() };
     arr.iter()
         .map(|v| {
-            let hex = v.as_str()?;
-            let ok = hex.len() == 7 && hex.starts_with('#') && hex[1..].bytes().all(|b| b.is_ascii_hexdigit());
+            let hex = v.as_str()?.trim();
+            let clean = hex.strip_prefix('#')?;
+            let ok = (clean.len() == 3 || clean.len() == 6)
+                && clean.bytes().all(|b| b.is_ascii_hexdigit());
             ok.then(|| parse_hex_color(hex).map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8))
         })
         .collect()
@@ -1089,8 +1158,16 @@ pub(super) fn decode_hold_turn(val: Option<&Value>) -> Option<[f32; 9]> {
 }
 
 pub(super) fn parse_hex_color(hex: &str) -> [f32; 3] {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() == 6 {
+    let trimmed = hex.trim();
+    let clean = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if clean.len() == 3 {
+        if let Ok(val) = u16::from_str_radix(clean, 16) {
+            let r = ((val >> 8) & 0xF) as f32 * 17.0 / 255.0;
+            let g = ((val >> 4) & 0xF) as f32 * 17.0 / 255.0;
+            let b = (val & 0xF) as f32 * 17.0 / 255.0;
+            return [r, g, b];
+        }
+    } else if clean.len() == 6 {
         if let Ok(val) = u32::from_str_radix(clean, 16) {
             return [
                 ((val >> 16) & 0xFF) as f32 / 255.0,
@@ -1100,103 +1177,6 @@ pub(super) fn parse_hex_color(hex: &str) -> [f32; 3] {
         }
     }
     [0.08, 0.10, 0.16]
-}
-
-/// Apply authored `book.look` preset and/or `.pc` `Book { style { ... } }` overrides onto
-/// `(paint_style_params[16], glow, optional_ground_rgb)`.
-fn apply_book_look_params(
-    look: Option<&Value>,
-    mut style16: [f32; 16],
-) -> ([f32; 16], f32, Option<[f32; 3]>) {
-    let mut glow = 0.18_f32;
-    let mut look_ground: Option<[f32; 3]> = None;
-    let preset = match look {
-        Some(Value::String(s)) => Some(s.as_str()),
-        Some(Value::Object(m)) => m.get("preset").and_then(Value::as_str),
-        _ => None,
-    };
-    if let Some(p) = preset {
-        match p.trim().to_ascii_lowercase().as_str() {
-            "watercolor" | "watercolour" => {
-                style16[0] = 0.18; // relief
-                style16[1] = 0.22; // bristle
-                style16[2] = 0.62; // paper
-                style16[3] = 0.55; // matte
-                glow = 0.10;
-            }
-            "ink" => {
-                style16[0] = 0.10;
-                style16[1] = 0.35;
-                style16[2] = 0.50;
-                style16[3] = 0.80;
-                glow = 0.06;
-            }
-            "oil" | "impasto" => {
-                style16[0] = 0.85;
-                style16[1] = 0.72;
-                style16[2] = 0.28;
-                style16[3] = 0.05;
-                glow = 0.22;
-            }
-            "pastel" | "chalk" => {
-                style16[0] = 0.22;
-                style16[1] = 0.30;
-                style16[2] = 0.78;
-                style16[3] = 0.70;
-                glow = 0.12;
-            }
-            _ => {}
-        }
-    }
-    if let Some(Value::Object(m)) = look {
-        let f = |k: &str| m.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v as f32);
-        if let Some(v) = f("glow") {
-            glow = v.clamp(0.0, 3.0);
-        }
-        if let Some(v) = f("relief") {
-            style16[0] = v.clamp(0.0, 2.0);
-        }
-        if let Some(v) = f("bristle").or_else(|| f("bristles").map(|b| (b / 16.0).clamp(0.0, 1.0))) {
-            style16[1] = v.clamp(0.0, 1.5);
-        }
-        if let Some(v) = f("paper").or_else(|| f("grain")) {
-            style16[2] = v.clamp(0.0, 1.5);
-        }
-        if let Some(v) = f("painterly").or_else(|| f("matte")) {
-            style16[3] = v.clamp(0.0, 1.0);
-        }
-        if let Some(v) = f("vivid").or_else(|| f("saturation")) {
-            style16[6] = v.clamp(0.0, 3.0);
-        }
-        if let Some(v) = f("contrast") {
-            style16[7] = v.clamp(0.2, 2.5);
-        }
-        if let Some(v) = f("lightX") {
-            style16[8] = v.clamp(-3.0, 3.0);
-        }
-        if let Some(v) = f("lightY") {
-            style16[9] = v.clamp(-3.0, 3.0);
-        }
-        if let Some(v) = f("lightHeight") {
-            style16[10] = v.clamp(0.1, 3.0);
-        }
-        if let Some(g) = m.get("ground") {
-            if let Some(hex) = g.as_str() {
-                look_ground = Some(parse_hex_color(hex));
-            } else if let Some(arr) = g.as_array().filter(|a| a.len() == 3) {
-                let r = arr[0].as_f64().unwrap_or(0.0) as f32;
-                let gr = arr[1].as_f64().unwrap_or(0.0) as f32;
-                let b = arr[2].as_f64().unwrap_or(0.0) as f32;
-                let scale = if r > 1.0 || gr > 1.0 || b > 1.0 { 1.0 / 255.0 } else { 1.0 };
-                look_ground = Some([
-                    (r * scale).clamp(0.0, 1.0),
-                    (gr * scale).clamp(0.0, 1.0),
-                    (b * scale).clamp(0.0, 1.0),
-                ]);
-            }
-        }
-    }
-    (style16, glow, look_ground)
 }
 
 /// Returns visible book-level `Backplate` IDs that are NOT backed by a painted hold in every
@@ -1210,43 +1190,35 @@ pub fn uncovered_image_backplates<'a>(
     resolve_asset: impl Fn(&str) -> Option<&'a [u8]>,
 ) -> Vec<String> {
     fn has_real_painting<'a>(
-        book: &Value,
+        paintings: Option<&Map<String, Value>>,
         painting: Option<&str>,
         resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
     ) -> bool {
         let Some(name) = painting.filter(|s| !s.is_empty()) else {
             return false;
         };
-        let Some(entry) = book.get("paintings").and_then(Value::as_object).and_then(|m| m.get(name))
-        else {
+        let Some(entry) = paintings.and_then(|m| m.get(name)) else {
             return false;
         };
-        let Some(obj) = entry.as_object() else {
-            return false;
-        };
-        if obj.get("format").and_then(Value::as_str) == Some("dwpt/v1") {
-            return obj
-                .get("asset")
-                .and_then(Value::as_str)
-                .is_some_and(|key| resolve_asset(key).is_some());
+        if let Some(asset_key) = crate::dwpt::dwpt_ref_asset(entry) {
+            return resolve_asset(asset_key).is_some();
         }
-        true
+        entry.is_object()
     }
 
     fn hold_is_painted<'a>(
-        book: &Value,
+        paintings: Option<&Map<String, Value>>,
+        entities: Option<&Map<String, Value>>,
         key: &str,
-        hold: &Map<String, Value>,
+        raw_hold: &RawHold<'_>,
         bound_painting: Option<&str>,
         resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
     ) -> bool {
-        let entity_key = hold.get("of").and_then(Value::as_str).unwrap_or(key);
-        let Some(forms) = book
-            .get("entities")
-            .and_then(Value::as_object)
+        let entity_key = raw_hold.of.and_then(Value::as_str).unwrap_or(key);
+        let Some(forms) = entities
             .and_then(|e| e.get(entity_key))
             .and_then(Value::as_object)
-            .and_then(|e| e.get("forms"))
+            .and_then(|e| RawEntity::from_map(e).forms)
             .and_then(Value::as_object)
         else {
             return false;
@@ -1254,12 +1226,15 @@ pub fn uncovered_image_backplates<'a>(
         if forms.is_empty() {
             return false;
         }
-        let target_as = hold.get("as").and_then(Value::as_str).unwrap_or("main");
+        let target_as = raw_hold.as_form.and_then(Value::as_str).unwrap_or("main");
         let chosen = forms.get(target_as).or_else(|| forms.get("main"));
         let check_form = |f: &Value| {
-            let p = f.as_object().and_then(|o| o.get("painting")).and_then(Value::as_str);
+            let p = f
+                .as_object()
+                .and_then(|o| RawForm::from_map(o).painting)
+                .and_then(Value::as_str);
             (bound_painting.is_none() || p == bound_painting)
-                && has_real_painting(book, p, resolve_asset)
+                && has_real_painting(paintings, p, resolve_asset)
         };
         if let Some(f) = chosen {
             check_form(f)
@@ -1269,7 +1244,8 @@ pub fn uncovered_image_backplates<'a>(
     }
 
     fn scene_covers_plate<'a>(
-        book: &Value,
+        paintings: Option<&Map<String, Value>>,
+        entities: Option<&Map<String, Value>>,
         holds: &Map<String, Value>,
         plate_id: &str,
         bound_painting: Option<&str>,
@@ -1277,17 +1253,25 @@ pub fn uncovered_image_backplates<'a>(
     ) -> bool {
         for (k, v) in holds {
             let Some(h) = v.as_object() else { continue };
-            let is_hidden = h.get("visible").and_then(Value::as_bool) == Some(false)
-                || h.get("alpha").and_then(Value::as_f64).is_some_and(|a| a <= 0.0);
+            let raw_hold = RawHold::from_map(h);
+            let is_hidden = raw_hold.visible.and_then(Value::as_bool) == Some(false)
+                || raw_hold.alpha.and_then(Value::as_f64).is_some_and(|a| a <= 0.0);
             if k == plate_id
                 && !is_hidden
-                && hold_is_painted(book, k, h, bound_painting, resolve_asset)
+                && hold_is_painted(paintings, entities, k, &raw_hold, bound_painting, resolve_asset)
             {
                 return true;
             }
             if !is_hidden {
-                if let Some(children) = h.get("children").and_then(Value::as_object) {
-                    if scene_covers_plate(book, children, plate_id, bound_painting, resolve_asset) {
+                if let Some(children) = raw_hold.children.and_then(Value::as_object) {
+                    if scene_covers_plate(
+                        paintings,
+                        entities,
+                        children,
+                        plate_id,
+                        bound_painting,
+                        resolve_asset,
+                    ) {
                         return true;
                     }
                 }
@@ -1296,13 +1280,24 @@ pub fn uncovered_image_backplates<'a>(
         false
     }
 
-    let Some(plates) = book.get("backplates").and_then(Value::as_array) else {
+    let Some(book_obj) = book.as_object() else {
         return Vec::new();
     };
-    let scenes: Vec<&Map<String, Value>> = book
-        .get("scenes")
+    let raw_book = RawBook::from_map(book_obj);
+    let Some(plates) = raw_book.backplates.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let paintings = raw_book.paintings.and_then(Value::as_object);
+    let entities = raw_book.entities.and_then(Value::as_object);
+    let scenes: Vec<RawScene<'_>> = raw_book
+        .scenes
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_object).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_object)
+                .map(RawScene::from_map)
+                .collect()
+        })
         .unwrap_or_default();
 
     let mut uncovered = Vec::new();
@@ -1319,10 +1314,13 @@ pub fn uncovered_image_backplates<'a>(
         }
         let bound = p.get("painting").and_then(Value::as_str).filter(|s| !s.is_empty());
         let covered = !scenes.is_empty()
-            && scenes.iter().all(|sc| {
-                sc.get("holds")
+            && scenes.iter().all(|raw_sc| {
+                raw_sc
+                    .holds
                     .and_then(Value::as_object)
-                    .is_some_and(|holds| scene_covers_plate(book, holds, id, bound, &resolve_asset))
+                    .is_some_and(|holds| {
+                        scene_covers_plate(paintings, entities, holds, id, bound, &resolve_asset)
+                    })
             });
         if !covered && !uncovered.iter().any(|existing| existing == id) {
             uncovered.push(id.to_string());

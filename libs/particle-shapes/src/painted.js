@@ -254,7 +254,7 @@ function paintedBy(entity, scene, names) {
       take = inTurn(rest.length, entity.name + '/rest'),
       // WHAT IT IS MADE OF: where a spot of it is at a moment is worked out from this.
       made = {
-        ...{ sum: 'stays', placing, painted, colours, dots: rest },
+        ...{ sum: 'stays', placing, painted, colours, dots: rest, alpha: entity.alpha ?? 1 },
         ...{ runs: runs ? { ...runs, by: runs.by.map(far => far * wide) } : null },
         ...{ slides, swings, carries },
         // (THE FORK: its flows, as said.js kept them; none, if it says none)
@@ -319,7 +319,7 @@ function paintedBy(entity, scene, names) {
       handed = { line: line.made, widths, sizes, opacities, dots, along, across },
       // (THE FORK: paint that runs along a line is moved by its thing's flows too: flows.js)
       flows = entity.flows && entity.flows.length ? entity.flows : null,
-      streamed = { placing, painted, colours, stream: handed, vary, long, flows };
+      streamed = { placing, painted, colours, stream: handed, vary, long, flows, alpha: entity.alpha ?? 1 };
 
     // YOYO: to and fro, all together, once in so many seconds, as fast at its fastest as the
     // arrow's speed. Nothing is let go and nothing starts again: it is one shape that moves of

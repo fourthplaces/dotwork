@@ -240,6 +240,14 @@ bool dotwork_brushwork_set_swirl(
 void dotwork_brushwork_clear_all_entity_overrides(
     DotworkBrushworkHandle *handle
 );
+bool dotwork_brushwork_set_role_override(
+    DotworkBrushworkHandle *handle,
+    const char *role,
+    const char *hex
+);
+void dotwork_brushwork_clear_role_overrides(
+    DotworkBrushworkHandle *handle
+);
 
 #ifdef __cplusplus
 }

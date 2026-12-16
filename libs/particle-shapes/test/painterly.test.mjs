@@ -1,12 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { STYLES, styleOf } from '../src/styles.js';
-import { FILTERS, onStrokeGround } from '../src/filters.js';
+import { FILTERS, PAINT_STUDIES, onStrokeGround } from '../src/filters.js';
 import { generateColdPressPaper } from '../src/painterly-paper.js';
 import { mixPigmentsKM } from '../src/painterly-pigment.js';
 
-test('styleOf validates native painterly options and gallery oil preset', () => {
-  const gallery = styleOf('gallery oil');
+const GALLERY_SURFACE = Object.freeze({
+  mark: 'brush',
+  blend: 'paint',
+  painterly: 1,
+  framed: 1,
+  accumulate: 1,
+  depthBrush: 0.72,
+  flowOrient: 0.55,
+  pigmentMix: 1,
+  lightX: 1.2,
+  lightY: 1.2,
+  lightHeight: 0.5,
+  outlines: 0,
+  relief: 0,
+  paper: 0.16,
+});
+
+test('styleOf validates concrete painterly options and remaining minimal STYLES', () => {
+  const gallery = styleOf(GALLERY_SURFACE);
   assert.equal(gallery.painterly, 1);
   assert.equal(gallery.framed, 1);
   assert.equal(gallery.accumulate, 1);
@@ -26,31 +43,29 @@ test('styleOf validates native painterly options and gallery oil preset', () => 
   }
 });
 
-test('gallery oil is flat brushed paint: no relief, from the preset or the filter', () => {
-  const { wear } = FILTERS['gallery oil'];
-  for (const look of [styleOf('gallery oil'), styleOf(wear)]) {
-    assert.equal(look.relief, 0);
-    assert.equal(look.paper, 0.16);
-    assert.equal(look.painterly, 1);
-    assert.equal(look.pigmentMix, 1);
-    assert.equal(look.accumulate, 1);
-  }
+test('flat painterly surface keeps zero relief and onStrokeGround drops history', () => {
+  const look = styleOf(GALLERY_SURFACE);
+  assert.equal(look.relief, 0);
+  assert.equal(look.paper, 0.16);
+  assert.equal(look.painterly, 1);
+  assert.equal(look.pigmentMix, 1);
+  assert.equal(look.accumulate, 1);
 
   // a filter laid on a scene's ground drops history, and keeps the rest
   for (const ground of [[242, 236, 224], [7, 12, 20]]) {
-    const look = styleOf(onStrokeGround(wear, ground));
-    assert.deepEqual(look.ground, ground);
-    assert.equal(look.relief, 0);
-    assert.equal(look.paper, 0.16);
-    assert.equal(look.painterly, 1);
-    assert.equal(look.pigmentMix, 1);
-    assert.equal(look.accumulate, 0);
+    const onGround = styleOf(onStrokeGround(GALLERY_SURFACE, ground));
+    assert.deepEqual(onGround.ground, ground);
+    assert.equal(onGround.relief, 0);
+    assert.equal(onGround.paper, 0.16);
+    assert.equal(onGround.painterly, 1);
+    assert.equal(onGround.pigmentMix, 1);
+    assert.equal(onGround.accumulate, 0);
   }
 });
 
-test('impasto keeps its relief', () => {
-  assert.ok(styleOf('impasto').relief > 0);
-  assert.ok(styleOf(FILTERS.impasto.wear).relief > 0);
+test('impasto study keeps its relief', () => {
+  assert.ok(styleOf(PAINT_STUDIES.impasto).relief > 0);
+  assert.ok(styleOf(FILTERS['study:impasto'].wear).relief > 0);
 });
 
 test('generateColdPressPaper is deterministic, full-range, and seamless', () => {

@@ -868,12 +868,31 @@ const SHAPES = {
 // that two forms that each hold a part of it hold parts of the same dots).
 const made = new Map();
 
+// Single-source alias table matching Rust `dotwork-brushwork::fields::canonical_procedural_shape` 1:1.
+const SHAPE_ALIASES = {
+  sphere: 'ball',
+  orb: 'ball',
+  disc: 'ball',
+  circle: 'ball',
+  halo: 'ring',
+  torus_knot: 'torus knot',
+  double_helix: 'double helix',
+  helix: 'double helix',
+  star: 'atom',
+  spark: 'atom',
+  wave: 'flock',
+  ribbon: 'flock',
+  leaf: 'flock',
+  cloud: 'flock'
+};
+
 // A PAINTING, FROM WHAT IS SAID OF IT. "words": { shape, and the rest }. "whose": what to call it
 // if it is refused.
 function described(words, whose = 'A described painting') {
   if (!words || typeof words !== 'object' || typeof words.shape !== 'string')
     throw new Error(whose + ' must say its shape: one of ' + Object.keys(SHAPES).join(', '));
-  const shape = SHAPES[words.shape];
+  const rawShape = words.shape.trim().toLowerCase();
+  const shape = SHAPES[SHAPE_ALIASES[rawShape] ?? rawShape] ?? SHAPES[words.shape];
   if (!shape)
     throw new Error(
       whose +

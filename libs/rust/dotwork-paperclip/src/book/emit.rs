@@ -362,7 +362,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         }
     }
 
-    let namespaces = if motion_transitions.is_empty() {
+    let mut namespaces = if motion_transitions.is_empty() {
         Vec::new()
     } else {
         vec![NamespaceDecl {
@@ -990,9 +990,12 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         }
     }
 
-    // 3. Root Book component (`render Book(title: "...", change: motion.<c>)`)
+    // 3. Root Book component (`render Book(title: "...", transparent: true, change: motion.<c>)`)
     let mut book_args: Vec<(String, Expr)> =
         vec![("title".to_string(), Expr::Str(title.to_string()))];
+    if book.unknown.get("transparent").and_then(Value::as_bool) == Some(true) {
+        book_args.push(("transparent".to_string(), Expr::Bool(true)));
+    }
     if let Some(default_change) = book.unknown.get("change").and_then(Value::as_str) {
         if let Some(ident) = change_ident_by_key.get(default_change) {
             book_args.push((
@@ -1007,8 +1010,30 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
     }
 
     let mut book_style_decls: Vec<Decl> = Vec::new();
+    if let Some(look_obj) = book.unknown.get("look").and_then(Value::as_object) {
+        for (lk, lv) in look_obj {
+            seq += 1;
+            book_style_decls.push(Decl {
+                id: format!("bkd-{seq}"),
+                name: lk.clone(),
+                value: crate::skin::json_value_to_expr(lv),
+                span: Span::default(),
+            });
+        }
+    }
     for (bk, bv) in &book.unknown {
-        if matches!(bk.as_str(), "title" | "changes" | "change" | "paintings" | "cast") {
+        if matches!(
+            bk.as_str(),
+            "title"
+                | "transparent"
+                | "roleDefaults"
+                | "tokenBindings"
+                | "changes"
+                | "change"
+                | "paintings"
+                | "cast"
+                | "look"
+        ) {
             continue;
         }
         seq += 1;
@@ -1144,6 +1169,145 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         book_comp_name.push_str("Book");
     }
 
+    // Reconstruct root `Book` component `prop`s (and local tokens when `tokenBindings` are present)
+    // from `roleDefaults` / `tokenBindings` so `BookDocument -> .pc -> BookDocument` preserves theme
+    // roles and token bindings losslessly through idiomatic Paperclip v2 props & tokens.
+    let mut book_tokens: Vec<TokenDecl> = Vec::new();
+    let mut book_props: Vec<PropDecl> = Vec::new();
+    let token_bindings_map = book
+        .unknown
+        .get("tokenBindings")
+        .and_then(Value::as_object);
+    if let Some(role_defaults_map) = book.unknown.get("roleDefaults").and_then(Value::as_object) {
+        let mut used_prop_names = std::collections::BTreeSet::new();
+        let mut emitted_tokens = std::collections::BTreeSet::new();
+        for (role_name, hex_val) in role_defaults_map {
+            let Some(hex_str) = hex_val.as_str() else {
+                continue;
+            };
+            let mut prop_name = sanitize_ident(role_name, false);
+            if prop_name.is_empty() || used_prop_names.contains(&prop_name) {
+                prop_name = format!("role_{}", sanitize_ident(role_name, false));
+            }
+            used_prop_names.insert(prop_name.clone());
+
+            let default_expr = if let Some(tok_id) =
+                token_bindings_map.and_then(|m| m.get(role_name)).and_then(Value::as_str)
+            {
+                let is_valid_tok_ident = |s: &str| {
+                    !s.is_empty()
+                        && s.chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                };
+                if tok_id.contains('.') {
+                    let segs: Vec<String> = tok_id
+                        .split('.')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| sanitize_ident(s, false))
+                        .collect();
+                    if segs.len() >= 2 {
+                        let ns_name = segs[0].clone();
+                        let tname = segs[1..].join("_");
+                        let fq = format!("{ns_name}.{tname}");
+                        if emitted_tokens.insert(fq) {
+                            seq += 1;
+                            let tok = TokenDecl {
+                                id: format!("tok-{seq}"),
+                                is_public: true,
+                                name: tname.clone(),
+                                type_expr: None,
+                                value: crate::skin::json_value_to_expr(&Value::String(
+                                    hex_str.to_string(),
+                                )),
+                                doc: None,
+                                span: Span::default(),
+                            };
+                            if let Some(existing_ns) =
+                                namespaces.iter_mut().find(|n| n.name == ns_name)
+                            {
+                                existing_ns.tokens.push(tok);
+                            } else {
+                                seq += 1;
+                                namespaces.push(NamespaceDecl {
+                                    id: format!("ns-{seq}"),
+                                    is_public: true,
+                                    name: ns_name.clone(),
+                                    types: Vec::new(),
+                                    tokens: vec![tok],
+                                    fonts: Vec::new(),
+                                    variants: Vec::new(),
+                                    token_variants: Vec::new(),
+                                    styles: Vec::new(),
+                                    triggers: Vec::new(),
+                                    transitions: Vec::new(),
+                                    namespaces: Vec::new(),
+                                    span: Span::default(),
+                                });
+                            }
+                        }
+                        Expr::Var(RefPath {
+                            segments: vec![ns_name, tname],
+                        })
+                    } else {
+                        crate::skin::json_value_to_expr(&Value::String(hex_str.to_string()))
+                    }
+                } else {
+                    let tname = if is_valid_tok_ident(tok_id) {
+                        tok_id.to_string()
+                    } else {
+                        sanitize_ident(tok_id, false)
+                    };
+                    if !tname.is_empty() {
+                        if emitted_tokens.insert(tname.clone()) {
+                            seq += 1;
+                            book_tokens.push(TokenDecl {
+                                id: format!("tok-{seq}"),
+                                is_public: true,
+                                name: tname.clone(),
+                                type_expr: None,
+                                value: crate::skin::json_value_to_expr(&Value::String(
+                                    hex_str.to_string(),
+                                )),
+                                doc: None,
+                                span: Span::default(),
+                            });
+                        }
+                        Expr::Var(RefPath {
+                            segments: vec![tname],
+                        })
+                    } else {
+                        crate::skin::json_value_to_expr(&Value::String(hex_str.to_string()))
+                    }
+                }
+            } else {
+                crate::skin::json_value_to_expr(&Value::String(hex_str.to_string()))
+            };
+
+            seq += 1;
+            let role_decl_id = format!("prole-{seq}");
+            seq += 1;
+            book_props.push(PropDecl {
+                id: format!("prop-{seq}"),
+                name: prop_name,
+                prop_type: Some("color".to_string()),
+                type_expr: None,
+                optional: false,
+                default: Some(default_expr),
+                constraints: vec![Decl {
+                    id: role_decl_id,
+                    name: "role".to_string(),
+                    value: Expr::Str(role_name.clone()),
+                    span: Span::default(),
+                }],
+                doc: None,
+                span: Span::default(),
+            });
+        }
+    }
+
     seq += 1;
     components.push(ComponentDecl {
         id: format!("comp-book-{seq}"),
@@ -1152,7 +1316,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         implements: None,
         doc: None,
         scripts: Vec::new(),
-        props: Vec::new(),
+        props: book_props,
         namespaces: Vec::new(),
         variants: Vec::new(),
         transitions: Vec::new(),
@@ -1179,7 +1343,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         imports: Vec::new(),
         namespaces,
         types: Vec::new(),
-        tokens: Vec::new(),
+        tokens: book_tokens,
         fonts: Vec::new(),
         variants: Vec::new(),
         token_variants: Vec::new(),

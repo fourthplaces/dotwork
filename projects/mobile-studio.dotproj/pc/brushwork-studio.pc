@@ -331,11 +331,9 @@ public component Step02_LiveEngineGallery {
           style { position: absolute; inset: 0px }
           bw.DoodleBrushwork liveWc(
             scene: "doodle",
-            look: "watercolour",
             ground: #f4efe6,
-            painterly: 0.82,
-            brushScale: 2.1,
-            fat: 2.6,
+            grain: 0.35,
+            glow: 0.08,
             paper: 0.48,
             relief: 0.12
           ) {
@@ -384,11 +382,9 @@ public component Step02_LiveEngineGallery {
             style { position: absolute; inset: 0px }
             bw.DoodleBrushwork liveImp(
               scene: "doodle",
-              look: "impasto",
               ground: #171c28,
-              painterly: 0.94,
-              brushScale: 2.4,
-              fat: 3.1,
+              grain: 0.85,
+              glow: 0.25,
               paper: 0.22,
               relief: 0.65
             ) {
@@ -428,11 +424,9 @@ public component Step02_LiveEngineGallery {
             style { position: absolute; inset: 0px }
             bw.DoodleBrushwork liveSumi(
               scene: "doodle",
-              look: "sumi-e",
               ground: #eee8dc,
-              painterly: 0.72,
-              brushScale: 2.0,
-              fat: 2.2,
+              grain: 0.72,
+              glow: 0.05,
               paper: 0.58,
               relief: 0.1
             ) {
@@ -516,11 +510,9 @@ public component Step03_DrillDownFilters {
       style { position: absolute; inset: 0px; zIndex: 0 }
       bw.DoodleBrushwork heroMoon(
         scene: "doodle",
-        look: "moonlight",
         ground: #12172a,
-        painterly: 0.84,
-        brushScale: 2.2,
-        fat: 2.6,
+        grain: 0.48,
+        glow: 0.42,
         paper: 0.18,
         relief: 0.22
       ) {
@@ -737,11 +729,9 @@ public component Step04_BranchTreeLive {
         style { position: absolute; inset: 0px }
         bw.DoodleBrushwork liveEmber(
           scene: "doodle",
-          look: "ember",
           ground: #1c1315,
-          painterly: 0.88,
-          brushScale: 2.3,
-          fat: 2.9,
+          grain: 0.62,
+          glow: 0.52,
           paper: 0.2,
           relief: 0.35
         ) {
@@ -965,11 +955,9 @@ public component Step05_TapAndSpeakLive {
       style { position: absolute; inset: 0px; zIndex: 0 }
       bw.DoodleBrushwork liveBp(
         scene: "doodle",
-        look: "blueprint",
         ground: #0d213f,
-        painterly: 0.68,
-        brushScale: 1.9,
-        fat: 2.2,
+        grain: 0.35,
+        glow: 0.24,
         paper: 0.3,
         relief: 0.1
       ) {

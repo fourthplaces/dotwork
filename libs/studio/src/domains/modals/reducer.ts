@@ -12,10 +12,42 @@ export const modalsReducer = (
   switch (event.type) {
     case 'ui/modalOpened': {
       md[event.modal] = true;
+      if (event.modal === 'quickFind') {
+        md.quickFindInitialQuery = '';
+      }
       return;
     }
     case 'ui/modalClosed': {
       md[event.modal] = false;
+      if (event.modal === 'quickFind') {
+        md.quickFindInitialQuery = '';
+      }
+      return;
+    }
+    case 'ui/quickFindOpened': {
+      md.quickFind = true;
+      md.quickFindInitialQuery = event.initialQuery ?? '';
+      return;
+    }
+    case 'ui/quickFindClosed': {
+      md.quickFind = false;
+      md.quickFindInitialQuery = '';
+      return;
+    }
+    case 'ui/quickFindToggled': {
+      const targetQuery = event.initialQuery?.trim() ?? '';
+      if (targetQuery) {
+        if (md.quickFind && md.quickFindInitialQuery.trim().toLowerCase() === targetQuery.toLowerCase()) {
+          md.quickFind = false;
+          md.quickFindInitialQuery = '';
+        } else {
+          md.quickFind = true;
+          md.quickFindInitialQuery = event.initialQuery ?? '';
+        }
+        return;
+      }
+      md.quickFind = !md.quickFind;
+      md.quickFindInitialQuery = '';
       return;
     }
     case 'ui/doodleSaved': {
@@ -27,6 +59,8 @@ export const modalsReducer = (
     case 'ui/homePressed': {
       md.doodle = false;
       md.newProject = false;
+      md.quickFind = false;
+      md.quickFindInitialQuery = '';
       return;
     }
     case 'ui/escapePressed': {
@@ -34,6 +68,8 @@ export const modalsReducer = (
       if (decision.kind === 'closeBlockingModal') {
         md.doodle = false;
         md.newProject = false;
+        md.quickFind = false;
+        md.quickFindInitialQuery = '';
       }
       return;
     }

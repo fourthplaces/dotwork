@@ -2,6 +2,7 @@
 // Rust renderer may play, the one-copy rule for planes the JS host shows, the portable clock, the
 // transition override / restore contract, and opening a GPU runner + engine with cleanup on failure.
 
+import { requiredCapabilities, type DotworkBundleJson } from '../bundle.ts';
 import { isDwptRef } from '../dwpt.ts';
 import { DotworkError } from '../types.ts';
 
@@ -9,6 +10,25 @@ type Json = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Json => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const own = (o: Json, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+
+/**
+ * Pure capability + plane-coverage gate deciding whether `@dotwork/player` should execute a
+ * Brushwork bundle on the Rust WASM + `PortableGpu` engine vs. the JS Brushwork host.
+ *
+ * Bundles declaring `brushwork-js` (JS-only shapes like `earth`/`curve`, legacy looks, hold `spin`,
+ * etc.) MUST stay on the JS host even when compiled `portableGpu` passes are present.
+ */
+export function shouldUsePortableBrushwork(
+  bundle: DotworkBundleJson,
+  rawBook: Record<string, unknown> | null,
+  hasAsset: (key: string) => boolean,
+): boolean {
+  if (requiredCapabilities(bundle).includes('brushwork-js')) return false;
+  const pg = (bundle as { portableGpu?: { passes?: unknown } }).portableGpu;
+  if (!pg || !Array.isArray(pg.passes) || pg.passes.length === 0) return false;
+  if (!rawBook || typeof rawBook.entities !== 'object') return false;
+  return portablePlaneCoverage(rawBook, hasAsset).ok;
+}
 
 /** Book-level planes the JS host draws: an `id`, not `visible: false`, not fully transparent. */
 function visiblePlanes(book: Json): Json[] {

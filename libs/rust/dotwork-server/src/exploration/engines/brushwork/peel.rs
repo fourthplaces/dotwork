@@ -232,7 +232,6 @@ pub(super) struct BuildKnobs {
     pub(super) wind: f32,
     pub(super) density: f32,
     pub(super) depth: f32,
-    pub(super) look_override: Option<String>,
     pub(super) paper: Option<f32>,
     pub(super) bristles: Option<f32>,
 }
@@ -261,7 +260,6 @@ pub(super) async fn compile_sliced(
             knobs.wind,
             knobs.density,
             knobs.depth,
-            knobs.look_override.as_deref(),
             knobs.paper,
             knobs.bristles,
         )
@@ -347,12 +345,6 @@ pub(super) async fn run_full_fidelity_slot(
         .ok()
         .map(|img| extract_palette_from_image(&img, 6))
         .unwrap_or_else(|| vec![recipe.bg_hex.to_string()]);
-    let look_preset = knobs
-        .look_override
-        .as_deref()
-        .filter(|s| !s.is_empty() && *s != "auto")
-        .unwrap_or(recipe.look_preset)
-        .to_string();
     let build = match compile_sliced(
         interpretation.clone(),
         recipe,
@@ -393,7 +385,6 @@ pub(super) async fn run_full_fidelity_slot(
         interpretation: interpretation.clone(),
         illustration_digest: study_ref.digest.clone(),
         medium: recipe.medium.to_string(),
-        look_preset: Some(look_preset),
         palette,
         layers: vec![],
     };

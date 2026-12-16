@@ -60,15 +60,6 @@ export interface ParticleEphemeralCandidate {
   patches: VariantPatchItem[];
 }
 
-export interface SurfaceCheckpoint {
-  style: RenderStyle;
-  baseStyle: RenderStyle;
-  sceneIndex: number;
-  activeVariantIds: string[];
-  savedVariants: ParticleSavedVariant[];
-  comboOverrides: Record<string, StyleDelta>;
-}
-
 export interface ParticleSurfaceSlot {
   id: SurfaceId;
   title: string;
@@ -78,14 +69,11 @@ export interface ParticleSurfaceSlot {
   height: number;
   sceneIndex: number;
   style: RenderStyle;
-  baseStyle: RenderStyle;
   activeVariantId: string | null;
   activeVariantIds: string[];
   canvas: HTMLCanvasElement | null;
   painter: ReturnType<typeof strokePainter> | null;
   show: ShowHandle | null;
-  undoStack: SurfaceCheckpoint[];
-  redoStack: SurfaceCheckpoint[];
 }
 
 export function canonicalComboKey(ids: string[]): string {

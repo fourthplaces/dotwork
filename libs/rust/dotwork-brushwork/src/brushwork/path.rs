@@ -68,17 +68,18 @@ impl FlowPath {
     /// non-finite) speed is no flow: its paint stays where it was painted.
     pub(super) fn from_arrows(arrows: &[Value]) -> Option<Self> {
         arrows.iter().filter_map(Value::as_object).find_map(|ar| {
-            let points = ar.get("path")?.as_array()?;
+            let raw = super::schema::RawArrow::from_map(ar);
+            let points = raw.path?.as_array()?;
             // Limited reach, returning (yoyo) travel, and path + swirl hybrids (swirl wins, as in
             // the JS host) are not supported yet: moving the whole painting would be wrong.
-            if ar.contains_key("reach")
-                || ar.contains_key("swirl")
-                || ar.get("returns").and_then(Value::as_bool) == Some(true)
+            if raw.reach.is_some()
+                || raw.swirl.is_some()
+                || raw.returns.and_then(Value::as_bool) == Some(true)
             {
                 return None;
             }
             // (unsaid: the legacy default; said but not a number: no flow)
-            let speed = match ar.get("speed") {
+            let speed = match raw.speed {
                 None => 0.02,
                 Some(v) => v.as_f64()? as f32,
             };

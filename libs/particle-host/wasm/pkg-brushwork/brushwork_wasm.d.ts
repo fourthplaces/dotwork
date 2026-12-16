@@ -6,8 +6,21 @@ export class WasmBrushworkEngine {
     [Symbol.dispose](): void;
     activeSceneIndex(): number;
     activeSceneName(): string;
+    /**
+     * Transactionally applies a live preview patch (entity placement/visibility/brush/dots +
+     * concrete surface look knobs + theme role colour remaps) without rebuilding the engine.
+     */
+    applyPreviewPatchJson(patch_json: string): void;
     clearAllEntityOverrides(): void;
     clearEntityOverride(id: string): boolean;
+    /**
+     * Atomically restores authored `.pc` look & entity placements, clearing all live preview overrides.
+     */
+    clearPreviewPatch(): void;
+    /**
+     * Clears all durable runtime theme role colour overrides.
+     */
+    clearRoleOverrides(): void;
     entityBoundsJson(): string;
     entityIdsJson(): string;
     /**
@@ -32,6 +45,17 @@ export class WasmBrushworkEngine {
      * at `instancePtr()` and `paramsPtr()`.
      */
     static memory(): any;
+    /**
+     * Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+     * string with no external `.dwpt` binary assets.
+     */
+    static nativeGapsJson(book_json: string): string;
+    /**
+     * Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+     * string and packed binary `.dwpt` v1 assets (exact same single-source check used at export,
+     * decoding real DWPT headers/parts so WASM and export gap reports always agree 100%).
+     */
+    static nativeGapsWithAssetsJson(book_json: string, asset_keys: string[], asset_bytes: Uint8Array | number[], asset_offsets: Uint32Array | number[], asset_lengths: Uint32Array | number[]): string;
     constructor(book_json: string, max_instances: number);
     /**
      * Number of `f32` values in the `BrushworkParams` uniform block.
@@ -43,6 +67,10 @@ export class WasmBrushworkEngine {
     sceneNamesJson(): string;
     setEntityOverride(id: string, scale: number, alpha: number, dx: number, dy: number): boolean;
     setPointer(x_norm: number, y_norm: number, active: boolean, down: boolean): void;
+    /**
+     * Installs or clears a durable runtime theme role colour override (`hex: undefined` clears).
+     */
+    setRoleOverride(role: string, hex?: string | null): void;
     setStrokeControls(life: number, length: number, size: number): void;
     setStrokePose(painting: string, rows: Float32Array | number[]): void;
     setSwirl(scene: number, id: string, arrow_index: number, speed: number, width: number, time: number): boolean;
@@ -60,8 +88,11 @@ export interface InitOutput {
     readonly __wbg_wasmbrushworkengine_free: (a: number, b: number) => void;
     readonly wasmbrushworkengine_activeSceneIndex: (a: number) => number;
     readonly wasmbrushworkengine_activeSceneName: (a: number) => [number, number];
+    readonly wasmbrushworkengine_applyPreviewPatchJson: (a: number, b: number, c: number) => [number, number];
     readonly wasmbrushworkengine_clearAllEntityOverrides: (a: number) => void;
     readonly wasmbrushworkengine_clearEntityOverride: (a: number, b: number, c: number) => number;
+    readonly wasmbrushworkengine_clearPreviewPatch: (a: number) => void;
+    readonly wasmbrushworkengine_clearRoleOverrides: (a: number) => void;
     readonly wasmbrushworkengine_entityBoundsJson: (a: number) => [number, number];
     readonly wasmbrushworkengine_entityIdsJson: (a: number) => [number, number];
     readonly wasmbrushworkengine_entityRangesJson: (a: number) => [number, number];
@@ -71,6 +102,8 @@ export interface InitOutput {
     readonly wasmbrushworkengine_instancePtr: (a: number) => number;
     readonly wasmbrushworkengine_instanceStrideBytes: () => number;
     readonly wasmbrushworkengine_memory: () => any;
+    readonly wasmbrushworkengine_nativeGapsJson: (a: number, b: number) => [number, number, number, number];
+    readonly wasmbrushworkengine_nativeGapsWithAssetsJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly wasmbrushworkengine_new: (a: number, b: number, c: number) => [number, number, number];
     readonly wasmbrushworkengine_paramsF32: (a: number) => [number, number];
     readonly wasmbrushworkengine_paramsF32Count: () => number;
@@ -79,6 +112,7 @@ export interface InitOutput {
     readonly wasmbrushworkengine_sceneNamesJson: (a: number) => [number, number];
     readonly wasmbrushworkengine_setEntityOverride: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly wasmbrushworkengine_setPointer: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasmbrushworkengine_setRoleOverride: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasmbrushworkengine_setStrokeControls: (a: number, b: number, c: number, d: number) => void;
     readonly wasmbrushworkengine_setStrokePose: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasmbrushworkengine_setSwirl: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
@@ -91,9 +125,9 @@ export interface InitOutput {
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __externref_table_dealloc: (a: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __externref_drop_slice: (a: number, b: number) => void;
-    readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

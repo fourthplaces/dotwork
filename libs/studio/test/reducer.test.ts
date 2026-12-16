@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { createMachine } from '@fourthplaces/machine';
 import type { Stamped } from '@fourthplaces/machine';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
-import type { BookDocument, RenderedEntity } from '@dotwork/particle-host/protocol';
+import { DEFAULT_STYLE_KNOBS, type BookDocument, type RenderedEntity } from '@dotwork/particle-host/protocol';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
 import { initialState } from '../src/app/state.ts';
 
@@ -11,6 +11,7 @@ registerInspectorAdapter('dotwork/brushwork', particleInspectorAdapter, { isDefa
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';
 import {
+  selectActiveBranch,
   selectActiveScope,
   selectEntityRows,
   selectHighlightedBox,
@@ -19,6 +20,7 @@ import {
   selectRenderStyle,
   selectSelectedBox,
 } from '../src/app/selectors.ts';
+import { catalogEngine } from '../src/domains/catalog/engine.ts';
 import type { ProjectSummary } from '../src/domains/workspace/state.ts';
 
 const SAMPLE_PROJECT: ProjectSummary = {
@@ -1166,18 +1168,18 @@ describe('Dotwork domains & reducers', () => {
     assert.equal(machine.getState().canvas.transform.z, 256);
   });
 
-  it('applies .pc suggestedLook updates even after non-style local edits (like hiding an entity)', () => {
+  it('never moves VariationBranch.cursor on session-backed .pc docs even when sessionCanUndo/sessionCanRedo are false', () => {
     const machine = createMachine({
       initialState,
       reducer: rootReducer,
     });
     machine.dispatch({
       type: 'ui/appOpened',
-      projectId: 'p-look',
+      projectId: 'p-sess',
       projects: [
         {
-          id: 'p-look',
-          title: 'Look Sync',
+          id: 'p-sess',
+          title: 'Session Undo Guard',
           collectionTitle: 'Test',
           bookId: null,
           sceneIndex: 0,
@@ -1189,48 +1191,258 @@ describe('Dotwork domains & reducers', () => {
     });
     machine.dispatch({
       type: 'catalog/bookLoaded',
-      projectId: 'p-look',
+      projectId: 'p-sess',
       book: SAMPLE_BOOK,
       sceneIndex: 0,
-      suggestedLook: 'brushed',
     });
-    // Hide an entity (adds a non-style entry to branch.history).
+    // Create a local branch entry before switching into a session-routed `.pc` doc.
     machine.dispatch({
       type: 'ui/entityVisibilityToggled',
       entityId: 'sky',
     });
-    // Reloading .pc with a new authored `look` must still update the branch look.
-    machine.dispatch({
-      type: 'catalog/bookLoaded',
-      projectId: 'p-look',
-      book: SAMPLE_BOOK,
-      sceneIndex: 0,
-      suggestedLook: 'oil',
-    });
-    const brAfterHide = machine.getState().stage.overridesByProject['p-look']?.branches?.crafted;
-    assert.equal(brAfterHide?.look, 'oil');
+    const cursorBefore = machine.getState().stage.overridesByProject['p-sess']?.branches?.crafted?.cursor;
+    assert.equal(cursorBefore, 1);
 
-    // Explicit local style look override still wins over incoming .pc suggestedLook.
+    // Activate `.pc` session routing: Stage C purges stale local `VariationBranch.history` immediately
+    // and blocks any future shadow branch mutations on `.pc`-backed session documents!
     machine.dispatch({
-      type: 'ui/inspectorControlChanged',
-      targetId: null,
-      controlId: 'style.look',
-      value: 'watercolor',
+      type: 'stage/holdTransformRouteSynced',
+      route: { projectId: 'p-sess', path: 'brushwork.pc' },
+    });
+    assert.equal(
+      machine.getState().stage.overridesByProject['p-sess']?.branches,
+      undefined,
+      'attaching a .pc session route must purge stale VariationBranch map completely',
+    );
+    assert.equal(selectActiveBranch(machine.getState()).history.length, 0);
+    assert.equal(selectActiveBranch(machine.getState()).cursor, 0);
+    machine.dispatch({ type: 'ui/historyUndone' });
+    machine.dispatch({ type: 'ui/historyRedone' });
+    // Unhandled/fallback edits and late `store/hydrated` MUST NOT resurrect VariationBranch.history on `.pc` sessions
+    machine.dispatch({ type: 'ui/entityVisibilityToggled', entityId: 'missing-id' });
+    machine.dispatch({ type: 'ui/entityDeleted', entityId: 'missing-id' });
+    machine.dispatch({ type: 'ui/layerDepthAdjusted', projectId: 'p-sess', layerId: 'missing-id', depth: 0.2 });
+    machine.dispatch({
+      type: 'designer/patchProposed',
+      callId: 'call-shadow-1',
+      projectId: 'p-sess',
+      patch: { summary: 'Shadow AI edit', ops: [{ op: 'remove_entity', entityId: 'sky' }] },
+    });
+    machine.dispatch({
+      type: 'store/hydrated',
+      customProjects: [],
+      overridesByProject: {
+        'p-sess': {
+          look: 'brushed',
+          knobs: { ...DEFAULT_STYLE_KNOBS },
+          hiddenEntityIds: ['sky'],
+          entityTints: {},
+          entityTransforms: {},
+          designerPatches: [],
+          canvasSource: 'crafted',
+          autoImageUrl: null,
+          autoImageLabel: null,
+          activeBranchId: 'crafted',
+          branches: {
+            crafted: {
+              id: 'crafted',
+              label: 'Crafted',
+              sourceImageUrl: null,
+              baseKind: 'crafted',
+              look: 'brushed',
+              knobs: { ...DEFAULT_STYLE_KNOBS },
+              history: [{ id: 'stale-1', at: '2026-01-01T00:00:00Z', by: 'user', label: 'Stale', ops: [{ op: 'remove_entity', entityId: 'sky' }] }],
+              cursor: 1,
+            },
+          },
+        },
+      },
+    });
+    const ovAfter = machine.getState().stage.overridesByProject['p-sess'];
+    assert.equal(ovAfter?.branches, undefined, '.pc session must never accumulate or hydrate VariationBranch state');
+    assert.equal(selectActiveBranch(machine.getState()).history.length, 0);
+    assert.equal(selectActiveBranch(machine.getState()).cursor, 0);
+    assert.deepEqual(ovAfter?.hiddenEntityIds ?? [], []);
+  });
+
+  it('purges stale branch history, tints, transforms, designerPatches, and non-default knobs on session/pcPagesLoaded and blocks catalogEngine auto-image branch hijacking across variationPicked and project switches', () => {
+    const secondProject: ProjectSummary = {
+      ...SAMPLE_PROJECT,
+      id: 'p-sess-2',
+      title: 'Second Session Project',
+    };
+    const loadedBooks: Array<{ projectId: string; branchId?: string; baseKind?: string; sourceImageUrl?: string | null }> = [];
+    const machine = createMachine({
+      initialState: {
+        ...initialState,
+        workspace: {
+          ...initialState.workspace,
+          screen: 'workspace',
+          projects: [SAMPLE_PROJECT, secondProject],
+          openProjectId: SAMPLE_PROJECT.id,
+        },
+      },
+      reducer: rootReducer,
+      engines: [
+        (ctx) =>
+          catalogEngine(ctx, {
+            loadBook: async (proj, branch) => {
+              loadedBooks.push({
+                projectId: proj.id,
+                branchId: branch?.id,
+                baseKind: branch?.baseKind,
+                sourceImageUrl: branch?.sourceImageUrl,
+              });
+              return { book: SAMPLE_BOOK, sceneIndex: 0 };
+            },
+          }),
+      ],
     });
     machine.dispatch({
       type: 'catalog/bookLoaded',
-      projectId: 'p-look',
+      projectId: SAMPLE_PROJECT.id,
       book: SAMPLE_BOOK,
       sceneIndex: 0,
-      suggestedLook: 'chalk',
     });
-    const ovAfterStyle = machine.getState().stage.overridesByProject['p-look'];
-    assert.equal(ovAfterStyle?.branches?.crafted?.look, 'oil');
+
+    // Hydrate stale history + tints + transforms + designerPatches + non-default look/knobs BEFORE `.pc` activates!
+    machine.dispatch({
+      type: 'store/hydrated',
+      customProjects: [],
+      overridesByProject: {
+        [SAMPLE_PROJECT.id]: {
+          look: 'impasto',
+          knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.9, fat: 1.8 },
+          hiddenEntityIds: ['sun'],
+          entityTints: { sun: '#ff0000' },
+          entityTransforms: { sun: { at: [0.9, 0.9], size: 2.0 } },
+          designerPatches: [{ id: 'dp-1', summary: 'Legacy AI', ops: [{ op: 'remove_entity', entityId: 'moon' }] }],
+          canvasSource: 'auto',
+          autoImageUrl: '/stale-auto.png',
+          autoImageLabel: 'Stale Auto',
+          activeBranchId: 'crafted',
+          branches: {
+            crafted: {
+              id: 'crafted',
+              label: 'Crafted',
+              sourceImageUrl: '/stale-auto.png',
+              baseKind: 'auto-image',
+              look: 'impasto',
+              knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.9, fat: 1.8 },
+              styleOverrides: { grain: 0.99 },
+              history: [
+                {
+                  id: 'stale-hide',
+                  at: '2026-01-01T00:00:00Z',
+                  by: 'user',
+                  label: 'Hide Sun',
+                  ops: [{ op: 'remove_entity', entityId: 'sun' }],
+                },
+              ],
+              cursor: 1,
+            },
+          },
+        },
+        [secondProject.id]: {
+          look: 'watercolor',
+          knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.7 },
+          hiddenEntityIds: ['moon'],
+          entityTints: { moon: '#00ff00' },
+          entityTransforms: { moon: { at: [0.1, 0.1], size: 0.5 } },
+          designerPatches: [{ id: 'dp-2', summary: 'Legacy AI 2', ops: [{ op: 'remove_entity', entityId: 'sky' }] }],
+          canvasSource: 'auto',
+          autoImageUrl: '/stale-2.png',
+          autoImageLabel: 'Stale 2',
+          activeBranchId: 'v1',
+          branches: {
+            v1: {
+              id: 'v1',
+              label: 'V1',
+              sourceImageUrl: '/stale-2.png',
+              baseKind: 'auto-image',
+              look: 'watercolor',
+              knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.7 },
+              history: [
+                {
+                  id: 'stale-2',
+                  at: '2026-01-01T00:00:00Z',
+                  by: 'user',
+                  label: 'Stale 2',
+                  ops: [{ op: 'remove_entity', entityId: 'moon' }],
+                },
+              ],
+              cursor: 1,
+            },
+          },
+        },
+      },
+    });
+
+    // Before `.pc` activation, standalone non-session projection still sees the hydrated state:
+    assert.equal(selectRenderStyle(machine.getState()).knobs.vivid, 1.9);
+    assert.equal(selectProjectedBook(machine.getState())?.scenes[0]?.holds?.sun, undefined);
+    loadedBooks.length = 0;
+
+    // First `.pc` activation arrives strictly via `session/pcPagesLoaded`!
+    machine.dispatch({
+      type: 'session/pcPagesLoaded',
+      entries: [{ id: 'voyage', path: 'voyage.pc', target: 'dotwork/brushwork', label: 'Voyage', active: true }],
+      index: null,
+    });
+
+    const afterPages = machine.getState();
+    assert.equal(afterPages.session.activePcPath, 'voyage.pc');
+    // Verify reducer purged EVERY override field (tints, transforms, designerPatches, branches, canvasSource)!
+    const purgedOv = afterPages.stage.overridesByProject[SAMPLE_PROJECT.id];
+    assert.deepEqual(purgedOv?.hiddenEntityIds ?? [], []);
+    assert.deepEqual(purgedOv?.entityTints ?? {}, {});
+    assert.deepEqual(purgedOv?.entityTransforms ?? {}, {});
+    assert.deepEqual(purgedOv?.designerPatches ?? [], []);
+    assert.equal(purgedOv?.branches, undefined);
+    assert.equal(purgedOv?.activeBranchId, 'crafted');
+    assert.equal(purgedOv?.canvasSource, 'crafted');
+    // Both `selectProjectedBook`, `selectRenderStyle`, and `selectActiveBranch` are clean crafted `.pc`!
+    const projected = selectProjectedBook(afterPages);
+    assert.ok(projected?.scenes[0]?.holds?.sun, 'selectProjectedBook must never replay stale branch removal on a .pc session');
+    const style = selectRenderStyle(afterPages);
+    assert.equal(style.look, 'brushed');
+    assert.deepEqual(style.knobs, DEFAULT_STYLE_KNOBS);
+    assert.equal(style.overrides, undefined);
+    const activeBranch = selectActiveBranch(afterPages);
+    assert.equal(activeBranch.id, 'crafted');
+    assert.equal(activeBranch.baseKind, 'crafted');
+    assert.equal(activeBranch.sourceImageUrl, null);
+
+    // `ui/variationPicked` on a `.pc` session MUST NOT create/select an auto-image branch or trigger analyzeImage!
+    machine.dispatch({
+      type: 'ui/variationPicked',
+      noteId: 'n1',
+      replyId: 'r1',
+      choiceId: 'study-a',
+      choiceLabel: 'Study A',
+      choiceUrl: '/study-a.png',
+    });
+    const afterPick = machine.getState();
+    const branchAfterPick = selectActiveBranch(afterPick);
+    assert.equal(branchAfterPick.id, 'crafted', 'variationPicked must not switch activeBranchId on a .pc session');
+    assert.equal(branchAfterPick.baseKind, 'crafted', 'variationPicked must not switch baseKind to auto-image on a .pc session');
+    assert.equal(branchAfterPick.sourceImageUrl, null);
     assert.equal(
-      ovAfterStyle?.branches?.crafted?.history.some((e) =>
-        e.ops.some((op) => op.op === 'set_style' && op.look === 'watercolor'),
-      ),
-      true,
+      loadedBooks.filter((b) => b.baseKind === 'auto-image' || b.branchId === 'study-a').length,
+      0,
+      'catalogEngine must never reload an auto-image or study branch for variationPicked on a .pc session',
     );
+    assert.deepEqual(selectRenderStyle(afterPick).knobs, DEFAULT_STYLE_KNOBS);
+
+    // Switching projects while a `.pc` session is active purges EVERY hydrated field on the opened project too!
+    machine.dispatch({ type: 'ui/projectOpened', projectId: secondProject.id });
+    const afterSwitch = machine.getState();
+    const secondOv = afterSwitch.stage.overridesByProject[secondProject.id];
+    assert.deepEqual(secondOv?.entityTints ?? {}, {});
+    assert.deepEqual(secondOv?.entityTransforms ?? {}, {});
+    assert.deepEqual(secondOv?.designerPatches ?? [], []);
+    assert.equal(secondOv?.branches, undefined);
+    assert.equal(selectActiveBranch(afterSwitch).baseKind, 'crafted');
+    assert.deepEqual(selectRenderStyle(afterSwitch).knobs, DEFAULT_STYLE_KNOBS);
   });
 });

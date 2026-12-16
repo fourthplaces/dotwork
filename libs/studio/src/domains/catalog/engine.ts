@@ -21,7 +21,7 @@ export type BookLoader = (
   branch?: Pick<VariationBranch, 'id' | 'label' | 'baseKind' | 'sourceImageUrl'>,
   onProgress?: BookLoadProgress,
   opts?: { layerModes?: Record<string, 'plane' | 'particles'>; force?: boolean },
-) => Promise<{ book: BookDocument; sceneIndex: number; suggestedLook?: string | null } | null>;
+) => Promise<{ book: BookDocument; sceneIndex: number } | null>;
 
 export type CatalogEngineDeps = {
   loadBook: BookLoader;
@@ -100,7 +100,6 @@ export const catalogEngine: EngineCreator<DotworkState, DotworkEvent, CatalogEng
         branchId: branch.id,
         book: loaded.book,
         sceneIndex: loaded.sceneIndex,
-        suggestedLook: loaded.suggestedLook ?? null,
       });
     } catch (err) {
       if (seq !== loadSeq) return;

@@ -12,7 +12,7 @@ const SHARED = {
   mark: 'brush', blend: 'paint', framed: 0, outlines: 0, trail: 0, twinkle: 0, glow: 0,
   flowOrient: 1.0, depthBrush: 0.66, pigmentMix: 0.92, bend: 0.15, vivid: 1.18,
 };
-const study = (over) => Object.freeze({ ...STYLES['oil painting'], ...SHARED, ground: Object.freeze([7, 12, 20]), ...over });
+const study = (over) => Object.freeze({ ...SHARED, ground: Object.freeze([7, 12, 20]), ...over });
 
 export const PAINT_STUDIES = Object.freeze({
   // fine individual dabs, thin paint, little relief
@@ -38,11 +38,7 @@ export const LOOKS = {
 };
 
 const STYLE_GROUPS = [
-  ['Brush', ['painted', 'brushed', 'flat brush', 'pointillist', 'fluid dust', 'natural layered']],
-  ['Oil & gouache', ['impasto', 'oil on linen', 'oil painting', 'oil framed', 'gallery oil', 'matted blend', 'gouache studio', 'fine gouache']],
-  ['Ink & paper', ['ink', 'sumi-e', 'watercolour', 'chalk', 'blueprint']],
-  ['Light', ['glow', 'luminous', 'neon', 'long exposure', 'prism', 'ember', 'moonlight', 'phosphor', 'deep']],
-  ['Shapes', ['stardust', 'bokeh', 'bubbles', 'mosaic']],
+  ['Brush', ['painted', 'brushed']],
 ];
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 // ('maple' is the first filter's key from before it was shared, kept so saved choices still name it)

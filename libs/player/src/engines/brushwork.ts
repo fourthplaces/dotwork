@@ -35,6 +35,7 @@ import {
   openPortableSession,
   PortableClockStepper,
   portablePlaneCoverage,
+  shouldUsePortableBrushwork,
   withoutPaintedPlaneDuplicates,
 } from './brushworkPlayback.ts';
 import type { CreateEngine, Engine, EngineContext, EngineSession, FrameSize } from './types.ts';
@@ -120,12 +121,14 @@ async function loadDwptAssetMap(ctx: EngineContext, book: Record<string, unknown
 export const createEngine: CreateEngine = async (ctx) => {
   const rawBook = bookFromRecipe(ctx.bundle);
   const pg = portableGpuOf(ctx.bundle);
-  if (pg && rawBook && typeof rawBook.entities === 'object' && typeof WebAssembly !== 'undefined') {
-    // The portable renderer draws no plane images: a visible plane with no painted hold standing in
-    // for it in every scene would silently vanish there, so such a book stays on the JS host.
-    const planes = portablePlaneCoverage(rawBook, (key) => Boolean(ctx.loaded.assets[key]));
+  if (
+    pg &&
+    rawBook &&
+    typeof WebAssembly !== 'undefined' &&
+    shouldUsePortableBrushwork(ctx.bundle, rawBook, (key) => Boolean(ctx.loaded.assets[key]))
+  ) {
     // A renderer that cannot load leaves the book on the JS host (warned), as before it existed.
-    if (planes.ok && (await loadPortableRenderer(() => loadBrushworkWasm(), ctx.signal))) {
+    if (await loadPortableRenderer(() => loadBrushworkWasm(), ctx.signal)) {
       return createPortableEngine(ctx, rawBook, pg);
     }
   }
@@ -343,9 +346,9 @@ async function createJsEngine(ctx: EngineContext): Promise<Engine> {
     let pending: Array<() => void> = [];
 
     const unsubscribe = host.subscribe((fact: RendererFact) => {
-      if (fact.kind === 'bookLoaded' || fact.kind === 'rectsUpdated') {
+      if (fact.kind === 'documentLoaded' || fact.kind === 'rectsUpdated') {
         rects = fact.rects as Record<string, Box>;
-        if (!loaded && fact.kind === 'bookLoaded') {
+        if (!loaded && fact.kind === 'documentLoaded') {
           loaded = true;
           for (const run of pending) run();
           pending = [];
@@ -438,7 +441,7 @@ async function createJsEngine(ctx: EngineContext): Promise<Engine> {
       frame(size: FrameSize, clock: ReaderClock) {
         if (!mounted) {
           host.send({ kind: 'mount', width: size.width / size.dpr, height: size.height / size.dpr, dpr: size.dpr });
-          host.send({ kind: 'setBook', book, sceneIndex: first, style });
+          host.send({ kind: 'setDocument', document: book, sceneIndex: first, style });
           host.send({ kind: 'setPlaying', playing: false });
         } else if (mounted.width !== size.width || mounted.height !== size.height || mounted.dpr !== size.dpr) {
           host.send({ kind: 'resize', width: size.width / size.dpr, height: size.height / size.dpr, dpr: size.dpr });

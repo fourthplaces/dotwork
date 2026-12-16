@@ -80,9 +80,30 @@ export const selectActiveProject = (s: DotworkState): ProjectSummary | null =>
   memoActiveProject(s.workspace.projects, s.workspace.openProjectId);
 
 const memoActiveOverrides = memoize(
-  (proj: ProjectSummary | null, existing: ProjectOverrides | undefined): ProjectOverrides => {
+  (
+    proj: ProjectSummary | null,
+    existing: ProjectOverrides | undefined,
+    isSessionDoc: boolean,
+  ): ProjectOverrides => {
     const autoOnly =
       !proj?.pipeline?.canvas && Boolean(proj?.pipeline?.illustration || proj?.pipeline?.sketch);
+    if (isSessionDoc) {
+      // `.pc` session documents have ONE authoritative source (`.pc` on disk/server):
+      // never overlay shadow `VariationBranch` history, knobs, look, overrides, or branch routing.
+      return {
+        look: 'brushed',
+        knobs: { ...DEFAULT_STYLE_KNOBS },
+        hiddenEntityIds: [],
+        entityTints: {},
+        entityTransforms: {},
+        designerPatches: [],
+        canvasSource: 'crafted',
+        autoImageUrl: null,
+        autoImageLabel: null,
+        activeBranchId: 'crafted',
+        branches: undefined,
+      };
+    }
     return {
       look: existing?.look ?? proj?.defaultLook ?? 'brushed',
       knobs: { ...DEFAULT_STYLE_KNOBS, ...(existing?.knobs ?? {}) },
@@ -103,7 +124,7 @@ const memoActiveOverrides = memoize(
 export const selectActiveOverrides = (s: DotworkState): ProjectOverrides => {
   const proj = selectActiveProject(s);
   const existing = proj ? s.stage.overridesByProject[proj.id] : undefined;
-  return memoActiveOverrides(proj, existing);
+  return memoActiveOverrides(proj, existing, selectIsSessionUndoDoc(s));
 };
 
 const memoActiveBranch = memoize((ov: ProjectOverrides): VariationBranch => resolveActiveBranch(ov));
@@ -791,21 +812,9 @@ export const selectProjectedBook = (s: DotworkState): BookDocument | null =>
   );
 
 const memoRenderStyle = memoize(
-  (ov: ProjectOverrides, sceneIndex: number, baseBook: BookDocument | null): RenderStyle => {
+  (ov: ProjectOverrides, sceneIndex: number): RenderStyle => {
     const { branch, look, styleOverrides } = memoBranchStateAtCursor(ov, sceneIndex);
-    // Keep `.pc`-authored `Book { style { ... } }` overrides out of `style.overrides` so
-    // `resolveRenderStyle(style, book.look)` preserves its preset guard; only fall back to the
-    // book's authored preset when the local branch has no non-default look override.
-    const bookLookRaw = (baseBook as { look?: unknown } | null)?.look;
-    let bookPreset: string | null = null;
-    if (typeof bookLookRaw === 'string' && bookLookRaw.trim()) {
-      bookPreset = bookLookRaw.trim();
-    } else if (bookLookRaw && typeof bookLookRaw === 'object' && !Array.isArray(bookLookRaw)) {
-      const rec = bookLookRaw as Record<string, unknown>;
-      const rawPreset = typeof rec.preset === 'string' ? rec.preset : typeof rec.style === 'string' ? rec.style : null;
-      if (rawPreset && rawPreset.trim()) bookPreset = rawPreset.trim();
-    }
-    const effectiveLook = look && look !== 'brushed' ? look : (bookPreset ?? look ?? 'brushed');
+    const effectiveLook = look || 'brushed';
     return Object.keys(styleOverrides).length > 0
       ? { look: effectiveLook, knobs: branch.knobs, overrides: styleOverrides }
       : { look: effectiveLook, knobs: branch.knobs };
@@ -813,7 +822,7 @@ const memoRenderStyle = memoize(
 );
 
 export const selectRenderStyle = (s: DotworkState): RenderStyle =>
-  memoRenderStyle(selectActiveOverrides(s), s.stage.sceneIndex, s.stage.baseBook);
+  memoRenderStyle(selectActiveOverrides(s), s.stage.sceneIndex);
 
 /** Active Component Workshop scope when `selection.scopeStack` top is a `'component'` frame. */
 export const selectActiveComponentScope = (s: DotworkState): EditingScope | null => {
@@ -997,7 +1006,7 @@ const memoBaseInspectorSections = memoize(
     }
     if (targetId && baseBook && adapter) {
       const projected = memoProjectedBook(baseBook, sceneIndex, ov, null, runtimePaintings)!;
-      const style = memoRenderStyle(ov, sceneIndex, baseBook);
+      const style = memoRenderStyle(ov, sceneIndex);
       const canvasTransitionSummary = hostSections.find((sec) => sec.role === 'transition')?.summary;
       const entitySections = adapter.inspect(projected, sceneIndex, style, targetId, {
         canvasTransitionSummary,
@@ -1014,7 +1023,7 @@ const memoBaseInspectorSections = memoize(
     }
     if (baseBook && adapter) {
       const projected = memoProjectedBook(baseBook, sceneIndex, ov, null, runtimePaintings)!;
-      const style = memoRenderStyle(ov, sceneIndex, baseBook);
+      const style = memoRenderStyle(ov, sceneIndex);
       return adapter.inspect(projected, sceneIndex, style, null);
     }
     return EMPTY_SECTIONS;

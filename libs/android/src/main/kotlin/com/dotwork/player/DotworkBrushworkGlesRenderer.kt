@@ -13,7 +13,7 @@ import javax.microedition.khronos.opengles.GL10
  */
 class DotworkBrushworkGlesRenderer(
     private val bundle: DotworkBundle,
-    private val onError: ((String) -> Unit)? = null,
+    @Volatile var onError: ((String) -> Unit)? = null,
 ) : GLSurfaceView.Renderer {
     init {
         require(!bundle.requiresBrushworkJs) {
@@ -42,43 +42,51 @@ class DotworkBrushworkGlesRenderer(
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        val spec = bundle.portableGpuSpec
-            ?: throw IllegalStateException("Bundle \"${bundle.title}\" does not contain compiled portableGpu passes.")
-        val bookJson = bundle.brushworkBookJson
-            ?: throw IllegalStateException("Brushwork bundle \"${bundle.title}\" is missing book.json.")
+        try {
+            val spec = bundle.portableGpuSpec
+                ?: throw IllegalStateException("Bundle \"${bundle.title}\" does not contain compiled portableGpu passes.")
+            val bookJson = bundle.brushworkBookJson
+                ?: throw IllegalStateException("Brushwork bundle \"${bundle.title}\" is missing book.json.")
 
-        if (engine == null) {
-            val assets = HashMap<String, ByteArray>()
-            for (key in bundle.allAssetKeys) {
-                bundle.assetData(key)?.let { assets[key] = it }
+            if (engine == null) {
+                val assets = HashMap<String, ByteArray>()
+                for (key in bundle.allAssetKeys) {
+                    bundle.assetData(key)?.let { assets[key] = it }
+                }
+                engine = DotworkNativeBrushwork(bookJson, spec.maxInstances, assets)
             }
-            engine = DotworkNativeBrushwork(bookJson, spec.maxInstances, assets)
-        }
-        val renderer = gpuRenderer ?: DotworkPortableGpuGlesRenderer(spec, onError = onError) { widthPx, heightPx, timeSecs, dtSecs ->
-            val eng = engine ?: return@DotworkPortableGpuGlesRenderer null
-            eng.setPointer(pointerX, pointerY, pointerActive, pointerDown)
-            val ok = eng.step(
-                timeSecs = timeSecs,
-                dtSecs = dtSecs,
-                widthPx = widthPx.toDouble(),
-                heightPx = heightPx.toDouble(),
-                sceneId = sceneId,
-                storyboard = storyboard,
-                calm = calm,
-            )
-            if (!ok) return@DotworkPortableGpuGlesRenderer null
-            DotworkPortableGpuFrameInput(
-                timeSecs = timeSecs,
-                dtSecs = dtSecs,
-                paramsUniforms = eng.paramsUniforms,
-                instanceBuffer = eng.instanceBuffer,
-                instanceByteLength = eng.lastInstanceByteLength,
-                instanceCount = eng.lastInstanceCount,
-            )
-        }.also { gpuRenderer = it }
+            val renderer = gpuRenderer ?: DotworkPortableGpuGlesRenderer(
+                spec = spec,
+                frameProvider = DotworkPortableGpuFrameProvider { widthPx, heightPx, timeSecs, dtSecs ->
+                    val eng = engine ?: return@DotworkPortableGpuFrameProvider null
+                    eng.setPointer(pointerX, pointerY, pointerActive, pointerDown)
+                    val ok = eng.step(
+                        timeSecs = timeSecs,
+                        dtSecs = dtSecs,
+                        widthPx = widthPx.toDouble(),
+                        heightPx = heightPx.toDouble(),
+                        sceneId = sceneId,
+                        storyboard = storyboard,
+                        calm = calm,
+                    )
+                    if (!ok) return@DotworkPortableGpuFrameProvider null
+                    DotworkPortableGpuFrameInput(
+                        timeSecs = timeSecs,
+                        dtSecs = dtSecs,
+                        paramsUniforms = eng.paramsUniforms,
+                        instanceBuffer = eng.instanceBuffer,
+                        instanceByteLength = eng.lastInstanceByteLength,
+                        instanceCount = eng.lastInstanceCount,
+                    )
+                },
+                onError = { code -> onError?.invoke(code) },
+            ).also { gpuRenderer = it }
 
-        renderer.playing = playing
-        renderer.onSurfaceCreated(gl, config)
+            renderer.playing = playing
+            renderer.onSurfaceCreated(gl, config)
+        } catch (t: Throwable) {
+            onError?.invoke(t.message ?: "brushwork-gles-init-failed")
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {

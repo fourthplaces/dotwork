@@ -360,7 +360,7 @@ export type RendererCommand =
   | { kind: 'resizeSurface'; surfaceId: SurfaceId; viewport: SurfaceViewport }
   | { kind: 'unmountSurface'; surfaceId: SurfaceId }
   | { kind: 'setActiveSurface'; surfaceId: SurfaceId }
-  | { kind: 'setBook'; book: Record<string, unknown>; sceneIndex?: number; style?: Record<string, unknown> }
+  | { kind: 'setDocument'; document: Record<string, unknown>; sceneIndex?: number; style?: Record<string, unknown> }
   | { kind: 'setScene'; sceneIndex: number }
   | { kind: 'setStyle'; style: Record<string, unknown> }
   | { kind: 'setHighlight'; entityIds: string[] | null; mode?: 'dim' | 'isolate' }
@@ -373,7 +373,7 @@ export type RendererCommand =
   | { kind: 'setControl'; controlId: string; value: InspectorControlValue }
   | { kind: 'fireCue'; cueId: string; payload?: Record<string, unknown> }
   | { kind: 'setDriver'; driver: string; value: number | boolean }
-  | { kind: 'setLookOverrides'; overrides: Record<string, unknown> | null }
+  | { kind: 'setStyleOverrides'; overrides: Record<string, unknown> | null }
   | { kind: 'setCalm'; calm: boolean }
   | { kind: 'resetSim' }
   | { kind: 'captureOutput'; requestId: string; format: 'png' }
@@ -396,18 +396,18 @@ export type RendererCommand =
 /** Typed past-tense facts emitted by any StageHost (and its optional AuthoringHost). */
 export type RendererFact =
   | {
-      kind: 'bookLoaded';
+      kind: 'documentLoaded';
       sceneIndex: number;
       entities: unknown[];
       rects: Record<string, Box>;
       palette: Swatch[];
-      dotCount: number;
+      instanceCount: number;
     }
   | { kind: 'loadProgress'; detail: string; value: number }
   | { kind: 'loadFailed'; message: string }
   | { kind: 'rectsUpdated'; rects: Record<string, Box> }
   | { kind: 'instanceRectsUpdated'; instanceRects: Record<string, InstanceRect[]> }
-  | { kind: 'statsSampled'; fps: number; dotCount: number }
+  | { kind: 'statsSampled'; fps: number; instanceCount: number }
   | { kind: 'framesCaptured'; requestId: string; frames: string[] }
   | { kind: 'cueFired'; cueId: string; source: 'manual' | 'crossing' }
   | { kind: 'outputCaptured'; requestId: string; format: 'png'; dataUrl: string }
@@ -996,17 +996,17 @@ export type InspectorInspectContext = {
   canvasTransitionSummary?: string;
 };
 
-export type InspectorAdapter<TBook = unknown, TStyle = unknown> = {
+export type InspectorAdapter<TDoc = unknown, TStyle = unknown> = {
   engineId: string;
   inspect: (
-    book: TBook,
+    document: TDoc,
     sceneIndex: number,
     style: TStyle,
     targetEntityId: string | null,
     context?: InspectorInspectContext,
   ) => InspectorSection[];
   translateChange: (
-    book: TBook,
+    document: TDoc,
     sceneIndex: number,
     style: TStyle,
     targetEntityId: string | null,

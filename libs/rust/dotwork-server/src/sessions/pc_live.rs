@@ -1467,15 +1467,24 @@ public component {comp_name} {{\n\
                 s.html_cache.insert(clean.to_string(), html_out);
             }
         }
+        let portable_gpu = if compiled.target_id == "dotwork/brushwork" {
+            dotwork_compiler::shader::compile_brushwork_portable_gpu().ok()
+        } else {
+            None
+        };
         s.mount_index.record_canvas_compile(clean, &compiled, &graph);
-        Ok(json!({
+        let mut out = json!({
             "targetId": compiled.target_id,
             "capabilities": compiled.capabilities,
             "nodes": compiled.nodes,
             "payload": compiled.payload,
             "mountedArtifacts": compiled.mounted_artifacts,
             "diagnostics": diagnostics,
-        }))
+        });
+        if let Some(pg) = portable_gpu {
+            out["portableGpu"] = pg;
+        }
+        Ok(out)
     }
 
     /// Render a warm, isolated `Surface::Web` HTML shell for any `.pc` entry in the session.

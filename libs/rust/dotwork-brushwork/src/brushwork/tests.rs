@@ -1010,7 +1010,7 @@ fn zero_dt_pause_freezes_pointer_wake_and_navigation() {
 #[test]
 fn book_look_knobs_and_hold_dots_brush_reach_engine_params_and_instances_and_hidden_holds_do_not_cover_planes() {
     let book = serde_json::json!({
-        "look": { "preset": "watercolour", "glow": 1.45, "relief": 0.9, "ground": [16, 20, 32] },
+        "look": { "glow": 1.45, "relief": 0.9, "ground": [16, 20, 32], "lightX": -0.25, "lightY": 0.4, "lightHeight": 1.2 },
         "paintings": {
             "sky_p": { "w": 100, "h": 100, "palette": ["#112233"], "x": [50], "y": [50], "c": [0] }
         },
@@ -1037,13 +1037,18 @@ fn book_look_knobs_and_hold_dots_brush_reach_engine_params_and_instances_and_hid
     let mut eng = BrushworkEngine::from_book_value(&book, 1024).expect("book");
     eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
 
-    // 1. `book.look` overrides reach `params_f32`!
+    // 1. `book.look` overrides reach `params_f32` while preserving untouched native defaults!
     let p = eng.params_f32();
     assert!((p[0] - 16.0 / 255.0).abs() < 1e-4, "ground.r: {}", p[0]);
     assert!((p[1] - 20.0 / 255.0).abs() < 1e-4, "ground.g: {}", p[1]);
     assert!((p[2] - 32.0 / 255.0).abs() < 1e-4, "ground.b: {}", p[2]);
     assert!((p[7] - 1.45).abs() < 1e-4, "glow: {}", p[7]);
     assert!((p[8] - 0.9).abs() < 1e-4, "relief: {}", p[8]);
+    assert!((p[9] - 0.45).abs() < 1e-4, "untouched bristle keeps native default: {}", p[9]);
+    assert!((p[10] - 0.35).abs() < 1e-4, "untouched paper keeps native default: {}", p[10]);
+    assert!((p[16] - (-0.25)).abs() < 1e-4, "lightX: {}", p[16]);
+    assert!((p[17] - 0.4).abs() < 1e-4, "lightY: {}", p[17]);
+    assert!((p[18] - 1.2).abs() < 1e-4, "lightHeight: {}", p[18]);
 
     // 2. Per-hold `dots: 24` caps emitted instances to 24 (and hidden `sky` emits 0)!
     assert_eq!(eng.instance_count(), 24);
@@ -1059,4 +1064,786 @@ fn book_look_knobs_and_hold_dots_brush_reach_engine_params_and_instances_and_hid
         radius_big > radius_small * 1.5,
         "expected per-hold brush override to enlarge strokes ({radius_big} vs {radius_small})"
     );
+}
+
+#[test]
+fn single_defaults_overlay_hidden_parent_subtree_and_full_native_gaps_hold_contract() {
+    // 1. Concrete native surface knobs overlay onto ONE default table (setting `paper` does not reset `relief`/`bristle`/`glow`).
+    let surface = serde_json::json!({
+        "look": { "paper": 0.45, "bristle": 0.0, "ground": [1, 1, 1], "darker": 0.92, "smaller": 1.0, "darkFrom": -0.3, "darkOver": 0.62 },
+        "entities": {
+            "orb": { "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } } }
+        },
+        "scenes": [{ "name": "s1", "holds": { "orb": { "at": [0.0, 0.0], "size": 0.5 } } }]
+    });
+    assert!(
+        crate::native_gaps(&surface, |_| None).is_empty(),
+        "concrete native surface with ball should have zero native gaps"
+    );
+    let mut eng = BrushworkEngine::from_book_value(&surface, 1024).expect("surface");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    let p = eng.params_f32();
+    assert!((p[0] - 1.0 / 255.0).abs() < 1e-4, "[1,1,1] ground must stay #010101, got {}", p[0]);
+    assert!((p[3] - 0.92).abs() < 1e-4, "darker: {}", p[3]);
+    assert!((p[4] - 1.0).abs() < 1e-4, "smaller: {}", p[4]);
+    assert!((p[5] - (-0.3)).abs() < 1e-4, "darkFrom: {}", p[5]);
+    assert!((p[6] - 0.62).abs() < 1e-4, "darkOver: {}", p[6]);
+    assert!((p[7] - 0.18).abs() < 1e-4, "untouched glow keeps default 0.18: {}", p[7]);
+    assert!((p[8] - 0.55).abs() < 1e-4, "untouched relief keeps default 0.55: {}", p[8]);
+    assert!(p[9].abs() < 1e-5, "explicit bristle=0 stays 0: {}", p[9]);
+    assert!((p[10] - 0.45).abs() < 1e-4, "explicit paper=0.45: {}", p[10]);
+
+    // 2. Hidden parent hides its entire child subtree in Rust (matching JS).
+    let hidden_parent = serde_json::json!({
+        "entities": {
+            "ship": { "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } } },
+            "lamp": { "forms": { "main": { "painting": { "shape": "ring", "dots": 32 } } } }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "ship": {
+                    "at": [0.0, 0.0],
+                    "size": 0.5,
+                    "visible": false,
+                    "children": {
+                        "lamp": { "at": [0.1, 0.0], "size": 0.3 }
+                    }
+                }
+            }
+        }]
+    });
+    let mut hp_eng = BrushworkEngine::from_book_value(&hidden_parent, 1024).expect("hidden parent");
+    hp_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    assert_eq!(hp_eng.instance_count(), 0, "hidden parent must hide nested child holds");
+
+    // 3. Closed-world, reachability-aware `native_gaps` catches:
+    //    - legacy presets, JS-only/unknown/mistyped look keys (`framed`, `trail`, `fat`, `glwo`, `mark: "stroke"`),
+    //    - reachable JS-only & invalid shapes, malformed forms (`main: null`), empty/malformed paintings,
+    //    - unknown `flows` ops, form `spin`, scene `after`/`wide`, inline `hold.is`, hold-level `runs`/`flows`,
+    //    - while ignoring unreachable/unheld entities (zero false positives!).
+    let gapped = serde_json::json!({
+        "look": { "preset": "watercolour", "framed": 1, "trail": 0.5, "fat": 2.0, "glwo": 0.8, "mark": "stroke" },
+        "paintings": {
+            "empty_p": { "width": 100, "height": 100, "x": [], "y": [] }
+        },
+        "entities": {
+            "world": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "earth", "dots": 32 },
+                        "flows": [{ "bogusOp": 1 }],
+                        "spin": { "rate": 0.2 }
+                    }
+                }
+            },
+            "typo": { "forms": { "main": { "painting": { "shape": "banana", "dots": 32 } } } },
+            "dangling": { "forms": { "main": { "painting": "missing_paint" } } },
+            "empty_paint_ent": { "forms": { "main": { "painting": "empty_p" } } },
+            "null_form": { "forms": { "main": null } },
+            "shorthand": { "kind": "orb" },
+            "unused_earth": { "forms": { "main": { "painting": { "shape": "earth", "dots": 32 } } } }
+        },
+        "scenes": [{
+            "name": "s1",
+            "wide": 2.4,
+            "holds": {
+                "world": { "at": [0.0, 0.0], "size": 0.5, "runs": { "by": [1, 0], "speed": 0.1 } },
+                "typo": { "at": [0.0, 0.0], "size": 0.5 },
+                "dangling": { "at": [0.0, 0.0], "size": 0.5 },
+                "empty_paint_ent": { "at": [0.0, 0.0], "size": 0.5 },
+                "null_form": { "at": [0.0, 0.0], "size": 0.5 },
+                "shorthand": { "at": [0.0, 0.0], "size": 0.5 },
+                "inline_actor": { "is": { "shape": "ball", "dots": 16 }, "at": [0.0, 0.0], "size": 0.3 }
+            }
+        }]
+    });
+    let gaps = crate::native_gaps(&gapped, |_| None);
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookPreset { preset } if preset == "watercolour")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "framed")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "trail")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "fat")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "glwo")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "mark")));
+    assert!(gaps.iter().any(|g| g.is_js_only_shape()));
+    assert!(gaps.iter().any(|g| g.is_invalid_shape()));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFlowOp { .. })));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "spin")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedSceneFeature { feature, .. } if feature == "wide")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::MissingPainting { painting, .. } if painting == "missing_paint")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::MissingPainting { painting, .. } if painting.starts_with("empty_p"))));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, .. } if entity == "null_form")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, .. } if entity == "shorthand")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "inline_actor" && feature == "is")));
+    assert!(gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "world" && feature == "runs")));
+    // Unreachable/unused entity must NOT cause a false positive!
+    assert!(!gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedShape { entity, .. } if entity == "unused_earth")));
+
+    // 4. All-hidden scene graph with an unheld JS-only entity: `native_gaps()` returns [] AND
+    //    `BrushworkEngine::from_book_value` succeeds with 0 instances (zero ReachableForms mismatch).
+    let all_hidden = serde_json::json!({
+        "entities": {
+            "unused_earth": { "forms": { "main": { "painting": { "shape": "earth", "dots": 32 } } } }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "unused_earth": { "at": [0.0, 0.0], "size": 0.5, "visible": false }
+            }
+        }]
+    });
+    assert!(crate::native_gaps(&all_hidden, |_| None).is_empty());
+    let mut all_hidden_eng = BrushworkEngine::from_book_value(&all_hidden, 1024).expect("all-hidden scene graph must load");
+    all_hidden_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    assert_eq!(all_hidden_eng.instance_count(), 0);
+
+    // 5. Strict closed-world allowlists catch `glwo: 0`, boolean `glow: true`, `is: null` on missing
+    //    entity, form `body`/`still`, swing `axis`, and `thread.palette`.
+    let strict_cases = serde_json::json!({
+        "look": { "glwo": 0, "glow": true },
+        "entities": {
+            "e1": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32 },
+                        "still": true,
+                        "swing": [{ "about": [0, 0], "angle": 0.2, "duration": 2.0, "axis": [0, 1, 0] }]
+                    }
+                }
+            },
+            "t1": {
+                "forms": {
+                    "main": {
+                        "thread": { "palette": ["#ffffff"], "speed": 0.1 }
+                    }
+                }
+            }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "e1": { "at": [0, 0], "size": 0.5 },
+                "t1": { "at": [0, 0], "size": 0.5 },
+                "missing_ent": { "is": null, "at": [0, 0], "size": 0.5 }
+            }
+        }]
+    });
+    let sgaps = crate::native_gaps(&strict_cases, |_| None);
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "glwo")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "glow")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "still")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "swing.axis")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "thread.palette")));
+    assert!(sgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, .. } if entity == "missing_ent")));
+
+    // 6. Stage A4 decoder-parity & truthfulness guarantees:
+    //    - 3-digit `#fff` ground parses as pure white `[1.0, 1.0, 1.0]` (never dark navy fallback).
+    //    - JS-only dial neutrality matches `PLAIN` (`fat: 1` neutral, `fat: 0` gap; `trail: 1.0` invalid).
+    //    - Natively decoded form keys `solid`/`pinBottom` and torus-knot params `winds`/`loops` have 0 gaps.
+    //    - Unread keys (`form.brush`/`dots`/`density`, `thread.loop`/`dots`, `scene.enter`/`duration`,
+    //      `hold.on`/`tint`/`enter`, `runs.radial`, entity/book root typos, non-string `follows`,
+    //      invalid `turn` axis, non-returning `effects`, non-array `swing`/`flows`, bad `swing.part`) all gap.
+    //    - Empty `scenes: []` with an unheld JS-only entity loads natively with 0 gaps.
+    let short_hex_book = serde_json::json!({
+        "look": { "ground": "#fff", "fat": 1.0 },
+        "entities": {
+            "knot": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "torus knot", "dots": 64, "winds": 5, "loops": 7, "size": 0.6, "thick": 0.08 },
+                        "solid": true,
+                        "pinBottom": true
+                    }
+                }
+            },
+            "orb2": {
+                "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } }
+            },
+            "ribbon": {
+                "forms": { "main": { "thread": { "speed": 0.1, "color": "#fff" } } }
+            }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "knot": { "at": [0, 0], "size": 0.5, "turn": { "axis": "upright", "angle": 0.4 } },
+                "orb2": { "at": [0.5, 0], "size": 0.3 },
+                "ribbon": { "at": [0, 0], "size": 0.5, "follows": ["knot", "orb2"] }
+            }
+        }]
+    });
+    assert!(
+        crate::native_gaps(&short_hex_book, |_| None).is_empty(),
+        "valid native book had unexpected gaps: {:?}",
+        crate::native_gaps(&short_hex_book, |_| None)
+    );
+    let mut short_hex_eng = BrushworkEngine::from_book_value(&short_hex_book, 1024).unwrap();
+    short_hex_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    assert!((short_hex_eng.params_f32()[0] - 1.0).abs() < 1e-4, "#fff R must be 1.0");
+    assert!((short_hex_eng.params_f32()[1] - 1.0).abs() < 1e-4, "#fff G must be 1.0");
+    assert!((short_hex_eng.params_f32()[2] - 1.0).abs() < 1e-4, "#fff B must be 1.0");
+
+    assert!(crate::validate_native_book_style_entry("trail", &serde_json::json!(1.0)).is_err());
+    assert!(crate::validate_native_book_style_entry("trail", &serde_json::json!(0.5)).is_ok());
+
+    let decoder_mismatches = serde_json::json!({
+        "camera": 1,
+        "look": { "fat": 0.0 },
+        "entities": {
+            "e1": {
+                "glwo": 1,
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32, "bogusParam": 9 },
+                        "brush": 1.2,
+                        "dots": 99,
+                        "density": 2.0,
+                        "runs": { "by": [-1, 0], "radial": true },
+                        "swing": [{ "part": "missing_part", "angle": 0.2, "duration": 2.0 }],
+                        "flows": { "kind": "swell" }
+                    }
+                }
+            },
+            "t1": {
+                "forms": {
+                    "main": { "thread": { "speed": 0.1, "loop": true, "dots": 50 } }
+                }
+            }
+        },
+        "scenes": [{
+            "name": "s1",
+            "duration": 4.0,
+            "enter": { "kind": "fade" },
+            "holds": {
+                "e1": {
+                    "at": [0, 0],
+                    "size": 0.5,
+                    "on": "sea",
+                    "tint": "#fff",
+                    "follows": [{ "of": "t1", "offset": [0, 0] }],
+                    "turn": { "axis": "invalid_axis", "angle": 0.5 },
+                    "effects": [{ "move": [0.1, 0.0], "duration": 1.0 }]
+                },
+                "t1": { "at": [0, 0], "size": 0.5 }
+            }
+        }]
+    });
+    let mgaps = crate::native_gaps(&decoder_mismatches, |_| None);
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "book.camera")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedLookFeature { feature, .. } if feature == "fat")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedEntity { entity, reason } if entity == "e1" && reason.contains("glwo"))));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "painting.bogusParam")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "brush")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "dots")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "density")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "runs.radial")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "swing")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "flows")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "thread.loop")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "thread.dots")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedSceneFeature { feature, .. } if feature == "duration")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedSceneFeature { feature, .. } if feature == "enter")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "on")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "tint")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "follows")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "turn")));
+    assert!(mgaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { feature, .. } if feature == "effects")));
+
+    let empty_scenes = serde_json::json!({
+        "entities": {
+            "unused_earth": { "forms": { "main": { "painting": { "shape": "earth", "dots": 32 } } } }
+        },
+        "scenes": []
+    });
+    assert!(crate::native_gaps(&empty_scenes, |_| None).is_empty());
+    let empty_eng = BrushworkEngine::from_book_value(&empty_scenes, 1024).expect("empty scenes must load");
+    assert_eq!(empty_eng.instance_count(), 0);
+
+    // 7. Stage A5 decoder & parity strictness:
+    //    - Corrupt DWPT asset reports MissingPainting.
+    //    - 5 effects (> MAX_HOLD_EFFECTS), object effects, `wave` with `reverse`, invalid flow duration,
+    //      thread with missing/self/unknown follows, non-thread follows, bad hex `"red"`, string size all gap.
+    //    - Top-level raw `bg: "#fff"` sets ground to white `[1, 1, 1]`.
+    let a5_bad = serde_json::json!({
+        "paintings": {
+            "bad_dwpt": { "format": "dwpt/v1", "asset": "assets/bad.dwpt" }
+        },
+        "entities": {
+            "p": { "forms": { "main": { "painting": "bad_dwpt" } } },
+            "bad_flow": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "size": "big", "colours": ["red"] },
+                        "flows": [{ "kind": "wave", "reverse": true, "duration": 2.0 }]
+                    }
+                }
+            },
+            "bad_thread": { "forms": { "main": { "thread": { "speed": 0.1 } } } }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "p": {
+                    "at": [0, 0],
+                    "size": 0.5,
+                    "follows": ["bad_flow"],
+                    "effects": [
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true },
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true },
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true },
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true },
+                        { "move": [0.1, 0], "duration": 1.0, "returns": true }
+                    ]
+                },
+                "bad_flow": { "at": [0, 0], "size": 0.5, "effects": { "move": [0.1, 0], "duration": 1.0, "returns": true } },
+                "bad_thread": { "at": [0, 0], "size": 0.5, "follows": ["bad_thread", "ghost"] }
+            }
+        }]
+    });
+    let a5_gaps = crate::native_gaps(&a5_bad, |k| (k == "assets/bad.dwpt").then_some(&b"not-dwpt"[..]));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::MissingPainting { painting, .. } if painting.contains("corrupt dwpt"))));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "p" && feature == "effects")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "p" && feature == "follows")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "bad_flow" && feature == "effects")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedHoldFeature { hold, feature, .. } if hold == "bad_thread" && feature == "follows")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFlowOp { entity, .. } if entity == "bad_flow")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "painting.size")));
+    assert!(a5_gaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { feature, .. } if feature == "painting.colours")));
+
+    let raw_bg_book = serde_json::json!({
+        "bg": "#fff",
+        "entities": { "b": { "forms": { "main": { "painting": { "shape": "ball", "dots": 32 } } } } },
+        "scenes": [{ "name": "s1", "holds": { "b": { "at": [0, 0], "size": 0.5 } } }]
+    });
+    assert!(crate::native_gaps(&raw_bg_book, |_| None).is_empty());
+    let mut raw_bg_eng = BrushworkEngine::from_book_value(&raw_bg_book, 1024).unwrap();
+    raw_bg_eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    assert!((raw_bg_eng.params_f32()[0] - 1.0).abs() < 1e-4);
+
+    // 8. Arrow decoder validation: `returns: true` arrows and short non-reach paths emit gaps,
+    //    while full-width flow arrows and swirl arrows pass cleanly.
+    let bad_arrows = serde_json::json!({
+        "entities": {
+            "ret": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32 },
+                        "arrows": [{ "path": [[-0.5, 0.0], [0.5, 0.0]], "speed": 0.02, "returns": true }]
+                    }
+                }
+            },
+            "short_path": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32 },
+                        "arrows": [{ "path": [[-0.1, 0.0], [0.1, 0.0]], "speed": 0.02 }]
+                    }
+                }
+            },
+            "good_swirl": {
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "ball", "dots": 32 },
+                        "arrows": [{ "swirl": { "at": [0.0, 0.0], "size": 0.2 }, "speed": 0.04 }]
+                    }
+                }
+            }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "ret": { "at": [0, 0], "size": 0.5 },
+                "short_path": { "at": [0, 0], "size": 0.5 },
+                "good_swirl": { "at": [0, 0], "size": 0.5 }
+            }
+        }]
+    });
+    let agaps = crate::native_gaps(&bad_arrows, |_| None);
+    assert!(agaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { entity, feature, .. } if entity == "ret" && feature == "arrows")));
+    assert!(agaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { entity, feature, .. } if entity == "short_path" && feature == "arrows")));
+    assert!(!agaps.iter().any(|g| matches!(g, crate::NativeGap::UnsupportedFormFeature { entity, .. } if entity == "good_swirl")));
+}
+
+#[test]
+fn transactional_preview_patch_is_all_or_nothing_and_strictly_reversible() {
+    let book = serde_json::json!({
+        "look": { "ground": "#101420", "paper": 0.2, "glow": 0.1 },
+        "entities": {
+            "hero": { "forms": { "main": { "painting": { "shape": "ball", "dots": 120 } } } },
+            "child": { "forms": { "main": { "painting": { "shape": "ring", "dots": 80 } } } }
+        },
+        "scenes": [{
+            "name": "S",
+            "holds": {
+                "hero": {
+                    "at": [0.0, 0.0],
+                    "size": 0.4,
+                    "depth": 0.0,
+                    "children": {
+                        "child": { "at": [0.2, 0.0], "size": 0.5 }
+                    }
+                }
+            }
+        }]
+    });
+    let mut eng = BrushworkEngine::from_book_value(&book, 4096).expect("load book");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("S"), None, false);
+    let baseline_params = eng.params_f32().to_vec();
+    let baseline_count = eng.instance_count();
+    assert_eq!(baseline_count, 200);
+
+    // 1. Atomic rejection: valid `look` + unknown entity ID must mutate NOTHING.
+    let err = eng
+        .apply_preview_patch(&serde_json::json!({
+            "look": { "paper": 0.9, "glow": 0.8 },
+            "entities": { "nonexistent": { "offsetX": 0.5 } }
+        }))
+        .expect_err("unknown entity must fail closed");
+    assert!(err.contains("unknown entity"), "unexpected err: {err}");
+    assert_eq!(eng.params_f32(), baseline_params.as_slice(), "failed patch must not partially apply look");
+
+    // 2. Valid patch updates look, caps dots, moves hero, and hides child cleanly.
+    eng.apply_preview_patch(&serde_json::json!({
+        "look": { "ground": "#ffffff", "paper": 0.75, "glow": 0.5 },
+        "entities": {
+            "hero": { "offsetX": 0.25, "scaleMul": 1.2, "depthOffset": -0.3, "dots": 50, "brush": 1.4 },
+            "child": { "visible": false }
+        }
+    }))
+    .expect("apply valid preview patch");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("S"), None, false);
+    assert!((eng.params_f32()[0] - 1.0).abs() < 1e-4, "preview ground R");
+    assert!((eng.params_f32()[7] - 0.5).abs() < 1e-4, "preview glow");
+    assert!((eng.params_f32()[10] - 0.75).abs() < 1e-4, "preview paper");
+    assert_eq!(eng.instance_count(), 50, "dots cap + hidden child should yield exactly 50 instances");
+
+    // 3. Hiding parent hides entire subtree.
+    eng.apply_preview_patch(&serde_json::json!({
+        "entities": { "hero": { "visible": false } }
+    }))
+    .expect("hide parent");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("S"), None, false);
+    assert_eq!(eng.instance_count(), 0, "hidden parent must hide nested child");
+
+    // 4. `clear_preview_patch` restores exact bit-for-bit authored look & placements.
+    eng.clear_preview_patch();
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("S"), None, false);
+    assert_eq!(eng.params_f32(), baseline_params.as_slice());
+    assert_eq!(eng.instance_count(), baseline_count);
+}
+
+#[test]
+fn preview_matches_committed_book_for_coupled_look_alpha_hidden_procedural_and_parent_depth() {
+    // 1. Coupled look merge: previewing `bristles: 24` over authored `grain: 0.5` must produce
+    //    bit-identical `params_f32` to committing `{ "grain": 0.5, "bristles": 24 }` in `.pc`.
+    let base_book = serde_json::json!({
+        "name": "Parity Preview",
+        "look": { "grain": 0.5, "paper": 0.25 },
+        "entities": {
+            "orb": {
+                "dots": 48,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#f6d365"] } } }
+            },
+            "ghost": {
+                "dots": 32,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#93c5fd"] } } }
+            },
+            "parent": {
+                "dots": 24,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#ffffff"] } } }
+            },
+            "child_inherited": {
+                "dots": 16,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#f97316"] } } }
+            },
+            "child_explicit": {
+                "dots": 16,
+                "forms": { "main": { "painting": { "shape": "orb", "colours": ["#34d399"] } } }
+            }
+        },
+        "scenes": [
+            {
+                "name": "S0",
+                "holds": {
+                    "orb": { "at": [0.0, 0.0], "size": 0.3, "alpha": 0.2, "depth": 0.0 },
+                    "ghost": { "at": [0.3, 0.0], "size": 0.25, "visible": false, "depth": 0.1 },
+                    "parent": {
+                        "at": [-0.3, 0.0],
+                        "size": 0.3,
+                        "depth": 0.2,
+                        "children": {
+                            "child_inherited": { "at": [0.1, 0.0], "size": 0.5 },
+                            "child_explicit": { "at": [-0.1, 0.0], "size": 0.5, "depth": -0.5 }
+                        }
+                    }
+                }
+            },
+            {
+                "name": "S1",
+                "holds": {
+                    "orb": { "at": [0.2, 0.1], "size": 0.4, "alpha": 1.0, "depth": 0.0 }
+                }
+            }
+        ]
+    });
+    let committed_book = serde_json::json!({
+        "name": "Parity Preview",
+        "look": { "grain": 0.5, "paper": 0.25, "bristles": 24 },
+        "entities": base_book["entities"],
+        "scenes": base_book["scenes"]
+    });
+
+    let mut preview_eng = BrushworkEngine::from_book_value(&base_book, 4096).unwrap();
+    let mut commit_eng = BrushworkEngine::from_book_value(&committed_book, 4096).unwrap();
+
+    preview_eng
+        .apply_preview_patch(&serde_json::json!({ "look": { "bristles": 24 } }))
+        .expect("apply bristles preview");
+    preview_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    commit_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    assert_eq!(
+        preview_eng.params_f32(),
+        commit_eng.params_f32(),
+        "preview bristles over authored grain must match committed book bit-for-bit"
+    );
+
+    // 2. Numeric overflow (`1e308` -> f32::INFINITY) is rejected fail-closed for both look & entity.
+    assert!(preview_eng
+        .apply_preview_patch(&serde_json::json!({ "look": { "paper": 1e308 } }))
+        .is_err());
+    assert!(preview_eng
+        .apply_preview_patch(&serde_json::json!({ "entities": { "orb": { "offsetX": 1e308 } } }))
+        .is_err());
+
+    // 3. Showing an initially-hidden procedural entity (`ghost`) draws its synthesized dots,
+    //    and lifting `alpha` 0.2 -> 1.0 (`alphaMul: 5.0`) is not capped at 0.4!
+    preview_eng
+        .apply_preview_patch(&serde_json::json!({
+            "entities": {
+                "ghost": { "visible": true },
+                "orb": { "alphaMul": 5.0 }
+            }
+        }))
+        .expect("show hidden procedural entity & lift alpha");
+    preview_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    let ghost_bound = preview_eng
+        .entity_bounds()
+        .iter()
+        .find(|b| preview_eng.entity_ids()[b.entity_index as usize] == "ghost")
+        .copied()
+        .unwrap();
+    assert_eq!(ghost_bound.visible, 1, "hidden procedural entity must render on visible:true preview");
+    let orb_bound = preview_eng
+        .entity_bounds()
+        .iter()
+        .find(|b| preview_eng.entity_ids()[b.entity_index as usize] == "orb")
+        .copied()
+        .unwrap();
+    assert!((orb_bound.presence - 1.0).abs() < 1e-4, "alpha 0.2 * 5.0 must reach 1.0, got {}", orb_bound.presence);
+
+    // 4. Parent depthOffset shifts child without explicit depth AND updates painter order,
+    //    while leaving child with explicit depth untouched.
+    preview_eng
+        .apply_preview_patch(&serde_json::json!({
+            "entities": { "parent": { "depthOffset": 0.6 } }
+        }))
+        .expect("apply parent depthOffset");
+    preview_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    let bounds_by_id = |eng: &BrushworkEngine, id: &str| {
+        let idx = eng.entity_ids().iter().position(|e| *e == id).unwrap();
+        eng.entity_bounds()[idx]
+    };
+    let ci = bounds_by_id(&preview_eng, "child_inherited");
+    let ce = bounds_by_id(&preview_eng, "child_explicit");
+    assert!((ci.depth - (0.2 - 0.005 + 0.6)).abs() < 1e-3, "inherited child depth should track parent: {}", ci.depth);
+    assert!((ce.depth - (-0.5)).abs() < 1e-3, "explicit child depth must stay independent: {}", ce.depth);
+
+    // 5. Hidden parent consumes ZERO quota so sibling keeps its full dot budget under tight cap.
+    let mut tight_eng = BrushworkEngine::from_book_value(&base_book, 48).unwrap();
+    tight_eng
+        .apply_preview_patch(&serde_json::json!({
+            "entities": { "parent": { "visible": false } }
+        }))
+        .expect("hide parent under tight budget");
+    tight_eng.step(0.0, 0.0, 640.0, 480.0, Some("S0"), None, true);
+    assert_eq!(
+        tight_eng.instance_count(),
+        48,
+        "hiding parent must exclude children from quota so visible orb gets full 48/48 budget"
+    );
+
+    // 6. `step_between(1, 1, 1.0)` settles paused navigation immediately to scene 1 with zero scene-0 flash.
+    let sum = preview_eng.step_between(0.0, 0.0, 640.0, 480.0, 1, 1, 1.0, true);
+    assert_eq!(sum.scene_index, 1);
+    assert_eq!(preview_eng.active_scene_index(), 1);
+    assert_eq!(preview_eng.instance_count(), 48, "scene 1 has only orb (48 dots)");
+}
+
+#[test]
+fn arrow_size_validation_matches_stream_decoder_and_orthogonal_highlight_flags() {
+    // 1. Arrow `size` must match `stream::width_of` 1:1: `[0.5]` / `[1.5]` pass (0 gaps),
+    //    while scalar `0.5` or `[-1.0]` / `[0.0]` / `[0.5, 0.5]` fail!
+    let make_arrow_book = |size_val: serde_json::Value| {
+        serde_json::json!({
+            "entities": {
+                "sky": {
+                    "forms": {
+                        "base": {
+                            "painting": { "shape": "ball", "dots": 16 },
+                            "arrows": [{
+                                "swirl": { "at": [0.5, 0.5], "size": 0.4, "turns": 1.0 },
+                                "speed": 0.05,
+                                "size": size_val
+                            }]
+                        }
+                    }
+                }
+            },
+            "scenes": [{ "name": "S0", "holds": { "sky": { "of": "sky", "as": "base", "at": [0.5, 0.5], "size": 0.5 } } }]
+        })
+    };
+    assert!(native_gaps(&make_arrow_book(serde_json::json!([0.5])), |_| None).is_empty());
+    assert!(native_gaps(&make_arrow_book(serde_json::json!([1.5])), |_| None).is_empty());
+    assert!(!native_gaps(&make_arrow_book(serde_json::json!(0.5)), |_| None).is_empty());
+    assert!(!native_gaps(&make_arrow_book(serde_json::json!([0.0])), |_| None).is_empty());
+    assert!(!native_gaps(&make_arrow_book(serde_json::json!([0.5, 1.0])), |_| None).is_empty());
+
+    // 2. Orthogonal `highlightHide` / `highlightDim` / `highlightKeep`:
+    //    - 4-level nesting all `highlightDim: true` MUST stay 0.16 (never 0.16^4!).
+    //    - Ancestor user `visible: false` ALWAYS hides descendants even when child has `highlightKeep: true`!
+    //    - Ancestor `highlightHide: true` hides ancestor WITHOUT hiding child with `highlightKeep: true`!
+    let deep_book = serde_json::json!({
+        "entities": {
+            "d": { "forms": { "base": { "painting": { "shape": "ball", "dots": 12 } } } }
+        },
+        "scenes": [{
+            "name": "S0",
+            "holds": {
+                "lvl0": {
+                    "of": "d", "as": "base", "at": [0.5, 0.5], "size": 0.4,
+                    "children": {
+                        "lvl1": {
+                            "of": "d", "as": "base", "at": [0.5, 0.5], "size": 0.4,
+                            "children": {
+                                "lvl2": {
+                                    "of": "d", "as": "base", "at": [0.5, 0.5], "size": 0.4,
+                                    "children": {
+                                        "lvl3": { "of": "d", "as": "base", "at": [0.5, 0.5], "size": 0.4 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }]
+    });
+    let mut eng = BrushworkEngine::from_book_value(&deep_book, 1024).unwrap();
+    let bound = |e: &BrushworkEngine, id: &str| {
+        let idx = e.entity_ids().iter().position(|x| *x == id).unwrap();
+        e.entity_bounds()[idx]
+    };
+
+    // 2a. 4-level highlightDim does not compound
+    eng.apply_preview_patch(&serde_json::json!({
+        "entities": {
+            "lvl0": { "highlightDim": true },
+            "lvl1": { "highlightDim": true },
+            "lvl2": { "highlightDim": true },
+            "lvl3": { "highlightDim": true }
+        }
+    })).unwrap();
+    eng.step(0.0, 0.0, 400.0, 400.0, Some("S0"), None, true);
+    let b3 = bound(&eng, "lvl3");
+    assert_eq!(b3.visible, 1);
+    assert!((b3.presence - 0.16).abs() < 1e-3, "4-level highlightDim must stay 0.16, got {}", b3.presence);
+
+    // 2b. Ancestor user `visible: false` hides child EVEN when child has `highlightKeep: true`
+    eng.apply_preview_patch(&serde_json::json!({
+        "entities": {
+            "lvl0": { "visible": false, "highlightHide": true },
+            "lvl1": { "highlightHide": true },
+            "lvl2": { "highlightHide": true },
+            "lvl3": { "highlightKeep": true }
+        }
+    })).unwrap();
+    eng.step(0.0, 0.0, 400.0, 400.0, Some("S0"), None, true);
+    assert_eq!(bound(&eng, "lvl3").visible, 0, "ancestor user visible:false must hide highlighted child");
+
+    // 2c. Ancestor `highlightHide: true` (without user visible:false) isolates `lvl3` with `highlightKeep: true`
+    eng.apply_preview_patch(&serde_json::json!({
+        "entities": {
+            "lvl0": { "highlightHide": true },
+            "lvl1": { "highlightHide": true },
+            "lvl2": { "highlightHide": true },
+            "lvl3": { "highlightKeep": true }
+        }
+    })).unwrap();
+    eng.step(0.0, 0.0, 400.0, 400.0, Some("S0"), None, true);
+    assert_eq!(bound(&eng, "lvl0").visible, 0);
+    assert_eq!(bound(&eng, "lvl3").visible, 1);
+    assert!((bound(&eng, "lvl3").presence - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn native_role_color_remapping_preserves_shading_and_preview_orthogonality() {
+    let book = serde_json::json!({
+        "name": "RoleRemapBook",
+        "roleDefaults": { "accent": "#ffaa00", "sky": "#1040a0" },
+        "paintings": {
+            "p": {
+                "width": 100, "height": 100,
+                "palette": ["#ffaa00", "#805500", "#1040a0", "#ffffff"],
+                "x": [20, 40, 60, 80],
+                "y": [50, 50, 50, 50],
+                "c": [0, 1, 2, 3]
+            }
+        },
+        "entities": {
+            "orb": { "forms": { "main": { "painting": "p" } } }
+        },
+        "scenes": [{ "name": "S0", "holds": { "orb": { "at": [0.0, 0.0], "size": 0.5 } } }]
+    });
+    let mut eng = BrushworkEngine::from_book_value(&book, 1024).unwrap();
+    let sample_rgbs = |e: &mut BrushworkEngine| -> Vec<[u8; 3]> {
+        let sum = e.step(0.0, 0.0, 400.0, 400.0, Some("S0"), None, true);
+        let bytes = e.instance_bytes();
+        (0..sum.instance_count)
+            .map(|i| {
+                let off = i * BRUSHWORK_INSTANCE_STRIDE_BYTES + 24;
+                [bytes[off], bytes[off + 1], bytes[off + 2]]
+            })
+            .collect()
+    };
+
+    // Baseline authored colors
+    let base = sample_rgbs(&mut eng);
+    assert_eq!(base, vec![[255, 170, 0], [128, 85, 0], [16, 64, 160], [255, 255, 255]]);
+
+    // Durable role override: remaps both exact `#ffaa00` AND shaded `#805500`, leaves sky & white untouched!
+    eng.set_role_override("accent", Some("#00dd66")).unwrap();
+    let durable = sample_rgbs(&mut eng);
+    assert!(durable[0][1] > 200 && durable[0][0] < 10, "exact accent dot must remap to green, got {:?}", durable[0]);
+    assert!(durable[1][1] > 90 && durable[1][1] < durable[0][1], "shaded accent dot must remap with preserved shading, got {:?}", durable[1]);
+    assert_eq!(durable[2], [16, 64, 160], "unrelated sky role must stay untouched");
+    assert_eq!(durable[3], [255, 255, 255], "near-white highlight must stay untouched");
+
+    // Transactional preview role override overlays durable override cleanly, rejects bad hex atomically!
+    assert!(eng.apply_preview_patch(&serde_json::json!({ "roles": { "accent": "not-a-color" } })).is_err());
+    assert!(eng.apply_preview_patch(&serde_json::json!({ "roles": { "accent": "##fff" } })).is_err());
+    assert!(eng.set_role_override("accent", Some("##fff")).is_err());
+    assert!(eng.set_role_override("accent", Some("#00dd6680")).is_err());
+    assert_eq!(sample_rgbs(&mut eng), durable, "failed preview/role patch must leave durable role remap untouched");
+
+    eng.apply_preview_patch(&serde_json::json!({ "roles": { "accent": "#cc22ff" }, "replace": true })).unwrap();
+    let previewed = sample_rgbs(&mut eng);
+    assert!(previewed[0][0] > 180 && previewed[0][2] > 220 && previewed[0][1] < 60, "preview must override durable role, got {:?}", previewed[0]);
+
+    // Clearing preview patch restores durable role override (NOT raw authored colors)!
+    eng.clear_preview_patch();
+    assert_eq!(sample_rgbs(&mut eng), durable, "clear_preview_patch must preserve durable role overrides");
+
+    // Clearing durable role overrides restores exact authored colors!
+    eng.clear_role_overrides();
+    assert_eq!(sample_rgbs(&mut eng), base, "clear_role_overrides must restore exact authored colors");
 }

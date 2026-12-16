@@ -46,19 +46,26 @@ impl FlowOp {
             "curl" => FlowKind::Curl,
             _ => return None,
         };
-        let duration = obj
-            .get("duration")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(4.0);
-        let reverse = obj.get("reverse").and_then(Value::as_bool).unwrap_or(false);
+        let duration = match obj.get("duration") {
+            None | Some(Value::Null) => 4.0,
+            Some(v) => v.as_f64().filter(|n| n.is_finite() && *n > 0.0)?,
+        };
+        let reverse = match obj.get("reverse") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => {
+                if !matches!(kind, FlowKind::Orbit | FlowKind::Torus) {
+                    return None;
+                }
+                *b
+            }
+            Some(_) => return None,
+        };
         let rate = ((if reverse { -1.0 } else { 1.0 }) / duration) as f32;
-        let num = |k: &str, def: f32| -> f32 {
-            obj.get(k)
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-                .map(|v| v as f32)
-                .unwrap_or(def)
+        let num = |k: &str, def: f32| -> Option<f32> {
+            match obj.get(k) {
+                None | Some(Value::Null) => Some(def),
+                Some(v) => v.as_f64().filter(|n| n.is_finite()).map(|n| n as f32),
+            }
         };
         let default_axis = match kind {
             FlowKind::Torus => [0.0, 0.0, 1.0],
@@ -70,40 +77,62 @@ impl FlowOp {
         } else {
             obj.get("axis")
         };
-        let axis = axis_val.and_then(parse_way).unwrap_or(default_axis);
+        let axis = match axis_val {
+            None | Some(Value::Null) => default_axis,
+            Some(v) => parse_way(v)?,
+        };
         let by = match kind {
-            FlowKind::Orbit => [rate, num("inner", 1.0), num("foot", 1.0), 0.0],
+            FlowKind::Orbit => [rate, num("inner", 1.0)?, num("foot", 1.0)?, 0.0],
             FlowKind::Torus => [
                 rate,
-                num("ring", 0.25),
-                num("winds", 1.0),
-                num("loops", 1.0),
+                num("ring", 0.25)?,
+                num("winds", 1.0)?,
+                num("loops", 1.0)?,
             ],
             FlowKind::Wander => [
-                num("far", 0.05),
+                num("far", 0.05)?,
                 rate,
-                num("grain", 1.0),
-                num("loose", 0.0),
+                num("grain", 1.0)?,
+                num("loose", 0.0)?,
             ],
             FlowKind::Wave => {
-                let along = match obj.get("along").and_then(Value::as_str) {
-                    Some("upright") => 1.0,
-                    Some("depth") => 2.0,
-                    _ => 0.0,
+                let along = match obj.get("along") {
+                    None | Some(Value::Null) => 0.0,
+                    Some(Value::String(s)) => match s.as_str() {
+                        "across" => 0.0,
+                        "upright" => 1.0,
+                        "depth" => 2.0,
+                        _ => return None,
+                    },
+                    Some(_) => return None,
                 };
-                [num("far", 0.05), rate, num("waves", 1.0), along]
+                [num("far", 0.05)?, rate, num("waves", 1.0)?, along]
             }
-            FlowKind::Twist => [num("angle", 0.4), rate, num("waves", 1.0), 0.0],
-            FlowKind::Pulse => [num("far", 0.06), rate, num("waves", 1.0), 0.0],
-            FlowKind::Swell => [num("far", 0.05), rate, num("waves", 1.0), 0.0],
+            FlowKind::Twist => [num("angle", 0.4)?, rate, num("waves", 1.0)?, 0.0],
+            FlowKind::Pulse => [num("far", 0.06)?, rate, num("waves", 1.0)?, 0.0],
+            FlowKind::Swell => [num("far", 0.05)?, rate, num("waves", 1.0)?, 0.0],
             FlowKind::Curl => [
-                num("far", 0.05),
+                num("far", 0.05)?,
                 rate,
-                num("grain", 1.0),
-                num("gust", 0.0),
+                num("grain", 1.0)?,
+                num("gust", 0.0)?,
             ],
         };
         Some(Self { kind, axis, by })
+    }
+
+    /// Exact closed-world set of keys decoded by [`FlowOp::decode`] for `kind` (matching JS `flows.js`).
+    pub(super) fn allowed_keys(kind: FlowKind) -> &'static [&'static str] {
+        match kind {
+            FlowKind::Orbit => &["kind", "duration", "reverse", "axis", "inner", "foot"],
+            FlowKind::Torus => &["kind", "duration", "reverse", "axis", "ring", "winds", "loops"],
+            FlowKind::Wander => &["kind", "duration", "axis", "far", "grain", "loose"],
+            FlowKind::Wave => &["kind", "duration", "moves", "along", "far", "waves"],
+            FlowKind::Twist => &["kind", "duration", "axis", "angle", "waves"],
+            FlowKind::Pulse => &["kind", "duration", "axis", "far", "waves"],
+            FlowKind::Swell => &["kind", "duration", "axis", "far", "waves"],
+            FlowKind::Curl => &["kind", "duration", "axis", "far", "grain", "gust"],
+        }
     }
 }
 
@@ -343,10 +372,13 @@ impl MaterialProfile {
         }
     }
 
-    pub(super) fn decode(entity_obj: &Map<String, Value>, form_obj: &Map<String, Value>) -> Self {
-        let name = form_obj
-            .get("material")
-            .or_else(|| entity_obj.get("material"))
+    pub(super) fn decode(
+        raw_ent: &super::schema::RawEntity<'_>,
+        raw_form: &super::schema::RawForm<'_>,
+    ) -> Self {
+        let name = raw_form
+            .material
+            .or(raw_ent.material)
             .and_then(Value::as_str);
         let mut profile = match name {
             Some("solid") => Self::from_kind(MaterialKind::Solid),
@@ -357,8 +389,8 @@ impl MaterialProfile {
                 Self::from_kind(MaterialKind::SoftCluster)
             }
             _ => {
-                if form_obj.get("solid").and_then(Value::as_bool) == Some(true)
-                    || entity_obj.get("solid").and_then(Value::as_bool) == Some(true)
+                if raw_form.solid.and_then(Value::as_bool) == Some(true)
+                    || raw_ent.solid.and_then(Value::as_bool) == Some(true)
                 {
                     Self::from_kind(MaterialKind::Solid)
                 } else {
@@ -376,9 +408,9 @@ impl MaterialProfile {
                 }
             }
         };
-        if let Some(pin) = form_obj
-            .get("pinBottom")
-            .or_else(|| entity_obj.get("pinBottom"))
+        if let Some(pin) = raw_form
+            .pin_bottom
+            .or(raw_ent.pin_bottom)
             .and_then(Value::as_bool)
         {
             profile.pin_bottom = pin;
@@ -418,36 +450,25 @@ pub(super) struct ThreadSpec {
 
 impl ThreadSpec {
     pub(super) fn decode(
-        entity_obj: &Map<String, Value>,
-        form_obj: &Map<String, Value>,
+        raw_ent: &super::schema::RawEntity<'_>,
+        raw_form: &super::schema::RawForm<'_>,
         parse_hex: fn(&str) -> [f32; 3],
     ) -> Option<Self> {
-        let tobj = form_obj.get("thread")?.as_object()?;
-        let dots = entity_obj
-            .get("dots")
+        let tobj = raw_form.thread?.as_object()?;
+        let raw_th = super::schema::RawThread::from_map(tobj);
+        let dots = raw_ent
+            .dots
             .and_then(Value::as_u64)
             .map(|d| d as usize)
             .unwrap_or(240)
             .clamp(24, 4096);
-        let speed = tobj
-            .get("speed")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.05) as f32;
-        let shimmer = tobj
-            .get("shimmer")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.5) as f32;
-        let width = tobj
-            .get("width")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.004) as f32;
-        let sparks = tobj
-            .get("sparks")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let rgb = tobj
-            .get("color")
-            .or_else(|| tobj.get("colour"))
+        let speed = raw_th.speed.and_then(Value::as_f64).unwrap_or(0.05) as f32;
+        let shimmer = raw_th.shimmer.and_then(Value::as_f64).unwrap_or(0.5) as f32;
+        let width = raw_th.width.and_then(Value::as_f64).unwrap_or(0.004) as f32;
+        let sparks = raw_th.sparks.and_then(Value::as_bool).unwrap_or(false);
+        let rgb = raw_th
+            .color
+            .or(raw_th.colour)
             .and_then(Value::as_str)
             .map(parse_hex)
             .unwrap_or([0.96, 0.84, 0.52]);
@@ -524,17 +545,58 @@ pub(super) struct ProceduralCloud {
     pub(super) colour_idx: Vec<u16>,
 }
 
-pub(super) fn synthesize_procedural_cloud(
-    spec: &Map<String, Value>,
-    default_dots: usize,
-    parse_hex: fn(&str) -> [f32; 3],
-) -> Result<Option<ProceduralCloud>, String> {
-    let Some(shape) = spec.get("shape").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let shape_norm = shape.trim().to_ascii_lowercase();
-    if !matches!(
-        shape_norm.as_str(),
+/// Canonicalizes a known Paperclip/Brushwork procedural shape alias into the single shared
+/// procedural shape name (`ball`, `ring`, `torus`, `torus knot`, `double helix`, `galaxy`,
+/// `whirlwind`, `atom`, `flock`, `shell`, or JS-only `earth`/`maple`/`curve`/`surface`).
+///
+/// Returns `None` for non-procedural semantic kinds (e.g. `landscape`, `character`, `Hold`)
+/// so Paperclip lowering never fabricates an invalid procedural shape from a semantic kind.
+pub fn canonical_procedural_shape(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ball" | "sphere" | "orb" | "disc" | "circle" => Some("ball"),
+        "ring" | "halo" => Some("ring"),
+        "torus" => Some("torus"),
+        "torus knot" | "torus_knot" => Some("torus knot"),
+        "double helix" | "double_helix" | "helix" => Some("double helix"),
+        "galaxy" => Some("galaxy"),
+        "whirlwind" => Some("whirlwind"),
+        "atom" | "star" | "spark" => Some("atom"),
+        "flock" | "wave" | "ribbon" | "leaf" | "cloud" => Some("flock"),
+        "shell" => Some("shell"),
+        "earth" => Some("earth"),
+        "maple" => Some("maple"),
+        "curve" => Some("curve"),
+        "surface" => Some("surface"),
+        _ => None,
+    }
+}
+
+/// Complete single-source list of procedural shape parameters accepted by Paperclip shorthand
+/// lowering (union of native Rust `synthesize_procedural_cloud` + JS `described.js` params).
+pub const ALL_PROCEDURAL_PARAM_KEYS: &[&str] = &[
+    "size", "thick", "winds", "loops", "turns", "radius", "height", "arms", "twist", "r", "inner",
+    "outer", "seed", "spread", "bend", "tall", "cord", "rungs", "wound", "petals",
+];
+
+/// Exact per-shape numeric parameters actually consumed by [`synthesize_procedural_cloud`].
+/// Any extra parameter on an inline procedural painting object is honestly flagged by
+/// `native_gaps()` instead of silently ignored.
+pub(super) fn native_shape_param_keys(shape: &str) -> &'static [&'static str] {
+    match shape.trim().to_ascii_lowercase().as_str() {
+        "ball" | "sphere" => &["size"],
+        "ring" | "torus" => &["size", "thick"],
+        "torus knot" | "torus_knot" => &["winds", "loops", "size", "thick"],
+        "double helix" | "double_helix" | "helix" => &["turns", "radius", "height"],
+        "galaxy" => &["arms", "twist", "size"],
+        "whirlwind" | "shell" => &["turns"],
+        _ => &[],
+    }
+}
+
+/// Single-source predicate for procedural shapes synthesized natively in Rust (`brushwork-gpu`).
+pub(super) fn is_native_procedural_shape(shape: &str) -> bool {
+    matches!(
+        shape.trim().to_ascii_lowercase().as_str(),
         "circle"
             | "disc"
             | "orb"
@@ -558,14 +620,38 @@ pub(super) fn synthesize_procedural_cloud(
             | "ribbon"
             | "leaf"
             | "cloud"
-    ) {
+    )
+}
+
+/// Known procedural shapes supported only by `@dotwork/particle-shapes` (`brushwork-js`),
+/// distinct from invalid/typo shape names (which must fail closed at export time).
+pub(super) fn is_js_only_procedural_shape(shape: &str) -> bool {
+    matches!(
+        shape.trim().to_ascii_lowercase().as_str(),
+        "earth" | "maple" | "curve" | "surface"
+    )
+}
+
+pub(super) fn synthesize_procedural_cloud(
+    spec: &Map<String, Value>,
+    default_dots: usize,
+    parse_hex: fn(&str) -> [f32; 3],
+) -> Result<Option<ProceduralCloud>, String> {
+    let Some(shape) = spec.get("shape").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let shape_norm = shape.trim().to_ascii_lowercase();
+    if !is_native_procedural_shape(&shape_norm) {
         return Err(format!(
             "Unsupported procedural Brushwork shape `{shape}` in Rust runtime (bake complex formula/organic shapes to `.dwpt` at compile time or use a supported primitive)."
         ));
     }
     let n = spec
         .get("dots")
-        .and_then(Value::as_u64)
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 1.0).map(|f| f.round() as u64))
+        })
         .map(|d| d as usize)
         .unwrap_or(default_dots)
         .clamp(32, 8192);
@@ -731,11 +817,12 @@ pub(super) fn synthesize_procedural_cloud(
                 )
             }
             "atom" => {
-                if i % 6 == 0 {
-                    // Dense central nucleus.
+                // Matches JS `described.js` `atom`: compact spherical nucleus + horizontal XZ orbital rings
+                // (individual rings are tilted/swung via per-part `swing`/`turn` transforms).
+                if i % 4 == 0 {
                     let down = 1.0 - 2.0 * r1;
                     let level = (1.0 - down * down).max(0.0).sqrt();
-                    let rad = 0.085 * r2.cbrt();
+                    let rad = 0.038 * r2.cbrt();
                     (
                         level * theta.cos() * rad,
                         down * rad,
@@ -745,18 +832,12 @@ pub(super) fn synthesize_procedural_cloud(
                         1.05_f32,
                     )
                 } else {
-                    // Three tilted orbital rings.
-                    let ring = (i % 3) as f32;
-                    let tilt = ring * (tau / 3.0);
                     let a = u * tau * 3.0;
-                    let rad = 0.40 + jitter * 0.03;
+                    let rad = 0.425 + jitter * 0.01;
                     let lx = rad * a.cos();
-                    let ly = (r2 - 0.5) * 0.025;
+                    let ly = (r2 - 0.5) * 0.008;
                     let lz = rad * a.sin();
-                    let (st, ct) = tilt.sin_cos();
-                    let rx = lx * ct - ly * st;
-                    let ry = lx * st + ly * ct;
-                    (rx, ry, lz, a + tilt, 175u8, 0.85_f32)
+                    (lx, ly, lz, a + std::f32::consts::FRAC_PI_2, 175u8, 0.85_f32)
                 }
             }
             "flock" => {

@@ -183,7 +183,7 @@ describe('session-routed backplate size in the Studio machine', () => {
       const ov = machine.getState().stage.overridesByProject[PROJECT_ID];
       return ov?.branches?.[ov.activeBranchId ?? 'crafted']?.history ?? [];
     };
-    const setBookCount = () => sent.filter((c) => c.kind === 'setBook').length;
+    const setBookCount = () => sent.filter((c) => c.kind === 'setDocument').length;
     return { machine, changes, history, setBookCount, previews, cleared };
   }
 

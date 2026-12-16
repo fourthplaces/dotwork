@@ -82,27 +82,27 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     // Wait a microtask for async loadBook to resolve
     await new Promise((r) => setTimeout(r, 10));
 
-    // Engine sent a pure setBook command with zero Studio wrapper fields
-    const setBookCmds = fakeHost.commands.filter((c) => c.kind === 'setBook');
-    assert.equal(setBookCmds.length, 1);
+    // Engine sent a pure setDocument command with zero Studio wrapper fields
+    const setDocCmds = fakeHost.commands.filter((c) => c.kind === 'setDocument');
+    assert.equal(setDocCmds.length, 1);
     assert.deepEqual(
-      Object.keys((setBookCmds[0].book as BookDocument).scenes[0].holds ?? {}).sort(),
+      Object.keys((setDocCmds[0].document as BookDocument).scenes[0].holds ?? {}).sort(),
       ['moon', 'sun'],
     );
 
-    // Host emits bookLoaded with rects -> flows straight into canonical state
+    // Host emits documentLoaded with rects -> flows straight into canonical state
     fakeHost.emit({
-      kind: 'bookLoaded',
+      kind: 'documentLoaded',
       sceneIndex: 0,
       entities: ENTITIES,
       rects: { sun: ENTITIES[0].normRect, moon: ENTITIES[1].normRect },
       palette: [{ hex: '#f5d796', entities: ['sun'] }],
-      dotCount: 10000,
+      instanceCount: 10000,
     });
     assert.equal(machine.getState().stage.entities.length, 2);
     assert.deepEqual(machine.getState().stage.rects.sun, ENTITIES[0].normRect);
 
-    // Applying an AI designer patch re-projects Book and sends updated setBook
+    // Applying an AI designer patch re-projects Book and sends updated setDocument
     machine.dispatch({
       type: 'designer/patchProposed',
       callId: 'c1',
@@ -111,10 +111,10 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
         ops: [{ op: 'update_hold', entityId: 'sun', hold: { at: [0.1, -0.1], size: 0.45 } }],
       },
     });
-    const setBookCmds2 = fakeHost.commands.filter((c) => c.kind === 'setBook');
-    assert.equal(setBookCmds2.length, 2);
-    assert.deepEqual((setBookCmds2[1].book as BookDocument).scenes[0].holds?.sun?.at, [0.1, -0.1]);
-    assert.equal((setBookCmds2[1].book as BookDocument).scenes[0].holds?.sun?.size, 0.45);
+    const setDocCmds2 = fakeHost.commands.filter((c) => c.kind === 'setDocument');
+    assert.equal(setDocCmds2.length, 2);
+    assert.deepEqual((setDocCmds2[1].document as BookDocument).scenes[0].holds?.sun?.at, [0.1, -0.1]);
+    assert.equal((setDocCmds2[1].document as BookDocument).scenes[0].holds?.sun?.size, 0.45);
 
     // Toggling play sends setPlaying command cleanly
     machine.dispatch({ type: 'ui/playToggled' });
@@ -150,12 +150,12 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     machine.dispatch({ type: 'ui/appOpened', projectId: 'yang-yin', projects: [PROJ] });
     await new Promise((r) => setTimeout(r, 15));
     fakeHost.emit({
-      kind: 'bookLoaded',
+      kind: 'documentLoaded',
       sceneIndex: 0,
       entities: ENTITIES,
       rects: { sun: ENTITIES[0].normRect, moon: ENTITIES[1].normRect },
       palette: [],
-      dotCount: 10000,
+      instanceCount: 10000,
     });
 
     machine.dispatch({ type: 'ui/entitySelected', entityId: 'sun' });

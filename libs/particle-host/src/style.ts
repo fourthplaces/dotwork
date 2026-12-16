@@ -1,6 +1,6 @@
-// Pure style resolution mapping RenderStyle (look + knobs) onto @dotwork/particle-shapes STYLES.
+// Pure style resolution mapping RenderStyle (concrete surface knobs) onto the single default Brushwork surface.
 
-import { STYLES } from '@dotwork/particle-shapes';
+import { STYLES, styleOf } from '@dotwork/particle-shapes';
 import type { RenderStyle } from './protocol.ts';
 
 function parseHexToRgb(hex: string): [number, number, number] | null {
@@ -19,67 +19,52 @@ function parseHexToRgb(hex: string): [number, number, number] | null {
   return null;
 }
 
-const BOOK_LOOK_NUMERIC_KEYS = [
-  'paper',
-  'relief',
-  'wideBy',
-  'dab',
-  'big',
-  'fat',
-  'bristles',
-  'dry',
-  'grain',
-  'vary',
-  'vivid',
-  'strength',
-  'longest',
-  'bend',
-  'painterly',
-  'brushScale',
-  'framed',
-  'accumulate',
-  'depthBrush',
-  'flowOrient',
-  'pigmentMix',
-  'lightX',
-  'lightY',
-  'lightHeight',
-  'outlines',
-  'glow',
-  'trail',
-] as const;
+const DERIVED_STYLE_KEYS = new Set(['markAs', 'blendAs', 'still']);
+const BOOK_LOOK_NUMERIC_KEYS: readonly string[] = Object.entries(
+  styleOf({}) as Record<string, unknown>,
+)
+  .filter(([k, v]) => !DERIVED_STYLE_KEYS.has(k) && typeof v === 'number')
+  .map(([k]) => k);
 
 const BOOK_LOOK_STRING_KEYS = ['mark', 'blend'] as const;
 
 export function extractBookLookDefaults(bookLook: unknown): {
-  preset?: string;
   overrides: Record<string, unknown>;
 } {
   const overrides: Record<string, unknown> = {};
-  if (typeof bookLook === 'string') {
-    const trimmed = bookLook.trim();
-    if (trimmed && Object.prototype.hasOwnProperty.call(STYLES, trimmed)) {
-      return { preset: trimmed, overrides };
-    }
-    return { overrides };
-  }
-  if (!bookLook || typeof bookLook !== 'object') {
+  if (!bookLook || typeof bookLook !== 'object' || Array.isArray(bookLook)) {
     return { overrides };
   }
   const rec = bookLook as Record<string, unknown>;
-  let preset: string | undefined;
-  const rawPreset = typeof rec.preset === 'string' ? rec.preset : typeof rec.style === 'string' ? rec.style : undefined;
-  if (rawPreset && Object.prototype.hasOwnProperty.call(STYLES, rawPreset.trim())) {
-    preset = rawPreset.trim();
-  }
-  if (typeof rec.bg === 'string') {
-    const rgb = parseHexToRgb(rec.bg);
-    if (rgb) overrides.ground = rgb;
-  } else if (typeof rec.ground === 'string') {
+  // Match Rust `looks.rs` precedence: explicit `ground` wins over legacy `bg`.
+  if (typeof rec.ground === 'string') {
     const rgb = parseHexToRgb(rec.ground);
     if (rgb) overrides.ground = rgb;
-  } else if (Array.isArray(rec.ground) && rec.ground.length === 3 && rec.ground.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+  } else if (
+    Array.isArray(rec.ground) &&
+    rec.ground.length === 3 &&
+    rec.ground.every((v) => typeof v === 'number' && Number.isFinite(v))
+  ) {
     overrides.ground = [rec.ground[0], rec.ground[1], rec.ground[2]];
+  } else if (typeof rec.bg === 'string') {
+    const rgb = parseHexToRgb(rec.bg);
+    if (rgb) overrides.ground = rgb;
+  } else if (
+    Array.isArray(rec.bg) &&
+    rec.bg.length === 3 &&
+    rec.bg.every((v) => typeof v === 'number' && Number.isFinite(v))
+  ) {
+    overrides.ground = [rec.bg[0], rec.bg[1], rec.bg[2]];
+  }
+  // Map canonical native aliases onto JS shader fields (matching Rust `looks.rs` precedence:
+  // `grain` wins over `bristle`; `vivid` wins over `saturation`). Native-only keys like `matte`
+  // and `contrast` are intentionally omitted here so JS `styleOf()` (which rejects keys outside
+  // `PLAIN`) never throws when previewing AI-generated or native-styled books.
+  if (typeof rec.bristle === 'number' && Number.isFinite(rec.bristle) && rec.grain === undefined) {
+    overrides.grain = rec.bristle;
+  }
+  if (typeof rec.saturation === 'number' && Number.isFinite(rec.saturation) && rec.vivid === undefined) {
+    overrides.vivid = rec.saturation;
   }
   for (const key of BOOK_LOOK_NUMERIC_KEYS) {
     const val = rec[key];
@@ -95,27 +80,16 @@ export function extractBookLookDefaults(bookLook: unknown): {
       overrides[key] = val.trim();
     }
   }
-  return { preset, overrides };
+  return { overrides };
 }
 
 export function resolveRenderStyle(style: RenderStyle, bookLook?: unknown): Record<string, unknown> {
   const k = style.knobs;
   const bookDefaults = extractBookLookDefaults(bookLook);
-  const rawLook = style.look || 'brushed';
-  const knownStyles = STYLES as Record<string, Record<string, unknown>>;
-  const isDefaultLook = rawLook === 'brushed' || !knownStyles[rawLook];
-  const look = isDefaultLook && bookDefaults.preset ? bookDefaults.preset : rawLook;
-  const base: Record<string, unknown> =
-    look === 'brushed'
-      ? { ...(STYLES.painted ?? {}), ...(STYLES.brushed ?? {}) }
-      : knownStyles[look]
-        ? { ...knownStyles[look] }
-        : { ...(STYLES.painted ?? {}), ...(STYLES.brushed ?? {}) };
+  const base: Record<string, unknown> = { ...(STYLES.painted ?? {}), ...(STYLES.brushed ?? {}) };
 
   const out: Record<string, unknown> = { ...base };
-  // Apply book-authored look defaults both on the default look AND when the selected preset
-  // matches the book's authored preset (so calibrated non-default presets keep their overrides).
-  if ((isDefaultLook || look === bookDefaults.preset) && Object.keys(bookDefaults.overrides).length > 0) {
+  if (Object.keys(bookDefaults.overrides).length > 0) {
     Object.assign(out, bookDefaults.overrides);
   }
   if (typeof k.fat === 'number' && Number.isFinite(k.fat)) {

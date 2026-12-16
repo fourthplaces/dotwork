@@ -248,20 +248,19 @@ pub(super) fn build_sketch_variation_proposals(
     use crate::observe::VariationProposal;
 
     let mut p1 = DesignerPatch::default();
-    p1.set_params.insert("style.look".to_string(), json!("brushed"));
-    p1.set_params.insert("style.fat".to_string(), json!(2.2));
+    p1.set_params.insert("style.relief".to_string(), json!(0.32));
+    p1.set_params.insert("style.paper".to_string(), json!(0.24));
     p1.set_params.insert("style.vivid".to_string(), json!(1.15));
-    p1.set_params.insert("style.painterly".to_string(), json!(0.75));
 
     let mut p2 = DesignerPatch::default();
-    p2.set_params.insert("style.look".to_string(), json!("watercolour"));
-    p2.set_params.insert("style.wideBy".to_string(), json!(1.45));
+    p2.set_params.insert("style.paper".to_string(), json!(0.42));
+    p2.set_params.insert("style.relief".to_string(), json!(0.12));
     p2.set_params.insert("style.vivid".to_string(), json!(1.08));
-    p2.set_params.insert("style.painterly".to_string(), json!(0.55));
+    p2.set_params.insert("style.glow".to_string(), json!(0.14));
 
     let lower = art_direction.unwrap_or("").to_ascii_lowercase();
     let interp = plan.map(|p| p.interpretation.as_str()).unwrap_or("dress_up");
-    let (third_label, third_rationale, third_look, third_vivid, third_fat) = if is_dark
+    let (third_label, third_rationale, third_glow, third_paper, third_vivid) = if is_dark
         || lower.contains("night")
         || lower.contains("moon")
         || lower.contains("lantern")
@@ -271,31 +270,31 @@ pub(super) fn build_sketch_variation_proposals(
         (
             "Luminous Glow",
             "Soft atmospheric halo & radiant particles",
-            if is_dark { "moonlight" } else { "luminous" },
+            0.75,
+            0.10,
             1.35,
-            1.6,
         )
     } else if lower.contains("minimal") || lower.contains("ink") || lower.contains("poster") {
         (
             "Crisp Ink & Paper",
-            "Fine calligraphic nib strokes on textured paper",
-            "ink",
-            1.0,
-            1.2,
+            "Fine calligraphic strokes on textured paper",
+            0.04,
+            0.48,
+            0.95,
         )
     } else {
         (
             "Soft Chalk Pastel",
             "Tactile dry-chalk grain with warm storybook tooth",
-            "chalk",
+            0.12,
+            0.52,
             1.18,
-            2.0,
         )
     };
     let mut p3 = DesignerPatch::default();
-    p3.set_params.insert("style.look".to_string(), json!(third_look));
+    p3.set_params.insert("style.glow".to_string(), json!(third_glow));
+    p3.set_params.insert("style.paper".to_string(), json!(third_paper));
     p3.set_params.insert("style.vivid".to_string(), json!(third_vivid));
-    p3.set_params.insert("style.fat".to_string(), json!(third_fat));
 
     vec![
         VariationProposal {

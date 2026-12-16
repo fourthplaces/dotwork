@@ -278,15 +278,27 @@ test('wall 20e + wall 3b enforce Studio Bring-Your-Own-View and Brushwork-free r
 test('wall 15e + wall 19b keep dotwork-runtime Brushwork-free, dotwork-brushwork pure, and stage-protocol BookDocument-free', () => {
   const run = check({
     'libs/rust/dotwork-runtime/Cargo.toml': '[dependencies]\ndotwork-brushwork.workspace = true\n',
-    'libs/rust/dotwork-runtime/src/lib.rs': 'pub mod brushwork;\n',
+    'libs/rust/dotwork-runtime/src/lib.rs': 'pub mod brushwork;\npub fn from_book() {}\n',
+    'libs/rust/dotwork-runtime/src/schema/book.rs': 'pub struct BookDocument;\n',
     'libs/rust/dotwork-brushwork/src/bad.rs': 'use std::fs;\nuse wgpu::Device;\n',
     'libs/rust/dotwork-wasm/Cargo.toml': '[dependencies]\ndotwork-brushwork.workspace = true\n',
-    'libs/stage-protocol/src/protocol.ts': 'export type BookDocument = { scenes: unknown[] };\n',
+    'libs/stage-protocol/src/protocol.ts':
+      "export type BookDocument = { scenes: unknown[]; suggestedLook?: string };\nexport type RenderedEntity = { id: string };\nexport type Adapter<TBook> = { b: TBook };\nexport type Cmd = { kind: 'transitionState' } | { kind: 'bindDriver' } | { kind: 'setBook'; dotCount: number } | { kind: 'bookLoaded' } | { kind: 'setLookOverrides' };\n",
   });
   assert.equal(run.status, 1, run.output);
   assert.match(run.output, /wall 15 .*dotwork-runtime\/Cargo\.toml/, run.output);
   assert.match(run.output, /wall 15 .*dotwork-runtime\/src\/lib\.rs/, run.output);
+  assert.match(run.output, /wall 15 .*dotwork-runtime\/src\/schema\/book\.rs/, run.output);
   assert.match(run.output, /wall 15 .*dotwork-brushwork\/src\/bad\.rs/, run.output);
   assert.match(run.output, /wall 15 .*dotwork-wasm\/Cargo\.toml/, run.output);
   assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*BookDocument/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*RenderedEntity/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*transitionState/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*bindDriver/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*suggestedLook/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*setBook/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*bookLoaded/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*setLookOverrides/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*dotCount/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*TBook/, run.output);
 });

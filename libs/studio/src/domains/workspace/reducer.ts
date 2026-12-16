@@ -2,7 +2,11 @@ import type { Stamped } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { buildEscapeContext, decideEscapeCore, type EscapeDecision } from '../../app/designerCore.ts';
-import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from './state.ts';
+import {
+  formatWorkspaceStandardsToml,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+} from './state.ts';
 
 export const workspaceReducer = (
   draft: DotworkState,
@@ -119,6 +123,56 @@ export const workspaceReducer = (
     }
     case 'ui/previewViewportChanged': {
       ws.previewViewport = event.viewport;
+      return;
+    }
+    case 'ui/studioThemeSelected': {
+      ws.studioTheme = event.theme;
+      return;
+    }
+    case 'ui/studioDensitySelected': {
+      ws.studioDensity = event.density;
+      return;
+    }
+    case 'workspace/appearanceHydrated': {
+      ws.studioTheme = event.theme;
+      ws.studioDensity = event.density;
+      return;
+    }
+    case 'ui/aiStandardsChanged': {
+      ws.aiStandards.config = event.standards;
+      ws.aiStandards.tomlSnippet = formatWorkspaceStandardsToml(event.standards);
+      return;
+    }
+    case 'workspace/aiStandardsLoaded': {
+      ws.aiStandards.config = event.standards;
+      if (typeof event.tomlSnippet === 'string') {
+        ws.aiStandards.tomlSnippet = event.tomlSnippet;
+      }
+      if (typeof event.syncedToDisk === 'boolean') {
+        ws.aiStandards.syncedToDisk = event.syncedToDisk;
+      }
+      return;
+    }
+    case 'workspace/aiStandardsLoadFailed': {
+      ws.aiStandards.syncedToDisk = false;
+      return;
+    }
+    case 'workspace/aiStandardsSaveStarted': {
+      ws.aiStandards.saving = true;
+      return;
+    }
+    case 'workspace/aiStandardsSaved': {
+      ws.aiStandards.saving = false;
+      if (typeof event.tomlSnippet === 'string') {
+        ws.aiStandards.tomlSnippet = event.tomlSnippet;
+      }
+      if (typeof event.syncedToDisk === 'boolean') {
+        ws.aiStandards.syncedToDisk = event.syncedToDisk;
+      }
+      return;
+    }
+    case 'workspace/aiStandardsSaveFailed': {
+      ws.aiStandards.saving = false;
       return;
     }
     case 'ui/canvasResized': {

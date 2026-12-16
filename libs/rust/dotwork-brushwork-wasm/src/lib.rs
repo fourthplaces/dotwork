@@ -42,6 +42,51 @@ impl WasmBrushworkEngine {
         BRUSHWORK_PARAMS_F32_COUNT
     }
 
+    /// Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+    /// string and packed binary `.dwpt` v1 assets (exact same single-source check used at export,
+    /// decoding real DWPT headers/parts so WASM and export gap reports always agree 100%).
+    #[wasm_bindgen(js_name = nativeGapsWithAssetsJson)]
+    pub fn native_gaps_with_assets_json(
+        book_json: &str,
+        asset_keys: Vec<String>,
+        asset_bytes: &[u8],
+        asset_offsets: &[u32],
+        asset_lengths: &[u32],
+    ) -> Result<String, JsError> {
+        if asset_keys.len() != asset_offsets.len() || asset_keys.len() != asset_lengths.len() {
+            return Err(js_error(
+                "asset_keys, asset_offsets, and asset_lengths must have identical lengths."
+                    .to_string(),
+            ));
+        }
+        let book: serde_json::Value =
+            serde_json::from_str(book_json).map_err(|e| js_error(format!("Invalid book JSON: {e}")))?;
+        let mut table: HashMap<&str, &[u8]> = HashMap::with_capacity(asset_keys.len());
+        for i in 0..asset_keys.len() {
+            let start = asset_offsets[i] as usize;
+            let len = asset_lengths[i] as usize;
+            let end = start
+                .checked_add(len)
+                .ok_or_else(|| js_error("DWPT asset slice offset overflow.".to_string()))?;
+            let slice = asset_bytes
+                .get(start..end)
+                .ok_or_else(|| js_error(format!("DWPT asset `{}` slice out of bounds.", asset_keys[i])))?;
+            table.insert(asset_keys[i].as_str(), slice);
+        }
+        let gaps = dotwork_brushwork::native_gaps(&book, |key| table.get(key).copied());
+        serde_json::to_string(&gaps).map_err(|e| js_error(format!("Serialize native_gaps: {e}")))
+    }
+
+    /// Returns canonical `dotwork_brushwork::native_gaps` JSON array for a `BookDocument` JSON
+    /// string with no external `.dwpt` binary assets.
+    #[wasm_bindgen(js_name = nativeGapsJson)]
+    pub fn native_gaps_json(book_json: &str) -> Result<String, JsError> {
+        let book: serde_json::Value =
+            serde_json::from_str(book_json).map_err(|e| js_error(format!("Invalid book JSON: {e}")))?;
+        let gaps = dotwork_brushwork::native_gaps(&book, |_| None);
+        serde_json::to_string(&gaps).map_err(|e| js_error(format!("Serialize native_gaps: {e}")))
+    }
+
     #[wasm_bindgen(constructor)]
     pub fn new(book_json: &str, max_instances: usize) -> Result<WasmBrushworkEngine, JsError> {
         let inner = BrushworkEngine::from_book_json_bytes(book_json.as_bytes(), max_instances)
@@ -288,6 +333,35 @@ impl WasmBrushworkEngine {
     #[wasm_bindgen(js_name = clearAllEntityOverrides)]
     pub fn clear_all_entity_overrides(&mut self) {
         self.inner.clear_all_entity_overrides();
+    }
+
+    /// Installs or clears a durable runtime theme role colour override (`hex: undefined` clears).
+    #[wasm_bindgen(js_name = setRoleOverride)]
+    pub fn set_role_override(&mut self, role: &str, hex: Option<String>) -> Result<(), JsError> {
+        self.inner
+            .set_role_override(role, hex.as_deref())
+            .map_err(js_error)
+    }
+
+    /// Clears all durable runtime theme role colour overrides.
+    #[wasm_bindgen(js_name = clearRoleOverrides)]
+    pub fn clear_role_overrides(&mut self) {
+        self.inner.clear_role_overrides();
+    }
+
+    /// Transactionally applies a live preview patch (entity placement/visibility/brush/dots +
+    /// concrete surface look knobs + theme role colour remaps) without rebuilding the engine.
+    #[wasm_bindgen(js_name = applyPreviewPatchJson)]
+    pub fn apply_preview_patch_json(&mut self, patch_json: &str) -> Result<(), JsError> {
+        let patch: serde_json::Value = serde_json::from_str(patch_json)
+            .map_err(|e| js_error(format!("Invalid preview patch JSON: {e}")))?;
+        self.inner.apply_preview_patch(&patch).map_err(js_error)
+    }
+
+    /// Atomically restores authored `.pc` look & entity placements, clearing all live preview overrides.
+    #[wasm_bindgen(js_name = clearPreviewPatch)]
+    pub fn clear_preview_patch(&mut self) {
+        self.inner.clear_preview_patch();
     }
 
     #[wasm_bindgen(js_name = setSwirl)]

@@ -826,6 +826,7 @@ const ALLOWED_PLACING_KEYS = new Set([
   'at',
   'size',
   'depth',
+  'alpha',
   'turn',
   'stretch',
   'faces',
@@ -898,7 +899,21 @@ function normalizeShorthandEntity(raw: Record<string, unknown>): Record<string, 
     }
   }
   if (out.forms && typeof out.forms === 'object') {
-    return out;
+    const entries = Object.values(out.forms as Record<string, unknown>);
+    const hasDrawableForms =
+      entries.length > 0 &&
+      entries.every(
+        (f) =>
+          f &&
+          typeof f === 'object' &&
+          ('painting' in (f as Record<string, unknown>) ||
+            'thread' in (f as Record<string, unknown>) ||
+            'body' in (f as Record<string, unknown>)),
+      );
+    if (hasDrawableForms) {
+      return out;
+    }
+    delete out.forms;
   }
 
   // Preserve painted Paperclip entities (`Entity(kind: "painting", painting: "...")`)

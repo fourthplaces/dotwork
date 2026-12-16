@@ -13,6 +13,7 @@ import {
   openPortableSession,
   PortableClockStepper,
   portablePlaneCoverage,
+  shouldUsePortableBrushwork,
   withoutPaintedPlaneDuplicates,
   type PortableClock,
 } from '../src/engines/brushworkPlayback.ts';
@@ -566,5 +567,30 @@ describe('loadPortableRenderer', () => {
       (e: unknown) => e,
     );
     assert.equal(err, abort);
+  });
+});
+
+describe('shouldUsePortableBrushwork', () => {
+  it('routes brushwork-js bundles to the JS host even when portableGpu passes are present', () => {
+    const book = {
+      entities: { world: { forms: { main: { painting: { shape: 'earth', dots: 64 } } } } },
+      scenes: [{ name: 'S', holds: { world: { at: [0, 0], size: 0.5 } } }],
+    };
+    const baseBundle = {
+      version: '1.0',
+      runtimeClass: 'brushwork' as const,
+      skin: { document: { scenes: [{ id: 'S' }] }, book },
+      portableGpu: { passes: [{ id: 'strokes' }] },
+    };
+    assert.equal(
+      shouldUsePortableBrushwork({ ...baseBundle, capabilities: ['brushwork-js'] } as never, book, () => true),
+      false,
+      'brushwork-js bundle must NOT pick portable Rust renderer',
+    );
+    assert.equal(
+      shouldUsePortableBrushwork({ ...baseBundle, capabilities: ['brushwork-gpu'] } as never, book, () => true),
+      true,
+      'brushwork-gpu bundle should pick portable Rust renderer',
+    );
   });
 });

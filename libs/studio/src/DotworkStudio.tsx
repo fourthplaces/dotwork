@@ -205,9 +205,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         hot?.off?.('paperclip:bundler-confirm', onBundlerConfirm);
         ctrl.dispose();
         liveCssOverlayRef.current = null;
-        if (typeof document !== 'undefined') {
-          document.documentElement.removeAttribute('data-pc-variant');
-        }
       };
     }, [enableSelfHostHmr]);
 
@@ -472,19 +469,25 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const surfaceRef = useRef<HTMLElement | null>(null);
     const resolveSurfaceCanvas = useCallback(
       (activeId?: string | null): HTMLCanvasElement | null => {
+        const pickVisibleCanvas = (root: HTMLElement | null): HTMLCanvasElement | null => {
+          if (!root) return null;
+          if (typeof HTMLCanvasElement !== 'undefined' && root instanceof HTMLCanvasElement) {
+            return root.style?.display === 'none' ? null : root;
+          }
+          const all = root.querySelectorAll?.('canvas');
+          if (all && all.length > 0) {
+            for (const el of Array.from(all)) {
+              const c = el as HTMLCanvasElement;
+              if (c.style?.display !== 'none') return c;
+            }
+          }
+          return null;
+        };
         const boardEl =
           (activeId ? boardElsRef.current.get(activeId) : null) ??
           boardElsRef.current.values().next().value ??
           null;
-        const boardCanvas =
-          typeof HTMLCanvasElement !== 'undefined' && boardEl instanceof HTMLCanvasElement
-            ? boardEl
-            : ((boardEl?.querySelector('canvas') as HTMLCanvasElement | null) ?? null);
-        return (
-          boardCanvas ??
-          (surfaceRef.current?.querySelector('canvas') as HTMLCanvasElement | null) ??
-          null
-        );
+        return pickVisibleCanvas(boardEl) ?? pickVisibleCanvas(surfaceRef.current);
       },
       [],
     );
@@ -1033,8 +1036,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       ref,
       () => ({
         capturePreviewPng(): string | null {
-          const candidate = resolveSurfaceCanvas(machine.getState().stage.activeCanvasId);
-          if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
+          const st = machine.getState();
+          if (st.stage.loading) return null;
+          const candidate = resolveSurfaceCanvas(st.stage.activeCanvasId);
+          if (!candidate || candidate.style?.display === 'none' || candidate.width === 0 || candidate.height === 0) {
+            return null;
+          }
           try {
             return candidate.toDataURL('image/png');
           } catch {
@@ -1042,8 +1049,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           }
         },
         async capturePreviewPngAsync(): Promise<string | null> {
-          const captured = await hostRef.current?.captureFrame?.({ format: 'png' }).catch(() => null);
-          if (captured?.dataUrl) return captured.dataUrl;
+          const host = hostRef.current;
+          if (typeof host?.captureFrame === 'function') {
+            const captured = await host.captureFrame({ format: 'png' }).catch(() => null);
+            return captured?.dataUrl ?? null;
+          }
           const candidate = resolveSurfaceCanvas(machine.getState().stage.activeCanvasId);
           if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
           return captureCanvasPngAsync(candidate);
@@ -1195,7 +1205,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 state: machine.getState(),
                 dispatch: (ev) => machine.dispatch(ev),
                 sceneIndex: activeProject.sceneIndex ?? 0,
-                fallbackLook: activeProject.defaultLook || 'brushed',
                 syncHoldTransformRoute: true,
               });
               if (targetCaps?.surfaceKind === 'dom') {
@@ -1314,6 +1323,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               time: times[idx] ?? idx * 0.4,
               url,
             })),
+          });
+        } else if (fact.kind === 'exportFailed' && fact.requestId === reqId) {
+          clearTimeout(timer);
+          unsub();
+          machine.dispatch({
+            type: 'session/filmstripCaptured',
+            frames: machine.getState().session.filmstripFrames,
           });
         }
       });
@@ -1438,9 +1454,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const st = machine.getState();
         const activeProj = selectActiveProject(st);
         const focus = buildStudioFocus(st, recentEditsRef.current);
-        const captured = await hostRef.current?.captureFrame?.({ format: 'png' }).catch(() => null);
-        const canvasEl = resolveSurfaceCanvas(st.stage.activeCanvasId);
-        const preview = captured?.dataUrl ?? (canvasEl ? await captureCanvasPngAsync(canvasEl) : null);
+        const host = hostRef.current;
+        let preview: string | null = null;
+        if (typeof host?.captureFrame === 'function') {
+          const captured = await host.captureFrame({ format: 'png' }).catch(() => null);
+          preview = captured?.dataUrl ?? null;
+        } else {
+          const canvasEl = resolveSurfaceCanvas(st.stage.activeCanvasId);
+          preview = canvasEl ? await captureCanvasPngAsync(canvasEl) : null;
+        }
         await sessionClient.syncContext(focus, preview).catch(() => {});
         return sessionClient.submitFeedback({
           message,

@@ -8,9 +8,9 @@
 //!   `duration` (seconds, default 4) the passage's length;
 //! - each hold's `transition` (`NodeTransitionConfig`), over its definition's, refines its own
 //!   phase: the source's `exit` for paint that leaves, the destination's `enter` for paint that
-//!   arrives and the destination's `change` for paint both scenes hold. Lowered through
-//!   [`TransitionSlots::from_brushwork`], so `inherit`, `cut`, `fade`, `wind` (with its
-//!   `windMode`), `delay` and `duration` mean what they mean everywhere else.
+//!   arrives and the destination's `change` for paint both scenes hold. Lowered directly from
+//!   [`NodeTransitionConfig`], so `inherit`, `cut`, `fade`, `wind` (with its `windMode`), `delay`
+//!   and `duration` mean what they mean everywhere else.
 //!
 //! A hold's own timing runs on the passage clock (seconds) and may outlast the preset; the
 //! passage then lasts as long as its longest hold. Nothing here runs per frame but [`Rule::local`].

@@ -62,20 +62,20 @@ impl BoneChain {
     /// with no `lag`, a finite `about` / `angle` / `set`, a positive `duration`, `power` in (-1, 1),
     /// a non-zero `hinge`, and at most two `joints`, each placed, finite and soft. `None` when any is
     /// broken: the caller then leaves the whole swing out rather than guess.
-    fn decode(sw: &Map<String, Value>, part_index: i32, set: f32) -> Option<Self> {
-        if part_index < 0 || said_f32(sw.get("lag"), 0.0)? != 0.0 {
+    fn decode(raw: &super::schema::RawSwing<'_>, part_index: i32, set: f32) -> Option<Self> {
+        if part_index < 0 || said_f32(raw.lag, 0.0)? != 0.0 {
             return None;
         }
-        let about = pair_f32(sw.get("about"))?;
-        let angle = finite_f32(sw.get("angle")?)?;
-        let duration = finite_f32(sw.get("duration")?)?;
-        let phase = said_f32(sw.get("phase"), 0.0)?;
-        let power = said_f32(sw.get("power"), 0.0)?;
+        let about = pair_f32(raw.about)?;
+        let angle = finite_f32(raw.angle?)?;
+        let duration = finite_f32(raw.duration?)?;
+        let phase = said_f32(raw.phase, 0.0)?;
+        let power = said_f32(raw.power, 0.0)?;
         if duration <= 0.0 || power <= -1.0 || power >= 1.0 {
             return None;
         }
-        let axis = if is_said(sw.get("hinge")) {
-            let [hx, hy] = pair_f32(sw.get("hinge"))?;
+        let axis = if is_said(raw.hinge) {
+            let [hx, hy] = pair_f32(raw.hinge)?;
             let long = hx.hypot(hy);
             if !(long > 0.0 && long.is_finite()) {
                 return None;
@@ -84,7 +84,7 @@ impl BoneChain {
         } else {
             [0.0, 0.0, 1.0]
         };
-        let listed: &[Value] = match sw.get("joints") {
+        let listed: &[Value] = match raw.joints {
             None | Some(Value::Null) => &[],
             Some(Value::Array(list)) => list,
             Some(one @ Value::Object(_)) => std::slice::from_ref(one),
@@ -110,10 +110,10 @@ impl BoneChain {
             soft: 1.0,
             ..BoneJoint::default()
         };
-        for raw in listed {
-            let joint = raw.as_object()?;
-            let at = pair_f32(joint.get("about"))?;
-            let soft = said_f32(joint.get("soft"), 0.06)?;
+        for raw_joint in listed {
+            let joint = super::schema::RawBoneJoint::from_map(raw_joint.as_object()?);
+            let at = pair_f32(joint.about)?;
+            let soft = said_f32(joint.soft, 0.06)?;
             if soft <= 0.0 {
                 return None;
             }
@@ -128,9 +128,9 @@ impl BoneChain {
                 y: at[1],
                 dx: fx / far,
                 dy: fy / far,
-                angle: finite_f32(joint.get("angle")?)?,
-                set: said_f32(joint.get("set"), 0.0)?,
-                late: said_f32(joint.get("late"), 0.0)?,
+                angle: finite_f32(joint.angle?)?,
+                set: said_f32(joint.set, 0.0)?,
+                late: said_f32(joint.late, 0.0)?,
                 soft,
             };
             chain.len += 1;
@@ -191,7 +191,8 @@ fn turned_about(p: &mut [f32; 3], axis: [f32; 3], center: [f32; 3], angle: f32) 
 }
 
 pub(super) fn decode_swing(sw: &Map<String, Value>, parts: Option<&[String]>) -> Option<SwingMotion> {
-    let part_index = match sw.get("part") {
+    let raw = super::schema::RawSwing::from_map(sw);
+    let part_index = match raw.part {
         None | Some(Value::Null) => -1,
         Some(Value::String(name)) => {
             let idx = parts?.iter().position(|p| p.as_str() == name.as_str())?;
@@ -199,11 +200,11 @@ pub(super) fn decode_swing(sw: &Map<String, Value>, parts: Option<&[String]>) ->
         }
         Some(_) => return None,
     };
-    let about = sw.get("about").and_then(Value::as_array);
-    let set = said_f32(sw.get("set"), 0.0);
-    let boned = is_said(sw.get("hinge")) || is_said(sw.get("joints")) || set != Some(0.0);
+    let about = raw.about.and_then(Value::as_array);
+    let set = said_f32(raw.set, 0.0);
+    let boned = is_said(raw.hinge) || is_said(raw.joints) || set != Some(0.0);
     let chain = if boned {
-        Some(BoneChain::decode(sw, part_index, set?)?)
+        Some(BoneChain::decode(&raw, part_index, set?)?)
     } else {
         None
     };
@@ -211,10 +212,10 @@ pub(super) fn decode_swing(sw: &Map<String, Value>, parts: Option<&[String]>) ->
         part_index,
         about_x: about.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32,
         about_y: about.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-        angle: num_f32(sw.get("angle"), 0.05),
-        duration: num_f32(sw.get("duration"), 2.5).max(0.2),
-        phase: num_f32(sw.get("phase"), 0.0),
-        lag: num_f32(sw.get("lag"), 0.0),
+        angle: num_f32(raw.angle, 0.05),
+        duration: num_f32(raw.duration, 2.5).max(0.2),
+        phase: num_f32(raw.phase, 0.0),
+        lag: num_f32(raw.lag, 0.0),
         chain,
     })
 }

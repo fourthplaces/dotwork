@@ -3,22 +3,11 @@
 import { FILTERS } from '../filters.js';
 
 export const PHOTO_LOOKS = [
-  'study:flowing', 'impasto', 'oil on linen', 'gallery oil', 'gouache studio', 'fine gouache',
-  'natural layered', 'watercolour', 'ink', 'chalk', 'blueprint', 'moonlight', 'pointillist', 'mosaic',
+  'study:fine', 'study:flowing', 'study:impasto', 'study:living', 'painted', 'brushed',
 ];
 
-// A photograph is some 80,000 close-set marks, far more than a book's page. Where a preset would
-// close up into one dark or blurred mass at that density, it is thinned here.
 const TUNING = {
-  // Ink darkens at every overlap: finer, paler strokes. Its two colours are turned about, so that
-  // what is dark in the photograph stays dark on the paper.
-  ink: { wideBy: 0.6, strength: 0.34, glow: 0, low: [16, 16, 24], high: [232, 230, 226] },
-  watercolour: { wideBy: 3.2, strength: 0.22, glow: 0.3 },
-  chalk: { wideBy: 1.15 },
-  // A wide glow about every mark washes the photograph out.
-  moonlight: { glow: 0.15, glowWide: 3 },
-  // Its dabs are the dots' small ones here: a little wider, to meet.
-  pointillist: { wideBy: 3.1 },
+  'study:fine': { wideBy: 1.0, strength: 1.15 },
 };
 
 // These marks stand where their dot is, so they are painted from the Dots frame.

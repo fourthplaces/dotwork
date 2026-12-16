@@ -246,7 +246,7 @@ const SAYS = {
     ...{ whirl: NOT_SAID, onward: NOT_SAID, apart: NOT_SAID, byEntity: NOT_SAID }
   },
   placing: {
-    ...{ of: NOT_SAID, is: NOT_SAID, as: NOT_SAID, at: [0, 0], size: 1, depth: 0 },
+    ...{ of: NOT_SAID, is: NOT_SAID, as: NOT_SAID, at: [0, 0], size: 1, depth: 0, alpha: 1 },
     ...{ turn: NOT_SAID, stretch: NOT_SAID },
     ...{ faces: NOT_SAID, on: NOT_SAID, under: NOT_SAID },
     ...{ paintFrom: NOT_SAID, through: NOT_SAID },
@@ -881,6 +881,9 @@ function readBook(book, paintingNamed) {
         return { by: [across, down, deep].map(far => far * share), duration: effect.duration };
       });
       one.sways = [...(parent ? parent.sways : []), ...own];
+      if (!(Number.isFinite(placing.alpha) && placing.alpha >= 0 && placing.alpha <= 1))
+        throw new Error(where + ', must say its alpha as a number from 0 to 1');
+      one.alpha = (parent ? parent.alpha : 1) * placing.alpha;
       // (where its middle is, and how large it is: a child says both of its parent)
       one.size = placing.size * share;
       one.at = parent ? placing.at.map((far, k) => parent.at[k] + far * share) : placing.at;
@@ -905,6 +908,7 @@ function readBook(book, paintingNamed) {
         ...placing,
         at: one.at,
         size: one.size,
+        alpha: one.alpha,
         depth: hasExplicitDepth ? placing.depth : placing.depth * share
       };
       for (const word of ['turn', 'stretch', 'follows', 'curve']) if (placed[word] === NOT_SAID) delete placed[word];

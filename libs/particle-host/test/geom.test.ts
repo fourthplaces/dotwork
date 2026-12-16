@@ -50,7 +50,7 @@ describe('@dotwork/particle-host/protocol', () => {
     host.subscribe((f) => facts.push(f.kind));
 
     host.send({ kind: 'setPlaying', playing: true });
-    host.emit({ kind: 'statsSampled', fps: 60, dotCount: 42000 });
+    host.emit({ kind: 'statsSampled', fps: 60, instanceCount: 42000 });
 
     assert.equal(host.commands.length, 1);
     assert.deepEqual(facts, ['statsSampled']);

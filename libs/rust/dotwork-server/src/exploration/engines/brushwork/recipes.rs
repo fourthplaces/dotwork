@@ -5,14 +5,19 @@ use std::io::Cursor;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde_json::{json, Map, Value};
 
-/// Paired illustration direction + calibrated `@dotwork/particle-shapes` `book.look` filter preset.
+/// Paired illustration direction + native `PaintStyle` surface calibration (`brushwork_strokes.wgsl`
+/// + `brushwork_present.wgsl`). Legacy 32-preset JS filter names are retired.
 #[derive(Debug, Clone)]
 pub(super) struct CraftRecipe {
     pub(super) name: &'static str,
     pub(super) medium: &'static str,
-    /// Exact key from `@dotwork/particle-shapes` `STYLES` (`libs/particle-host/src/style.ts`).
-    pub(super) look_preset: &'static str,
     pub(super) bg_hex: &'static str,
+    pub(super) paper: f32,
+    pub(super) relief: f32,
+    pub(super) bristle: f32,
+    pub(super) matte: f32,
+    pub(super) glow: f32,
+    pub(super) saturation: f32,
     pub(super) dot_budget: usize,
     pub(super) dot_scale: f32,
     pub(super) wind_speed: f32,
@@ -25,8 +30,13 @@ pub(super) const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Luminous Watercolor",
         medium: "watercolor",
-        look_preset: "gouache studio",
         bg_hex: "#f7f4ec",
+        paper: 0.32,
+        relief: 0.14,
+        bristle: 0.35,
+        matte: 0.20,
+        glow: 0.10,
+        saturation: 1.08,
         dot_budget: 10500,
         dot_scale: 1.05,
         wind_speed: 0.85,
@@ -37,8 +47,13 @@ pub(super) const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Studio Ghibli Gouache",
         medium: "gouache",
-        look_preset: "gouache studio",
         bg_hex: "#f2ece0",
+        paper: 0.22,
+        relief: 0.28,
+        bristle: 0.42,
+        matte: 0.14,
+        glow: 0.08,
+        saturation: 1.06,
         dot_budget: 11200,
         dot_scale: 1.02,
         wind_speed: 1.0,
@@ -49,8 +64,13 @@ pub(super) const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Shin-Hanga Woodblock",
         medium: "woodblock",
-        look_preset: "gouache studio",
         bg_hex: "#f3ead8",
+        paper: 0.36,
+        relief: 0.18,
+        bristle: 0.30,
+        matte: 0.24,
+        glow: 0.06,
+        saturation: 1.12,
         dot_budget: 11500,
         dot_scale: 0.98,
         wind_speed: 0.75,
@@ -61,8 +81,13 @@ pub(super) const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Rich Impasto Oil",
         medium: "impasto",
-        look_preset: "oil painting",
         bg_hex: "#ece6da",
+        paper: 0.24,
+        relief: 0.65,
+        bristle: 0.72,
+        matte: 0.04,
+        glow: 0.16,
+        saturation: 1.18,
         dot_budget: 11800,
         dot_scale: 1.05,
         wind_speed: 1.15,
@@ -73,8 +98,13 @@ pub(super) const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Sumi-e Ink & Paper",
         medium: "ink-wash",
-        look_preset: "sumi-e",
         bg_hex: "#f2ece0",
+        paper: 0.42,
+        relief: 0.10,
+        bristle: 0.48,
+        matte: 0.32,
+        glow: 0.04,
+        saturation: 0.92,
         dot_budget: 9600,
         dot_scale: 1.0,
         wind_speed: 0.5,
@@ -85,8 +115,13 @@ pub(super) const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Sunlit Pastel Drift",
         medium: "pastel",
-        look_preset: "fine gouache",
         bg_hex: "#faf2ea",
+        paper: 0.48,
+        relief: 0.20,
+        bristle: 0.38,
+        matte: 0.28,
+        glow: 0.12,
+        saturation: 1.10,
         dot_budget: 10200,
         dot_scale: 1.08,
         wind_speed: 1.35,
@@ -97,8 +132,13 @@ pub(super) const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Pointillist Golden Hour",
         medium: "pointillist",
-        look_preset: "pointillist",
         bg_hex: "#efece4",
+        paper: 0.26,
+        relief: 0.34,
+        bristle: 0.28,
+        matte: 0.10,
+        glow: 0.18,
+        saturation: 1.24,
         dot_budget: 11200,
         dot_scale: 0.96,
         wind_speed: 1.4,
@@ -132,26 +172,21 @@ pub(super) fn map_clarifier_to_medium(answer: &str) -> Option<&'static str> {
 
 pub(super) fn build_book_look_json(
     recipe: &CraftRecipe,
-    look_preset_override: Option<&str>,
     paper_override: Option<f32>,
     bristles_override: Option<f32>,
 ) -> Value {
-    let preset = look_preset_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "auto")
-        .unwrap_or(recipe.look_preset);
-    // Preserve the full shader calibration of `@dotwork/particle-shapes` STYLES presets
-    // (Kubelka-Munk pigment mixing, Sobel impasto relief, curved bristles, cold-press paper)
-    // and only override `paper` / `bristles` when explicitly steered by live controls!
+    let paper = paper_override.unwrap_or(recipe.paper).clamp(0.0, 0.8);
+    let bristle = bristles_override
+        .map(|b| (b / 12.0).clamp(0.0, 1.5))
+        .unwrap_or(recipe.bristle);
     let mut obj = Map::new();
-    obj.insert("preset".to_string(), Value::String(preset.to_string()));
-    obj.insert("bg".to_string(), Value::String(recipe.bg_hex.to_string()));
-    if let Some(p) = paper_override {
-        obj.insert("paper".to_string(), json!(p.clamp(0.0, 0.8)));
-    }
-    if let Some(b) = bristles_override {
-        obj.insert("bristles".to_string(), json!(b.clamp(1.0, 16.0)));
-    }
+    obj.insert("ground".to_string(), Value::String(recipe.bg_hex.to_string()));
+    obj.insert("paper".to_string(), json!(paper));
+    obj.insert("relief".to_string(), json!(recipe.relief));
+    obj.insert("grain".to_string(), json!(bristle));
+    obj.insert("matte".to_string(), json!(recipe.matte));
+    obj.insert("glow".to_string(), json!(recipe.glow));
+    obj.insert("vivid".to_string(), json!(recipe.saturation));
     Value::Object(obj)
 }
 

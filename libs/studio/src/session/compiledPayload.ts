@@ -9,6 +9,8 @@ export type CompiledPcPayloadResult = {
   payload: unknown;
   diagnostics?: unknown[];
   mountedArtifacts?: Record<string, CompiledMountArtifact>;
+  /** Optional compiled `portableGpu` pass specs emitted by the server for GPU engines. */
+  portableGpu?: unknown;
 };
 
 export type ApplyCompiledPayloadOptions = {
@@ -21,8 +23,6 @@ export type ApplyCompiledPayloadOptions = {
   dispatch: (ev: DotworkEvent) => void;
   /** Optional explicit scene index (e.g. initial project mount); defaults to preserving clamped current scene. */
   sceneIndex?: number;
-  /** Optional fallback suggestedLook when the compiled payload omits one. */
-  fallbackLook?: string;
   /** Attach `pcPath` onto object payloads forwarded via `applyPayload` (used on page switches). */
   attachPcPathToPayload?: boolean;
   /** Sync `stage/holdTransformRouteSynced` when `describeCompiledPayload` describes a document. */
@@ -72,10 +72,14 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
         state,
         dispatch,
         sceneIndex,
-        fallbackLook,
         attachPcPathToPayload,
         syncHoldTransformRoute,
       } = opts;
+
+      if (compiled.portableGpu !== undefined) {
+        (plugin as { configureRuntime?: (cfg: Record<string, unknown>) => void } | null | undefined)
+          ?.configureRuntime?.({ portableGpu: compiled.portableGpu });
+      }
 
       if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
         host?.send({
@@ -98,21 +102,19 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
         const rawScene = sceneIndex ?? state.stage.sceneIndex;
         const clampedScene =
           scenesCount > 0 ? Math.max(0, Math.min(rawScene, scenesCount - 1)) : 0;
-        const look = described.suggestedLook || fallbackLook;
-        dispatch({
-          type: 'catalog/bookLoaded',
-          projectId,
-          branchId: selectActiveBranch(state).id,
-          book: doc,
-          sceneIndex: clampedScene,
-          ...(look ? { suggestedLook: look } : {}),
-        });
         if (syncHoldTransformRoute) {
           dispatch({
             type: 'stage/holdTransformRouteSynced',
             route: described.routePath ? { projectId, path: described.routePath } : null,
           });
         }
+        dispatch({
+          type: 'catalog/bookLoaded',
+          projectId,
+          branchId: selectActiveBranch(state).id,
+          book: doc,
+          sceneIndex: clampedScene,
+        });
       } else if (host) {
         const payload =
           attachPcPathToPayload &&

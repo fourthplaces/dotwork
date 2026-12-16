@@ -317,8 +317,8 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       return ov?.branches?.[ov.activeBranchId ?? 'crafted']?.history ?? [];
     };
     const lastBook = () =>
-      [...sent].reverse().find((c) => c.kind === 'setBook')?.book as BookDocument | undefined;
-    const setBookCount = () => sent.filter((c) => c.kind === 'setBook').length;
+      [...sent].reverse().find((c) => c.kind === 'setDocument')?.document as BookDocument | undefined;
+    const setBookCount = () => sent.filter((c) => c.kind === 'setDocument').length;
     return { machine, changes, history, lastBook, setBookCount, previews, cleared };
   }
 
@@ -448,7 +448,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     assert.equal(history().length, 0, 'routed Brushwork edits must never write to the unsaved local op-log');
   });
 
-  it('leaves complex nested motion sub-controls (e.g. turn) on legacy fallback until dedicated AST ops exist', () => {
+  it('never writes unsaved shadow VariationBranch.history entries on .pc sessions for unrouted sub-controls', () => {
     const { machine, changes, history } = setup(true);
     machine.dispatch({
       type: 'ui/inspectorControlChanged',
@@ -458,7 +458,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     });
     assert.equal(changes.length, 0);
     assert.deepEqual(machine.getState().stage.pendingHoldTransforms, {});
-    assert.equal(history().length, 1);
+    assert.equal(history().length, 0, '.pc sessions must never fall back to shadow VariationBranch.history');
   });
 
   it('routes Layers-drawer depth, entity visibility, entity delete, and Book look straight to .pc (zero local op-log)', () => {
@@ -499,16 +499,16 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     machine.dispatch({
       type: 'ui/inspectorControlChanged',
       targetId: null,
-      controlId: 'style.look',
-      value: 'watercolour',
+      controlId: 'style.paper',
+      value: 0.45,
     });
-    const lookEntry = changes.at(-1)?.entry;
+    const styleEntry = changes.at(-1)?.entry;
     assert.deepEqual(
-      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, lookEntry!),
-      { path: PC_PATH, bookLook: 'watercolour', resetBookStyle: true },
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, styleEntry!),
+      { path: PC_PATH, bookStyle: { paper: 0.45 } },
     );
 
-    assert.equal(history().length, 0, 'none of depth/visibility/delete/look should pollute the unsaved local op-log');
+    assert.equal(history().length, 0, 'none of depth/visibility/delete/bookStyle should pollute the unsaved local op-log');
   });
 
   it('routes session-backed .pc undo/redo exclusively to the single session stack and standalone books to host undo', () => {
@@ -556,13 +556,20 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       history: [{ id: 'c1', label: 'Move clouds', by: 'user' }],
       sources: [],
     });
-    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
+    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: false, canRedo: false });
     routedMachine.dispatch({ type: 'ui/historyUndone' });
     routedMachine.dispatch({ type: 'ui/historyRedone' });
     assert.equal(sessionUndos, 1);
     assert.equal(sessionRedos, 1);
-    assert.equal(hostUndos, 0, 'session-backed .pc undo must never fall through to rival host undo');
-    assert.equal(hostRedos, 0, 'session-backed .pc redo must never fall through to rival host redo');
+    assert.equal(hostUndos, 0, 'clean session-backed .pc undo must call sessionUndo');
+    assert.equal(hostRedos, 0, 'clean session-backed .pc redo must call sessionRedo');
+
+    // When a transient host preview (Roll/Sweep) is active on a session doc, Cmd+Z unwinds it first.
+    routedMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
+    routedMachine.dispatch({ type: 'ui/historyUndone' });
+    routedMachine.dispatch({ type: 'ui/historyRedone' });
+    assert.equal(hostUndos, 1, 'transient Roll/Sweep preview undo is reachable');
+    assert.equal(hostRedos, 1, 'transient Roll/Sweep preview redo is reachable');
 
     // 2. Standalone offline document (no session route/history): uses host authoring undo/redo.
     const offlineMachine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
@@ -574,7 +581,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     offlineMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
     offlineMachine.dispatch({ type: 'ui/historyUndone' });
     offlineMachine.dispatch({ type: 'ui/historyRedone' });
-    assert.equal(hostUndos, 1);
-    assert.equal(hostRedos, 1);
+    assert.equal(hostUndos, 2);
+    assert.equal(hostRedos, 2);
   });
 });

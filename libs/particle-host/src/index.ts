@@ -3,6 +3,24 @@
 
 export * from './protocol-entry.ts';
 export { createMainStageHost, type MainStageHostOptions } from './mainHost.ts';
+export {
+  buildPreviewPatchForControl,
+  createPortableBrushworkRenderer,
+  evaluateBrushworkNativeEligibility,
+  formatNativeGapSummary,
+  getBrushworkPortableGpuPasses,
+  getBrushworkPortableGpuRunnerFactory,
+  registerBrushworkPortableGpuRunnerFactory,
+  setBrushworkPortableGpuSpec,
+  subscribeBrushworkPortableGpuConfig,
+  type BrushworkNativeEligibility,
+  type BrushworkPortableGpuDrawInput,
+  type BrushworkPortableGpuRunnerFactory,
+  type BrushworkPortableGpuSession,
+  type CreatePortableBrushworkRendererOptions,
+  type PortableBrushworkDrawFrameArgs,
+  type PortableBrushworkRenderer,
+} from './portableStageHost.ts';
 export { computeEntityNormRect } from './rectMeasure.ts';
 export {
   createParticleBehaviorBridge,

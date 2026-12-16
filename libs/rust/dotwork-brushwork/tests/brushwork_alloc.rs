@@ -85,6 +85,8 @@ fn brushwork_step_allocates_nothing_per_frame() {
 
     let bytes = serde_json::to_vec(&book).expect("serialize");
     let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 1024).expect("engine");
+    // Exercise active role colour remapping on the hot per-frame loop too (must allocate 0 bytes!).
+    eng.set_role_override("ground", Some("#224466")).expect("role override");
 
     // Measure 120 frames covering: initial frame, storyboard morphing, discrete scene switch,
     // and active pointer wind-wake swiping + release decay.

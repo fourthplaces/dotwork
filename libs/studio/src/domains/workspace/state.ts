@@ -38,6 +38,76 @@ export type RightPanelTab = 'design' | 'properties' | 'chat';
 
 export type PreviewViewport = 'fill' | '16:9' | 'desktop' | 'mobile';
 
+export type StudioTheme = 'dark' | 'light' | 'atelier';
+export type StudioDensity = 'default' | 'compact';
+
+export type WorkspaceContrastPolicy = 'off' | 'wcag-aa' | 'wcag-aa+apca' | 'apca' | 'wcag-aaa';
+export type WorkspaceAiStandardsPosture = 'freeform' | 'crafted' | 'strict';
+
+export interface WorkspaceAiStandardsConfig {
+  posture: WorkspaceAiStandardsPosture;
+  readability: WorkspaceContrastPolicy;
+  mediaScrims: boolean;
+  focusErgonomics: boolean;
+  opticalCraft: boolean;
+  tokensAndRestraint: boolean;
+  rtlAndStress: boolean;
+}
+
+export interface WorkspaceAiStandardsState {
+  config: WorkspaceAiStandardsConfig;
+  tomlSnippet: string | null;
+  saving: boolean;
+  syncedToDisk: boolean;
+}
+
+export const DEFAULT_WORKSPACE_AI_STANDARDS: WorkspaceAiStandardsConfig = {
+  posture: 'crafted',
+  readability: 'wcag-aa+apca',
+  mediaScrims: true,
+  focusErgonomics: true,
+  opticalCraft: false,
+  tokensAndRestraint: true,
+  rtlAndStress: false,
+};
+
+/** Pure serializer for `[paperclip.lint]` `dotwork.toml` preview (matches `@dotwork/ui` model). */
+export function formatWorkspaceStandardsToml(cfg: WorkspaceAiStandardsConfig): string {
+  const preset =
+    cfg.posture === 'freeform'
+      ? 'relaxed'
+      : cfg.posture === 'strict'
+        ? 'strict'
+        : 'recommended';
+  const lines = [
+    '[paperclip.lint]',
+    `preset = "${preset}"`,
+    `contrast_policy = "${cfg.readability}"`,
+  ];
+  if (cfg.readability === 'off') lines.push('check_wcag_contrast = false');
+  if (cfg.rtlAndStress) lines.push('require_logical_properties = true');
+  const rules: string[] = [];
+  if (!cfg.mediaScrims && cfg.readability !== 'off') {
+    rules.push('"a11y-rendered-contrast" = "off"');
+  }
+  if (!cfg.focusErgonomics) {
+    rules.push('"html-focus-visible" = "off"');
+    rules.push('"a11y-focus-ring-visible" = "off"');
+  }
+  if (cfg.opticalCraft) {
+    rules.push('"optical-concentric-radius" = "warn"');
+  }
+  if (cfg.tokensAndRestraint) {
+    rules.push('"taste-no-emoji-icons" = "warn"');
+  } else {
+    rules.push('"no-magic-color" = "off"');
+  }
+  if (rules.length > 0) {
+    lines.push('', '[paperclip.lint.rules]', ...rules);
+  }
+  return lines.join('\n');
+}
+
 export const DEFAULT_SIDEBAR_WIDTH = 280;
 export const MIN_SIDEBAR_WIDTH = 220;
 export const MAX_SIDEBAR_WIDTH = 480;
@@ -59,6 +129,9 @@ export type WorkspaceState = {
   previewViewport: PreviewViewport;
   /** Saved panel visibility before entering Preview mode so exiting restores layout cleanly. */
   prePreviewPanels: { left: boolean; right: boolean } | null;
+  studioTheme: StudioTheme;
+  studioDensity: StudioDensity;
+  aiStandards: WorkspaceAiStandardsState;
   now: string | null;
 };
 
@@ -77,5 +150,13 @@ export const initialWorkspaceState: WorkspaceState = {
   previewMode: false,
   previewViewport: 'fill',
   prePreviewPanels: null,
+  studioTheme: 'dark',
+  studioDensity: 'default',
+  aiStandards: {
+    config: DEFAULT_WORKSPACE_AI_STANDARDS,
+    tomlSnippet: null,
+    saving: false,
+    syncedToDisk: false,
+  },
   now: null,
 };

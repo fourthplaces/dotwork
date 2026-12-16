@@ -653,24 +653,82 @@ pub fn bundle_for_book(
     bundle.set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-gpu")]);
     let mut packed = PackedBundle::new(bundle);
     externalize_book_paintings(&mut packed)?;
-    // Fail closed at export time: verify the production Rust BrushworkEngine can actually load
-    // the packed `skin.book` + `.dwpt` assets, and honestly declare `brushwork-js` when visible
-    // image-only Backplates lack painted holds (so native players never silently drop planes).
+    // Fail closed at export time: inspect canonical `native_gaps` across the full book graph
+    // (backplates, shorthand/missing entities, inline `hold.is`, dangling paintings, unknown flows,
+    // procedural shapes, and legacy/JS-only look keys). Invalid/typo shapes always refuse export;
+    // any non-empty gap honestly declares `brushwork-js` (zero `Approximate` loopholes); zero-gap
+    // books validate strictly through `BrushworkEngine::from_book_with_assets` and declare `brushwork-gpu`.
     if let Some(ref packed_book) = packed.bundle.skin.book {
-        let uncovered = dotwork_brushwork::uncovered_image_backplates(packed_book, |key| {
+        let gaps = dotwork_brushwork::native_gaps(packed_book, |key| {
             packed.assets.get(key).map(Vec::as_slice)
         });
-        dotwork_brushwork::BrushworkEngine::from_book_with_assets(
-            packed_book,
-            |key| packed.assets.get(key).map(Vec::as_slice),
-            dotwork_brushwork::shaders::BRUSHWORK_MAX_INSTANCES,
-        )
-        .map_err(|err| {
-            ExportError::Refused(format!(
-                "Brushwork bundle failed native Rust engine validation: {err}"
-            ))
-        })?;
-        if !uncovered.is_empty() {
+        if let Some(dotwork_brushwork::NativeGap::UnsupportedShape { shape, .. }) =
+            gaps.iter().find(|g| g.is_invalid_shape())
+        {
+            return Err(ExportError::Refused(format!(
+                "Unsupported procedural Brushwork shape `{shape}` (not supported by native Rust or JS runtime)."
+            )));
+        }
+        // Refuse missing, corrupt, empty, or malformed DWPT painting references even when a book
+        // also uses a JS-only procedural shape (so broken assets never escape export preflight).
+        if let Some(dotwork_brushwork::NativeGap::MissingPainting { painting, .. }) =
+            gaps.iter().find(|g| {
+                matches!(
+                    g,
+                    dotwork_brushwork::NativeGap::MissingPainting { painting, .. }
+                        if painting.contains("dwpt")
+                )
+            })
+        {
+            return Err(ExportError::Refused(format!(
+                "Brushwork bundle contains missing or invalid DWPT painting `{painting}`."
+            )));
+        }
+        if let Some(raw_paintings) = packed_book.get("paintings").and_then(Value::as_object) {
+            for (pname, pval) in raw_paintings {
+                let is_dwpt_fmt = pval
+                    .as_object()
+                    .and_then(|m| m.get("format"))
+                    .and_then(Value::as_str)
+                    == Some("dwpt/v1");
+                if is_dwpt_fmt {
+                    let Some(asset_key) = dotwork_brushwork::dwpt::dwpt_ref_asset(pval) else {
+                        return Err(ExportError::Refused(format!(
+                            "Brushwork DWPT painting `{pname}` is missing a valid `asset` key."
+                        )));
+                    };
+                    let Some(bytes) = packed.assets.get(asset_key) else {
+                        return Err(ExportError::Refused(format!(
+                            "Brushwork DWPT painting `{pname}` references missing asset `{asset_key}`."
+                        )));
+                    };
+                    let decoded = dotwork_brushwork::dwpt::decode_dwpt(bytes).map_err(|e| {
+                        ExportError::Refused(format!(
+                            "Brushwork DWPT painting `{pname}` failed decode: {e}"
+                        ))
+                    })?;
+                    if decoded.x.is_empty() || decoded.x.len() != decoded.y.len() {
+                        return Err(ExportError::Refused(format!(
+                            "Brushwork DWPT painting `{pname}` has empty or mismatched coordinates."
+                        )));
+                    }
+                }
+            }
+        }
+        let has_js_only_shape = gaps.iter().any(|g| g.is_js_only_shape());
+        if !has_js_only_shape {
+            dotwork_brushwork::BrushworkEngine::from_book_with_assets(
+                packed_book,
+                |key| packed.assets.get(key).map(Vec::as_slice),
+                dotwork_brushwork::shaders::BRUSHWORK_MAX_INSTANCES,
+            )
+            .map_err(|err| {
+                ExportError::Refused(format!(
+                    "Brushwork bundle failed native Rust engine validation: {err}"
+                ))
+            })?;
+        }
+        if !gaps.is_empty() {
             packed
                 .bundle
                 .set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-js")]);

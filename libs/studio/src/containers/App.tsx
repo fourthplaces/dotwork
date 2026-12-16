@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   HistoryReelBar,
   HistoryTopBanner,
@@ -19,7 +19,6 @@ import type {
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
-import { useAiStandards } from '../session/useAiStandards.ts';
 import type { UseHistoryReelResult } from '../session/useHistoryReel.ts';
 import { resolveHistoryElementTarget } from '../session/pcLayerTree.ts';
 import type {
@@ -170,18 +169,10 @@ export function App(props: {
   historyReel?: UseHistoryReelResult;
   onCancelSwarmWorker?: (runId: string, workerId: string) => void;
 }) {
+  const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
-  const [quickFindOpen, setQuickFindOpen] = useState(false);
-  const [quickFindInitialQuery, setQuickFindInitialQuery] = useState('');
-  const {
-    standards: aiStandards,
-    tomlSnippet: standardsToml,
-    saving: standardsSaving,
-    syncedToDisk: standardsSynced,
-    updateStandards: handleChangeStandards,
-  } = useAiStandards(quickFindOpen);
 
   const historyReel = props.historyReel;
   const historyActive = Boolean(historyReel?.state.active);
@@ -206,19 +197,6 @@ export function App(props: {
     if (keys.length === 0) return ['main'];
     return keys.sort((a, b) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b)));
   }, [historyReel]);
-
-  const handleToggleQuickFind = useCallback(() => {
-    setQuickFindInitialQuery('');
-    setQuickFindOpen((prev) => !prev);
-  }, []);
-  const handleCloseQuickFind = useCallback(() => {
-    setQuickFindInitialQuery('');
-    setQuickFindOpen(false);
-  }, []);
-  const handleOpenSettings = useCallback(() => {
-    setQuickFindInitialQuery('AI Standards');
-    setQuickFindOpen(true);
-  }, []);
 
   const handleEnterHistoryMode = useMemo(() => {
     if (!props.sessionClient || !historyReel) return undefined;
@@ -365,7 +343,7 @@ export function App(props: {
                 focusFilesSearchNonce={props.focusFilesSearchNonce}
                 onSelectPcPage={props.onSelectPcPage}
                 onCreatePcPage={props.onCreatePcPage}
-                onOpenQuickFind={() => setQuickFindOpen(true)}
+                onOpenQuickFind={() => send({ type: 'ui/quickFindOpened' })}
               />
             )
           }
@@ -424,16 +402,6 @@ export function App(props: {
       )}
 
       <QuickFindHost
-        open={quickFindOpen}
-        initialQuery={quickFindInitialQuery}
-        aiStandards={aiStandards}
-        standardsToml={standardsToml}
-        standardsSaving={standardsSaving}
-        standardsSynced={standardsSynced}
-        onChangeStandards={handleChangeStandards}
-        onOpenSettings={handleOpenSettings}
-        onToggleOpen={handleToggleQuickFind}
-        onClose={handleCloseQuickFind}
         activeEngineId={props.activeEngineId}
         previewProvider={props.previewProvider}
         previewRevision={props.previewRevision}

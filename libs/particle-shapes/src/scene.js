@@ -164,7 +164,7 @@ function formsOf(palette) {
     const called = JSON.stringify([
       ...[entity.name, entity.form, wide, entity.swing, !!entity.still],
       ...[entity.stroke, entity.runs, entity.arrows, entity.body],
-      ...[entity.density, entity.dots, entity.palette]
+      ...[entity.density, entity.dots, entity.palette, entity.alpha ?? 1]
     ]);
     if (!made.has(called)) made.set(called, paintedBy(entity, { wide }, palette.names));
     return made.get(called);
@@ -246,6 +246,7 @@ function threadShapeOf(entity, entities, palette, wide, apart) {
       depthOffset: entity.depth * apart
     },
     spot(random, q, n = 1) {
+      const holdAlpha = entity.alpha ?? 1;
       if (th.sparks) {
         const sc = th.sparkCount,
           sparkIdx = q % sc,
@@ -254,7 +255,7 @@ function threadShapeOf(entity, entities, palette, wide, apart) {
           lateral = (random() < 0.5 ? 1 : -1) * rf,
           ci = rf < 0.38 ? pLen - 1 : Math.max(0, pLen - 2 - (rf > 0.72 ? 1 : 0)),
           dotScale = th.dotMax - (th.dotMax - th.dotMin) * rf,
-          dotAlpha = rf < 0.5 ? th.alphaMax : th.alphaMax - (th.alphaMax - th.alphaMin) * ((rf - 0.5) / 0.5);
+          dotAlpha = (rf < 0.5 ? th.alphaMax : th.alphaMax - (th.alphaMax - th.alphaMin) * ((rf - 0.5) / 0.5)) * holdAlpha;
         return [u0, lateral, ci, dotScale, dotAlpha, sparkIdx * 1.618034];
       }
       const u0 = (q + random()) / Math.max(1, n),
@@ -264,9 +265,9 @@ function threadShapeOf(entity, entities, palette, wide, apart) {
           ? pLen - 1
           : Math.min(pLen - 1, Math.floor((0.20 + (1 - Math.abs(lateral)) * 0.48 + random() * 0.32) * pLen)),
         dotScale = th.dotMin + (th.dotMax - th.dotMin) * (isGlint ? 0.65 + 0.35 * random() : random()),
-        dotAlpha = isGlint
+        dotAlpha = (isGlint
           ? Math.min(1, th.alphaMax * 1.05)
-          : th.alphaMin + (th.alphaMax - th.alphaMin) * (1 - 0.35 * Math.abs(lateral)) * (0.72 + 0.28 * random());
+          : th.alphaMin + (th.alphaMax - th.alphaMin) * (1 - 0.35 * Math.abs(lateral)) * (0.72 + 0.28 * random())) * holdAlpha;
       return [u0, lateral, ci, dotScale, dotAlpha, random() * TAU];
     }
   };

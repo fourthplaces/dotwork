@@ -20,6 +20,7 @@ use std::f64::consts::TAU;
 mod bones;
 mod fields;
 mod loader;
+mod looks;
 mod picking;
 #[cfg(test)]
 mod tests;
@@ -28,6 +29,7 @@ mod layer_motion;
 mod passage;
 mod path;
 mod quat;
+mod schema;
 mod stream;
 mod stroke_motion;
 mod transition;
@@ -44,7 +46,12 @@ use path::{FlowPath, PACE_SPREAD};
 use quat::slerp_mat3;
 use stream::Streams;
 use stroke_motion::{AuthoredStrokes, StrokeControls};
+pub use fields::{canonical_procedural_shape, ALL_PROCEDURAL_PARAM_KEYS};
 pub use loader::uncovered_image_backplates;
+pub use looks::{
+    is_native_book_style_key, native_gaps, validate_native_book_style_entry, NativeGap,
+    NATIVE_BOOK_STYLE_KEYS,
+};
 pub use transition::{TransitionMode, TransitionSettings, WindField};
 
 /// Most `effects` (`move`, `duration`, `returns: true`) one hold carries; more are ignored.
@@ -180,6 +187,19 @@ struct BrushworkEntityOverride {
     offset_x: f32,
     offset_y: f32,
     rotation_rad: f32,
+    depth_offset: f32,
+    visible: Option<bool>,
+    /// True when the entity is actively highlighted/isolated in Studio: exempts it from
+    /// `highlight_hide` / `highlight_dim` WITHOUT ever overriding user `visible: false`.
+    highlight_keep: bool,
+    /// Studio highlight-isolate non-selected hide flag (entity-local, never cascades to children
+    /// and never collides with user `visible` preview).
+    highlight_hide: bool,
+    /// Studio highlight-dim non-selected dim flag (entity-local 0.16 multiplier, never cascades or
+    /// compounds across nested ancestor chains).
+    highlight_dim: bool,
+    brush_override: Option<f32>,
+    dots_override: Option<usize>,
 }
 
 impl Default for BrushworkEntityOverride {
@@ -191,6 +211,13 @@ impl Default for BrushworkEntityOverride {
             offset_x: 0.0,
             offset_y: 0.0,
             rotation_rad: 0.0,
+            depth_offset: 0.0,
+            visible: None,
+            highlight_keep: false,
+            highlight_hide: false,
+            highlight_dim: false,
+            brush_override: None,
+            dots_override: None,
         }
     }
 }
@@ -205,7 +232,12 @@ struct SceneHold {
     at_y: f32,
     size: f32,
     depth: f32,
+    /// True when the hold authored an explicit `depth:` (independent of parent `depth_offset`).
+    has_explicit_depth: bool,
     alpha: f32,
+    /// Authored own alpha (independent of parent `visible: false` / `alpha`) so toggling a hidden
+    /// parent to `visible: true` restores children to their exact authored alpha.
+    own_alpha: f32,
     follows: [u16; MAX_THREAD_FOLLOWS],
     follows_len: u8,
     /// Hold `effects` that `returns: true`: `[move.x, move.y, move.z, duration]` (web `swayed`).
@@ -249,7 +281,7 @@ impl SceneHold {
 #[derive(Debug, Clone)]
 struct SceneDef {
     name: String,
-    ground_rgb: [f32; 3],
+    ground_rgb: Option<[f32; 3]>,
     holds: Vec<SceneHold>,
     /// The authored `change` a passage into this scene takes (over the book's).
     change: Option<Rule>,
@@ -267,6 +299,120 @@ impl PrevPositionSlot {
     fn forget(&mut self) {
         self.valid_len = 0;
         self.flight.forget();
+    }
+}
+
+/// Maximum number of concurrent theme role colour remaps (matches web `painter.js` `roleFrom[8]`).
+pub(super) const MAX_ROLE_REMAPS: usize = 8;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RoleRemapEntry {
+    from: [f32; 3],
+    from_l: f32,
+    from_sat: f32,
+    from_chrom: [f32; 3],
+    src_l: f32,
+    to: [f32; 3],
+}
+
+/// Precomputed fixed-capacity zero-alloc role colour remap table applied per stroke in `step()`.
+/// Reproduces the exact chromaticity + luminance-preserving remap from web `painter.js`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RoleRemapTable {
+    entries: [RoleRemapEntry; MAX_ROLE_REMAPS],
+    len: usize,
+}
+
+impl RoleRemapTable {
+    pub(super) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub(super) fn push(&mut self, from: [f32; 3], to: [f32; 3]) {
+        if self.len >= MAX_ROLE_REMAPS {
+            return;
+        }
+        let from_l = from[0] * 0.299 + from[1] * 0.587 + from[2] * 0.114;
+        let from_max = from[0].max(from[1]).max(from[2]);
+        let from_min = from[0].min(from[1]).min(from[2]);
+        let from_sat = if from_max > 0.001 {
+            (from_max - from_min) / from_max
+        } else {
+            0.0
+        };
+        let denom = from_l.max(0.12);
+        self.entries[self.len] = RoleRemapEntry {
+            from,
+            from_l,
+            from_sat,
+            from_chrom: [from[0] / denom, from[1] / denom, from[2] / denom],
+            src_l: from_l.max(0.05),
+            to,
+        };
+        self.len += 1;
+    }
+
+    #[inline]
+    pub(super) fn remap_rgb(&self, rgb: [u8; 3]) -> [u8; 3] {
+        if self.len == 0 {
+            return rgb;
+        }
+        let c = [
+            f32::from(rgb[0]) / 255.0,
+            f32::from(rgb[1]) / 255.0,
+            f32::from(rgb[2]) / 255.0,
+        ];
+        let cur_l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+        let cur_max = c[0].max(c[1]).max(c[2]);
+        let cur_min = c[0].min(c[1]).min(c[2]);
+        let cur_sat = if cur_max > 0.001 {
+            (cur_max - cur_min) / cur_max
+        } else {
+            0.0
+        };
+        let c_denom = cur_l.max(0.12);
+        let c_chrom = [c[0] / c_denom, c[1] / c_denom, c[2] / c_denom];
+
+        let mut best_dist = 10.0_f32;
+        let mut best_idx: Option<usize> = None;
+        for i in 0..self.len {
+            let e = &self.entries[i];
+            let dr = c[0] - e.from[0];
+            let dg = c[1] - e.from[1];
+            let db = c[2] - e.from[2];
+            let rgb_dist = (dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114).sqrt();
+            let mut dist = rgb_dist;
+            if e.from_sat > 0.12 && cur_sat > 0.10 {
+                let cr = c_chrom[0] - e.from_chrom[0];
+                let cg = c_chrom[1] - e.from_chrom[1];
+                let cb = c_chrom[2] - e.from_chrom[2];
+                let ch_dist = (cr * cr + cg * cg + cb * cb).sqrt() * 0.34
+                    + (cur_l - e.from_l).abs() * 0.18;
+                dist = rgb_dist.min(ch_dist);
+            }
+            if dist < best_dist {
+                best_dist = dist;
+                best_idx = Some(i);
+            }
+        }
+        let Some(idx) = best_idx else {
+            return rgb;
+        };
+        if best_dist >= 0.42 {
+            return rgb;
+        }
+        let t = ((0.42 - best_dist) / (0.42 - 0.06)).clamp(0.0, 1.0);
+        let w = t * t * (3.0 - 2.0 * t);
+        let e = &self.entries[idx];
+        let shade = (cur_l / e.src_l).clamp(0.35, 1.55);
+        let out_r = c[0] + ((e.to[0] * shade).clamp(0.0, 1.0) - c[0]) * w;
+        let out_g = c[1] + ((e.to[1] * shade).clamp(0.0, 1.0) - c[1]) * w;
+        let out_b = c[2] + ((e.to[2] * shade).clamp(0.0, 1.0) - c[2]) * w;
+        [
+            (out_r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (out_g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (out_b * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
     }
 }
 
@@ -296,15 +442,42 @@ pub struct BrushworkEngine {
     scratch_hold_b: Vec<Option<usize>>,
     scratch_ordered: Vec<usize>,
     scratch_eff_depth: Vec<f32>,
+    scratch_eff_delta_depth: Vec<f32>,
+    scratch_eff_delta_at: Vec<[f32; 2]>,
+    scratch_eff_hidden: Vec<bool>,
+    scratch_eff_alpha_mul: Vec<f32>,
+    scratch_eff_scale_mul: Vec<f32>,
     scratch_demand: Vec<usize>,
     scratch_quota: Vec<usize>,
     scratch_live_pos: Vec<[f32; 3]>,
     scratch_thread_anchors: Vec<[f32; 3]>,
 
+    /// Immutable authored baseline look captured at load time for instant `clear_preview_patch`.
+    authored_look: looks::BaseBookLook,
+    /// Raw authored `book.look` JSON map so preview overlays merge identically to `.pc` commit.
+    authored_look_raw: serde_json::Map<String, serde_json::Value>,
+    /// Authored root `transparent` flag so preview look merges preserve alpha transparency.
+    authored_transparent: bool,
     /// Optional declarative `PaintStyle` uniform tail (`params_f32[8..24]`).
     paint_style_params: [f32; 16],
+    /// Resolved depth attenuation `[darker, smaller, dark_from, dark_over]` (`params_f32[3..7]`).
+    depth_params: [f32; 4],
     /// Authored `Book` look glow intensity (`params_f32[7]`, default `0.18`).
     glow: f32,
+    /// Resolved `wideBy` stroke width multiplier from canonical `looks.json` (default `1.0`).
+    look_wide_by: f32,
+    /// Resolved `strength` global alpha multiplier from canonical `looks.json` (default `1.0`).
+    look_strength: f32,
+    /// Resolved `vary` deterministic per-dot size variance from canonical look (default `0.0`).
+    look_vary: f32,
+    /// Authored role anchor defaults from `book.roleDefaults` (or `book.palette` fallback).
+    role_defaults: Vec<(String, [f32; 3])>,
+    /// Durable runtime role overrides set via `set_role_override` (survives `clear_preview_patch`).
+    durable_role_overrides: std::collections::BTreeMap<String, [f32; 3]>,
+    /// Live preview role overrides set via `apply_preview_patch({ roles })` (cleared by `clear_preview_patch`).
+    preview_role_overrides: std::collections::BTreeMap<String, Option<[f32; 3]>>,
+    /// Precomputed zero-alloc role remap table evaluated per stroke on `step()`.
+    role_remaps: RoleRemapTable,
 
     current_scene_pos: f32,
     target_scene_index: usize,
@@ -565,8 +738,12 @@ impl BrushworkEngine {
         }
 
         if self.scenes.is_empty() {
-            self.params_f32 =
-                pack_params_with_style(self.default_ground, self.glow, &self.paint_style_params);
+            self.params_f32 = pack_params_full(
+                self.default_ground,
+                self.depth_params,
+                self.glow,
+                &self.paint_style_params,
+            );
             self.active_scene_index = 0;
             return BrushworkStepSummary {
                 instance_count: 0,
@@ -643,12 +820,12 @@ impl BrushworkEngine {
         let blend = scene_raw * scene_raw * (3.0 - 2.0 * scene_raw);
 
         let ground = {
-            let sa = &self.scenes[idx_a];
-            let sb = &self.scenes[idx_b];
+            let ga = self.scenes[idx_a].ground_rgb.unwrap_or(self.default_ground);
+            let gb = self.scenes[idx_b].ground_rgb.unwrap_or(self.default_ground);
             [
-                mix(sa.ground_rgb[0], sb.ground_rgb[0], blend),
-                mix(sa.ground_rgb[1], sb.ground_rgb[1], blend),
-                mix(sa.ground_rgb[2], sb.ground_rgb[2], blend),
+                mix(ga[0], gb[0], blend),
+                mix(ga[1], gb[1], blend),
+                mix(ga[2], gb[2], blend),
             ]
         };
 
@@ -671,8 +848,9 @@ impl BrushworkEngine {
             }
         }
 
-        // Pre-compute post-motion effective depth & live world position per entity (zero alloc)
-        // so painter's sort respects animated depth offsets and live 3D `Thread`s follow moving anchors!
+        // Pre-compute post-motion effective ancestor + own transform ONCE per entity (zero alloc)
+        // BEFORE painter's sort, live 3D `Thread` anchor lookup, visible-dot quota budgeting, and emission!
+        let max_hops = self.entities.len().max(1);
         for &e_idx in &self.scratch_ordered {
             let ha = self.scratch_hold_a[e_idx].map(|i| holds_a[i]);
             let hb = self.scratch_hold_b[e_idx].map(|i| holds_b[i]);
@@ -686,6 +864,84 @@ impl BrushworkEngine {
                 (None, Some(b)) => (b.at_x, b.at_y, b.depth),
                 (None, None) => (0.0, 0.0, 0.0),
             };
+            let (mut eff_x, mut eff_y, mut eff_d) = (base_x, base_y, base_d);
+            let mut eff_scale = 1.0_f32;
+            let mut eff_alpha_mul = 1.0_f32;
+            let mut eff_hidden = false;
+            let mut ancestor_force_show = false;
+
+            let active_hold = hb.or(ha);
+            let mut inherits_parent_depth = active_hold.is_some_and(|h| !h.has_explicit_depth);
+            if let Some(mut pid) = active_hold.and_then(|h| h.parent_entity_idx) {
+                let active_scene_holds = if hb.is_some() { holds_b } else { holds_a };
+                let mut hops = 0usize;
+                while hops < max_hops {
+                    hops += 1;
+                    let pov = self.entity_overrides[pid];
+                    let ph_opt = active_scene_holds.iter().find(|h| h.entity_idx == pid);
+                    if pov.active {
+                        if pov.visible == Some(false) {
+                            eff_hidden = true;
+                        } else if pov.visible == Some(true) {
+                            ancestor_force_show = true;
+                        }
+                        if let Some(ph) = ph_opt {
+                            eff_x = ph.at_x + pov.offset_x + (eff_x - ph.at_x) * pov.scale_mul;
+                            eff_y = ph.at_y + pov.offset_y + (eff_y - ph.at_y) * pov.scale_mul;
+                        } else {
+                            eff_x += pov.offset_x;
+                            eff_y += pov.offset_y;
+                        }
+                        eff_scale *= pov.scale_mul;
+                        if inherits_parent_depth {
+                            eff_d += pov.depth_offset;
+                        }
+                        eff_alpha_mul *= pov.alpha_mul;
+                    }
+                    if let Some(ph) = ph_opt {
+                        if ph.has_explicit_depth {
+                            inherits_parent_depth = false;
+                        }
+                        match ph.parent_entity_idx {
+                            Some(next_pid) if next_pid != pid => pid = next_pid,
+                            _ => break,
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            let ov = self.entity_overrides[e_idx];
+            if ov.active {
+                if ov.visible == Some(false) {
+                    eff_hidden = true;
+                } else if !eff_hidden {
+                    if ov.highlight_hide && !ov.highlight_keep {
+                        eff_hidden = true;
+                    } else if ov.visible == Some(true) {
+                        eff_hidden = false;
+                    }
+                }
+                eff_alpha_mul *= ov.alpha_mul;
+                if ov.highlight_dim && !ov.highlight_keep {
+                    eff_alpha_mul *= 0.16;
+                }
+                eff_scale *= ov.scale_mul;
+                eff_x += ov.offset_x;
+                eff_y += ov.offset_y;
+                eff_d += ov.depth_offset;
+            }
+            if ancestor_force_show && !eff_hidden {
+                // When a hidden parent is previewed `visible: true`, restore children whose OWN
+                // authored visibility was not `false` (`own_alpha > 0.008`), preserving `eff_alpha_mul`.
+                if let Some(h) = active_hold {
+                    if h.alpha <= 0.008 && h.own_alpha > 0.008 {
+                        eff_alpha_mul = -(h.own_alpha * eff_alpha_mul).max(0.0);
+                    }
+                }
+            }
+
             let sw = match (ha, hb) {
                 (Some(a), Some(b)) if a.is_moving() || b.is_moving() => {
                     let (sa, sb) = (a.swayed(moment), b.swayed(moment));
@@ -694,19 +950,22 @@ impl BrushworkEngine {
                 (Some(h), None) | (None, Some(h)) if h.is_moving() => h.swayed(moment),
                 _ => [0.0; 3],
             };
-            let ov = self.entity_overrides[e_idx];
-            let lx = base_x + sw[0] + if ov.active { ov.offset_x } else { 0.0 };
-            let ly = base_y + sw[1] + if ov.active { ov.offset_y } else { 0.0 };
-            let ld = base_d + sw[2];
-            self.scratch_eff_depth[e_idx] = ld;
-            self.scratch_live_pos[e_idx] = [lx, ly, ld];
+            self.scratch_eff_delta_at[e_idx] = [eff_x - base_x, eff_y - base_y];
+            self.scratch_eff_delta_depth[e_idx] = eff_d - base_d;
+            self.scratch_eff_depth[e_idx] = eff_d + sw[2];
+            self.scratch_eff_scale_mul[e_idx] = eff_scale;
+            self.scratch_eff_alpha_mul[e_idx] = eff_alpha_mul;
+            self.scratch_eff_hidden[e_idx] = eff_hidden;
+            self.scratch_live_pos[e_idx] = [eff_x + sw[0], eff_y + sw[1], eff_d + sw[2]];
         }
 
-        // Post-motion painter's sort over active union of holds (zero allocations).
+        // Post-motion painter's sort over active union of holds (strictly zero heap allocations:
+        // total deterministic tie-breaker on `(eff_depth, order, entity_idx)` makes `sort_unstable_by`
+        // 100% deterministic AND guaranteed O(1) stack / 0 heap allocs for any entity count).
         let hold_a_ref = &self.scratch_hold_a;
         let hold_b_ref = &self.scratch_hold_b;
         let eff_depth_ref = &self.scratch_eff_depth;
-        self.scratch_ordered.sort_by(|&ea, &eb| {
+        self.scratch_ordered.sort_unstable_by(|&ea, &eb| {
             let ha = hold_a_ref[ea]
                 .map(|i| holds_a[i])
                 .or_else(|| hold_b_ref[ea].map(|i| holds_b[i]));
@@ -814,21 +1073,30 @@ impl BrushworkEngine {
                 }
                 (None, None) => 0.0,
             };
-            let ov_alpha = if self.entity_overrides[e_idx].active {
-                self.entity_overrides[e_idx].alpha_mul
-            } else {
-                1.0
-            };
-            if vis_alpha * ov_alpha <= 0.008 {
+            let ov = self.entity_overrides[e_idx];
+            if self.scratch_eff_hidden[e_idx] {
                 continue;
             }
+            let raw_alpha_mul = self.scratch_eff_alpha_mul[e_idx];
+            let effective_vis_alpha = if raw_alpha_mul < 0.0 {
+                -raw_alpha_mul
+            } else if ov.active && ov.visible == Some(true) && vis_alpha <= 0.008 {
+                hb.or(ha).map_or(1.0, |h| if h.own_alpha > 0.008 { h.own_alpha } else { 1.0 })
+            } else {
+                vis_alpha
+            };
+            let ov_alpha = if raw_alpha_mul < 0.0 { 1.0 } else { raw_alpha_mul };
+            if (effective_vis_alpha * ov_alpha).clamp(0.0, 1.0) <= 0.008 {
+                continue;
+            }
+            let ov_dots = if ov.active { ov.dots_override } else { None };
             let demand = if let (true, Some(a), Some(b)) = (paired_route, ha, hb) {
                 if self.distinct_paintings(e_idx, &a, &b) {
                     let mut sum = 0usize;
                     for (h, f) in [(a, a.form_idx), (b, b.form_idx)] {
                         if let Some(p_idx) = self.entities[e_idx].forms[f].painting_idx {
                             let c = self.paintings[p_idx].count;
-                            sum += h.dots_override.map_or(c, |cap| cap.min(c));
+                            sum += ov_dots.or(h.dots_override).map_or(c, |cap| cap.min(c));
                         }
                     }
                     sum
@@ -838,7 +1106,7 @@ impl BrushworkEngine {
                         .painting_idx
                         .map(|p| {
                             let c = self.paintings[p].count;
-                            chosen.dots_override.map_or(c, |cap| cap.min(c))
+                            ov_dots.or(chosen.dots_override).map_or(c, |cap| cap.min(c))
                         })
                         .or_else(|| self.entities[e_idx].forms[chosen.form_idx].thread.as_ref().map(|th| th.dot_count))
                         .unwrap_or(0)
@@ -851,7 +1119,7 @@ impl BrushworkEngine {
                             .painting_idx
                             .map(|p| {
                                 let c = self.paintings[p].count;
-                                h.dots_override.map_or(c, |cap| cap.min(c))
+                                ov_dots.or(h.dots_override).map_or(c, |cap| cap.min(c))
                             })
                             .or_else(|| self.entities[e_idx].forms[h.form_idx].thread.as_ref().map(|th| th.dot_count))
                     })
@@ -1042,43 +1310,27 @@ impl BrushworkEngine {
                 presence *= tr.dim(morph_arc);
             }
 
-            // Propagate ancestor `entity_overrides` (parent drag/scale/alpha) into nested children,
-            // scaling child offsets around the parent's authored position before applying own overrides.
+            // Apply precomputed ancestor + own overrides (already shared with painter sort,
+            // live thread anchors, and visible-dot quota budgeting).
             let active_hold = hb.or(ha);
-            if let Some(mut pid) = active_hold.and_then(|h| h.parent_entity_idx) {
-                let active_scene_holds = if hb.is_some() { holds_b } else { holds_a };
-                let mut hops = 0usize;
-                while hops < 8 {
-                    hops += 1;
-                    let pov = self.entity_overrides[pid];
-                    if pov.active {
-                        if let Some(ph) = active_scene_holds.iter().find(|h| h.entity_idx == pid) {
-                            at_x = ph.at_x + pov.offset_x + (at_x - ph.at_x) * pov.scale_mul;
-                            at_y = ph.at_y + pov.offset_y + (at_y - ph.at_y) * pov.scale_mul;
-                        } else {
-                            at_x += pov.offset_x;
-                            at_y += pov.offset_y;
-                        }
-                        size *= pov.scale_mul;
-                        presence = (presence * pov.alpha_mul).clamp(0.0, 1.0);
+            let ov = self.entity_overrides[e_idx];
+            if self.scratch_eff_hidden[e_idx] {
+                presence = 0.0;
+            } else {
+                let raw_alpha_mul = self.scratch_eff_alpha_mul[e_idx];
+                if raw_alpha_mul < 0.0 {
+                    presence = (-raw_alpha_mul).clamp(0.0, 1.0);
+                } else {
+                    if ov.active && ov.visible == Some(true) && presence <= 0.008 {
+                        presence = active_hold.map_or(1.0, |h| if h.own_alpha > 0.008 { h.own_alpha } else { 1.0 });
                     }
-                    match active_scene_holds
-                        .iter()
-                        .find(|h| h.entity_idx == pid)
-                        .and_then(|h| h.parent_entity_idx)
-                    {
-                        Some(next_pid) if next_pid != pid => pid = next_pid,
-                        _ => break,
-                    }
+                    presence = (presence * raw_alpha_mul).clamp(0.0, 1.0);
                 }
             }
-            let ov = self.entity_overrides[e_idx];
-            if ov.active {
-                size *= ov.scale_mul;
-                presence = (presence * ov.alpha_mul).clamp(0.0, 1.0);
-                at_x += ov.offset_x;
-                at_y += ov.offset_y;
-            }
+            at_x += self.scratch_eff_delta_at[e_idx][0];
+            at_y += self.scratch_eff_delta_at[e_idx][1];
+            size *= self.scratch_eff_scale_mul[e_idx];
+            depth += self.scratch_eff_delta_depth[e_idx];
 
             // Hold effects (`move`, `duration`, `returns: true`): the whole thing glides to and fro
             // about where it stands, mixed across a scene change like every other hold field.
@@ -1099,7 +1351,12 @@ impl BrushworkEngine {
             // and drift / sway per stroke below. One trig pass per entity per frame.
             let layer: Option<LayerFrame> = self.entities[e_idx].layer_motion.as_ref().map(|m| m.at(t));
             if let Some(frame) = &layer {
-                presence *= frame.opacity;
+                let layer_op = if ov.active && ov.visible == Some(true) && frame.opacity <= 0.008 {
+                    1.0
+                } else {
+                    frame.opacity
+                };
+                presence *= layer_op;
                 at_x += frame.offset[0];
                 at_y += frame.offset[1];
             }
@@ -1185,7 +1442,8 @@ impl BrushworkEngine {
                             self.instance_bytes.extend_from_slice(&py.to_le_bytes());
                             self.instance_bytes.extend_from_slice(&dot_r.to_le_bytes());
                             self.instance_bytes.extend_from_slice(&pos[2].to_le_bytes());
-                            self.instance_bytes.extend_from_slice(&th.color);
+                            let th_rgb = self.role_remaps.remap_rgb(th.color);
+                            self.instance_bytes.extend_from_slice(&th_rgb);
                             self.instance_bytes.push(alpha_byte);
                             self.instance_bytes.push(190);
                             self.instance_bytes.push(ang_byte);
@@ -1290,7 +1548,12 @@ impl BrushworkEngine {
             let had_prev = prev_slot.valid_len == sampled_count;
             let flight_frame = prev_slot.flight.begin(sampled_count, eff_stride, time, scene_float);
 
-            let eff_brush = match (ha, hb) {
+            let eff_brush = if ov.active {
+                ov.brush_override
+            } else {
+                None
+            }
+            .unwrap_or_else(|| match (ha, hb) {
                 (Some(a), Some(b)) if paired => {
                     (if pass == 0 { a.brush_override } else { b.brush_override })
                         .unwrap_or(form.brush_scale)
@@ -1303,8 +1566,9 @@ impl BrushworkEngine {
                 (Some(a), None) => a.brush_override.unwrap_or(form.brush_scale),
                 (None, Some(b)) => b.brush_override.unwrap_or(form.brush_scale),
                 (None, None) => form.brush_scale,
-            };
+            });
             let dot_radius_base = base_radius
+                * self.look_wide_by
                 * (0.85 + eff_brush * 1.15).clamp(0.85, 2.4)
                 * size.max(0.01).sqrt().clamp(0.65, 1.5);
 
@@ -1542,9 +1806,15 @@ impl BrushworkEngine {
                     (px + m.tail[0] * reach, py + m.tail[1] * reach)
                 });
 
+                let vary_mul = if self.look_vary > 0.0 {
+                    let u = f32::from(cloud.seed_byte[i]) / 255.0;
+                    (1.0 + self.look_vary * (u * 1.4 - 0.7)).max(0.2)
+                } else {
+                    1.0
+                };
                 let radius = match &mark {
-                    Some(m) => m.radius * stroke_px,
-                    None => dot_radius_base * cloud.size_scale[i] * swirl_width,
+                    Some(m) => m.radius * stroke_px * self.look_wide_by * vary_mul,
+                    None => dot_radius_base * cloud.size_scale[i] * swirl_width * vary_mul,
                 };
                 // A cohesive layer's strokes ribbon only while a frame's step stays within one
                 // stroke (its radius); a step that spans the gap between strokes (a wrap, a seek, a
@@ -1592,9 +1862,13 @@ impl BrushworkEngine {
                 let mut depth_sized = false;
                 if let Some(seg) = flow_seg {
                     if seg_len >= 0.35 && flow_k.is_finite() {
-                        let p_def = pack_params([0.0; 3]);
-                        rendered_radius =
-                            depth_radius(radius, depth + deep * size, p_def[4], p_def[5], p_def[6]);
+                        rendered_radius = depth_radius(
+                            radius,
+                            depth + deep * size,
+                            self.depth_params[1],
+                            self.depth_params[2],
+                            self.depth_params[3],
+                        );
                         depth_sized = true;
                         let reach = unit * size.abs();
                         if reach > 1e-6 {
@@ -1607,9 +1881,13 @@ impl BrushworkEngine {
                 // (wind included), blending from its own look (guide stroke or painted dab).
                 if in_flight && mark.is_none() {
                     if !depth_sized {
-                        let p_def = pack_params([0.0; 3]);
-                        rendered_radius =
-                            depth_radius(radius, depth + deep * size, p_def[4], p_def[5], p_def[6]);
+                        rendered_radius = depth_radius(
+                            radius,
+                            depth + deep * size,
+                            self.depth_params[1],
+                            self.depth_params[2],
+                            self.depth_params[3],
+                        );
                     }
                     let look = LocalLook {
                         dir: flow_px.filter(|_| flow_seg.is_some()),
@@ -1643,8 +1921,9 @@ impl BrushworkEngine {
                     Some(m) => m.visible,
                     None => cloud.a[i] as f32 / 255.0,
                 };
-                let alpha_byte =
-                    (ink * presence * stream_alpha * flight_ink * 255.0).round().clamp(0.0, 255.0) as u8;
+                let alpha_byte = (ink * presence * stream_alpha * flight_ink * self.look_strength * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
 
                 // Track exact same-frame entity bounding box in viewport pixels (zero alloc).
                 // An authored stroke spans both ends, and a hidden one takes no room; nor does a
@@ -1677,6 +1956,7 @@ impl BrushworkEngine {
                     dot_depth += m.depth;
                     rgb = m.rgb;
                 }
+                rgb = self.role_remaps.remap_rgb(rgb);
                 self.instance_bytes.extend_from_slice(&dot_depth.to_le_bytes());
                 self.instance_bytes.extend_from_slice(&rgb);
                 self.instance_bytes.push(alpha_byte);
@@ -1751,7 +2031,7 @@ impl BrushworkEngine {
             }
         }
 
-        self.params_f32 = pack_params_with_style(ground, self.glow, &self.paint_style_params);
+        self.params_f32 = pack_params_full(ground, self.depth_params, self.glow, &self.paint_style_params);
         self.active_scene_index = if blend >= 0.5 { idx_b } else { idx_a };
         BrushworkStepSummary {
             instance_count: self.instance_count,
@@ -1778,6 +2058,13 @@ fn depth_radius(size: f32, depth: f32, smaller: f32, dark_from: f32, dark_over: 
     (size * (1.0 - smaller * 0.22 * depth_t)).max(1.0)
 }
 
+pub(super) const DEFAULT_GLOW: f32 = 0.18;
+
+fn default_depth_params() -> [f32; 4] {
+    // darker, smaller, dark_from, dark_over
+    [0.35, 0.25, -0.25, 1.35]
+}
+
 fn default_paint_style_params(transparent: bool) -> [f32; 16] {
     [
         // [8..12] relief, bristle, paper, matte
@@ -1791,12 +2078,9 @@ fn default_paint_style_params(transparent: bool) -> [f32; 16] {
     ]
 }
 
-fn pack_params(ground: [f32; 3]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
-    pack_params_with_style(ground, 0.18, &default_paint_style_params(false))
-}
-
-fn pack_params_with_style(
+fn pack_params_full(
     ground: [f32; 3],
+    depth_params: [f32; 4],
     glow: f32,
     style16: &[f32; 16],
 ) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
@@ -1804,10 +2088,10 @@ fn pack_params_with_style(
     out[0] = ground[0];
     out[1] = ground[1];
     out[2] = ground[2];
-    out[3] = 0.35; // darker
-    out[4] = 0.25; // smaller
-    out[5] = -0.25; // dark_from
-    out[6] = 1.35; // dark_over
+    out[3] = depth_params[0]; // darker
+    out[4] = depth_params[1]; // smaller
+    out[5] = depth_params[2]; // dark_from
+    out[6] = depth_params[3]; // dark_over
     out[7] = glow; // glow
     out[8..24].copy_from_slice(style16);
     out

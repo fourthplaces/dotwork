@@ -49,17 +49,17 @@ describe('@dotwork/particle-host backplates contract', () => {
     };
 
     host.send({ kind: 'mount', width: 1280, height: 800, dpr: 2 });
-    host.send({ kind: 'setBook', book: hybridBook, sceneIndex: 0 });
+    host.send({ kind: 'setDocument', document: hybridBook, sceneIndex: 0 });
 
-    const setBookCmd = host.commands.find((c) => c.kind === 'setBook');
-    assert.ok(setBookCmd && setBookCmd.kind === 'setBook');
-    const sentBook = setBookCmd.book as BookDocument;
+    const setDocCmd = host.commands.find((c) => c.kind === 'setDocument');
+    assert.ok(setDocCmd && setDocCmd.kind === 'setDocument');
+    const sentBook = setDocCmd.document as BookDocument;
     assert.equal(sentBook.backplates?.length, 1);
     assert.equal(sentBook.backplates?.[0].role, 'sky');
     assert.equal(sentBook.backplates?.[0].pixels?.byteLength, 64);
 
     host.emit({
-      kind: 'bookLoaded',
+      kind: 'documentLoaded',
       sceneIndex: 0,
       entities: [
         {
@@ -80,10 +80,10 @@ describe('@dotwork/particle-host backplates contract', () => {
       ],
       rects: { sky: { x: 0.02, y: 0.02, width: 0.96, height: 0.96 } },
       palette: [],
-      dotCount: 14000,
+      instanceCount: 14000,
     });
-    const loaded = facts.find((f) => f.kind === 'bookLoaded');
-    assert.ok(loaded && loaded.kind === 'bookLoaded');
+    const loaded = facts.find((f) => f.kind === 'documentLoaded');
+    assert.ok(loaded && loaded.kind === 'documentLoaded');
     assert.equal((loaded.entities[0] as { renderMode?: string }).renderMode, 'plane');
     host.dispose();
   });

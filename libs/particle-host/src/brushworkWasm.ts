@@ -1,6 +1,6 @@
 // Dedicated Brushwork WASM entry (`@dotwork/particle-host/brushwork-wasm`):
-// Loads `wasm/pkg-brushwork/brushwork_wasm.js` (`WasmBrushworkEngine` ONLY over pure
-// `dotwork-runtime`). Kept strictly separate from lean `@dotwork/render-host/player-wasm` (< 1 MB).
+// Loads `wasm/pkg-brushwork/brushwork_wasm.js` (`WasmBrushworkEngine` over pure
+// `dotwork-brushwork`). Kept strictly separate from lean `@dotwork/render-host/player-wasm` (< 1 MB).
 
 import initBrushworkWasm, {
   initSync,
@@ -8,6 +8,9 @@ import initBrushworkWasm, {
 } from '../wasm/pkg-brushwork/brushwork_wasm.js';
 
 export { WasmBrushworkEngine };
+
+/** Canonical URL to the bundled `pkg-brushwork` `.wasm` binary (safe for Node `readFileSync` and browser preloads). */
+export const BRUSHWORK_WASM_URL = new URL('../wasm/pkg-brushwork/brushwork_wasm_bg.wasm', import.meta.url);
 
 export interface BrushworkEntityBound {
   id: string;
@@ -45,6 +48,11 @@ export function loadBrushworkWasm(moduleOrUrl?: Parameters<typeof initBrushworkW
       });
   }
   return initPromise;
+}
+
+/** Returns true once `pkg-brushwork` WASM has been initialized in this runtime context. */
+export function isBrushworkWasmReady(): boolean {
+  return initialized;
 }
 
 /** Synchronously initializes `pkg-brushwork` WASM from preloaded bytes (e.g. Node tests / inline embeds). */
@@ -103,6 +111,110 @@ export function viewBrushworkInstances(engine: WasmBrushworkEngine, instanceCoun
   if (byteLen === 0) return new Uint8Array(0);
   const mem = WasmBrushworkEngine.memory() as WebAssembly.Memory;
   return new Uint8Array(mem.buffer, engine.instancePtr(), byteLen);
+}
+
+export interface BrushworkNativeGap {
+  kind:
+    | 'uncoveredBackplate'
+    | 'unsupportedShape'
+    | 'unsupportedEntity'
+    | 'missingPainting'
+    | 'unsupportedFlowOp'
+    | 'unsupportedFormFeature'
+    | 'unsupportedSceneFeature'
+    | 'unsupportedHoldFeature'
+    | 'unsupportedLookPreset'
+    | 'unsupportedLookFeature';
+  id?: string;
+  scene?: string;
+  hold?: string;
+  entity?: string;
+  form?: string;
+  shape?: string;
+  painting?: string;
+  op?: string;
+  reason?: string;
+  jsSupported?: boolean;
+  preset?: string;
+  feature?: string;
+  detail?: string;
+}
+
+/**
+ * Queries the single-source Rust `dotwork_brushwork::native_gaps` check directly via WASM so
+ * Studio and Web players share the exact same gap report (including real `.dwpt` content and
+ * part tables) as `dotwork-compiler` export.
+ */
+export function nativeBrushworkGaps(
+  book: string | Record<string, unknown>,
+  assets?: ReadonlyMap<string, Uint8Array> | Record<string, Uint8Array>,
+): BrushworkNativeGap[] {
+  const bookJson = typeof book === 'string' ? book : JSON.stringify(book);
+  const entries = assets
+    ? assets instanceof Map
+      ? Array.from(assets.entries())
+      : Object.entries(assets)
+    : [];
+  if (entries.length === 0) {
+    return JSON.parse(WasmBrushworkEngine.nativeGapsJson(bookJson)) as BrushworkNativeGap[];
+  }
+  const keys: string[] = [];
+  const offsets = new Uint32Array(entries.length);
+  const lengths = new Uint32Array(entries.length);
+  let total = 0;
+  for (let i = 0; i < entries.length; i++) {
+    keys.push(entries[i]![0]);
+    offsets[i] = total;
+    lengths[i] = entries[i]![1].byteLength;
+    total += entries[i]![1].byteLength;
+  }
+  const packed = new Uint8Array(total);
+  for (let i = 0; i < entries.length; i++) {
+    packed.set(entries[i]![1], offsets[i]!);
+  }
+  return JSON.parse(
+    WasmBrushworkEngine.nativeGapsWithAssetsJson(bookJson, keys, packed, offsets, lengths),
+  ) as BrushworkNativeGap[];
+}
+
+export interface BrushworkEntityPreviewPatch {
+  offsetX?: number | null;
+  offsetY?: number | null;
+  scaleMul?: number | null;
+  alphaMul?: number | null;
+  rotationRad?: number | null;
+  depthOffset?: number | null;
+  visible?: boolean | null;
+  highlightKeep?: boolean | null;
+  highlightHide?: boolean | null;
+  highlightDim?: boolean | null;
+  brush?: number | null;
+  dots?: number | null;
+}
+
+export interface BrushworkPreviewPatch {
+  replace?: boolean;
+  look?: Record<string, unknown> | null;
+  roles?: Record<string, string | null> | null;
+  entities?: Record<string, BrushworkEntityPreviewPatch | null> | null;
+}
+
+/**
+ * Transactionally applies a live Studio preview patch (entity placement/visibility/brush/dots +
+ * concrete native look knobs) onto an existing `WasmBrushworkEngine` without rebuilding it.
+ */
+export function applyBrushworkPreviewPatch(
+  engine: WasmBrushworkEngine,
+  patch: BrushworkPreviewPatch,
+): void {
+  engine.applyPreviewPatchJson(JSON.stringify(patch));
+}
+
+/**
+ * Atomically clears all live Studio preview overrides on `engine`, restoring exact authored `.pc` state.
+ */
+export function clearBrushworkPreviewPatch(engine: WasmBrushworkEngine): void {
+  engine.clearPreviewPatch();
 }
 
 /**

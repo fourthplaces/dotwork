@@ -920,15 +920,14 @@ export interface RenderEnginePlugin {
   createHost: (ctx: RenderEngineHostContext) => StageHost;
   /**
    * Optional pure payload descriptor invoked by hosts after compiling a `.pc` file for this engine.
-   * Lets an engine expose its own document payload, suggested look preset, and edit route without
-   * hardcoding engine-specific payload parsing inside Studio.
+   * Lets an engine expose its own document payload and edit route without hardcoding
+   * engine-specific payload parsing inside Studio.
    */
   describeCompiledPayload?: (
     payload: unknown,
     pcPath: string,
   ) => {
     document?: unknown;
-    suggestedLook?: string;
     routePath?: string | null;
   } | null;
   /** Optional bounded, lease-based component thumbnail / focused-hover preview provider. */

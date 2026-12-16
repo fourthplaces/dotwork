@@ -3,7 +3,6 @@ import type {
   ComponentPreviewProvider,
   DropSource,
 } from '@dotwork/stage-protocol';
-import { GlobalKeyListener } from '../../primitives/AnchoredPopover.tsx';
 import {
   KitBadge,
   KitDivider,
@@ -88,8 +87,8 @@ export interface QuickFindModalProps {
   defaultTargetId?: string;
   /** Optional initial query pre-populated when opening Spotlight (e.g. `"AI Standards"` for `⌘,`). */
   initialQuery?: string;
-  /** Optional global `⌘/` & `⌘K` toggle handler owned by the audited key listener boundary. */
-  onToggleOpen?: () => void;
+  /** Explicit theme polarity passed from workspace state (avoids scraping `document.documentElement`). */
+  isLightTheme?: boolean;
   onClose: () => void;
   /** Click or Enter: ALWAYS goes directly to source (Component def, File, Folder, Token def). */
   onGoToSource: (item: QuickFindItem) => void;
@@ -243,7 +242,10 @@ function relativeLuminance(r: number, g: number, b: number): number {
   return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
 }
 
-function computeSwatchContrast(value?: string): {
+function computeSwatchContrast(
+  value?: string,
+  isLightTheme = false,
+): {
   fg: string;
   fgMuted: string;
   badgeBg: string;
@@ -251,9 +253,6 @@ function computeSwatchContrast(value?: string): {
   alphaPct: number;
   contrastLabel: string;
 } {
-  const isLightTheme =
-    typeof document !== 'undefined' &&
-    (document.documentElement.getAttribute('data-pc-variant') ?? '').includes('light');
   const backdrop = isLightTheme ? { r: 244, g: 246, b: 249 } : { r: 20, g: 23, b: 28 };
   const parsed = parseCssColorToRgba(value);
   if (!parsed) {
@@ -410,8 +409,9 @@ function ComponentLivePreview(props: {
   previewProvider?: ComponentPreviewProvider | null;
   previewRevision?: number;
   defaultTargetId: string;
+  isLightTheme?: boolean;
 }) {
-  const { item, previewProvider, previewRevision, defaultTargetId } = props;
+  const { item, previewProvider, previewRevision, defaultTargetId, isLightTheme } = props;
   return (
     <SpotlightPreviewStage>
       <ComponentLivePreviewImage
@@ -424,6 +424,7 @@ function ComponentLivePreview(props: {
         width={340}
         height={196}
         debounceMs={60}
+        isLightTheme={isLightTheme}
         fallback={
           <div
             style={{
@@ -457,7 +458,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
     previewRevision,
     defaultTargetId = 'html',
     initialQuery = '',
-    onToggleOpen,
+    isLightTheme = false,
     onClose,
     onGoToSource,
     onUseItem,
@@ -585,47 +586,30 @@ export function QuickFindModal(props: QuickFindModalProps) {
     [onUseItem, resetAndClose],
   );
 
-  const handleGlobalKey = useCallback(
-    (e: KeyboardEvent) => {
+  const handleModalKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const k = e.key.toLowerCase();
         if (k === ',' && !e.shiftKey && onOpenSettingsShortcut) {
           e.preventDefault();
           e.stopPropagation();
-          if (open && query.trim().toLowerCase() === 'ai standards') {
+          if (query.trim().toLowerCase() === 'ai standards') {
             resetAndClose();
           } else {
             setQuery('AI Standards');
             setAiMode(false);
             setActiveIndex(0);
             setDragging(false);
-            if (!open) onOpenSettingsShortcut();
           }
           return;
         }
         if (k === '/' || k === 'k') {
-          const active = document.activeElement as HTMLElement | null;
-          const inEditable =
-            Boolean(active) &&
-            (active!.tagName === 'INPUT' ||
-              active!.tagName === 'TEXTAREA' ||
-              active!.isContentEditable);
-          if (inEditable && !open && k === 'k') return;
           e.preventDefault();
           e.stopPropagation();
-          if (open) {
-            resetAndClose();
-          } else {
-            setQuery('');
-            setAiMode(false);
-            setActiveIndex(0);
-            setDragging(false);
-            onToggleOpen?.();
-          }
+          resetAndClose();
           return;
         }
       }
-      if (!open) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -683,30 +667,24 @@ export function QuickFindModal(props: QuickFindModalProps) {
       onAskAi,
       onGoToSource,
       onOpenSettingsShortcut,
-      onToggleOpen,
       onUseItem,
-      open,
       query,
       resetAndClose,
     ],
   );
 
-  if (!open) {
-    return <GlobalKeyListener onKeyDown={handleGlobalKey} />;
-  }
+  if (!open) return null;
 
   let runningIdx = 0;
 
   return (
-    <>
-      <GlobalKeyListener onKeyDown={handleGlobalKey} />
-      <SpotlightBackdrop
-        dragging={dragging}
-        root={{
-          'data-testid': 'quick-find-backdrop',
-          onClick: resetAndClose,
-        }}
-      >
+    <SpotlightBackdrop
+      dragging={dragging}
+      root={{
+        'data-testid': 'quick-find-backdrop',
+        onClick: resetAndClose,
+      }}
+    >
       <SpotlightModal
         aiMode={aiMode}
         root={{
@@ -714,6 +692,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
           'aria-modal': true,
           'aria-label': 'Quick Find',
           'data-testid': 'quick-find-modal',
+          onKeyDown: handleModalKeyDown,
           onClick: (e) => e.stopPropagation(),
         }}
       >
@@ -891,6 +870,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
                     previewProvider={previewProvider}
                     previewRevision={previewRevision}
                     defaultTargetId={defaultTargetId}
+                    isLightTheme={isLightTheme}
                   />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -1129,7 +1109,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
               <>
                 {isCssColor(activeItem.tokenValue) ? (
                   (() => {
-                    const swatch = computeSwatchContrast(activeItem.tokenValue);
+                    const swatch = computeSwatchContrast(activeItem.tokenValue, isLightTheme);
                     return (
                       <div
                         data-testid="quick-find-color-swatch"
@@ -1307,6 +1287,5 @@ export function QuickFindModal(props: QuickFindModalProps) {
         </SpotlightFooter>
       </SpotlightModal>
     </SpotlightBackdrop>
-    </>
   );
 }
