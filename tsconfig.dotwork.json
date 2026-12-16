@@ -8,6 +8,8 @@
       "@dotwork/bundler-core": ["./libs/bundler-core/src/index.ts"],
       "@dotwork/vite": ["./libs/vite/src/index.ts"],
       "@dotwork/live-bar": ["./libs/live-bar/src/index.ts"],
+      "@dotwork/studio/machine-runtime": ["./libs/studio/src/machines/runtime.ts"],
+      "@dotwork/studio/machine-react": ["./libs/studio/src/machines/react.ts"],
       "@fourthplaces/a2ui": ["./libs/a2ui/src/index.ts"],
       "@fourthplaces/a2ui/protocol": ["./libs/a2ui/src/protocol.ts"],
       "@fourthplaces/a2ui/store": ["./libs/a2ui/src/store.ts"],

@@ -56,28 +56,14 @@ import { sessionEngine } from '../domains/session/engine.ts';
 import { channelEngine } from '../domains/session/channelEngine.ts';
 import { workspaceEngine } from '../domains/workspace/engine.ts';
 import { hostBridgeEngine } from '../session/hostBridgeEngine.ts';
+import type { EditCommitController } from './editCommitController.ts';
 import type { EmbeddedEngineDeps, StudioSelectionContext } from './studioTypes.ts';
 
 export type StudioMachine = ReturnType<
   typeof createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>
 >;
 
-export interface PcScrubQueue {
-  inFlight: boolean;
-  inFlightPromise?: Promise<void> | null;
-  generation?: number;
-  timer: ReturnType<typeof setTimeout> | null;
-  flush: (() => Promise<void> | void) | null;
-  pending: Map<
-    string,
-    {
-      targetId: string | null;
-      controlId: string;
-      value: InspectorControlValue;
-      seq?: number;
-    }
-  >;
-}
+export type { EditCommitController };
 
 export interface CreateStudioMachineOptions {
   project: StudioProject;
@@ -124,7 +110,7 @@ export interface CreateStudioMachineOptions {
     handlePcLayerMutateRef: MutableRefObject<
       ((op: PcMutationOp | PcMutationOp[], label?: string) => void) | null
     >;
-    pcScrubQueueRef: MutableRefObject<PcScrubQueue>;
+    editCommitRef: MutableRefObject<EditCommitController>;
     draggingControlsRef: MutableRefObject<Set<string>>;
     editSessionRef: MutableRefObject<EditSessionState>;
     holdTransformCommitterRef: MutableRefObject<
@@ -186,6 +172,17 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       ...initialState.session,
       activePcPath: project.pcPath ?? null,
     },
+  };
+
+  const cancelActiveEditsForHistory = async () => {
+    if (refs.editSessionRef.current.active) {
+      refs.editSessionRef.current = transitionEditSessionCore(refs.editSessionRef.current, {
+        type: 'cancel',
+      }).state;
+    }
+    await refs.editCommitRef.current.cancelPendingAndAwaitIdle();
+    refs.holdTransformCommitterRef.current?.cancelAll();
+    refs.hostRef.current?.authoring?.clearPreviewControl?.();
   };
 
   const createdMachine = createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>({
@@ -361,8 +358,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       onExportBundle: async (bundleJson, filename) => {
         // Flush and await any active in-flight placement or PC scrub commits before exporting.
-        await refs.pcScrubQueueRef.current.flush?.();
-        await refs.pcScrubQueueRef.current.inFlightPromise?.catch(() => {});
+        await refs.editCommitRef.current.drainForExport();
         refs.holdTransformCommitterRef.current?.flush();
         await refs.holdTransformCommitterRef.current?.whenIdle();
         if (sessionClient) {
@@ -379,21 +375,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       sessionUndo: async () => {
         if (!sessionClient) return;
-        const queue = refs.pcScrubQueueRef.current;
-        queue.generation = (queue.generation ?? 0) + 1;
-        if (queue.timer) {
-          clearTimeout(queue.timer);
-          queue.timer = null;
-        }
-        queue.pending.clear();
-        if (refs.editSessionRef.current.active) {
-          refs.editSessionRef.current = transitionEditSessionCore(refs.editSessionRef.current, {
-            type: 'cancel',
-          }).state;
-        }
-        await queue.inFlightPromise?.catch(() => {});
-        refs.holdTransformCommitterRef.current?.cancelAll();
-        refs.hostRef.current?.authoring?.clearPreviewControl?.();
+        await cancelActiveEditsForHistory();
         const res = await sessionClient.undo();
         refs.syncSnapshotRef.current?.(res.snapshot);
         void refs.reloadRoutedBookRef.current();
@@ -403,21 +385,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       sessionRedo: async () => {
         if (!sessionClient) return;
-        const queue = refs.pcScrubQueueRef.current;
-        queue.generation = (queue.generation ?? 0) + 1;
-        if (queue.timer) {
-          clearTimeout(queue.timer);
-          queue.timer = null;
-        }
-        queue.pending.clear();
-        if (refs.editSessionRef.current.active) {
-          refs.editSessionRef.current = transitionEditSessionCore(refs.editSessionRef.current, {
-            type: 'cancel',
-          }).state;
-        }
-        await queue.inFlightPromise?.catch(() => {});
-        refs.holdTransformCommitterRef.current?.cancelAll();
-        refs.hostRef.current?.authoring?.clearPreviewControl?.();
+        await cancelActiveEditsForHistory();
         const res = await sessionClient.redo();
         refs.syncSnapshotRef.current?.(res.snapshot);
         void refs.reloadRoutedBookRef.current();
@@ -427,21 +395,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       sessionRestoreHistory: async (cursor) => {
         if (!sessionClient) return;
-        const queue = refs.pcScrubQueueRef.current;
-        queue.generation = (queue.generation ?? 0) + 1;
-        if (queue.timer) {
-          clearTimeout(queue.timer);
-          queue.timer = null;
-        }
-        queue.pending.clear();
-        if (refs.editSessionRef.current.active) {
-          refs.editSessionRef.current = transitionEditSessionCore(refs.editSessionRef.current, {
-            type: 'cancel',
-          }).state;
-        }
-        await queue.inFlightPromise?.catch(() => {});
-        refs.holdTransformCommitterRef.current?.cancelAll();
-        refs.hostRef.current?.authoring?.clearPreviewControl?.();
+        await cancelActiveEditsForHistory();
         const res = await sessionClient.restoreHistory({ cursor });
         refs.syncSnapshotRef.current?.(res.snapshot);
         void refs.reloadRoutedBookRef.current();
@@ -561,77 +515,44 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           }
         };
 
-        // Two-lane persistence: live preview runs synchronously at 0ms in stageEngine, while
-        // AST writes are trailing-debounced during active drags (140ms) and single-flight
-        // coalesced so pointer release always commits cleanly with zero slider jumps.
-        const queue = refs.pcScrubQueueRef.current;
-        const pendingKey = `${targetId ?? ''}::${controlId}`;
-        const drainQueue = async () => {
-          if (queue.inFlight) return;
-          const runGen = queue.generation ?? 0;
-          queue.inFlight = true;
-          const run = (async () => {
-            try {
-              while (queue.pending.size > 0) {
-                if ((queue.generation ?? 0) !== runGen) {
-                  queue.pending.clear();
-                  break;
-                }
-                const batch = Array.from(queue.pending.values());
-                queue.pending.clear();
-                for (const next of batch) {
-                  if ((queue.generation ?? 0) !== runGen) break;
-                  try {
-                    await executePcControlChange(
-                      next.targetId,
-                      next.controlId,
-                      next.value,
-                      next.seq,
-                    );
-                  } catch (err) {
-                    // Revert transient live preview and surface write failure so Inspector never
-                    // stays pinned to an unpersisted value.
-                    const overrideKey = `${next.targetId ?? ''}|${next.controlId}`;
-                    refs.hostRef.current?.authoring?.clearPreviewControl?.(
-                      next.controlId,
-                      next.targetId,
-                    );
-                    if (typeof next.seq === 'number') {
-                      refs.machineRef.current?.dispatch({
-                        type: 'stage/liveControlCommitted',
-                        key: overrideKey,
-                        seq: next.seq,
-                      });
-                    }
-                    const detail = err instanceof Error ? err.message : String(err);
-                    refs.machineRef.current?.dispatch({
-                      type: 'store/noticeShown',
-                      kind: 'error',
-                      text: `Could not save ${next.controlId}: ${detail}`,
-                    });
-                  }
-                }
-              }
-            } finally {
-              queue.inFlight = false;
-              queue.inFlightPromise = null;
+        // Two-lane persistence driven by `editCommit.machine`: live preview runs synchronously
+        // at 0ms in stageEngine, while AST writes are buffered (live-CSS scrub), trailing-debounced
+        // (140ms state-scoped timer), or immediately committed with single-flight launch-fenced coalescing.
+        const controller = refs.editCommitRef.current;
+        controller.setExecutor(async (next) => {
+          try {
+            const mutableVal: InspectorControlValue = Array.isArray(next.value)
+              ? [next.value[0], next.value[1]]
+              : (next.value as InspectorControlValue);
+            await executePcControlChange(
+              next.targetId,
+              next.controlId,
+              mutableVal,
+              next.clientSeq ?? undefined,
+            );
+          } catch (err) {
+            const overrideKey = `${next.targetId ?? ''}|${next.controlId}`;
+            refs.hostRef.current?.authoring?.clearPreviewControl?.(
+              next.controlId,
+              next.targetId,
+            );
+            if (typeof next.clientSeq === 'number') {
+              refs.machineRef.current?.dispatch({
+                type: 'stage/liveControlCommitted',
+                key: overrideKey,
+                seq: next.clientSeq,
+              });
             }
-          })();
-          queue.inFlightPromise = run;
-          await run;
-        };
-        queue.flush = async () => {
-          if (queue.timer) {
-            clearTimeout(queue.timer);
-            queue.timer = null;
+            const detail = err instanceof Error ? err.message : String(err);
+            refs.machineRef.current?.dispatch({
+              type: 'store/noticeShown',
+              kind: 'error',
+              text: `Could not save ${next.controlId}: ${detail}`,
+            });
           }
-          if (queue.pending.size > 0 && !queue.inFlight) {
-            await drainQueue();
-          } else if (queue.inFlightPromise) {
-            await queue.inFlightPromise;
-          }
-        };
+        });
 
+        const pendingKey = `${targetId ?? ''}::${controlId}`;
         if (coalesceKey && refs.draggingControlsRef.current.has(controlId)) {
           const activeEdit = refs.editSessionRef.current.active;
           const docGen = refs.machineRef.current?.getState()?.session.pcTree?.revision ?? 0;
@@ -644,33 +565,30 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
             });
             refs.editSessionRef.current = prevRes.state;
           }
-          queue.pending.set(pendingKey, { targetId, controlId, value, seq });
           const liveTarget = refs.machineRef.current?.getState()?.stage.pcInterface?.target;
           const hasLiveCssScrub =
             Boolean(refs.hostRef.current?.authoring?.previewControl) &&
             (Boolean(findStyleSchemaForControl(controlId, liveTarget)) ||
               controlId.startsWith('pc.arg:') ||
               controlId.startsWith('pc.prop:'));
-          if (hasLiveCssScrub) {
-            if (queue.timer) {
-              clearTimeout(queue.timer);
-              queue.timer = null;
-            }
-            return;
-          }
-          if (queue.timer) clearTimeout(queue.timer);
-          queue.timer = setTimeout(() => {
-            queue.timer = null;
-            void drainQueue();
-          }, 140);
+          await controller.enqueue({
+            key: pendingKey,
+            targetId,
+            controlId,
+            value,
+            seq,
+            mode: hasLiveCssScrub ? 'buffer' : 'debounce',
+          });
           return;
         }
-        if (queue.timer) {
-          clearTimeout(queue.timer);
-          queue.timer = null;
-        }
-        queue.pending.set(pendingKey, { targetId, controlId, value, seq });
-        await drainQueue();
+        await controller.enqueue({
+          key: pendingKey,
+          targetId,
+          controlId,
+          value,
+          seq,
+          mode: 'immediate',
+        });
       },
       onPcControlReset: async (targetId, controlId) => {
         if (!sessionClient) return;

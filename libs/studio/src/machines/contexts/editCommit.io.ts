@@ -1,7 +1,15 @@
-import { defineEditCommitIo, type EditCommitPorts } from './editCommit.gen.ts';
+import {
+  defineEditCommitIo,
+  type EditCommitPorts,
+  type PendingCommitItem,
+} from './editCommit.gen.ts';
 
 export interface EditCommitPort {
-  flushBatch(generation: number, signal: AbortSignal): Promise<number>;
+  flushBatch(
+    batch: readonly PendingCommitItem[],
+    generation: number,
+    signal: AbortSignal,
+  ): Promise<number>;
 }
 
 export interface EditCommitIoPorts extends EditCommitPorts {
@@ -12,7 +20,7 @@ export const editCommitIo = defineEditCommitIo<EditCommitIoPorts>({
   effects: {
     async commit(_input, { commitPort, signal, data, ok, fail }) {
       try {
-        const committed = await commitPort.flushBatch(data.generation, signal);
+        const committed = await commitPort.flushBatch(data.activeBatch, data.generation, signal);
         return ok(committed);
       } catch (err) {
         return fail(err instanceof Error ? err.message : String(err));

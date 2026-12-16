@@ -1,7 +1,7 @@
 import { createDesktopContext, type DesktopContextHandle } from '../machines/contexts/desktop.gen.ts';
 import { desktopIo, type DesktopHostPort } from '../machines/contexts/desktop.io.ts';
 import { desktopPure } from '../machines/contexts/desktop.pure.ts';
-import { createMachineGroup, type ClockPort, type MachineGroup } from '../machines/runtime.ts';
+import { createMachineGroup, type ClockPort, type MachineGroup } from '@dotwork/studio/machine-runtime';
 import type { DesktopEvent } from './events.ts';
 import type { DesktopState } from './state.ts';
 

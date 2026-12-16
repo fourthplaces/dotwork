@@ -4,10 +4,18 @@ context editCommit (layer: core, reaches: [commitPort]) {
     targetId: string?
     controlId: string
     value: InspectorControlValue
+    clientSeq: u64?
     seq: u64
   }
 
-  in enqueued(key: string, targetId: string?, controlId: string, value: InspectorControlValue)
+  in enqueued(
+    key: string,
+    targetId: string?,
+    controlId: string,
+    value: InspectorControlValue,
+    clientSeq: u64?,
+    mode: "buffer" | "debounce" | "immediate"
+  )
   in flushRequested
   in undoDrainRequested
   in exportDrainRequested
@@ -20,6 +28,7 @@ context editCommit (layer: core, reaches: [commitPort]) {
     data {
       pending: Map<string, PendingCommitItem> = {}
       pendingKeys: string[] = []
+      activeBatch: PendingCommitItem[] = []
       pendingDrain: "none" | "undo" | "export" = "none"
       generation: u64 = 0
       nextSeq: u64 = 0
@@ -41,16 +50,24 @@ context editCommit (layer: core, reaches: [commitPort]) {
           on_enter emit pub drainedForExport
         }
 
-        on enqueued -> debouncing
+        on enqueued -> buffering | debouncing | committing
         on flushRequested
         on undoDrainRequested
         on exportDrainRequested
         on resetRequested
       }
 
+      buffering {
+        on enqueued -> buffering | debouncing | committing
+        on flushRequested -> committing
+        on undoDrainRequested -> committing.drainingForUndo
+        on exportDrainRequested -> committing.drainingForExport
+        on resetRequested -> idle.ready
+      }
+
       debouncing {
-        after 48ms -> committing
-        on enqueued -> debouncing
+        after 140ms -> committing
+        on enqueued -> buffering | debouncing | committing
         on flushRequested -> committing
         on undoDrainRequested -> committing.drainingForUndo
         on exportDrainRequested -> committing.drainingForExport

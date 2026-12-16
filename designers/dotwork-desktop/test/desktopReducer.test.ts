@@ -13,7 +13,7 @@ import { DesktopSpec } from '../src/machines/contexts/desktop.gen.ts';
 import { desktopPure } from '../src/machines/contexts/desktop.pure.ts';
 import { ProjectDrawerSpec } from '../src/machines/contexts/projectDrawer.gen.ts';
 import { projectDrawerPure } from '../src/machines/contexts/projectDrawer.pure.ts';
-import { autoVerifyContext, createFakeClock } from '../src/machines/runtime.ts';
+import { autoVerifyContext, createFakeClock } from '@dotwork/studio/machine-runtime';
 
 function makeMachine(clock = createFakeClock(1000)) {
   return createDesktopMachine({ clock, enforceProperties: true });

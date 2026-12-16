@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { renderHtmlComponentPreviewSvg, type HtmlCssOutput } from '@dotwork/html-host';
 import type { CompiledMountArtifact, RendererCommand, StageHost } from '@dotwork/stage-protocol';
 import {
   buildDraftPickForState,
-  computeStepDelayMs,
   deriveBeatMagnitudes,
   resolveRefLineage,
   resolveTapeScriptHashesAt,
@@ -17,6 +16,12 @@ import type {
   PatchTapeWindow,
   PreparedImpactGalleryCard,
 } from '../domains/history/types.ts';
+import {
+  createHistoryReelContext,
+  type HistoryReelContextHandle,
+} from '../machines/contexts/historyReel.gen.ts';
+import { historyReelIo, type HistoryReelPort } from '../machines/contexts/historyReel.io.ts';
+import { historyReelPure } from '../machines/contexts/historyReel.pure.ts';
 import type { DotworkSessionClient } from './client.ts';
 import type { StudioSessionSnapshot } from './types.ts';
 
@@ -80,30 +85,6 @@ export interface UseHistoryReelResult {
 
 const DEFAULT_STRATEGY: GraftStrategy = { kind: 'detach', preserveHeadProps: true };
 
-const INITIAL_STATE: HistoryReelState = {
-  active: false,
-  loading: false,
-  canvasPath: null,
-  beats: [],
-  refs: {},
-  activeRef: 'main',
-  liveBeatId: null,
-  timelineBeatIds: [],
-  tape: null,
-  playheadIndex: 0,
-  playing: false,
-  playbackSpeed: 1,
-  blinkCommitted: false,
-  elementScope: null,
-  changedVirtIds: [],
-  liveUpdatesBehind: 0,
-  prepareStrategy: DEFAULT_STRATEGY,
-  prepared: null,
-  preparing: false,
-  applying: false,
-  error: null,
-};
-
 function currentDocVariants(): string[] {
   if (typeof document === 'undefined') return [];
   const raw = document.documentElement.getAttribute('data-pc-variant') ?? '';
@@ -136,24 +117,402 @@ export function useHistoryReel(deps: {
     label: string;
   }) => void;
 }): UseHistoryReelResult {
-  const onElementScopeActivatedRef = useRef(deps.onElementScopeActivated);
-  onElementScopeActivatedRef.current = deps.onElementScopeActivated;
-  const [state, setState] = useState<HistoryReelState>(INITIAL_STATE);
+  const depsRef = useRef(deps);
+  depsRef.current = deps;
+
   const [activeTakes, setActiveTakes] = useState<ActiveHistoryTakeSummary[]>([]);
-  const stateRef = useRef<HistoryReelState>(INITIAL_STATE);
-  stateRef.current = state;
+  const previewGenRef = useRef<number>(0);
+  const renderedTapeIndexRef = useRef<number | null>(null);
+  const lastRenderedPlayheadRef = useRef<{ active: boolean; index: number; beatId: string | null }>({
+    active: false,
+    index: -1,
+    beatId: null,
+  });
+  const beatPayloadCacheRef = useRef<
+    Map<string, { payload: unknown; mountedArtifacts?: Record<string, CompiledMountArtifact> }>
+  >(new Map());
+
+  const sendToHost = useCallback((commands: readonly RendererCommand[]) => {
+    const host = depsRef.current.getHost();
+    if (!host) return;
+    for (const cmd of commands) host.send(cmd);
+  }, []);
+
+  const hydrateLiveCommitted = useCallback(async (canvasPath: string | null) => {
+    const client = depsRef.current.sessionClient;
+    const host = depsRef.current.getHost();
+    if (!client || !host || !canvasPath) return;
+    try {
+      const compiled = await client.compilePcFile(canvasPath);
+      if (compiled && depsRef.current.getHost() === host) {
+        host.send({ kind: 'applyPayload', payload: compiled.payload });
+      }
+    } catch {
+      // Non-fatal: host keeps last payload if compile fails
+    }
+  }, []);
+
+  const applyUniversalBeatPayload = useCallback(
+    async (
+      beatId: string,
+      canvasPath: string | null,
+      gen: number,
+      onError: (msg: string) => void,
+    ) => {
+      const client = depsRef.current.sessionClient;
+      const host = depsRef.current.getHost();
+      if (!client || !host) return;
+      const cacheKey = `${beatId}::${canvasPath ?? ''}`;
+      const cached = beatPayloadCacheRef.current.get(cacheKey);
+      if (cached) {
+        if (cached.mountedArtifacts && Object.keys(cached.mountedArtifacts).length > 0) {
+          host.send({ kind: 'updateMountedArtifacts', artifacts: cached.mountedArtifacts });
+        }
+        host.send({ kind: 'applyPayload', payload: cached.payload });
+        return;
+      }
+      try {
+        const compiled = await client.compileHistoryBeat(beatId, canvasPath);
+        if (previewGenRef.current !== gen || depsRef.current.getHost() !== host) return;
+        const taggedPayload =
+          compiled.payload &&
+          typeof compiled.payload === 'object' &&
+          !Array.isArray(compiled.payload)
+            ? { ...(compiled.payload as Record<string, unknown>), historyBeatId: beatId }
+            : compiled.payload;
+        beatPayloadCacheRef.current.set(cacheKey, {
+          payload: taggedPayload,
+          mountedArtifacts: compiled.mountedArtifacts,
+        });
+        if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+          host.send({ kind: 'updateMountedArtifacts', artifacts: compiled.mountedArtifacts });
+        }
+        host.send({ kind: 'applyPayload', payload: taggedPayload });
+      } catch (err) {
+        if (previewGenRef.current !== gen) return;
+        onError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [],
+  );
+
+  const applyElementPreviewAt = useCallback(
+    async (
+      beatId: string,
+      scope: { file: string; elementId: string; rectKey?: string },
+      canvasPath: string | null,
+      liveBeatId: string | null,
+      gen: number,
+      onError: (msg: string) => void,
+    ) => {
+      const client = depsRef.current.sessionClient;
+      if (!client) return;
+      try {
+        const preview = await client.getHistoryElementPreview(
+          beatId,
+          scope.file,
+          scope.elementId,
+          canvasPath ?? undefined,
+        );
+        if (previewGenRef.current !== gen) return;
+        const host = depsRef.current.getHost();
+        if (preview.mode === 'nativeCrop') {
+          host?.send({
+            kind: 'applyPayload',
+            payload: {
+              historyElementCrop: {
+                baseBeatId: preview.baseBeatId ?? liveBeatId ?? beatId,
+                pastBeatId: beatId,
+                elementId: scope.elementId,
+                file: scope.file,
+                rectKey: scope.rectKey,
+              },
+            },
+          });
+        } else {
+          if (preview.mountedArtifacts && Object.keys(preview.mountedArtifacts).length > 0) {
+            host?.send({ kind: 'updateMountedArtifacts', artifacts: preview.mountedArtifacts });
+          }
+          host?.send({ kind: 'applyPayload', payload: preview.output });
+        }
+        renderedTapeIndexRef.current = null;
+      } catch (err) {
+        if (previewGenRef.current !== gen) return;
+        onError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [],
+  );
+
+  const ctxRef = useRef<HistoryReelContextHandle | null>(null);
+  const makeContext = (): HistoryReelContextHandle => {
+    const historyPort: HistoryReelPort = {
+      async loadReel(opts, signal) {
+        const client = depsRef.current.sessionClient;
+        if (!client) {
+          throw new Error('History Mode requires an active Studio session.');
+        }
+        const dag = await client.getHistoryBeats();
+        if (signal.aborted) throw new Error('aborted');
+        const resolvedRef = dag.refs[opts.activeRef] ? opts.activeRef : 'main';
+        const tipId = dag.refs[resolvedRef] ?? dag.liveBeatId;
+        const lineage = resolveRefLineage(dag.beats, tipId);
+        let beatIds = lineage.length > 0 ? lineage : dag.beats.map((b) => b.id);
+        let elementScope = opts.elementScope;
+        let tape: PatchTapeWindow | null = null;
+
+        if (elementScope) {
+          const elBeats = await client.getHistoryElementBeats(
+            elementScope.file,
+            elementScope.elementId,
+            resolvedRef,
+          );
+          if (signal.aborted) throw new Error('aborted');
+          if (elBeats.length > 0) {
+            beatIds = elBeats;
+            elementScope = { ...elementScope, beatIds: elBeats };
+            depsRef.current.onElementScopeActivated?.(elementScope);
+          } else {
+            elementScope = null;
+          }
+        }
+
+        if (!elementScope && opts.canvasPath && beatIds.length > 0) {
+          try {
+            const built = await client.getHistoryPatchTape(opts.canvasPath, beatIds);
+            const hasHtmlPayload =
+              Boolean(built.initialOutput) ||
+              built.steps.some(
+                (s) =>
+                  (s.kind === 'incremental' && (s.fwd.length > 0 || s.rev.length > 0)) ||
+                  (s.kind === 'snapshot' && Boolean(s.toOutput || s.fromOutput)),
+              );
+            tape = hasHtmlPayload ? built : null;
+          } catch {
+            tape = null;
+          }
+        }
+        if (signal.aborted) throw new Error('aborted');
+
+        const startIndex = Math.max(0, beatIds.length - 1);
+        const tipBeatId = beatIds[startIndex] ?? null;
+        const gen = ++previewGenRef.current;
+
+        if (elementScope && tipBeatId) {
+          await applyElementPreviewAt(
+            tipBeatId,
+            elementScope,
+            opts.canvasPath,
+            dag.liveBeatId,
+            gen,
+            (msg) => ctxRef.current?.in.errorReported({ msg }),
+          );
+          renderedTapeIndexRef.current = null;
+        } else if (tape && tipBeatId && tipBeatId !== dag.liveBeatId) {
+          if (tape.initialOutput) {
+            depsRef.current.getHost()?.send({ kind: 'applyPayload', payload: tape.initialOutput });
+          }
+          sendToHost(stepTapeTo(0, startIndex, tape).commands);
+          renderedTapeIndexRef.current = startIndex;
+        } else if (!tape && tipBeatId && tipBeatId !== dag.liveBeatId) {
+          await applyUniversalBeatPayload(tipBeatId, opts.canvasPath, gen, (msg) =>
+            ctxRef.current?.in.errorReported({ msg }),
+          );
+          renderedTapeIndexRef.current = null;
+        } else {
+          renderedTapeIndexRef.current = tape ? startIndex : null;
+        }
+
+        lastRenderedPlayheadRef.current = {
+          active: true,
+          index: startIndex,
+          beatId: tipBeatId,
+        };
+
+        return {
+          canvasPath: opts.canvasPath,
+          beats: dag.beats,
+          refs: dag.refs,
+          activeRef: resolvedRef,
+          liveBeatId: dag.liveBeatId,
+          timelineBeatIds: beatIds,
+          tape,
+          playheadIndex: startIndex,
+          elementScope,
+        };
+      },
+
+      async prepareCommit(opts, signal) {
+        const client = depsRef.current.sessionClient;
+        const beatId = opts.timelineBeatIds[opts.playheadIndex] ?? null;
+        if (!client || !beatId) throw new Error('No beat selected to prepare.');
+        const pick = buildDraftPickForState({
+          beatId,
+          canvasPath: opts.canvasPath,
+          elementScope: opts.elementScope,
+          strategy: opts.strategy ?? DEFAULT_STRATEGY,
+          fullGraph: opts.fullGraph,
+        });
+        const prepared = await client.prepareHistoryCommit({
+          picks: [pick],
+          includeGallery: true,
+        });
+        if (signal.aborted) throw new Error('aborted');
+        return prepared;
+      },
+
+      async applyPrepared(opts, signal) {
+        const client = depsRef.current.sessionClient;
+        const beatId = opts.prepared?.beatId ?? opts.timelineBeatIds[opts.playheadIndex] ?? null;
+        if (!client || !beatId) throw new Error('No prepared commit to apply.');
+        const strategy = opts.strategy ?? DEFAULT_STRATEGY;
+        const pick = buildDraftPickForState({
+          beatId,
+          canvasPath: opts.canvasPath,
+          elementScope: opts.elementScope,
+          strategy,
+          fullGraph: opts.fullGraph,
+        });
+        const beatLabel = opts.beats.find((b) => b.id === beatId)?.label ?? beatId;
+        const label = opts.elementScope
+          ? `Restore ${opts.elementScope.label} (${strategy.kind}) from ${beatLabel}`
+          : `Restore from ${beatLabel}`;
+        const result = await client.applyHistoryCommit({
+          picks: [pick],
+          author: 'designer',
+          label,
+          allowWarnings: opts.allowWarnings,
+        });
+        if (signal.aborted) return;
+        depsRef.current.onSnapshotApplied?.(result.snapshot);
+        ++previewGenRef.current;
+        renderedTapeIndexRef.current = null;
+        await hydrateLiveCommitted(opts.canvasPath);
+        depsRef.current.onNotice?.('info', `${label} · 1× Undo`);
+      },
+    };
+
+    return createHistoryReelContext({
+      pure: historyReelPure,
+      io: historyReelIo,
+      ports: { historyPort },
+      enforceProperties: false,
+    });
+  };
+
+  if (!ctxRef.current) {
+    ctxRef.current = makeContext();
+  }
+  const disposedRef = useRef(false);
+  const [, bumpCtxVersion] = useState(0);
+  useEffect(() => {
+    if (disposedRef.current) {
+      disposedRef.current = false;
+      ctxRef.current = makeContext();
+      bumpCtxVersion((v) => v + 1);
+    }
+    const active = ctxRef.current!;
+    return () => {
+      disposedRef.current = true;
+      active.dispose();
+    };
+  }, []);
+
+  const ctx = ctxRef.current;
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => ctx.subscribeView('state', onStoreChange),
+    [ctx],
+  );
+  const getSnapshot = useCallback(() => ctx.views.state(), [ctx]);
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   const isActiveRef = useRef<boolean>(false);
   isActiveRef.current = state.active;
 
-  const opGenRef = useRef<number>(0);
-  const renderedTapeIndexRef = useRef<number | null>(null);
-  const prepareFullGraphRef = useRef<boolean>(false);
-  // Client-local compiled payload cache for non-HTML targets (Brushwork, Skin, Custom engines)
-  // so scrubbing back-and-forth across historical beats is 0ms instant after first load!
-  const beatPayloadCacheRef = useRef<
-    Map<string, { payload: unknown; mountedArtifacts?: Record<string, CompiledMountArtifact> }>
-  >(new Map());
+  // Render stage payload whenever `.machine` advances `playheadIndex` (scrubbing or dynamic timer playback)
+  const renderPlayheadForState = useCallback(
+    (cur: HistoryReelState) => {
+      if (!cur.active || cur.loading || cur.blinkCommitted || cur.timelineBeatIds.length === 0) {
+        return;
+      }
+      const targetIdx = cur.playheadIndex;
+      const targetBeatId = cur.timelineBeatIds[targetIdx] ?? null;
+      const prev = lastRenderedPlayheadRef.current;
+      if (prev.active && prev.index === targetIdx && prev.beatId === targetBeatId) return;
+      lastRenderedPlayheadRef.current = { active: true, index: targetIdx, beatId: targetBeatId };
+      if (!targetBeatId) return;
+
+      if (cur.elementScope) {
+        const gen = ++previewGenRef.current;
+        void applyElementPreviewAt(
+          targetBeatId,
+          cur.elementScope,
+          cur.canvasPath,
+          cur.liveBeatId,
+          gen,
+          (msg) => ctxRef.current?.in.errorReported({ msg }),
+        );
+        return;
+      }
+
+      if (cur.tape) {
+        const currentRendered = renderedTapeIndexRef.current;
+        if (currentRendered === null) {
+          if (cur.tape.initialOutput) {
+            sendToHost([{ kind: 'applyPayload', payload: cur.tape.initialOutput }]);
+          }
+          const stepped = stepTapeTo(0, targetIdx, cur.tape);
+          sendToHost(stepped.commands);
+          const hashes = stepped.scriptHashes ?? resolveTapeScriptHashesAt(targetIdx, cur.tape);
+          if (Object.keys(hashes).length > 0) {
+            sendToHost([
+              {
+                kind: 'applyPayload',
+                payload: {
+                  __dwScriptContext: true,
+                  historyBeatId: targetBeatId,
+                  scriptHashes: hashes,
+                },
+              },
+            ]);
+          }
+          renderedTapeIndexRef.current = targetIdx;
+          ctxRef.current?.in.changedVirtIdsUpdated({ virtIds: stepped.changedVirtIds });
+          return;
+        }
+        const stepped = stepTapeTo(currentRendered, targetIdx, cur.tape);
+        sendToHost(stepped.commands);
+        if (stepped.scriptsChanged) {
+          sendToHost([
+            {
+              kind: 'applyPayload',
+              payload: {
+                __dwScriptContext: true,
+                historyBeatId: targetBeatId,
+                scriptHashes: stepped.scriptHashes ?? {},
+              },
+            },
+          ]);
+        }
+        renderedTapeIndexRef.current = targetIdx;
+        ctxRef.current?.in.changedVirtIdsUpdated({ virtIds: stepped.changedVirtIds });
+        return;
+      }
+
+      const gen = ++previewGenRef.current;
+      void applyUniversalBeatPayload(targetBeatId, cur.canvasPath, gen, (msg) =>
+        ctxRef.current?.in.errorReported({ msg }),
+      );
+    },
+    [applyElementPreviewAt, applyUniversalBeatPayload, sendToHost],
+  );
+
+  useEffect(() => {
+    const unsub = ctx.subscribeView('state', () => {
+      renderPlayheadForState(ctx.views.state());
+    });
+    return unsub;
+  }, [ctx, renderPlayheadForState]);
 
   // Seed active Takes badge on session mount so pre-existing AI Takes appear immediately in Top Bar.
   useEffect(() => {
@@ -182,277 +541,35 @@ export function useHistoryReel(deps: {
     };
   }, [deps.sessionClient]);
 
-  const applyUniversalBeatPayload = useCallback(
-    async (beatId: string, canvasPath: string | null, gen: number) => {
-      const client = deps.sessionClient;
-      const host = deps.getHost();
-      if (!client || !host) return;
-      const cacheKey = `${beatId}::${canvasPath ?? ''}`;
-      const cached = beatPayloadCacheRef.current.get(cacheKey);
-      if (cached) {
-        if (cached.mountedArtifacts && Object.keys(cached.mountedArtifacts).length > 0) {
-          host.send({ kind: 'updateMountedArtifacts', artifacts: cached.mountedArtifacts });
-        }
-        host.send({ kind: 'applyPayload', payload: cached.payload });
-        return;
-      }
-      try {
-        const compiled = await client.compileHistoryBeat(beatId, canvasPath);
-        if (opGenRef.current !== gen || deps.getHost() !== host) return;
-        const taggedPayload =
-          compiled.payload && typeof compiled.payload === 'object' && !Array.isArray(compiled.payload)
-            ? { ...(compiled.payload as Record<string, unknown>), historyBeatId: beatId }
-            : compiled.payload;
-        beatPayloadCacheRef.current.set(cacheKey, {
-          payload: taggedPayload,
-          mountedArtifacts: compiled.mountedArtifacts,
-        });
-        if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
-          host.send({ kind: 'updateMountedArtifacts', artifacts: compiled.mountedArtifacts });
-        }
-        host.send({ kind: 'applyPayload', payload: taggedPayload });
-      } catch (err) {
-        if (opGenRef.current !== gen) return;
-        setState((prev) => ({
-          ...prev,
-          error: err instanceof Error ? err.message : String(err),
-        }));
-      }
-    },
-    [deps],
-  );
-
-  const sendToHost = useCallback(
-    (commands: readonly RendererCommand[]) => {
-      const host = deps.getHost();
-      if (!host) return;
-      for (const cmd of commands) {
-        host.send(cmd);
-      }
-    },
-    [deps],
-  );
-
-  const hydrateLiveCommitted = useCallback(
-    async (canvasPath: string | null) => {
-      const client = deps.sessionClient;
-      const host = deps.getHost();
-      if (!client || !host || !canvasPath) return;
-      try {
-        const compiled = await client.compilePcFile(canvasPath);
-        if (compiled && deps.getHost() === host) {
-          host.send({ kind: 'applyPayload', payload: compiled.payload });
-        }
-      } catch {
-        // Non-fatal: host keeps last payload if compile fails
-      }
-    },
-    [deps],
-  );
-
-  const loadTapeForRef = useCallback(
-    async (opts: {
-      canvasPath: string | null;
-      refName: string;
-      beats: HistoryBeat[];
-      refs: Record<string, string>;
-      liveBeatId: string;
-      gen: number;
-    }) => {
-      const client = deps.sessionClient;
-      if (!client) return;
-      const tipId = opts.refs[opts.refName] ?? opts.liveBeatId;
-      const lineage = resolveRefLineage(opts.beats, tipId);
-      const beatIds = lineage.length > 0 ? lineage : opts.beats.map((b) => b.id);
-      const startIndex = Math.max(0, beatIds.length - 1);
-
-      let tape: PatchTapeWindow | null = null;
-      if (opts.canvasPath && beatIds.length > 0) {
-        try {
-          const built = await client.getHistoryPatchTape(opts.canvasPath, beatIds);
-          // Only treat as an HTML PatchTape when at least one step or initialOutput actually lowered HTML
-          // (Brushwork, Skin, and Custom engine canvases fall through cleanly to `compileHistoryBeat`!).
-          const hasHtmlPayload =
-            Boolean(built.initialOutput) ||
-            built.steps.some(
-              (s) =>
-                (s.kind === 'incremental' && (s.fwd.length > 0 || s.rev.length > 0)) ||
-                (s.kind === 'snapshot' && Boolean(s.toOutput || s.fromOutput)),
-            );
-          tape = hasHtmlPayload ? built : null;
-        } catch {
-          tape = null;
-        }
-      }
-      if (opGenRef.current !== opts.gen) return;
-
-      const tipBeatId = beatIds[startIndex] ?? null;
-      if (tape && tipBeatId && tipBeatId !== opts.liveBeatId) {
-        if (tape.initialOutput) {
-          deps.getHost()?.send({ kind: 'applyPayload', payload: tape.initialOutput });
-        }
-        const stepped = stepTapeTo(0, startIndex, tape);
-        sendToHost(stepped.commands);
-      } else if (!tape && tipBeatId && tipBeatId !== opts.liveBeatId) {
-        await applyUniversalBeatPayload(tipBeatId, opts.canvasPath, opts.gen);
-        if (opGenRef.current !== opts.gen) return;
-      }
-      renderedTapeIndexRef.current = tape ? startIndex : null;
-
-      setState((prev) => ({
-        ...prev,
-        active: true,
-        loading: false,
-        canvasPath: opts.canvasPath,
-        beats: opts.beats,
-        refs: opts.refs,
-        activeRef: opts.refName,
-        liveBeatId: opts.liveBeatId,
-        timelineBeatIds: beatIds,
-        tape,
-        playheadIndex: startIndex,
-        playing: false,
-        blinkCommitted: false,
-        elementScope: null,
-        changedVirtIds: [],
-        liveUpdatesBehind: 0,
-        prepared: null,
-        error: null,
-      }));
-    },
-    [deps, sendToHost],
-  );
-
-  const applyElementPreviewAt = useCallback(
-    async (
-      beatId: string,
-      scope: { file: string; elementId: string; rectKey?: string },
-      canvasPath: string | null,
-      expectedGen?: number,
-    ) => {
-      const client = deps.sessionClient;
-      if (!client) return;
-      const gen = expectedGen ?? ++opGenRef.current;
-      try {
-        const preview = await client.getHistoryElementPreview(
-          beatId,
-          scope.file,
-          scope.elementId,
-          canvasPath ?? undefined,
-        );
-        if (opGenRef.current !== gen) return;
-        const host = deps.getHost();
-        if (preview.mode === 'nativeCrop') {
-          host?.send({
-            kind: 'applyPayload',
-            payload: {
-              historyElementCrop: {
-                baseBeatId: preview.baseBeatId ?? stateRef.current.liveBeatId ?? beatId,
-                pastBeatId: beatId,
-                elementId: scope.elementId,
-                file: scope.file,
-                rectKey: scope.rectKey,
-              },
-            },
-          });
-        } else {
-          if (preview.mountedArtifacts && Object.keys(preview.mountedArtifacts).length > 0) {
-            host?.send({ kind: 'updateMountedArtifacts', artifacts: preview.mountedArtifacts });
-          }
-          host?.send({ kind: 'applyPayload', payload: preview.output });
-        }
-        renderedTapeIndexRef.current = null;
-      } catch (err) {
-        if (opGenRef.current !== gen) return;
-        setState((prev) => ({
-          ...prev,
-          error: err instanceof Error ? err.message : String(err),
-        }));
-      }
-    },
-    [deps],
-  );
-
   const enterHistoryMode = useCallback(
     async (opts?: {
       canvasPath?: string | null;
       refName?: string;
       elementTarget?: { file: string; elementId: string; rectKey?: string; label: string } | null;
     }) => {
-      const client = deps.sessionClient;
-      if (!client) {
-        deps.onNotice?.('error', 'History Mode requires an active Studio session.');
+      if (!depsRef.current.sessionClient) {
+        depsRef.current.onNotice?.('error', 'History Mode requires an active Studio session.');
         return;
       }
-      const gen = ++opGenRef.current;
-      const canvasPath = opts?.canvasPath ?? deps.getActiveCanvasPath();
-      const targetRef = opts?.refName ?? 'main';
-
-      setState((prev) => ({
-        ...prev,
-        active: true,
-        loading: true,
-        playing: false,
-        blinkCommitted: false,
-        prepared: null,
-        error: null,
-      }));
-
-      try {
-        const dag = await client.getHistoryBeats();
-        if (opGenRef.current !== gen) return;
-        const resolvedRef = dag.refs[targetRef] ? targetRef : 'main';
-        await loadTapeForRef({
-          canvasPath,
-          refName: resolvedRef,
-          beats: dag.beats,
-          refs: dag.refs,
-          liveBeatId: dag.liveBeatId,
-          gen,
-        });
-        if (opGenRef.current !== gen) return;
-        if (opts?.elementTarget) {
-          const target = opts.elementTarget;
-          try {
-            const beatIds = await client.getHistoryElementBeats(
-              target.file,
-              target.elementId,
-              resolvedRef,
-            );
-            if (opGenRef.current !== gen) return;
-            if (beatIds.length > 0) {
-              const startIdx = beatIds.length - 1;
-              setState((prev) => ({
-                ...prev,
-                loading: false,
-                elementScope: { ...target, beatIds },
-                timelineBeatIds: beatIds,
-                playheadIndex: startIdx,
-                blinkCommitted: false,
-                changedVirtIds: [],
-              }));
-              onElementScopeActivatedRef.current?.(target);
-              await applyElementPreviewAt(beatIds[startIdx]!, target, canvasPath, gen);
-            }
-          } catch {
-            // Non-fatal: fall back cleanly to full-screen History Mode if element has no beats
-          }
-        }
-      } catch (err) {
-        if (opGenRef.current !== gen) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        setState((prev) => ({ ...prev, loading: false, error: msg }));
-      }
+      const canvasPath = opts?.canvasPath ?? depsRef.current.getActiveCanvasPath();
+      const elementScope = opts?.elementTarget
+        ? { ...opts.elementTarget, beatIds: [] }
+        : null;
+      ctxRef.current?.in.enterRequested({
+        canvasPath,
+        refName: opts?.refName ?? 'main',
+        elementScope,
+      });
     },
-    [applyElementPreviewAt, deps, loadTapeForRef],
+    [],
   );
 
   const exitHistoryMode = useCallback(async () => {
-    const cur = stateRef.current;
-    ++opGenRef.current;
-    setState(INITIAL_STATE);
-
-    if (!cur.active) return;
+    const cur = ctxRef.current?.views.state();
+    ++previewGenRef.current;
+    lastRenderedPlayheadRef.current = { active: false, index: -1, beatId: null };
+    ctxRef.current?.in.exitRequested();
+    if (!cur?.active) return;
 
     const liveIdx =
       cur.tape && cur.liveBeatId ? cur.tape.beatIds.indexOf(cur.liveBeatId) : -1;
@@ -485,431 +602,195 @@ export function useHistoryReel(deps: {
     }
 
     renderedTapeIndexRef.current = null;
-    await hydrateLiveCommitted(cur.canvasPath ?? deps.getActiveCanvasPath());
-  }, [deps, hydrateLiveCommitted, sendToHost]);
+    await hydrateLiveCommitted(cur.canvasPath ?? depsRef.current.getActiveCanvasPath());
+  }, [hydrateLiveCommitted, sendToHost]);
 
-  const seekToIndex = useCallback(
-    (rawIndex: number) => {
-      const cur = stateRef.current;
-      if (!cur.active || cur.timelineBeatIds.length === 0) return;
-      const targetIdx = Math.max(0, Math.min(cur.timelineBeatIds.length - 1, rawIndex));
-      const targetBeatId = cur.timelineBeatIds[targetIdx]!;
-
-      if (cur.elementScope) {
-        setState((prev) => ({
-          ...prev,
-          playheadIndex: targetIdx,
-          blinkCommitted: false,
-          prepared: null,
-          error: null,
-        }));
-        void applyElementPreviewAt(targetBeatId, cur.elementScope, cur.canvasPath);
-        return;
-      }
-
-      if (cur.tape) {
-        const currentRendered = renderedTapeIndexRef.current;
-        if (currentRendered === null) {
-          if (cur.tape.initialOutput) {
-            sendToHost([{ kind: 'applyPayload', payload: cur.tape.initialOutput }]);
-          }
-          const stepped = stepTapeTo(0, targetIdx, cur.tape);
-          sendToHost(stepped.commands);
-          const hashes = stepped.scriptHashes ?? resolveTapeScriptHashesAt(targetIdx, cur.tape);
-          if (Object.keys(hashes).length > 0) {
-            sendToHost([
-              {
-                kind: 'applyPayload',
-                payload: {
-                  __dwScriptContext: true,
-                  historyBeatId: targetBeatId,
-                  scriptHashes: hashes,
-                },
-              },
-            ]);
-          }
-          renderedTapeIndexRef.current = targetIdx;
-          setState((prev) => ({
-            ...prev,
-            playheadIndex: targetIdx,
-            blinkCommitted: false,
-            changedVirtIds: stepped.changedVirtIds,
-            prepared: null,
-            error: null,
-          }));
-          return;
-        } else {
-          const stepped = stepTapeTo(currentRendered, targetIdx, cur.tape);
-          sendToHost(stepped.commands);
-          if (stepped.scriptsChanged) {
-            sendToHost([
-              {
-                kind: 'applyPayload',
-                payload: {
-                  __dwScriptContext: true,
-                  historyBeatId: targetBeatId,
-                  scriptHashes: stepped.scriptHashes ?? {},
-                },
-              },
-            ]);
-          }
-          renderedTapeIndexRef.current = targetIdx;
-          setState((prev) => ({
-            ...prev,
-            playheadIndex: targetIdx,
-            blinkCommitted: false,
-            changedVirtIds: stepped.changedVirtIds,
-            prepared: null,
-            error: null,
-          }));
-          return;
-        }
-      }
-
-      setState((prev) => ({
-        ...prev,
-        playheadIndex: targetIdx,
-        blinkCommitted: false,
-        prepared: null,
-        error: null,
-      }));
-      // Universal multi-engine path (Brushwork, Skin, Custom engines): compile & cache beat payload!
-      const gen = ++opGenRef.current;
-      void applyUniversalBeatPayload(targetBeatId, cur.canvasPath, gen);
-    },
-    [applyElementPreviewAt, applyUniversalBeatPayload, sendToHost],
-  );
+  const seekToIndex = useCallback((rawIndex: number) => {
+    ctxRef.current?.in.seeked({ index: Math.max(0, Math.floor(rawIndex)) });
+  }, []);
 
   const togglePlay = useCallback(() => {
-    const cur = stateRef.current;
-    if (!cur.active || cur.timelineBeatIds.length <= 1) return;
-    if (cur.playing) {
-      setState((prev) => ({ ...prev, playing: false }));
-      return;
-    }
-    const atEnd = cur.playheadIndex >= cur.timelineBeatIds.length - 1;
-    if (atEnd) {
-      seekToIndex(0);
-    }
-    setState((prev) => ({ ...prev, playing: true, blinkCommitted: false }));
-  }, [seekToIndex]);
-
-  useEffect(() => {
-    if (!state.active || !state.playing) return;
-    const lastIdx = state.timelineBeatIds.length - 1;
-    if (state.playheadIndex >= lastIdx) {
-      setState((prev) => ({ ...prev, playing: false }));
-      return;
-    }
-    const nextStep = state.tape?.steps[state.playheadIndex];
-    const delayMs = computeStepDelayMs(nextStep, state.playbackSpeed);
-    const timer = setTimeout(() => {
-      const latest = stateRef.current;
-      if (!latest.active || !latest.playing) return;
-      const nextIdx = latest.playheadIndex + 1;
-      if (nextIdx >= latest.timelineBeatIds.length) {
-        setState((prev) => ({ ...prev, playing: false }));
-        return;
-      }
-      seekToIndex(nextIdx);
-      if (nextIdx >= latest.timelineBeatIds.length - 1) {
-        setState((prev) => ({ ...prev, playing: false }));
-      }
-    }, delayMs);
-    return () => clearTimeout(timer);
-  }, [
-    state.active,
-    state.playing,
-    state.playheadIndex,
-    state.playbackSpeed,
-    state.tape,
-    state.timelineBeatIds.length,
-    seekToIndex,
-  ]);
+    ctxRef.current?.in.playToggled();
+  }, []);
 
   const setPlaybackSpeed = useCallback((speed: HistoryPlaybackSpeed) => {
-    setState((prev) => ({ ...prev, playbackSpeed: speed }));
+    ctxRef.current?.in.speedSet({ speed });
   }, []);
 
   const toggleBlinkCommitted = useCallback(() => {
-    const cur = stateRef.current;
-    if (!cur.active) return;
-    const nextBlink = !cur.blinkCommitted;
-    setState((prev) => ({ ...prev, blinkCommitted: nextBlink, playing: false }));
+    const prev = ctxRef.current?.views.state();
+    if (!prev?.active) return;
+    const nextBlink = !prev.blinkCommitted;
+    ctxRef.current?.in.blinkToggled();
 
     if (nextBlink) {
       const liveIdx =
-        cur.tape && cur.liveBeatId ? cur.tape.beatIds.indexOf(cur.liveBeatId) : -1;
+        prev.tape && prev.liveBeatId ? prev.tape.beatIds.indexOf(prev.liveBeatId) : -1;
       const renderedIdx = renderedTapeIndexRef.current;
       if (
-        cur.tape &&
-        !cur.elementScope &&
-        cur.activeRef === 'main' &&
-        cur.liveUpdatesBehind === 0 &&
+        prev.tape &&
+        !prev.elementScope &&
+        prev.activeRef === 'main' &&
+        prev.liveUpdatesBehind === 0 &&
         liveIdx >= 0 &&
         renderedIdx !== null
       ) {
-        const stepped = stepTapeTo(renderedIdx, liveIdx, cur.tape);
+        const stepped = stepTapeTo(renderedIdx, liveIdx, prev.tape);
         sendToHost(stepped.commands);
         renderedTapeIndexRef.current = liveIdx;
       } else {
         renderedTapeIndexRef.current = null;
-        void hydrateLiveCommitted(cur.canvasPath);
+        void hydrateLiveCommitted(prev.canvasPath);
       }
     } else {
-      seekToIndex(cur.playheadIndex);
+      lastRenderedPlayheadRef.current = { active: false, index: -1, beatId: null };
+      const cur = ctxRef.current?.views.state();
+      if (cur) renderPlayheadForState(cur);
     }
-  }, [hydrateLiveCommitted, seekToIndex, sendToHost]);
+  }, [hydrateLiveCommitted, renderPlayheadForState, sendToHost]);
 
-  const selectTakeRef = useCallback(
-    async (refName: string) => {
-      const cur = stateRef.current;
-      if (!cur.active) return;
-      const gen = ++opGenRef.current;
-      setState((prev) => ({ ...prev, loading: true, playing: false, prepared: null }));
-      await loadTapeForRef({
-        canvasPath: cur.canvasPath,
-        refName,
-        beats: cur.beats,
-        refs: cur.refs,
-        liveBeatId: cur.liveBeatId ?? '',
-        gen,
-      });
-    },
-    [loadTapeForRef],
-  );
+  const selectTakeRef = useCallback(async (refName: string) => {
+    ctxRef.current?.in.refSelected({ refName });
+  }, []);
 
   const enterElementTimeMachine = useCallback(
     async (target: { file: string; elementId: string; rectKey?: string; label: string }) => {
-      const client = deps.sessionClient;
-      if (!client) return;
-      const cur = stateRef.current;
-      const gen = ++opGenRef.current;
-      setState((prev) => ({ ...prev, loading: true, playing: false, prepared: null, error: null }));
-      try {
-        const beatIds = await client.getHistoryElementBeats(
-          target.file,
-          target.elementId,
-          cur.activeRef,
-        );
-        if (opGenRef.current !== gen) return;
-        if (beatIds.length === 0) {
-          setState((prev) => ({
-            ...prev,
-            loading: false,
-            error: `No historical revisions found for "${target.label}".`,
-          }));
-          return;
-        }
-        const startIdx = beatIds.length - 1;
-        setState((prev) => ({
-          ...prev,
-          loading: false,
-          elementScope: { ...target, beatIds },
-          timelineBeatIds: beatIds,
-          playheadIndex: startIdx,
-          blinkCommitted: false,
-          changedVirtIds: [],
-        }));
-        onElementScopeActivatedRef.current?.(target);
-        await applyElementPreviewAt(beatIds[startIdx]!, target, cur.canvasPath, gen);
-      } catch (err) {
-        if (opGenRef.current !== gen) return;
-        setState((prev) => ({
-          ...prev,
-          loading: false,
-          error: err instanceof Error ? err.message : String(err),
-        }));
-      }
+      ctxRef.current?.in.elementScopeSet({ scope: { ...target, beatIds: [] } });
     },
-    [applyElementPreviewAt, deps.sessionClient],
+    [],
   );
 
   const clearElementTimeMachine = useCallback(async () => {
-    const cur = stateRef.current;
-    if (!cur.active || !cur.elementScope) return;
-    const gen = ++opGenRef.current;
-    setState((prev) => ({ ...prev, loading: true, elementScope: null, prepared: null }));
+    const cur = ctxRef.current?.views.state();
+    if (!cur?.active || !cur.elementScope) return;
     await hydrateLiveCommitted(cur.canvasPath);
-    if (opGenRef.current !== gen) return;
-    await loadTapeForRef({
-      canvasPath: cur.canvasPath,
-      refName: cur.activeRef,
-      beats: cur.beats,
-      refs: cur.refs,
-      liveBeatId: cur.liveBeatId ?? '',
-      gen,
-    });
-  }, [hydrateLiveCommitted, loadTapeForRef]);
+    ctxRef.current?.in.elementScopeSet({ scope: null });
+  }, [hydrateLiveCommitted]);
 
-  const toggleBookmark = useCallback(
-    async (beatIdOverride?: string) => {
-      const client = deps.sessionClient;
-      const cur = stateRef.current;
-      const targetId = beatIdOverride ?? cur.timelineBeatIds[cur.playheadIndex] ?? null;
-      if (!client || !targetId) return;
-      const existing = cur.beats.find((b) => b.id === targetId);
-      const nextBookmarked = !existing?.bookmarked;
-      try {
-        await client.bookmarkHistoryBeat(targetId, nextBookmarked);
-        setState((prev) => ({
-          ...prev,
-          beats: prev.beats.map((b) =>
-            b.id === targetId ? { ...b, bookmarked: nextBookmarked } : b,
-          ),
-        }));
-      } catch (err) {
-        deps.onNotice?.('error', err instanceof Error ? err.message : String(err));
-      }
-    },
-    [deps],
-  );
-
-  const runPrepare = useCallback(
-    async (strategy: GraftStrategy, fullGraph: boolean) => {
-      const client = deps.sessionClient;
-      const cur = stateRef.current;
-      const beatId = cur.timelineBeatIds[cur.playheadIndex] ?? null;
-      if (!client || !beatId) return;
-      const gen = ++opGenRef.current;
-      prepareFullGraphRef.current = fullGraph;
-      setState((prev) => ({
-        ...prev,
-        playing: false,
-        preparing: true,
-        prepareStrategy: strategy,
-        error: null,
-      }));
-      try {
-        const pick = buildDraftPickForState({
-          beatId,
-          canvasPath: cur.canvasPath,
-          elementScope: cur.elementScope,
-          strategy,
-          fullGraph,
-        });
-        const prepared = await client.prepareHistoryCommit({
-          picks: [pick],
-          includeGallery: true,
-        });
-        if (opGenRef.current !== gen) return;
-        setState((prev) => ({
-          ...prev,
-          preparing: false,
-          prepared,
-        }));
-      } catch (err) {
-        if (opGenRef.current !== gen) return;
-        setState((prev) => ({
-          ...prev,
-          preparing: false,
-          error: err instanceof Error ? err.message : String(err),
-        }));
-      }
-    },
-    [deps.sessionClient],
-  );
+  const toggleBookmark = useCallback(async (beatIdOverride?: string) => {
+    const client = depsRef.current.sessionClient;
+    const cur = ctxRef.current?.views.state();
+    if (!client || !cur) return;
+    const targetId = beatIdOverride ?? cur.timelineBeatIds[cur.playheadIndex] ?? null;
+    if (!targetId) return;
+    const existing = cur.beats.find((b) => b.id === targetId);
+    const nextBookmarked = !existing?.bookmarked;
+    try {
+      await client.bookmarkHistoryBeat(targetId, nextBookmarked);
+      ctxRef.current?.in.beatBookmarkToggled({ beatId: targetId, bookmarked: nextBookmarked });
+    } catch (err) {
+      depsRef.current.onNotice?.('error', err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   const prepareCommit = useCallback(
     async (opts?: { strategy?: GraftStrategy; fullGraph?: boolean }) => {
-      const cur = stateRef.current;
-      const strategy = opts?.strategy ?? cur.prepareStrategy;
-      const fullGraph = opts?.fullGraph ?? true;
-      await runPrepare(strategy, fullGraph);
+      ctxRef.current?.in.prepareRequested({
+        strategy: opts?.strategy ?? null,
+        fullGraph: opts?.fullGraph ?? true,
+      });
     },
-    [runPrepare],
+    [],
   );
 
-  const setPrepareStrategy = useCallback(
-    async (strategy: GraftStrategy) => {
-      await runPrepare(strategy, prepareFullGraphRef.current);
-    },
-    [runPrepare],
-  );
-
-  const dismissPrepared = useCallback(() => {
-    setState((prev) => ({ ...prev, prepared: null, preparing: false }));
+  const setPrepareStrategy = useCallback(async (strategy: GraftStrategy) => {
+    ctxRef.current?.in.prepareStrategySet({ strategy });
   }, []);
 
-  const applyPrepared = useCallback(
-    async (allowWarnings = false) => {
-      const client = deps.sessionClient;
-      const cur = stateRef.current;
-      const beatId = cur.prepared?.beatId ?? cur.timelineBeatIds[cur.playheadIndex] ?? null;
-      if (!client || !beatId) return;
-      setState((prev) => ({ ...prev, applying: true, error: null }));
-      try {
-        const pick = buildDraftPickForState({
-          beatId,
-          canvasPath: cur.canvasPath,
-          elementScope: cur.elementScope,
-          strategy: cur.prepareStrategy,
-          fullGraph: prepareFullGraphRef.current,
-        });
-        const beatLabel = cur.beats.find((b) => b.id === beatId)?.label ?? beatId;
-        const label = cur.elementScope
-          ? `Restore ${cur.elementScope.label} (${cur.prepareStrategy.kind}) from ${beatLabel}`
-          : `Restore from ${beatLabel}`;
-        const result = await client.applyHistoryCommit({
-          picks: [pick],
-          author: 'designer',
-          label,
-          allowWarnings,
-        });
-        deps.onSnapshotApplied?.(result.snapshot);
-        ++opGenRef.current;
-        renderedTapeIndexRef.current = null;
-        setState(INITIAL_STATE);
-        await hydrateLiveCommitted(cur.canvasPath);
-        deps.onNotice?.('info', `${label} · 1× Undo`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setState((prev) => ({ ...prev, applying: false, error: msg }));
-      }
-    },
-    [deps, hydrateLiveCommitted],
-  );
+  const dismissPrepared = useCallback(() => {
+    ctxRef.current?.in.preparedDismissed();
+  }, []);
+
+  const applyPrepared = useCallback(async (allowWarnings = false) => {
+    ctxRef.current?.in.applyRequested({ allowWarnings });
+  }, []);
 
   const refreshLiveBeats = useCallback(async () => {
-    const cur = stateRef.current;
-    if (!cur.active) return;
-    await enterHistoryMode({ canvasPath: cur.canvasPath, refName: cur.activeRef });
-  }, [enterHistoryMode]);
+    const cur = ctxRef.current?.views.state();
+    if (!cur?.active) return;
+    ctxRef.current?.in.enterRequested({
+      canvasPath: cur.canvasPath,
+      refName: cur.activeRef,
+      elementScope: cur.elementScope,
+    });
+  }, []);
 
   const addBeatNote = useCallback(
     async (
       text: string,
       opts?: { beatId?: string; sourceId?: string | null; path?: string | null },
     ) => {
-      const client = deps.sessionClient;
-      const cur = stateRef.current;
-      const targetId = opts?.beatId ?? cur.timelineBeatIds[cur.playheadIndex] ?? null;
+      const client = depsRef.current.sessionClient;
+      const cur = ctxRef.current?.views.state();
+      const targetId = opts?.beatId ?? cur?.timelineBeatIds[cur.playheadIndex] ?? null;
       if (!client || !targetId || !text.trim()) return;
       try {
         await client.addHistoryBeatNote(targetId, text.trim(), {
           sourceId: opts?.sourceId ?? null,
-          path: opts?.path ?? cur.canvasPath ?? null,
+          path: opts?.path ?? cur?.canvasPath ?? null,
         });
       } catch {
         // Non-fatal: Room pin still persists the comment
       }
     },
-    [deps.sessionClient],
+    [],
   );
 
   const syncActiveTakes = useCallback(
     (takes: ActiveHistoryTakeSummary[], refs: Record<string, string>) => {
       setActiveTakes(takes);
-      setState((prev) => (prev.active ? { ...prev, refs } : prev));
+      ctxRef.current?.in.refsUpdated({ refs, activeRef: null });
     },
     [],
   );
 
   const notifyLiveUpdated = useCallback(() => {
-    if (!stateRef.current.active) return;
-    setState((prev) =>
-      prev.active ? { ...prev, liveUpdatesBehind: prev.liveUpdatesBehind + 1 } : prev,
-    );
+    ctxRef.current?.in.liveUpdated();
+  }, []);
+
+  const createTake = useCallback(async (refName: string, fromBeatId?: string) => {
+    const client = depsRef.current.sessionClient;
+    if (!client) return;
+    try {
+      const created = await client.createHistoryTake(refName, fromBeatId);
+      const beats = ctxRef.current?.views.state().beats ?? [];
+      const byId = new Map(beats.map((b) => [b.id, b]));
+      const nextTakes: ActiveHistoryTakeSummary[] = Object.entries(created.refs)
+        .filter(([name]) => name !== 'main')
+        .map(([r, beatId]) => {
+          const b = byId.get(beatId);
+          return { refName: r, beatId, label: b?.label, author: b?.author };
+        });
+      setActiveTakes(nextTakes);
+      ctxRef.current?.in.refsUpdated({ refs: created.refs, activeRef: created.refName });
+      depsRef.current.onNotice?.('info', `Created take "${created.refName}".`);
+    } catch (err) {
+      depsRef.current.onNotice?.('error', err instanceof Error ? err.message : 'Failed to create take.');
+    }
+  }, []);
+
+  const deleteTake = useCallback(async (refName: string) => {
+    const client = depsRef.current.sessionClient;
+    if (!client || refName === 'main') return;
+    try {
+      const res = await client.deleteHistoryTake(refName);
+      const cur = ctxRef.current?.views.state();
+      const byId = new Map((cur?.beats ?? []).map((b) => [b.id, b]));
+      const nextTakes: ActiveHistoryTakeSummary[] = Object.entries(res.refs)
+        .filter(([name]) => name !== 'main')
+        .map(([r, beatId]) => {
+          const b = byId.get(beatId);
+          return { refName: r, beatId, label: b?.label, author: b?.author };
+        });
+      setActiveTakes(nextTakes);
+      ctxRef.current?.in.refsUpdated({
+        refs: res.refs,
+        activeRef: cur?.activeRef === refName ? 'main' : null,
+      });
+      depsRef.current.onNotice?.('info', `Deleted take "${refName}".`);
+    } catch (err) {
+      depsRef.current.onNotice?.('error', err instanceof Error ? err.message : 'Failed to delete take.');
+    }
   }, []);
 
   const beatById = useMemo(() => {
@@ -949,56 +830,6 @@ export function useHistoryReel(deps: {
         (card.afterSnapSha256 && client ? client.historyBlobUrl(card.afterSnapSha256) : null),
     }));
   }, [deps.sessionClient, state.prepared]);
-
-  const createTake = useCallback(
-    async (refName: string, fromBeatId?: string) => {
-      const client = deps.sessionClient;
-      if (!client) return;
-      try {
-        const created = await client.createHistoryTake(refName, fromBeatId);
-        const byId = new Map(stateRef.current.beats.map((b) => [b.id, b]));
-        const nextTakes: ActiveHistoryTakeSummary[] = Object.entries(created.refs)
-          .filter(([name]) => name !== 'main')
-          .map(([r, beatId]) => {
-            const b = byId.get(beatId);
-            return { refName: r, beatId, label: b?.label, author: b?.author };
-          });
-        setActiveTakes(nextTakes);
-        setState((prev) => ({ ...prev, refs: created.refs, activeRef: created.refName }));
-        deps.onNotice?.('info', `Created take "${created.refName}".`);
-      } catch (err) {
-        deps.onNotice?.('error', err instanceof Error ? err.message : 'Failed to create take.');
-      }
-    },
-    [deps],
-  );
-
-  const deleteTake = useCallback(
-    async (refName: string) => {
-      const client = deps.sessionClient;
-      if (!client || refName === 'main') return;
-      try {
-        const res = await client.deleteHistoryTake(refName);
-        const byId = new Map(stateRef.current.beats.map((b) => [b.id, b]));
-        const nextTakes: ActiveHistoryTakeSummary[] = Object.entries(res.refs)
-          .filter(([name]) => name !== 'main')
-          .map(([r, beatId]) => {
-            const b = byId.get(beatId);
-            return { refName: r, beatId, label: b?.label, author: b?.author };
-          });
-        setActiveTakes(nextTakes);
-        setState((prev) => ({
-          ...prev,
-          refs: res.refs,
-          activeRef: prev.activeRef === refName ? 'main' : prev.activeRef,
-        }));
-        deps.onNotice?.('info', `Deleted take "${refName}".`);
-      } catch (err) {
-        deps.onNotice?.('error', err instanceof Error ? err.message : 'Failed to delete take.');
-      }
-    },
-    [deps],
-  );
 
   const actions = useMemo<HistoryReelActions>(
     () => ({

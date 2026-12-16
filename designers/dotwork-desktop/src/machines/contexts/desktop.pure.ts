@@ -1,5 +1,5 @@
 import { defineDesktopPure } from './desktop.gen.ts';
-import type { DesktopState, ExportFormState, OpenedTab } from './types.gen.ts';
+import type { DesktopState, ExportFormState, OpenedTab, RenderEnginePlugin } from './types.gen.ts';
 
 const DEFAULT_EXPORT_FORM: ExportFormState = Object.freeze({
   format: 'portable-html',
@@ -11,7 +11,7 @@ const DEFAULT_EXPORT_FORM: ExportFormState = Object.freeze({
   glyphThreshold: 0.45,
 });
 
-function upsertTab(tabs: OpenedTab[], opened: OpenedTab): OpenedTab[] {
+function upsertTab(tabs: readonly OpenedTab[], opened: OpenedTab): OpenedTab[] {
   const idx = tabs.findIndex((t) => t.sessionId === opened.sessionId || t.path === opened.path);
   if (idx >= 0) {
     const existing = tabs[idx]!;
@@ -295,17 +295,21 @@ export const desktopPure = defineDesktopPure({
       const o = reads.overlays.data;
       const n = reads.notice.state;
       const e = reads.exportJob;
+      const customPluginsBySession: Record<string, RenderEnginePlugin[]> = {};
+      for (const [k, v] of Object.entries(t.customPluginsBySession)) {
+        customPluginsBySession[k] = v.slice();
+      }
       return {
         info: g.info,
-        projects: g.projects,
-        tabs: t.tabs,
+        projects: g.projects.slice(),
+        tabs: t.tabs.slice(),
         activeTabId: t.activeTabId,
         navFilter: g.navFilter,
         search: g.search,
         contextMenu: o.contextMenu,
-        dirtyByTab: t.dirtyByTab,
-        rightTabByTab: t.rightTabByTab,
-        customPluginsBySession: t.customPluginsBySession,
+        dirtyByTab: { ...t.dirtyByTab },
+        rightTabByTab: { ...t.rightTabByTab },
+        customPluginsBySession,
         exportOpen: o.exportOpen,
         exportForm: o.exportForm ?? DEFAULT_EXPORT_FORM,
         exportJob: e.state.state === 'idle' ? null : e.data.job,

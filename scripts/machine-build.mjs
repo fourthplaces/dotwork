@@ -23,13 +23,15 @@ const TS_TARGETS = [
     outDir: join(ROOT, 'libs/studio/src/machines/contexts'),
     runtimeDir: join(ROOT, 'libs/studio/src/machines'),
     runtimeImport: '../runtime.ts',
+    syncRuntime: true,
   },
   {
     name: 'desktop',
     machinesDir: join(ROOT, 'designers/dotwork-desktop/machines'),
     outDir: join(ROOT, 'designers/dotwork-desktop/src/machines/contexts'),
-    runtimeDir: join(ROOT, 'designers/dotwork-desktop/src/machines'),
+    runtimeDir: null,
     runtimeImport: '../runtime.ts',
+    syncRuntime: false,
   },
 ];
 
@@ -160,7 +162,7 @@ function main() {
   for (const target of TS_TARGETS) {
     const files = listMachineFiles(target.machinesDir);
     if (files.length === 0) continue;
-    if (v0Dir) {
+    if (v0Dir && target.syncRuntime && target.runtimeDir) {
       copyIfChanged(join(v0Dir, 'runtime/index.ts'), join(target.runtimeDir, 'runtime.ts'));
       copyIfChanged(
         join(v0Dir, 'runtime/react.ts'),

@@ -28,6 +28,7 @@ export const historyReelPure = defineHistoryReelPure({
       data.elementScope = ev.elementScope;
       data.error = null;
       data.prepared = null;
+      data.blinkCommitted = false;
       data.liveUpdatesBehind = 0;
       return next.loading();
     },
@@ -36,6 +37,15 @@ export const historyReelPure = defineHistoryReelPure({
       data.beats = ev.beats;
       data.refs = ev.refs;
       data.liveBeatId = ev.liveBeatId;
+    },
+    refsUpdated(_st, ev, data) {
+      data.refs = ev.refs;
+      if (ev.activeRef !== null) data.activeRef = ev.activeRef;
+    },
+    beatBookmarkToggled(_st, ev, data) {
+      data.beats = data.beats.map((b) =>
+        b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
+      );
     },
     speedSet(_st, ev, data) {
       data.playbackSpeed = ev.speed;
@@ -46,12 +56,17 @@ export const historyReelPure = defineHistoryReelPure({
     prepareStrategySet(_st, ev, data) {
       data.prepareStrategy = ev.strategy;
     },
+    errorReported(_st, ev, data) {
+      data.error = ev.msg;
+    },
   },
   loading: {
     exitRequested(_st, _ev, next, data) {
       data.prepared = null;
       data.changedVirtIds = [];
       data.liveUpdatesBehind = 0;
+      data.blinkCommitted = false;
+      data.elementScope = null;
       data.error = null;
       return next.inactive();
     },
@@ -70,6 +85,18 @@ export const historyReelPure = defineHistoryReelPure({
       data.refs = ev.refs;
       data.liveBeatId = ev.liveBeatId;
     },
+    refsUpdated(_st, ev, data) {
+      data.refs = ev.refs;
+      if (ev.activeRef !== null) data.activeRef = ev.activeRef;
+    },
+    beatBookmarkToggled(_st, ev, data) {
+      data.beats = data.beats.map((b) =>
+        b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
+      );
+    },
+    errorReported(_st, ev, data) {
+      data.error = ev.msg;
+    },
     'loadReel.ok'(_st, ev, next, data) {
       data.canvasPath = ev.canvasPath;
       data.beats = ev.beats;
@@ -79,6 +106,9 @@ export const historyReelPure = defineHistoryReelPure({
       data.timelineBeatIds = ev.timelineBeatIds;
       data.tape = ev.tape;
       data.playheadIndex = clampPlayhead(ev.playheadIndex, ev.timelineBeatIds.length);
+      data.elementScope = ev.elementScope;
+      data.blinkCommitted = false;
+      data.changedVirtIds = [];
       data.prepared = null;
       data.error = null;
       data.liveUpdatesBehind = 0;
@@ -95,6 +125,7 @@ export const historyReelPure = defineHistoryReelPure({
       data.changedVirtIds = [];
       data.liveUpdatesBehind = 0;
       data.blinkCommitted = false;
+      data.elementScope = null;
       data.error = null;
       return next.inactive();
     },
@@ -108,6 +139,7 @@ export const historyReelPure = defineHistoryReelPure({
     },
     refSelected(_st, ev, next, data) {
       data.activeRef = ev.refName;
+      data.elementScope = null;
       data.prepared = null;
       data.error = null;
       return next.loading();
@@ -121,9 +153,6 @@ export const historyReelPure = defineHistoryReelPure({
     speedSet(_st, ev, data) {
       data.playbackSpeed = ev.speed;
     },
-    blinkToggled(_st, _ev, data) {
-      data.blinkCommitted = !data.blinkCommitted;
-    },
     liveUpdated(_st, _ev, data) {
       data.liveUpdatesBehind += 1;
     },
@@ -132,8 +161,20 @@ export const historyReelPure = defineHistoryReelPure({
       data.refs = ev.refs;
       data.liveBeatId = ev.liveBeatId;
     },
+    refsUpdated(_st, ev, data) {
+      data.refs = ev.refs;
+      if (ev.activeRef !== null) data.activeRef = ev.activeRef;
+    },
+    beatBookmarkToggled(_st, ev, data) {
+      data.beats = data.beats.map((b) =>
+        b.id === ev.beatId ? { ...b, bookmarked: ev.bookmarked } : b,
+      );
+    },
     changedVirtIdsUpdated(_st, ev, data) {
       data.changedVirtIds = ev.virtIds;
+    },
+    errorReported(_st, ev, data) {
+      data.error = ev.msg;
     },
   },
   'active.scrubbing': {
@@ -142,12 +183,17 @@ export const historyReelPure = defineHistoryReelPure({
       if (data.playheadIndex >= data.timelineBeatIds.length - 1) {
         data.playheadIndex = 0;
       }
+      data.blinkCommitted = false;
       return next.playing();
     },
     seeked(_st, ev, data) {
       data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
+      data.blinkCommitted = false;
       data.prepared = null;
       data.error = null;
+    },
+    blinkToggled(_st, _ev, data) {
+      data.blinkCommitted = !data.blinkCommitted;
     },
     prepareRequested(_st, ev, next, data) {
       if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
@@ -166,11 +212,19 @@ export const historyReelPure = defineHistoryReelPure({
         return next.scrubbing();
       }
       data.playheadIndex += 1;
+      if (data.playheadIndex >= data.timelineBeatIds.length - 1) {
+        return next.scrubbing();
+      }
       return next.playing();
     },
     playToggled: (_st, _ev, next) => next.scrubbing(),
+    blinkToggled(_st, _ev, next, data) {
+      data.blinkCommitted = !data.blinkCommitted;
+      return next.scrubbing();
+    },
     seeked(_st, ev, next, data) {
       data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
+      data.blinkCommitted = false;
       data.prepared = null;
       return next.scrubbing();
     },
@@ -188,8 +242,12 @@ export const historyReelPure = defineHistoryReelPure({
     },
     seeked(_st, ev, next, data) {
       data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
+      data.blinkCommitted = false;
       data.prepared = null;
       return next.scrubbing();
+    },
+    blinkToggled(_st, _ev, data) {
+      data.blinkCommitted = !data.blinkCommitted;
     },
     prepareRequested(_st, ev, next, data) {
       if (ev.strategy !== null) data.prepareStrategy = ev.strategy;
@@ -219,8 +277,12 @@ export const historyReelPure = defineHistoryReelPure({
     },
     seeked(_st, ev, next, data) {
       data.playheadIndex = clampPlayhead(ev.index, data.timelineBeatIds.length);
+      data.blinkCommitted = false;
       data.prepared = null;
       return next.scrubbing();
+    },
+    blinkToggled(_st, _ev, data) {
+      data.blinkCommitted = !data.blinkCommitted;
     },
     applyRequested(_st, ev, next, data) {
       data.pendingAllowWarnings = ev.allowWarnings;
@@ -239,10 +301,15 @@ export const historyReelPure = defineHistoryReelPure({
     },
   },
   'active.applying': {
+    blinkToggled(_st, _ev, data) {
+      data.blinkCommitted = !data.blinkCommitted;
+    },
     'applyPrepared.ok'(_st, _ev, next, data) {
       data.prepared = null;
       data.changedVirtIds = [];
       data.liveUpdatesBehind = 0;
+      data.blinkCommitted = false;
+      data.elementScope = null;
       data.error = null;
       return next.inactive();
     },
@@ -280,18 +347,18 @@ export const historyReelPure = defineHistoryReelPure({
         active: st.state.startsWith('active') || st.state === 'loading',
         loading: st.state === 'loading',
         canvasPath: data.canvasPath,
-        beats: data.beats,
-        refs: data.refs,
+        beats: data.beats.slice(),
+        refs: { ...data.refs },
         activeRef: data.activeRef,
         liveBeatId: data.liveBeatId,
-        timelineBeatIds: data.timelineBeatIds,
+        timelineBeatIds: data.timelineBeatIds.slice(),
         tape: data.tape,
         playheadIndex: data.playheadIndex,
         playing: st.state === 'active.playing',
         playbackSpeed: data.playbackSpeed ?? DEFAULT_SPEED,
         blinkCommitted: data.blinkCommitted,
         elementScope: data.elementScope,
-        changedVirtIds: data.changedVirtIds,
+        changedVirtIds: data.changedVirtIds.slice(),
         liveUpdatesBehind: data.liveUpdatesBehind,
         prepareStrategy: data.prepareStrategy ?? DEFAULT_STRATEGY,
         prepared: data.prepared,

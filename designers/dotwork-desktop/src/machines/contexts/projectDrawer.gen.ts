@@ -3,34 +3,54 @@ import { createContextRuntime, type ClockPort, type ContextBus, type ContextInsp
 import type { DesktopHostCommand, DesktopState, DesktopInfo, GalleryProjectCard, OpenedTab, ContextMenuState, ExportFormState, PendingDropAction, PipelineRunState, CreatedFromMediaReply, SynthesisProgressState, RenderEnginePlugin, NodeRect, StudioExportProgress, ProjectDrawerState, ProjectDrawerHostCommand, ProjectSourceItem, StyleSuggestionSet, PcEntrypoint, PcIndexSummary, PcDiagnostic, ConversationMessage, HistoryCheckpointItem } from './types.gen.ts';
 
 export interface LoadedHistory {
-  entries: Array<HistoryCheckpointItem>;
-  cursor: number;
-  canUndo: boolean;
-  canRedo: boolean;
+  readonly entries: ReadonlyArray<HistoryCheckpointItem>;
+  readonly cursor: number;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
 }
 
+export type DrawerMutation =
+  | { readonly kind: 'addMedia' }
+  | { readonly kind: 'setRole'; readonly sourceId: string; readonly role: string }
+  | { readonly kind: 'submitNote'; readonly text: string }
+  | { readonly kind: 'createCanvas'; readonly target: string }
+  | { readonly kind: 'applyStyle'; readonly styleId: string }
+  | { readonly kind: 'historyAction'; readonly action: 'undo' | 'redo' | 'restore'; readonly checkpointId: (string | null) };
+
 export interface ProjectDrawerInApi {
-  readonly command: (payload: { readonly event: ProjectDrawerHostCommand }) => void;
   readonly sectionSelected: (payload: { readonly section: 'sources' | 'pc' | 'log' }) => void;
   readonly pcFileSelected: (payload: { readonly path: string }) => void;
   readonly pcDraftEdited: (payload: { readonly draft: string }) => void;
   readonly noteEdited: (payload: { readonly text: string }) => void;
   readonly htmlVariantToggled: (payload: { readonly name: string }) => void;
   readonly htmlSurfaceChanged: (payload: { readonly mounted: boolean }) => void;
-  readonly busyChanged: (payload: { readonly busy: boolean }) => void;
-  readonly loaded: (payload: { readonly sources: (Array<ProjectSourceItem> | null); readonly suggestions: (StyleSuggestionSet | null); readonly pcEntries: (Array<PcEntrypoint> | null); readonly pcFiles: (Record<string, string> | null); readonly pcIndex: (PcIndexSummary | null); readonly messages: (Array<ConversationMessage> | null); readonly history: (LoadedHistory | null) }) => void;
-  readonly pcSaved: (payload: { readonly diagnostics: Array<PcDiagnostic>; readonly patchesApplied: number }) => void;
-  readonly pcCanvasCreated: (payload: { readonly path: string; readonly content: string; readonly diagnostics: Array<PcDiagnostic> }) => void;
-  readonly noteAppended: () => void;
-  readonly htmlCompiled: (payload: { readonly variantNames: Array<string>; readonly diagnostics: (Array<PcDiagnostic> | null) }) => void;
-  readonly htmlRectsUpdated: (payload: { readonly rects: Record<string, NodeRect> }) => void;
+  readonly refreshRequested: () => void;
+  readonly pcSaveRequested: () => void;
+  readonly mutationRequested: (payload: { readonly mutation: DrawerMutation }) => void;
 }
 
 export interface ProjectDrawerPubFacts {
 }
 
+export interface ProjectDrawerDrawerLoadingState {
+  state: 'loading';
+}
+
 export interface ProjectDrawerDrawerReadyState {
   state: 'ready';
+}
+
+export interface ProjectDrawerDrawerSavingState {
+  state: 'saving';
+}
+
+export interface ProjectDrawerDrawerMutatingState {
+  state: 'mutating';
+}
+
+export interface ProjectDrawerDrawerGoLoading {
+  readonly __target: 'loading';
+  readonly fields: Record<string, unknown>;
 }
 
 export interface ProjectDrawerDrawerGoReady {
@@ -38,32 +58,45 @@ export interface ProjectDrawerDrawerGoReady {
   readonly fields: Record<string, unknown>;
 }
 
+export interface ProjectDrawerDrawerGoSaving {
+  readonly __target: 'saving';
+  readonly fields: Record<string, unknown>;
+}
+
+export interface ProjectDrawerDrawerGoMutating {
+  readonly __target: 'mutating';
+  readonly fields: Record<string, unknown>;
+}
+
 export type ProjectDrawerDrawerState =
-  | ProjectDrawerDrawerReadyState;
+  | ProjectDrawerDrawerLoadingState
+  | ProjectDrawerDrawerReadyState
+  | ProjectDrawerDrawerSavingState
+  | ProjectDrawerDrawerMutatingState;
 
 export interface ProjectDrawerDrawerData {
   section: 'sources' | 'pc' | 'log';
-  sources: Array<ProjectSourceItem>;
+  sources: ReadonlyArray<ProjectSourceItem>;
   suggestions: (StyleSuggestionSet | null);
-  pcEntries: Array<PcEntrypoint>;
-  pcFiles: Record<string, string>;
+  pcEntries: ReadonlyArray<PcEntrypoint>;
+  pcFiles: Readonly<Record<string, string>>;
   pcIndex: (PcIndexSummary | null);
   activePcPath: string;
   pcDraft: string;
   pcDirty: boolean;
-  pcDiagnostics: Array<PcDiagnostic>;
-  messages: Array<ConversationMessage>;
-  historyEntries: Array<HistoryCheckpointItem>;
+  pcDiagnostics: ReadonlyArray<PcDiagnostic>;
+  messages: ReadonlyArray<ConversationMessage>;
+  historyEntries: ReadonlyArray<HistoryCheckpointItem>;
   historyCursor: number;
   canUndo: boolean;
   canRedo: boolean;
   noteText: string;
-  busy: boolean;
   htmlSurfaceMounted: boolean;
-  htmlRects: Record<string, NodeRect>;
-  htmlVariants: Record<string, boolean>;
-  htmlVariantNames: Array<string>;
+  htmlRects: Readonly<Record<string, NodeRect>>;
+  htmlVariants: Readonly<Record<string, boolean>>;
+  htmlVariantNames: ReadonlyArray<string>;
   htmlPatchCount: number;
+  pendingMutation: (DrawerMutation | null);
 }
 
 export interface ProjectDrawerStay {
@@ -76,25 +109,26 @@ export interface ProjectDrawerSnapshot {
 }
 
 export type ProjectDrawerEvent =
-  | { readonly type: 'command'; readonly $id: string; readonly $at: number; readonly event: ProjectDrawerHostCommand }
   | { readonly type: 'sectionSelected'; readonly $id: string; readonly $at: number; readonly section: 'sources' | 'pc' | 'log' }
   | { readonly type: 'pcFileSelected'; readonly $id: string; readonly $at: number; readonly path: string }
   | { readonly type: 'pcDraftEdited'; readonly $id: string; readonly $at: number; readonly draft: string }
   | { readonly type: 'noteEdited'; readonly $id: string; readonly $at: number; readonly text: string }
   | { readonly type: 'htmlVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string }
   | { readonly type: 'htmlSurfaceChanged'; readonly $id: string; readonly $at: number; readonly mounted: boolean }
-  | { readonly type: 'busyChanged'; readonly $id: string; readonly $at: number; readonly busy: boolean }
-  | { readonly type: 'loaded'; readonly $id: string; readonly $at: number; readonly sources: (Array<ProjectSourceItem> | null); readonly suggestions: (StyleSuggestionSet | null); readonly pcEntries: (Array<PcEntrypoint> | null); readonly pcFiles: (Record<string, string> | null); readonly pcIndex: (PcIndexSummary | null); readonly messages: (Array<ConversationMessage> | null); readonly history: (LoadedHistory | null) }
-  | { readonly type: 'pcSaved'; readonly $id: string; readonly $at: number; readonly diagnostics: Array<PcDiagnostic>; readonly patchesApplied: number }
-  | { readonly type: 'pcCanvasCreated'; readonly $id: string; readonly $at: number; readonly path: string; readonly content: string; readonly diagnostics: Array<PcDiagnostic> }
-  | { readonly type: 'noteAppended'; readonly $id: string; readonly $at: number }
-  | { readonly type: 'htmlCompiled'; readonly $id: string; readonly $at: number; readonly variantNames: Array<string>; readonly diagnostics: (Array<PcDiagnostic> | null) }
-  | { readonly type: 'htmlRectsUpdated'; readonly $id: string; readonly $at: number; readonly rects: Record<string, NodeRect> }
-  | { readonly type: 'runCommand.ok'; readonly $id: string; readonly $at: number }
-  | { readonly type: 'runCommand.fail'; readonly $id: string; readonly $at: number; readonly msg: string }
-  | { readonly type: 'hostBridge.fact'; readonly $id: string; readonly $at: number; readonly event: ProjectDrawerHostCommand };
+  | { readonly type: 'refreshRequested'; readonly $id: string; readonly $at: number }
+  | { readonly type: 'pcSaveRequested'; readonly $id: string; readonly $at: number }
+  | { readonly type: 'mutationRequested'; readonly $id: string; readonly $at: number; readonly mutation: DrawerMutation }
+  | { readonly type: 'loadAll.ok'; readonly $id: string; readonly $at: number; readonly sources: (ReadonlyArray<ProjectSourceItem> | null); readonly suggestions: (StyleSuggestionSet | null); readonly pcEntries: (ReadonlyArray<PcEntrypoint> | null); readonly pcFiles: (Readonly<Record<string, string>> | null); readonly pcIndex: (PcIndexSummary | null); readonly messages: (ReadonlyArray<ConversationMessage> | null); readonly history: (LoadedHistory | null) }
+  | { readonly type: 'loadAll.fail'; readonly $id: string; readonly $at: number; readonly msg: string }
+  | { readonly type: 'savePc.ok'; readonly $id: string; readonly $at: number; readonly diagnostics: ReadonlyArray<PcDiagnostic>; readonly patchesApplied: number }
+  | { readonly type: 'savePc.fail'; readonly $id: string; readonly $at: number; readonly msg: string }
+  | { readonly type: 'runMutation.ok'; readonly $id: string; readonly $at: number; readonly clearedNote: boolean; readonly createdPath: (string | null); readonly createdContent: (string | null); readonly createdDiagnostics: (ReadonlyArray<PcDiagnostic> | null) }
+  | { readonly type: 'runMutation.fail'; readonly $id: string; readonly $at: number; readonly msg: string }
+  | { readonly type: 'htmlStage.compiled'; readonly $id: string; readonly $at: number; readonly key: string; readonly variantNames: ReadonlyArray<string>; readonly diagnostics: (ReadonlyArray<PcDiagnostic> | null) }
+  | { readonly type: 'htmlStage.rectsUpdated'; readonly $id: string; readonly $at: number; readonly key: string; readonly rects: Readonly<Record<string, NodeRect>> };
 
 export interface ProjectDrawerViews {
+  readonly htmlStageKeys: () => ReadonlyArray<string>;
   readonly state: () => ProjectDrawerState;
 }
 
@@ -102,20 +136,32 @@ export interface ProjectDrawerPorts {
   readonly drawerHost: unknown;
 }
 
-export interface ProjectDrawerRunCommandResult {
-  readonly __effect: 'runCommand';
+export interface ProjectDrawerLoadAllResult {
+  readonly __effect: 'loadAll';
+  readonly __kind: 'ok' | 'fail';
+  readonly args: readonly unknown[];
+}
+
+export interface ProjectDrawerSavePcResult {
+  readonly __effect: 'savePc';
+  readonly __kind: 'ok' | 'fail';
+  readonly args: readonly unknown[];
+}
+
+export interface ProjectDrawerRunMutationResult {
+  readonly __effect: 'runMutation';
   readonly __kind: 'ok' | 'fail';
   readonly args: readonly unknown[];
 }
 
 export const ProjectDrawerSpec: RuntimeSpec = {
   name: 'projectDrawer',
-  inFacts: ["command", "sectionSelected", "pcFileSelected", "pcDraftEdited", "noteEdited", "htmlVariantToggled", "htmlSurfaceChanged", "busyChanged", "loaded", "pcSaved", "pcCanvasCreated", "noteAppended", "htmlCompiled", "htmlRectsUpdated"],
+  inFacts: ["sectionSelected", "pcFileSelected", "pcDraftEdited", "noteEdited", "htmlVariantToggled", "htmlSurfaceChanged", "refreshRequested", "pcSaveRequested", "mutationRequested"],
   machines: [
     {
       name: 'drawer',
       eachKey: null,
-      initialState: 'ready',
+      initialState: 'loading',
       dataDefaults: () => ({
         section: "sources",
         sources: [],
@@ -133,16 +179,43 @@ export const ProjectDrawerSpec: RuntimeSpec = {
         canUndo: false,
         canRedo: false,
         noteText: "",
-        busy: false,
         htmlSurfaceMounted: false,
         htmlRects: {},
         htmlVariants: {},
         htmlVariantNames: [],
         htmlPatchCount: 0,
+        pendingMutation: null,
       }),
       rootTransitions: [
       ],
       states: {
+        'loading': {
+          path: 'loading',
+          parent: null,
+          initialChild: null,
+          terminal: false,
+          ownFields: [],
+          defaults: () => ({
+          }),
+          onEnterHooks: [],
+          onExitHooks: [],
+          onEnterPub: [],
+          onExitPub: [],
+          timers: [],
+          transitions: [
+            { events: ['sectionSelected'], targets: [], emitPubs: [] },
+            { events: ['pcFileSelected'], targets: [], emitPubs: [] },
+            { events: ['pcDraftEdited'], targets: [], emitPubs: [] },
+            { events: ['noteEdited'], targets: [], emitPubs: [] },
+            { events: ['htmlVariantToggled'], targets: [], emitPubs: [] },
+            { events: ['htmlSurfaceChanged'], targets: [], emitPubs: [] },
+            { events: ['refreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['htmlStage.compiled'], targets: [], emitPubs: [] },
+            { events: ['htmlStage.rectsUpdated'], targets: [], emitPubs: [] },
+            { events: ['loadAll.ok'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
+            { events: ['loadAll.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
+          ],
+        },
         'ready': {
           path: 'ready',
           parent: null,
@@ -163,17 +236,58 @@ export const ProjectDrawerSpec: RuntimeSpec = {
             { events: ['noteEdited'], targets: [], emitPubs: [] },
             { events: ['htmlVariantToggled'], targets: [], emitPubs: [] },
             { events: ['htmlSurfaceChanged'], targets: [], emitPubs: [] },
-            { events: ['busyChanged'], targets: [], emitPubs: [] },
-            { events: ['loaded'], targets: [], emitPubs: [] },
-            { events: ['pcSaved'], targets: [], emitPubs: [] },
-            { events: ['pcCanvasCreated'], targets: [], emitPubs: [] },
-            { events: ['noteAppended'], targets: [], emitPubs: [] },
-            { events: ['htmlCompiled'], targets: [], emitPubs: [] },
-            { events: ['htmlRectsUpdated'], targets: [], emitPubs: [] },
-            { events: ['command'], targets: [], emitPubs: [] },
-            { events: ['hostBridge.fact'], targets: [], emitPubs: [] },
-            { events: ['runCommand.ok'], targets: [], emitPubs: [] },
-            { events: ['runCommand.fail'], targets: [], emitPubs: [] },
+            { events: ['refreshRequested'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['pcSaveRequested'], targets: ['saving', 'stay'], emitPubs: [] },
+            { events: ['mutationRequested'], targets: ['mutating', 'stay'], emitPubs: [] },
+            { events: ['htmlStage.compiled'], targets: [], emitPubs: [] },
+            { events: ['htmlStage.rectsUpdated'], targets: [], emitPubs: [] },
+          ],
+        },
+        'saving': {
+          path: 'saving',
+          parent: null,
+          initialChild: null,
+          terminal: false,
+          ownFields: [],
+          defaults: () => ({
+          }),
+          onEnterHooks: [],
+          onExitHooks: [],
+          onEnterPub: [],
+          onExitPub: [],
+          timers: [],
+          transitions: [
+            { events: ['sectionSelected'], targets: [], emitPubs: [] },
+            { events: ['noteEdited'], targets: [], emitPubs: [] },
+            { events: ['htmlVariantToggled'], targets: [], emitPubs: [] },
+            { events: ['htmlSurfaceChanged'], targets: [], emitPubs: [] },
+            { events: ['htmlStage.compiled'], targets: [], emitPubs: [] },
+            { events: ['htmlStage.rectsUpdated'], targets: [], emitPubs: [] },
+            { events: ['savePc.ok'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['savePc.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
+          ],
+        },
+        'mutating': {
+          path: 'mutating',
+          parent: null,
+          initialChild: null,
+          terminal: false,
+          ownFields: [],
+          defaults: () => ({
+          }),
+          onEnterHooks: [],
+          onExitHooks: [],
+          onEnterPub: [],
+          onExitPub: [],
+          timers: [],
+          transitions: [
+            { events: ['sectionSelected'], targets: [], emitPubs: [] },
+            { events: ['htmlVariantToggled'], targets: [], emitPubs: [] },
+            { events: ['htmlSurfaceChanged'], targets: [], emitPubs: [] },
+            { events: ['htmlStage.compiled'], targets: [], emitPubs: [] },
+            { events: ['htmlStage.rectsUpdated'], targets: [], emitPubs: [] },
+            { events: ['runMutation.ok'], targets: ['loading'], emitPubs: [], autoBind: { target: 'loading', args: [] } },
+            { events: ['runMutation.fail'], targets: ['ready'], emitPubs: [], autoBind: { target: 'ready', args: [] } },
           ],
         },
       },
@@ -181,43 +295,56 @@ export const ProjectDrawerSpec: RuntimeSpec = {
     },
   ],
   effects: [
-    { name: 'runCommand', inMachine: 'drawer', inState: 'ready', concurrency: { kind: 'latest' }, uses: ["drawerHost"], triggers: ['command'], okFields: [], failFields: ["msg"], emits: [] },
+    { name: 'loadAll', inMachine: 'drawer', inState: 'loading', concurrency: { kind: 'latest' }, uses: ["drawerHost"], triggers: ['enter:drawer.loading'], okFields: ["sources", "suggestions", "pcEntries", "pcFiles", "pcIndex", "messages", "history"], failFields: ["msg"], emits: [] },
+    { name: 'savePc', inMachine: 'drawer', inState: 'saving', concurrency: { kind: 'leading' }, uses: ["drawerHost"], triggers: ['enter:drawer.saving'], okFields: ["diagnostics", "patchesApplied"], failFields: ["msg"], emits: [] },
+    { name: 'runMutation', inMachine: 'drawer', inState: 'mutating', concurrency: { kind: 'leading' }, uses: ["drawerHost"], triggers: ['enter:drawer.mutating'], okFields: ["clearedNote", "createdPath", "createdContent", "createdDiagnostics"], failFields: ["msg"], emits: [] },
   ],
   resources: [
-    { name: 'hostBridge', inMachine: 'drawer', inState: 'ready', eachView: null, uses: ["drawerHost"], emits: [{ name: 'fact', fields: ["event"] }] },
+    { name: 'htmlStage', inMachine: null, inState: null, eachView: 'htmlStageKeys', uses: ["drawerHost"], emits: [{ name: 'compiled', fields: ["variantNames", "diagnostics"] }, { name: 'rectsUpdated', fields: ["rects"] }] },
   ],
   views: [
+    { name: 'htmlStageKeys', isPub: false, machine: 'drawer', state: null, compound: false, machines: ["drawer"], crossViews: [], reads: [{ kind: 'local', machine: 'drawer', state: null }] },
     { name: 'state', isPub: false, machine: 'drawer', state: null, compound: false, machines: ["drawer"], crossViews: [], reads: [{ kind: 'local', machine: 'drawer', state: null }] },
   ],
   schemas: {
     inFacts: {
-      'command': { event: { kind: 'opaque' } },
       'sectionSelected': { section: { kind: 'union', parts: [{ kind: 'literal', value: "sources" }, { kind: 'literal', value: "pc" }, { kind: 'literal', value: "log" }] } },
       'pcFileSelected': { path: { kind: 'string' } },
       'pcDraftEdited': { draft: { kind: 'string' } },
       'noteEdited': { text: { kind: 'string' } },
       'htmlVariantToggled': { name: { kind: 'string' } },
       'htmlSurfaceChanged': { mounted: { kind: 'bool' } },
-      'busyChanged': { busy: { kind: 'bool' } },
-      'loaded': { sources: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } }, suggestions: { kind: 'optional', inner: { kind: 'opaque' } }, pcEntries: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } }, pcFiles: { kind: 'optional', inner: { kind: 'map', value: { kind: 'string' } } }, pcIndex: { kind: 'optional', inner: { kind: 'opaque' } }, messages: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } }, history: { kind: 'optional', inner: { kind: 'struct', fields: { entries: { kind: 'list', inner: { kind: 'opaque' } }, cursor: { kind: 'number' }, canUndo: { kind: 'bool' }, canRedo: { kind: 'bool' } } } } },
-      'pcSaved': { diagnostics: { kind: 'list', inner: { kind: 'opaque' } }, patchesApplied: { kind: 'number' } },
-      'pcCanvasCreated': { path: { kind: 'string' }, content: { kind: 'string' }, diagnostics: { kind: 'list', inner: { kind: 'opaque' } } },
-      'noteAppended': {  },
-      'htmlCompiled': { variantNames: { kind: 'list', inner: { kind: 'string' } }, diagnostics: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } } },
-      'htmlRectsUpdated': { rects: { kind: 'map', value: { kind: 'opaque' } } },
+      'refreshRequested': {  },
+      'pcSaveRequested': {  },
+      'mutationRequested': { mutation: { kind: 'union', parts: [{ kind: 'struct', fields: { kind: { kind: 'literal', value: "addMedia" } } }, { kind: 'struct', fields: { kind: { kind: 'literal', value: "setRole" }, sourceId: { kind: 'string' }, role: { kind: 'string' } } }, { kind: 'struct', fields: { kind: { kind: 'literal', value: "submitNote" }, text: { kind: 'string' } } }, { kind: 'struct', fields: { kind: { kind: 'literal', value: "createCanvas" }, target: { kind: 'string' } } }, { kind: 'struct', fields: { kind: { kind: 'literal', value: "applyStyle" }, styleId: { kind: 'string' } } }, { kind: 'struct', fields: { kind: { kind: 'literal', value: "historyAction" }, action: { kind: 'union', parts: [{ kind: 'literal', value: "undo" }, { kind: 'literal', value: "redo" }, { kind: 'literal', value: "restore" }] }, checkpointId: { kind: 'optional', inner: { kind: 'string' } } } }] } },
     },
     crossFacts: {
     },
     effects: {
-      'runCommand': { ok: {  }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'loadAll': { ok: { sources: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } }, suggestions: { kind: 'optional', inner: { kind: 'opaque' } }, pcEntries: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } }, pcFiles: { kind: 'optional', inner: { kind: 'map', value: { kind: 'string' } } }, pcIndex: { kind: 'optional', inner: { kind: 'opaque' } }, messages: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } }, history: { kind: 'optional', inner: { kind: 'struct', fields: { entries: { kind: 'list', inner: { kind: 'opaque' } }, cursor: { kind: 'number' }, canUndo: { kind: 'bool' }, canRedo: { kind: 'bool' } } } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'savePc': { ok: { diagnostics: { kind: 'list', inner: { kind: 'opaque' } }, patchesApplied: { kind: 'number' } }, fail: { msg: { kind: 'string' } }, emits: {  } },
+      'runMutation': { ok: { clearedNote: { kind: 'bool' }, createdPath: { kind: 'optional', inner: { kind: 'string' } }, createdContent: { kind: 'optional', inner: { kind: 'string' } }, createdDiagnostics: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } } }, fail: { msg: { kind: 'string' } }, emits: {  } },
     },
     resources: {
-      'hostBridge': { emits: { 'fact': { event: { kind: 'opaque' } } } },
+      'htmlStage': { emits: { 'compiled': { variantNames: { kind: 'list', inner: { kind: 'string' } }, diagnostics: { kind: 'optional', inner: { kind: 'list', inner: { kind: 'opaque' } } } }, 'rectsUpdated': { rects: { kind: 'map', value: { kind: 'opaque' } } } } },
     },
   },
 };
 
 export interface ProjectDrawerPureContract {
+  readonly 'loading': {
+    readonly 'sectionSelected': (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'sectionSelected'; readonly $id: string; readonly $at: number; readonly section: 'sources' | 'pc' | 'log' }, data: ProjectDrawerDrawerData) => void;
+    readonly 'pcFileSelected': (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'pcFileSelected'; readonly $id: string; readonly $at: number; readonly path: string }, data: ProjectDrawerDrawerData) => void;
+    readonly 'pcDraftEdited': (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'pcDraftEdited'; readonly $id: string; readonly $at: number; readonly draft: string }, data: ProjectDrawerDrawerData) => void;
+    readonly 'noteEdited': (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'noteEdited'; readonly $id: string; readonly $at: number; readonly text: string }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlVariantToggled': (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'htmlVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlSurfaceChanged': (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'htmlSurfaceChanged'; readonly $id: string; readonly $at: number; readonly mounted: boolean }, data: ProjectDrawerDrawerData) => void;
+    readonly 'refreshRequested'?: (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'refreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading;
+    readonly 'htmlStage.compiled': (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'htmlStage.compiled'; readonly $id: string; readonly $at: number; readonly key: string; readonly variantNames: ReadonlyArray<string>; readonly diagnostics: (ReadonlyArray<PcDiagnostic> | null) }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlStage.rectsUpdated': (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'htmlStage.rectsUpdated'; readonly $id: string; readonly $at: number; readonly key: string; readonly rects: Readonly<Record<string, NodeRect>> }, data: ProjectDrawerDrawerData) => void;
+    readonly 'loadAll.ok'?: (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'loadAll.ok'; readonly $id: string; readonly $at: number; readonly sources: (ReadonlyArray<ProjectSourceItem> | null); readonly suggestions: (StyleSuggestionSet | null); readonly pcEntries: (ReadonlyArray<PcEntrypoint> | null); readonly pcFiles: (Readonly<Record<string, string>> | null); readonly pcIndex: (PcIndexSummary | null); readonly messages: (ReadonlyArray<ConversationMessage> | null); readonly history: (LoadedHistory | null) }, next: { readonly ready: (fields?: Record<string, never>) => ProjectDrawerDrawerGoReady }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoReady;
+    readonly 'loadAll.fail'?: (state: ProjectDrawerDrawerLoadingState, ev: { readonly type: 'loadAll.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly ready: (fields?: Record<string, never>) => ProjectDrawerDrawerGoReady }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoReady;
+  };
   readonly 'ready': {
     readonly 'sectionSelected': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'sectionSelected'; readonly $id: string; readonly $at: number; readonly section: 'sources' | 'pc' | 'log' }, data: ProjectDrawerDrawerData) => void;
     readonly 'pcFileSelected': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'pcFileSelected'; readonly $id: string; readonly $at: number; readonly path: string }, data: ProjectDrawerDrawerData) => void;
@@ -225,32 +352,48 @@ export interface ProjectDrawerPureContract {
     readonly 'noteEdited': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'noteEdited'; readonly $id: string; readonly $at: number; readonly text: string }, data: ProjectDrawerDrawerData) => void;
     readonly 'htmlVariantToggled': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'htmlVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string }, data: ProjectDrawerDrawerData) => void;
     readonly 'htmlSurfaceChanged': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'htmlSurfaceChanged'; readonly $id: string; readonly $at: number; readonly mounted: boolean }, data: ProjectDrawerDrawerData) => void;
-    readonly 'busyChanged': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'busyChanged'; readonly $id: string; readonly $at: number; readonly busy: boolean }, data: ProjectDrawerDrawerData) => void;
-    readonly 'loaded': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'loaded'; readonly $id: string; readonly $at: number; readonly sources: (Array<ProjectSourceItem> | null); readonly suggestions: (StyleSuggestionSet | null); readonly pcEntries: (Array<PcEntrypoint> | null); readonly pcFiles: (Record<string, string> | null); readonly pcIndex: (PcIndexSummary | null); readonly messages: (Array<ConversationMessage> | null); readonly history: (LoadedHistory | null) }, data: ProjectDrawerDrawerData) => void;
-    readonly 'pcSaved': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'pcSaved'; readonly $id: string; readonly $at: number; readonly diagnostics: Array<PcDiagnostic>; readonly patchesApplied: number }, data: ProjectDrawerDrawerData) => void;
-    readonly 'pcCanvasCreated': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'pcCanvasCreated'; readonly $id: string; readonly $at: number; readonly path: string; readonly content: string; readonly diagnostics: Array<PcDiagnostic> }, data: ProjectDrawerDrawerData) => void;
-    readonly 'noteAppended': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'noteAppended'; readonly $id: string; readonly $at: number }, data: ProjectDrawerDrawerData) => void;
-    readonly 'htmlCompiled': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'htmlCompiled'; readonly $id: string; readonly $at: number; readonly variantNames: Array<string>; readonly diagnostics: (Array<PcDiagnostic> | null) }, data: ProjectDrawerDrawerData) => void;
-    readonly 'htmlRectsUpdated': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'htmlRectsUpdated'; readonly $id: string; readonly $at: number; readonly rects: Record<string, NodeRect> }, data: ProjectDrawerDrawerData) => void;
-    readonly 'command': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'command'; readonly $id: string; readonly $at: number; readonly event: ProjectDrawerHostCommand }, data: ProjectDrawerDrawerData) => void;
-    readonly 'hostBridge.fact': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'hostBridge.fact'; readonly $id: string; readonly $at: number; readonly event: ProjectDrawerHostCommand }, data: ProjectDrawerDrawerData) => void;
-    readonly 'runCommand.ok': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'runCommand.ok'; readonly $id: string; readonly $at: number }, data: ProjectDrawerDrawerData) => void;
-    readonly 'runCommand.fail': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'runCommand.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, data: ProjectDrawerDrawerData) => void;
+    readonly 'refreshRequested'?: (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'refreshRequested'; readonly $id: string; readonly $at: number }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading;
+    readonly 'pcSaveRequested': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'pcSaveRequested'; readonly $id: string; readonly $at: number }, next: { readonly saving: (fields?: Record<string, never>) => ProjectDrawerDrawerGoSaving; readonly stay: () => ProjectDrawerStay }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoSaving | ProjectDrawerStay;
+    readonly 'mutationRequested': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'mutationRequested'; readonly $id: string; readonly $at: number; readonly mutation: DrawerMutation }, next: { readonly mutating: (fields?: Record<string, never>) => ProjectDrawerDrawerGoMutating; readonly stay: () => ProjectDrawerStay }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoMutating | ProjectDrawerStay;
+    readonly 'htmlStage.compiled': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'htmlStage.compiled'; readonly $id: string; readonly $at: number; readonly key: string; readonly variantNames: ReadonlyArray<string>; readonly diagnostics: (ReadonlyArray<PcDiagnostic> | null) }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlStage.rectsUpdated': (state: ProjectDrawerDrawerReadyState, ev: { readonly type: 'htmlStage.rectsUpdated'; readonly $id: string; readonly $at: number; readonly key: string; readonly rects: Readonly<Record<string, NodeRect>> }, data: ProjectDrawerDrawerData) => void;
+  };
+  readonly 'saving': {
+    readonly 'sectionSelected': (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'sectionSelected'; readonly $id: string; readonly $at: number; readonly section: 'sources' | 'pc' | 'log' }, data: ProjectDrawerDrawerData) => void;
+    readonly 'noteEdited': (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'noteEdited'; readonly $id: string; readonly $at: number; readonly text: string }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlVariantToggled': (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'htmlVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlSurfaceChanged': (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'htmlSurfaceChanged'; readonly $id: string; readonly $at: number; readonly mounted: boolean }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlStage.compiled': (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'htmlStage.compiled'; readonly $id: string; readonly $at: number; readonly key: string; readonly variantNames: ReadonlyArray<string>; readonly diagnostics: (ReadonlyArray<PcDiagnostic> | null) }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlStage.rectsUpdated': (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'htmlStage.rectsUpdated'; readonly $id: string; readonly $at: number; readonly key: string; readonly rects: Readonly<Record<string, NodeRect>> }, data: ProjectDrawerDrawerData) => void;
+    readonly 'savePc.ok'?: (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'savePc.ok'; readonly $id: string; readonly $at: number; readonly diagnostics: ReadonlyArray<PcDiagnostic>; readonly patchesApplied: number }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading;
+    readonly 'savePc.fail'?: (state: ProjectDrawerDrawerSavingState, ev: { readonly type: 'savePc.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly ready: (fields?: Record<string, never>) => ProjectDrawerDrawerGoReady }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoReady;
+  };
+  readonly 'mutating': {
+    readonly 'sectionSelected': (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'sectionSelected'; readonly $id: string; readonly $at: number; readonly section: 'sources' | 'pc' | 'log' }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlVariantToggled': (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'htmlVariantToggled'; readonly $id: string; readonly $at: number; readonly name: string }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlSurfaceChanged': (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'htmlSurfaceChanged'; readonly $id: string; readonly $at: number; readonly mounted: boolean }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlStage.compiled': (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'htmlStage.compiled'; readonly $id: string; readonly $at: number; readonly key: string; readonly variantNames: ReadonlyArray<string>; readonly diagnostics: (ReadonlyArray<PcDiagnostic> | null) }, data: ProjectDrawerDrawerData) => void;
+    readonly 'htmlStage.rectsUpdated': (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'htmlStage.rectsUpdated'; readonly $id: string; readonly $at: number; readonly key: string; readonly rects: Readonly<Record<string, NodeRect>> }, data: ProjectDrawerDrawerData) => void;
+    readonly 'runMutation.ok'?: (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'runMutation.ok'; readonly $id: string; readonly $at: number; readonly clearedNote: boolean; readonly createdPath: (string | null); readonly createdContent: (string | null); readonly createdDiagnostics: (ReadonlyArray<PcDiagnostic> | null) }, next: { readonly loading: (fields?: Record<string, never>) => ProjectDrawerDrawerGoLoading }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoLoading;
+    readonly 'runMutation.fail'?: (state: ProjectDrawerDrawerMutatingState, ev: { readonly type: 'runMutation.fail'; readonly $id: string; readonly $at: number; readonly msg: string }, next: { readonly ready: (fields?: Record<string, never>) => ProjectDrawerDrawerGoReady }, data: ProjectDrawerDrawerData) => ProjectDrawerDrawerGoReady;
   };
   readonly properties: {
     readonly "save clears pcDirty and htmlCompiled resets htmlPatchCount": (before: ProjectDrawerSnapshot, after: ProjectDrawerSnapshot, ev: ProjectDrawerEvent) => boolean;
   };
   readonly views: {
+    readonly htmlStageKeys: (state: ProjectDrawerDrawerState, data: ProjectDrawerDrawerData) => ReadonlyArray<string>;
     readonly state: (state: ProjectDrawerDrawerState, data: ProjectDrawerDrawerData) => ProjectDrawerState;
   };
 }
 
 export interface ProjectDrawerIoContract<TPorts extends ProjectDrawerPorts = ProjectDrawerPorts> {
   readonly effects: {
-    readonly runCommand: (input: { readonly event: ProjectDrawerHostCommand }, ctx: Pick<TPorts, 'drawerHost'> & { readonly signal: AbortSignal; readonly data: Readonly<ProjectDrawerDrawerData>; readonly ok: () => ProjectDrawerRunCommandResult; readonly fail: (msg: string) => ProjectDrawerRunCommandResult; readonly emit: Record<string, never> }) => Promise<ProjectDrawerRunCommandResult>;
+    readonly loadAll: (input: ProjectDrawerDrawerLoadingState, ctx: Pick<TPorts, 'drawerHost'> & { readonly signal: AbortSignal; readonly data: Readonly<ProjectDrawerDrawerData>; readonly ok: (sources: (ReadonlyArray<ProjectSourceItem> | null), suggestions: (StyleSuggestionSet | null), pcEntries: (ReadonlyArray<PcEntrypoint> | null), pcFiles: (Readonly<Record<string, string>> | null), pcIndex: (PcIndexSummary | null), messages: (ReadonlyArray<ConversationMessage> | null), history: (LoadedHistory | null)) => ProjectDrawerLoadAllResult; readonly fail: (msg: string) => ProjectDrawerLoadAllResult; readonly emit: Record<string, never> }) => Promise<ProjectDrawerLoadAllResult>;
+    readonly savePc: (input: ProjectDrawerDrawerSavingState, ctx: Pick<TPorts, 'drawerHost'> & { readonly signal: AbortSignal; readonly data: Readonly<ProjectDrawerDrawerData>; readonly ok: (diagnostics: ReadonlyArray<PcDiagnostic>, patchesApplied: number) => ProjectDrawerSavePcResult; readonly fail: (msg: string) => ProjectDrawerSavePcResult; readonly emit: Record<string, never> }) => Promise<ProjectDrawerSavePcResult>;
+    readonly runMutation: (input: ProjectDrawerDrawerMutatingState, ctx: Pick<TPorts, 'drawerHost'> & { readonly signal: AbortSignal; readonly data: Readonly<ProjectDrawerDrawerData>; readonly ok: (clearedNote: boolean, createdPath: (string | null), createdContent: (string | null), createdDiagnostics: (ReadonlyArray<PcDiagnostic> | null)) => ProjectDrawerRunMutationResult; readonly fail: (msg: string) => ProjectDrawerRunMutationResult; readonly emit: Record<string, never> }) => Promise<ProjectDrawerRunMutationResult>;
   };
   readonly resources: {
-    readonly hostBridge: (item: undefined, ctx: Pick<TPorts, 'drawerHost'> & { readonly signal: AbortSignal; readonly emit: { readonly fact: (event: ProjectDrawerHostCommand) => void } }) => ResourceCleanup | Promise<ResourceCleanup>;
+    readonly htmlStage: (item: string, ctx: Pick<TPorts, 'drawerHost'> & { readonly signal: AbortSignal; readonly emit: { readonly compiled: (variantNames: ReadonlyArray<string>, diagnostics: (ReadonlyArray<PcDiagnostic> | null)) => void; readonly rectsUpdated: (rects: Readonly<Record<string, NodeRect>>) => void } }) => ResourceCleanup | Promise<ResourceCleanup>;
   };
 }
 
@@ -292,22 +435,18 @@ export function createProjectDrawerContext<TPorts extends ProjectDrawerPorts = P
     onEvent: opts.onEvent ? (ev, st) => opts.onEvent!(ev as unknown as ProjectDrawerEvent, st as unknown as ProjectDrawerSnapshot) : undefined,
   });
   const inApi: ProjectDrawerInApi = Object.freeze({
-    command: (payload: { readonly event: ProjectDrawerHostCommand }) => rt.dispatch('command', { ...payload }),
     sectionSelected: (payload: { readonly section: 'sources' | 'pc' | 'log' }) => rt.dispatch('sectionSelected', { ...payload }),
     pcFileSelected: (payload: { readonly path: string }) => rt.dispatch('pcFileSelected', { ...payload }),
     pcDraftEdited: (payload: { readonly draft: string }) => rt.dispatch('pcDraftEdited', { ...payload }),
     noteEdited: (payload: { readonly text: string }) => rt.dispatch('noteEdited', { ...payload }),
     htmlVariantToggled: (payload: { readonly name: string }) => rt.dispatch('htmlVariantToggled', { ...payload }),
     htmlSurfaceChanged: (payload: { readonly mounted: boolean }) => rt.dispatch('htmlSurfaceChanged', { ...payload }),
-    busyChanged: (payload: { readonly busy: boolean }) => rt.dispatch('busyChanged', { ...payload }),
-    loaded: (payload: { readonly sources: (Array<ProjectSourceItem> | null); readonly suggestions: (StyleSuggestionSet | null); readonly pcEntries: (Array<PcEntrypoint> | null); readonly pcFiles: (Record<string, string> | null); readonly pcIndex: (PcIndexSummary | null); readonly messages: (Array<ConversationMessage> | null); readonly history: (LoadedHistory | null) }) => rt.dispatch('loaded', { ...payload }),
-    pcSaved: (payload: { readonly diagnostics: Array<PcDiagnostic>; readonly patchesApplied: number }) => rt.dispatch('pcSaved', { ...payload }),
-    pcCanvasCreated: (payload: { readonly path: string; readonly content: string; readonly diagnostics: Array<PcDiagnostic> }) => rt.dispatch('pcCanvasCreated', { ...payload }),
-    noteAppended: () => rt.dispatch('noteAppended'),
-    htmlCompiled: (payload: { readonly variantNames: Array<string>; readonly diagnostics: (Array<PcDiagnostic> | null) }) => rt.dispatch('htmlCompiled', { ...payload }),
-    htmlRectsUpdated: (payload: { readonly rects: Record<string, NodeRect> }) => rt.dispatch('htmlRectsUpdated', { ...payload }),
+    refreshRequested: () => rt.dispatch('refreshRequested'),
+    pcSaveRequested: () => rt.dispatch('pcSaveRequested'),
+    mutationRequested: (payload: { readonly mutation: DrawerMutation }) => rt.dispatch('mutationRequested', { ...payload }),
   });
   const viewsApi: ProjectDrawerViews = Object.freeze({
+    htmlStageKeys: () => rt.evalView('htmlStageKeys') as ReadonlyArray<string>,
     state: () => rt.evalView('state') as ProjectDrawerState,
   });
   return {

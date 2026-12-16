@@ -13,7 +13,10 @@ context historyReel (layer: domain, reaches: [historyPort]) {
   in preparedDismissed
   in applyRequested(allowWarnings: bool)
   in beatsRefreshed(beats: HistoryBeat[], refs: Map<string, string>, liveBeatId: string?)
+  in refsUpdated(refs: Map<string, string>, activeRef: string?)
+  in beatBookmarkToggled(beatId: string, bookmarked: bool)
   in changedVirtIdsUpdated(virtIds: string[])
+  in errorReported(msg: string)
 
   machine reel {
     data {
@@ -42,9 +45,12 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         on enterRequested -> loading
         on liveUpdated
         on beatsRefreshed
+        on refsUpdated
+        on beatBookmarkToggled
         on speedSet
         on blinkToggled
         on prepareStrategySet
+        on errorReported
       }
 
       loading {
@@ -52,6 +58,9 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         on enterRequested -> loading
         on liveUpdated
         on beatsRefreshed
+        on refsUpdated
+        on beatBookmarkToggled
+        on errorReported
         on loadReel.ok -> active.scrubbing
         on loadReel.fail -> inactive
       }
@@ -64,11 +73,13 @@ context historyReel (layer: domain, reaches: [historyPort]) {
           on seeked
           on prepareRequested -> preparing
           on prepareStrategySet -> preparing | stay
+          on blinkToggled
         }
 
         playing {
           after nextBeatDelayMs -> playing | scrubbing
           on playToggled -> scrubbing
+          on blinkToggled -> scrubbing
           on seeked -> scrubbing
           on prepareRequested -> preparing
         }
@@ -76,6 +87,7 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         preparing {
           on preparedDismissed -> scrubbing
           on seeked -> scrubbing
+          on blinkToggled
           on prepareRequested -> preparing
           on prepareStrategySet -> preparing
           on prepareCommit.ok -> prepared
@@ -85,12 +97,14 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         prepared {
           on preparedDismissed -> scrubbing
           on seeked -> scrubbing
+          on blinkToggled
           on applyRequested -> applying
           on prepareRequested -> preparing
           on prepareStrategySet -> preparing
         }
 
         applying {
+          on blinkToggled
           on applyPrepared.ok -> inactive
           on applyPrepared.fail -> prepared
         }
@@ -100,10 +114,12 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         on refSelected -> loading
         on elementScopeSet -> loading
         on speedSet
-        on blinkToggled
         on liveUpdated
         on beatsRefreshed
+        on refsUpdated
+        on beatBookmarkToggled
         on changedVirtIdsUpdated
+        on errorReported
       }
     }
 
@@ -120,7 +136,8 @@ context historyReel (layer: domain, reaches: [historyPort]) {
       liveBeatId: string?,
       timelineBeatIds: string[],
       tape: PatchTapeWindow?,
-      playheadIndex: u64
+      playheadIndex: u64,
+      elementScope: ElementTimeMachineScope?
     )
     fail (msg: string)
   }

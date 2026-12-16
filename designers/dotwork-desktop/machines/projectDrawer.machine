@@ -6,28 +6,24 @@ context projectDrawer (layer: ui, reaches: [drawerHost]) {
     canRedo: bool
   }
 
-  in command(event: ProjectDrawerHostCommand)
+  enum DrawerMutation {
+    addMedia,
+    setRole(sourceId: string, role: string),
+    submitNote(text: string),
+    createCanvas(target: string),
+    applyStyle(styleId: string),
+    historyAction(action: "undo" | "redo" | "restore", checkpointId: string?)
+  }
+
   in sectionSelected(section: "sources" | "pc" | "log")
   in pcFileSelected(path: string)
   in pcDraftEdited(draft: string)
   in noteEdited(text: string)
   in htmlVariantToggled(name: string)
   in htmlSurfaceChanged(mounted: bool)
-  in busyChanged(busy: bool)
-  in loaded(
-    sources: ProjectSourceItem[]?,
-    suggestions: StyleSuggestionSet?,
-    pcEntries: PcEntrypoint[]?,
-    pcFiles: Map<string, string>?,
-    pcIndex: PcIndexSummary?,
-    messages: ConversationMessage[]?,
-    history: LoadedHistory?
-  )
-  in pcSaved(diagnostics: PcDiagnostic[], patchesApplied: u64)
-  in pcCanvasCreated(path: string, content: string, diagnostics: PcDiagnostic[])
-  in noteAppended
-  in htmlCompiled(variantNames: string[], diagnostics: PcDiagnostic[]?)
-  in htmlRectsUpdated(rects: Map<string, NodeRect>)
+  in refreshRequested
+  in pcSaveRequested
+  in mutationRequested(mutation: DrawerMutation)
 
   machine drawer {
     data {
@@ -47,15 +43,29 @@ context projectDrawer (layer: ui, reaches: [drawerHost]) {
       canUndo: bool = false
       canRedo: bool = false
       noteText: string = ""
-      busy: bool = false
       htmlSurfaceMounted: bool = false
       htmlRects: Map<string, NodeRect> = {}
       htmlVariants: Map<string, bool> = {}
       htmlVariantNames: string[] = []
       htmlPatchCount: u64 = 0
+      pendingMutation: DrawerMutation? = null
     }
 
-    states initial ready {
+    states initial loading {
+      loading {
+        on sectionSelected
+        on pcFileSelected
+        on pcDraftEdited
+        on noteEdited
+        on htmlVariantToggled
+        on htmlSurfaceChanged
+        on refreshRequested -> loading
+        on htmlStage.compiled
+        on htmlStage.rectsUpdated
+        on loadAll.ok -> ready
+        on loadAll.fail -> ready
+      }
+
       ready {
         on sectionSelected
         on pcFileSelected
@@ -63,31 +73,74 @@ context projectDrawer (layer: ui, reaches: [drawerHost]) {
         on noteEdited
         on htmlVariantToggled
         on htmlSurfaceChanged
-        on busyChanged
-        on loaded
-        on pcSaved
-        on pcCanvasCreated
-        on noteAppended
-        on htmlCompiled
-        on htmlRectsUpdated
-        on command
-        on hostBridge.fact
-        on runCommand.ok
-        on runCommand.fail
+        on refreshRequested -> loading
+        on pcSaveRequested -> saving | stay
+        on mutationRequested -> mutating | stay
+        on htmlStage.compiled
+        on htmlStage.rectsUpdated
+      }
+
+      saving {
+        on sectionSelected
+        on noteEdited
+        on htmlVariantToggled
+        on htmlSurfaceChanged
+        on htmlStage.compiled
+        on htmlStage.rectsUpdated
+        on savePc.ok -> loading
+        on savePc.fail -> ready
+      }
+
+      mutating {
+        on sectionSelected
+        on htmlVariantToggled
+        on htmlSurfaceChanged
+        on htmlStage.compiled
+        on htmlStage.rectsUpdated
+        on runMutation.ok -> loading
+        on runMutation.fail -> ready
       }
     }
 
     property "save clears pcDirty and htmlCompiled resets htmlPatchCount"
   }
 
-  resource hostBridge (in: drawer.ready, uses: [drawerHost]) {
-    emits fact(event: ProjectDrawerHostCommand)
+  effect loadAll (in: loading, concurrency: latest, uses: [drawerHost]) {
+    on enter loading
+    ok (
+      sources: ProjectSourceItem[]?,
+      suggestions: StyleSuggestionSet?,
+      pcEntries: PcEntrypoint[]?,
+      pcFiles: Map<string, string>?,
+      pcIndex: PcIndexSummary?,
+      messages: ConversationMessage[]?,
+      history: LoadedHistory?
+    )
+    fail (msg: string)
   }
 
-  effect runCommand (in: drawer.ready, uses: [drawerHost]) {
-    on command
-    ok ()
+  effect savePc (in: saving, concurrency: leading, uses: [drawerHost]) {
+    on enter saving
+    ok (diagnostics: PcDiagnostic[], patchesApplied: u64)
     fail (msg: string)
+  }
+
+  effect runMutation (in: mutating, concurrency: leading, uses: [drawerHost]) {
+    on enter mutating
+    ok (
+      clearedNote: bool,
+      createdPath: string?,
+      createdContent: string?,
+      createdDiagnostics: PcDiagnostic[]?
+    )
+    fail (msg: string)
+  }
+
+  view htmlStageKeys: string[] reads drawer
+
+  resource htmlStage (each: view.htmlStageKeys, uses: [drawerHost]) {
+    emits compiled(variantNames: string[], diagnostics: PcDiagnostic[]?) |
+          rectsUpdated(rects: Map<string, NodeRect>)
   }
 
   view state: ProjectDrawerState reads drawer

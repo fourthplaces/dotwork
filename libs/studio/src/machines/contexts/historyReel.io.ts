@@ -16,6 +16,7 @@ export interface HistoryReelLoadedPayload {
   readonly timelineBeatIds: string[];
   readonly tape: PatchTapeWindow | null;
   readonly playheadIndex: number;
+  readonly elementScope: ElementTimeMachineScope | null;
 }
 
 export interface HistoryReelPort {
@@ -24,11 +25,16 @@ export interface HistoryReelPort {
       canvasPath: string | null;
       activeRef: string;
       elementScope: ElementTimeMachineScope | null;
+      existingBeats: readonly HistoryBeat[];
+      existingRefs: Readonly<Record<string, string>>;
+      existingLiveBeatId: string | null;
     },
     signal: AbortSignal,
   ): Promise<HistoryReelLoadedPayload>;
   prepareCommit(
     opts: {
+      canvasPath: string | null;
+      elementScope: ElementTimeMachineScope | null;
       playheadIndex: number;
       timelineBeatIds: readonly string[];
       activeRef: string;
@@ -39,8 +45,14 @@ export interface HistoryReelPort {
   ): Promise<PreparedHistoryCommit>;
   applyPrepared(
     opts: {
+      canvasPath: string | null;
+      elementScope: ElementTimeMachineScope | null;
+      beats: readonly HistoryBeat[];
+      playheadIndex: number;
+      timelineBeatIds: readonly string[];
       prepared: PreparedHistoryCommit | null;
       strategy: GraftStrategy | null;
+      fullGraph: boolean;
       allowWarnings: boolean;
     },
     signal: AbortSignal,
@@ -60,6 +72,9 @@ export const historyReelIo = defineHistoryReelIo<HistoryReelIoPorts>({
             canvasPath: data.canvasPath,
             activeRef: data.activeRef,
             elementScope: data.elementScope,
+            existingBeats: data.beats,
+            existingRefs: data.refs,
+            existingLiveBeatId: data.liveBeatId,
           },
           signal,
         );
@@ -72,6 +87,7 @@ export const historyReelIo = defineHistoryReelIo<HistoryReelIoPorts>({
           loaded.timelineBeatIds,
           loaded.tape,
           loaded.playheadIndex,
+          loaded.elementScope,
         );
       } catch (err) {
         return fail(err instanceof Error ? err.message : String(err));
@@ -81,6 +97,8 @@ export const historyReelIo = defineHistoryReelIo<HistoryReelIoPorts>({
       try {
         const prepared = await historyPort.prepareCommit(
           {
+            canvasPath: data.canvasPath,
+            elementScope: data.elementScope,
             playheadIndex: data.playheadIndex,
             timelineBeatIds: data.timelineBeatIds,
             activeRef: data.activeRef,
@@ -98,8 +116,14 @@ export const historyReelIo = defineHistoryReelIo<HistoryReelIoPorts>({
       try {
         await historyPort.applyPrepared(
           {
+            canvasPath: data.canvasPath,
+            elementScope: data.elementScope,
+            beats: data.beats,
+            playheadIndex: data.playheadIndex,
+            timelineBeatIds: data.timelineBeatIds,
             prepared: data.prepared,
             strategy: data.prepareStrategy,
+            fullGraph: data.pendingFullGraph,
             allowWarnings: data.pendingAllowWarnings,
           },
           signal,

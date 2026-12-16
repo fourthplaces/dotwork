@@ -16,9 +16,10 @@ import {
 import { ensurePortableGpuWebGL2Registered } from './studio/portableGpuRegistration.ts';
 import {
   createStudioMachine,
-  type PcScrubQueue,
+  type EditCommitController,
   type StudioMachine,
 } from './studio/createStudioMachine.ts';
+import { createEditCommitController } from './studio/editCommitController.ts';
 import type {
   DotworkStudioHandle,
   DotworkStudioProps,
@@ -230,12 +231,23 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
     }, []);
 
-    const pcScrubQueueRef = useRef<PcScrubQueue>({
-      inFlight: false,
-      timer: null,
-      flush: null,
-      pending: new Map(),
-    });
+    const editCommitRef = useRef<EditCommitController | null>(null);
+    if (!editCommitRef.current) {
+      editCommitRef.current = createEditCommitController();
+    }
+    const editCommitControllerRef = editCommitRef as React.MutableRefObject<EditCommitController>;
+    useEffect(() => {
+      if (!editCommitRef.current) {
+        editCommitRef.current = createEditCommitController();
+      }
+      const active = editCommitRef.current;
+      return () => {
+        active.dispose();
+        if (editCommitRef.current === active) {
+          editCommitRef.current = null;
+        }
+      };
+    }, []);
     const holdTransformCommitterRef = useRef<ReturnType<typeof createHoldTransformCommitter> | null>(
       null,
     );
@@ -264,11 +276,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         return;
       }
       draggingControlsRef.current.delete(controlId);
-      const queue = pcScrubQueueRef.current;
-      if (queue.timer) {
-        clearTimeout(queue.timer);
-        queue.timer = null;
-      }
+      const editCommit = editCommitControllerRef.current;
       let shouldFlush = true;
       const activeEdit = editSessionRef.current.active;
       if (activeEdit) {
@@ -289,14 +297,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             editId: activeEdit.editId,
           });
           editSessionRef.current = cancelRes.state;
-          shouldFlush = queue.pending.size > 0;
+          shouldFlush = editCommit.hasPending();
         }
         if (!shouldFlush) {
-          queue.pending.clear();
+          void editCommit.cancelPendingAndAwaitIdle();
         }
       }
       if (shouldFlush) {
-        queue.flush?.();
+        void editCommit.flush();
       }
       holdTransformCommitterRef.current?.flush();
       const host = hostRef.current;
@@ -654,7 +662,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           schedulePresenceSyncRef,
           handleSelectPcPageRef,
           handlePcLayerMutateRef,
-          pcScrubQueueRef,
+          editCommitRef: editCommitControllerRef,
           draggingControlsRef,
           editSessionRef,
           holdTransformCommitterRef,

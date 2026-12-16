@@ -3,7 +3,7 @@ import { createContextRuntime, type ClockPort, type ContextBus, type ContextInsp
 import type { DesktopHostCommand, DesktopState, DesktopInfo, GalleryProjectCard, OpenedTab, ContextMenuState, ExportFormState, PendingDropAction, PipelineRunState, CreatedFromMediaReply, SynthesisProgressState, RenderEnginePlugin, NodeRect, StudioExportProgress, ProjectDrawerState, ProjectDrawerHostCommand, ProjectSourceItem, StyleSuggestionSet, PcEntrypoint, PcIndexSummary, PcDiagnostic, ConversationMessage, HistoryCheckpointItem } from './types.gen.ts';
 
 export interface IngestingLabel {
-  label: string;
+  readonly label: string;
 }
 
 export interface DesktopInApi {
@@ -27,12 +27,12 @@ export interface DesktopInApi {
   readonly noticeReported: (payload: { readonly text: string }) => void;
   readonly errorReported: (payload: { readonly text: string }) => void;
   readonly archiveContextCleared: () => void;
-  readonly galleryLoaded: (payload: { readonly info: DesktopInfo; readonly projects: Array<GalleryProjectCard> }) => void;
+  readonly galleryLoaded: (payload: { readonly info: DesktopInfo; readonly projects: ReadonlyArray<GalleryProjectCard> }) => void;
   readonly tabOpened: (payload: { readonly tab: OpenedTab }) => void;
   readonly tabUpdated: (payload: { readonly sessionId: string; readonly patch: OpenedTab; readonly bumpReload: boolean }) => void;
   readonly tabClosed: (payload: { readonly sessionId: string }) => void;
   readonly tabSaved: (payload: { readonly sessionId: string }) => void;
-  readonly customPluginsLoaded: (payload: { readonly sessionId: string; readonly plugins: Array<RenderEnginePlugin> }) => void;
+  readonly customPluginsLoaded: (payload: { readonly sessionId: string; readonly plugins: ReadonlyArray<RenderEnginePlugin> }) => void;
   readonly drawerRefreshed: () => void;
   readonly ingestingChanged: (payload: { readonly ingesting: (IngestingLabel | null) }) => void;
   readonly pendingMediaChanged: (payload: { readonly pending: (CreatedFromMediaReply | null) }) => void;
@@ -61,11 +61,11 @@ export type DesktopTabsState =
   | DesktopTabsReadyState;
 
 export interface DesktopTabsData {
-  tabs: Array<OpenedTab>;
+  tabs: ReadonlyArray<OpenedTab>;
   activeTabId: string;
-  dirtyByTab: Record<string, boolean>;
-  rightTabByTab: Record<string, 'design' | 'properties' | 'chat'>;
-  customPluginsBySession: Record<string, Array<RenderEnginePlugin>>;
+  dirtyByTab: Readonly<Record<string, boolean>>;
+  rightTabByTab: Readonly<Record<string, 'design' | 'properties' | 'chat'>>;
+  customPluginsBySession: Readonly<Record<string, ReadonlyArray<RenderEnginePlugin>>>;
 }
 
 export interface DesktopGalleryReadyState {
@@ -82,7 +82,7 @@ export type DesktopGalleryState =
 
 export interface DesktopGalleryData {
   info: (DesktopInfo | null);
-  projects: Array<GalleryProjectCard>;
+  projects: ReadonlyArray<GalleryProjectCard>;
   navFilter: 'all' | 'recents' | 'local' | 'archive';
   search: string;
   draggingOverGallery: boolean;
@@ -216,12 +216,12 @@ export type DesktopEvent =
   | { readonly type: 'noticeReported'; readonly $id: string; readonly $at: number; readonly text: string }
   | { readonly type: 'errorReported'; readonly $id: string; readonly $at: number; readonly text: string }
   | { readonly type: 'archiveContextCleared'; readonly $id: string; readonly $at: number }
-  | { readonly type: 'galleryLoaded'; readonly $id: string; readonly $at: number; readonly info: DesktopInfo; readonly projects: Array<GalleryProjectCard> }
+  | { readonly type: 'galleryLoaded'; readonly $id: string; readonly $at: number; readonly info: DesktopInfo; readonly projects: ReadonlyArray<GalleryProjectCard> }
   | { readonly type: 'tabOpened'; readonly $id: string; readonly $at: number; readonly tab: OpenedTab }
   | { readonly type: 'tabUpdated'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly patch: OpenedTab; readonly bumpReload: boolean }
   | { readonly type: 'tabClosed'; readonly $id: string; readonly $at: number; readonly sessionId: string }
   | { readonly type: 'tabSaved'; readonly $id: string; readonly $at: number; readonly sessionId: string }
-  | { readonly type: 'customPluginsLoaded'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly plugins: Array<RenderEnginePlugin> }
+  | { readonly type: 'customPluginsLoaded'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly plugins: ReadonlyArray<RenderEnginePlugin> }
   | { readonly type: 'drawerRefreshed'; readonly $id: string; readonly $at: number }
   | { readonly type: 'ingestingChanged'; readonly $id: string; readonly $at: number; readonly ingesting: (IngestingLabel | null) }
   | { readonly type: 'pendingMediaChanged'; readonly $id: string; readonly $at: number; readonly pending: (CreatedFromMediaReply | null) }
@@ -590,7 +590,7 @@ export interface DesktopPureContract {
       readonly 'tabUpdated': (state: DesktopTabsReadyState, ev: { readonly type: 'tabUpdated'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly patch: OpenedTab; readonly bumpReload: boolean }, data: DesktopTabsData) => void;
       readonly 'tabClosed': (state: DesktopTabsReadyState, ev: { readonly type: 'tabClosed'; readonly $id: string; readonly $at: number; readonly sessionId: string }, data: DesktopTabsData) => void;
       readonly 'tabSaved': (state: DesktopTabsReadyState, ev: { readonly type: 'tabSaved'; readonly $id: string; readonly $at: number; readonly sessionId: string }, data: DesktopTabsData) => void;
-      readonly 'customPluginsLoaded': (state: DesktopTabsReadyState, ev: { readonly type: 'customPluginsLoaded'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly plugins: Array<RenderEnginePlugin> }, data: DesktopTabsData) => void;
+      readonly 'customPluginsLoaded': (state: DesktopTabsReadyState, ev: { readonly type: 'customPluginsLoaded'; readonly $id: string; readonly $at: number; readonly sessionId: string; readonly plugins: ReadonlyArray<RenderEnginePlugin> }, data: DesktopTabsData) => void;
       readonly 'command': (state: DesktopTabsReadyState, ev: { readonly type: 'command'; readonly $id: string; readonly $at: number; readonly event: DesktopHostCommand }, data: DesktopTabsData) => void;
       readonly 'hostBridge.fact': (state: DesktopTabsReadyState, ev: { readonly type: 'hostBridge.fact'; readonly $id: string; readonly $at: number; readonly event: DesktopHostCommand }, data: DesktopTabsData) => void;
     };
@@ -603,7 +603,7 @@ export interface DesktopPureContract {
       readonly 'navFilterSelected': (state: DesktopGalleryReadyState, ev: { readonly type: 'navFilterSelected'; readonly $id: string; readonly $at: number; readonly filter: 'all' | 'recents' | 'local' | 'archive' }, data: DesktopGalleryData) => void;
       readonly 'searchChanged': (state: DesktopGalleryReadyState, ev: { readonly type: 'searchChanged'; readonly $id: string; readonly $at: number; readonly query: string }, data: DesktopGalleryData) => void;
       readonly 'dragStateChanged': (state: DesktopGalleryReadyState, ev: { readonly type: 'dragStateChanged'; readonly $id: string; readonly $at: number; readonly target: 'gallery' | 'blank'; readonly dragging: boolean }, data: DesktopGalleryData) => void;
-      readonly 'galleryLoaded': (state: DesktopGalleryReadyState, ev: { readonly type: 'galleryLoaded'; readonly $id: string; readonly $at: number; readonly info: DesktopInfo; readonly projects: Array<GalleryProjectCard> }, data: DesktopGalleryData) => void;
+      readonly 'galleryLoaded': (state: DesktopGalleryReadyState, ev: { readonly type: 'galleryLoaded'; readonly $id: string; readonly $at: number; readonly info: DesktopInfo; readonly projects: ReadonlyArray<GalleryProjectCard> }, data: DesktopGalleryData) => void;
     };
   };
   readonly overlays: {
@@ -732,12 +732,12 @@ export function createDesktopContext<TPorts extends DesktopPorts = DesktopPorts>
     noticeReported: (payload: { readonly text: string }) => rt.dispatch('noticeReported', { ...payload }),
     errorReported: (payload: { readonly text: string }) => rt.dispatch('errorReported', { ...payload }),
     archiveContextCleared: () => rt.dispatch('archiveContextCleared'),
-    galleryLoaded: (payload: { readonly info: DesktopInfo; readonly projects: Array<GalleryProjectCard> }) => rt.dispatch('galleryLoaded', { ...payload }),
+    galleryLoaded: (payload: { readonly info: DesktopInfo; readonly projects: ReadonlyArray<GalleryProjectCard> }) => rt.dispatch('galleryLoaded', { ...payload }),
     tabOpened: (payload: { readonly tab: OpenedTab }) => rt.dispatch('tabOpened', { ...payload }),
     tabUpdated: (payload: { readonly sessionId: string; readonly patch: OpenedTab; readonly bumpReload: boolean }) => rt.dispatch('tabUpdated', { ...payload }),
     tabClosed: (payload: { readonly sessionId: string }) => rt.dispatch('tabClosed', { ...payload }),
     tabSaved: (payload: { readonly sessionId: string }) => rt.dispatch('tabSaved', { ...payload }),
-    customPluginsLoaded: (payload: { readonly sessionId: string; readonly plugins: Array<RenderEnginePlugin> }) => rt.dispatch('customPluginsLoaded', { ...payload }),
+    customPluginsLoaded: (payload: { readonly sessionId: string; readonly plugins: ReadonlyArray<RenderEnginePlugin> }) => rt.dispatch('customPluginsLoaded', { ...payload }),
     drawerRefreshed: () => rt.dispatch('drawerRefreshed'),
     ingestingChanged: (payload: { readonly ingesting: (IngestingLabel | null) }) => rt.dispatch('ingestingChanged', { ...payload }),
     pendingMediaChanged: (payload: { readonly pending: (CreatedFromMediaReply | null) }) => rt.dispatch('pendingMediaChanged', { ...payload }),
