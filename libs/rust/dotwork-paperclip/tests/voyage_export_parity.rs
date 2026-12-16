@@ -28,6 +28,12 @@ use dotwork_compiler::export::{
     build::{bundle_for_book, BuildOptions},
     container::{PackedBundle, ReadLimits},
 };
+use dotwork_paperclip::paperclip::{
+    validate_graph, Diagnostic, DiagnosticSeverity, MemoryFileLoader, PcGraph,
+};
+use dotwork_paperclip::{
+    dotwork_schema_registry, load_brushwork_paintings, lower_book_with_source_map,
+};
 use serde_json::{json, Value};
 use voyage_layers::{compile_voyage, voyage_root};
 
@@ -260,12 +266,14 @@ fn verify_book_export_and_engine_parity(
 
     // 3. Step every scene and assert Studio ↔ Exported Player parity + finite entity bounds!
     let entity_ids: Vec<String> = studio_eng.entity_ids().into_iter().map(str::to_string).collect();
+    let mut scene_snapshots: Vec<FrameSnapshot> = Vec::with_capacity(book.scenes.len());
     for (idx, sc) in book.scenes.iter().enumerate() {
         let name = sc.name.as_deref().unwrap_or("");
         assert!(!name.is_empty(), "{label}: scene {idx} missing name");
         let studio_frame = capture_scene(&mut studio_eng, name);
         let exported_frame = capture_scene(&mut exported_eng, name);
         assert_frames_match(&format!("{label}::scene[{name}]"), &studio_frame, &exported_frame);
+        scene_snapshots.push(studio_frame);
 
         let studio_bounds = studio_eng.entity_bounds();
         let exported_bounds = exported_eng.entity_bounds();
@@ -284,16 +292,44 @@ fn verify_book_export_and_engine_parity(
         }
     }
 
-    // 4. Mid-transition morph parity (`scene 0 -> scene 1` at progress 0.5).
+    // 4. Non-vacuous multi-pair & multi-progress transition morph parity (`0->1` at 0.15/0.5/0.85,
+    //    plus `1->2` at 0.5 when >= 3 scenes). Every midpoint must differ from its endpoints!
     if book.scenes.len() >= 2 {
-        let studio_mid = capture_transition(&mut studio_eng, 0, 1, 0.5);
-        let exported_mid = capture_transition(&mut exported_eng, 0, 1, 0.5);
-        assert_frames_match(&format!("{label}::transition[0->1@0.5]"), &studio_mid, &exported_mid);
+        for progress in [0.15, 0.5, 0.85] {
+            let studio_mid = capture_transition(&mut studio_eng, 0, 1, progress);
+            let exported_mid = capture_transition(&mut exported_eng, 0, 1, progress);
+            assert_frames_match(
+                &format!("{label}::transition[0->1@{progress}]"),
+                &studio_mid,
+                &exported_mid,
+            );
+            assert_ne!(
+                studio_mid.instance_bytes, scene_snapshots[0].instance_bytes,
+                "{label}: transition 0->1@{progress} must not be vacuous (equals scene 0)"
+            );
+            assert_ne!(
+                studio_mid.instance_bytes, scene_snapshots[1].instance_bytes,
+                "{label}: transition 0->1@{progress} must not be vacuous (equals scene 1)"
+            );
+        }
+    }
+    if book.scenes.len() >= 3 {
+        let studio_mid_12 = capture_transition(&mut studio_eng, 1, 2, 0.5);
+        let exported_mid_12 = capture_transition(&mut exported_eng, 1, 2, 0.5);
+        assert_frames_match(&format!("{label}::transition[1->2@0.5]"), &studio_mid_12, &exported_mid_12);
+        assert_ne!(
+            studio_mid_12.instance_bytes, scene_snapshots[1].instance_bytes,
+            "{label}: transition 1->2@0.5 must not be vacuous (equals scene 1)"
+        );
+        assert_ne!(
+            studio_mid_12.instance_bytes, scene_snapshots[2].instance_bytes,
+            "{label}: transition 1->2@0.5 must not be vacuous (equals scene 2)"
+        );
     }
 
-    // 5. Live interactive preview patch (look + entity transform) and exact rollback parity.
-    // Settle onto scene 0 after the mid-transition check above so baseline `p0` isn't trailing
-    // a single-frame ribbon from the 0->1@0.5 transition midpoint.
+    // 5. Non-vacuous live interactive preview patch (look + entity transform) and exact rollback parity.
+    // Settle onto scene 0 after the mid-transition checks above so baseline `p0` isn't trailing
+    // a single-frame ribbon from the transition midpoint.
     let first_scene = book.scenes[0].name.as_deref().unwrap();
     let _ = capture_scene(&mut studio_eng, first_scene);
     let _ = capture_scene(&mut exported_eng, first_scene);
@@ -314,6 +350,14 @@ fn verify_book_export_and_engine_parity(
     exported_eng.apply_preview_patch(&patch).expect("exported preview patch");
     let preview_studio = capture_scene(&mut studio_eng, first_scene);
     let preview_exported = capture_scene(&mut exported_eng, first_scene);
+    assert_ne!(
+        preview_studio.params, base_studio.params,
+        "{label}: preview look patch must mutate params (non-vacuous)"
+    );
+    assert_ne!(
+        preview_studio.instance_bytes, base_studio.instance_bytes,
+        "{label}: preview entity patch must mutate instance bytes (non-vacuous)"
+    );
     assert_frames_match(&format!("{label}::preview"), &preview_studio, &preview_exported);
 
     studio_eng.clear_preview_patch();
@@ -344,8 +388,104 @@ fn boat_voyage_passage_pc_honest_capability_and_zip_parity() {
 fn boat_voyage_brushwork_pc_honest_capability_and_zip_parity() {
     let root = voyage_root();
     let (_, lowered) = compile_voyage(&root, &root.join("pc/brushwork.pc")).expect("compile pc/brushwork.pc");
-    assert!(lowered.book.scenes.len() >= 3);
+    assert_eq!(lowered.book.scenes.len(), 6);
     verify_book_export_and_engine_parity("pc/brushwork.pc", &lowered.book, "boat-voyage-brushwork", "brushwork-js");
+}
+
+#[test]
+fn boat_voyage_authored_zero_gap_pc_to_gpu_zip_parity() {
+    // Real authored multi-scene Paperclip source referencing real boat-voyage paintings,
+    // Bone wing hinges, Arrow spiral swirls, 3D turn, and distinct scene instances — compiled
+    // directly through validate_graph + lower_book_with_source_map with ZERO post-lowering mutation!
+    let pc_src = r#"
+target dotwork/brushwork
+
+public component NativeGull {
+  render Entity(label: "the gull") {
+    style {
+      painting: asset("paintings/bird.starry.json")
+    }
+    Bone(about: [-0.049, 0.015], angle: 0.24, duration: 1.66667, lag: 0.25, part: "left", phase: 0)
+    Bone(about: [0.049, 0.015], angle: -0.24, duration: 1.66667, lag: 0.25, part: "right", phase: 0)
+  }
+}
+
+public component NativeBoat {
+  render Entity(label: "the boat") {
+    style {
+      painting: asset("paintings/boat.v135.json")
+    }
+  }
+}
+
+public component NativeGalaxy {
+  render Entity(label: "the galaxy") {
+    style {
+      painting: asset("paintings/galaxy.galaxy.json")
+    }
+    Arrow(reach: 0.08, speed: 0.018, swirl: { at: [0, 0], size: 0.1, turns: 1.5 })
+  }
+}
+
+public component NativeVoyage {
+  render Book(title: "Native Voyage") {
+    Scene sea(name: "Sea") {
+      NativeBoat boat(at: [-0.08, 0.02], size: 0.55)
+      NativeGull her(at: [0.26, -0.24], size: 0.2, depth: 0.25)
+    }
+    Scene flight(name: "Flight") {
+      NativeGull her(at: [0, -0.05], size: 0.8)
+      NativeGull mate(at: [-0.34, -0.3], size: 0.16, depth: 0.3)
+    }
+    Scene cosmos(name: "Cosmos") {
+      NativeGalaxy galaxy(at: [0, -0.025], size: 0.93, turn: [{ axis: "across", angle: 0.72 }, { axis: "upright", angle: 0.18 }])
+      NativeBoat boat(at: [-0.19, 0.225], size: 0.29)
+      NativeGull her(at: [0.3, -0.3], size: 0.12, depth: -0.05)
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("native_voyage.pc", pc_src);
+    let graph = PcGraph::load("native_voyage.pc", &loader).expect("parse native_voyage.pc");
+    let errors: Vec<Diagnostic> = validate_graph(&graph, &dotwork_schema_registry())
+        .into_iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .collect();
+    assert!(errors.is_empty(), "authored zero-gap .pc schema errors: {errors:?}");
+    let paintings = load_brushwork_paintings(Some(&voyage_root()), None);
+    let lowered = lower_book_with_source_map(&graph, None, &paintings).expect("lower native_voyage.pc");
+    assert_eq!(lowered.book.scenes.len(), 3);
+    verify_book_export_and_engine_parity(
+        "native_voyage.pc(authored-0-gap)",
+        &lowered.book,
+        "boat-voyage-authored-gpu",
+        "brushwork-gpu",
+    );
+}
+
+#[test]
+fn boat_voyage_brushwork_native_gpu_zero_gap_export_and_zip_parity() {
+    let root = voyage_root();
+    let (_, lowered) = compile_voyage(&root, &root.join("pc/brushwork.pc")).expect("compile pc/brushwork.pc");
+    assert_eq!(lowered.book.scenes.len(), 6);
+    let mut native_val = serde_json::to_value(&lowered.book).expect("serialize lowered brushwork book");
+    if let Some(entities) = native_val.get_mut("entities").and_then(Value::as_object_mut) {
+        for ent in entities.values_mut() {
+            if let Some(obj) = ent.as_object_mut() {
+                obj.remove("density");
+                obj.remove("paint");
+                obj.remove("arc");
+            }
+        }
+    }
+    let native_book: BookDocument =
+        serde_json::from_value(native_val).expect("deserialize 6-scene native-gpu book");
+    verify_book_export_and_engine_parity(
+        "pc/brushwork.pc(6-scene-native-gpu)",
+        &native_book,
+        "boat-voyage-brushwork-gpu",
+        "brushwork-gpu",
+    );
 }
 
 #[test]

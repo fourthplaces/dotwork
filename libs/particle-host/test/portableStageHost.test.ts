@@ -1728,6 +1728,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       disposed: boolean;
       lastGrain: number;
       lastRgb: [number, number, number] | null;
+      lastAlpha: number;
       lastDrawCount: number;
     }
     const sessions: SessionRec[] = [];
@@ -1741,6 +1742,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
         disposed: false,
         lastGrain: -1,
         lastRgb: null,
+        lastAlpha: -1,
         lastDrawCount: 0,
       };
       sessions.push(rec);
@@ -1767,6 +1769,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
               frame.instanceBytes[off + 1]!,
               frame.instanceBytes[off + 2]!,
             ];
+            rec.lastAlpha = frame.instanceBytes[off + 3]!;
           }
         },
         dispose() {
@@ -1784,10 +1787,23 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
         },
         entities: {
           orb: { forms: { main: { painting: 'redDot' } } },
+          other: { forms: { main: { painting: 'redDot' } } },
         },
         scenes: [
-          { name: 'Scene A', holds: { orb: { at: [0, 0], size: 0.5 } } },
-          { name: 'Scene B', holds: { orb: { at: [0.2, 0], size: 0.5 } } },
+          {
+            name: 'Scene A',
+            holds: {
+              orb: { at: [0, 0], size: 0.5 },
+              other: { at: [0.3, 0.3], size: 0.2 },
+            },
+          },
+          {
+            name: 'Scene B',
+            holds: {
+              orb: { at: [0.2, 0], size: 0.5 },
+              other: { at: [-0.2, 0.3], size: 0.2 },
+            },
+          },
         ],
       }) as unknown as BookDocument;
 
@@ -1834,13 +1850,20 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.deepEqual(sessions[2]!.lastRgb, [255, 0, 0], 'newly spawned Board C must NOT inherit stale global role preview from Board A');
 
     // 1b. P1-1d + F3 P2-1: Cross-surface `goToVariant` targeting Board B while Board A holds an active
-    //     highlight + role + style preview MUST restore/clear Board A AND repaint its paused highlight pixels
-    //     BEFORE switching activeSurfaceId to Board B!
+    //     dim highlight + role + style preview MUST restore/clear Board A AND repaint its paused highlight
+    //     pixels (restoring full non-dimmed alpha) BEFORE switching activeSurfaceId to Board B!
     host.authoring?.selectCanvas?.(boardsAB[0]!.id);
     host.authoring?.setControl?.('style.grain', 0.25);
     host.authoring?.previewControl?.('style.grain', 0.94);
     host.authoring?.previewControl?.('role.accent', '#00ff00');
-    host.send({ kind: 'setHighlight', entityIds: ['orb'], mode: 'dim' });
+    const fullAlphaBeforeDim = sessions[0]!.lastAlpha;
+    assert.ok(fullAlphaBeforeDim > 180, `expected bright baseline alpha > 180, got ${fullAlphaBeforeDim}`);
+    // Highlight `other` so Board A's `orb` dot (instance 0) is genuinely dimmed on screen while paused.
+    host.send({ kind: 'setHighlight', entityIds: ['other'], mode: 'dim' });
+    assert.ok(
+      sessions[0]!.lastAlpha < fullAlphaBeforeDim / 2,
+      `dim highlight on Board A must lower orb alpha below ${fullAlphaBeforeDim / 2}, got ${sessions[0]!.lastAlpha}`,
+    );
     assert.ok(Math.abs(sessions[0]!.lastGrain - 0.94) < 1e-3);
     assert.ok(sessions[0]!.lastRgb![1] > 180);
     const boardADrawsBeforeSwitch = sessions[0]!.lastDrawCount;
@@ -1848,6 +1871,11 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.ok(
       sessions[0]!.lastDrawCount >= boardADrawsBeforeSwitch + 2,
       'cross-surface goToVariant while paused must repaint former Board A after clearing highlight ownership',
+    );
+    assert.equal(
+      sessions[0]!.lastAlpha,
+      fullAlphaBeforeDim,
+      `cross-surface goToVariant must restore Board A rendered orb alpha to ${fullAlphaBeforeDim} (clearing dimmed highlight pixels), got ${sessions[0]!.lastAlpha}`,
     );
     host.send({ kind: 'setHighlight', entityIds: null });
     assert.ok(
