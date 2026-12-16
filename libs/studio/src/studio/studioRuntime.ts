@@ -1223,7 +1223,16 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     }
     catalog.in.workspaceEntered();
     const project = selectActiveProject(state);
-    if (!project) return;
+    if (
+      !project ||
+      project.surfaceKind === 'dom' ||
+      project.engine === 'render-module' ||
+      project.engine === 'custom' ||
+      project.isCustom ||
+      project.renderModuleId
+    ) {
+      return;
+    }
     const isSessionDoc = selectIsSessionUndoDoc(state);
     const branch = selectActiveBranch(state);
     const effectiveBranch =

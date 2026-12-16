@@ -1408,4 +1408,37 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
       Object.defineProperty(AbortSignal, 'any', { value: savedAny, configurable: true, writable: true });
     }
   });
+
+  it('Live E2E regression: opening a DOM/HTML Paperclip project never triggers catalog book loading or stuck 70% GPU overlay', async () => {
+    let loadBookCalls = 0;
+    const rt = createStudioRuntime({
+      enforceProperties: true,
+      loadBook: async () => {
+        loadBookCalls += 1;
+        return null;
+      },
+    });
+    rt.dispatch({
+      type: 'ui/appOpened',
+      projectId: 'pc-html-1',
+      projects: [
+        {
+          id: 'pc-html-1',
+          title: 'Dotwork Mini Studio',
+          collectionTitle: 'Paperclip',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          surfaceKind: 'dom',
+          engine: 'html',
+          pipeline: { canvas: true },
+        },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(loadBookCalls, 0, 'DOM/HTML project must never invoke catalog loadBook');
+    assert.equal(rt.getState().stage.loading, false, 'DOM/HTML project must not show GPU loading overlay');
+    assert.equal(rt.getState().stage.baseBook, null, 'DOM/HTML project must not load a Brushwork book');
+    rt.dispose();
+  });
 });
