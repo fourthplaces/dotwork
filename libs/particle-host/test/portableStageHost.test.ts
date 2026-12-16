@@ -1833,6 +1833,28 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.equal(sessions.length, 3);
     assert.deepEqual(sessions[2]!.lastRgb, [255, 0, 0], 'newly spawned Board C must NOT inherit stale global role preview from Board A');
 
+    // 1b. P1-1d: Cross-surface `goToVariant` targeting Board B while Board A holds an active role + style preview
+    //     MUST restore/clear Board A BEFORE switching activeSurfaceId to Board B!
+    host.authoring?.selectCanvas?.(boardsAB[0]!.id);
+    host.authoring?.setControl?.('style.grain', 0.25);
+    host.authoring?.previewControl?.('style.grain', 0.94);
+    host.authoring?.previewControl?.('role.accent', '#00ff00');
+    assert.ok(Math.abs(sessions[0]!.lastGrain - 0.94) < 1e-3);
+    assert.ok(sessions[0]!.lastRgb![1] > 180);
+    host.send({ kind: 'goToVariant', variantId: '1', surfaceId: boardsAB[1]!.id });
+    assert.ok(
+      Math.abs(sessions[0]!.lastGrain - 0.25) < 1e-3,
+      `cross-surface goToVariant must restore Board A style grain to 0.25, got ${sessions[0]!.lastGrain}`,
+    );
+    assert.deepEqual(
+      sessions[0]!.lastRgb,
+      [255, 0, 0],
+      'cross-surface goToVariant must clear Board A role preview before switching to Board B',
+    );
+    // Reset Board B back to scene 0 for the next checks
+    host.send({ kind: 'goToScene', sceneIndex: 0 });
+    host.authoring?.selectCanvas?.(boardsAB[0]!.id);
+
     // 2. P1-1b: Preview style on active variant Board C -> remove Board C -> undo() on surviving canonical Board A
     //    must NOT apply deleted Board C's ephemeralPreviewBaseline (0.72) to Board A (0.25)!
     const boardsABC = getBoardCanvases();
@@ -1922,17 +1944,120 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.equal(getBoardCanvases().length, 6);
     assert.equal(getMode(), 'rust-wasm-gpu', 'removing 7th board back to 6 must auto-recover rust-wasm-gpu');
 
-    // Trim back to 2 boards for transient fatal + same-signature applyPayload recovery check!
+    // 5b. Compositional fallback predicates: boardLimit + unsupported transition ('burst') in BOTH orderings!
+    // Ordering A: 7 boards -> select JS-only 'burst' -> remove 7th back to 6 -> MUST stay js-fallback -> switch back to 'wind' -> MUST recover rust-wasm-gpu!
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(getBoardCanvases().length, 7);
+    assert.equal(getMode(), 'js-fallback');
+    host.authoring?.setControl?.('particle.transition.kind', 'burst');
+    const sevenA = getBoardCanvases();
+    host.authoring?.removeCanvas?.(sevenA[sevenA.length - 1]!.id);
+    await flushMicrotasks();
+    assert.equal(getBoardCanvases().length, 6);
+    assert.equal(
+      getMode(),
+      'js-fallback',
+      'removing 7th board while JS-only burst transition is active must NOT prematurely recover rust-wasm-gpu',
+    );
+    host.authoring?.setControl?.('particle.transition.kind', 'wind');
+    await flushMicrotasks();
+    assert.equal(
+      getMode(),
+      'rust-wasm-gpu',
+      'switching back to native wind transition at 6 boards must immediately recover rust-wasm-gpu',
+    );
+
+    // Ordering B: JS-only 'burst' at 6 boards -> add 7th board -> switch back to 'wind' -> MUST stay js-fallback -> remove 7th -> MUST recover rust-wasm-gpu!
+    host.authoring?.setControl?.('particle.transition.kind', 'burst');
+    await flushMicrotasks();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(getMode(), 'js-fallback');
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    assert.equal(getBoardCanvases().length, 7);
+    host.authoring?.setControl?.('particle.transition.kind', 'wind');
+    await flushMicrotasks();
+    assert.equal(
+      getMode(),
+      'js-fallback',
+      'clearing burst transition while still at 7 boards must stay js-fallback until board count <= 6',
+    );
+    const sevenB = getBoardCanvases();
+    host.authoring?.removeCanvas?.(sevenB[sevenB.length - 1]!.id);
+    await flushMicrotasks();
+    assert.equal(getBoardCanvases().length, 6);
+    assert.equal(
+      getMode(),
+      'rust-wasm-gpu',
+      'removing 7th board after burst was cleared must immediately recover rust-wasm-gpu',
+    );
+
+    // Trim back to 2 boards for genuine synchronous loadBook fatal + same-signature applyPayload recovery checks!
     for (const b of getBoardCanvases().slice(2)) {
       host.authoring?.removeCanvas?.(b.id);
     }
     assert.equal(getBoardCanvases().length, 2);
     assert.equal(getMode(), 'rust-wasm-gpu');
 
-    // 6. P1-2 + P2-3b: Transient fatal error on active session tears down cleanly (zero zombie sessions)
-    //    AND same-signature applyPayload with new book identity recovers rust-wasm-gpu!
+    // 6. P1-2: GENUINE synchronous `renderer.loadBook()` failure on Board 1 during multi-board `syncNativeBackend`
+    //    aborts the loop cleanly, tears down ALL native sessions, creates ZERO zombie sessions for Board 2,
+    //    falls back to js-fallback, and recovers cleanly on the next same-signature applyPayload!
+    const activeSessionsBeforeLoad = sessions.filter((s) => !s.disposed);
+    assert.equal(activeSessionsBeforeLoad.length, 2);
+    const totalSessionsBeforeLoad = sessions.length;
+    const firstCanvas = activeSessionsBeforeLoad[0]!.canvas as unknown as { width: number };
+    const origWidth = firstCanvas.width;
+    let threwOnLoadBook = false;
+    Object.defineProperty(firstCanvas, 'width', {
+      configurable: true,
+      get() {
+        if (!threwOnLoadBook && new Error().stack?.includes('loadBook')) {
+          threwOnLoadBook = true;
+          throw new Error('simulated synchronous loadBook failure on slot 1');
+        }
+        return origWidth;
+      },
+      set(_v: number) {},
+    });
+    // Mutate book content (new scene name) so compileAndSwap enters `syncNativeBackend()` -> `loadBook()` on Board 1!
+    const mutatedBook = makeRoleTwoSceneBook();
+    mutatedBook.scenes[0]!.name = 'Scene A Reloaded';
+    host.send({ kind: 'applyPayload', payload: mutatedBook });
+    await flushMicrotasks();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(threwOnLoadBook, true, 'syncNativeBackend must have invoked loadBook on Board 1');
+    assert.equal(getMode(), 'js-fallback', 'synchronous loadBook fatal on Board 1 must fall back to js-fallback');
+    assert.equal(
+      sessions.length,
+      totalSessionsBeforeLoad,
+      'syncNativeBackend loop must abort immediately after Board 1 loadBook fatal without creating zombie sessions for Board 2',
+    );
+    assert.equal(
+      sessions.filter((s) => !s.disposed).length,
+      0,
+      'synchronous loadBook fatal must leave ZERO live native GPU sessions',
+    );
+
+    // Same-signature applyPayload (fresh book object, identical content to mutatedBook) MUST recover rust-wasm-gpu!
+    const sameSigBook = makeRoleTwoSceneBook();
+    sameSigBook.scenes[0]!.name = 'Scene A Reloaded';
+    host.send({ kind: 'applyPayload', payload: sameSigBook });
+    await flushMicrotasks();
+    assert.equal(
+      getMode(),
+      'rust-wasm-gpu',
+      'same-signature applyPayload with fresh book object must recover rust-wasm-gpu after loadBook fatal fallback',
+    );
+    assert.equal(
+      sessions.filter((s) => !s.disposed).length,
+      2,
+      'recovered native mode must create exactly one GPU session per surviving board',
+    );
+
+    // 7. Transient draw() fatal error also tears down cleanly with zero zombies!
     const activeSessionsBefore = sessions.filter((s) => !s.disposed);
-    assert.equal(activeSessionsBefore.length, 2);
     failNextDrawSessionId = activeSessionsBefore[0]!.id;
     host.authoring?.selectCanvas?.(getBoardCanvases()[0]!.id);
     host.authoring?.setControl?.('style.grain', 0.33);
@@ -1942,21 +2067,7 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.equal(
       sessions.filter((s) => !s.disposed).length,
       0,
-      'transient fatal fallback must leave ZERO zombie native GPU sessions',
-    );
-
-    // Same-signature applyPayload (fresh book object, identical content) MUST recover rust-wasm-gpu!
-    host.send({ kind: 'applyPayload', payload: makeRoleTwoSceneBook() });
-    await flushMicrotasks();
-    assert.equal(
-      getMode(),
-      'rust-wasm-gpu',
-      'same-signature applyPayload with fresh book object must recover rust-wasm-gpu after transient fallback',
-    );
-    assert.equal(
-      sessions.filter((s) => !s.disposed).length,
-      2,
-      'recovered native mode must create exactly one GPU session per surviving board',
+      'transient draw fatal fallback must leave ZERO zombie native GPU sessions',
     );
 
     host.dispose();
