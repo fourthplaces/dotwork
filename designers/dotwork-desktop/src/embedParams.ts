@@ -67,6 +67,12 @@ export function resolveBrowserWindowIdentity(
 export const DEFAULT_SERVER_BASE = 'http://127.0.0.1:8651';
 export const COMPACT_CANVAS_BREAKPOINT_PX = 560;
 
+export function isStudioSelfHostPath(projectPath: string | null | undefined): boolean {
+  if (!projectPath) return false;
+  const norm = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  return norm.endsWith('/libs/ui/src/studio-ui.dotproj');
+}
+
 export function parseEmbedParams(
   search: string,
   loc?: { origin?: string; pathname?: string } | null,

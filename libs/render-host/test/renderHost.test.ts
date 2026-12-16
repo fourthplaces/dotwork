@@ -21,7 +21,7 @@ import {
 } from '../src/index.ts';
 import type { ModuleManifest } from '../src/playerWasm.ts';
 import { flatParamsFromPass } from '../src/runtime/utils.ts';
-import { PortableGpuWebGL2Runner, resolvePassInstanceLayout } from '../src/gpu/index.ts';
+import { PortableGpuWebGL2Runner, PortableGpuWebGPURunner, resolvePassInstanceLayout } from '../src/gpu/index.ts';
 
 function ensureWasm(): Promise<void> {
   const bytes = readFileSync(new URL('../wasm/pkg-player/player_wasm_bg.wasm', import.meta.url));
@@ -306,5 +306,85 @@ describe('@dotwork/render-host', () => {
     assert.ok(flat);
     assert.equal(flat.strideBytes, 32);
     assert.equal(resolvePassInstanceLayout({}), null);
+  });
+
+  it('PortableGpuWebGPURunner caches GPUBindGroups on steady-state frames and invalidates on resize', async () => {
+    let bindGroupCount = 0;
+    let nextTexId = 1;
+    const mockDevice = {
+      limits: { minUniformBufferOffsetAlignment: 256 },
+      queue: { writeBuffer() {}, writeTexture() {}, copyExternalImageToTexture() {}, submit() {} },
+      lost: new Promise(() => {}),
+      createShaderModule: () => ({}),
+      createRenderPipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+      createBuffer: () => ({ destroy() {} }),
+      createSampler: () => ({}),
+      createTexture: (desc: { size: [number, number, number] }) => {
+        const id = nextTexId++;
+        const view = { viewId: id };
+        return { width: desc.size[0], height: desc.size[1], createView: () => view, destroy() {} };
+      },
+      createBindGroup: () => {
+        bindGroupCount += 1;
+        return { bg: bindGroupCount };
+      },
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setVertexBuffer() {},
+          draw() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      }),
+    };
+    const shared = {
+      device: mockDevice,
+      format: 'bgra8unorm',
+      sampler: { sampler: 1 },
+      clearView: { clear: 1 },
+    } as unknown as Parameters<typeof PortableGpuWebGPURunner.createWithShared>[0];
+    const ctx = {
+      configure() {},
+      getCurrentTexture: () => ({ createView: () => ({ surface: true }) }),
+    };
+
+    const runner = await PortableGpuWebGPURunner.createWithShared(shared, ctx, [
+      {
+        id: 'strokes',
+        wgsl: '// strokes',
+        glslEs300Vs: '',
+        glslEs300Fs: '',
+        glslVertexUboBlocks: [],
+        glslFragmentUboBlocks: [],
+      },
+      {
+        id: 'present',
+        wgsl: '// present',
+        inputs: ['strokes'],
+        isFinalPresent: true,
+        glslEs300Vs: '',
+        glslEs300Fs: '',
+        glslVertexUboBlocks: [],
+        glslFragmentUboBlocks: [],
+      },
+    ]);
+
+    const frame = new Uint8Array(64);
+    runner.draw(320, 240, { frameUniformBytes: frame });
+    assert.equal(bindGroupCount, 2, 'initial draw creates 1 bind group per pass');
+
+    runner.draw(320, 240, { frameUniformBytes: frame });
+    runner.draw(320, 240, { frameUniformBytes: frame });
+    assert.equal(bindGroupCount, 2, 'steady-state draws must reuse cached GPUBindGroups with zero allocations');
+
+    runner.draw(640, 480, { frameUniformBytes: frame });
+    assert.equal(bindGroupCount, 3, 'resize recreates strokes texture and invalidates only the dependent present bind group');
+
+    runner.draw(640, 480, { frameUniformBytes: frame });
+    assert.equal(bindGroupCount, 3, 'post-resize steady-state frames reuse cached GPUBindGroups');
+
+    runner.dispose();
   });
 });

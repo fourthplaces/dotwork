@@ -102,6 +102,8 @@ export function measureElementBounds(el: Element): Box | null {
 
 export function getPcElementIdentity(el: Element): {
   runtimeId: string;
+  rawId: string;
+  mountPath: string[];
   sourceId: string;
   sourceFile?: string;
   externalName?: string;
@@ -111,16 +113,40 @@ export function getPcElementIdentity(el: Element): {
   const inst = el.getAttribute('data-pc-inst');
   const virtId = el.getAttribute('data-pc-virt-id');
   const id = el.getAttribute('data-pc-id');
-  const runtimeId = inst || virtId || id;
-  if (!runtimeId) return null;
+  const rawId = inst || virtId || id;
+  if (!rawId) return null;
+
+  // Walk enclosing Paperclip component instance boundaries (elements carrying BOTH
+  // `data-pc-inst` from the caller AND `data-pc-id` from the called component's root).
+  // Repeated instances of the same component (e.g. two `<Card>`s each containing an
+  // external `<Button>`) therefore receive distinct `mountPath` and `runtimeId` values
+  // without breaking single-file slot nesting.
+  const mountPath: string[] = [];
+  let ancestor: Element | null = el.parentElement;
+  while (ancestor) {
+    const ancInst = ancestor.getAttribute?.('data-pc-inst');
+    const ancId = ancestor.getAttribute?.('data-pc-id');
+    if (ancInst && ancId && !ancestor.getAttribute?.('data-pc-external')) {
+      mountPath.push(ancInst);
+    }
+    ancestor = ancestor.parentElement;
+  }
+  mountPath.reverse();
+  const runtimeId = mountPath.length > 0 ? `${mountPath.join('/')}/${rawId}` : rawId;
 
   let sourceFile = el.getAttribute('data-pc-source-file') || undefined;
-  let sourceId = el.getAttribute('data-pc-source-id') || runtimeId;
+  let sourceId = el.getAttribute('data-pc-source-id') || rawId;
   if (inst && inst.includes('#')) {
     const hashIdx = inst.lastIndexOf('#');
     if (!sourceFile) sourceFile = inst.slice(0, hashIdx) || undefined;
     if (!el.getAttribute('data-pc-source-id')) {
       sourceId = inst.slice(hashIdx + 1) || inst;
+    }
+  } else if (rawId.includes('#')) {
+    const hashIdx = rawId.lastIndexOf('#');
+    if (!sourceFile) sourceFile = rawId.slice(0, hashIdx) || undefined;
+    if (!el.getAttribute('data-pc-source-id')) {
+      sourceId = rawId.slice(hashIdx + 1) || rawId;
     }
   }
 
@@ -130,6 +156,8 @@ export function getPcElementIdentity(el: Element): {
 
   return {
     runtimeId,
+    rawId,
+    mountPath,
     sourceId,
     sourceFile,
     externalName,
@@ -187,7 +215,7 @@ export function computeRevealOverrides(
     const parsed = parseRevealAttribute(revealAttr);
     if (ident && parsed) {
       const [prop, val] = parsed;
-      overrides[ident.runtimeId] = { ...(overrides[ident.runtimeId] ?? {}), [prop]: val };
+      overrides[ident.rawId] = { ...(overrides[ident.rawId] ?? {}), [prop]: val };
     }
   };
 
@@ -215,6 +243,7 @@ export function computeRevealOverrides(
     if (
       !matchedEl &&
       (ident.runtimeId === selectedNodeId ||
+        ident.rawId === selectedNodeId ||
         ident.sourceId === selectedNodeId ||
         ident.sourceId === bareSelected)
     ) {
@@ -246,6 +275,9 @@ export function collectPcNodeRects(root: ParentNode): Record<string, Box> {
     const box = measureElementBounds(el);
     if (!box) return;
     rects[ident.runtimeId] = box;
+    if (ident.rawId !== ident.runtimeId && !(ident.rawId in rects)) {
+      rects[ident.rawId] = box;
+    }
     if (ident.sourceId && ident.sourceId !== ident.runtimeId && !(ident.sourceId in rects)) {
       rects[ident.sourceId] = box;
     }
@@ -306,7 +338,7 @@ export function hitTestPcDom(
               ref: {
                 targetId: opts.targetId,
                 surfaceId: opts.surfaceId,
-                mountPath: [],
+                mountPath: ident.mountPath,
                 runtimeId: ident.runtimeId,
                 virtId: ident.sourceId,
                 sourceId: ident.sourceId,

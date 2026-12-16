@@ -65,6 +65,9 @@ interface WebGpuPassState {
   module: unknown;
   pipelines: Map<PortableGpuBlendMode, unknown>;
   targetFormat: string;
+  cachedBindGroup?: unknown;
+  cachedBindPso?: unknown;
+  cachedInputViews?: unknown[];
 }
 
 interface WebGpuPassTarget {
@@ -101,7 +104,15 @@ export class PortableGpuWebGPURunner {
       format: shared.format,
       alphaMode: 'premultiplied',
     });
-    const runner = new PortableGpuWebGPURunner(shared, rawCtx);
+    return PortableGpuWebGPURunner.createWithShared(shared, rawCtx, passes);
+  }
+
+  static async createWithShared(
+    shared: SharedGpu,
+    ctx: { configure(d: unknown): void; getCurrentTexture(): { createView(): unknown } },
+    passes: readonly PortableGpuPassSpec[],
+  ): Promise<PortableGpuWebGPURunner> {
+    const runner = new PortableGpuWebGPURunner(shared, ctx);
     await runner.rebuildPasses(passes);
     return runner;
   }
@@ -240,26 +251,40 @@ export class PortableGpuWebGPURunner {
       const pso = pass.pipelines.get(pass.spec.blend ?? 'none') as { getBindGroupLayout(i: number): unknown } | undefined;
       if (!pso) continue;
 
-      const entries: Array<{ binding: number; resource: unknown }> = [
-        { binding: 0, resource: { buffer: this.frameBuf } },
-        { binding: 1, resource: { buffer: this.paramsBuf } },
-      ];
+      const inputViews: unknown[] = [];
       if (pass.spec.inputs && pass.spec.inputs.length > 0) {
-        let binding = 2;
         for (const inId of pass.spec.inputs) {
-          const view = this.targets.get(inId)?.view ?? clearView;
+          inputViews.push(this.targets.get(inId)?.view ?? clearView);
+        }
+      } else if (pass.spec.isFinalPresent) {
+        inputViews.push(lastOffscreenView);
+      }
+
+      let bindGroup = pass.cachedBindGroup;
+      const cacheValid =
+        bindGroup != null &&
+        pass.cachedBindPso === pso &&
+        pass.cachedInputViews != null &&
+        pass.cachedInputViews.length === inputViews.length &&
+        pass.cachedInputViews.every((v, idx) => v === inputViews[idx]);
+      if (!cacheValid) {
+        const entries: Array<{ binding: number; resource: unknown }> = [
+          { binding: 0, resource: { buffer: this.frameBuf } },
+          { binding: 1, resource: { buffer: this.paramsBuf } },
+        ];
+        let binding = 2;
+        for (const view of inputViews) {
           entries.push({ binding: binding++, resource: view });
           entries.push({ binding: binding++, resource: sampler });
         }
-      } else if (pass.spec.isFinalPresent) {
-        entries.push({ binding: 2, resource: lastOffscreenView });
-        entries.push({ binding: 3, resource: sampler });
+        bindGroup = device.createBindGroup({
+          layout: pso.getBindGroupLayout(0),
+          entries,
+        });
+        pass.cachedBindGroup = bindGroup;
+        pass.cachedBindPso = pso;
+        pass.cachedInputViews = inputViews;
       }
-
-      const bindGroup = device.createBindGroup({
-        layout: pso.getBindGroupLayout(0),
-        entries,
-      });
 
       const rp = encoder.beginRenderPass({
         colorAttachments: [

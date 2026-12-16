@@ -8,7 +8,7 @@ import { EmbedStudioView } from './components/EmbedStudioView';
 import { ExportPopover } from './components/ExportPopover';
 import { GalleryView } from './components/GalleryView';
 import { TabBar } from './components/TabBar';
-import { parseEmbedParams, resolveBrowserWindowIdentity } from './embedParams';
+import { isStudioSelfHostPath, parseEmbedParams, resolveBrowserWindowIdentity } from './embedParams';
 import type { DesktopEvent } from './machine/events';
 import { useDesktop, useDesktopSend } from './machine/hooks';
 import { desktopReducer } from './machine/reducer';
@@ -17,12 +17,6 @@ import { initialDesktopState, type DesktopState } from './machine/state';
 import { tauriDesktopEngine, type DesktopEngineDeps } from './machine/tauriEngine';
 
 const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-
-function isStudioSelfHostPath(projectPath: string | null | undefined): boolean {
-  if (!projectPath) return false;
-  const norm = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
-  return norm.endsWith('/libs/ui/src/studio-ui.dotproj');
-}
 
 function WorkspacePanes(props: {
   isTauriEnv: boolean;

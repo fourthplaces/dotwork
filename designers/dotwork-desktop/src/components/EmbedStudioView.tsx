@@ -18,6 +18,7 @@ import {
 import {
   COMPACT_CANVAS_BREAKPOINT_PX,
   DEFAULT_SERVER_BASE,
+  isStudioSelfHostPath,
   parseEmbedParams,
   resolveBrowserWindowIdentity,
   type EmbedParams,
@@ -109,12 +110,6 @@ function snapshotToTab(resolved: ResolvedSession, engineOverride?: string | null
     renderModuleId: snap.renderModuleId ?? null,
     activePcPath: snap.activePcPath ?? undefined,
   };
-}
-
-function isStudioSelfHostPath(projectPath: string | null | undefined): boolean {
-  if (!projectPath) return false;
-  const norm = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
-  return norm.endsWith('/libs/ui/src/studio-ui.dotproj');
 }
 
 function waitMs(ms: number, signal: AbortSignal): Promise<void> {

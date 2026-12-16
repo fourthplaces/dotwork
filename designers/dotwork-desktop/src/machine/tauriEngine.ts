@@ -10,7 +10,7 @@ import {
   loadCustomEnginePlugin,
   type SurfaceRunnerDescriptor,
 } from '@dotwork/code-runtime';
-import type { DropActionSpec, RenderEnginePlugin } from '@dotwork/stage-protocol';
+import { isSafeRelativeEnginePath, type DropActionSpec, type RenderEnginePlugin } from '@dotwork/stage-protocol';
 import { dispatchStudioDeepLink, type DotworkStudioHandle } from '@dotwork/studio';
 import { parseDotworkDeepLink } from './deepLink';
 import type { DesktopEvent } from './events';
@@ -259,11 +259,6 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
         entryPath?: string | null;
       }>;
       const loaded: RenderEnginePlugin[] = [];
-      const isSafeRelativeEnginePath = (raw: string): boolean => {
-        const clean = raw.trim().replace(/^\/+/, '');
-        if (!clean || clean.includes('..') || clean.includes('\\') || /[\0\r\n]/.test(clean)) return false;
-        return /^[A-Za-z0-9._/-]+$/.test(clean);
-      };
       for (const item of customList) {
         if (!item.entryPath || !isSafeRelativeEnginePath(item.entryPath)) continue;
         try {

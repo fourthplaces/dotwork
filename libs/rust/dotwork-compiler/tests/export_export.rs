@@ -1126,3 +1126,71 @@ fn bundle_for_book_validates_shapes_and_declares_honest_backplate_capabilities()
         "expected explicit DWPT refusal, got: {dwpt_err}"
     );
 }
+
+#[test]
+fn container_hardening_enforces_json_manifest_limit_and_script_invariants() {
+    use dotwork_compiler::export::container::{Container, PackedBundle, ReadLimits};
+    use dotwork_compiler::export::hash::content_hash;
+    use dotwork_runtime::schema::{RuntimeClass, ScriptArtifact, ScriptRole};
+
+    let book: dotwork_brushwork::BookDocument = serde_json::from_value(json!({
+        "name": "Script Hardening",
+        "entities": {
+            "orb": { "forms": { "main": { "painting": { "shape": "ball", "dots": 16 } } } }
+        },
+        "scenes": [{ "name": "One", "holds": { "orb": { "at": [0.0, 0.0], "size": 0.5 } } }]
+    }))
+    .unwrap();
+    let base = dotwork_compiler::export::build::bundle_for_book(&book, "script-hardening", &BuildOptions::default())
+        .expect("base brushwork bundle");
+
+    // 1. JSON manifest size limit enforced in from_json
+    let json_text = base.to_json().expect("json");
+    let tiny_limits = ReadLimits { max_manifest_bytes: 32, ..ReadLimits::default() };
+    let over_err = PackedBundle::from_json(&json_text, None, tiny_limits)
+        .expect_err("oversize JSON manifest must be rejected");
+    assert!(over_err.to_string().contains("at most 32"), "got: {over_err}");
+
+    // 2. Inline-only bundle.scripts (not duplicated in packed.scripts) round-trips cleanly via ZIP
+    let mut inline_only = base.clone();
+    let js_a = "export const a = 1;\n".to_string();
+    let js_b = "export const b = 2;\n".to_string();
+    inline_only.bundle.scripts = vec![
+        ScriptArtifact {
+            role: ScriptRole::Behavior,
+            entry: "scripts/z.js".to_string(),
+            sha256: content_hash(js_b.as_bytes()),
+            bundler_version: None,
+            source: Some(js_b.clone()),
+            unknown: Default::default(),
+        },
+        ScriptArtifact {
+            role: ScriptRole::Behavior,
+            entry: "scripts/a.js".to_string(),
+            sha256: content_hash(js_a.as_bytes()),
+            bundler_version: None,
+            source: Some(js_a.clone()),
+            unknown: Default::default(),
+        },
+    ];
+    let zip_bytes = inline_only.to_bytes(Container::Zip).expect("inline-only scripts zip");
+    let roundtrip = PackedBundle::from_bytes(&zip_bytes, None, ReadLimits::default()).expect("zip roundtrip");
+    assert_eq!(
+        roundtrip.bundle.scripts.iter().map(|s| s.entry.as_str()).collect::<Vec<_>>(),
+        vec!["scripts/a.js", "scripts/z.js"],
+        "bundle.scripts must be canonically sorted"
+    );
+    assert_eq!(roundtrip.scripts.get("scripts/a.js").map(String::as_str), Some(js_a.as_str()));
+    assert_eq!(roundtrip.scripts.get("scripts/z.js").map(String::as_str), Some(js_b.as_str()));
+
+    // 3. Duplicate script entries rejected
+    let mut dup = inline_only.clone();
+    dup.bundle.scripts.push(dup.bundle.scripts[0].clone());
+    assert!(dup.check().is_err(), "duplicate bundle.scripts entry must fail check()");
+
+    // 4. Legacy unhashed behavior_js rejected on non-WebFrame bundles
+    let mut bad_behavior = base.clone();
+    bad_behavior.bundle.runtime_class = RuntimeClass::SandboxedGpu;
+    bad_behavior.behavior_js = Some("console.log('unhashed');".to_string());
+    assert!(bad_behavior.check().is_err(), "unhashed behavior_js on SandboxedGpu must fail check()");
+}

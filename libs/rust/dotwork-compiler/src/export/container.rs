@@ -449,6 +449,13 @@ impl PackedBundle {
     }
 
     pub fn from_json(text: &str, chunk_root: Option<&Path>, limits: ReadLimits) -> Result<PackedBundle> {
+        if (text.len() as u64) > limits.max_manifest_bytes {
+            return Err(ExportError::Container(format!(
+                "JSON bundle manifest is {} bytes; this reader takes at most {}.",
+                text.len(),
+                limits.max_manifest_bytes
+            )));
+        }
         let bundle = DotworkBundle::from_json(text)?;
         let mut assets = BTreeMap::new();
         let mut total = 0u64;

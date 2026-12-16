@@ -132,6 +132,63 @@ test('collectPcNodeRects measures both direct and display: contents external wra
   assert.deepEqual(rects['screen.pc#btn_1'], { x: 32, y: 140, width: 96, height: 36 });
 });
 
+test('repeated Paperclip component instances disambiguate inner external runtimeId and mountPath', () => {
+  const root = new FakeElement('div', {}, { left: 0, top: 0, width: 800, height: 600 });
+  const card1 = root.append(
+    new FakeElement(
+      'div',
+      { 'data-pc-inst': 'screen.pc#card_1', 'data-pc-id': 'card.pc#root' },
+      { left: 10, top: 10, width: 200, height: 100 },
+    ),
+  );
+  const btn1 = card1.append(
+    new FakeElement(
+      'button',
+      { 'data-pc-inst': 'card.pc#btn_1', 'data-pc-external': 'Button' },
+      { left: 20, top: 40, width: 80, height: 30 },
+    ),
+  );
+  const card2 = root.append(
+    new FakeElement(
+      'div',
+      { 'data-pc-inst': 'screen.pc#card_2', 'data-pc-id': 'card.pc#root' },
+      { left: 240, top: 10, width: 200, height: 100 },
+    ),
+  );
+  const btn2 = card2.append(
+    new FakeElement(
+      'button',
+      { 'data-pc-inst': 'card.pc#btn_1', 'data-pc-external': 'Button' },
+      { left: 250, top: 40, width: 80, height: 30 },
+    ),
+  );
+
+  const id1 = getPcElementIdentity(btn1 as unknown as Element);
+  const id2 = getPcElementIdentity(btn2 as unknown as Element);
+  assert.equal(id1?.runtimeId, 'screen.pc#card_1/card.pc#btn_1');
+  assert.deepEqual(id1?.mountPath, ['screen.pc#card_1']);
+  assert.equal(id2?.runtimeId, 'screen.pc#card_2/card.pc#btn_1');
+  assert.deepEqual(id2?.mountPath, ['screen.pc#card_2']);
+  assert.equal(id2?.rawId, 'card.pc#btn_1');
+  assert.equal(id2?.sourceId, 'btn_1');
+
+  const rects = collectPcNodeRects(root as unknown as ParentNode);
+  assert.deepEqual(rects['screen.pc#card_1/card.pc#btn_1'], { x: 20, y: 40, width: 80, height: 30 });
+  assert.deepEqual(rects['screen.pc#card_2/card.pc#btn_1'], { x: 250, y: 40, width: 80, height: 30 });
+
+  const hit = hitTestPcDom(root as unknown as ParentNode, {
+    surfaceId: 'main',
+    targetId: 'html',
+    x: 260,
+    y: 50,
+    intent: 'select',
+    doc: { elementsFromPoint: () => [btn2, card2, root] } as unknown as Document,
+  });
+  assert.equal(hit.target?.ref.runtimeId, 'screen.pc#card_2/card.pc#btn_1');
+  assert.deepEqual(hit.target?.ref.mountPath, ['screen.pc#card_2']);
+  assert.equal(hit.target?.ref.sourceId, 'btn_1');
+});
+
 test('hitTestPcDom walks ancestors through display: contents wrappers and honors trapsFocus', () => {
   const root = new FakeElement('div', {}, { left: 0, top: 0, width: 800, height: 600 });
   const selectWrapper = root.append(
