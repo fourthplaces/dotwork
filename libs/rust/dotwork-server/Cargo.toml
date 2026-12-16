@@ -24,6 +24,7 @@ dotwork-compiler.workspace = true
 paperclip.workspace = true
 paperclip-html.workspace = true
 dotwork-paperclip.workspace = true
+dotwork-env.workspace = true
 dotwork-mcp-schema.workspace = true
 dotwork-player-ffi.workspace = true
 serde.workspace = true

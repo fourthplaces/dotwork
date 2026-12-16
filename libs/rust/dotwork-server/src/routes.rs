@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -18,7 +18,9 @@ use serde_json::{json, Value};
 
 use crate::config::ServerConfig;
 use crate::designer::LlmDesignerProvider;
-use crate::session_routes::{attach_cors, session_routes_inner};
+use crate::session_routes::{
+    attach_cors, attach_security_headers, check_http_security_gate, session_routes_inner,
+};
 use crate::sessions::SessionStore;
 use crate::vision::AutoVisionProvider;
 
@@ -91,77 +93,27 @@ fn json_error(status: StatusCode, code: &'static str, error: impl Into<String>) 
         .into_response()
 }
 
-fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
-}
-
+#[cfg(test)]
 fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap) -> Option<Response> {
-    let host = header_text(headers, header::HOST).or_else(|| uri.authority().map(|a| a.as_str()));
-    if !host.is_some_and(|h| config.admits_host(h)) {
-        return Some(json_error(
-            StatusCode::FORBIDDEN,
-            "denied",
-            format!(
-                "This server answers only requests for localhost (Host was {}). Start it with --allow-host to add a name.",
-                host.unwrap_or("missing")
-            ),
-        ));
-    }
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        let origin = origin.to_str().unwrap_or("");
-        if !config.admits_origin(origin) {
-            return Some(json_error(
-                StatusCode::FORBIDDEN,
-                "denied",
-                format!("This server answers only pages from localhost, not {origin}."),
-            ));
-        }
-    }
-    if header_text(headers, header::HeaderName::from_static("sec-fetch-site")) == Some("cross-site")
-        && !crate::session_routes::is_allowed_cross_site_surface_iframe(
-            method,
-            uri.path(),
-            host,
-            headers,
-            |r| config.admits_origin(r),
-        )
-    {
-        return Some(json_error(
-            StatusCode::FORBIDDEN,
-            "denied",
-            "This server answers no cross-site requests.",
-        ));
-    }
-    if method == Method::POST {
-        let path = uri.path();
-        let is_binary_import = path.ends_with("/import-dotwork");
-        let is_binary_upload = path.ends_with("/blobs") || path.ends_with("/avatars");
-        let ct = header_text(headers, header::CONTENT_TYPE).unwrap_or("");
-        let essence = ct.split(';').next().unwrap_or("").trim();
-        let is_safe_blob_ct = matches!(
-            essence.to_ascii_lowercase().as_str(),
-            "application/octet-stream"
-                | "image/png"
-                | "image/jpeg"
-                | "image/webp"
-                | "image/gif"
-                | "application/pdf"
-                | "audio/mpeg"
-                | "audio/wav"
-                | "video/mp4"
-        );
-        let ok_type = essence.eq_ignore_ascii_case("application/json")
-            || (is_binary_import && essence.eq_ignore_ascii_case("application/octet-stream"))
-            || (is_binary_upload && is_safe_blob_ct);
-        if !ok_type {
-            return Some(json_error(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "bad_request",
-                "Send the body as Content-Type: application/json.",
-            ));
-        }
-    }
-    None
+    check_http_security_gate(
+        method,
+        uri,
+        headers,
+        None,
+        false,
+        |host| {
+            if host.is_some_and(|h| config.admits_host(h)) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "This server answers only requests for localhost (Host was {}). Start it with --allow-host to add a name.",
+                    host.unwrap_or("missing")
+                ))
+            }
+        },
+        |origin| config.admits_origin(origin),
+    )
+    .map(|(status, code, msg)| json_error(status, code, msg))
 }
 
 async fn guard(State(app): State<App>, request: Request, next: Next) -> Response {
@@ -178,26 +130,31 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
         return resp;
     }
 
-    let mut response = match refuse(&app.config, request.method(), request.uri(), request.headers()) {
-        Some(refused) => refused,
-        None => {
-            let sec = app.sessions.security_config();
-            match crate::session_routes::enforce_request_bearer(
-                &sec,
-                request.method(),
-                request.uri(),
-                request.headers(),
-            ) {
-                Err(err) => json_error(StatusCode::UNAUTHORIZED, "unauthorized", err),
-                Ok(()) => next.run(request).await,
+    let sec = app.sessions.security_config();
+    let mut response = match check_http_security_gate(
+        request.method(),
+        request.uri(),
+        request.headers(),
+        Some(&sec),
+        false,
+        |host| {
+            if host.is_some_and(|h| app.config.admits_host(h)) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "This server answers only requests for localhost (Host was {}). Start it with --allow-host to add a name.",
+                    host.unwrap_or("missing")
+                ))
             }
-        }
+        },
+        |origin| app.config.admits_origin(origin),
+    ) {
+        Some((status, code, msg)) => json_error(status, code, msg),
+        None => next.run(request).await,
     };
     let headers = response.headers_mut();
     attach_cors(headers, allowed_origin);
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    attach_security_headers(headers);
     response
 }
 
@@ -233,6 +190,7 @@ async fn health(State(app): State<App>) -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
 
     fn mk_headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();

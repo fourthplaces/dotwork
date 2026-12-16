@@ -17,7 +17,6 @@ pub use paperclip_native;
 pub mod agent_context;
 pub mod book;
 pub mod engine;
-pub mod env;
 pub mod kit;
 pub mod lottie;
 pub mod portable_gpu;
@@ -56,8 +55,9 @@ pub use portable_gpu::{
     load_brushwork_paintings,
 };
 pub use scaffold::{
-    app_starters, component_name_from_title, find_app_starter, sanitize_slug, scaffold_app_files,
-    title_from_slug, AppStarterInfo, AppStarterSpec, ScaffoldFile, ScaffoldedApp,
+    app_starters, component_name_from_title, find_app_starter, plan_custom_engine_scaffold,
+    sanitize_slug, scaffold_app_files, title_from_slug, AppStarterInfo, AppStarterSpec,
+    CustomEngineScaffoldSpec, ScaffoldFile, ScaffoldedApp, ScaffoldedCustomEngine,
 };
 pub use schema::{
     brushwork_target_schema, default_dotwork_theme_bindings, dotwork_linter_registry,

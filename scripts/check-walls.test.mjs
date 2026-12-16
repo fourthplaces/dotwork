@@ -172,15 +172,19 @@ test('wall 19 forbids retired dotwork-studio, StudioHost, pkg-studio, and pkg-re
   assert.equal((run.output.match(/wall 19 /g) ?? []).length, 3, run.output);
 });
 
-test('wall 5 + wall 15 + wall 19 forbid desktop CSS, desktop /conversations/, and WebKit in DotworkPlayer', () => {
+test('wall 5 + wall 15 + wall 18e + wall 19 forbid desktop CSS, /conversations/, dotwork-paperclip subprocesses, and WebKit in DotworkPlayer', () => {
   const run = check({
     'designers/dotwork-desktop/src/styles.css': '.desk { color: red; }',
     'designers/dotwork-desktop/src/chat.ts': 'fetch(`${ep}/conversations/main`);',
+    'libs/studio/src/session/badChat.ts': 'fetch(`${ep}/conversations/main`);',
+    'libs/rust/dotwork-paperclip/src/bad_env.rs': 'use std::process::Command; pub fn run() { let _ = Command::new("sh"); }\n',
     'libs/swift/Sources/DotworkPlayer/Bad.swift': 'import Foundation\nimport WebKit\n',
   });
   assert.equal(run.status, 1, run.output);
   assert.match(run.output, /wall 5 .*designers\/dotwork-desktop\/src\/styles\.css/, run.output);
   assert.match(run.output, /wall 19 .*designers\/dotwork-desktop\/src\/chat\.ts/, run.output);
+  assert.match(run.output, /wall 19 .*libs\/studio\/src\/session\/badChat\.ts/, run.output);
+  assert.match(run.output, /wall 18 .*libs\/rust\/dotwork-paperclip\/src\/bad_env\.rs/, run.output);
   assert.match(run.output, /wall 15 .*libs\/swift\/Sources\/DotworkPlayer\/Bad\.swift/, run.output);
 });
 

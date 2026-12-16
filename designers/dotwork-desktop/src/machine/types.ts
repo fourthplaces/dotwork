@@ -41,7 +41,7 @@ export interface AppStarterDescriptor {
 
 export interface DesktopInfo {
   httpBase: string;
-  grpcAddr: string;
+  wsUrl: string;
   mcpUrl: string;
   projectsDir: string;
   capabilities: StudioCapabilities;

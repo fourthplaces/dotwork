@@ -91,7 +91,7 @@ describe('Dotwork Desktop pure state machine (@fourthplaces/machine)', () => {
       type: 'desktop/galleryLoaded',
       info: {
         httpBase: 'http://127.0.0.1:41234',
-        grpcAddr: '127.0.0.1:50051',
+        wsUrl: 'ws://127.0.0.1:41234/ws',
         mcpUrl: 'http://127.0.0.1:41234/mcp',
         projectsDir: '/tmp',
         capabilities: {

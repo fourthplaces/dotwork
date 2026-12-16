@@ -125,7 +125,7 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
         {info ? (
           <div
             className="desk-engine-foot"
-            title={`gRPC: ${info.grpcAddr}\nMCP: ${info.mcpUrl}\nVision: ${info.capabilities.vision.coremlAvailable ? 'CoreML' : info.capabilities.vision.provider}\nLLM: ${info.capabilities.designer.ready ? info.capabilities.designer.provider : 'Not configured'}`}
+            title={`WS: ${info.wsUrl}\nMCP: ${info.mcpUrl}\nVision: ${info.capabilities.vision.coremlAvailable ? 'CoreML' : info.capabilities.vision.provider}\nLLM: ${info.capabilities.designer.ready ? info.capabilities.designer.provider : 'Not configured'}`}
           >
             <span className="desk-live-dot" />
             <span>Local Engine</span>

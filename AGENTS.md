@@ -22,7 +22,7 @@ Concise orientation for AI coding agents and human contributors working in this 
 
 ---
 
-## Architecture Map (19 Rust Crates + Zero-Leak Walls)
+## Architecture Map (20 Rust Crates + Zero-Leak Walls)
 
 ### Rust Workspace (`libs/rust/`)
 - **`dotwork-runtime`** — Pure, zero-I/O, zero-GPU core IR, `.dotwork` bundle/skin schemas, expression evaluator, and safe `Player`. (`legacy-codecs` feature-gated off for `pkg-player` & `dotwork-player-ffi`.)
@@ -33,7 +33,8 @@ Concise orientation for AI coding agents and human contributors working in this 
 - **`paperclip-html`** — `target html` CSS/DOM/React codegen & `pc-react` CLI (`--dw-*` prefixed tokens, single `:root`). Dotwork-agnostic.
 - **`paperclip-native`** — `target swiftui` (Swift 6 + `#Preview`) & `target compose` (Jetpack Compose + `@Preview`).
 - **`paperclip-lsp`** — Pure Paperclip LSP library (injects `TargetSchemaRegistry` + auto-discovers `engines/*/schema.json`). Zero `dotwork-*` deps.
-- **`dotwork-paperclip`** — Dotwork target adapter registering `dotwork/skin` & `dotwork/brushwork` and schema-driven `MountCodegen`.
+- **`dotwork-paperclip`** — Dotwork target adapter registering `dotwork/skin` & `dotwork/brushwork`, schema-driven `MountCodegen`, and pure `scaffold`/`slice`/`kit` planners (zero subprocess/socket I/O).
+- **`dotwork-env`** — Host project environment readiness, ecosystem drivers (`node`/`rust`/`swift`), trust store, and `ManagedWebStage` lifecycle shared by `dotwork-cli` and `dotwork-server`.
 - **`dotwork-mcp-schema`** — Pure, zero-I/O canonical MCP tool definitions, profiles, and capability allowlists.
 - **`dotwork-headless-render`** — Leaf `wgpu` headless PNG renderer (CLI only).
 - **`dotwork-cli`** — `dotwork` CLI (`build`, `compile`, `check`, `export`, `render`, `preview`, `new`, `init`, `dev`, `mcp`) and `pc-lsp` binary.

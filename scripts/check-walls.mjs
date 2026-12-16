@@ -498,13 +498,16 @@ for (const f of all) {
       fail(15, f, 'DotworkPlayer imports WebKit (must stay pure Metal + JSC; WebKit lives in optional DotworkBrushworkWeb)');
     }
   }
-  // Wall 5 + Wall 19 (Wave 5): designers/dotwork-desktop stays thin (zero CSS outside libs/ui; room-only chat).
+  // Wall 5 + Wall 19 (Wave 5 + Wave 3): designers/dotwork-desktop stays thin (zero CSS outside libs/ui);
+  // retired /conversations/ HTTP route is forbidden across designers/* and libs/studio/*.
   if (f.pkgRoot === 'designers/dotwork-desktop' && isSrc(f)) {
     if (f.rel.endsWith('.css')) {
       fail(5, f, 'designers/dotwork-desktop has CSS of its own; all styling belongs in libs/ui');
     }
+  }
+  if ((f.pkgRoot === 'designers/dotwork-desktop' || f.pkgRoot === 'designers/dotwork-web' || f.pkgRoot === 'libs/studio') && isSrc(f)) {
     if (/\/conversations\//.test(f.code)) {
-      fail(19, f, 'designers/dotwork-desktop calls retired /conversations/ route (use /room/threads/main/messages)');
+      fail(19, f, `${f.pkgRoot} calls retired /conversations/ route (use /room/threads/main/messages)`);
     }
   }
   // Wall 18: libs/rust/paperclip stays 100% target-agnostic (collapsed paperclip+engine+live;
@@ -547,6 +550,13 @@ for (const f of all) {
       if (/\bdotwork_[a-z_]+\b/.test(f.code)) {
         fail(18, f, 'paperclip-lsp src references dotwork_* (must stay Dotwork-agnostic)');
       }
+    }
+  }
+  // Wall 18e (Wave 3): dotwork-paperclip stays a pure target adapter (no subprocess spawning or TCP listeners;
+  // host environment & ManagedWebStage lifecycle live in dotwork-env).
+  if (f.rel.startsWith('libs/rust/dotwork-paperclip/src/') && f.rel.endsWith('.rs')) {
+    if (/\b(?:std::process::Command|Command::new|TcpListener|TcpStream)\b/.test(f.code)) {
+      fail(18, f, 'dotwork-paperclip spawns subprocesses or sockets (host environment orchestration belongs in dotwork-env)');
     }
   }
   if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('Cargo.toml')) {
@@ -624,6 +634,13 @@ for (const f of all) {
   ) {
     if (/\.postMessage\([\s\S]{0,240}?,\s*['"]\*['"]\s*\)/.test(f.code)) {
       fail(24, f, 'uses wildcard postMessage(..., "*") in designer shell (pin explicit targetOrigin / parentOrigin)');
+    }
+  }
+  // Wall 18e (Wave 3): dotwork-paperclip stays a pure target adapter (no subprocess spawning or TCP listeners;
+  // host environment & ManagedWebStage lifecycle live in dotwork-env).
+  if (f.rel.startsWith('libs/rust/dotwork-paperclip/src/') && f.rel.endsWith('.rs')) {
+    if (/\b(?:std::process::Command|Command::new|TcpListener|TcpStream)\b/.test(f.code)) {
+      fail(18, f, 'dotwork-paperclip spawns subprocesses or sockets (host environment orchestration belongs in dotwork-env)');
     }
   }
   if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('Cargo.toml')) {

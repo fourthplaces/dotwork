@@ -135,10 +135,6 @@ fn main() -> ExitCode {
         Some("render") => render_cmd::run_render_cli(rest),
         Some("preview") => preview_cmd::run_preview_cli(rest),
         Some("mcp") => mcp_cmd::run_mcp_cli(rest),
-        Some("call") => {
-            eprintln!("dotwork call is not wired yet; use `dotwork mcp` for tool invocation.");
-            exit::USAGE
-        }
         None | Some("help" | "-h" | "--help") => {
             println!("{USAGE}");
             exit::DONE
@@ -227,10 +223,10 @@ fn run_prepare_cli(arguments: &[String]) -> u8 {
 
     let root = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let report = if status_only {
-        Ok(dotwork_paperclip::env::inspect_project_env(&root))
+        Ok(dotwork_env::inspect_project_env(&root))
     } else {
-        let opts = dotwork_paperclip::env::PrepareOptions::from_cli(yes, clean);
-        dotwork_paperclip::env::prepare_project_env(&root, &opts)
+        let opts = dotwork_env::PrepareOptions::from_cli(yes, clean);
+        dotwork_env::prepare_project_env(&root, &opts)
     };
 
     match report {
@@ -242,16 +238,16 @@ fn run_prepare_cli(arguments: &[String]) -> u8 {
             } else {
                 for u in &rep.units {
                     let state = match &u.readiness {
-                        dotwork_paperclip::env::UnitReadiness::Ready { toolchain } => {
+                        dotwork_env::UnitReadiness::Ready { toolchain } => {
                             format!("READY ({toolchain})")
                         }
-                        dotwork_paperclip::env::UnitReadiness::NeedsSetup { reason, .. } => {
+                        dotwork_env::UnitReadiness::NeedsSetup { reason, .. } => {
                             format!("NEEDS SETUP ({reason})")
                         }
-                        dotwork_paperclip::env::UnitReadiness::MissingToolchain { tool, hint } => {
+                        dotwork_env::UnitReadiness::MissingToolchain { tool, hint } => {
                             format!("MISSING `{tool}` — {hint}")
                         }
-                        dotwork_paperclip::env::UnitReadiness::UnsupportedOs { reason } => {
+                        dotwork_env::UnitReadiness::UnsupportedOs { reason } => {
                             format!("UNSUPPORTED OS ({reason})")
                         }
                     };

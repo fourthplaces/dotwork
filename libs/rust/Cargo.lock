@@ -670,6 +670,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "dotwork-compiler",
+ "dotwork-env",
  "dotwork-headless-render",
  "dotwork-mcp-schema",
  "dotwork-paperclip",
@@ -737,6 +738,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-env"
+version = "0.1.0"
+dependencies = [
+ "paperclip",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "dotwork-headless-render"
 version = "0.1.0"
 dependencies = [
@@ -768,7 +779,6 @@ dependencies = [
  "paperclip-native",
  "serde",
  "serde_json",
- "sha2",
  "zip",
 ]
 
@@ -801,6 +811,7 @@ dependencies = [
  "dotwork-brushwork",
  "dotwork-compiler",
  "dotwork-designer-core",
+ "dotwork-env",
  "dotwork-mcp-schema",
  "dotwork-paperclip",
  "dotwork-player-ffi",

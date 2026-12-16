@@ -295,7 +295,7 @@ pub struct Session {
     pub draft_disk_baselines: BTreeMap<String, String>,
     /// Managed web stage subprocess spawned for encapsulated `[surface.web]` projects
     /// (automatically terminated when the session closes).
-    pub managed_web_stage: Option<Arc<dotwork_paperclip::env::ManagedWebStage>>,
+    pub managed_web_stage: Option<Arc<dotwork_env::ManagedWebStage>>,
     last_style_id: Option<String>,
 }
 
@@ -677,7 +677,7 @@ pub struct SessionStore {
     mcp_clients: Mutex<HashMap<String, String>>,
     mcp_channel_sessions: Mutex<HashMap<(String, String), String>>,
     surface_host_bindings: Mutex<HashMap<String, String>>,
-    managed_web_stages: Mutex<HashMap<PathBuf, std::sync::Weak<dotwork_paperclip::env::ManagedWebStage>>>,
+    managed_web_stages: Mutex<HashMap<PathBuf, std::sync::Weak<dotwork_env::ManagedWebStage>>>,
     /// Per-project single-flight locks so concurrent `open_session` callers share one spawned stage.
     spawning_web_stages: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     avatars: Arc<AvatarStore>,
@@ -1935,7 +1935,7 @@ impl SessionStore {
         // can attach directly to `DOTWORK_SESSION_ID` instead of opening a duplicate session!
         self.sessions.write().insert(id.clone(), session);
 
-        let managed_web_stage_res: Result<Option<Arc<dotwork_paperclip::env::ManagedWebStage>>, String> =
+        let managed_web_stage_res: Result<Option<Arc<dotwork_env::ManagedWebStage>>, String> =
             if let Some(ref root) = stage_project_root {
                 let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
                 let root_lock = {
@@ -1956,12 +1956,12 @@ impl SessionStore {
                     Ok(Some(stage))
                 } else {
                     // Never prompt on interactive stdin inside `dotwork-server`.
-                    let prep_opts = dotwork_paperclip::env::PrepareOptions::non_interactive(
+                    let prep_opts = dotwork_env::PrepareOptions::non_interactive(
                         self.auto_trust.load(Ordering::Relaxed),
                         false,
                     );
                     let http_base = self.http_base.read().clone();
-                    match dotwork_paperclip::env::spawn_managed_web_stage(
+                    match dotwork_env::spawn_managed_web_stage(
                         &canon_root,
                         &prep_opts,
                         http_base.as_deref(),

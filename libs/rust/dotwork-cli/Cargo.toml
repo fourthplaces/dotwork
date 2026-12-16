@@ -20,6 +20,7 @@ dotwork-compiler.workspace = true
 dotwork-headless-render.workspace = true
 base64 = "0.22"
 dotwork-paperclip.workspace = true
+dotwork-env.workspace = true
 dotwork-mcp-schema.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 paperclip.workspace = true

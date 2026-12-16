@@ -129,7 +129,7 @@ async fn centralized_bearer_auth_guards_standalone_router() {
         .unwrap();
     assert_eq!(wrong.status(), 401);
 
-    // Valid Bearer token succeeds
+    // Valid Bearer token succeeds AND carries unified defense-in-depth headers
     let ok = client
         .get(format!("http://{addr}/api/dotwork/sessions"))
         .header("Authorization", "Bearer top+secret/t41=")
@@ -137,6 +137,20 @@ async fn centralized_bearer_auth_guards_standalone_router() {
         .await
         .unwrap();
     assert_eq!(ok.status(), 200);
+    assert_eq!(ok.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+    assert_eq!(ok.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()), Some("nosniff"));
+    assert_eq!(ok.headers().get("referrer-policy").and_then(|v| v.to_str().ok()), Some("no-referrer"));
+
+    // Unified POST Content-Type guard blocks browser simple-form CSRF (`text/plain`) with 415
+    let bad_ct = client
+        .post(format!("http://{addr}/api/dotwork/sessions"))
+        .header("Authorization", "Bearer top+secret/t41=")
+        .header("Content-Type", "text/plain")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_ct.status(), 415);
 
     // Percent-encoded base64 `?token=` succeeds too
     let ok_query = client

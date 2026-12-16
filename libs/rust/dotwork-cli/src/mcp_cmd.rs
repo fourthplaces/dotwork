@@ -1218,34 +1218,22 @@ fn execute_coding_tool_offline(
                 });
             let tokens_full = resolve_cli_path(&cfg.cwd, &tokens_rel);
             let existing_tokens = std::fs::read_to_string(&tokens_full).ok();
-            if let Some(tok_obj) = args.get("themeTokens").and_then(Value::as_object) {
-                let mut theme_tokens = std::collections::BTreeMap::new();
-                for (k, v) in tok_obj {
-                    if let Some(s) = v.as_str() {
-                        theme_tokens.insert(k.clone(), s.to_string());
+            if let Some(foundation) =
+                dotwork_paperclip::slice::parse_ui_foundation_tokens_json(args, Some("any"))
+            {
+                if let Some(merged_tokens) = dotwork_paperclip::slice::merge_ui_foundation(
+                    existing_tokens.as_deref(),
+                    &tokens_rel,
+                    &foundation,
+                )? {
+                    if let Some(parent) = tokens_full.parent() {
+                        let _ = std::fs::create_dir_all(parent);
                     }
-                }
-                if !theme_tokens.is_empty() {
-                    let foundation = dotwork_paperclip::slice::UiFoundationSpec {
-                        target: Some("any".to_string()),
-                        theme_tokens,
-                        dark_overrides: std::collections::BTreeMap::new(),
-                        imports: Vec::new(),
-                    };
-                    if let Some(merged_tokens) = dotwork_paperclip::slice::merge_ui_foundation(
-                        existing_tokens.as_deref(),
-                        &tokens_rel,
-                        &foundation,
-                    )? {
-                        if let Some(parent) = tokens_full.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        std::fs::write(&tokens_full, &merged_tokens)
-                            .map_err(|e| format!("failed to write {}: {e}", tokens_full.display()))?;
-                        foundation_updated = true;
-                        written_files.push(tokens_rel.clone());
-                        tokens_src_for_slices = Some(merged_tokens);
-                    }
+                    std::fs::write(&tokens_full, &merged_tokens)
+                        .map_err(|e| format!("failed to write {}: {e}", tokens_full.display()))?;
+                    foundation_updated = true;
+                    written_files.push(tokens_rel.clone());
+                    tokens_src_for_slices = Some(merged_tokens);
                 }
             }
             if tokens_src_for_slices.is_none() {
@@ -1266,10 +1254,6 @@ fn execute_coding_tool_offline(
                     .and_then(Value::as_str)
                     .unwrap_or(default_file);
                 let fmt = item.get("format").and_then(Value::as_str);
-                let target = item
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .unwrap_or(default_target);
                 let full_path = resolve_cli_path(&cfg.cwd, file);
                 if fmt == Some("html") && src.contains("data-pc-id") && full_path.exists() {
                     let (_val, _) = crate::import_cmd::execute_apply_local(
@@ -1290,22 +1274,8 @@ fn execute_coding_tool_offline(
                     }
                     continue;
                 }
-                let spec = dotwork_paperclip::slice::UiSliceSpec {
-                    name: slice_name.to_string(),
-                    target: target.to_string(),
-                    source: dotwork_paperclip::slice::infer_slice_source(src, fmt),
-                    frame: item.get("frame").and_then(Value::as_array).and_then(|a| {
-                        if a.len() == 4 {
-                            Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?, a[3].as_f64()?])
-                        } else {
-                            None
-                        }
-                    }),
-                    implements: item.get("implements").and_then(Value::as_str).map(str::to_string),
-                    props: std::collections::BTreeMap::new(),
-                    variants: std::collections::BTreeMap::new(),
-                    imports: Vec::new(),
-                };
+                let spec = dotwork_paperclip::slice::parse_ui_slice_spec_json(item, default_target)?;
+                let target = spec.target.as_str();
                 let mut pc_context = std::collections::BTreeMap::new();
                 if let Some(ref ts) = tokens_src_for_slices {
                     pc_context.insert(tokens_rel.clone(), ts.clone());

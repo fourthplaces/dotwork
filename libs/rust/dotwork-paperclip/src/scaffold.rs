@@ -580,6 +580,314 @@ pub fn scaffold_app_files(
     })
 }
 
+/// Pure input options for scaffolding a custom Dotwork rendering engine (`engines/<slug>/`).
+#[derive(Debug, Clone, Default)]
+pub struct CustomEngineScaffoldSpec<'a> {
+    pub name: &'a str,
+    pub label: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub surface: Option<&'a str>,
+    pub wrapper: bool,
+    pub bleed: Option<u32>,
+}
+
+/// Complete pure-data result of scaffolding a custom rendering engine (zero I/O).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaffoldedCustomEngine {
+    pub slug: String,
+    pub target_id: String,
+    pub label: String,
+    pub surface: String,
+    pub wrapper: bool,
+    pub schema_json: String,
+    pub engine_ts: String,
+    pub scene_pc: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrapper_pc: Option<String>,
+}
+
+/// Single-source pure custom engine scaffolder shared by `dotwork-cli` (`dotwork new engine` /
+/// offline MCP) and `dotwork-server` (live session MCP `dotwork_scaffold_engine`).
+pub fn plan_custom_engine_scaffold(
+    spec: &CustomEngineScaffoldSpec<'_>,
+) -> Result<ScaffoldedCustomEngine, String> {
+    let slug = sanitize_slug(spec.name);
+    if slug.is_empty() {
+        return Err(format!("invalid engine name `{}`", spec.name));
+    }
+    let label = spec
+        .label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| title_from_slug(&slug));
+    let target_id = format!("custom/{slug}");
+    let comp_name = label.replace(' ', "");
+    let surface = spec
+        .surface
+        .unwrap_or(if spec.wrapper { "webgl2" } else { "2d" });
+    if !matches!(
+        surface,
+        "2d" | "webgl2" | "webgpu" | "dom" | "custom" | "portable-gpu"
+    ) {
+        return Err(format!(
+            "unsupported --surface `{surface}` (expected 2d | webgl2 | webgpu | dom | custom | portable-gpu)"
+        ));
+    }
+    let is_portable = surface == "portable-gpu";
+    let bleed = spec.bleed.unwrap_or(if spec.wrapper { 12 } else { 0 });
+    let embed_modes: Vec<&str> = if spec.wrapper {
+        vec!["wrapper", "layer"]
+    } else {
+        vec!["layer"]
+    };
+    let primary_tag = if spec.wrapper { "Surface" } else { "Stage" };
+    let description = spec
+        .description
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if spec.wrapper {
+                format!(
+                    "Mixed-media {surface} wrapper renderer ({target_id}) around real interactive HTML children."
+                )
+            } else {
+                format!("Custom Dotwork rendering engine ({target_id}).")
+            }
+        });
+
+    let mut schema_obj = serde_json::json!({
+        "id": target_id,
+        "label": label,
+        "description": description,
+        "runtime": if is_portable { "portable-gpu" } else { "web-dom" },
+        "mountable": true,
+        "embedModes": embed_modes,
+        "allowUnknownElements": false,
+        "elements": [
+            {
+                "tag": primary_tag,
+                "description": if spec.wrapper { "Mixed-media wrapper surface" } else { "Root canvas stage" },
+                "allowedArgs": ["tint", "accent", "intensity", "radius"],
+                "args": [
+                    { "name": "tint", "type": "color", "default": "#101422", "doc": "Surface tint" },
+                    { "name": "accent", "type": "color", "default": "#52ffd8", "doc": "Accent pigment" },
+                    { "name": "intensity", "type": "number", "default": 0.75, "min": 0.0, "max": 2.0, "step": 0.05, "doc": "Effect intensity" },
+                    { "name": "radius", "type": "number", "default": 14, "min": 0, "max": 48, "step": 1, "unit": "px", "doc": "Corner radius" }
+                ],
+                "strictArgs": false
+            }
+        ],
+        "pipeline": {
+            "supportsDoodleInput": true,
+            "supportsMotionArrows": true,
+            "supportsLayerSlicing": false,
+            "supportsPrivateDrafts": true,
+            "promptGuide": format!("Map rough canvas doodles and hand-drawn directional arrows onto valid `{target_id}` elements and args from this schema.json, then verify off-screen via `staging.verifyDraft` before publishing."),
+            "styles": [
+                {
+                    "id": format!("{slug}-default"),
+                    "label": format!("{label} Studio"),
+                    "description": "Balanced signature palette and motion feel",
+                    "recommended": true
+                },
+                {
+                    "id": format!("{slug}-vivid"),
+                    "label": format!("{label} Vivid"),
+                    "description": "High-contrast saturated look with energetic motion"
+                }
+            ],
+            "stages": [
+                { "id": "read-doodle", "label": "Inspecting Canvas Doodle" },
+                { "id": "synthesize", "label": "Synthesizing Scene", "hostCapability": "ai_json" },
+                { "id": "verify", "label": "Verifying Custom Engine Schema Off-Screen", "hostCapability": "draft_staging", "private": true },
+                { "id": "publish", "label": "Publishing Live Scene" }
+            ]
+        }
+    });
+    if let Some(map) = schema_obj.as_object_mut() {
+        if !is_portable {
+            map.insert("surface".to_string(), serde_json::json!(surface));
+        }
+        if bleed > 0 {
+            map.insert("bleed".to_string(), serde_json::json!(bleed));
+        }
+        if spec.wrapper {
+            map.insert("acceptsChildrenFrom".to_string(), serde_json::json!(["html"]));
+        }
+    }
+    let schema_json = serde_json::to_string_pretty(&schema_obj).unwrap_or_else(|_| "{}".to_string());
+
+    let engine_ts = match surface {
+        "webgl2" => format!(
+            r#"import {{ defineShaderEngine }} from '@dotwork/engine-kit';
+import schema from './schema.json';
+
+// Pooled 1-context WebGL2 shader engine: auto-binds uSize, uBleed, uDpr, uTime, uPointer,
+// uState (hover, press, focus, ripple), uChildRects[0..7], and all schema.json args/tokens.
+export const plugin = defineShaderEngine({{
+  schema,
+  bleed: {bleed},
+  fragment: `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+
+uniform vec2 uSize;
+uniform float uBleed;
+uniform float uDpr;
+uniform float uTime;
+uniform float uIntensity;
+uniform float uRadius;
+uniform vec2 uPointer;
+uniform vec4 uState;
+uniform vec3 uTint;
+uniform vec3 uAccent;
+
+float sdRoundRect(vec2 p, vec2 b, float r) {{
+  vec2 q = abs(p) - b + vec2(r);
+  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}}
+
+void main() {{
+  vec2 px = vUv * uSize;
+  vec2 inner = max(vec2(4.0), uSize - vec2(uBleed * 2.0));
+  vec2 p = px - uSize * 0.5;
+  float r = min(uRadius * uDpr, min(inner.x, inner.y) * 0.5);
+  float d = sdRoundRect(p, inner * 0.5, r);
+  float body = 1.0 - smoothstep(-1.0, 1.0, d);
+  float rim = exp(-abs(d) * 0.35) * (0.45 + 0.55 * uState.x) * uIntensity;
+  float ptr = exp(-length(px - (vec2(uBleed) + uPointer * inner)) / max(36.0, length(inner) * 0.35));
+  vec3 col = mix(uTint, uAccent, 0.16 + 0.35 * ptr * (0.3 + 0.7 * uState.x)) * body + uAccent * rim;
+  float alpha = clamp(body * 0.9 + rim * 0.7, 0.0, 1.0);
+  outColor = vec4(col * alpha, alpha);
+}}`,
+}});
+
+export default plugin;
+"#
+        ),
+        "webgpu" => format!(
+            r#"import {{ defineWebEngine }} from '@dotwork/engine-kit';
+import schema from './schema.json';
+
+export const plugin = defineWebEngine({{
+  schema,
+  surface: 'webgpu',
+  bleed: {bleed},
+  render({{ gpu, ui, width, height }}) {{
+    if (!gpu || width <= 0 || height <= 0) return;
+    // WebGPU device, configured canvas context, and preferred format are ready in `gpu`.
+    void ui;
+  }},
+}});
+
+export default plugin;
+"#
+        ),
+        "dom" | "custom" => format!(
+            r#"import {{ defineWebEngine }} from '@dotwork/engine-kit';
+import schema from './schema.json';
+
+export const plugin = defineWebEngine({{
+  schema,
+  surface: '{surface}',
+  bleed: {bleed},
+  animate: false,
+  render({{ underlayEl, ui, scene }}) {{
+    if (!underlayEl) return;
+    const accent = String(ui.tokens.accent ?? scene.params.accent ?? '#52ffd8');
+    const tint = String(ui.tokens.tint ?? scene.params.tint ?? '#101422');
+    const glow = ui.interaction.hovered ? 0.38 : 0.18;
+    underlayEl.style.borderRadius = '14px';
+    underlayEl.style.background = `radial-gradient(circle at ${{Math.round(ui.pointer.nx * 100)}}% ${{Math.round(ui.pointer.ny * 100)}}%, ${{accent}}, ${{tint}} 72%)`;
+    underlayEl.style.opacity = String(0.75 + glow * 0.5);
+  }},
+}});
+
+export default plugin;
+"#
+        ),
+        _ => r#"import { defineWebEngine } from '@dotwork/engine-kit';
+import schema from './schema.json';
+
+interface EngineState {
+  phase: number;
+}
+
+export const plugin = defineWebEngine<EngineState>({
+  schema,
+  init() {
+    return { phase: 0 };
+  },
+  render({ ctx2d, width, height, dt, scene, state }) {
+    if (!ctx2d) return;
+    const stage = scene.firstTag('Stage') ?? scene.firstTag('Surface');
+    const tint = typeof stage?.args.tint === 'string' ? stage.args.tint : '#101422';
+    const accent = typeof stage?.args.accent === 'string' ? stage.args.accent : '#52ffd8';
+    const intensity = typeof stage?.args.intensity === 'number' ? stage.args.intensity : 0.75;
+    state.phase += dt * Math.max(0.2, intensity);
+    ctx2d.fillStyle = tint;
+    ctx2d.fillRect(0, 0, width, height);
+    const cx = width * (0.5 + Math.cos(state.phase) * 0.18);
+    const cy = height * (0.5 + Math.sin(state.phase * 1.3) * 0.18);
+    const r = Math.min(width, height) * 0.24;
+    const grad = ctx2d.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+    grad.addColorStop(0, accent);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx2d.fillStyle = grad;
+    ctx2d.beginPath();
+    ctx2d.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx2d.fill();
+  },
+  snapshot(state) {
+    return { phase: state.phase };
+  },
+  restore(saved, state) {
+    if (saved && typeof saved === 'object' && typeof (saved as { phase?: unknown }).phase === 'number') {
+      state.phase = (saved as { phase: number }).phase;
+    }
+  },
+});
+
+export default plugin;
+"#
+        .to_string(),
+    };
+
+    let scene_pc = if spec.wrapper {
+        format!(
+            "target {target_id}\n\npublic component {comp_name}Surface {{\n  prop tint: color = #101422\n  prop accent: color = #52ffd8\n  prop intensity: number = 0.75 {{ range: 0..2, step: 0.05 }}\n  prop radius: number = 14 {{ range: 0..48, step: 1 }}\n  render {primary_tag}(tint: tint, accent: accent, intensity: intensity, radius: radius)\n}}\n"
+        )
+    } else {
+        format!(
+            "target {target_id}\n\npublic component {comp_name}Scene {{\n  render {primary_tag} root(tint: \"#101422\", accent: \"#52ffd8\", intensity: 0.75)\n}}\n"
+        )
+    };
+
+    let wrapper_pc = if spec.wrapper {
+        Some(format!(
+            "target html\n\nimport \"./scene.pc\" as fx\n\n/**\n * Mixed-media wrapper demo for `{target_id}`.\n * @frame(x: 40, y: 40, width: 260, height: 64)\n */\npublic component {comp_name}Button {{\n  prop label: string = \"{label}\"\n  prop intensity: number = 0.85\n\n  render fx.{comp_name}Surface shell(intensity: intensity, radius: 14) {{\n    style {{\n      display: inline-flex\n      borderRadius: 14px\n    }}\n    button trigger(type: \"button\") {{\n      style {{\n        appearance: none\n        background: transparent\n        border: none\n        color: #f8fafc\n        padding: 12px 24px\n        minHeight: 44px\n        fontSize: 15px\n        fontWeight: 600\n        cursor: pointer\n      }}\n      slot children {{\n        text label\n      }}\n    }}\n  }}\n}}\n"
+        ))
+    } else {
+        None
+    };
+
+    Ok(ScaffoldedCustomEngine {
+        slug,
+        target_id,
+        label,
+        surface: surface.to_string(),
+        wrapper: spec.wrapper,
+        schema_json,
+        engine_ts,
+        scene_pc,
+        wrapper_pc,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

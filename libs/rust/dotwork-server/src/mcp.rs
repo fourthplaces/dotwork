@@ -3353,121 +3353,37 @@ pub async fn dispatch_session_tool(
         "dotwork_engine_scaffold" | "dotwork_scaffold_engine" => {
             let sid = str_arg("sessionId")?;
             let raw_name = str_arg("name")?;
-            let slug: String = raw_name
-                .trim()
-                .to_ascii_lowercase()
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                .collect::<String>()
-                .trim_matches('-')
-                .to_string();
-            if slug.is_empty() {
-                return Err("engine name must contain at least one ASCII letter or digit".to_string());
+            let plan = dotwork_paperclip::plan_custom_engine_scaffold(
+                &dotwork_paperclip::CustomEngineScaffoldSpec {
+                    name: &raw_name,
+                    label: args.get("label").and_then(Value::as_str),
+                    description: args.get("description").and_then(Value::as_str),
+                    surface: args.get("surface").and_then(Value::as_str),
+                    wrapper: args.get("wrapper").and_then(Value::as_bool).unwrap_or(false),
+                    bleed: args
+                        .get("bleed")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok()),
+                },
+            )?;
+            let mut ops = vec![
+                json!({ "op": "put_text", "path": format!("engines/{}/schema.json", plan.slug), "content": plan.schema_json }),
+                json!({ "op": "put_text", "path": format!("engines/{}/engine.ts", plan.slug), "content": plan.engine_ts }),
+                json!({ "op": "put_text", "path": format!("pc/{}.pc", plan.slug), "content": plan.scene_pc }),
+            ];
+            let mut file_paths = vec![
+                format!("engines/{}/schema.json", plan.slug),
+                format!("engines/{}/engine.ts", plan.slug),
+                format!("pc/{}.pc", plan.slug),
+            ];
+            if let Some(wrapper_pc) = plan.wrapper_pc {
+                let p = format!("engines/{}/wrapper.pc", plan.slug);
+                ops.push(json!({ "op": "put_text", "path": p, "content": wrapper_pc }));
+                file_paths.push(p);
             }
-            let label = args
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    slug.split('-')
-                        .filter(|p| !p.is_empty())
-                        .map(|p| {
-                            let mut chars = p.chars();
-                            match chars.next() {
-                                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                                None => String::new(),
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
-            let description = args
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Custom Dotwork rendering engine.");
-            let target_id = format!("custom/{slug}");
-            let schema_json = serde_json::to_string_pretty(&json!({
-                "id": target_id,
-                "label": label,
-                "description": description,
-                "runtime": "web-dom",
-                "mountable": true,
-                "embedModes": ["layer"],
-                "allowUnknownElements": false,
-                "elements": [
-                    {
-                        "tag": "Stage",
-                        "description": "Root canvas stage",
-                        "allowedArgs": ["tint", "accent", "speed"],
-                        "args": [
-                            { "name": "tint", "type": "color", "default": "#101218", "doc": "Background color" },
-                            { "name": "accent", "type": "color", "default": "#818cf8", "doc": "Primary accent pigment" },
-                            { "name": "speed", "type": "number", "default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05, "doc": "Animation speed multiplier" }
-                        ],
-                        "strictArgs": false
-                    }
-                ]
-            }))
-            .unwrap_or_else(|_| "{}".to_string());
-            let engine_ts = r#"import { defineWebEngine } from '@dotwork/engine-kit';
-import schema from './schema.json';
-
-interface EngineState {
-  phase: number;
-}
-
-export const plugin = defineWebEngine<EngineState>({
-  schema,
-  init() {
-    return { phase: 0 };
-  },
-  render({ ctx2d, width, height, dt, scene, state }) {
-    if (!ctx2d) return;
-    const stage = scene.firstTag('Stage');
-    const tint = typeof stage?.args.tint === 'string' ? stage.args.tint : '#101218';
-    const accent = typeof stage?.args.accent === 'string' ? stage.args.accent : '#818cf8';
-    const speed = typeof stage?.args.speed === 'number' ? stage.args.speed : 1.0;
-    state.phase += dt * speed;
-    ctx2d.fillStyle = tint;
-    ctx2d.fillRect(0, 0, width, height);
-    const cx = width * (0.5 + Math.cos(state.phase) * 0.18);
-    const cy = height * (0.5 + Math.sin(state.phase * 1.3) * 0.18);
-    const r = Math.min(width, height) * 0.24;
-    const grad = ctx2d.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
-    grad.addColorStop(0, accent);
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx2d.fillStyle = grad;
-    ctx2d.beginPath();
-    ctx2d.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx2d.fill();
-  },
-  snapshot(state) {
-    return { phase: state.phase };
-  },
-  restore(saved, state) {
-    if (saved && typeof saved === 'object' && typeof (saved as { phase?: unknown }).phase === 'number') {
-      state.phase = (saved as { phase: number }).phase;
-    }
-  },
-});
-
-export default plugin;
-"#;
-            let comp_name = label.replace(' ', "");
-            let scene_pc = format!(
-                "target {target_id}\n\npublic component {comp_name}Scene {{\n  render Stage root(tint: \"#101218\", accent: \"#818cf8\", speed: 1.0)\n}}\n"
-            );
             let tx_json = json!({
-                "label": format!("Scaffold custom engine {target_id}"),
-                "ops": [
-                    { "op": "put_text", "path": format!("engines/{slug}/schema.json"), "content": schema_json },
-                    { "op": "put_text", "path": format!("engines/{slug}/engine.ts"), "content": engine_ts },
-                    { "op": "put_text", "path": format!("pc/{slug}.pc"), "content": scene_pc }
-                ]
+                "label": format!("Scaffold custom engine {}", plan.target_id),
+                "ops": ops
             });
             let tx = crate::workspace_store::parse_workspace_tx_from_json(
                 &tx_json,
@@ -3477,13 +3393,11 @@ export default plugin;
             let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
             Ok(ToolReply::json(&json!({
                 "ok": true,
-                "targetId": target_id,
-                "slug": slug,
-                "files": [
-                    format!("engines/{slug}/schema.json"),
-                    format!("engines/{slug}/engine.ts"),
-                    format!("pc/{slug}.pc"),
-                ],
+                "targetId": plan.target_id,
+                "slug": plan.slug,
+                "surface": plan.surface,
+                "wrapper": plan.wrapper,
+                "files": file_paths,
                 "rev": commit.rev,
                 "bundleOk": report.bundle_ok,
                 "pcDiagnostics": report.pc_diagnostics,
@@ -4516,54 +4430,15 @@ export default plugin;
                     lens_slices.push((slice_file, name, source_raw.to_string()));
                     continue;
                 }
-                let slice_target = item
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .or(default_target)
-                    .unwrap_or("")
-                    .to_string();
-                let frame = item.get("frame").and_then(Value::as_array).and_then(|a| {
-                    if a.len() == 4 {
-                        Some([
-                            a[0].as_f64()?,
-                            a[1].as_f64()?,
-                            a[2].as_f64()?,
-                            a[3].as_f64()?,
-                        ])
-                    } else {
-                        None
-                    }
-                });
-                let spec = dotwork_paperclip::slice::UiSliceSpec {
-                    name,
-                    target: slice_target,
-                    source: dotwork_paperclip::slice::infer_slice_source(source_raw, fmt),
-                    frame,
-                    implements: item
-                        .get("implements")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    props: std::collections::BTreeMap::new(),
-                    variants: std::collections::BTreeMap::new(),
-                    imports: Vec::new(),
-                };
+                let spec = dotwork_paperclip::slice::parse_ui_slice_spec_json(
+                    item,
+                    default_target.unwrap_or(""),
+                )?;
                 slices_by_file.entry(slice_file).or_default().push(spec);
             }
 
-            let foundation = args.get("themeTokens").and_then(Value::as_object).map(|map| {
-                let mut theme_tokens = std::collections::BTreeMap::new();
-                for (k, v) in map {
-                    if let Some(s) = v.as_str() {
-                        theme_tokens.insert(k.clone(), s.to_string());
-                    }
-                }
-                dotwork_paperclip::slice::UiFoundationSpec {
-                    target: default_target.map(str::to_string),
-                    theme_tokens,
-                    dark_overrides: std::collections::BTreeMap::new(),
-                    imports: Vec::new(),
-                }
-            });
+            let foundation =
+                dotwork_paperclip::slice::parse_ui_foundation_tokens_json(&args, default_target);
 
             if let Some(ref_name) = take_id {
                 let mut staged_files: Vec<(String, String)> = Vec::new();

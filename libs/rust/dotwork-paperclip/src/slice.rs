@@ -148,6 +148,78 @@ fn looks_like_pc(src: &str) -> bool {
         || t.contains("\ncomponent ")
 }
 
+/// Parse an optional `themeTokens` map from MCP tool arguments into a [`UiFoundationSpec`].
+/// Shared by both `dotwork-cli` and `dotwork-server` so offline and live slice tools parse
+/// foundation tokens identically.
+pub fn parse_ui_foundation_tokens_json(
+    args: &serde_json::Value,
+    default_target: Option<&str>,
+) -> Option<UiFoundationSpec> {
+    let map = args.get("themeTokens").and_then(serde_json::Value::as_object)?;
+    let mut theme_tokens = BTreeMap::new();
+    for (k, v) in map {
+        if let Some(s) = v.as_str() {
+            theme_tokens.insert(k.clone(), s.to_string());
+        }
+    }
+    if theme_tokens.is_empty() {
+        return None;
+    }
+    Some(UiFoundationSpec {
+        target: default_target.map(str::to_string),
+        theme_tokens,
+        dark_overrides: BTreeMap::new(),
+        imports: Vec::new(),
+    })
+}
+
+/// Parse one JSON item from `dotwork_apply_slices`'s `slices` array into a [`UiSliceSpec`].
+/// Shared by both `dotwork-cli` and `dotwork-server` so slice metadata (`name`, `target`,
+/// `source`/`format`, `frame`, `implements`) never diverges across modes.
+pub fn parse_ui_slice_spec_json(
+    item: &serde_json::Value,
+    default_target: &str,
+) -> Result<UiSliceSpec, String> {
+    let name = item
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Each slice requires `name`.".to_string())?
+        .to_string();
+    let source_raw = item
+        .get("source")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("Slice \"{name}\" requires `source`."))?;
+    let fmt = item.get("format").and_then(serde_json::Value::as_str);
+    let target = item
+        .get("target")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(default_target)
+        .to_string();
+    let frame = item
+        .get("frame")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|a| {
+            if a.len() == 4 {
+                Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?, a[3].as_f64()?])
+            } else {
+                None
+            }
+        });
+    Ok(UiSliceSpec {
+        name,
+        target,
+        source: infer_slice_source(source_raw, fmt),
+        frame,
+        implements: item
+            .get("implements")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        props: BTreeMap::new(),
+        variants: BTreeMap::new(),
+        imports: Vec::new(),
+    })
+}
+
 /// Non-destructively merge blueprint tokens & `dark` overrides into a shared token file.
 ///
 /// - Defaults brand-new token files to **`target any`** (compatible with `html`, `swiftui`,

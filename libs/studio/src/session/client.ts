@@ -36,7 +36,6 @@ import type {
   PcProjectIndex,
   RoomMessage,
   RoomThread,
-  SessionConversationMessage,
   SessionHistoryEntry,
   StudioCapabilities,
   StudioEvent,
@@ -898,17 +897,6 @@ export class DotworkSessionClient {
       throw new Error(body.error ?? 'Failed to compile historical beat');
     }
     return body.compiled;
-  }
-
-  async getConversation(thread = 'main'): Promise<SessionConversationMessage[]> {
-    const res = await this.http(`${this.endpoint}/conversations/${encodeURIComponent(thread)}`, {
-      method: 'GET',
-    });
-    const body = (await res.json()) as {
-      ok?: boolean;
-      messages?: SessionConversationMessage[];
-    };
-    return body.ok && Array.isArray(body.messages) ? body.messages : [];
   }
 
   async runVision(

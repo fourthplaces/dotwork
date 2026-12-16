@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::dotproj::{ConversationMessage, SourceRole};
+use crate::dotproj::SourceRole;
 use crate::ingest::AttachmentInput;
 use crate::mcp;
 use crate::sessions::{OpenSessionInput, SessionStore};
@@ -84,10 +84,6 @@ pub fn session_router_with_config(store: Arc<SessionStore>, config: SessionRoute
             let st = sec_store.clone();
             let extra = sec_extra.clone();
             standalone_security_middleware(req, next, st, extra)
-        }))
-        .layer(axum::middleware::from_fn(move |req, next| {
-            let extra = extra_origins.clone();
-            cors_middleware(req, next, extra)
         }))
 }
 
@@ -339,10 +335,6 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route(
             "/api/dotwork/sessions/{id}/engines-esm/{*path}",
             get(serve_engine_esm),
-        )
-        .route(
-            "/api/dotwork/sessions/{id}/conversations/{thread}",
-            get(read_conversation).post(append_conversation),
         )
         .route(
             "/api/dotwork/sessions/{id}/room/threads",
@@ -602,75 +594,196 @@ fn extract_referer_session_id(referer: &str) -> Option<&str> {
     extract_session_id_from_path(path)
 }
 
+/// Shared strict POST Content-Type guard invoked by both `routes::guard` and `standalone_security_middleware`.
+/// Blocks browser simple-request CSRF (`text/plain`, `application/x-www-form-urlencoded`,
+/// `multipart/form-data`) while admitting `application/json`, explicit binary upload/import MIME
+/// types, and authenticated zero-length empty-body POSTs (no `Content-Type` + `Content-Length: 0`).
+pub(crate) fn validate_post_content_type(
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Result<(), &'static str> {
+    if *method != Method::POST {
+        return Ok(());
+    }
+    let raw_ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+    if raw_ct.is_none() {
+        let zero_len = headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            == Some("0");
+        if zero_len {
+            return Ok(());
+        }
+    }
+    let ct = raw_ct.unwrap_or("");
+    let essence = ct.split(';').next().unwrap_or("").trim();
+    let is_binary_import = path.ends_with("/import-dotwork");
+    let is_binary_upload = path.ends_with("/blobs") || path.ends_with("/avatars");
+    let is_safe_blob_ct = matches!(
+        essence.to_ascii_lowercase().as_str(),
+        "application/octet-stream"
+            | "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/gif"
+            | "application/pdf"
+            | "audio/mpeg"
+            | "audio/wav"
+            | "video/mp4"
+    );
+    let ok_type = essence.eq_ignore_ascii_case("application/json")
+        || (is_binary_import && essence.eq_ignore_ascii_case("application/octet-stream"))
+        || (is_binary_upload && is_safe_blob_ct);
+    if !ok_type {
+        return Err("Send the body as Content-Type: application/json.");
+    }
+    Ok(())
+}
+
+/// Shared security response headers attached by both `routes::guard` and `standalone_security_middleware`.
+pub(crate) fn attach_security_headers(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+}
+
+/// Single unified HTTP security gate shared by `routes::guard` (full server) and
+/// `standalone_security_middleware` (embedded/Tauri/standalone router).
+///
+/// Enforces Host (DNS-rebinding), Origin allowlist, Sec-Fetch-Site cross-site refusal,
+/// bearer token auth (when `sec` is provided), and strict POST Content-Type validation.
+pub(crate) fn check_http_security_gate<H, O>(
+    method: &Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    sec: Option<&crate::channel::ChannelSecurityConfig>,
+    allow_null_origin_on_readonly: bool,
+    validate_host: H,
+    admits_origin: O,
+) -> Option<(StatusCode, &'static str, String)>
+where
+    H: FnOnce(Option<&str>) -> Result<(), String>,
+    O: Fn(&str) -> bool,
+{
+    let host_hdr = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()));
+    if let Err(err) = validate_host(host_hdr) {
+        return Some((StatusCode::FORBIDDEN, "denied", err));
+    }
+    if let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let null_allowed =
+            allow_null_origin_on_readonly && origin.eq_ignore_ascii_case("null") && !is_mutating_method(method);
+        if !null_allowed && !admits_origin(origin) {
+            return Some((
+                StatusCode::FORBIDDEN,
+                "denied",
+                format!("Rejected disallowed Origin \"{origin}\"."),
+            ));
+        }
+    }
+    let sec_fetch_site = headers
+        .get(header::HeaderName::from_static("sec-fetch-site"))
+        .and_then(|v| v.to_str().ok());
+    if sec_fetch_site == Some("cross-site")
+        && !is_allowed_cross_site_surface_iframe(
+            method,
+            uri.path(),
+            host_hdr,
+            headers,
+            |referer| {
+                // Extract exact `scheme://authority` origin from full Referer URL so allowlists
+                // match exact origins (never vulnerable to `https://ok.com.evil.com` prefix bugs).
+                let origin_part = if let Some((scheme, rest)) = referer.split_once("://") {
+                    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+                    format!("{scheme}://{authority}")
+                } else {
+                    referer.to_string()
+                };
+                admits_origin(&origin_part)
+            },
+        )
+    {
+        return Some((
+            StatusCode::FORBIDDEN,
+            "denied",
+            "This server refuses cross-site requests.".to_string(),
+        ));
+    }
+    if let Some(sec_cfg) = sec {
+        if let Err(err) = enforce_request_bearer(sec_cfg, method, uri, headers) {
+            return Some((StatusCode::UNAUTHORIZED, "unauthorized", err));
+        }
+    }
+    if let Err(msg) = validate_post_content_type(method, uri.path(), headers) {
+        return Some((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "bad_request",
+            msg.to_string(),
+        ));
+    }
+    None
+}
+
 async fn standalone_security_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
     store: Arc<SessionStore>,
     extra_origins: Arc<Vec<String>>,
 ) -> Response {
-    if request.method() == Method::OPTIONS {
-        return next.run(request).await;
-    }
     let sec = store.security_config();
-    let host_hdr = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok());
-    if let Err(err) = sec.validate_host(host_hdr) {
-        return err_json(StatusCode::FORBIDDEN, err);
-    }
-    if let Some(origin) = request
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let origin_allowed = origin.eq_ignore_ascii_case("null")
-            || is_loopback_origin(origin)
+    let admits_origin = |o: &str| -> bool {
+        is_loopback_origin(o)
             || sec
                 .allowed_origins
                 .iter()
-                .any(|a| a.eq_ignore_ascii_case(origin))
+                .any(|a| a.eq_ignore_ascii_case(o))
             || extra_origins
                 .iter()
-                .any(|a| a == "*" || a.eq_ignore_ascii_case(origin));
-        if !origin_allowed {
-            return err_json(
-                StatusCode::FORBIDDEN,
-                format!("Rejected disallowed Origin \"{origin}\"."),
-            );
-        }
-    }
-    let sec_fetch_site = request
+                .any(|a| a == "*" || a.eq_ignore_ascii_case(o))
+    };
+    let origin = request
         .headers()
-        .get(header::HeaderName::from_static("sec-fetch-site"))
-        .and_then(|v| v.to_str().ok());
-    if sec_fetch_site == Some("cross-site")
-        && !is_allowed_cross_site_surface_iframe(
-            request.method(),
-            request.uri().path(),
-            host_hdr,
-            request.headers(),
-            |r| {
-                is_loopback_origin(r)
-                    || sec.allowed_origins.iter().any(|a| r.starts_with(a.as_str()))
-                    || extra_origins
-                        .iter()
-                        .any(|a| a == "*" || r.starts_with(a.as_str()))
-            },
-        )
-    {
-        return err_json(
-            StatusCode::FORBIDDEN,
-            "This server refuses cross-site requests.",
-        );
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let allowed_origin = origin.as_deref().filter(|o| admits_origin(o));
+
+    if request.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        attach_cors(resp.headers_mut(), allowed_origin);
+        return resp;
     }
-    if let Err(err) = enforce_request_bearer(&sec, request.method(), request.uri(), request.headers())
-    {
-        return err_json(StatusCode::UNAUTHORIZED, err);
-    }
-    next.run(request).await
+
+    let mut resp = match check_http_security_gate(
+        request.method(),
+        request.uri(),
+        request.headers(),
+        Some(&sec),
+        true,
+        |h| sec.validate_host(h),
+        &admits_origin,
+    ) {
+        Some((status, _code, msg)) => err_json(status, msg),
+        None => next.run(request).await,
+    };
+    attach_cors(resp.headers_mut(), allowed_origin);
+    attach_security_headers(resp.headers_mut());
+    resp
 }
 
 async fn surface_host_isolation_middleware(
@@ -749,37 +862,6 @@ async fn surface_host_isolation_middleware(
     }
 
     next.run(request).await
-}
-
-async fn cors_middleware(
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-    extra_origins: Arc<Vec<String>>,
-) -> Response {
-    let origin = request
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-
-    let allowed_origin = origin.as_deref().filter(|o| {
-        is_loopback_origin(o)
-            || extra_origins
-                .iter()
-                .any(|allowed| allowed == "*" || allowed.eq_ignore_ascii_case(o))
-    });
-
-    if request.method() == Method::OPTIONS {
-        let mut resp = StatusCode::NO_CONTENT.into_response();
-        attach_cors(resp.headers_mut(), allowed_origin);
-        return resp;
-    }
-
-    let mut resp = next.run(request).await;
-    attach_cors(resp.headers_mut(), allowed_origin);
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
 }
 
 pub fn is_loopback_origin(origin: &str) -> bool {
@@ -4190,83 +4272,6 @@ async fn serve_engine_esm(
             })),
         )
             .into_response(),
-        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
-    }
-}
-
-async fn read_conversation(
-    State(store): State<Arc<SessionStore>>,
-    Path((id, thread)): Path<(String, String)>,
-) -> Response {
-    match store.read_conversation(&id, &thread) {
-        Ok(messages) => ok_json(json!({
-            "ok": true,
-            "sessionId": id,
-            "thread": thread,
-            "messages": messages,
-        })),
-        Err(e) => err_json(StatusCode::NOT_FOUND, e),
-    }
-}
-
-async fn append_conversation(
-    State(store): State<Arc<SessionStore>>,
-    Path((id, thread)): Path<(String, String)>,
-    body: Bytes,
-) -> Response {
-    let val: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
-    };
-    let Some(text) = val.get("text").and_then(Value::as_str) else {
-        return err_json(StatusCode::BAD_REQUEST, "Missing \"text\" field.");
-    };
-    let msg = ConversationMessage {
-        id: val
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        at_ms: val
-            .get("atMs")
-            .or_else(|| val.get("tsMs"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        role: val
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or("user")
-            .to_string(),
-        author: val
-            .get("author")
-            .and_then(Value::as_str)
-            .unwrap_or("designer")
-            .to_string(),
-        text: text.to_string(),
-        source_ids: val
-            .get("sourceIds")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-            .unwrap_or_default(),
-        pc_files_touched: val
-            .get("pcFilesTouched")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-            .unwrap_or_default(),
-        rev: val.get("rev").and_then(Value::as_u64),
-        style_id: val.get("styleId").and_then(Value::as_str).map(str::to_string),
-        quick_replies: val
-            .get("quickReplies")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default(),
-    };
-    match store.append_conversation(&id, &thread, msg) {
-        Ok(saved) => ok_json(json!({
-            "ok": true,
-            "sessionId": id,
-            "thread": thread,
-            "message": saved,
-        })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
