@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine, reducers } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
 import type { BookDocument, NodeRect, RenderedEntity } from '@dotwork/particle-host/protocol';
 import {
@@ -14,7 +14,6 @@ import {
   reconcileKeyedValue,
   reconcileValue,
 } from '../src/app/reconcile.ts';
-import { rootReducer } from '../src/app/reducer.ts';
 import { liveSignalTopicsForEvent } from '../src/session/client.ts';
 import { doesPcUpdateAffectCanvas, isHtmlCanvasNoOpUpdate } from '../src/session/pcHtmlUpdate.ts';
 import { selectLockedParamSet } from '../src/session/focusAndPatch.ts';
@@ -128,27 +127,29 @@ function makeNodeRects(count: number, overrideIdx?: number, overrideX?: number):
   return out;
 }
 
-function runInMachine<S extends object>(initial: S, mutate: (draft: S, prev: S) => void): S {
-  const m = createMachine<S, { type: 'apply' }>({
-    initialState: initial,
-    reducer: (state, event) =>
-      reducers<S, { type: 'apply' }>((draft) => {
-        mutate(draft, state);
-      })(state, event),
+function runInMachine<S extends Record<string, unknown>>(
+  initial: S,
+  mutate: (draft: S, prev: S) => void,
+): S {
+  const draft = { ...initial };
+  let wrote = false;
+  const proxy = new Proxy(draft, {
+    set(target, prop, value) {
+      wrote = true;
+      (target as Record<PropertyKey, unknown>)[prop] = value;
+      return true;
+    },
   });
-  m.dispatch({ type: 'apply' });
-  return m.getState();
+  mutate(proxy, initial);
+  return wrote ? draft : initial;
 }
 
 function makeStudioMachine() {
   let seq = 0;
-  const machine = createMachine({
-    reducer: rootReducer,
-    initialState,
-    deps: {
-      ids: () => `p-${++seq}`,
-      clock: () => `2026-12-11T10:00:${String(seq).padStart(2, '0')}.000Z`,
-    },
+  const machine = createStudioRuntime({
+    autoStartHostEffects: false,
+    ids: () => `p-${++seq}`,
+    nowIso: () => `2026-12-11T10:00:${String(seq).padStart(2, '0')}.000Z`,
   });
   const send = (ev: DotworkEvent) => machine.dispatch(ev);
   send({ type: 'ui/appOpened', projectId: PROJECT.id, projects: [PROJECT] });

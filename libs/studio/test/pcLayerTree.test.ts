@@ -13,9 +13,8 @@ import {
   parseMountedChildLayerId,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import type { CompiledMountArtifact, LayerNode } from '@dotwork/stage-protocol';
-import { rootReducer } from '../src/app/reducer.ts';
 import { evaluatedValueToPcExpr } from '../src/session/pcExpr.ts';
 import { selectNodeDisplayLabel } from '../src/app/selectors.ts';
 import { initialState } from '../src/app/state.ts';
@@ -827,8 +826,8 @@ describe('Paperclip Figma-style Layers AST projection', () => {
       assert.deepEqual(r.splitFocus, ['mA::scene:1:hold:her', 'mB::scene:1:hold:her']);
     });
 
-    it('round-trips a LeftPanel mounted-row click through the selection reducer', () => {
-      const m = createMachine({ initialState, reducer: rootReducer });
+    it('round-trips a LeftPanel mounted-row click through StudioMachineGroup selection', () => {
+      const m = createStudioRuntime({ autoStartHostEffects: false });
       const rowId = 'mB::scene:1:hold:her';
       const parsed = parseMountedChildLayerId(rowId)!;
       // Mirrors LeftPanel `onSelectEntity` for mounted rows.

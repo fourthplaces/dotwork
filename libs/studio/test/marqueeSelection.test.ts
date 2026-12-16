@@ -17,19 +17,10 @@ import {
   planMultiSelectionMove,
 } from '../src/domains/selection/groupMove.ts';
 import { createStudioCommandRegistry } from '../src/commands/registry.ts';
-import { initialState, type DotworkState } from '../src/app/state.ts';
-import { rootReducer } from '../src/app/reducer.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 
 function makeRect(nodeId: string, box: Box, sourceId = nodeId): NodeRect {
   return { nodeId, sourceId, bounds: box };
-}
-
-function stamp<T extends Record<string, unknown>>(ev: T, seq: number) {
-  return {
-    ...ev,
-    id: `marquee-test-${seq}`,
-    at: '2026-01-01T00:00:00Z',
-  };
 }
 
 function buildSampleTreeAndRects(): {
@@ -106,14 +97,15 @@ function buildSampleTreeAndRects(): {
   return { pcTree, nodeRects };
 }
 
-function buildWorkspaceState(): DotworkState {
+function createWorkspaceRuntime() {
   const { pcTree, nodeRects } = buildSampleTreeAndRects();
-  return {
-    ...initialState,
-    workspace: { ...initialState.workspace, screen: 'workspace' },
-    session: { ...initialState.session, pcTree },
-    stage: { ...initialState.stage, nodeRects },
-  };
+  const m = createStudioRuntime({
+    autoStartHostEffects: false,
+    seed: { projects: [], openProjectId: 'test-proj' },
+  });
+  m.dispatch({ type: 'session/pcTreeUpdated', tree: pcTree });
+  m.dispatch({ type: 'stage/nodeRectsCaptured', nodeRects });
+  return m;
 }
 
 describe('Canvas marquee drag-to-select, group move & global store Select All', () => {
@@ -209,119 +201,87 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     assert.deepEqual(hits, ['boat', 'moon']);
   });
 
-  it('reduces marqueeStarted/Updated/Committed/Cancelled purely in the global store with zero-churn updates', () => {
-    let state = buildWorkspaceState();
+  it('reduces marqueeStarted/Updated/Committed/Cancelled purely in StudioMachineGroup with zero-churn updates', () => {
+    const m = createWorkspaceRuntime();
 
     // 1. Start marquee dragging across both buttons inside `actions`
-    state = rootReducer(
-      state,
-      stamp(
-        {
-          type: 'ui/marqueeStarted' as const,
-          start: { x: 106, y: 252 },
-          current: { x: 340, y: 286 },
-          additive: false,
-          deep: false,
-        },
-        1,
-      ),
-    );
-    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn']);
-    assert.equal(state.selection.entityId, 'primaryBtn');
-    assert.deepEqual(state.selection.marqueeOrigin?.entityIds, []);
+    m.dispatch({
+      type: 'ui/marqueeStarted',
+      start: { x: 106, y: 252 },
+      current: { x: 340, y: 286 },
+      additive: false,
+      deep: false,
+    });
+    assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn']);
+    assert.equal(m.getState().selection.entityId, 'primaryBtn');
+    assert.deepEqual(m.getState().selection.marqueeOrigin?.entityIds, []);
 
     // 2. Identical marqueeUpdated produces zero state churn (identical selection reference)
-    const beforeSame = state.selection;
-    state = rootReducer(
-      state,
-      stamp(
-        {
-          type: 'ui/marqueeUpdated' as const,
-          start: { x: 106, y: 252 },
-          current: { x: 342, y: 286 },
-          additive: false,
-          deep: false,
-        },
-        2,
-      ),
-    );
-    assert.equal(state.selection, beforeSame);
+    const beforeSame = m.getState().selection;
+    m.dispatch({
+      type: 'ui/marqueeUpdated',
+      start: { x: 106, y: 252 },
+      current: { x: 342, y: 286 },
+      additive: false,
+      deep: false,
+    });
+    assert.equal(m.getState().selection, beforeSame);
 
     // 3. Commit clears marqueeOrigin while preserving selected buttons
-    state = rootReducer(
-      state,
-      stamp(
-        {
-          type: 'ui/marqueeCommitted' as const,
-          start: { x: 106, y: 252 },
-          current: { x: 340, y: 286 },
-          additive: false,
-          deep: false,
-        },
-        3,
-      ),
-    );
-    assert.equal(state.selection.marqueeOrigin, null);
-    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn']);
+    m.dispatch({
+      type: 'ui/marqueeCommitted',
+      start: { x: 106, y: 252 },
+      current: { x: 340, y: 286 },
+      additive: false,
+      deep: false,
+    });
+    assert.equal(m.getState().selection.marqueeOrigin, null);
+    assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn']);
 
     // 4. Additive Shift-marquee over header children, live-shrink, then Escape cancel restores buttons
-    state = rootReducer(
-      state,
-      stamp(
-        {
-          type: 'ui/marqueeStarted' as const,
-          start: { x: 106, y: 106 },
-          current: { x: 300, y: 165 },
-          additive: true,
-          deep: false,
-        },
-        4,
-      ),
-    );
-    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn', 'eyebrow', 'heading']);
+    m.dispatch({
+      type: 'ui/marqueeStarted',
+      start: { x: 106, y: 106 },
+      current: { x: 300, y: 165 },
+      additive: true,
+      deep: false,
+    });
+    assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn', 'eyebrow', 'heading']);
 
-    state = rootReducer(
-      state,
-      stamp(
-        {
-          type: 'ui/marqueeUpdated' as const,
-          start: { x: 106, y: 106 },
-          current: { x: 160, y: 120 },
-          additive: true,
-          deep: false,
-        },
-        5,
-      ),
-    );
-    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn', 'eyebrow']);
+    m.dispatch({
+      type: 'ui/marqueeUpdated',
+      start: { x: 106, y: 106 },
+      current: { x: 160, y: 120 },
+      additive: true,
+      deep: false,
+    });
+    assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn', 'eyebrow']);
 
-    state = rootReducer(state, stamp({ type: 'ui/marqueeCancelled' as const }, 6));
-    assert.equal(state.selection.marqueeOrigin, null);
-    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn']);
+    m.dispatch({ type: 'ui/marqueeCancelled' });
+    assert.equal(m.getState().selection.marqueeOrigin, null);
+    assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn']);
+    m.dispose();
   });
 
-  it('reduces ui/selectAllRequested through the global store with progressive hierarchy step-up', () => {
-    let state = buildWorkspaceState();
+  it('reduces ui/selectAllRequested through StudioMachineGroup with progressive hierarchy step-up', () => {
+    const m = createWorkspaceRuntime();
 
     // 1. Nothing selected -> selects all top-level artboards
-    state = rootReducer(state, stamp({ type: 'ui/selectAllRequested' as const }, 10));
-    assert.deepEqual(state.selection.entityIds, ['card-root', 'site-root']);
+    m.dispatch({ type: 'ui/selectAllRequested' });
+    assert.deepEqual(m.getState().selection.entityIds, ['card-root', 'site-root']);
 
     // 2. Select nested button `primaryBtn`, then press Select All 3 times to step up hierarchy
-    state = rootReducer(
-      state,
-      stamp({ type: 'ui/entitySelected' as const, entityId: 'primaryBtn' }, 11),
-    );
-    assert.deepEqual(state.selection.entityIds, ['primaryBtn']);
+    m.dispatch({ type: 'ui/entitySelected', entityId: 'primaryBtn' });
+    assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn']);
 
-    state = rootReducer(state, stamp({ type: 'ui/selectAllRequested' as const }, 12));
-    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn']);
+    m.dispatch({ type: 'ui/selectAllRequested' });
+    assert.deepEqual(m.getState().selection.entityIds, ['primaryBtn', 'ghostBtn']);
 
-    state = rootReducer(state, stamp({ type: 'ui/selectAllRequested' as const }, 13));
-    assert.deepEqual(state.selection.entityIds, ['header', 'actions', 'badge-inst']);
+    m.dispatch({ type: 'ui/selectAllRequested' });
+    assert.deepEqual(m.getState().selection.entityIds, ['header', 'actions', 'badge-inst']);
 
-    state = rootReducer(state, stamp({ type: 'ui/selectAllRequested' as const }, 14));
-    assert.deepEqual(state.selection.entityIds, ['card-root', 'site-root']);
+    m.dispatch({ type: 'ui/selectAllRequested' });
+    assert.deepEqual(m.getState().selection.entityIds, ['card-root', 'site-root']);
 
     // 3. Flat-entity fallback skips hidden and backdrop entities
     assert.deepEqual(
@@ -347,6 +307,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
       altKey: false,
     } as unknown as KeyboardEvent;
 
+    const state = m.getState();
     const matched = registry.matchKeyEvent(fakeCtrlA, state, false);
     assert.equal(matched?.id, 'selection.select_all');
     assert.equal(registry.matchKeyEvent(fakeCtrlA, state, true), null);
@@ -357,6 +318,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
       dispatch: (ev) => dispatched.push(ev),
     });
     assert.deepEqual(dispatched, [{ type: 'ui/selectAllRequested' }]);
+    m.dispose();
   });
 
   it('plans atomic multi-selection group moves and nudges across movable frames', () => {
@@ -485,7 +447,7 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
     );
 
     // Engine-owned resolvedHits preserve exact engine NodeRef (mountPath / componentRef) on single hit
-    let state = buildWorkspaceState();
+    const m = createWorkspaceRuntime();
     const mountRef = {
       targetId: 'custom/demo',
       surfaceId: 'main' as const,
@@ -494,21 +456,16 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
       virtId: 'btnA',
       sourceId: 'btnA',
     };
-    state = rootReducer(
-      state,
-      stamp(
-        {
-          type: 'ui/marqueeCommitted' as const,
-          start: { x: 60, y: 110 },
-          current: { x: 140, y: 160 },
-          additive: false,
-          deep: false,
-          resolvedHits: [{ id: 'btnA', ref: mountRef }],
-        },
-        99,
-      ),
-    );
-    assert.deepEqual(state.selection.entityIds, ['btnA']);
-    assert.deepEqual(state.selection.selectedRef, mountRef);
+    m.dispatch({
+      type: 'ui/marqueeCommitted',
+      start: { x: 60, y: 110 },
+      current: { x: 140, y: 160 },
+      additive: false,
+      deep: false,
+      resolvedHits: [{ id: 'btnA', ref: mountRef }],
+    });
+    assert.deepEqual(m.getState().selection.entityIds, ['btnA']);
+    assert.deepEqual(m.getState().selection.selectedRef, mountRef);
+    m.dispose();
   });
 });

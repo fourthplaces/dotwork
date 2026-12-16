@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '../src/app/machineTypes.ts';
-import { initialState, type DotworkState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
-import { roomEngine, type RoomEngineDeps } from '../src/domains/notes/roomEngine.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { peerAccentColor } from '../src/session/peerSelection.ts';
 
 function makeMachine() {
-  return createMachine<DotworkState, DotworkEvent>({
-    reducer: rootReducer,
-    engines: [],
-    initialState,
-    deps: {},
-  });
+  return createStudioRuntime({ autoStartHostEffects: false });
 }
 
 describe('Studio session domain reducer (pure .machine slice)', () => {
@@ -331,30 +322,25 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.equal(m.getState().session.synthesisProgress, null);
   });
 
-  it('routes doodle, upload, and read side effects exclusively through roomEngine', async () => {
-    const { roomEngine } = await import('../src/domains/notes/roomEngine.ts');
+  it('routes doodle, upload, and read side effects exclusively through StudioMachineGroup notes context', async () => {
     const calls: string[] = [];
-    const m = createMachine<DotworkState, DotworkEvent, any>({
-      reducer: rootReducer,
-      engines: [roomEngine],
-      initialState,
-      deps: {
-        onDoodleLiveStroke: (st: unknown) => calls.push(`live:${Boolean(st)}`),
-        onDoodleStrokeCommit: async (req: { kind: string }) => {
-          calls.push(`commit:${req.kind}`);
-        },
-        onDoodleEraseStroke: async (strokeId: string) => {
-          calls.push(`erase:${strokeId}`);
-        },
-        onDoodleClear: async () => {
-          calls.push('clear');
-        },
-        onThreadUploadFile: async (req: { threadId: string; file: File }) => {
-          calls.push(`upload:${req.threadId}:${req.file.name}`);
-        },
-        onRoomMarkRead: async (req: { threadId: string; lastEntryId: string }) => {
-          calls.push(`read:${req.threadId}:${req.lastEntryId}`);
-        },
+    const m = createStudioRuntime({
+      autoStartHostEffects: false,
+      onDoodleLiveStroke: (st) => calls.push(`live:${Boolean(st)}`),
+      onDoodleStrokeCommit: async (req) => {
+        calls.push(`commit:${req.kind}`);
+      },
+      onDoodleEraseStroke: async (strokeId) => {
+        calls.push(`erase:${strokeId}`);
+      },
+      onDoodleClear: async () => {
+        calls.push('clear');
+      },
+      onThreadUploadFile: async (req) => {
+        calls.push(`upload:${req.threadId}:${req.file.name}`);
+      },
+      onRoomMarkRead: async (req) => {
+        calls.push(`read:${req.threadId}:${req.lastEntryId}`);
       },
     });
 
@@ -409,8 +395,7 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     m.dispose();
   });
 
-  it('channelEngine owns WorkspaceChannel lifecycle headlessly without React', async () => {
-    const { channelEngine } = await import('../src/domains/session/channelEngine.ts');
+  it('StudioMachineGroup session context owns WorkspaceChannel lifecycle headlessly without React', async () => {
     let capturedOpts: any = null;
     let connected = false;
     let disposed = false;
@@ -438,19 +423,16 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
       },
     };
 
-    const m = createMachine<DotworkState, DotworkEvent, any>({
-      reducer: rootReducer,
-      engines: [channelEngine],
-      initialState,
-      deps: {
-        sessionClient: fakeSessionClient,
-        createChannelClient: (opts: any) => {
-          capturedOpts = opts;
-          return fakeChannel;
-        },
-        onRoomEntryUpdated: (msg: { id: string }) => {
-          roomEntries.push(msg.id);
-        },
+    const m = createStudioRuntime({
+      storeEnabled: false,
+      standardsEndpoint: null,
+      sessionClient: fakeSessionClient,
+      createChannelClient: (opts: any) => {
+        capturedOpts = opts;
+        return fakeChannel;
+      },
+      onRoomEntryUpdated: (msg: { id: string }) => {
+        roomEntries.push(msg.id);
       },
     });
 
@@ -498,8 +480,7 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.equal(disposed, true);
   });
 
-  it('channelEngine never leaks self presence by sessionId, same windowId, or legacy HTTP fallback IDs', async () => {
-    const { channelEngine } = await import('../src/domains/session/channelEngine.ts');
+  it('StudioMachineGroup session context never leaks self presence by sessionId, same windowId, or legacy HTTP fallback IDs', async () => {
     let capturedOpts: any = null;
     const fakeChannel: any = {
       currentSessionId: 'sess-current',
@@ -513,17 +494,14 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
       bindChannel: () => () => {},
     };
 
-    const m = createMachine<DotworkState, DotworkEvent, any>({
-      reducer: rootReducer,
-      engines: [channelEngine],
-      initialState,
-      deps: {
-        sessionClient: fakeSessionClient,
-        windowId: 'tab_self_abc',
-        createChannelClient: (opts: any) => {
-          capturedOpts = opts;
-          return fakeChannel;
-        },
+    const m = createStudioRuntime({
+      storeEnabled: false,
+      standardsEndpoint: null,
+      sessionClient: fakeSessionClient,
+      windowId: 'tab_self_abc',
+      createChannelClient: (opts: any) => {
+        capturedOpts = opts;
+        return fakeChannel;
       },
     });
 
@@ -637,16 +615,12 @@ describe('Studio session domain reducer (pure .machine slice)', () => {
     assert.equal(m.getState().session.doodlesDimmed, false);
   });
 
-  it('forwards stroke tempo pointTimesMs, durationMs, and selected layer target through roomEngine', () => {
+  it('forwards stroke tempo pointTimesMs, durationMs, and selected layer target through StudioMachineGroup notes context', () => {
     const committed: Array<Record<string, unknown>> = [];
-    const m = createMachine<DotworkState, DotworkEvent, RoomEngineDeps>({
-      reducer: rootReducer,
-      engines: [roomEngine],
-      initialState,
-      deps: {
-        onDoodleStrokeCommit: async (req) => {
-          committed.push(req as unknown as Record<string, unknown>);
-        },
+    const m = createStudioRuntime({
+      autoStartHostEffects: false,
+      onDoodleStrokeCommit: async (req) => {
+        committed.push(req as unknown as Record<string, unknown>);
       },
     });
     m.dispatch({

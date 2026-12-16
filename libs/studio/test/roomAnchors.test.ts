@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import {
   buildHtmlPinAnchor,
   readThreadAnchorTarget,
@@ -8,8 +8,6 @@ import {
 } from '../src/session/roomAnchors.ts';
 import { selectVisiblePins } from '../src/app/selectors.ts';
 import { initialState, type DotworkState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
 import type { PcGraphInterface } from '../src/session/types.ts';
 
 const MOCK_IFACE: PcGraphInterface = {
@@ -82,12 +80,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
   });
 
   it('projects Room threads + messages live and never auto-resolves pins on reply', () => {
-    const m = createMachine<DotworkState, DotworkEvent>({
-      reducer: rootReducer,
-      engines: [],
-      initialState,
-      deps: {},
-    });
+    const m = createStudioRuntime({ autoStartHostEffects: false });
 
     m.dispatch({
       type: 'notes/roomSynced',
@@ -163,12 +156,7 @@ describe('Room HTML pin anchoring & thread projection', () => {
   });
 
   it('reconciles optimistic Chat messages with Room main thread in both orderings without duplicates', () => {
-    const m = createMachine<DotworkState, DotworkEvent>({
-      reducer: rootReducer,
-      engines: [],
-      initialState,
-      deps: {},
-    });
+    const m = createStudioRuntime({ autoStartHostEffects: false });
 
     const promptText = 'Shift the scene to warm Golden Dawn washes';
     const replyText = 'Shifted the scene to Golden Dawn and verified the live render.';
@@ -454,22 +442,13 @@ describe('Room HTML pin anchoring & thread projection', () => {
     // 2. Clicking in comment mode attaches to the hit-tested element (ignoring stale prior selection)
     //    and immediately exposes rich element metadata in `buildStudioFocus().pin`
     const { buildStudioFocus } = await import('../src/session/focusAndPatch.ts');
-    const { designerEngine } = await import('../src/domains/designer/engine.ts');
     const capturedPrompts: string[] = [];
-    const m = createMachine<
-      DotworkState,
-      DotworkEvent,
-      import('../src/domains/designer/engine.ts').DesignerEngineDeps
-    >({
-      reducer: rootReducer,
-      engines: [designerEngine],
-      initialState,
-      deps: {
-        getStageHost: () => null,
-        sessionTurn: async (prompt: string) => {
-          capturedPrompts.push(prompt);
-          return { reply: 'Updated heading.', provider: 'test', model: 'test' };
-        },
+    const m = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => null,
+      sessionTurn: async (prompt: string) => {
+        capturedPrompts.push(prompt);
+        return { reply: 'Updated heading.', provider: 'test', model: 'test' };
       },
     });
     m.dispatch({ type: 'ui/entitySelected', entityId: 'stale-old-element' });

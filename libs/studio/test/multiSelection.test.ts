@@ -1,22 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { initialState } from '../src/app/state.ts';
-import { selectionReducer } from '../src/domains/selection/reducer.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { resolveEditableBatchPcTargets } from '../src/session/pcActions.ts';
 import { buildStudioFocus } from '../src/session/focusAndPatch.ts';
-import type { DotworkState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
 import type { PcLayerTree } from '../src/session/types.ts';
-
-function createInitialState(): DotworkState {
-  return structuredClone(initialState);
-}
-
-function runEvent(state: DotworkState, event: DotworkEvent): DotworkState {
-  const draft = structuredClone(state);
-  selectionReducer(draft, { ...event, id: 'evt-1', at: '2026-01-01T00:00:00Z' });
-  return draft;
-}
 
 const SAMPLE_PC_TREE: PcLayerTree = {
   entry: 'crazy-motion.pc',
@@ -103,46 +90,47 @@ const SAMPLE_PC_TREE: PcLayerTree = {
 };
 
 test('Shift-click toggle builds multi-selection, promotes primary on removal, preserves on bare bg, and clears on Esc', () => {
-  let s = createInitialState();
-  s.session.pcTree = SAMPLE_PC_TREE;
+  const m = createStudioRuntime({ autoStartHostEffects: false });
+  m.dispatch({ type: 'session/pcTreeUpdated', tree: SAMPLE_PC_TREE });
 
   // Normal select sets [blob]
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:blob' });
-  assert.deepEqual(s.selection.entityIds, ['el:blob']);
-  assert.equal(s.selection.entityId, 'el:blob');
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:blob' });
+  assert.deepEqual(m.getState().selection.entityIds, ['el:blob']);
+  assert.equal(m.getState().selection.entityId, 'el:blob');
 
   // Shift-click adds moonA & moon
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:moonA', mode: 'toggle' });
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:moon', mode: 'toggle' });
-  assert.deepEqual(s.selection.entityIds, ['el:blob', 'el:moonA', 'el:moon']);
-  assert.equal(s.selection.entityId, 'el:blob');
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:moonA', mode: 'toggle' });
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:moon', mode: 'toggle' });
+  assert.deepEqual(m.getState().selection.entityIds, ['el:blob', 'el:moonA', 'el:moon']);
+  assert.equal(m.getState().selection.entityId, 'el:blob');
 
   // Shift-clicking bare background (null) does NOT wipe multi-selection
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: null, mode: 'toggle' });
-  assert.deepEqual(s.selection.entityIds, ['el:blob', 'el:moonA', 'el:moon']);
+  m.dispatch({ type: 'ui/entitySelected', entityId: null, mode: 'toggle' });
+  assert.deepEqual(m.getState().selection.entityIds, ['el:blob', 'el:moonA', 'el:moon']);
 
   // Shift-clicking alias (`src-blob` -> `el:blob`) removes primary and promotes `el:moonA`!
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'src-blob', mode: 'toggle' });
-  assert.deepEqual(s.selection.entityIds, ['el:moonA', 'el:moon']);
-  assert.equal(s.selection.entityId, 'el:moonA');
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'src-blob', mode: 'toggle' });
+  assert.deepEqual(m.getState().selection.entityIds, ['el:moonA', 'el:moon']);
+  assert.equal(m.getState().selection.entityId, 'el:moonA');
 
   // Removing via chip × works cleanly
-  s = runEvent(s, { type: 'ui/entitySelectionRemoved', entityId: 'el:moon' });
-  assert.deepEqual(s.selection.entityIds, ['el:moonA']);
-  assert.equal(s.selection.entityId, 'el:moonA');
+  m.dispatch({ type: 'ui/entitySelectionRemoved', entityId: 'el:moon' });
+  assert.deepEqual(m.getState().selection.entityIds, ['el:moonA']);
+  assert.equal(m.getState().selection.entityId, 'el:moonA');
 
   // Multi-select + Esc clears cleanly in 1 press
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:blob', mode: 'toggle' });
-  assert.equal(s.selection.entityIds.length, 2);
-  s = runEvent(s, { type: 'ui/escapePressed' });
-  assert.deepEqual(s.selection.entityIds, []);
-  assert.equal(s.selection.entityId, null);
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:blob', mode: 'toggle' });
+  assert.equal(m.getState().selection.entityIds.length, 2);
+  m.dispatch({ type: 'ui/escapePressed' });
+  assert.deepEqual(m.getState().selection.entityIds, []);
+  assert.equal(m.getState().selection.entityId, null);
+  m.dispose();
 });
 
 test('Same-scope invariant exits Component Workshop when Shift-clicking outside and scopeRemapped updates all IDs', () => {
-  let s = createInitialState();
-  s.session.pcTree = SAMPLE_PC_TREE;
-  s = runEvent(s, {
+  const m = createStudioRuntime({ autoStartHostEffects: false });
+  m.dispatch({ type: 'session/pcTreeUpdated', tree: SAMPLE_PC_TREE });
+  m.dispatch({
     type: 'ui/componentScopeEntered',
     scope: {
       kind: 'component',
@@ -159,24 +147,25 @@ test('Same-scope invariant exits Component Workshop when Shift-clicking outside 
     },
   });
   // Shift-click inside workshop keeps workshop open
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:blob', mode: 'toggle' });
-  assert.equal(s.selection.scopeStack.length, 1);
-  assert.deepEqual(s.selection.entityIds, ['comp:LiquidMorphBlob', 'el:blob']);
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:blob', mode: 'toggle' });
+  assert.equal(m.getState().selection.scopeStack.length, 1);
+  assert.deepEqual(m.getState().selection.entityIds, ['comp:LiquidMorphBlob', 'el:blob']);
 
   // Shift-click outside workshop (`el:moon` in SolarEclipse) exits workshop cleanly without mixing scopes
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:moon', mode: 'toggle' });
-  assert.equal(s.selection.scopeStack.length, 0);
-  assert.deepEqual(s.selection.entityIds, ['el:moon']);
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:moon', mode: 'toggle' });
+  assert.equal(m.getState().selection.scopeStack.length, 0);
+  assert.deepEqual(m.getState().selection.entityIds, ['el:moon']);
 
   // `ui/scopeRemapped` remaps all IDs and drops deleted ones
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:blob', mode: 'toggle' });
-  s = runEvent(s, {
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:blob', mode: 'toggle' });
+  m.dispatch({
     type: 'ui/scopeRemapped',
     idRemap: { 'el:moon': 'el:moon-v2', 'el:blob': 'el:blob-v2' },
     validVirtIds: ['el:moon-v2'],
   });
-  assert.deepEqual(s.selection.entityIds, ['el:moon-v2']);
-  assert.equal(s.selection.entityId, 'el:moon-v2');
+  assert.deepEqual(m.getState().selection.entityIds, ['el:moon-v2']);
+  assert.equal(m.getState().selection.entityId, 'el:moon-v2');
+  m.dispose();
 });
 
 test('resolveEditableBatchPcTargets prunes nested descendants, deduplicates sourceIds, and skips read-only/slots', () => {
@@ -195,17 +184,18 @@ test('resolveEditableBatchPcTargets prunes nested descendants, deduplicates sour
 });
 
 test('buildStudioFocus exports selectedEntityIds, selectedNodes, and human multi-selection summary for AI', () => {
-  let s = createInitialState();
-  s.session.pcTree = SAMPLE_PC_TREE;
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:blob' });
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:moonA', mode: 'toggle' });
-  s = runEvent(s, { type: 'ui/entitySelected', entityId: 'el:moon', mode: 'toggle' });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
+  m.dispatch({ type: 'session/pcTreeUpdated', tree: SAMPLE_PC_TREE });
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:blob' });
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:moonA', mode: 'toggle' });
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'el:moon', mode: 'toggle' });
 
-  const focus = buildStudioFocus(s, [], { activePcPath: 'crazy-motion.pc' });
+  const focus = buildStudioFocus(m.getState(), [], { activePcPath: 'crazy-motion.pc' });
   assert.deepEqual(focus.selectedEntityIds, ['el:blob', 'el:moonA', 'el:moon']);
   assert.equal(focus.selectedNodes?.length, 3);
   assert.equal(focus.selectedNodes?.[0]?.ownerComponentName, 'LiquidMorphBlob');
   assert.equal(focus.selectedNodes?.[0]?.sourceId, 'src-blob');
   assert.equal(focus.selectedNodes?.[2]?.ownerComponentName, 'SolarEclipse');
   assert.equal(focus.selectedLayerName, '3 items: blob, moonA, moon');
+  m.dispose();
 });

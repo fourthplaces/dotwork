@@ -50,9 +50,7 @@ export type SessionDomainEvent =
   | { type: 'ui/filmstripCaptureStarted' }
   | { type: 'session/filmstripCaptured'; frames: SessionFilmstripFrame[] }
   | { type: 'ui/filmstripCleared' }
-  | { type: 'session/doodleStrokesReplaced'; strokes: DoodleStroke[] }
   | { type: 'session/doodleStrokeUpserted'; stroke: DoodleStroke }
-  | { type: 'session/doodleStrokeErased'; strokeId: string }
   | { type: 'session/doodleCleared'; docPath?: string | null }
   | { type: 'ui/doodleModeChanged'; mode: 'off' | 'stroke' | 'arrow' }
   | { type: 'ui/doodleColorChanged'; color: string }

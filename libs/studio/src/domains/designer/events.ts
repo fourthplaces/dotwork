@@ -1,8 +1,7 @@
 import type { DotworkState } from '../../app/state.ts';
-import type { ChatRunSettings, DesignerModelOption } from '../../session/types.ts';
+import type { ChatRunSettings } from '../../session/types.ts';
 import type {
   DesignerTurnPhase,
-  EscalationItem,
   QueuedMessageAttachment,
   ResponderMode,
 } from './state.ts';
@@ -11,14 +10,6 @@ type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['design
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
 
 export type DesignerEvent =
-  | {
-      type: 'designer/statusLoaded';
-      ready: boolean;
-      provider: string | null;
-      model: string | null;
-      fastModel?: string | null;
-      availableModels?: DesignerModelOption[];
-    }
   | { type: 'designer/phaseChanged'; callId: string; phase: DesignerTurnPhase }
   | {
       type: 'designer/patchProposed';
@@ -29,15 +20,6 @@ export type DesignerEvent =
     }
   | { type: 'designer/turnFinished'; callId: string; noteId: string; reply: NoteReply }
   | { type: 'designer/turnFailed'; callId: string; said: string }
-  | {
-      type: 'designer/queueDrained';
-      drainedIds: string[];
-      projectId: string;
-      entityId: string | null;
-      pinId: string | null;
-      text: string;
-      attachments: QueuedMessageAttachment[];
-    }
   | {
       type: 'ui/messageQueued';
       projectId: string;
@@ -68,6 +50,4 @@ export type DesignerEvent =
       title: string;
       userRequest: string;
       whyBlocked: string;
-    }
-  | { type: 'store/escalationsLoaded'; items: EscalationItem[] }
-  | { type: 'store/escalationSaved'; callId: string; escalation: EscalationItem };
+    };

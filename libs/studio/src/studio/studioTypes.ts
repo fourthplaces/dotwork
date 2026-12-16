@@ -1,19 +1,7 @@
-// Public TypeScript interfaces & engine dependency union for `<DotworkStudio />`.
+// Public TypeScript interfaces for `<DotworkStudio />`.
 
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type { PersistedBoardSnapshot, RenderEnginePlugin } from '@dotwork/stage-protocol';
-import type { CatalogEngineDeps } from '../domains/catalog/engine.ts';
-import type { ChannelEngineDeps } from '../domains/session/channelEngine.ts';
-import type { DesignerEngineDeps } from '../domains/designer/engine.ts';
-import type { HostBridgeEngineDeps } from '../session/hostBridgeEngine.ts';
-import type { LogEngineDeps } from '../domains/log/engine.ts';
-import type { PipelineEngineDeps } from '../domains/pipeline/engine.ts';
-import type { RoomEngineDeps } from '../domains/notes/roomEngine.ts';
-import type { SessionEngineDeps } from '../domains/session/engine.ts';
-import type { StageEngineDeps } from '../domains/stage/engine.ts';
-import type { StageSessionSyncDeps } from '../domains/stage/pcSyncEngine.ts';
-import type { StoreEngineDeps } from '../domains/store/engine.ts';
-import type { WorkspaceEngineDeps } from '../domains/workspace/engine.ts';
 import type { RightPanelTab } from '../domains/workspace/state.ts';
 import type { StudioProject } from '../app/projectFactories.ts';
 import type { CommandListEntry } from '../commands/registry.ts';
@@ -24,19 +12,6 @@ import type {
   StudioSessionSnapshot,
   StudioTrigger,
 } from '../session/types.ts';
-
-export type EmbeddedEngineDeps = CatalogEngineDeps &
-  StageEngineDeps &
-  StageSessionSyncDeps &
-  StoreEngineDeps &
-  DesignerEngineDeps &
-  LogEngineDeps &
-  RoomEngineDeps &
-  PipelineEngineDeps &
-  SessionEngineDeps &
-  ChannelEngineDeps &
-  HostBridgeEngineDeps &
-  WorkspaceEngineDeps;
 
 export interface DotworkStudioHandle {
   /** Captures a PNG data URL from the live WebGL2/WebGPU canvas for `.dotproj` thumbnails. */

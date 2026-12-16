@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import type { Stamped } from '../src/app/machineTypes.ts';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
 import { DEFAULT_STYLE_KNOBS, type BookDocument, type RenderedEntity } from '@dotwork/particle-host/protocol';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
-import { initialState } from '../src/app/state.ts';
+import type { DotworkState } from '../src/app/state.ts';
 
 registerInspectorAdapter('dotwork/brushwork', particleInspectorAdapter, { isDefault: true });
 import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
 import {
   selectActiveBranch,
   selectActiveScope,
@@ -20,7 +19,6 @@ import {
   selectRenderStyle,
   selectSelectedBox,
 } from '../src/app/selectors.ts';
-import { catalogEngine } from '../src/domains/catalog/engine.ts';
 import type { ProjectSummary } from '../src/domains/workspace/state.ts';
 
 const SAMPLE_PROJECT: ProjectSummary = {
@@ -98,16 +96,30 @@ const SAMPLE_RECTS = Object.fromEntries(SAMPLE_ENTITIES.map((e) => [e.id, e.norm
 function makeTestMachine() {
   let seq = 0;
   const log: Stamped<DotworkEvent>[] = [];
-  const machine = createMachine({
-    reducer: rootReducer,
-    initialState,
-    deps: {
-      ids: () => `t-${++seq}`,
-      clock: () => `2026-12-02T17:00:${String(seq).padStart(2, '0')}.000Z`,
+  const machine = createStudioRuntime({
+    autoStartHostEffects: false,
+    ids: () => `t-${++seq}`,
+    nowIso: () => `2026-12-02T17:00:${String(seq).padStart(2, '0')}.000Z`,
+    listener: (_s, e) => {
+      if (e) log.push(e);
     },
-    listener: (_s, e) => log.push(e),
   });
   return { machine, log };
+}
+
+function replayLog(log: ReadonlyArray<Stamped<DotworkEvent>>): DotworkState {
+  let seq = 0;
+  const replay = createStudioRuntime({
+    autoStartHostEffects: false,
+    ids: () => `t-${++seq}`,
+    nowIso: () => `2026-12-02T17:00:${String(seq).padStart(2, '0')}.000Z`,
+  });
+  for (const ev of log) {
+    replay.dispatch(ev);
+  }
+  const final = replay.getState();
+  replay.dispose();
+  return final;
 }
 
 function openLoadedProject(machine: ReturnType<typeof makeTestMachine>['machine']) {
@@ -339,7 +351,7 @@ describe('Dotwork domains & reducers', () => {
     });
 
     // Rule 16: replaying the entire recorded log from initialState reproduces exact state
-    const replayed = log.reduce(rootReducer, initialState);
+    const replayed = replayLog(log);
     assert.deepEqual(replayed, machine.getState());
   });
 
@@ -399,7 +411,7 @@ describe('Dotwork domains & reducers', () => {
     assert.deepEqual(machine.getState().canvas.transform, { x: 0, y: 0, z: 1 });
 
     // Replay check
-    assert.deepEqual(log.reduce(rootReducer, initialState), machine.getState());
+    assert.deepEqual(replayLog(log), machine.getState());
   });
 
   it('toggles left/right panels independently on desktop and collapses cleanly on narrow viewports', () => {
@@ -673,7 +685,7 @@ describe('Dotwork domains & reducers', () => {
     assert.equal(selectProjectedBook(machine.getState())!.scenes[0].holds?.sun?.size, 0.22);
 
     // Full log replay reproduces identical multi-branch state
-    assert.deepEqual(log.reduce(rootReducer, initialState), machine.getState());
+    assert.deepEqual(replayLog(log), machine.getState());
   });
 
   it('drives schema-based Design inspector controls through the op-log with gesture coalescing and undo', () => {
@@ -736,7 +748,7 @@ describe('Dotwork domains & reducers', () => {
     machine.dispatch({ type: 'ui/historyUndone' });
     assert.equal(selectRenderStyle(machine.getState()).overrides?.glow, undefined);
 
-    assert.deepEqual(log.reduce(rootReducer, initialState), machine.getState());
+    assert.deepEqual(replayLog(log), machine.getState());
   });
 
   it('clones States as real scenes and isolates child form, placement, and visibility edits per State', () => {
@@ -829,7 +841,7 @@ describe('Dotwork domains & reducers', () => {
     assert.equal(afterUndo.scenes[1].holds?.her?.as, 'skimming');
     assert.equal(afterUndo.scenes[0].holds?.her?.as, 'gliding');
 
-    assert.deepEqual(log.reduce(rootReducer, initialState), machine.getState());
+    assert.deepEqual(replayLog(log), machine.getState());
   });
 
   it('persists per-entity transition overrides through op-log, cascades to children, and undoes cleanly', () => {
@@ -903,7 +915,7 @@ describe('Dotwork domains & reducers', () => {
     branchTrans = selectInspectorSections(machine.getState()).find((s) => s.role === 'transition');
     assert.equal(branchTrans?.summary, 'Inherit · Starry Wind');
 
-    assert.deepEqual(log.reduce(rootReducer, initialState), machine.getState());
+    assert.deepEqual(replayLog(log), machine.getState());
   });
 
   it('auto-centers and zooms out all Paperclip frames on initial load and file switch without yanking on later edits', () => {
@@ -919,12 +931,9 @@ describe('Dotwork domains & reducers', () => {
       pcPath: 'studio-showcase.pc',
       pipeline: { canvas: true, illustration: null, sketch: null },
     };
-    const machine = createMachine({
-      initialState: {
-        ...initialState,
-        workspace: { ...initialState.workspace, projects: [htmlProject] },
-      },
-      reducer: rootReducer,
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      seed: { projects: [htmlProject], openProjectId: null },
     });
     machine.dispatch({ type: 'ui/projectOpened', projectId: 'studio-ui' });
 
@@ -1104,12 +1113,9 @@ describe('Dotwork domains & reducers', () => {
       pcPath: 'ios.pc',
       pipeline: { canvas: true, illustration: null, sketch: null },
     };
-    const machine = createMachine({
-      initialState: {
-        ...initialState,
-        workspace: { ...initialState.workspace, projects: [mobileProject] },
-      },
-      reducer: rootReducer,
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      seed: { projects: [mobileProject], openProjectId: null },
     });
     machine.dispatch({ type: 'ui/projectOpened', projectId: 'mobile-screens' });
     machine.dispatch({ type: 'ui/canvasResized', size: { width: 1200, height: 800 } });
@@ -1169,9 +1175,8 @@ describe('Dotwork domains & reducers', () => {
   });
 
   it('never moves VariationBranch.cursor on session-backed .pc docs even when sessionCanUndo/sessionCanRedo are false', () => {
-    const machine = createMachine({
-      initialState,
-      reducer: rootReducer,
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
     });
     machine.dispatch({
       type: 'ui/appOpened',
@@ -1272,31 +1277,21 @@ describe('Dotwork domains & reducers', () => {
       title: 'Second Session Project',
     };
     const loadedBooks: Array<{ projectId: string; branchId?: string; baseKind?: string; sourceImageUrl?: string | null }> = [];
-    const machine = createMachine({
-      initialState: {
-        ...initialState,
-        workspace: {
-          ...initialState.workspace,
-          screen: 'workspace',
-          projects: [SAMPLE_PROJECT, secondProject],
-          openProjectId: SAMPLE_PROJECT.id,
-        },
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      seed: {
+        projects: [SAMPLE_PROJECT, secondProject],
+        openProjectId: SAMPLE_PROJECT.id,
       },
-      reducer: rootReducer,
-      engines: [
-        (ctx) =>
-          catalogEngine(ctx, {
-            loadBook: async (proj, branch) => {
-              loadedBooks.push({
-                projectId: proj.id,
-                branchId: branch?.id,
-                baseKind: branch?.baseKind,
-                sourceImageUrl: branch?.sourceImageUrl,
-              });
-              return { book: SAMPLE_BOOK, sceneIndex: 0 };
-            },
-          }),
-      ],
+      loadBook: async (proj, branch) => {
+        loadedBooks.push({
+          projectId: proj.id,
+          branchId: branch?.id,
+          baseKind: branch?.baseKind,
+          sourceImageUrl: branch?.sourceImageUrl,
+        });
+        return { book: SAMPLE_BOOK, sceneIndex: 0 };
+      },
     });
     machine.dispatch({
       type: 'catalog/bookLoaded',

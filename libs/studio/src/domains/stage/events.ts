@@ -105,7 +105,6 @@ export type StageEvent =
       done?: boolean;
     }
   | { type: 'stage/cueFlashed'; cueId: string; source: 'manual' | 'crossing' }
-  | { type: 'stage/capabilitiesChecked'; coreMLAvailable: boolean }
   | { type: 'ui/inspectorControlReset'; targetId: string | null; controlId: string }
   | { type: 'ui/pcComponentInserted'; componentName: string }
   | { type: 'stage/pcInterfaceSynced'; pcInterface: import('../../session/types.ts').PcGraphInterface | null }

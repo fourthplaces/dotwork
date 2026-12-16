@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import type { CompiledMountArtifact } from '@dotwork/stage-protocol';
-import { initialState } from '../src/app/state.ts';
-import { rootReducer } from '../src/app/reducer.ts';
 import { selectInspectorSections } from '../src/app/selectors.ts';
 import { buildMountedInterfaceSections } from '../src/session/pcInspector.ts';
 import {
@@ -56,7 +54,7 @@ const sampleArtifact: CompiledMountArtifact = {
 };
 
 test('unified scopeStack pushes child mount scope, pops cleanly on Esc, and auto-pops on mount deletion', () => {
-  const m = createMachine({ initialState, reducer: rootReducer });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
 
   m.dispatch({
     type: 'ui/scopeReset',
@@ -223,7 +221,7 @@ test('pcInspector flags overridden props on drill-in and selectMountedArtifactsC
 });
 
 test('selectInspectorSections wires live Mounted Interface for both outer mount click and inner drill-in', () => {
-  const m = createMachine({ initialState, reducer: rootReducer });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
   m.dispatch({
     type: 'stage/mountedArtifactsSynced',
     artifacts: { 'bg.pc::BgArtwork': sampleArtifact },

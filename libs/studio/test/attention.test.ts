@@ -26,12 +26,10 @@ import {
   computeOffscreenEdgeIndicator,
   computeSmartFraming,
 } from '../src/session/smartFraming.ts';
-import { createMachine } from '../src/app/machineTypes.ts';
-import { initialState, type DotworkState } from '../src/app/state.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
+import type { DotworkState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
 import { selectPeerSelectionBoxes } from '../src/app/selectors.ts';
-import { channelEngine, type ChannelEngineDeps } from '../src/domains/session/channelEngine.ts';
 import type { DotworkSessionClient } from '../src/session/client.ts';
 import type { WorkspaceChannelClientOptions, WorkspaceChannelClient } from '../src/session/channelClient.ts';
 
@@ -259,16 +257,13 @@ test('PF10: channelEngine preserves pointer across Volatile-before-Durable join 
     bindChannel: () => () => {},
   } as unknown as DotworkSessionClient;
 
-  const m = createMachine<DotworkState, DotworkEvent, ChannelEngineDeps>({
-    reducer: rootReducer,
-    engines: [channelEngine],
-    initialState,
-    deps: {
-      sessionClient: fakeSessionClient,
-      createChannelClient: (opts) => {
-        capturedOpts = opts;
-        return fakeClient;
-      },
+  const m = createStudioRuntime({
+    storeEnabled: false,
+    standardsEndpoint: null,
+    sessionClient: fakeSessionClient,
+    createChannelClient: (opts) => {
+      capturedOpts = opts;
+      return fakeClient;
     },
   });
 
@@ -378,12 +373,7 @@ test('PF10: channelEngine preserves pointer across Volatile-before-Durable join 
 });
 
 test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter (Cmd-Tab, busy lock, Control/Layer pulses, tours, Back restore)', () => {
-  const m = createMachine<DotworkState, DotworkEvent>({
-    reducer: rootReducer,
-    engines: [],
-    initialState,
-    deps: {},
-  });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
 
   m.dispatch({
     type: 'stage/rectsCaptured',
@@ -525,12 +515,7 @@ test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter
 });
 
 test('T49: Spatial Pointing covers Control, Layer, Region (norm/world 2- & 4-tuple), and read-only PreviewFrame + exact Back restoration', () => {
-  const m = createMachine<DotworkState, DotworkEvent>({
-    reducer: rootReducer,
-    engines: [],
-    initialState,
-    deps: {},
-  });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
   m.dispatch({ type: 'ui/canvasResized', size: { width: 1000, height: 800 } });
   m.dispatch({ type: 'canvas/transformSet', transform: { x: 0, y: 0, z: 1 } });
   m.dispatch({ type: 'ui/rightTabSelected', tab: 'chat' });
@@ -747,7 +732,7 @@ test('T49: Spatial Pointing covers Control, Layer, Region (norm/world 2- & 4-tup
 });
 
 test('Window-bound Auto-Follow isolates paired agent from unrelated agents while allowing manual peer follow', () => {
-  const m = createMachine({ reducer: rootReducer, initialState });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
   m.dispatch({
     type: 'ui/canvasResized',
     size: { width: 1200, height: 800 },

@@ -1,14 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { createFakeStageHost } from '@dotwork/particle-host/protocol';
 import type { BookDocument, RenderedEntity } from '@dotwork/particle-host/protocol';
-import { initialState, type DotworkState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
-import { catalogEngine, type CatalogEngineDeps } from '../src/domains/catalog/engine.ts';
-import { stageEngine, type StageEngineDeps } from '../src/domains/stage/engine.ts';
-import { designerEngine, type DesignerEngineDeps } from '../src/domains/designer/engine.ts';
 import type { ProjectSummary } from '../src/domains/workspace/state.ts';
 
 const PROJ: ProjectSummary = {
@@ -68,14 +62,10 @@ const ENTITIES: RenderedEntity[] = [
 describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
   it('loads book via catalogEngine, sends production-pure setBook via stageEngine, and receives rectsUpdated', async () => {
     const fakeHost = createFakeStageHost();
-    const machine = createMachine<DotworkState, DotworkEvent, CatalogEngineDeps & StageEngineDeps>({
-      reducer: rootReducer,
-      engines: [catalogEngine, stageEngine],
-      initialState,
-      deps: {
-        getStageHost: () => fakeHost,
-        loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
-      },
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => fakeHost,
+      loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
     });
 
     machine.dispatch({ type: 'ui/appOpened', projectId: 'yang-yin', projects: [PROJ] });
@@ -127,23 +117,15 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     const seenTurns: Array<{ prompt: string; frames: string[] }> = [];
     const t0 = Date.now();
 
-    const machine = createMachine<
-      DotworkState,
-      DotworkEvent,
-      CatalogEngineDeps & StageEngineDeps & DesignerEngineDeps
-    >({
-      reducer: rootReducer,
-      engines: [catalogEngine, stageEngine, designerEngine],
-      initialState,
-      deps: {
-        getStageHost: () => fakeHost,
-        loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
-        supportsFrameCapture: () => false,
-        sessionStatus: async () => ({ ready: true, provider: 'anthropic', model: 'claude' }),
-        sessionTurn: async (prompt, frames) => {
-          seenTurns.push({ prompt, frames });
-          return { reply: 'Made Sun smaller and warmer.', provider: 'anthropic', model: 'claude' };
-        },
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => fakeHost,
+      loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
+      supportsFrameCapture: () => false,
+      sessionStatus: async () => ({ ready: true, provider: 'anthropic', model: 'claude' }),
+      sessionTurn: async (prompt, frames) => {
+        seenTurns.push({ prompt, frames });
+        return { reply: 'Made Sun smaller and warmer.', provider: 'anthropic', model: 'claude' };
       },
     });
 
@@ -190,23 +172,15 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     const fakeHost = createFakeStageHost();
     const seenTurns: string[] = [];
 
-    const machine = createMachine<
-      DotworkState,
-      DotworkEvent,
-      CatalogEngineDeps & StageEngineDeps & DesignerEngineDeps
-    >({
-      reducer: rootReducer,
-      engines: [catalogEngine, stageEngine, designerEngine],
-      initialState,
-      deps: {
-        getStageHost: () => fakeHost,
-        loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
-        supportsFrameCapture: () => false,
-        sessionStatus: async () => ({ ready: true, provider: 'anthropic', model: 'claude' }),
-        sessionTurn: async (prompt: string) => {
-          seenTurns.push(prompt);
-          return { reply: 'ok' };
-        },
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => fakeHost,
+      loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
+      supportsFrameCapture: () => false,
+      sessionStatus: async () => ({ ready: true, provider: 'anthropic', model: 'claude' }),
+      sessionTurn: async (prompt: string) => {
+        seenTurns.push(prompt);
+        return { reply: 'ok' };
       },
     });
 

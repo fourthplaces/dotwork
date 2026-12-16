@@ -1,63 +1,62 @@
-// Stage domain engine — single responsibility: sync canonical state <-> encapsulated StageHost.
-// Dispatches ONLY stage/* facts. Never loads books, never imports particle-shapes directly.
+// Unified StageHost port & live StageHost command/fact bridge for `stage.machine`.
+// Keeps all GPU/DOM StageHost imperative I/O and `/api/vision/*` standalone routes cleanly
+// isolated under `domains/stage/` (Wall 17) while delegating every async job & Paperclip
+// inspection lane to the ONE `stage.machine` context inside `StudioMachineGroup`.
 
-import type { EngineCreator } from '../../app/machineTypes.ts';
 import type {
   InspectorControlValue,
-  PcMutationOp,
   SelectionGesturePhase,
   StageHost,
 } from '@dotwork/stage-protocol';
-import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { findStyleSchemaForControl } from '../../app/inspector.ts';
-import {
-  holdTransformKey,
-  type PendingHoldTransform,
-} from '../../session/brushworkTransform.ts';
-import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
+import type { Dispatch } from '../../app/machineTypes.ts';
 import {
   selectActiveComponentScope,
-  selectActiveProject,
   selectEntityRows,
   selectProjectedBook,
   selectRenderStyle,
 } from '../../app/selectors.ts';
-import { studioStageKernel } from '../../machines/kernels.ts';
-import { createStageContext } from '../../machines/contexts/stage.gen.ts';
-import { stageIo, type StageAsyncHostPort } from '../../machines/contexts/stage.io.ts';
-import { stagePure } from '../../machines/contexts/stage.pure.ts';
+import type { DotworkState } from '../../app/state.ts';
+import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
+import type { StageAsyncHostPort } from '../../machines/contexts/stage.io.ts';
+import { holdTransformKey, type PendingHoldTransform } from '../../session/brushworkTransform.ts';
+import type { DotworkSessionClient } from '../../session/client.ts';
+import type { PcMutationOp } from '../../session/types.ts';
 
-export type StageEngineDeps = {
-  getStageHost: () => StageHost | null;
-  onStageHostReady?: (subscribe: (host: StageHost) => void) => () => void;
+export type StageHostBridgeOptions = {
+  getStageHost?: () => StageHost | null;
+  onStageHostReady?: (cb: (host: StageHost) => void) => () => void;
   getDpr?: () => number;
-  /** Optional host-injected Vision cutout adapter (e.g. embedded dotwork-server CoreML / Qwen). */
-  runCutout?: (dataUrl: string) => Promise<{ ok: boolean; maskDataUrl?: string | null; cutoutDataUrl?: string | null; ms?: number; error?: string }>;
-  /** Optional host-injected capabilities probe (avoids hardcoded /api/render/capabilities when embedded). */
+  sessionClient?: DotworkSessionClient | null;
+  getFallbackPcPath?: () => string | null;
   checkCapabilities?: () => Promise<{ coreMLAvailable: boolean }>;
-  /** Optional host-injected bundle export callback (e.g. native macOS Save dialog in Tauri). */
-  onExportBundle?: (bundleJson: string, filename: string, destination: 'download' | 'embed') => void | Promise<void>;
-  /** Optional session-backed full-project history controls (undo/redo/restore across AI turns & engines). */
-  sessionUndo?: () => void | Promise<void>;
-  sessionRedo?: () => void | Promise<void>;
-  sessionRestoreHistory?: (cursor: number) => void | Promise<void>;
-  /** Optional Paperclip AST mutation hooks for `pc.prop:*`, `pc.arg:*`, provenance reset, and Component Palette insertion. */
+  runCutout?: (dataUrl: string) => Promise<{
+    ok: boolean;
+    maskDataUrl?: string;
+    cutoutDataUrl?: string;
+    ms?: number;
+    error?: string;
+  }>;
+  onExportBundle?: (
+    bundleJson: string,
+    filename: string,
+    destination: 'download' | 'embed',
+  ) => Promise<void> | void;
+  sessionUndo?: () => Promise<void> | void;
+  sessionRedo?: () => Promise<void> | void;
+  sessionRestoreHistory?: (cursor: number) => Promise<void> | void;
   onPcControlChange?: (
     targetId: string | null,
     controlId: string,
     value: InspectorControlValue,
     coalesceKey?: string,
     seq?: number,
-  ) => void | Promise<void>;
-  onPcControlReset?: (targetId: string | null, controlId: string) => void | Promise<void>;
-  onPcComponentInsert?: (componentName: string) => void | Promise<void>;
+  ) => Promise<void> | void;
+  onPcControlReset?: (targetId: string | null, controlId: string) => Promise<void> | void;
+  onPcComponentInsert?: (componentName: string) => Promise<void> | void;
   onPcLayerMutate?: (ops: PcMutationOp[], label?: string) => void;
-  /**
-   * Session-routed hold placement edit (see `stage.holdTransformRoute`). `entry` is the cumulative
-   * pending transform for `key`, or `null` when the gesture was cancelled.
-   */
-  onHoldTransform?: (change: {
+  onHoldTransform?: (req: {
     key: string;
     entry: PendingHoldTransform | null;
     controlId: string;
@@ -66,135 +65,169 @@ export type StageEngineDeps = {
   }) => void;
 };
 
-export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineDeps> = (
-  { dispatch, getState },
-  deps,
-) => {
+function slugTitle(state: DotworkState): string {
+  const proj = state.workspace.projects.find((p) => p.id === state.workspace.openProjectId);
+  return (proj?.title || 'dotwork')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'dotwork';
+}
+
+function triggerBrowserDownload(filename: string, href: string, revokeAfter = false): void {
+  if (typeof document === 'undefined') return;
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  if (revokeAfter) {
+    setTimeout(() => URL.revokeObjectURL(href), 2000);
+  }
+}
+
+export function createStageHostPort(
+  opts: StageHostBridgeOptions,
+  getActiveHost: () => StageHost | null,
+): StageAsyncHostPort {
+  const client = opts.sessionClient ?? null;
+  return {
+    async checkCapabilities(signal) {
+      if (opts.checkCapabilities) {
+        const res = await opts.checkCapabilities();
+        return Boolean(res.coreMLAvailable);
+      }
+      if (typeof document === 'undefined' || typeof fetch !== 'function') {
+        return false;
+      }
+      const res = await fetch('/api/vision/capabilities', { signal });
+      if (!res.ok) return false;
+      const caps = (await res.json()) as { coreMLAvailable?: boolean };
+      return Boolean(caps?.coreMLAvailable);
+    },
+    async runCutout(dataUrl, signal) {
+      let result: {
+        ok: boolean;
+        maskDataUrl?: string;
+        cutoutDataUrl?: string;
+        ms?: number;
+        error?: string;
+      };
+      if (opts.runCutout) {
+        result = await opts.runCutout(dataUrl);
+      } else {
+        const res = await fetch('/api/vision/cutout', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ dataUrl }),
+          signal,
+        });
+        result = (await res.json()) as typeof result;
+      }
+      if (signal.aborted) return { ok: false, text: 'Cutout cancelled.' };
+      if (!result?.ok || (!result.maskDataUrl && !result.cutoutDataUrl)) {
+        return { ok: false, text: result?.error || 'Vision cutout failed.' };
+      }
+      const host = getActiveHost();
+      if (result.maskDataUrl) {
+        host?.authoring?.setSlotAsset?.('mask', result.maskDataUrl, 'image/png');
+      }
+      if (result.cutoutDataUrl) {
+        host?.authoring?.setSlotAsset?.('source', result.cutoutDataUrl, 'image/png');
+      }
+      const ms = typeof result.ms === 'number' ? ` (${Math.round(result.ms)}ms)` : '';
+      return { ok: true, text: `Subject cutout ready${ms}.` };
+    },
+    async runExport(req) {
+      if (opts.onExportBundle) {
+        await opts.onExportBundle(req.bundleJson, req.filename, req.destination);
+        return { ok: true, text: `Exported ${req.filename}` };
+      }
+      if (req.destination === 'embed') {
+        try {
+          localStorage.setItem('dotwork.embed.bundle', req.bundleJson);
+        } catch (err) {
+          console.warn('[dotwork/stage] could not store embed bundle in localStorage:', err);
+        }
+        if (typeof window !== 'undefined') {
+          window.open('/render-embed/embed.html?from=studio', '_blank', 'noopener');
+        }
+        return { ok: true, text: 'Opened live reader embed.' };
+      }
+      const blob = new Blob([req.bundleJson], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      triggerBrowserDownload(req.filename, url, true);
+      return { ok: true, text: `Exported ${req.filename}` };
+    },
+    async runHistoryOp(kind, cursor) {
+      if (kind === 'undo') await opts.sessionUndo?.();
+      else if (kind === 'redo') await opts.sessionRedo?.();
+      else await opts.sessionRestoreHistory?.(cursor);
+    },
+    async loadInitialSnapshot() {
+      if (!client || typeof client.getSnapshot !== 'function') {
+        throw new Error('No session client');
+      }
+      return client.getSnapshot();
+    },
+    async fetchPcInterface(entry) {
+      if (!client || typeof client.getPcInterface !== 'function') return null;
+      return client.getPcInterface(entry ?? undefined);
+    },
+    async inspectPcNode(req) {
+      if (!client || typeof client.inspectPcNode !== 'function') return null;
+      return client.inspectPcNode({
+        entry: req.entry,
+        virtId: req.virtId,
+        activeVariants: req.activeVariants.length > 0 ? [...req.activeVariants] : undefined,
+        environment: req.environment ?? undefined,
+      });
+    },
+    async inspectPcStyleMixin(req) {
+      if (!client || typeof client.inspectPcStyleMixin !== 'function') return null;
+      return client.inspectPcStyleMixin({
+        entry: req.entry ?? undefined,
+        file: req.file,
+        name: req.name,
+        activeVariants: req.activeVariants.length > 0 ? [...req.activeVariants] : undefined,
+      });
+    },
+  };
+}
+
+export interface StageHostBridge {
+  readonly getActiveHost: () => StageHost | null;
+  readonly handleEvent: (event: DotworkEvent, state: DotworkState, before: DotworkState) => void;
+  readonly dispose: () => void;
+}
+
+export function createStageHostBridge(args: {
+  readonly dispatch: Dispatch<DotworkEvent>;
+  readonly getState: () => DotworkState;
+  readonly opts: StageHostBridgeOptions;
+  readonly onCutoutRequested: (dataUrl: string) => void;
+  readonly onExportRequested: (
+    bundleJson: string,
+    filename: string,
+    destination: 'download' | 'embed',
+  ) => void;
+  readonly onSessionUndoRequested: () => void;
+  readonly onSessionRedoRequested: () => void;
+  readonly onSessionHistoryRestoreRequested: (cursor: number) => void;
+}): StageHostBridge {
+  const { dispatch, getState, opts } = args;
   let activeHost: StageHost | null = null;
   let unsubscribeHost: (() => void) | null = null;
   let lastBookJson = '';
   let lastStyleJson = '';
   let lastHighlightKey = '';
-  let exportSeq = 0;
-
-  function triggerBrowserDownload(filename: string, href: string, revokeAfter = false) {
-    if (typeof document === 'undefined') return;
-    const a = document.createElement('a');
-    a.href = href;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    if (revokeAfter) {
-      setTimeout(() => URL.revokeObjectURL(href), 1500);
-    }
-  }
-
-  function slugTitle(state: DotworkState): string {
-    const title = selectActiveProject(state)?.title || 'dotwork';
-    return title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'dotwork';
-  }
-
-  const stageAsyncHost: StageAsyncHostPort = {
-    async checkCapabilities(signal) {
-      if (deps.checkCapabilities) {
-        const data = await deps.checkCapabilities();
-        return Boolean(data?.coreMLAvailable);
-      }
-      if (typeof document !== 'undefined' && typeof fetch === 'function') {
-        const r = await fetch('/api/render/capabilities', { signal });
-        const data = r.ok ? ((await r.json()) as { coreMLAvailable?: boolean }) : { coreMLAvailable: false };
-        return Boolean(data?.coreMLAvailable);
-      }
-      return false;
-    },
-    async runCutout(dataUrl, signal) {
-      if (deps.runCutout) {
-        const res = await deps.runCutout(dataUrl);
-        if (!res.ok || (!res.maskDataUrl && !res.cutoutDataUrl)) {
-          return { ok: false, text: res.error || 'Vision cutout failed.' };
-        }
-        if (res.maskDataUrl) activeHost?.authoring?.setSlotAsset?.('mask', res.maskDataUrl, 'image/png');
-        if (res.cutoutDataUrl) activeHost?.authoring?.setSlotAsset?.('source', res.cutoutDataUrl, 'image/png');
-        const msLabel = typeof res.ms === 'number' ? `${Math.round(res.ms)}ms` : 'done';
-        return { ok: true, text: `Vision foreground mask applied (${msLabel}).` };
-      }
-      if (typeof fetch !== 'function') {
-        return { ok: false, text: 'Cutout requires browser fetch.' };
-      }
-      const resp = await fetch('/api/render/cutout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataUrl }),
-        signal,
-      });
-      const json = (await resp.json()) as {
-        ok?: boolean;
-        error?: string;
-        ms?: number;
-        maskDataUrl?: string;
-      };
-      if (!resp.ok || !json.ok || !json.maskDataUrl) {
-        return { ok: false, text: json.error || `Core ML cutout failed (${resp.status})` };
-      }
-      activeHost?.authoring?.setSlotAsset?.('mask', json.maskDataUrl, 'image/png');
-      const msLabel = typeof json.ms === 'number' ? `${Math.round(json.ms)}ms` : 'done';
-      return { ok: true, text: `Core ML foreground mask applied (${msLabel}).` };
-    },
-    async runExport() {
-      return { ok: true, text: '' };
-    },
-    async runHistoryOp(kind, cursor) {
-      if (kind === 'undo') {
-        await deps.sessionUndo?.();
-      } else if (kind === 'redo') {
-        await deps.sessionRedo?.();
-      } else {
-        await deps.sessionRestoreHistory?.(cursor);
-      }
-    },
-    async loadInitialSnapshot() {
-      throw new Error('Snapshot boot handled by stageSessionSyncEngine');
-    },
-    async fetchPcInterface() {
-      return null;
-    },
-    async inspectPcNode() {
-      return null;
-    },
-    async inspectPcStyleMixin() {
-      return null;
-    },
-  };
-
-  const stageAsyncCtx = createStageContext({
-    pure: stagePure,
-    kernels: { stageKernel: studioStageKernel },
-    io: stageIo,
-    ports: { stageHost: stageAsyncHost },
-    onEvent(ev) {
-      if (ev.type === 'checkCapabilities.ok') {
-        dispatch({ type: 'stage/capabilitiesChecked', coreMLAvailable: ev.coreMLAvailable });
-      } else if (ev.type === 'checkCapabilities.fail') {
-        dispatch({ type: 'stage/capabilitiesChecked', coreMLAvailable: false });
-      } else if (ev.type === 'runCutout.ok') {
-        dispatch({ type: 'stage/cutoutFinished', ok: true, text: ev.text });
-      } else if (ev.type === 'runCutout.fail') {
-        dispatch({ type: 'stage/cutoutFinished', ok: false, text: ev.text });
-      }
-    },
-  });
-
-  if (deps.checkCapabilities || (typeof document !== 'undefined' && typeof fetch === 'function')) {
-    stageAsyncCtx.in.booted({
-      hasSessionClient: false,
-      initialEntry: null,
-      initialRev: 0,
-    });
-  }
+  let lastScopedVariantTarget: string | null = null;
+  let lastScopedVariantKey = '';
+  let lastInspectedNodeKey: string | undefined = undefined;
+  let selectionRevSeq = 0;
+  let timelineRafId = 0;
+  let timelineLastTs = 0;
+  let timelineDirection: 1 | -1 = 1;
 
   function computeHighlight(state: DotworkState): {
     entityIds: string[] | null;
@@ -205,11 +238,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     if (compScope) {
       const mode: 'dim' | 'isolate' = compScope.viewMode === 'isolated' ? 'isolate' : 'dim';
       if (compScope.liveInstanceEntityId) {
-        // For canvas particle/book hosts: `isolate` is handled via `focusedEntityId` -> `projectBook`,
-        // while `dim` highlights the live instance + descendants via GPU focus mask.
-        if (mode === 'isolate') {
-          return { entityIds: null, mode: 'dim' };
-        }
+        if (mode === 'isolate') return { entityIds: null, mode: 'dim' };
         const rows = selectEntityRows(state);
         const ids = new Set<string>([compScope.liveInstanceEntityId]);
         let added = true;
@@ -224,15 +253,11 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         }
         return { entityIds: [...ids], mode: 'dim' };
       }
-      // For layout/DOM hosts (e.g. HTML): dim or isolate sibling artboards around the component root!
-      if (compScope.componentVirtId) {
-        return { entityIds: [compScope.componentVirtId], mode };
-      }
+      if (compScope.componentVirtId) return { entityIds: [compScope.componentVirtId], mode };
     }
     if (focusedId) {
       const rows = selectEntityRows(state);
       const focusedRow = rows.find((r) => r.id === focusedId);
-      // When focusing a painted backplate, pass its id so rendererCore hides foreground particle dots cleanly
       if (focusedRow?.renderMode === 'plane') return { entityIds: [focusedId], mode: 'dim' };
       return { entityIds: null, mode: 'dim' };
     }
@@ -243,7 +268,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     }
     const rows = selectEntityRows(state);
     if (!rows.some((r) => r.id === selectedId)) return { entityIds: null, mode: 'dim' };
-    // Highlight the selected entity plus all of its nested descendants
     const ids = new Set<string>([selectedId]);
     let added = true;
     while (added) {
@@ -258,11 +282,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     return { entityIds: [...ids], mode: 'dim' };
   }
 
-  let lastScopedVariantTarget: string | null = null;
-  let lastScopedVariantKey = '';
-  let lastInspectedNodeKey: string | undefined = undefined;
-  let selectionRevSeq = 0;
-
   function syncInspectedNodeToHost(host: StageHost, state: DotworkState) {
     const nodeIds =
       state.selection.entityIds.length > 0
@@ -274,11 +293,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     if (key === lastInspectedNodeKey) return;
     lastInspectedNodeKey = key;
     const selectionRev = ++selectionRevSeq;
-    host.send({
-      kind: 'inspectNodes',
-      nodeIds,
-      selectionRev,
-    });
+    host.send({ kind: 'inspectNodes', nodeIds, selectionRev });
   }
 
   function syncScopedVariantsToHost(host: StageHost, state: DotworkState) {
@@ -290,7 +305,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     const prevTarget = lastScopedVariantTarget;
     lastScopedVariantKey = key;
     lastScopedVariantTarget = targetId;
-
     if (prevTarget && prevTarget !== targetId) {
       host.send({ kind: 'setVariants', targetId: prevTarget, variants: {} });
     }
@@ -308,10 +322,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     lastHighlightKey = key;
     host.send({ kind: 'setHighlight', entityIds, mode });
   }
-
-  let timelineRafId = 0;
-  let timelineLastTs = 0;
-  let timelineDirection: 1 | -1 = 1;
 
   function stopTimelineRaf() {
     if (timelineRafId && typeof cancelAnimationFrame === 'function') {
@@ -337,7 +347,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     }
     if (timelineRafId || typeof requestAnimationFrame !== 'function') return;
     timelineLastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    // If replaying a `once` timeline already parked at the end, restart cleanly from 0.
     if (
       tl &&
       tl.loopMode === 'once' &&
@@ -410,6 +419,53 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     lastInspectedNodeKey = undefined;
   }
 
+  function structuralBookSignature(projected: ReturnType<typeof selectProjectedBook>): string {
+    if (!projected) return '';
+    const { paintings, backplates, ...meta } = projected as Record<string, unknown> & {
+      paintings?: Record<string, unknown>;
+      backplates?: Array<Record<string, unknown>>;
+    };
+    const backplateMeta = Array.isArray(backplates)
+      ? backplates.map(({ pixels: _pixels, ...rest }) => rest)
+      : [];
+    return JSON.stringify({
+      meta,
+      backplateMeta,
+      paintingKeys: paintings ? Object.keys(paintings).sort() : [],
+    });
+  }
+
+  function syncProjectionToHost(state: DotworkState) {
+    const host = reconcileHost();
+    if (!host) return;
+    const projected = selectProjectedBook(state);
+    const style = selectRenderStyle(state);
+    const styleJson = JSON.stringify(style);
+    if (projected) {
+      const bookJson = structuralBookSignature(projected);
+      if (bookJson !== lastBookJson) {
+        lastBookJson = bookJson;
+        lastStyleJson = styleJson;
+        host.send({
+          kind: 'setDocument',
+          document: projected,
+          sceneIndex: state.stage.sceneIndex,
+          style,
+        });
+        host.send({ kind: 'setPlaying', playing: state.stage.playing });
+        lastHighlightKey = '';
+        syncHighlightToHost(host, state);
+        lastScopedVariantKey = '';
+        syncScopedVariantsToHost(host, state);
+        return;
+      }
+    }
+    if (styleJson !== lastStyleJson && projected) {
+      lastStyleJson = styleJson;
+      host.send({ kind: 'setStyle', style });
+    }
+  }
+
   function attachHost(host: StageHost) {
     if (activeHost === host) return;
     detachHost();
@@ -451,7 +507,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           dispatch({ type: 'stage/instanceRectsCaptured', instanceRects: fact.instanceRects });
           return;
         case 'statsSampled':
-          // High-frequency 60fps stats bypass the Immer state machine via telemetryBus.
           publishStageTelemetry({ fps: fact.fps, dotCount: fact.instanceCount });
           return;
         case 'playtestSynced':
@@ -468,7 +523,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           });
           return;
         case 'computedUpdated': {
-          // Skip redundant single-node dispatch if `computedBatchUpdated` already synced this node+rev.
           const st = getState().stage;
           if (
             fact.state.selectionRev !== undefined &&
@@ -513,7 +567,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           });
           return;
         case 'pcMutationRequested':
-          deps.onPcLayerMutate?.(fact.ops, fact.label);
+          opts.onPcLayerMutate?.(fact.ops, fact.label);
           return;
         case 'historySynced':
           dispatch({
@@ -527,14 +581,22 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'sourceSlotRead':
           if (!fact.dataUrl) {
-            dispatch({ type: 'stage/cutoutFinished', ok: false, text: 'Could not read source frame for cutout.' });
+            dispatch({
+              type: 'stage/cutoutFinished',
+              ok: false,
+              text: 'Could not read source frame for cutout.',
+            });
             return;
           }
-          stageAsyncCtx.in.cutoutRequested({ dataUrl: fact.dataUrl });
+          args.onCutoutRequested(fact.dataUrl);
           return;
         case 'outputCaptured': {
           if (!fact.dataUrl) {
-            dispatch({ type: 'stage/exportFinished', ok: false, text: 'Could not capture PNG frame.' });
+            dispatch({
+              type: 'stage/exportFinished',
+              ok: false,
+              text: 'Could not capture PNG frame.',
+            });
             return;
           }
           const name = `${slugTitle(getState())}.${fact.format}`;
@@ -544,42 +606,24 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         }
         case 'bundleExported': {
           if (!fact.bundleJson) {
-            dispatch({ type: 'stage/exportFinished', ok: false, text: 'Bundle export returned empty payload.' });
-            return;
-          }
-          const name = `${slugTitle(getState())}.dotwork`;
-          if (deps.onExportBundle) {
-            void Promise.resolve(deps.onExportBundle(fact.bundleJson, name, fact.destination)).then(() => {
-              dispatch({ type: 'stage/exportFinished', ok: true, text: `Exported ${name}` });
+            dispatch({
+              type: 'stage/exportFinished',
+              ok: false,
+              text: 'Bundle export returned empty payload.',
             });
             return;
           }
-          if (fact.destination === 'embed') {
-            try {
-              localStorage.setItem('dotwork.embed.bundle', fact.bundleJson);
-            } catch (err) {
-              console.warn('[dotwork/stage] could not store embed bundle in localStorage:', err);
-            }
-            if (typeof window !== 'undefined') {
-              window.open('/render-embed/embed.html?from=studio', '_blank', 'noopener');
-            }
-            dispatch({ type: 'stage/exportFinished', ok: true, text: 'Opened live reader embed.' });
-            return;
-          }
-          const blob = new Blob([fact.bundleJson], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          triggerBrowserDownload(name, url, true);
-          dispatch({ type: 'stage/exportFinished', ok: true, text: `Exported ${name}` });
+          const name = `${slugTitle(getState())}.dotwork`;
+          args.onExportRequested(fact.bundleJson, name, fact.destination);
           return;
         }
-        case 'exportFailed': {
+        case 'exportFailed':
           if (getState().stage.cutoutBusy) {
             dispatch({ type: 'stage/cutoutFinished', ok: false, text: fact.message });
           } else {
             dispatch({ type: 'stage/exportFinished', ok: false, text: fact.message });
           }
           return;
-        }
         case 'framesCaptured':
           return;
       }
@@ -590,7 +634,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       kind: 'mount',
       width: state.canvas.size.width,
       height: state.canvas.size.height,
-      dpr: deps.getDpr ? deps.getDpr() : 1,
+      dpr: opts.getDpr ? opts.getDpr() : 1,
     });
     host.send({
       kind: 'setMode',
@@ -603,7 +647,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
   }
 
   function reconcileHost(): StageHost | null {
-    const host = deps.getStageHost();
+    const host = opts.getStageHost?.() ?? null;
     if (host === activeHost) return activeHost;
     if (!host) {
       detachHost();
@@ -613,61 +657,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     return activeHost;
   }
 
-  function structuralBookSignature(projected: ReturnType<typeof selectProjectedBook>): string {
-    if (!projected) return '';
-    const { paintings, backplates, ...meta } = projected as Record<string, unknown> & {
-      paintings?: Record<string, unknown>;
-      backplates?: Array<Record<string, unknown>>;
-    };
-    const backplateMeta = Array.isArray(backplates)
-      ? backplates.map(({ pixels: _pixels, ...rest }) => rest)
-      : [];
-    return JSON.stringify({
-      meta,
-      backplateMeta,
-      paintingKeys: paintings ? Object.keys(paintings).sort() : [],
-    });
-  }
-
-  function syncProjectionToHost(state: DotworkState) {
-    const host = reconcileHost();
-    if (!host) return;
-
-    const projected = selectProjectedBook(state);
-    const style = selectRenderStyle(state);
-    const styleJson = JSON.stringify(style);
-
-    if (projected) {
-      const bookJson = structuralBookSignature(projected);
-      if (bookJson !== lastBookJson) {
-        lastBookJson = bookJson;
-        lastStyleJson = styleJson;
-        host.send({
-          kind: 'setDocument',
-          document: projected,
-          sceneIndex: state.stage.sceneIndex,
-          style,
-        });
-        host.send({ kind: 'setPlaying', playing: state.stage.playing });
-        lastHighlightKey = '';
-        syncHighlightToHost(host, state);
-        lastScopedVariantKey = '';
-        syncScopedVariantsToHost(host, state);
-        return;
-      }
-    }
-
-    if (styleJson !== lastStyleJson && projected) {
-      lastStyleJson = styleJson;
-      host.send({ kind: 'setStyle', style });
-    }
-  }
-
-  // Defer initial host attachment until `handleEvent` (`reconcileHost()`) or `onStageHostReady`
-  // so discarded React StrictMode render-phase machines never leak live StageHost subscriptions.
-  const stopWaitingForHost = deps.onStageHostReady?.((host) => attachHost(host));
+  const stopWaitingForHost = opts.onStageHostReady?.((host) => attachHost(host));
 
   return {
+    getActiveHost: () => activeHost,
     handleEvent(event, state, before) {
       const host = reconcileHost();
 
@@ -680,7 +673,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           kind: 'resize',
           width: state.canvas.size.width,
           height: state.canvas.size.height,
-          dpr: deps.getDpr ? deps.getDpr() : 1,
+          dpr: opts.getDpr ? opts.getDpr() : 1,
         });
       }
 
@@ -736,9 +729,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       if (event.type === 'store/hydrated') {
         const pid = state.workspace.openProjectId;
         const snap = pid ? state.stage.renderBoardsByProject[pid] : null;
-        if (snap) {
-          host.authoring?.hydrateSnapshot?.(snap);
-        }
+        if (snap) host.authoring?.hydrateSnapshot?.(snap);
         return;
       }
 
@@ -751,9 +742,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'ui/timelineSeeked':
           stopTimelineRaf();
-          if (event.cueId) {
-            host.send({ kind: 'fireCue', cueId: event.cueId });
-          }
+          if (event.cueId) host.send({ kind: 'fireCue', cueId: event.cueId });
           host.send({ kind: 'seek', timeSeconds: event.timeSeconds });
           return;
         case 'ui/driverChanged':
@@ -763,10 +752,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.send({ kind: 'resetSim' });
           return;
         case 'ui/historyUndone': {
-          // Canonical undo routing (matches `selectCanUndo` 1:1):
-          // - On session-backed `.pc` docs: unwind any active uncommitted host preview (e.g. Roll/Sweep)
-          //   first, then delegate strictly to server session undo (never falling through to local branch log).
-          // - On standalone offline books: unwind via host authoring undo.
           const isSessionDoc =
             Boolean(before.stage.holdTransformRoute) ||
             Boolean(before.session.activePcPath) ||
@@ -774,14 +759,12 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           if (isSessionDoc) {
             if (before.stage.authoringCanUndo && host.authoring?.undo) {
               host.authoring.undo();
-            } else if (before.stage.sessionCanUndo && deps.sessionUndo) {
-              stageAsyncCtx.in.sessionUndoRequested();
+            } else if (before.stage.sessionCanUndo && opts.sessionUndo) {
+              args.onSessionUndoRequested();
             }
             return;
           }
-          if (before.stage.authoringCanUndo) {
-            host.authoring?.undo?.();
-          }
+          if (before.stage.authoringCanUndo) host.authoring?.undo?.();
           return;
         }
         case 'ui/historyRedone': {
@@ -792,19 +775,17 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           if (isSessionDoc) {
             if (before.stage.authoringCanRedo && host.authoring?.redo) {
               host.authoring.redo();
-            } else if (before.stage.sessionCanRedo && deps.sessionRedo) {
-              stageAsyncCtx.in.sessionRedoRequested();
+            } else if (before.stage.sessionCanRedo && opts.sessionRedo) {
+              args.onSessionRedoRequested();
             }
             return;
           }
-          if (before.stage.authoringCanRedo) {
-            host.authoring?.redo?.();
-          }
+          if (before.stage.authoringCanRedo) host.authoring?.redo?.();
           return;
         }
         case 'ui/historyScrubbed':
-          if (before.stage.sessionHistory.length > 0 && deps.sessionRestoreHistory) {
-            stageAsyncCtx.in.sessionHistoryRestoreRequested({ cursor: event.cursor });
+          if (before.stage.sessionHistory.length > 0 && opts.sessionRestoreHistory) {
+            args.onSessionHistoryRestoreRequested(event.cursor);
           }
           return;
         case 'ui/paramsRolled':
@@ -814,12 +795,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
           const entry = state.stage.pendingHoldTransforms[key];
           if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            deps.onHoldTransform?.({
-              key,
-              entry,
-              controlId: 'scene.add',
-              gesturePhase: 'end',
-            });
+            opts.onHoldTransform?.({ key, entry, controlId: 'scene.add', gesturePhase: 'end' });
             return;
           }
           host.authoring?.saveCurrentVariant?.(event.label);
@@ -851,9 +827,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
               next[v.id] = target.has(v.id);
             }
           }
-          for (const id of event.variantIds) {
-            next[id] = true;
-          }
+          for (const id of event.variantIds) next[id] = true;
           host.send({ kind: 'setVariants', variants: next });
           return;
         }
@@ -861,11 +835,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.authoring?.removeVariantCombo?.(event.comboId);
           return;
         case 'ui/variantsReset': {
-          if (host.authoring?.setControl) {
-            host.authoring.setControl('docVariants', '');
-          } else {
-            host.send({ kind: 'setControl', controlId: 'docVariants', value: '' });
-          }
+          if (host.authoring?.setControl) host.authoring.setControl('docVariants', '');
+          else host.send({ kind: 'setControl', controlId: 'docVariants', value: '' });
           const all = state.stage.playtest?.variants ?? [];
           const next: Record<string, boolean> = {};
           let hadFlagsOrGroups = false;
@@ -875,9 +846,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
               hadFlagsOrGroups = true;
             }
           }
-          if (hadFlagsOrGroups) {
-            host.send({ kind: 'setVariants', variants: next });
-          } else if (state.stage.playtest && state.stage.playtest.activeSceneIndex > 0) {
+          if (hadFlagsOrGroups) host.send({ kind: 'setVariants', variants: next });
+          else if (state.stage.playtest && state.stage.playtest.activeSceneIndex > 0) {
             host.send({ kind: 'goToScene', sceneIndex: 0 });
           }
           return;
@@ -889,12 +859,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
           const entry = state.stage.pendingHoldTransforms[key];
           if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            deps.onHoldTransform?.({
-              key,
-              entry,
-              controlId: 'scene.rename',
-              gesturePhase: 'end',
-            });
+            opts.onHoldTransform?.({ key, entry, controlId: 'scene.rename', gesturePhase: 'end' });
             return;
           }
           host.authoring?.renameVariant?.(event.variantId, event.label);
@@ -904,27 +869,21 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
           const entry = state.stage.pendingHoldTransforms[key];
           if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            deps.onHoldTransform?.({
-              key,
-              entry,
-              controlId: 'scene.remove',
-              gesturePhase: 'end',
-            });
+            opts.onHoldTransform?.({ key, entry, controlId: 'scene.remove', gesturePhase: 'end' });
             return;
           }
           host.authoring?.removeVariant?.(event.variantId);
           return;
         }
         case 'ui/variantOpenedAsCanvas':
-          host.authoring?.spawnSurface?.(
-            `canvas-${Date.now().toString(36)}`,
-            { kind: 'variant', variantId: event.variantId },
-          );
+          host.authoring?.spawnSurface?.(`canvas-${Date.now().toString(36)}`, {
+            kind: 'variant',
+            variantId: event.variantId,
+          });
           return;
-        case 'ui/inspectorLockToggled': {
+        case 'ui/inspectorLockToggled':
           host.authoring?.toggleParamLock?.(event.controlId, event.locked);
           return;
-        }
         case 'ui/candidateSwept':
           host.authoring?.sweepCandidates?.(event.count, event.explore, state.stage.rollMode);
           return;
@@ -963,7 +922,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           const key = holdTransformKey(state.stage.sceneIndex, event.entityId);
           const entry = state.stage.pendingHoldTransforms[key];
           if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            deps.onHoldTransform?.({
+            opts.onHoldTransform?.({
               key,
               entry,
               controlId: event.type === 'ui/entityDeleted' ? 'entity.delete' : 'entity.visible',
@@ -976,7 +935,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           const key = holdTransformKey(state.stage.sceneIndex, event.layerId);
           const entry = state.stage.pendingHoldTransforms[key];
           if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
-            deps.onHoldTransform?.({
+            opts.onHoldTransform?.({
               key,
               entry,
               controlId: 'entity.depth',
@@ -991,12 +950,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             event.controlId.startsWith('schemaArg.') ||
             Boolean(findStyleSchemaForControl(event.controlId))
           ) {
-            // Lane 1 (0ms synchronous): stream live prop/arg/style preview straight into the active engine host.
             host.authoring?.previewControl?.(event.controlId, event.value, event.targetId);
-            // Lane 2 (async coalesced): persist clean `.pc` AST mutation tagged with optimistic sequence fence.
             const key = `${event.targetId ?? ''}|${event.controlId}`;
             const seq = state.stage.liveControlOverrides[key]?.seq;
-            void deps.onPcControlChange?.(
+            void opts.onPcControlChange?.(
               event.targetId,
               event.controlId,
               event.value,
@@ -1009,12 +966,9 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             const key = holdTransformKey(state.stage.sceneIndex, '__book_look__');
             const entry = state.stage.pendingHoldTransforms[key];
             if (entry !== before.stage.pendingHoldTransforms[key]) {
-              if (!entry) {
-                host.authoring?.clearPreviewControl?.(event.controlId, null);
-              } else {
-                host.authoring?.previewControl?.(event.controlId, event.value, null);
-              }
-              deps.onHoldTransform?.({
+              if (!entry) host.authoring?.clearPreviewControl?.(event.controlId, null);
+              else host.authoring?.previewControl?.(event.controlId, event.value, null);
+              opts.onHoldTransform?.({
                 key,
                 entry: entry ?? null,
                 controlId: event.controlId,
@@ -1025,17 +979,12 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             }
           }
           if (event.targetId) {
-            // The reducer turned this into a session-routed hold/backplate transform preview (or cancelled it).
             const key = holdTransformKey(state.stage.sceneIndex, event.targetId);
             const entry = state.stage.pendingHoldTransforms[key];
             if (entry !== before.stage.pendingHoldTransforms[key]) {
-              // Lane 1 (0ms zero-recompile preview): update live frame/backplate uniforms in-place.
-              if (!entry) {
-                host.authoring?.clearPreviewControl?.(undefined, event.targetId);
-              } else {
-                host.authoring?.previewControl?.(event.controlId, event.value, event.targetId);
-              }
-              deps.onHoldTransform?.({
+              if (!entry) host.authoring?.clearPreviewControl?.(undefined, event.targetId);
+              else host.authoring?.previewControl?.(event.controlId, event.value, event.targetId);
+              opts.onHoldTransform?.({
                 key,
                 entry: entry ?? null,
                 controlId: event.controlId,
@@ -1052,45 +1001,35 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           }
           return;
         }
-        case 'ui/inspectorControlReset': {
+        case 'ui/inspectorControlReset':
           if (
             event.controlId.startsWith('pc.') ||
             event.controlId.startsWith('schemaArg.') ||
             Boolean(findStyleSchemaForControl(event.controlId))
           ) {
-            void deps.onPcControlReset?.(event.targetId, event.controlId);
+            void opts.onPcControlReset?.(event.targetId, event.controlId);
           }
           return;
-        }
-        case 'ui/pcComponentInserted': {
-          void deps.onPcComponentInsert?.(event.componentName);
+        case 'ui/pcComponentInserted':
+          void opts.onPcComponentInsert?.(event.componentName);
           return;
-        }
-        case 'ui/timelineEditRequested': {
+        case 'ui/timelineEditRequested':
           void host.applyTimelineEdit?.(event.command);
           return;
-        }
-        case 'ui/timelineSelected': {
+        case 'ui/timelineSelected':
           stopTimelineRaf();
           host.send({ kind: 'selectTimeline', timelineId: event.timelineId });
           return;
-        }
         case 'ui/previewViewportWidthSelected': {
           const val = state.stage.previewViewportWidth ?? 0;
-          if (host.authoring?.setControl) {
-            host.authoring.setControl('previewViewportWidth', val);
-          } else {
-            host.send({ kind: 'setControl', controlId: 'previewViewportWidth', value: val });
-          }
+          if (host.authoring?.setControl) host.authoring.setControl('previewViewportWidth', val);
+          else host.send({ kind: 'setControl', controlId: 'previewViewportWidth', value: val });
           return;
         }
         case 'ui/docVariantToggled': {
           const val = state.stage.activeDocVariants.join(' ');
-          if (host.authoring?.setControl) {
-            host.authoring.setControl('docVariants', val);
-          } else {
-            host.send({ kind: 'setControl', controlId: 'docVariants', value: val });
-          }
+          if (host.authoring?.setControl) host.authoring.setControl('docVariants', val);
+          else host.send({ kind: 'setControl', controlId: 'docVariants', value: val });
           return;
         }
         case 'ui/scopePushed':
@@ -1102,20 +1041,16 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           const stack = state.selection.scopeStack;
           const top = stack.length > 1 ? stack[stack.length - 1] : null;
           const val = top?.instanceVirtId ?? '';
-          if (host.authoring?.setControl) {
-            host.authoring.setControl('activeMountScope', val);
-          } else {
-            host.send({ kind: 'setControl', controlId: 'activeMountScope', value: val });
-          }
+          if (host.authoring?.setControl) host.authoring.setControl('activeMountScope', val);
+          else host.send({ kind: 'setControl', controlId: 'activeMountScope', value: val });
           return;
         }
       }
     },
     dispose() {
-      stageAsyncCtx.dispose();
       stopWaitingForHost?.();
       detachHost();
       resetStageTelemetry();
     },
   };
-};
+}

@@ -2,9 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { initialState, type DotworkState } from '../src/app/state.ts';
-import { rootReducer } from '../src/app/reducer.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import {
   createInitialEditSessionState,
   decideEscapeCore,
@@ -39,11 +37,6 @@ import { initialSelectionState } from '../src/domains/selection/state.ts';
 import type { CanvasToolEvent, CanvasToolState } from '@dotwork/stage-protocol';
 
 const FIXTURES_DIR = new URL('../../rust/dotwork-designer-core/tests/fixtures/', import.meta.url);
-
-let seq = 0;
-function dispatch(state: DotworkState, event: DotworkEvent): DotworkState {
-  return rootReducer(state, { ...event, id: `dc-${++seq}`, at: '2026-12-11T00:00:00Z' } as never);
-}
 
 describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracles & p99 gate', () => {
   it('replays all shared JSON escape_unwind fixtures with 100% parity', () => {
@@ -134,36 +127,40 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
     }
   });
 
-  it('Corrected Oracle A (live rootReducer): single Escape closes designPopover ONLY without also closing activeDockLens', () => {
-    let s = initialState;
-    s = dispatch(s, { type: 'ui/entitySelected', entityId: 'hero-card' });
-    s = dispatch(s, { type: 'ui/dockLensChanged', lens: 'animate' });
-    s = dispatch(s, { type: 'ui/designPopoverToggled', popover: 'explore' });
+  it('Corrected Oracle A (live StudioMachineGroup): single Escape closes designPopover ONLY without also closing activeDockLens', () => {
+    const m = createStudioRuntime({
+      autoStartHostEffects: false,
+      seed: { projects: [], openProjectId: 'test-proj' },
+    });
+    m.dispatch({ type: 'ui/entitySelected', entityId: 'hero-card' });
+    m.dispatch({ type: 'ui/dockLensChanged', lens: 'animate' });
+    m.dispatch({ type: 'ui/designPopoverToggled', popover: 'explore' });
 
-    assert.equal(s.workspace.designPopover, 'explore');
-    assert.equal(s.stage.activeDockLens, 'animate');
-    assert.equal(s.selection.entityId, 'hero-card');
+    assert.equal(m.getState().workspace.designPopover, 'explore');
+    assert.equal(m.getState().stage.activeDockLens, 'animate');
+    assert.equal(m.getState().selection.entityId, 'hero-card');
 
     // Esc 1: closes designPopover ONLY
-    s = dispatch(s, { type: 'ui/escapePressed' });
-    assert.equal(s.workspace.designPopover, null);
-    assert.equal(s.stage.activeDockLens, 'animate', 'activeDockLens must survive Esc 1');
-    assert.equal(s.selection.entityId, 'hero-card', 'selection must survive Esc 1');
+    m.dispatch({ type: 'ui/escapePressed' });
+    assert.equal(m.getState().workspace.designPopover, null);
+    assert.equal(m.getState().stage.activeDockLens, 'animate', 'activeDockLens must survive Esc 1');
+    assert.equal(m.getState().selection.entityId, 'hero-card', 'selection must survive Esc 1');
 
     // Esc 2: closes activeDockLens ONLY
-    s = dispatch(s, { type: 'ui/escapePressed' });
-    assert.equal(s.stage.activeDockLens, null);
-    assert.equal(s.selection.entityId, 'hero-card', 'selection must survive Esc 2');
+    m.dispatch({ type: 'ui/escapePressed' });
+    assert.equal(m.getState().stage.activeDockLens, null);
+    assert.equal(m.getState().selection.entityId, 'hero-card', 'selection must survive Esc 2');
 
     // Esc 3: clears selection
-    s = dispatch(s, { type: 'ui/escapePressed' });
-    assert.equal(s.selection.entityId, null);
+    m.dispatch({ type: 'ui/escapePressed' });
+    assert.equal(m.getState().selection.entityId, null);
+    m.dispose();
   });
 
-  it('Corrected Oracle B (live rootReducer): cancelling an additive marquee NEVER resurrects a concurrently deleted entity', () => {
-    let s = initialState;
-    s = dispatch(s, { type: 'ui/entitySelected', entityId: 'A' });
-    s = dispatch(s, {
+  it('Corrected Oracle B (live StudioMachineGroup): cancelling an additive marquee NEVER resurrects a concurrently deleted entity', () => {
+    const m = createStudioRuntime({ autoStartHostEffects: false });
+    m.dispatch({ type: 'ui/entitySelected', entityId: 'A' });
+    m.dispatch({
       type: 'ui/marqueeStarted',
       additive: true,
       deep: false,
@@ -171,42 +168,51 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
       current: { x: 20, y: 20 },
       resolvedHits: [{ id: 'B' }],
     });
-    assert.deepEqual(s.selection.entityIds, ['A', 'B']);
+    assert.deepEqual(m.getState().selection.entityIds, ['A', 'B']);
 
     // Entity A is deleted mid-marquee
-    s = dispatch(s, { type: 'ui/entityDeleted', entityId: 'A' });
-    assert.deepEqual(s.selection.entityIds, ['B']);
-    assert.deepEqual(s.selection.marqueeOrigin?.entityIds, []);
+    m.dispatch({ type: 'ui/entityDeleted', entityId: 'A' });
+    assert.deepEqual(m.getState().selection.entityIds, ['B']);
+    assert.deepEqual(m.getState().selection.marqueeOrigin?.entityIds, []);
 
     // Cancelling marquee must NOT resurrect A!
-    s = dispatch(s, { type: 'ui/marqueeCancelled' });
-    assert.deepEqual(s.selection.entityIds, []);
-    assert.equal(s.selection.entityId, null);
-    assert.equal(s.selection.marqueeOrigin, null);
+    m.dispatch({ type: 'ui/marqueeCancelled' });
+    assert.deepEqual(m.getState().selection.entityIds, []);
+    assert.equal(m.getState().selection.entityId, null);
+    assert.equal(m.getState().selection.marqueeOrigin, null);
+    m.dispose();
   });
 
   it('Phase 1D diversity: Brushwork moving entities & live scopeRemapped preserve identity without resurrecting deleted nodes', () => {
     // 1. Brushwork scene with ambient sky backdrop + moving foreground entities
-    let s = structuredClone(initialState);
-    s.canvas.size = { width: 800, height: 600 };
-    s.stage.entities = [
-      { id: 'sky', name: 'Sky', isBackdrop: true, depth: 0.9, normRect: { x: 0, y: 0, width: 1, height: 1 } } as never,
-      { id: 'boat', name: 'Boat', isBackdrop: false, depth: 0.2, normRect: { x: 0.2, y: 0.4, width: 0.2, height: 0.15 } } as never,
-      { id: 'gull', name: 'Gull', isBackdrop: false, depth: 0.1, normRect: { x: 0.5, y: 0.2, width: 0.1, height: 0.08 } } as never,
-    ];
-    s = dispatch(s, {
+    const m = createStudioRuntime({ autoStartHostEffects: false });
+    m.dispatch({ type: 'ui/canvasResized', size: { width: 800, height: 600 } });
+    m.dispatch({
+      type: 'stage/loaded',
+      sceneIndex: 0,
+      entities: [
+        { id: 'sky', name: 'Sky', isBackdrop: true, depth: 0.9, normRect: { x: 0, y: 0, width: 1, height: 1 } } as never,
+        { id: 'boat', name: 'Boat', isBackdrop: false, depth: 0.2, normRect: { x: 0.2, y: 0.4, width: 0.2, height: 0.15 } } as never,
+        { id: 'gull', name: 'Gull', isBackdrop: false, depth: 0.1, normRect: { x: 0.5, y: 0.2, width: 0.1, height: 0.08 } } as never,
+      ],
+      rects: {},
+      palette: [],
+      dotCount: 0,
+    });
+    m.dispatch({
       type: 'ui/marqueeStarted',
       additive: false,
       deep: false,
       start: { x: 100, y: 80 },
       current: { x: 520, y: 360 },
     });
-    assert.deepEqual(s.selection.entityIds, ['boat', 'gull'], 'marquee excludes ambient backdrop sky');
+    assert.deepEqual(m.getState().selection.entityIds, ['boat', 'gull'], 'marquee excludes ambient backdrop sky');
+    m.dispose();
 
     // 2. Live scopeRemapped mid-marquee remaps marqueeOrigin cleanly (fresh Paperclip doc state)
-    let p = structuredClone(initialState);
-    p = dispatch(p, { type: 'ui/entitySelected', entityId: 'frame::old_btn@0' });
-    p = dispatch(p, {
+    const p = createStudioRuntime({ autoStartHostEffects: false });
+    p.dispatch({ type: 'ui/entitySelected', entityId: 'frame::old_btn@0' });
+    p.dispatch({
       type: 'ui/marqueeStarted',
       additive: true,
       deep: false,
@@ -214,24 +220,25 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
       current: { x: 50, y: 50 },
       resolvedHits: [{ id: 'frame::other@0' }],
     });
-    p = dispatch(p, {
+    p.dispatch({
       type: 'ui/scopeRemapped',
       idRemap: { old_btn: 'new_btn' },
       validVirtIds: ['frame::new_btn@0'],
     });
-    p = dispatch(p, { type: 'ui/marqueeCancelled' });
-    assert.deepEqual(p.selection.entityIds, ['frame::new_btn@0']);
+    p.dispatch({ type: 'ui/marqueeCancelled' });
+    assert.deepEqual(p.getState().selection.entityIds, ['frame::new_btn@0']);
+    p.dispose();
   });
 
   it('Performance gate: synchronous Rust WASM transitions stay well under 1ms and preserve camera-tick purity', () => {
-    let s = initialState;
+    const m = createStudioRuntime({ autoStartHostEffects: false });
     // Warm up WASM + V8 JIT across 30 transitions before measuring
     for (let i = 0; i < 30; i += 1) {
-      s = dispatch(s, { type: 'ui/entitySelected', entityId: `warmup-${i}` });
+      m.dispatch({ type: 'ui/entitySelected', entityId: `warmup-${i}` });
     }
 
     const wasmTimingsMs: number[] = [];
-    let sel = s.selection;
+    let sel = m.getState().selection;
     for (let i = 0; i < 500; i += 1) {
       const t0 = performance.now();
       sel = transitionSelectionCore(sel, {
@@ -248,9 +255,9 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
     assert.ok(p95 < 1.0, `expected p95 Rust WASM transition < 1.0ms, got ${p95.toFixed(4)}ms`);
 
     // Verify 100 camera pan ticks preserve exact selection object identity
-    const selBefore = s.selection;
+    const selBefore = m.getState().selection;
     for (let i = 0; i < 100; i += 1) {
-      s = dispatch(s, {
+      m.dispatch({
         type: 'ui/canvasPanned',
         delta: { x: 2, y: -1 },
         mousePosition: { x: 400, y: 300 },
@@ -258,7 +265,8 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
         ctrlKey: false,
       });
     }
-    assert.equal(s.selection, selBefore, '100 camera ticks must preserve selection reference identity');
+    assert.equal(m.getState().selection, selBefore, '100 camera ticks must preserve selection reference identity');
+    m.dispose();
   });
 
   it('Phase 2A: replays all shared JSON edit_session fixtures via WASM with exact transaction & rollback semantics', () => {

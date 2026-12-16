@@ -1,13 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import type { BookDocument } from '@dotwork/particle-host/protocol';
-import { initialState, type DotworkState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
 import { projectBook, listBookEntities } from '../src/domains/stage/projectBook.ts';
-import { translateBackendPatch } from '../src/domains/designer/engine.ts';
-import { pipelineEngine, type PipelineEngineDeps } from '../src/domains/pipeline/engine.ts';
+import { translateBackendPatch } from '../src/domains/designer/patchTranslator.ts';
 
 function makeHybridBook(): BookDocument {
   return {
@@ -86,11 +82,10 @@ describe('Dotwork pipeline stage, backplates projection & Playbook', () => {
       return { ok: false, json: async () => ({ ok: false }) } as Response;
     }) as typeof fetch;
 
-    const machine = createMachine<DotworkState, DotworkEvent, PipelineEngineDeps>({
-      reducer: rootReducer,
-      engines: [pipelineEngine],
-      initialState,
-      deps: { fetchPipeline: fakeFetch },
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      fetchPipeline: fakeFetch,
+      enabled: true,
     });
 
     machine.dispatch({

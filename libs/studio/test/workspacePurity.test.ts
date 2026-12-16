@@ -1,10 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMachine } from '../src/app/machineTypes.ts';
-import { initialState, type DotworkState } from '../src/app/state.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
-import { workspaceEngine, type WorkspaceEngineDeps } from '../src/domains/workspace/engine.ts';
 import { DEFAULT_WORKSPACE_AI_STANDARDS } from '../src/domains/workspace/state.ts';
 import { createStudioCommandRegistry, isWhenContextActive } from '../src/commands/registry.ts';
 
@@ -61,14 +58,9 @@ function withFakeDocument(initialAttr: string | null, fn: (getAttr: () => string
 
 describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering)', () => {
   it('models QuickFind in domains/modals, routes Mod+K / Mod+/ / Mod+, via CommandRegistry, and unwinds 1 layer per Escape', () => {
-    const m = createMachine<DotworkState, DotworkEvent, Record<string, never>>({
-      reducer: rootReducer,
-      engines: [],
-      initialState: {
-        ...initialState,
-        workspace: { ...initialState.workspace, screen: 'workspace' },
-      },
-      deps: {},
+    const m = createStudioRuntime({
+      autoStartHostEffects: false,
+      seed: { projects: [], openProjectId: 'test-proj' },
     });
 
     const reg = createStudioCommandRegistry();
@@ -142,14 +134,10 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
 
   it('single-writer workspaceEngine hydrates & composes theme, density, and self-host HMR variants cleanly', () => {
     withFakeDocument('light compact host-ext', (getAttr) => {
-      const m = createMachine<DotworkState, DotworkEvent, WorkspaceEngineDeps>({
-        reducer: rootReducer,
-        engines: [workspaceEngine],
-        initialState,
-        deps: {
-          enableSelfHostHmr: true,
-          standardsEndpoint: null,
-        },
+      const m = createStudioRuntime({
+        enableSelfHostHmr: true,
+        standardsEndpoint: null,
+        storeEnabled: false,
       });
 
       // Hydrated initial DOM appearance via workspace/appearanceHydrated while keeping host-ext.
@@ -188,14 +176,10 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
       },
     };
     try {
-      const m = createMachine<DotworkState, DotworkEvent, WorkspaceEngineDeps>({
-        reducer: rootReducer,
-        engines: [workspaceEngine],
-        initialState,
-        deps: {
-          enableSelfHostHmr: false,
-          standardsEndpoint: null,
-        },
+      const m = createStudioRuntime({
+        enableSelfHostHmr: false,
+        standardsEndpoint: null,
+        storeEnabled: false,
       });
       const baselineWrites = writeCount;
       for (let i = 0; i < 20; i += 1) {
@@ -242,16 +226,12 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
       } as unknown as Response);
     }) as typeof globalThis.fetch;
 
-    const m = createMachine<DotworkState, DotworkEvent, WorkspaceEngineDeps>({
-      reducer: rootReducer,
-      engines: [workspaceEngine],
-      initialState,
-      deps: {
-        standardsEndpoint: 'http://127.0.0.1:4190/api/dotwork/standards',
-        fetchImpl: fakeFetch,
-        writeClipboardText: (text) => {
-          copied.push(text);
-        },
+    const m = createStudioRuntime({
+      standardsEndpoint: 'http://127.0.0.1:4190/api/dotwork/standards',
+      fetchImpl: fakeFetch,
+      storeEnabled: false,
+      writeClipboardText: (text) => {
+        copied.push(text);
       },
     });
 
@@ -295,32 +275,27 @@ describe('Stage P1 — Designer purity (modals, workspaceEngine, Escape ordering
 
   it('Stage P2: shortcuts modal, focus nonces, and preview Mod+Arrow stepping live purely in Studio machine & CommandRegistry', () => {
     const reg = createStudioCommandRegistry();
-    const m = createMachine<DotworkState, DotworkEvent>({
-      reducer: rootReducer,
-      engines: [],
-      initialState: {
-        ...initialState,
-        workspace: { ...initialState.workspace, screen: 'workspace' },
-        stage: {
-          ...initialState.stage,
-          sceneIndex: 0,
-          playtest: {
-            scenes: [],
-            activeSceneIndex: 0,
-            cues: [],
-            drivers: [],
-            calm: false,
-            supportsCutout: false,
-            supportsExportBundle: false,
-            candidates: [],
-            previewCandidateId: null,
-            variants: [
-              { id: 'v0', label: 'Intro', active: true, lifecycle: 'builtIn' },
-              { id: 'v1', label: 'Harbor', active: false, lifecycle: 'builtIn' },
-              { id: 'v2', label: 'Storm', active: false, lifecycle: 'builtIn' },
-            ],
-          },
-        },
+    const m = createStudioRuntime({
+      autoStartHostEffects: false,
+      seed: { projects: [], openProjectId: 'test-proj' },
+    });
+    m.dispatch({
+      type: 'stage/playtestSynced',
+      playtest: {
+        scenes: [],
+        activeSceneIndex: 0,
+        cues: [],
+        drivers: [],
+        calm: false,
+        supportsCutout: false,
+        supportsExportBundle: false,
+        candidates: [],
+        previewCandidateId: null,
+        variants: [
+          { id: 'v0', label: 'Intro', active: true, lifecycle: 'builtIn' },
+          { id: 'v1', label: 'Harbor', active: false, lifecycle: 'builtIn' },
+          { id: 'v2', label: 'Storm', active: false, lifecycle: 'builtIn' },
+        ],
       },
     });
 

@@ -137,96 +137,74 @@ test('LiveCssOverlayController replaces per-file sheets, disables Vite style, ha
   ctrl.dispose();
 });
 
-test('roomEngine always persists main Chat messages to Room threadId "main" (solo, agent, or human peer)', async () => {
-  const { roomEngine } = await import('../src/domains/notes/roomEngine.ts');
-  const { initialState } = await import('../src/app/state.ts');
+test('StudioMachineGroup notes context always persists main Chat messages to Room threadId "main" (solo, agent, or human peer)', async () => {
+  const { createStudioRuntime } = await import('../src/studio/studioRuntime.ts');
 
   const posted: Array<{ threadId: string; text: string; messageId: string }> = [];
-  let collaborators: Array<{ id: string; kind: 'human' | 'agent'; name: string }> = [];
-
-  const makeState = () => ({
-    ...initialState,
-    session: {
-      ...initialState.session,
-      collaborators: collaborators as typeof initialState.session.collaborators,
+  const m = createStudioRuntime({
+    autoStartHostEffects: false,
+    onRoomPostMessage: async (req) => {
+      posted.push(req);
     },
   });
 
-  const engine = roomEngine(
-    {
-      dispatch() {},
-      getState: makeState,
-    },
-    {
-      onRoomPostMessage: async (req) => {
-        posted.push(req);
-      },
-    },
-  );
-
   // Unified Room Persistence: even solo messages persist to Room `main` so late-connecting MCP agents see full history.
-  const s0 = makeState();
-  engine.handleEvent?.(
-    {
-      type: 'ui/messageSubmitted',
-      id: '1',
-      at: '2026-12-06T00:00:00Z',
-      projectId: 'p1',
-      text: 'Hello built-in LLM',
-      entityId: null,
-      pinId: null,
-    } as never,
-    s0,
-    s0,
-  );
+  m.dispatch({
+    type: 'ui/messageSubmitted',
+    projectId: 'p1',
+    text: 'Hello built-in LLM',
+    isRule: false,
+    entityId: null,
+    pinId: null,
+    attachments: [],
+  });
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(posted.length, 1);
   assert.equal(posted[0]!.threadId, 'main');
   assert.equal(posted[0]!.text, 'Hello built-in LLM');
 
   // With a live external MCP agent connected, plain main Chat routes straight to threadId "main"
-  collaborators = [{ id: 'mcp:antigravity', kind: 'agent', name: 'Antigravity' }];
-  const s1 = makeState();
-  engine.handleEvent?.(
-    {
-      type: 'ui/messageSubmitted',
-      id: '2',
-      at: '2026-12-06T00:00:01Z',
-      projectId: 'p1',
-      text: 'Make the inspector tighter',
-      entityId: null,
-      pinId: null,
-    } as never,
-    s1,
-    s1,
-  );
+  m.dispatch({
+    type: 'session/collaboratorsUpdated',
+    collaborators: [{ id: 'mcp:antigravity', kind: 'agent', name: 'Antigravity' }],
+  });
+  m.dispatch({
+    type: 'ui/messageSubmitted',
+    projectId: 'p1',
+    text: 'Make the inspector tighter',
+    isRule: false,
+    entityId: null,
+    pinId: null,
+    attachments: [],
+  });
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(posted.length, 2);
   assert.equal(posted[1]!.threadId, 'main');
   assert.equal(posted[1]!.text, 'Make the inspector tighter');
 
   // Participant-neutral: a live human peer ALSO routes main Chat straight to threadId "main"
-  collaborators = [{ id: 'sess-human-2', kind: 'human', name: 'Alice' }];
-  const s2 = makeState();
-  engine.handleEvent?.(
-    {
-      type: 'ui/messageSubmitted',
-      id: '3',
-      at: '2026-12-06T00:00:02Z',
-      projectId: 'p1',
-      text: 'Hey Alice, check the card spacing',
-      entityId: null,
-      pinId: null,
-    } as never,
-    s2,
-    s2,
-  );
+  m.dispatch({
+    type: 'session/collaboratorsUpdated',
+    collaborators: [{ id: 'sess-human-2', kind: 'human', name: 'Alice' }],
+  });
+  m.dispatch({
+    type: 'ui/messageSubmitted',
+    projectId: 'p1',
+    text: 'Hey Alice, check the card spacing',
+    isRule: false,
+    entityId: null,
+    pinId: null,
+    attachments: [],
+  });
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(posted.length, 3);
   assert.equal(posted[2]!.threadId, 'main');
   assert.equal(posted[2]!.text, 'Hey Alice, check the card spacing');
+  m.dispose();
 });
 
 test('canvas/targetFocused resolves direct artboards AND imported componentUsages and glides camera + selection', async () => {
-  const { rootReducer } = await import('../src/app/reducer.ts');
-  const { initialState } = await import('../src/app/state.ts');
+  const { createStudioRuntime } = await import('../src/studio/studioRuntime.ts');
   const { parsePcSourceAttr } = await import('../src/session/pcSelfHostHmr.ts');
 
   assert.deepEqual(parsePcSourceAttr('chat-room.pc:DiagnosticsBadge:abc-0'), {
@@ -236,10 +214,9 @@ test('canvas/targetFocused resolves direct artboards AND imported componentUsage
   });
   assert.equal(parsePcSourceAttr('../etc/passwd:Evil:0'), null);
 
-  const base = {
-    ...initialState,
-    workspace: {
-      ...initialState.workspace,
+  const m = createStudioRuntime({
+    autoStartHostEffects: false,
+    seed: {
       openProjectId: 'studio-ui',
       projects: [
         {
@@ -250,41 +227,44 @@ test('canvas/targetFocused resolves direct artboards AND imported componentUsage
         } as never,
       ],
     },
-    canvas: {
-      ...initialState.canvas,
-      size: { width: 1200, height: 800 },
+  });
+  m.dispatch({ type: 'ui/canvasResized', size: { width: 1200, height: 800 } });
+  m.dispatch({
+    type: 'stage/rectsCaptured',
+    rects: {
+      'frame:0': { x: 32, y: 32, width: 276, height: 396 },
+      'frame:2': { x: 680, y: 32, width: 580, height: 220 },
     },
-    stage: {
-      ...initialState.stage,
-      rects: {
-        'frame:0': { x: 32, y: 32, width: 276, height: 396 },
-        'frame:2': { x: 680, y: 32, width: 580, height: 220 },
-      },
-      pcInterface: {
-        entry: 'studio-showcase.pc',
-        target: 'html',
-        components: [
-          { name: 'LeftSidebarCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
-          { name: 'RightPanelCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
-          { name: 'StageChromeCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+  });
+  m.dispatch({
+    type: 'stage/pcInterfaceSynced',
+    pcInterface: {
+      entry: 'studio-showcase.pc',
+      target: 'html',
+      components: [
+        { name: 'LeftSidebarCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+        { name: 'RightPanelCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+        { name: 'StageChromeCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+      ],
+      componentUsages: {
+        DiagnosticsBadge: [
+          { file: 'studio-showcase.pc', inComponent: 'StageChromeCanvas', elementId: 'diag-1', line: 10 },
         ],
-        componentUsages: {
-          DiagnosticsBadge: [
-            { file: 'studio-showcase.pc', inComponent: 'StageChromeCanvas', elementId: 'diag-1', line: 10 },
-          ],
-        },
       },
+      tokens: [],
+      docVariants: [],
     },
-  };
+  });
+  m.dispatch({ type: 'canvas/transformSet', transform: { x: 0, y: 0, z: 1 } });
+  const beforeTransform = m.getState().canvas.transform;
 
   // Focusing imported component "DiagnosticsBadge" resolves its host artboard StageChromeCanvas (frame:2)
-  const next = rootReducer(base, {
+  m.dispatch({
     type: 'canvas/targetFocused',
-    id: 'ev-1',
-    at: '2026-12-06T00:00:00Z',
     targetId: 'DiagnosticsBadge',
     select: true,
   });
-  assert.equal(next.selection.entityId, 'frame:2');
-  assert.notDeepEqual(next.canvas.transform, base.canvas.transform, 'camera must glide to frame:2');
+  assert.equal(m.getState().selection.entityId, 'frame:2');
+  assert.notDeepEqual(m.getState().canvas.transform, beforeTransform, 'camera must glide to frame:2');
+  m.dispose();
 });

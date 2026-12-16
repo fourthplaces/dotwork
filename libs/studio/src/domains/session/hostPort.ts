@@ -1,10 +1,8 @@
-// Channel domain engine — thin `.machine` bridge backed 100% by `session.machine`
-// (`workspaceChannel` resource + ephemeral keyed `pendingArtboard` 380ms settle machine +
-// `syncFollowTarget` effect). Zero manual `settleTimers` map or timer leaks on dispose.
+// Unified Session & WorkspaceChannel host port adapter for `session.machine` (`reaches: [sessionHost]`).
+// Owns LiveView subscriptions (staging, keyed pcTree), `/pc/files` listing, presence sync,
+// and Two-Lane WorkspaceChannel WebSocket in ONE port for the ONE `session` context.
 
-import type { EngineCreator } from '../../app/machineTypes.ts';
 import type { DotworkState } from '../../app/state.ts';
-import type { DotworkEvent } from '../../app/events.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
 import {
   applyVolatileFrameToPresence,
@@ -12,18 +10,25 @@ import {
   WorkspaceChannelClient,
   type WorkspaceChannelClientOptions,
 } from '../../session/channelClient.ts';
-import type { DoodleStroke, ParticipantPresence, RoomMessage } from '../../session/types.ts';
-import { studioSessionKernel } from '../../machines/kernels.ts';
-import { createSessionContext } from '../../machines/contexts/session.gen.ts';
-import { sessionIo, type SessionHostPort } from '../../machines/contexts/session.io.ts';
-import { sessionPure } from '../../machines/contexts/session.pure.ts';
+import { watchLiveView } from '../../session/liveViews.ts';
+import type {
+  DoodleStroke,
+  ParticipantPresence,
+  RoomMessage,
+  StudioFocus,
+} from '../../session/types.ts';
+import type { SessionHostPort } from '../../machines/contexts/session.io.ts';
 
-export type ChannelEngineDeps = {
+export type SessionHostOptions = {
   sessionClient?: DotworkSessionClient | null;
+  getFallbackPcPath?: () => string | null;
+  buildFocusContext?: (state: DotworkState, opts?: { includeLiveUi?: boolean }) => StudioFocus;
+  capturePresencePng?: (state: DotworkState) => Promise<string | null> | string | null;
+  registerPresenceSync?: (fn: ((forcePreview?: boolean) => void) | null) => void;
+  onFollowSwitchPcPage?: (path: string, targetNodeId?: string) => void;
   channelName?: string;
   windowId?: string | null;
   windowBound?: boolean;
-  /** Optional factory override for headless unit testing without a live WebSocket. */
   createChannelClient?: (opts: WorkspaceChannelClientOptions) => WorkspaceChannelClient;
   onChannelClientChanged?: (client: WorkspaceChannelClient | null) => void;
   onPresenceChange?: (participants: ParticipantPresence[]) => void;
@@ -31,24 +36,18 @@ export type ChannelEngineDeps = {
   onSnapshotRefreshRequested?: () => void;
 };
 
-export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEngineDeps> = (
-  { dispatch },
-  deps,
-) => {
-  const sessionClient = deps.sessionClient ?? null;
-  if (!sessionClient) {
-    return { handleEvent() {}, dispose() {} };
-  }
-
-  const channelUrl = sessionClient.workspaceChannelUrl();
-  const workspaceId = sessionClient.workspaceId();
-  if (!channelUrl || !workspaceId) {
-    return { handleEvent() {}, dispose() {} };
-  }
+export function createSessionHostPort(
+  getState: () => DotworkState,
+  opts: SessionHostOptions,
+): { port: SessionHostPort; hasClient: boolean; hasChannel: boolean } {
+  const client = opts.sessionClient ?? null;
+  const channelUrl = client?.workspaceChannelUrl?.() ?? null;
+  const workspaceId = client?.workspaceId?.() ?? null;
+  const hasChannel = Boolean(client && channelUrl && workspaceId);
 
   let channel: WorkspaceChannelClient | null = null;
   let lastSentFollowTarget: string | null = null;
-  const selfWindowId = deps.windowId?.trim() || null;
+  const selfWindowId = opts.windowId?.trim() || null;
 
   const isSelfParticipant = (p: ParticipantPresence): boolean => {
     const selfId = channel?.currentSessionId ?? null;
@@ -58,18 +57,64 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
     return false;
   };
 
-  const sessionHost: SessionHostPort = {
-    subscribeStaging() {
-      return () => {};
+  const makeTopicSignalStream = (topics: readonly ('pc' | 'staging' | 'room')[]) =>
+    client && typeof client.onLiveSignal === 'function'
+      ? (notify: () => void) => client.onLiveSignal(notify, topics)
+      : undefined;
+
+  const port: SessionHostPort = {
+    subscribeStaging(onStaging) {
+      if (!client || typeof client.stagingLiveView !== 'function') return () => {};
+      return watchLiveView(client.stagingLiveView(), {}, {
+        signalStream: makeTopicSignalStream(['staging']),
+        onSnapshot: (snap) => {
+          const val = snap.value;
+          onStaging({
+            proposals: Array.isArray(val?.proposals) ? val.proposals : [],
+            previewingId: val?.previewingId ?? null,
+          });
+        },
+      });
     },
-    subscribePcTree() {
-      return () => {};
+    subscribePcTree(entryKey, onTree) {
+      if (!client || typeof client.pcTreeLiveView !== 'function') return () => {};
+      const entry = entryKey === '__default__' ? undefined : entryKey;
+      return watchLiveView(
+        client.pcTreeLiveView(),
+        entry ? { entry } : {},
+        {
+          signalStream: makeTopicSignalStream(['pc']),
+          onSnapshot: (snap) => {
+            onTree(snap.value ?? null);
+          },
+        },
+      );
     },
     async refreshPcPages() {
-      return null;
+      if (!client || typeof client.listPcFiles !== 'function') return null;
+      const listing = await client.listPcFiles({ includeFiles: false });
+      if (!listing) return null;
+      return {
+        entries: listing.entries,
+        index: listing.index ?? null,
+      };
     },
-    async syncPresence() {
-      return { didPreview: false };
+    async syncPresence(forcePreview, lastPreviewAtMs, signal) {
+      if (!client || typeof client.syncContext !== 'function' || !opts.buildFocusContext) {
+        return { didPreview: false };
+      }
+      const st = getState();
+      const focus = opts.buildFocusContext(st, { includeLiveUi: forcePreview });
+      const now = Date.now();
+      const wantPreview = forcePreview && now - lastPreviewAtMs > 250;
+      if (!wantPreview || !opts.capturePresencePng) {
+        await client.syncContext(focus, null);
+        return { didPreview: false };
+      }
+      const png = await Promise.resolve(opts.capturePresencePng(st));
+      if (signal.aborted) return { didPreview: false };
+      await client.syncContext(focus, png ?? null);
+      return { didPreview: Boolean(png) };
     },
     async syncFollowTarget(target) {
       if (target === lastSentFollowTarget) return;
@@ -78,8 +123,11 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
         await channel.follow(target);
       }
     },
-    switchFollowPcPage() {},
+    switchFollowPcPage(path, targetNodeId) {
+      opts.onFollowSwitchPcPage?.(path, targetNodeId);
+    },
     connectWorkspaceChannel(emit) {
+      if (!client || !channelUrl || !workspaceId) return () => {};
       const peerMap = new Map<string, ParticipantPresence>();
       const latestVolatileBySid = new Map<
         string,
@@ -102,6 +150,7 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
           (p) => !isSelfParticipant(p) && !(p.kind === 'agent' && p.activity?.status === 'idle'),
         );
         emit.collaboratorsUpdated(peers);
+        opts.onPresenceChange?.(peers);
       };
 
       const scheduleVolatilePeerSync = () => {
@@ -143,13 +192,13 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
         emitPeers();
       };
 
-      const factory = deps.createChannelClient ?? ((opts) => new WorkspaceChannelClient(opts));
-      const client = factory({
+      const factory = opts.createChannelClient ?? ((cOpts) => new WorkspaceChannelClient(cOpts));
+      const chClient = factory({
         url: channelUrl,
         workspaceId,
-        name: deps.channelName ?? 'Designer',
-        windowId: deps.windowId ?? null,
-        windowBound: Boolean(deps.windowBound),
+        name: opts.channelName ?? 'Designer',
+        windowId: opts.windowId ?? null,
+        windowBound: Boolean(opts.windowBound),
         topics: ['docs', 'threads', 'presence', 'staging'],
         onWelcome: (welcome) => {
           if (Array.isArray(welcome.roster)) {
@@ -158,8 +207,8 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
           if (Array.isArray(welcome.doodleStrokes)) {
             emit.doodleStrokesReplaced(welcome.doodleStrokes);
           }
-          if (lastSentFollowTarget && client.currentSessionId) {
-            void client.follow(lastSentFollowTarget).catch((err) => {
+          if (lastSentFollowTarget && chClient.currentSessionId) {
+            void chClient.follow(lastSentFollowTarget).catch((err) => {
               console.debug('[dotwork:channel] presence.follow skipped:', err);
             });
           }
@@ -307,7 +356,7 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
           if (
             !frame ||
             !sid ||
-            sid === client.currentSessionId ||
+            sid === chClient.currentSessionId ||
             sid === 'human:local' ||
             sid === 'human:designer'
           ) {
@@ -321,94 +370,21 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
         },
       });
 
-      channel = client;
-      deps.onChannelClientChanged?.(client);
-      const unbindChannel = sessionClient.bindChannel(client);
-      client.connect();
+      channel = chClient;
+      opts.onChannelClientChanged?.(chClient);
+      const unbindChannel = client.bindChannel(chClient);
+      chClient.connect();
 
       return () => {
         closed = true;
         cancelVolatileSync();
         unbindChannel();
-        client.dispose();
-        if (channel === client) channel = null;
-        deps.onChannelClientChanged?.(null);
+        chClient.dispose();
+        if (channel === chClient) channel = null;
+        opts.onChannelClientChanged?.(null);
       };
     },
   };
 
-  const ctx = createSessionContext({
-    pure: sessionPure,
-    kernels: { sessionKernel: studioSessionKernel },
-    io: sessionIo,
-    ports: { sessionHost },
-    onEvent(ev) {
-      if (ev.type === 'workspaceChannel.collaboratorsUpdated') {
-        const peers = [...ev.collaborators];
-        dispatch({ type: 'session/collaboratorsUpdated', collaborators: peers });
-        deps.onPresenceChange?.(peers);
-      } else if (ev.type === 'workspaceChannel.doodleStrokesReplaced') {
-        dispatch({ type: 'session/doodleStrokesReplaced', strokes: [...ev.strokes] });
-      } else if (ev.type === 'workspaceChannel.doodleStrokeUpserted') {
-        dispatch({ type: 'session/doodleStrokeUpserted', stroke: ev.stroke });
-      } else if (ev.type === 'workspaceChannel.doodleStrokeErased') {
-        dispatch({ type: 'session/doodleStrokeErased', strokeId: ev.strokeId });
-      } else if (ev.type === 'workspaceChannel.doodleCleared') {
-        dispatch({ type: 'session/doodleCleared', docPath: ev.docPath });
-      } else if (ev.type === 'workspaceChannel.pendingArtboardUpserted') {
-        ctx.in.pendingArtboardUpserted({ id: ev.artboard.id, artboard: ev.artboard });
-        dispatch({ type: 'session/pendingArtboardUpserted', artboard: ev.artboard });
-      } else if (ev.type === 'workspaceChannel.pendingArtboardSettled') {
-        ctx.in.pendingArtboardSettled({ id: ev.id });
-        dispatch({ type: 'session/pendingArtboardSettled', id: ev.id });
-      } else if (ev.type === 'after:380ms') {
-        dispatch({ type: 'session/pendingArtboardRemoved', id: ev.id });
-      } else if (ev.type === 'workspaceChannel.synthesisProgressReceived') {
-        dispatch({ type: 'session/synthesisProgressReceived', progress: ev.progress });
-      } else if (ev.type === 'workspaceChannel.readCursorsUpdated') {
-        dispatch({
-          type: 'session/readCursorsUpdated',
-          threadId: ev.threadId,
-          cursors: { ...ev.cursors },
-        });
-      } else if (ev.type === 'workspaceChannel.workspaceCommitted') {
-        dispatch({ type: 'session/workspaceCommitted' });
-      } else if (ev.type === 'workspaceChannel.roomEntryUpdated') {
-        deps.onRoomEntryUpdated?.(ev.message);
-      } else if (ev.type === 'workspaceChannel.resyncRequired') {
-        deps.onSnapshotRefreshRequested?.();
-      }
-    },
-  });
-
-  ctx.in.started({
-    hasClient: false,
-    hasChannel: true,
-    initialPcPath: null,
-    enableInitialPresence: false,
-  });
-
-  return {
-    handleEvent(event, state) {
-      if (event.type === 'session/pendingArtboardSettled') {
-        ctx.in.pendingArtboardSettled({ id: event.id });
-      } else if (event.type === 'session/pcTreeUpdated') {
-        for (const item of state.session.pendingArtboards) {
-          if (item.phase === 'settling') {
-            ctx.in.pendingArtboardSettled({ id: item.id });
-          }
-        }
-      } else if (event.type === 'session/pendingArtboardRemoved') {
-        ctx.in.pendingArtboardRemoved({ id: event.id });
-      }
-      const fm = state.session.followMode;
-      const desired = fm.kind === 'peer' && !fm.paused ? fm.peerId : null;
-      if (desired !== ctx.getSnapshot().channelData.lastSentFollowTarget) {
-        ctx.in.followTargetUpdated({ peerId: desired });
-      }
-    },
-    dispose() {
-      ctx.dispose();
-    },
-  };
-};
+  return { port, hasClient: Boolean(client), hasChannel };
+}

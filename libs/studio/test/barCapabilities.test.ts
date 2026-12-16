@@ -5,8 +5,7 @@ import {
   resolveActiveBarCapabilities,
   translateTimelineEditToPcOp,
 } from '../src/domains/stage/barCapabilities.ts';
-import { rootReducer } from '../src/app/reducer.ts';
-import { initialState } from '../src/app/state.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 
 function makeCaps(overrides: Partial<EngineCapabilities>): EngineCapabilities {
   return {
@@ -148,38 +147,34 @@ test('resolveActiveBarCapabilities resolves Document -> Mounted Child -> Selecte
   assert.equal(lockedNode.lenses[0]?.label, 'Timeline');
 });
 
-test('stage & selection reducers unwind Esc strictly one layer: timelineItem -> activeDockLens -> selection', () => {
-  let seq = 0;
-  const stamp = <T extends object>(ev: T) => ({ ...ev, id: `e${++seq}`, at: '2026-12-08T00:00:00Z' });
-  let state = structuredClone(initialState);
-  state = rootReducer(state, stamp({ type: 'ui/entitySelected', entityId: 'rocket-body' }));
-  state = rootReducer(state, stamp({ type: 'ui/dockLensChanged', lens: 'animate' }));
-  state = rootReducer(
-    state,
-    stamp({
-      type: 'ui/timelineItemSelected',
-      item: { kind: 'keyframe', scopeId: 'custom/lottie', nodeId: 'rocket-body', id: 'kf-1' },
-    }),
-  );
+test('StudioMachineGroup unwinds Esc strictly one layer: timelineItem -> activeDockLens -> selection', () => {
+  const m = createStudioRuntime({ autoStartHostEffects: false });
+  m.dispatch({ type: 'ui/entitySelected', entityId: 'rocket-body' });
+  m.dispatch({ type: 'ui/dockLensChanged', lens: 'animate' });
+  m.dispatch({
+    type: 'ui/timelineItemSelected',
+    item: { kind: 'keyframe', scopeId: 'custom/lottie', nodeId: 'rocket-body', id: 'kf-1' },
+  });
 
-  assert.equal(state.selection.entityId, 'rocket-body');
-  assert.equal(state.stage.activeDockLens, 'animate');
-  assert.equal(state.stage.selectedTimelineItem?.id, 'kf-1');
+  assert.equal(m.getState().selection.entityId, 'rocket-body');
+  assert.equal(m.getState().stage.activeDockLens, 'animate');
+  assert.equal(m.getState().stage.selectedTimelineItem?.id, 'kf-1');
 
   // Esc #1: clears selectedTimelineItem only
-  state = rootReducer(state, stamp({ type: 'ui/escapePressed' }));
-  assert.equal(state.stage.selectedTimelineItem, null);
-  assert.equal(state.stage.activeDockLens, 'animate');
-  assert.equal(state.selection.entityId, 'rocket-body');
+  m.dispatch({ type: 'ui/escapePressed' });
+  assert.equal(m.getState().stage.selectedTimelineItem, null);
+  assert.equal(m.getState().stage.activeDockLens, 'animate');
+  assert.equal(m.getState().selection.entityId, 'rocket-body');
 
   // Esc #2: collapses activeDockLens to null (resting pill) without clearing canvas selection
-  state = rootReducer(state, stamp({ type: 'ui/escapePressed' }));
-  assert.equal(state.stage.activeDockLens, null);
-  assert.equal(state.selection.entityId, 'rocket-body');
+  m.dispatch({ type: 'ui/escapePressed' });
+  assert.equal(m.getState().stage.activeDockLens, null);
+  assert.equal(m.getState().selection.entityId, 'rocket-body');
 
   // Esc #3: clears canvas selection
-  state = rootReducer(state, stamp({ type: 'ui/escapePressed' }));
-  assert.equal(state.selection.entityId, null);
+  m.dispatch({ type: 'ui/escapePressed' });
+  assert.equal(m.getState().selection.entityId, null);
+  m.dispose();
 });
 
 test('translateTimelineEditToPcOp maps blend edits to algebraic PcMutationOps and ignores non-blend scopes', () => {

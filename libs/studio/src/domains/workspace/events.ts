@@ -25,18 +25,7 @@ export type WorkspaceEvent =
   | { type: 'ui/previewViewportChanged'; viewport: PreviewViewport }
   | { type: 'ui/studioThemeSelected'; theme: StudioTheme }
   | { type: 'ui/studioDensitySelected'; density: StudioDensity }
-  | { type: 'workspace/appearanceHydrated'; theme: StudioTheme; density: StudioDensity }
   | { type: 'ui/aiStandardsChanged'; standards: WorkspaceAiStandardsConfig }
-  | {
-      type: 'workspace/aiStandardsLoaded';
-      standards: WorkspaceAiStandardsConfig;
-      tomlSnippet?: string | null;
-      syncedToDisk?: boolean;
-    }
-  | { type: 'workspace/aiStandardsLoadFailed' }
-  | { type: 'workspace/aiStandardsSaveStarted' }
-  | { type: 'workspace/aiStandardsSaved'; tomlSnippet?: string | null; syncedToDisk?: boolean }
-  | { type: 'workspace/aiStandardsSaveFailed' }
   | { type: 'ui/textCopied'; text: string }
   | { type: 'ui/focusDirectPromptRequested' }
   | { type: 'ui/newProjectSubmitted'; title: string; imageDataUrl?: string | null };

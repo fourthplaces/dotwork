@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type { StageHost } from '@dotwork/stage-protocol';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
-import { initialState, type DotworkState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
-import { stageEngine, type StageEngineDeps } from '../src/domains/stage/engine.ts';
+import type { StageHostBridgeOptions } from '../src/domains/stage/stageHostBridge.ts';
 import {
   applyHoldTransformPreviews,
   backplateChildIds,
@@ -129,7 +126,7 @@ describe('brushwork backplate transform mapping', () => {
 });
 
 describe('session-routed backplate size in the Studio machine', () => {
-  type Change = Parameters<NonNullable<StageEngineDeps['onHoldTransform']>>[0];
+  type Change = Parameters<NonNullable<StageHostBridgeOptions['onHoldTransform']>>[0];
 
   function setup(routed: boolean) {
     const sent: Array<Record<string, unknown>> = [];
@@ -150,11 +147,10 @@ describe('session-routed backplate size in the Studio machine', () => {
       },
     } as unknown as StageHost;
     const changes: Change[] = [];
-    const machine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
-      reducer: rootReducer,
-      engines: [stageEngine],
-      initialState,
-      deps: { getStageHost: () => host, onHoldTransform: (c) => changes.push(c) },
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => host,
+      onHoldTransform: (c) => changes.push(c),
     });
     machine.dispatch({
       type: 'ui/appOpened',

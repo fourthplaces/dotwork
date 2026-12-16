@@ -1,0 +1,37 @@
+// Pure helper mapping a StudioSessionSnapshot to a canonical `stage/sessionSynced` event.
+
+import type { DotworkEvent } from '../../app/events.ts';
+import type { StudioSessionSnapshot } from '../../session/types.ts';
+
+export function buildStageSessionSyncEvent(
+  snap: StudioSessionSnapshot,
+  endpoint: string,
+): Extract<DotworkEvent, { type: 'stage/sessionSynced' }> {
+  const rawHistory = snap.history ?? [];
+  const steps = rawHistory.slice(1).map((h) => ({
+    id: h.id,
+    label: h.label,
+    by: h.by === 'ai' ? ('ai' as const) : ('user' as const),
+  }));
+  const cursor = typeof snap.historyCursor === 'number' ? snap.historyCursor : steps.length;
+  const sources = (snap.sources ?? []).map((src) => {
+    const thumbPath =
+      src.derived?.find((d) => d.kind === 'cutout')?.path ??
+      src.derived?.find((d) => d.kind === 'thumbnail' || d.kind === 'keyframe')?.path ??
+      (src.mediaType.startsWith('image/') ? src.embeddedPath : null);
+    return {
+      id: src.id,
+      filename: src.filename,
+      thumbUrl:
+        endpoint && thumbPath ? `${endpoint}/source-files/${encodeURI(thumbPath)}` : null,
+    };
+  });
+  return {
+    type: 'stage/sessionSynced',
+    history: steps,
+    cursor,
+    canUndo: Boolean(snap.canUndo),
+    canRedo: Boolean(snap.canRedo),
+    sources,
+  };
+}

@@ -8,5 +8,4 @@ export type StoreEvent =
       customProjects: DotworkState['workspace']['projects'];
       renderBoardsByProject?: Record<string, PersistedBoardSnapshot>;
     }
-  | { type: 'store/callFailed'; callId: string; said: string }
   | { type: 'store/noticeShown'; kind: 'info' | 'error'; text: string };

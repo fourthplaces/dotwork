@@ -746,14 +746,34 @@ for (const f of all) {
     }
   }
 
-  // Wall 2: no direct immer or legacy @fourthplaces/machine imports in dotwork packages
-  // (all FE state machines live in Tinkertank `.machine` + zero-dependency Copy-on-Write; zero dual systems)
+  // Wall 2: zero dual state systems — ban immer, legacy @fourthplaces/machine, cow.ts / produceCow,
+  // legacy rootReducer, legacy createMachine(), and legacy domains/*/reducer.ts across libs/ and designers/
+  // (100% of FE state management lives in Tinkertank `.machine` contexts + pure Layer 1 kernels)
+  if (
+    f.rel === 'libs/studio/src/app/cow.ts' ||
+    f.rel === 'libs/studio/src/app/reducer.ts' ||
+    /^libs\/studio\/src\/domains\/[^/]+\/reducer\.ts$/.test(f.rel)
+  ) {
+    fail(2, f, 'legacy CoW/reducer file is retired (zero dual systems: use .machine contexts instead)');
+  }
   for (const imp of f.imports) {
     if (imp.spec === 'immer') {
       fail(2, f, 'imports immer directly');
     }
     if (imp.spec === '@fourthplaces/machine' || imp.spec.startsWith('@fourthplaces/machine/')) {
       fail(2, f, `imports legacy ${imp.spec} (zero dual systems: use .machine contexts instead)`);
+    }
+    if (/(?:^|\/)(?:app\/cow|app\/reducer)(?:\.ts)?$/.test(imp.spec)) {
+      fail(2, f, `imports retired legacy store module ${imp.spec} (zero dual systems)`);
+    }
+  }
+  for (const [label, re] of [
+    ['produceCow', /\bproduceCow\b/],
+    ['rootReducer', /\brootReducer\b/],
+    ['legacy createMachine()', /\bcreateMachine\s*(?:<[^>]*>)?\s*\(/],
+  ]) {
+    if (re.test(f.code)) {
+      fail(2, f, `uses retired ${label} (zero dual systems: use .machine contexts & StudioMachineGroup)`);
     }
   }
 
@@ -892,8 +912,10 @@ for (const f of all) {
     const isHooks = f.rel === prefix + 'app/hooks.ts';
     const isMain =
       f.rel === 'libs/studio/src/DotworkStudio.tsx' ||
+      f.rel === 'libs/studio/src/studio/createStudioMachine.ts' ||
+      f.rel === 'libs/studio/src/studio/studioRuntime.ts' ||
       f.rel === 'designers/dotwork-web/app/src/main.tsx';
-    const isEngine = /^(libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/[^/]+\/([a-zA-Z]*[Ee]ngine|loader)\.ts$/.test(f.rel);
+    const isEngine = /^(libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/[^/]+\/([a-zA-Z]*(hostPort|HostBridge|[Ee]ngine)|loader)\.ts$/.test(f.rel);
     const domainMatch = f.rel.match(/^(?:libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/([^/]+)\//);
     const domainName = domainMatch ? domainMatch[1] : null;
     const isPureDomainFile =
@@ -987,9 +1009,9 @@ for (const f of all) {
       }
     }
 
-    // Wall 10: engines own effects & truth of origin; createMachine only in composition roots / hooks
-    if (!isMain && !isHooks && /\bcreateMachine\(/.test(f.code)) {
-      fail(10, f, 'calls createMachine() outside composition roots (DotworkStudio.tsx / main.tsx / app/hooks.ts)');
+    // Wall 10: host adapters own effects & truth of origin; createStudioRuntime only in composition roots
+    if (!isMain && /\bcreateStudioRuntime\s*\(/.test(f.code)) {
+      fail(10, f, 'calls createStudioRuntime() outside composition roots (createStudioMachine.ts / DotworkStudio.tsx / main.tsx)');
     }
     if (isEngine) {
       if (domainName !== 'window' && /dispatch\(\s*\{\s*type:\s*['"]ui\//.test(f.code)) {
@@ -1014,16 +1036,22 @@ for (const f of all) {
 }
 
 // Wall 11 (Unplug loop.md Rule 3): every event declared in domains/*/events.ts has a dispatcher AND a reader
-const dotworkSrc = all.filter(
-  (f) => (f.pkgRoot === 'libs/studio' || f.pkgRoot === 'designers/dotwork-web/app') && isSrc(f),
+const dotworkAll = all.filter(
+  (f) => f.pkgRoot === 'libs/studio' || f.pkgRoot === 'designers/dotwork-web/app',
 );
+const dotworkSrc = dotworkAll.filter((f) => isSrc(f));
 const eventFiles = dotworkSrc.filter((f) => /domains\/[^/]+\/events\.ts$/.test(f.rel));
-const dispatchSources = dotworkSrc.filter(
+const dispatchSources = dotworkAll.filter(
   (f) =>
     !/domains\/[^/]+\/(events|reducer)\.ts$/.test(f.rel) &&
     !f.rel.endsWith('/src/app/events.ts'),
 );
-const eventReaders = dotworkSrc.filter((f) => /domains\/[^/]+\/(reducer|[a-zA-Z]*[Ee]ngine)\.ts$/.test(f.rel));
+const eventReaders = dotworkSrc.filter(
+  (f) =>
+    f.rel === 'libs/studio/src/studio/studioRuntime.ts' ||
+    f.rel === 'libs/studio/src/domains/stage/stageHostBridge.ts' ||
+    /domains\/[^/]+\/(reducer|[a-zA-Z]*[Ee]ngine)\.ts$/.test(f.rel),
+);
 
 for (const ef of eventFiles) {
   const types = [...new Set([...ef.code.matchAll(/\btype:\s*'([a-z]+\/[A-Za-z]+)'/g)].map((m) => m[1]))];
@@ -1035,8 +1063,8 @@ for (const ef of eventFiles) {
     const read = eventReaders.some((f) =>
       new RegExp(`(case|===|==)\\s*${quoted.replace('/', '\\/')}`).test(f.code),
     );
-    if (!dispatched) fail(11, ef, `event ${t} is declared but never dispatched anywhere in src/`);
-    if (!read) fail(11, ef, `event ${t} is declared but never read by any reducer or engine`);
+    if (!dispatched) fail(11, ef, `event ${t} is declared but never dispatched anywhere in studio`);
+    if (!read) fail(11, ef, `event ${t} is declared but never read by StudioRuntime or stageHostBridge`);
   }
 }
 

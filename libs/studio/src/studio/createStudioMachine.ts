@@ -1,5 +1,4 @@
 import type { MutableRefObject } from 'react';
-import { createMachine, type Stamped } from '../app/machineTypes.ts';
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type {
   InspectorControlValue,
@@ -7,10 +6,8 @@ import type {
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
-import { initialState, type DotworkState } from '../app/state.ts';
 import type { DotworkEvent } from '../app/events.ts';
 import { findStyleSchemaForControl } from '../app/inspector.ts';
-import { rootReducer } from '../app/reducer.ts';
 import { transitionEditSessionCore, type EditSessionState } from '../app/designerCore.ts';
 import { selectActiveVariantCombo } from '../app/selectors.ts';
 import type { StudioProject } from '../app/projectFactories.ts';
@@ -44,24 +41,11 @@ import type {
   StudioTrigger,
 } from '../session/types.ts';
 import { FALLBACK_BOOK } from '../domains/catalog/loader.ts';
-import { catalogEngine } from '../domains/catalog/engine.ts';
-import { stageEngine } from '../domains/stage/engine.ts';
-import { stageSessionSyncEngine } from '../domains/stage/pcSyncEngine.ts';
-import { storeEngine } from '../domains/store/engine.ts';
-import { designerEngine } from '../domains/designer/engine.ts';
-import { logEngine } from '../domains/log/engine.ts';
-import { roomEngine } from '../domains/notes/roomEngine.ts';
-import { pipelineEngine } from '../domains/pipeline/engine.ts';
-import { sessionEngine } from '../domains/session/engine.ts';
-import { channelEngine } from '../domains/session/channelEngine.ts';
-import { workspaceEngine } from '../domains/workspace/engine.ts';
-import { hostBridgeEngine } from '../session/hostBridgeEngine.ts';
+import { createStudioRuntime, type StudioRuntime } from './studioRuntime.ts';
 import type { EditCommitController } from './editCommitController.ts';
-import type { EmbeddedEngineDeps, StudioSelectionContext } from './studioTypes.ts';
+import type { StudioSelectionContext } from './studioTypes.ts';
 
-export type StudioMachine = ReturnType<
-  typeof createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>
->;
+export type StudioMachine = StudioRuntime;
 
 export type { EditCommitController };
 
@@ -152,27 +136,6 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
   } = opts;
 
   refs.hostWaitersRef.current.clear();
-  const kept: Stamped<DotworkEvent>[] = [];
-
-  const seedState: DotworkState = {
-    ...initialState,
-    workspace: {
-      ...initialState.workspace,
-      screen: 'workspace',
-      openProjectId: project.id,
-      projects: [project],
-      leftPanelOpen: layout === 'full',
-      rightPanelOpen: layout !== 'canvas',
-    },
-    stage: {
-      ...initialState.stage,
-      renderBoardsByProject: initialSnapshot ? { [project.id]: initialSnapshot } : {},
-    },
-    session: {
-      ...initialState.session,
-      activePcPath: project.pcPath ?? null,
-    },
-  };
 
   const cancelActiveEditsForHistory = async () => {
     if (refs.editSessionRef.current.active) {
@@ -185,25 +148,18 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
     refs.hostRef.current?.authoring?.clearPreviewControl?.();
   };
 
-  const createdMachine = createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>({
-    reducer: rootReducer,
-    engines: [
-      catalogEngine,
-      stageEngine,
-      stageSessionSyncEngine,
-      storeEngine,
-      designerEngine,
-      pipelineEngine,
-      logEngine,
-      roomEngine,
-      sessionEngine,
-      channelEngine,
-      workspaceEngine,
-      hostBridgeEngine,
-    ],
-    initialState: seedState,
-    deps: {
-      sessionClient,
+  const createdMachine = createStudioRuntime({
+    seed: {
+      projects: [project],
+      openProjectId: project.id,
+      leftPanelOpen: layout === 'full',
+      rightPanelOpen: layout !== 'canvas',
+      initialBoardSnapshot: initialSnapshot
+        ? { projectId: project.id, snapshot: initialSnapshot }
+        : null,
+      initialPcPath: project.pcPath ?? null,
+    },
+    sessionClient,
       fetchImpl,
       standardsEndpoint: endpoint ? `${endpoint.replace(/\/+$/, '')}/standards` : undefined,
       windowId,
@@ -335,9 +291,9 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         return () => refs.hostWaitersRef.current.delete(cb);
       },
       getDpr: () => (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1),
-      log: { kept, limit: 500 },
       ids: () => crypto.randomUUID(),
-      // Disable legacy standalone store polling in embedded Studio mode
+      // Disable legacy standalone store & pipeline polling in embedded Studio mode
+      storeEnabled: false,
       enabled: false,
       // Inject session-backed CoreML / Qwen Vision cutout & capabilities
       checkCapabilities: async () => {
@@ -351,8 +307,8 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         const res = await sessionClient.runVision(dataUrl, 'cutout', 'source');
         return {
           ok: true,
-          maskDataUrl: res.maskDataUrl,
-          cutoutDataUrl: res.cutoutDataUrl,
+          maskDataUrl: res.maskDataUrl ?? undefined,
+          cutoutDataUrl: res.cutoutDataUrl ?? undefined,
           ms: performance.now() - t0,
         };
       },
@@ -870,7 +826,6 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         if (!sessionClient) return;
         await sessionClient.cancelShotgun(runId, workerId);
       },
-    },
   });
 
   return createdMachine;

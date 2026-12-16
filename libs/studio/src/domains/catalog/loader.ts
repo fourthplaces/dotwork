@@ -5,7 +5,7 @@
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import { STARTER_RENDER_PROJECTS } from '@dotwork/render-host';
 import type { DotworkState } from '../../app/state.ts';
-import type { BookLoader } from './engine.ts';
+import type { BookLoader } from './hostPort.ts';
 
 type ProjectSummary = DotworkState['workspace']['projects'][number];
 

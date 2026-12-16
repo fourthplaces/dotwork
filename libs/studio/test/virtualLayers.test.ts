@@ -2,9 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LayerNode, PlaytestStateSnapshot } from '@dotwork/stage-protocol';
 import { initialState } from '../src/app/state.ts';
-import { selectionReducer } from '../src/domains/selection/reducer.ts';
-import { stageReducer } from '../src/domains/stage/reducer.ts';
-import { sessionReducer } from '../src/domains/session/reducer.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { createStudioCommandRegistry } from '../src/commands/registry.ts';
 import { buildStagePlaytestPills, buildStudioFocus } from '../src/session/focusAndPatch.ts';
 import { mergeRuntimeVirtualLayers } from '../src/session/pcLayerTree.ts';
@@ -245,49 +243,58 @@ test('T45: nested virtual layers deduplicate IDs, exclusive compVariants toggle 
   assert.equal(merged[3]!.selected, true);
 
   // 2. Exclusive compVariant toggling swaps sibling states atomically
-  const st = structuredClone(initialState);
-  stageReducer(st, { type: 'ui/docVariantToggled', name: 'sm', exclusivePeers: ['md', 'lg'], id: 'e1', at: '0' } as never);
-  assert.deepEqual(st.stage.activeDocVariants, ['sm']);
-  stageReducer(st, { type: 'ui/docVariantToggled', name: 'lg', exclusivePeers: ['sm', 'md'], id: 'e2', at: '0' } as never);
-  assert.deepEqual(st.stage.activeDocVariants, ['lg']);
+  const st = createStudioRuntime({ autoStartHostEffects: false });
+  st.dispatch({ type: 'ui/docVariantToggled', name: 'sm', exclusivePeers: ['md', 'lg'] });
+  assert.deepEqual(st.getState().stage.activeDocVariants, ['sm']);
+  st.dispatch({ type: 'ui/docVariantToggled', name: 'lg', exclusivePeers: ['sm', 'md'] });
+  assert.deepEqual(st.getState().stage.activeDocVariants, ['lg']);
   // Toggling an already-active exclusive variant turns it off cleanly
-  stageReducer(st, { type: 'ui/docVariantToggled', name: 'lg', exclusivePeers: ['sm', 'md'], id: 'e3', at: '0' } as never);
-  assert.deepEqual(st.stage.activeDocVariants, []);
+  st.dispatch({ type: 'ui/docVariantToggled', name: 'lg', exclusivePeers: ['sm', 'md'] });
+  assert.deepEqual(st.getState().stage.activeDocVariants, []);
+  st.dispose();
 
   // 3. Escape while doodleMode !== 'off' exits Doodle without deselecting the active layer
-  const escState = structuredClone(initialState);
-  escState.selection.entityId = 'lottie-layer:0:Rocket Body';
-  escState.session.doodleMode = 'stroke';
-  selectionReducer(escState, { type: 'ui/escapePressed', id: 'e4', at: '0' } as never);
-  assert.equal(escState.selection.entityId, 'lottie-layer:0:Rocket Body', 'active layer stays selected on Escape while exiting Doodle');
-  sessionReducer(escState, { type: 'ui/escapePressed', id: 'e4', at: '0' } as never);
-  assert.equal(escState.session.doodleMode, 'off', 'Doodle mode exits cleanly on first Escape');
-  selectionReducer(escState, { type: 'ui/escapePressed', id: 'e5', at: '0' } as never);
-  assert.equal(escState.selection.entityId, null, 'second Escape deselects the active layer');
+  const escM = createStudioRuntime({ autoStartHostEffects: false });
+  escM.dispatch({ type: 'ui/entitySelected', entityId: 'lottie-layer:0:Rocket Body' });
+  escM.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+  escM.dispatch({ type: 'ui/escapePressed' });
+  assert.equal(escM.getState().selection.entityId, 'lottie-layer:0:Rocket Body', 'active layer stays selected on Escape while exiting Doodle');
+  assert.equal(escM.getState().session.doodleMode, 'off', 'Doodle mode exits cleanly on first Escape');
+  escM.dispatch({ type: 'ui/escapePressed' });
+  assert.equal(escM.getState().selection.entityId, null, 'second Escape deselects the active layer');
+  escM.dispose();
 
   // 4. Draft comment pin resolves virtual layer display name cleanly
-  const pinState = structuredClone(initialState);
-  pinState.canvas.size = { width: 800, height: 600 };
-  pinState.canvas.placingComment = true;
-  pinState.selection.entityId = 'lottie-layer:0:Rocket Body';
-  pinState.stage.runtimeLayers = [
-    { id: 'lottie-layer:0:Rocket Body', name: 'Rocket Body', kind: 'element', virtual: true },
-  ];
-  selectionReducer(pinState, { type: 'ui/canvasClicked', point: { x: 200, y: 200 }, id: 'e6', at: '0' } as never);
-  assert.equal(pinState.selection.draftPin?.entityName, 'Rocket Body');
+  const pinM = createStudioRuntime({ autoStartHostEffects: false });
+  pinM.dispatch({ type: 'ui/canvasResized', size: { width: 800, height: 600 } });
+  pinM.dispatch({ type: 'ui/commentModeToggled' });
+  pinM.dispatch({ type: 'ui/entitySelected', entityId: 'lottie-layer:0:Rocket Body' });
+  pinM.dispatch({
+    type: 'stage/layersSynced',
+    surfaceId: 'main',
+    layers: [{ id: 'lottie-layer:0:Rocket Body', name: 'Rocket Body', kind: 'element', virtual: true }],
+  });
+  pinM.dispatch({ type: 'ui/canvasClicked', point: { x: 200, y: 200 }, altKey: false });
+  assert.equal(pinM.getState().selection.draftPin?.entityName, 'Rocket Body');
+  pinM.dispose();
 
   // 5. Page switch & scene switch clear stale runtimeLayers
-  const switchState = structuredClone(initialState);
-  switchState.stage.runtimeLayers = [
-    { id: 'v:old', name: 'Old Virtual', kind: 'element', virtual: true },
-  ];
-  stageReducer(switchState, { type: 'session/activePcPathChanged', path: 'other.pc', id: 'e7', at: '0' } as never);
-  assert.deepEqual(switchState.stage.runtimeLayers, []);
-  switchState.stage.runtimeLayers = [
-    { id: 'v:old2', name: 'Old Virtual 2', kind: 'element', virtual: true },
-  ];
-  stageReducer(switchState, { type: 'ui/sceneTapped', sceneIndex: 1, id: 'e8', at: '0' } as never);
-  assert.deepEqual(switchState.stage.runtimeLayers, []);
+  const switchM = createStudioRuntime({ autoStartHostEffects: false });
+  switchM.dispatch({
+    type: 'stage/layersSynced',
+    surfaceId: 'main',
+    layers: [{ id: 'v:old', name: 'Old Virtual', kind: 'element', virtual: true }],
+  });
+  switchM.dispatch({ type: 'session/activePcPathChanged', path: 'other.pc' });
+  assert.deepEqual(switchM.getState().stage.runtimeLayers, []);
+  switchM.dispatch({
+    type: 'stage/layersSynced',
+    surfaceId: 'main',
+    layers: [{ id: 'v:old2', name: 'Old Virtual 2', kind: 'element', virtual: true }],
+  });
+  switchM.dispatch({ type: 'ui/sceneTapped', sceneIndex: 1 });
+  assert.deepEqual(switchM.getState().stage.runtimeLayers, []);
+  switchM.dispose();
 });
 
 test('buildStudioFocus resolves Paperclip pcTree selection with component, element name, sourceId, and file for AI turns', () => {
@@ -336,35 +343,43 @@ test('buildStudioFocus resolves Paperclip pcTree selection with component, eleme
 });
 
 test('ui/scopeRemapped preserves scoped Frame::id@N selection across setElementTag re-hashing', () => {
-  const st = structuredClone(initialState);
-  st.selection.entityId = 'Screen2::5a3999b1-0@1';
-  st.selection.focusedEntityId = 'Screen2::5a3999b1-0@1';
-  st.selection.selectedRef = {
-    targetId: 'swiftui',
-    surfaceId: 'main',
-    mountPath: [],
-    runtimeId: 'Screen2::5a3999b1-0@1',
-    virtId: '5a3999b1-0',
-    sourceId: '5a3999b1-0',
-  };
-  st.stage.rects = {
-    'Screen2::5a3999b1-0@1': { x: 10, y: 20, width: 120, height: 80 },
-  };
-  st.stage.nodeRects = {
-    'Screen2::5a3999b1-0@1': {
-      nodeId: 'Screen2::5a3999b1-0@1',
+  const m = createStudioRuntime({ autoStartHostEffects: false });
+  m.dispatch({
+    type: 'ui/entitySelected',
+    entityId: 'Screen2::5a3999b1-0@1',
+    ref: {
+      targetId: 'swiftui',
+      surfaceId: 'main',
+      mountPath: [],
+      runtimeId: 'Screen2::5a3999b1-0@1',
+      virtId: '5a3999b1-0',
       sourceId: '5a3999b1-0',
-      bounds: { x: 10, y: 20, width: 120, height: 80 },
     },
-  };
-  const remapEv = {
+  });
+  m.dispatch({
+    type: 'ui/entityFocusToggled',
+    entityId: 'Screen2::5a3999b1-0@1',
+    preserveSelection: true,
+  });
+  m.dispatch({
+    type: 'stage/rectsCaptured',
+    rects: { 'Screen2::5a3999b1-0@1': { x: 10, y: 20, width: 120, height: 80 } },
+  });
+  m.dispatch({
+    type: 'stage/nodeRectsCaptured',
+    nodeRects: {
+      'Screen2::5a3999b1-0@1': {
+        nodeId: 'Screen2::5a3999b1-0@1',
+        sourceId: '5a3999b1-0',
+        bounds: { x: 10, y: 20, width: 120, height: 80 },
+      },
+    },
+  });
+  m.dispatch({
     type: 'ui/scopeRemapped',
     idRemap: { '5a3999b1-0': '9f8e7d6c-0' },
-    id: 'e-remap',
-    at: '0',
-  } as never;
-  selectionReducer(st, remapEv);
-  stageReducer(st, remapEv);
+  });
+  const st = m.getState();
   assert.equal(st.selection.entityId, 'Screen2::9f8e7d6c-0@1');
   assert.equal(st.selection.focusedEntityId, 'Screen2::9f8e7d6c-0@1');
   assert.equal(st.selection.selectedRef?.runtimeId, 'Screen2::9f8e7d6c-0@1');
@@ -372,4 +387,5 @@ test('ui/scopeRemapped preserves scoped Frame::id@N selection across setElementT
   assert.equal(st.selection.selectedRef?.sourceId, '9f8e7d6c-0');
   assert.deepEqual(st.stage.rects['Screen2::9f8e7d6c-0@1'], { x: 10, y: 20, width: 120, height: 80 });
   assert.equal(st.stage.nodeRects['Screen2::9f8e7d6c-0@1']?.sourceId, '9f8e7d6c-0');
+  m.dispose();
 });

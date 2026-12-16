@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import type { RendererCommand, RendererFact, StageHost } from '@dotwork/stage-protocol';
-import { initialState } from '../src/app/state.ts';
-import { rootReducer } from '../src/app/reducer.ts';
 import {
   buildComponentScope,
   selectActiveComponentScope,
@@ -17,7 +15,6 @@ import {
 } from '../src/app/componentWorkshop.ts';
 import { splitPcLayerTree } from '../src/session/pcLayerTree.ts';
 import { buildPcControlMutations, buildPcResetMutations } from '../src/session/pcMutations.ts';
-import { stageEngine } from '../src/domains/stage/engine.ts';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
 import type { PcGraphInterface, PcLayerTree } from '../src/session/types.ts';
 
@@ -96,7 +93,7 @@ function makeBoatInterface(): PcGraphInterface {
 }
 
 test('Component Workshop scope lifecycle, exclusive/stacked variants, and collision-free Esc unwind', () => {
-  const m = createMachine({ initialState, reducer: rootReducer });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
   const base = m.getState();
   const pcTree = makeBoatPcTree();
   const pcInterface = makeBoatInterface();
@@ -210,7 +207,7 @@ test('selectInspectorSections suppresses Book-level dials inside Component Works
     translateChange: () => null,
   });
 
-  const m = createMachine({ initialState, reducer: rootReducer });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
   m.dispatch({
     type: 'ui/appOpened',
     projectId: 'proj-1',
@@ -276,13 +273,9 @@ test('stageEngine sends target-scoped setVariants and mode-aware setHighlight fo
     dispose() {},
   };
 
-  const m = createMachine({
-    initialState,
-    reducer: rootReducer,
-    engines: [stageEngine],
-    deps: {
-      getStageHost: () => fakeHost,
-    },
+  const m = createStudioRuntime({
+    autoStartHostEffects: false,
+    getStageHost: () => fakeHost,
   });
 
   // Enter HTML component workshop (no liveInstanceEntityId -> uses componentVirtId)
@@ -356,7 +349,7 @@ test('stageEngine sends target-scoped setVariants and mode-aware setHighlight fo
 });
 
 test('ui/scopePushed snapshots callSiteArgs so mount override badges survive entityId=null', () => {
-  const m = createMachine({ initialState, reducer: rootReducer });
+  const m = createStudioRuntime({ autoStartHostEffects: false });
   m.dispatch({
     type: 'stage/pcInspectedSynced',
     pcInspectedNode: {

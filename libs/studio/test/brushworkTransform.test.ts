@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { particleInspectorAdapter } from '@dotwork/particle-host';
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type { StageHost } from '@dotwork/stage-protocol';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
-import { initialState, type DotworkState } from '../src/app/state.ts';
-import type { DotworkEvent } from '../src/app/events.ts';
-import { rootReducer } from '../src/app/reducer.ts';
-import { stageEngine, type StageEngineDeps } from '../src/domains/stage/engine.ts';
+import type { StageHostBridgeOptions } from '../src/domains/stage/stageHostBridge.ts';
 import {
   applyHoldTransformPreviews,
   asHoldTransform,
@@ -262,7 +259,7 @@ describe('brushwork transform committer', () => {
 });
 
 describe('session-routed brushwork transforms in the Studio machine', () => {
-  type Change = Parameters<NonNullable<StageEngineDeps['onHoldTransform']>>[0];
+  type Change = Parameters<NonNullable<StageHostBridgeOptions['onHoldTransform']>>[0];
 
   function setup(routed: boolean) {
     const sent: Array<Record<string, unknown>> = [];
@@ -283,11 +280,10 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       },
     } as unknown as StageHost;
     const changes: Change[] = [];
-    const machine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
-      reducer: rootReducer,
-      engines: [stageEngine],
-      initialState,
-      deps: { getStageHost: () => host, onHoldTransform: (c) => changes.push(c) },
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => host,
+      onHoldTransform: (c) => changes.push(c),
     });
     machine.dispatch({
       type: 'ui/appOpened',
@@ -530,18 +526,14 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     } as unknown as StageHost;
 
     // 1. Session-backed .pc document: Cmd+Z / Cmd+Shift+Z ALWAYS calls sessionUndo/sessionRedo, never host.
-    const routedMachine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
-      reducer: rootReducer,
-      engines: [stageEngine],
-      initialState,
-      deps: {
-        getStageHost: () => host,
-        sessionUndo: () => {
-          sessionUndos += 1;
-        },
-        sessionRedo: () => {
-          sessionRedos += 1;
-        },
+    const routedMachine = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => host,
+      sessionUndo: () => {
+        sessionUndos += 1;
+      },
+      sessionRedo: () => {
+        sessionRedos += 1;
       },
     });
     routedMachine.dispatch({
@@ -572,11 +564,9 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     assert.equal(hostRedos, 1, 'transient Roll/Sweep preview redo is reachable');
 
     // 2. Standalone offline document (no session route/history): uses host authoring undo/redo.
-    const offlineMachine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
-      reducer: rootReducer,
-      engines: [stageEngine],
-      initialState,
-      deps: { getStageHost: () => host },
+    const offlineMachine = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => host,
     });
     offlineMachine.dispatch({ type: 'stage/historySynced', canUndo: true, canRedo: true });
     offlineMachine.dispatch({ type: 'ui/historyUndone' });

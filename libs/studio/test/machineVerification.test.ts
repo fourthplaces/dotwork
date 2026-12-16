@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { initialState } from '../src/app/state.ts';
-import { rootReducer } from '../src/app/reducer.ts';
-import { createMachine } from '../src/app/machineTypes.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 import { shallowEqual } from '../src/app/hooks.ts';
 import { createEditCommitController } from '../src/studio/editCommitController.ts';
 import { EditCommitSpec } from '../src/machines/contexts/editCommit.gen.ts';
@@ -292,10 +291,9 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.equal(shallowEqual([1, 2], [1, 2]), true);
   });
 
-  it('produceCow pure store: 1,000 consecutive 120fps canvas pans preserve exact references on all 10 untouched slices', () => {
-    const machine = createMachine({
-      reducer: rootReducer,
-      initialState,
+  it('StudioMachineGroup runtime: 1,000 consecutive 120fps canvas pans preserve exact references on all 10 untouched slices', () => {
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
     });
     const before = machine.getState();
 

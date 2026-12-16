@@ -71,11 +71,11 @@ export function ensureSeedNote(
   proj: SeedProjectInfo | null,
   at: string,
 ): NoteItem[] {
-  if (!proj) return [...items];
+  if (!proj) return items as NoteItem[];
   const seedId = `seed-${proj.id}`;
-  if (items.some((n) => n.id === seedId)) return [...items];
+  if (items.some((n) => n.id === seedId)) return items as NoteItem[];
   const seed = buildSeedNoteForProject(proj, at);
-  return seed ? [seed, ...items] : [...items];
+  return seed ? [seed, ...items] : (items as NoteItem[]);
 }
 
 export function mergeLoadedNotes(

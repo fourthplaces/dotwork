@@ -5,7 +5,7 @@ import type {
   RoomThread,
   ThreadAnchor,
 } from '../../session/types.ts';
-import type { AttachmentRef, NoteItem } from './state.ts';
+import type { AttachmentRef } from './state.ts';
 
 export type NotesEvent =
   | {
@@ -122,6 +122,4 @@ export type NotesEvent =
       threadId?: string | null;
       text: string;
       streaming: boolean;
-    }
-  | { type: 'store/notesLoaded'; items: NoteItem[] }
-  | { type: 'store/notesSaved'; callId: string };
+    };
