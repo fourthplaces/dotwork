@@ -147,6 +147,7 @@ describe('Studio <-> Exported @dotwork/player Brushwork parity (JS & GPU routes)
     const studioBook = {
       name: 'Voyage JS Parity',
       roleDefaults: { accent: '#ff0000' },
+      cues: { returnBoat: { scene: 0, durationSecs: 0 } },
       paintings: {
         boat: boatPainting,
         gull: gullPainting,
@@ -333,7 +334,58 @@ describe('Studio <-> Exported @dotwork/player Brushwork parity (JS & GPU routes)
         assert.ok(Math.abs(sh - playerS1[id]!.height) <= 1e-3, `Scene 1 ${id}.h parity`);
       }
 
-      // 5. Apply real player `role` + `param` + `reset` controls and confirm zero engine errors!
+      // Hit-test `boat` at its moved Scene 1 center via real exported player `partAt()`!
+      const boatCx1 = (playerS1.boat!.x + playerS1.boat!.width / 2) * 640;
+      const boatCy1 = (playerS1.boat!.y + playerS1.boat!.height / 2) * 480;
+      assert.equal(session.partAt?.(boatCx1, boatCy1), 'boat', 'player partAt must track moved boat in Scene 1');
+
+      // 5. Observable control parity on BOTH Studio and Exported Player:
+      //    (a) `cue` control fires matching cue ID AND transitions both Studio & Player back to Scene 0
+      studioHost.send({ kind: 'fireCue', cueId: 'returnBoat' });
+      session.apply({ kind: 'cue', id: 'returnBoat', source: 'host' }, makeClock(1.2));
+      session.frame(frameSize, makeClock(1.2));
+      await flush(30);
+      const studioCue = [...studioFacts].reverse().find((f) => f.kind === 'cueFired');
+      const playerCue = [...playerEvents].reverse().find((e) => e.type === 'cue');
+      assert.ok(studioCue && studioCue.kind === 'cueFired');
+      assert.ok(playerCue && playerCue.type === 'cue');
+      assert.equal(playerCue.id, studioCue.cueId, 'Player and Studio must emit identical cue id');
+      // After firing `returnBoat`, both Studio and Player must settle back onto Scene 0 rects!
+      const studioAfterCue = getStudioRects();
+      const playerAfterCue = getPlayerRects();
+      assert.ok(
+        Math.abs(playerAfterCue.boat!.x - playerS0.boat!.x) <= 1e-3,
+        'firing returnBoat cue on Player must move boat back to Scene 0',
+      );
+      assert.ok(
+        Math.abs(studioAfterCue.boat!.x - playerAfterCue.boat!.x) <= 1e-3,
+        'Studio and Player rects must match after returnBoat cue',
+      );
+
+      //    (b) `reset` control resets both Studio and Player cleanly to identical Scene 0 rects
+      studioHost.send({ kind: 'resetSim' });
+      session.apply({ kind: 'reset' }, makeClock(1.4));
+      session.frame(frameSize, makeClock(1.4));
+      await flush(30);
+      const studioAfterReset = getStudioRects();
+      const playerAfterReset = getPlayerRects();
+      for (const id of ['boat', 'gull']) {
+        assert.ok(Math.abs(studioAfterReset[id]!.x - playerAfterReset[id]!.x) <= 1e-3, `post-reset ${id}.x parity`);
+        assert.ok(Math.abs(studioAfterReset[id]!.y - playerAfterReset[id]!.y) <= 1e-3, `post-reset ${id}.y parity`);
+      }
+
+      //    (c) Apply `role` and `param` controls to BOTH Studio and Player: verify Studio inspector
+      //        observes `style.grain = 0.72` and Player applies both controls with zero errors.
+      //        (Exact pixel-level role-remap RGB parity is verified in the WASM test below.)
+      studioHost.send({ kind: 'applyControl', control: { kind: 'role', role: 'accent', colour: '#00dd66' } });
+      studioHost.authoring?.setControl?.('style.grain', 0.72);
+      const studioInsp = [...studioFacts].reverse().find((f) => f.kind === 'inspectorUpdated');
+      assert.ok(studioInsp && studioInsp.kind === 'inspectorUpdated');
+      const grainCtrl = studioInsp.sections
+        .flatMap((s) => s.controls)
+        .find((c) => c.id === 'style.grain');
+      assert.ok(grainCtrl && 'value' in grainCtrl && Math.abs(Number(grainCtrl.value) - 0.72) < 1e-3);
+
       session.apply({ kind: 'role', role: 'accent', color: '#00dd66' }, makeClock(1.5));
       session.apply({ kind: 'param', id: 'grain', value: 0.72 }, makeClock(1.5));
       session.frame(frameSize, makeClock(1.5));

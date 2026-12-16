@@ -81,6 +81,20 @@ fn capture_transition(engine: &mut BrushworkEngine, from: usize, to: usize, prog
     }
 }
 
+fn current_positions_xy(snap: &FrameSnapshot) -> Vec<[u32; 2]> {
+    // Extract ONLY current rendered positions `px` (offset 8) and `py` (offset 12), excluding
+    // prior-frame ribbon history `p0x/p0y` (bytes 0..8) so transition non-vacuity checks prove
+    // actual geometric interpolation away from both endpoints.
+    let mut out = Vec::with_capacity(snap.instance_count);
+    for inst in 0..snap.instance_count {
+        let base = inst * BRUSHWORK_INSTANCE_STRIDE_BYTES;
+        let px = u32::from_le_bytes(snap.instance_bytes[base + 8..base + 12].try_into().unwrap());
+        let py = u32::from_le_bytes(snap.instance_bytes[base + 12..base + 16].try_into().unwrap());
+        out.push([px, py]);
+    }
+    out
+}
+
 fn assert_frames_match(label: &str, studio: &FrameSnapshot, exported: &FrameSnapshot) {
     assert_eq!(
         studio.instance_count, exported.instance_count,
@@ -293,8 +307,11 @@ fn verify_book_export_and_engine_parity(
     }
 
     // 4. Non-vacuous multi-pair & multi-progress transition morph parity (`0->1` at 0.15/0.5/0.85,
-    //    plus `1->2` at 0.5 when >= 3 scenes). Every midpoint must differ from its endpoints!
+    //    plus `1->2` at 0.5 when >= 3 scenes). Every midpoint's current `(px, py)` positions (excluding
+    //    prior-frame ribbon history bytes `0..8`) must differ from BOTH endpoints!
     if book.scenes.len() >= 2 {
+        let s0_xy = current_positions_xy(&scene_snapshots[0]);
+        let s1_xy = current_positions_xy(&scene_snapshots[1]);
         for progress in [0.15, 0.5, 0.85] {
             let studio_mid = capture_transition(&mut studio_eng, 0, 1, progress);
             let exported_mid = capture_transition(&mut exported_eng, 0, 1, progress);
@@ -303,27 +320,31 @@ fn verify_book_export_and_engine_parity(
                 &studio_mid,
                 &exported_mid,
             );
+            let mid_xy = current_positions_xy(&studio_mid);
             assert_ne!(
-                studio_mid.instance_bytes, scene_snapshots[0].instance_bytes,
-                "{label}: transition 0->1@{progress} must not be vacuous (equals scene 0)"
+                mid_xy, s0_xy,
+                "{label}: transition 0->1@{progress} current (px, py) must differ from scene 0 (non-vacuous)"
             );
             assert_ne!(
-                studio_mid.instance_bytes, scene_snapshots[1].instance_bytes,
-                "{label}: transition 0->1@{progress} must not be vacuous (equals scene 1)"
+                mid_xy, s1_xy,
+                "{label}: transition 0->1@{progress} current (px, py) must differ from scene 1 (non-vacuous)"
             );
         }
     }
     if book.scenes.len() >= 3 {
+        let s1_xy = current_positions_xy(&scene_snapshots[1]);
+        let s2_xy = current_positions_xy(&scene_snapshots[2]);
         let studio_mid_12 = capture_transition(&mut studio_eng, 1, 2, 0.5);
         let exported_mid_12 = capture_transition(&mut exported_eng, 1, 2, 0.5);
         assert_frames_match(&format!("{label}::transition[1->2@0.5]"), &studio_mid_12, &exported_mid_12);
+        let mid12_xy = current_positions_xy(&studio_mid_12);
         assert_ne!(
-            studio_mid_12.instance_bytes, scene_snapshots[1].instance_bytes,
-            "{label}: transition 1->2@0.5 must not be vacuous (equals scene 1)"
+            mid12_xy, s1_xy,
+            "{label}: transition 1->2@0.5 current (px, py) must differ from scene 1 (non-vacuous)"
         );
         assert_ne!(
-            studio_mid_12.instance_bytes, scene_snapshots[2].instance_bytes,
-            "{label}: transition 1->2@0.5 must not be vacuous (equals scene 2)"
+            mid12_xy, s2_xy,
+            "{label}: transition 1->2@0.5 current (px, py) must differ from scene 2 (non-vacuous)"
         );
     }
 
