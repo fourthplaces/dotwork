@@ -1547,16 +1547,20 @@ export class DotworkSessionClient {
   }
 
   /** Create a Room thread (optionally anchored to an HTML component/element or Stage entity). */
-  async createRoomThread(req: {
-    id?: string;
-    anchor?: ThreadAnchor | null;
-    text?: string;
-    messageId?: string;
-  }): Promise<{ thread: RoomThread; message?: RoomMessage | null }> {
+  async createRoomThread(
+    req: {
+      id?: string;
+      anchor?: ThreadAnchor | null;
+      text?: string;
+      messageId?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ thread: RoomThread; message?: RoomMessage | null }> {
     const res = await this.http(`${this.endpoint}/room/threads`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
+      ...(signal ? { signal } : {}),
     });
     const body = (await res.json()) as {
       ok?: boolean;
@@ -1575,6 +1579,7 @@ export class DotworkSessionClient {
     threadId: string,
     text: string,
     messageId?: string,
+    signal?: AbortSignal,
   ): Promise<RoomMessage> {
     const res = await this.http(
       `${this.endpoint}/room/threads/${encodeURIComponent(threadId)}/messages`,
@@ -1582,6 +1587,7 @@ export class DotworkSessionClient {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, ...(messageId ? { messageId } : {}) }),
+        ...(signal ? { signal } : {}),
       },
     );
     const body = (await res.json()) as { ok?: boolean; error?: string; message?: RoomMessage };
@@ -1596,6 +1602,7 @@ export class DotworkSessionClient {
     threadId: string,
     status: 'open' | 'resolved' = 'resolved',
     options?: { expectedVersion?: number; leaseToken?: number },
+    signal?: AbortSignal,
   ): Promise<RoomThread> {
     const res = await this.http(
       `${this.endpoint}/room/threads/${encodeURIComponent(threadId)}/resolve`,
@@ -1607,6 +1614,7 @@ export class DotworkSessionClient {
           ...(options?.expectedVersion != null ? { expectedVersion: options.expectedVersion } : {}),
           ...(options?.leaseToken != null ? { leaseToken: options.leaseToken } : {}),
         }),
+        ...(signal ? { signal } : {}),
       },
     );
     const body = (await res.json()) as { ok?: boolean; error?: string; thread?: RoomThread };
@@ -1617,16 +1625,16 @@ export class DotworkSessionClient {
   }
 
   /** Cooperative cancel signal for an active thread turn (`POST .../room/threads/{id}/cancel`). */
-  async cancelRoomThread(threadId: string): Promise<void> {
+  async cancelRoomThread(threadId: string, signal?: AbortSignal): Promise<void> {
     await this.http(
       `${this.endpoint}/room/threads/${encodeURIComponent(threadId)}/cancel`,
-      { method: 'POST' },
+      { method: 'POST', ...(signal ? { signal } : {}) },
     );
   }
 
   /** Revert a specific server-minted transaction (`tx.revert` via the reconciler). */
-  async revertTx(txId: string): Promise<StudioSessionSnapshot> {
-    return this.dispatch('tx.revert', { txId }, 'designer');
+  async revertTx(txId: string, signal?: AbortSignal): Promise<StudioSessionSnapshot> {
+    return this.dispatch('tx.revert', { txId }, 'designer', undefined, signal);
   }
 
   /** Derive the Two-Lane WorkspaceChannel WebSocket URL (`/api/dotwork/workspaces/{id}/channel`). */

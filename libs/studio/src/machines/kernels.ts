@@ -16,7 +16,10 @@ import {
   panOrZoomTransform,
   stepZoomTransform,
 } from '../domains/canvas/math.ts';
-import { filterAiHostPatchByLocks } from '../domains/designer/patchTranslator.ts';
+import {
+  filterAiHostPatchByLocks,
+  filterAiHostPatchWithHold,
+} from '../domains/designer/patchTranslator.ts';
 import { coalesceNextQueuedBatch } from '../domains/designer/queue.ts';
 import {
   DEFAULT_CHAT_RUN_SETTINGS,
@@ -160,6 +163,7 @@ export const studioStageKernel: StageKernel = {
   applyDesignerPatch: applyDesignerPatchProposal,
   applyLocalHistory: applyLocalHistoryStep,
   filterAiHostPatchByLocks,
+  filterAiHostPatchWithHold,
   reconcile: reconcileValue,
   reconcileKeyed: reconcileKeyedValue,
 };

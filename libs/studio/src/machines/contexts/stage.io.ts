@@ -18,6 +18,7 @@ export interface StageAsyncHostPort {
       readonly dataUrl: string;
       readonly projectId: string | null;
       readonly hostGeneration: number;
+      readonly docRevision: number;
     },
     signal: AbortSignal,
   ) => Promise<{
@@ -25,6 +26,7 @@ export interface StageAsyncHostPort {
     readonly text: string;
     readonly projectId: string | null;
     readonly hostGeneration: number;
+    readonly docRevision: number;
     readonly maskDataUrl: string | null;
     readonly cutoutDataUrl: string | null;
   }>;
@@ -99,6 +101,7 @@ export const stageIo = defineStageIo<{ readonly stageHost: StageAsyncHostPort }>
             dataUrl: ctx.data.pendingDataUrl,
             projectId: ctx.data.pendingProjectId,
             hostGeneration: ctx.data.pendingHostGeneration,
+            docRevision: ctx.data.pendingDocRevision,
           },
           ctx.signal,
         );
@@ -106,6 +109,7 @@ export const stageIo = defineStageIo<{ readonly stageHost: StageAsyncHostPort }>
           ? ctx.ok(
               res.projectId,
               res.hostGeneration,
+              res.docRevision,
               res.text,
               res.maskDataUrl,
               res.cutoutDataUrl,

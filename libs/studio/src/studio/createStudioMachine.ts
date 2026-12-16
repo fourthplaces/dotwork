@@ -554,6 +554,8 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       onPcControlReset: async (targetId, controlId) => {
         if (!sessionClient) return;
         const st = refs.machineRef.current?.getState();
+        const startProjectId = st?.workspace.openProjectId ?? null;
+        const startCommitGen = refs.editCommitRef.current?.context.views.generation() ?? 0;
         const iface = st?.stage.pcInterface ?? null;
         const inspected = st?.stage.pcInspectedNode ?? null;
         const activeNode = inspected;
@@ -562,6 +564,16 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           iface?.entry ??
           refs.projectRef.current.pcPath ??
           'brushwork.pc';
+        const isCurrentContext = () => {
+          if (refs.machineRef.current !== createdMachine) return false;
+          const cur = createdMachine.getState();
+          if (startProjectId && cur.workspace.openProjectId !== startProjectId) return false;
+          const curCommitGen = refs.editCommitRef.current?.context.views.generation() ?? 0;
+          if (curCommitGen !== startCommitGen) return false;
+          const curPath = cur.session.activePcPath ?? cur.session.pcTree?.entry ?? null;
+          if (curPath && curPath !== parentPcPath) return false;
+          return true;
+        };
         const scopeStack = st?.selection.scopeStack ?? [];
         const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
         const effectiveControlId =
@@ -591,8 +603,10 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         const targetPcPath =
           isEngineStyleControl && activeScope?.sourceFile ? activeScope.sourceFile : parentPcPath;
         const snap = await sessionClient.mutatePc(targetPcPath, ops);
+        if (!isCurrentContext()) return;
         refs.syncSnapshotRef.current?.(snap);
         const refreshed = await sessionClient.getPcInterface(parentPcPath);
+        if (!isCurrentContext()) return;
         if (refreshed) {
           refs.machineRef.current?.dispatch({
             type: 'stage/pcInterfaceSynced',
@@ -603,8 +617,20 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       onPcComponentInsert: async (componentName) => {
         if (!sessionClient) return;
         const st = refs.machineRef.current?.getState();
+        const startProjectId = st?.workspace.openProjectId ?? null;
+        const startCommitGen = refs.editCommitRef.current?.context.views.generation() ?? 0;
         const iface = st?.stage.pcInterface ?? null;
         const pcPath = iface?.entry ?? refs.projectRef.current.pcPath ?? 'brushwork.pc';
+        const isCurrentContext = () => {
+          if (refs.machineRef.current !== createdMachine) return false;
+          const cur = createdMachine.getState();
+          if (startProjectId && cur.workspace.openProjectId !== startProjectId) return false;
+          const curCommitGen = refs.editCommitRef.current?.context.views.generation() ?? 0;
+          if (curCommitGen !== startCommitGen) return false;
+          const curPath = cur.session.activePcPath ?? cur.session.pcTree?.entry ?? null;
+          if (curPath && curPath !== pcPath) return false;
+          return true;
+        };
         const comps = iface?.components ?? [];
         const rootComp =
           comps.find((c) => c.file === pcPath && c.isDocumentRoot) ??
@@ -627,8 +653,10 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           'designer',
           `Insert ${componentName}`,
         );
+        if (!isCurrentContext()) return;
         refs.syncSnapshotRef.current?.(snap);
         const refreshed = await sessionClient.getPcInterface(pcPath);
+        if (!isCurrentContext()) return;
         if (refreshed) {
           refs.machineRef.current?.dispatch({
             type: 'stage/pcInterfaceSynced',
@@ -667,19 +695,25 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           : !(coalesceKey && refs.editCommitRef.current?.isDraggingControl(controlId));
         committer.submit({ key, seq: entry.seq, params }, final);
       },
-      onRoomCreateThread: async (req) => {
-        if (!sessionClient) return;
-        await sessionClient.createRoomThread(req);
+      onRoomCreateThread: async (req, signal) => {
+        if (!sessionClient || signal?.aborted) return;
+        await sessionClient.createRoomThread(req, signal);
       },
-      onRoomPostMessage: async (req) => {
-        if (!sessionClient) return;
-        await sessionClient.postRoomMessage(req.threadId, req.text, req.messageId);
+      onRoomPostMessage: async (req, signal) => {
+        if (!sessionClient || signal?.aborted) return;
+        await sessionClient.postRoomMessage(req.threadId, req.text, req.messageId, signal);
       },
-      onRoomResolveThread: async (req) => {
-        if (!sessionClient) return;
-        await sessionClient.resolveRoomThread(req.threadId, req.resolved ? 'resolved' : 'open');
+      onRoomResolveThread: async (req, signal) => {
+        if (!sessionClient || signal?.aborted) return;
+        await sessionClient.resolveRoomThread(
+          req.threadId,
+          req.resolved ? 'resolved' : 'open',
+          undefined,
+          signal,
+        );
       },
-      onRoomCancelThread: async (threadId) => {
+      onRoomCancelThread: async (threadId, signal) => {
+        if (signal?.aborted) return;
         if (refs.channelClientRef.current) {
           try {
             await refs.channelClientRef.current.requestCancel(threadId);
@@ -688,52 +722,58 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
             /* fall back to HTTP route if WS is reconnecting */
           }
         }
-        if (!sessionClient) return;
-        await sessionClient.cancelRoomThread(threadId);
+        if (!sessionClient || signal?.aborted) return;
+        await sessionClient.cancelRoomThread(threadId, signal);
       },
-      onRoomRevertTx: async ({ txId, txGroupId }) => {
-        if (!sessionClient) return;
+      onRoomRevertTx: async ({ txId, txGroupId }, signal) => {
+        if (!sessionClient || signal?.aborted) return;
         if (txGroupId && refs.channelClientRef.current) {
           try {
             await refs.channelClientRef.current.revertGroup(txGroupId);
+            if (signal?.aborted) return;
             const snap = await sessionClient.getSnapshot();
+            if (signal?.aborted) return;
             refs.syncSnapshotRef.current?.(snap);
             return;
           } catch {
             /* fall back to direct tx.revert */
           }
         }
-        const snap = await sessionClient.revertTx(txId);
+        if (signal?.aborted) return;
+        const snap = await sessionClient.revertTx(txId, signal);
+        if (signal?.aborted) return;
         refs.syncSnapshotRef.current?.(snap);
       },
-      onRoomTyping: async ({ threadId, typing }) => {
-        if (!refs.channelClientRef.current) return;
+      onRoomTyping: async ({ threadId, typing }, signal) => {
+        if (!refs.channelClientRef.current || signal?.aborted) return;
         await refs.channelClientRef.current.typing(threadId || 'main', typing ? 3500 : 0);
       },
-      onRoomAnswerPrompt: async (req) => {
-        if (!refs.channelClientRef.current) return;
+      onRoomAnswerPrompt: async (req, signal) => {
+        if (!refs.channelClientRef.current || signal?.aborted) return;
         await refs.channelClientRef.current.answerPrompt({ ...req, appendReply: true });
       },
-      onRoomSelectGallery: async ({ entryId, galleryId, itemId }) => {
-        if (!refs.channelClientRef.current) return;
+      onRoomSelectGallery: async ({ entryId, galleryId, itemId }, signal) => {
+        if (!refs.channelClientRef.current || signal?.aborted) return;
         await refs.channelClientRef.current.selectGallery(entryId, galleryId, itemId);
       },
-      onRoomReact: async ({ entryId, emoji }) => {
-        if (!refs.channelClientRef.current) return;
+      onRoomReact: async ({ entryId, emoji }, signal) => {
+        if (!refs.channelClientRef.current || signal?.aborted) return;
         await refs.channelClientRef.current.react(entryId, emoji);
       },
-      onRoomMarkRead: async ({ threadId, lastEntryId }) => {
-        if (!refs.channelClientRef.current) return;
+      onRoomMarkRead: async ({ threadId, lastEntryId }, signal) => {
+        if (!refs.channelClientRef.current || signal?.aborted) return;
         await refs.channelClientRef.current.markRead(threadId, lastEntryId);
       },
-      onThreadUploadFile: async ({ threadId, file }) => {
+      onThreadUploadFile: async ({ threadId, file }, signal) => {
         const ch = refs.channelClientRef.current;
-        if (!ch) return;
+        if (!ch || signal?.aborted) return;
         const uploaded = await ch.uploadBlob(
           file,
           file.name || 'attachment',
           file.type || 'application/octet-stream',
+          signal,
         );
+        if (signal?.aborted) return;
         await ch.postThreadEntry({
           threadId,
           text: `Attached ${uploaded.blob.name}`,
@@ -744,16 +784,16 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       onDoodleLiveStroke: (liveStroke) => {
         refs.channelClientRef.current?.publishVolatile({ liveStroke });
       },
-      onDoodleStrokeCommit: async (req) => {
-        if (!refs.channelClientRef.current) return;
+      onDoodleStrokeCommit: async (req, signal) => {
+        if (!refs.channelClientRef.current || signal?.aborted) return;
         await refs.channelClientRef.current.doodleUpsertStroke(req);
       },
-      onDoodleEraseStroke: async (strokeId) => {
-        if (!refs.channelClientRef.current) return;
+      onDoodleEraseStroke: async (strokeId, signal) => {
+        if (!refs.channelClientRef.current || signal?.aborted) return;
         await refs.channelClientRef.current.doodleEraseStroke(strokeId);
       },
-      onDoodleClear: async (document) => {
-        if (!refs.channelClientRef.current) return;
+      onDoodleClear: async (document, signal) => {
+        if (!refs.channelClientRef.current || signal?.aborted) return;
         await refs.channelClientRef.current.doodleClear(document);
       },
       supportsFrameCapture: () =>

@@ -1174,4 +1174,176 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
 
     rt.dispose();
   });
+
+  it('Codex re-audit P0/P1 regression: WS patches respect render.scene lock, drag-held params drop on host switch, cutout rejects stale docRevision, and Notes propagates AbortSignal', async () => {
+    const appliedControls: Array<{ host: string; id: string; value: unknown }> = [];
+    const appliedParams: Array<{ host: string; key: string; value: unknown }> = [];
+    const appliedCutouts: string[] = [];
+    const capturedSignals: AbortSignal[] = [];
+    let releaseCutout!: () => void;
+
+    const makeFakeHost = (label: string) => {
+      const subs = new Set<(fact: any) => void>();
+      return {
+        emit(fact: any) {
+          for (const fn of subs) fn(fact);
+        },
+        host: {
+          subscribe: (fn: (fact: any) => void) => {
+            subs.add(fn);
+            return () => subs.delete(fn);
+          },
+          send: () => {},
+          dispose: () => {},
+          authoring: {
+            setControl: (id: string, value: unknown) => {
+              appliedControls.push({ host: label, id, value });
+            },
+            setParam: (key: string, value: unknown) => {
+              appliedParams.push({ host: label, key, value });
+            },
+            setSlotAsset: (slot: string) => {
+              appliedCutouts.push(`${label}:${slot}`);
+            },
+            hydrateSnapshot: () => {},
+          },
+        } as any,
+      };
+    };
+
+    const hostA = makeFakeHost('A');
+    const hostB = makeFakeHost('B');
+    let currentHost = hostA.host;
+
+    const projA = {
+      id: 'proj-a',
+      title: 'A',
+      collectionTitle: '',
+      bookId: 'proj-a',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pipeline: { canvas: true },
+      engine: 'render-module' as const,
+    };
+    const projB = {
+      id: 'proj-b',
+      title: 'B',
+      collectionTitle: '',
+      bookId: 'proj-b',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      pipeline: { canvas: true },
+      engine: 'render-module' as const,
+    };
+
+    const rt = createStudioRuntime({
+      enforceProperties: true,
+      getStageHost: () => currentHost,
+      onRoomCreateThread: async (_req, signal) => {
+        if (signal) capturedSignals.push(signal);
+        await new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      },
+      runCutout: async () => {
+        await new Promise<void>((resolve) => {
+          releaseCutout = resolve;
+        });
+        return {
+          ok: true,
+          maskDataUrl: 'data:image/png;base64,AAA',
+          cutoutDataUrl: 'data:image/png;base64,BBB',
+        };
+      },
+    });
+
+    rt.dispatch({ type: 'ui/appOpened', projectId: 'proj-a', projects: [projA, projB] });
+
+    // 1. Lock render.scene -> WS setScene MUST be dropped by stage.machine
+    hostA.emit({
+      kind: 'inspectorUpdated',
+      sections: [
+        {
+          id: 'render',
+          label: 'Render',
+          controls: [{ id: 'render.scene', label: 'Scene', kind: 'select', value: 'S1', locked: true }],
+        },
+      ],
+    });
+    rt.dispatch({
+      type: 'stage/wsCommandPatchProposed',
+      callId: 'ws-locked-scene',
+      projectId: 'proj-a',
+      proposal: { setScene: 'S2' },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(appliedControls, [], 'locked render.scene must block WS setScene');
+
+    // 2. Dragging control `fx.glow` holds WS patch; switching host A -> B drops held param on drag release
+    rt.dispatch({
+      type: 'stage/wsCommandPatchProposed',
+      callId: 'ws-held-1',
+      projectId: 'proj-a',
+      proposal: { setParams: { 'fx.glow': 0.9 } },
+      draggingControls: ['fx.glow'],
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(appliedControls, [], 'dragging control must be held, not applied immediately');
+
+    // Switch project & host A -> B before drag ends
+    currentHost = hostB.host;
+    rt.dispatch({ type: 'ui/projectOpened', projectId: 'proj-b' });
+    rt.dispatch({ type: 'stage/controlDragReleased', controlId: 'fx.glow' });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(
+      appliedControls,
+      [],
+      'host switch during drag must clear heldAiParams so replacement host B is never mutated',
+    );
+
+    // Same-host drag release DOES flush held param cleanly to host B
+    rt.dispatch({
+      type: 'stage/wsCommandPatchProposed',
+      callId: 'ws-held-2',
+      projectId: 'proj-b',
+      proposal: { setParams: { 'fx.glow': 0.75 } },
+      draggingControls: ['fx.glow'],
+    });
+    rt.dispatch({ type: 'stage/controlDragReleased', controlId: 'fx.glow' });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(appliedControls, [{ host: 'B', id: 'fx.glow', value: 0.75 }]);
+
+    // 3. Variant save increments docRevision and fences in-flight cutout with stale docRevision
+    const revBefore = rt.contexts.stage.views.docToken().docRevision;
+    hostB.emit({
+      kind: 'outputCaptured',
+      purpose: 'cutout',
+      dataUrl: 'data:image/png;base64,SRC',
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    rt.dispatch({ type: 'ui/variantSaved', label: 'V1' });
+    assert.ok(
+      rt.contexts.stage.views.docToken().docRevision > revBefore,
+      'variantSaved must increment docRevision',
+    );
+    releaseCutout?.();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(appliedCutouts.length, 0, 'in-flight cutout with stale docRevision must be rejected');
+
+    // 4. Notes host callback receives live AbortSignal and aborts cleanly on runtime dispose
+    rt.dispatch({
+      type: 'ui/pinSubmitted',
+      projectId: 'proj-b',
+      text: 'Hello',
+      isRule: false,
+      x: 0.5,
+      y: 0.5,
+      entityId: null,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(capturedSignals.length, 1, 'onRoomCreateThread must receive AbortSignal');
+    assert.equal(capturedSignals[0]!.aborted, false);
+    rt.dispose();
+    assert.equal(capturedSignals[0]!.aborted, true, 'disposing runtime must abort Notes AbortSignal');
+  });
 });

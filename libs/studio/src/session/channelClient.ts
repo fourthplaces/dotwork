@@ -645,6 +645,7 @@ export class WorkspaceChannelClient {
     bytes: Blob | ArrayBuffer | Uint8Array,
     name: string,
     mediaType = 'application/octet-stream',
+    signal?: AbortSignal,
   ): Promise<{ blob: BlobRef; url: string }> {
     const { httpBase, token } = this.parseChannelHttpEndpoint();
     const qs = `?name=${encodeURIComponent(name)}&mediaType=${encodeURIComponent(mediaType)}`;
@@ -658,6 +659,7 @@ export class WorkspaceChannelClient {
       method: 'POST',
       headers,
       body,
+      ...(signal ? { signal } : {}),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => '');

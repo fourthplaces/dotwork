@@ -8,6 +8,7 @@ import type {
   Box,
   DesignerPatch,
   FilteredAiHostCommand,
+  HeldAiParamEntry,
   InspectorControlValue,
   InspectorSection,
   NodeRect,
@@ -151,6 +152,18 @@ export interface StageKernel {
     proposal: AiHostPatchProposal,
     sections: ReadonlyArray<InspectorSection>,
   ) => FilteredAiHostCommand | null;
+  readonly filterAiHostPatchWithHold: (
+    callId: string,
+    projectId: string | null,
+    hostGeneration: number,
+    proposal: AiHostPatchProposal,
+    sections: ReadonlyArray<InspectorSection>,
+    draggingControls?: ReadonlyArray<string>,
+    hydrateBaseline?: PersistedBoardSnapshot | null,
+  ) => {
+    readonly cmd: FilteredAiHostCommand | null;
+    readonly held: ReadonlyArray<HeldAiParamEntry>;
+  };
   readonly reconcile: <T>(prev: T, next: T) => T;
   readonly reconcileKeyed: <T>(
     prev: ReadonlyArray<T>,
@@ -226,6 +239,8 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
       projectOpened(_st, ev, next, data, kernels) {
         data.activeProjectId = ev.projectId;
         data.docRevision += 1;
+        data.heldAiParams = {};
+        data.previewBaseline = null;
         data.loading = true;
         data.progressText = 'Opening project';
         data.progressDetail = 'Preparing workspace…';
@@ -268,6 +283,8 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         if (ev.hostGeneration >= data.hostGeneration) {
           data.hasAuthoring = false;
           data.hostGeneration = ev.hostGeneration + 1;
+          data.heldAiParams = {};
+          data.previewBaseline = null;
         }
         return next['ready.idle']();
       },
@@ -491,6 +508,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         if (ev.enteringPreview) data.playing = true;
       },
       variantSaved(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyVariantSave(
@@ -505,6 +523,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       variantRenamed(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyVariantRename(
@@ -520,6 +539,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         );
       },
       variantRemoved(_st, ev, data, kernels) {
+        data.docRevision += 1;
         applyMutationPatch(
           data,
           kernels.stageKernel.applyVariantRemove(
@@ -713,22 +733,160 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         }
         return next.stay();
       },
+      wsCommandPatchProposed(_st, ev, next, data, kernels) {
+        const projectMatches =
+          data.activeProjectId === null || ev.projectId === data.activeProjectId;
+        const hostMatches = ev.hostGeneration === data.hostGeneration;
+        const revMatches = ev.docRevision === data.docRevision;
+        if (!projectMatches || !hostMatches || !revMatches) {
+          data.lastRejectedAiPatchCallId = ev.callId;
+          return next.stay();
+        }
+        const filtered = kernels.stageKernel.filterAiHostPatchWithHold(
+          ev.callId,
+          ev.projectId,
+          ev.hostGeneration,
+          ev.proposal,
+          data.renderInspectorSections,
+          ev.draggingControls,
+        );
+        if (filtered.held.length > 0) {
+          const nextHeld = { ...data.heldAiParams };
+          for (const h of filtered.held) {
+            nextHeld[h.key] = h;
+          }
+          data.heldAiParams = nextHeld;
+        }
+        if (filtered.cmd) {
+          data.docRevision += 1;
+          return next['ready.applyingAiPatch']({ cmd: filtered.cmd });
+        }
+        return next.stay();
+      },
+      controlDragReleased(_st, ev, next, data, kernels) {
+        const entries = Object.entries(data.heldAiParams);
+        if (entries.length === 0) return next.stay();
+        const ctrlBare = ev.controlId.includes('.')
+          ? (ev.controlId.split('.').pop() ?? ev.controlId)
+          : ev.controlId;
+        const remaining: Record<string, HeldAiParamEntry> = {};
+        const setParams: Record<string, unknown> = {};
+        let releasedCount = 0;
+        for (const [k, item] of entries) {
+          const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
+          const matchesControl = k === ev.controlId || bare === ev.controlId || bare === ctrlBare;
+          if (!matchesControl) {
+            remaining[k] = item;
+            continue;
+          }
+          const sameHost = item.hostGeneration === data.hostGeneration;
+          const sameProject =
+            data.activeProjectId === null ||
+            item.projectId === null ||
+            item.projectId === data.activeProjectId;
+          if (sameHost && sameProject) {
+            setParams[k] = item.value;
+            releasedCount += 1;
+          }
+        }
+        data.heldAiParams = remaining;
+        if (releasedCount === 0) return next.stay();
+        const filtered = kernels.stageKernel.filterAiHostPatchWithHold(
+          `drag-release:${ev.controlId}`,
+          data.activeProjectId,
+          data.hostGeneration,
+          { setParams },
+          data.renderInspectorSections,
+        );
+        if (filtered.cmd) {
+          data.docRevision += 1;
+          return next['ready.applyingAiPatch']({ cmd: filtered.cmd });
+        }
+        return next.stay();
+      },
+      variationPreviewRequested(_st, ev, next, data, kernels) {
+        const projectMatches =
+          data.activeProjectId === null ||
+          ev.projectId === null ||
+          ev.projectId === data.activeProjectId;
+        const hostMatches = ev.hostGeneration === data.hostGeneration;
+        if (!projectMatches || !hostMatches) {
+          return next.stay();
+        }
+        if (!ev.patch) {
+          const baseline = data.previewBaseline;
+          data.previewBaseline = null;
+          if (!baseline) return next.stay();
+          return next['ready.applyingAiPatch']({
+            cmd: {
+              callId: 'variation-reset',
+              hostGeneration: ev.hostGeneration,
+              hydrateBaseline: baseline,
+              setScene: null,
+              setControls: [],
+              setParams: [],
+              fireCue: null,
+            },
+          });
+        }
+        if (ev.apply) {
+          if (ev.docRevision !== data.docRevision) {
+            return next.stay();
+          }
+          const baseline = data.previewBaseline;
+          data.previewBaseline = null;
+          const filtered = kernels.stageKernel.filterAiHostPatchWithHold(
+            'variation-apply',
+            ev.projectId,
+            ev.hostGeneration,
+            ev.patch,
+            data.renderInspectorSections,
+            [],
+            baseline,
+          );
+          if (filtered.cmd) {
+            data.docRevision += 1;
+            return next['ready.applyingAiPatch']({ cmd: filtered.cmd });
+          }
+          return next.stay();
+        }
+        const prevBaseline = data.previewBaseline;
+        if (!prevBaseline && ev.projectId) {
+          data.previewBaseline = data.renderBoardsByProject[ev.projectId] ?? null;
+        }
+        const filtered = kernels.stageKernel.filterAiHostPatchWithHold(
+          'variation-preview',
+          ev.projectId,
+          ev.hostGeneration,
+          ev.patch,
+          data.renderInspectorSections,
+          [],
+          prevBaseline,
+        );
+        if (filtered.cmd) {
+          return next['ready.applyingAiPatch']({ cmd: filtered.cmd });
+        }
+        return next.stay();
+      },
       cutoutAssetsProposed(_st, ev, next, data) {
         const hostMatches = ev.hostGeneration === data.hostGeneration;
         const projectMatches =
           ev.projectId === null ||
           data.activeProjectId === null ||
           ev.projectId === data.activeProjectId;
-        if (!hostMatches || !projectMatches) {
+        const revMatches = ev.docRevision === data.docRevision;
+        if (!hostMatches || !projectMatches || !revMatches) {
           return next.stay();
         }
         if (!ev.maskDataUrl && !ev.cutoutDataUrl) {
           return next.stay();
         }
+        data.docRevision += 1;
         return next['ready.applyingCutout']({
           assets: {
             projectId: ev.projectId,
             hostGeneration: ev.hostGeneration,
+            docRevision: ev.docRevision,
             maskDataUrl: ev.maskDataUrl,
             cutoutDataUrl: ev.cutoutDataUrl,
           },

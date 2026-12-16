@@ -93,6 +93,7 @@ import type { StageProjectRef as _StageProjectRef } from '../../domains/stage/st
 import type { StudioSessionSnapshot as _StudioSessionSnapshot } from '../../session/types.ts';
 import type { AiHostPatchProposal as _AiHostPatchProposal } from '../../domains/designer/patchTranslator.ts';
 import type { FilteredAiHostCommand as _FilteredAiHostCommand } from '../../domains/designer/patchTranslator.ts';
+import type { HeldAiParamEntry as _HeldAiParamEntry } from '../../domains/designer/patchTranslator.ts';
 import type { CutoutAssetApply as _CutoutAssetApply } from '../../domains/designer/patchTranslator.ts';
 import type { RenderEnginePlugin as _RenderEnginePlugin } from '@dotwork/stage-protocol';
 import type { ActiveHistoryTakeSummary as _ActiveHistoryTakeSummary } from '../../session/useHistoryReel.ts';
@@ -285,6 +286,8 @@ export type StudioSessionSnapshot = Readonly<_StudioSessionSnapshot>;
 export type AiHostPatchProposal = Readonly<_AiHostPatchProposal>;
 
 export type FilteredAiHostCommand = Readonly<_FilteredAiHostCommand>;
+
+export type HeldAiParamEntry = Readonly<_HeldAiParamEntry>;
 
 export type CutoutAssetApply = Readonly<_CutoutAssetApply>;
 

@@ -138,4 +138,28 @@ export type StageEvent =
   /** A routed hold transform finished (persisted + Book resynced, or failed); drops its preview up to `seq`. */
   | { type: 'stage/holdTransformSettled'; key: string; seq: number }
   | { type: 'stage/cutoutFinished'; ok: boolean; text: string }
-  | { type: 'stage/exportFinished'; ok: boolean; text: string };
+  | { type: 'stage/exportFinished'; ok: boolean; text: string }
+  | {
+      type: 'stage/wsCommandPatchProposed';
+      callId: string;
+      projectId: string | null;
+      proposal: {
+        readonly setScene?: string | null;
+        readonly setRoles?: Readonly<Record<string, string>>;
+        readonly setParams?: Readonly<Record<string, unknown>>;
+        readonly fireCue?: string | null;
+      };
+      draggingControls?: readonly string[];
+    }
+  | { type: 'stage/controlDragReleased'; controlId: string }
+  | {
+      type: 'stage/variationPreviewRequested';
+      projectId: string | null;
+      patch: {
+        readonly setScene?: string | null;
+        readonly setRoles?: Readonly<Record<string, string>>;
+        readonly setParams?: Readonly<Record<string, unknown>>;
+        readonly fireCue?: string | null;
+      } | null;
+      apply?: boolean;
+    };

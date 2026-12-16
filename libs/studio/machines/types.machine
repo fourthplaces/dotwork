@@ -92,6 +92,7 @@ types studioTypes {
   value type StudioSessionSnapshot from "../../session/types.ts"
   value type AiHostPatchProposal from "../../domains/designer/patchTranslator.ts"
   value type FilteredAiHostCommand from "../../domains/designer/patchTranslator.ts"
+  value type HeldAiParamEntry from "../../domains/designer/patchTranslator.ts"
   value type CutoutAssetApply from "../../domains/designer/patchTranslator.ts"
   value type RenderEnginePlugin from "@dotwork/stage-protocol"
   value type ActiveHistoryTakeSummary from "../../session/useHistoryReel.ts"

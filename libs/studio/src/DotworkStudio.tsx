@@ -80,7 +80,6 @@ import {
 } from './app/projectFactories.ts';
 import { isDomSurfaceProject } from './session/peerSelection.ts';
 import {
-  applyPatchToHost,
   buildStudioFocus,
   captureCanvasPngAsync,
   waitAnimationFrames,
@@ -208,8 +207,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
       [],
     );
-    const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
-    const heldAiParamsRef = useRef<Map<string, unknown>>(new Map());
     const pendingEngineSnapshotRef = useRef<Map<string, unknown>>(new Map());
 
     const recordRecentEdit = useCallback((entry: Omit<StudioRecentEdit, 'at'>) => {
@@ -256,20 +253,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
       void editCommitRef.current?.endControlDrag(controlId, docGen);
       holdTransformCommitterRef.current?.flush();
-      const host = hostRef.current;
-      if (!host?.authoring) return;
-      const ctrlBare = controlId.includes('.') ? (controlId.split('.').pop() ?? controlId) : controlId;
-      for (const [k, v] of Array.from(heldAiParamsRef.current.entries())) {
-        const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
-        if (k === controlId || bare === controlId || bare === ctrlBare) {
-          heldAiParamsRef.current.delete(k);
-          if ((k.includes('.') || k.includes(':')) && host.authoring.setControl) {
-            host.authoring.setControl(k, v as number | string | boolean);
-          } else {
-            host.authoring.setParam?.(k, v);
-          }
-        }
-      }
+      machineRef.current?.dispatch({ type: 'stage/controlDragReleased', controlId });
     }, []);
 
     const sessionClient = useMemo(
@@ -830,12 +814,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         },
         getLiveCssOverlay: () => liveCssOverlayRef.current,
         getDraggingControls: () => editCommitRef.current?.draggingControls() ?? new Set<string>(),
-        getHeldAiParams: () => heldAiParamsRef.current,
         getPendingEngineSnapshotMap: () => pendingEngineSnapshotRef.current,
-        getPreviewBaseline: () => previewBaselineRef.current,
-        setPreviewBaseline: (snap) => {
-          previewBaselineRef.current = snap;
-        },
         syncSnapshotIntoMachine,
         notifySessionMutated,
         onExportProgress: (prog) => onExportProgressRef.current?.(prog),

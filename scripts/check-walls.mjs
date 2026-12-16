@@ -1075,7 +1075,7 @@ for (const ef of eventFiles) {
 // Wall 2b & 2c: Zero `in command` pass-through escape hatches AND zero dead `pub fact` / `in` wires in `.machine` files
 const nonGenTsCorpus = all
   .filter((f) => /\.(ts|tsx)$/.test(f.rel) && !f.rel.endsWith('.gen.ts') && !f.rel.includes('/test/'))
-  .map((f) => f.code)
+  .map((f) => f.code.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""'))
   .join('\n');
 
 for (const dir of ['libs', 'designers']) {
@@ -1259,8 +1259,11 @@ for (const dir of ['libs', 'designers']) {
     const checkTimers = isTimerBanned(f.rel);
     const checkPostAwait = isPostAwaitHostGuarded(f.rel);
     const checkWebShell = f.rel === 'designers/dotwork-web/app/src/main.tsx';
-    const checkDesignerPort = f.rel === 'libs/studio/src/domains/designer/hostPort.ts';
-    if (!checkClosure && !checkTimers && !checkPostAwait && !checkWebShell && !checkDesignerPort) {
+    const checkDirectAuthoring =
+      f.rel === 'libs/studio/src/domains/designer/hostPort.ts' ||
+      f.rel === 'libs/studio/src/session/wsSessionSync.ts' ||
+      f.rel === 'libs/studio/src/DotworkStudio.tsx';
+    if (!checkClosure && !checkTimers && !checkPostAwait && !checkWebShell && !checkDirectAuthoring) {
       continue;
     }
 
@@ -1309,18 +1312,25 @@ for (const dir of ['libs', 'designers']) {
         }
       }
 
-      if (checkDesignerPort && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      if (checkDirectAuthoring && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
         const method = node.expression.name.text;
         if (
-          (method === 'setControl' || method === 'setParam' || method === 'setSlotAsset') &&
+          (method === 'setControl' ||
+            method === 'setParam' ||
+            method === 'setSlotAsset' ||
+            method === 'fireCue') &&
           node.expression.expression.getText(sf).includes('authoring')
         ) {
           const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
-          fail(
-            2,
-            f,
-            `line ${line + 1}: designer/hostPort.ts directly mutates StageHost.authoring.${method}() (LLM port must return a typed proposal for stage.machine validation)`,
-          );
+          const allowTransactionalCapture =
+            f.rel === 'libs/studio/src/session/wsSessionSync.ts' && hasWallAllow(lines, line);
+          if (!allowTransactionalCapture) {
+            fail(
+              2,
+              f,
+              `line ${line + 1}: ${f.rel} directly mutates StageHost.authoring.${method}() (must route through a typed proposal validated by stage.machine)`,
+            );
+          }
         }
       }
 
@@ -1383,13 +1393,17 @@ for (const dir of ['libs', 'designers']) {
           const checkPostAwaitNode = (n) => {
             if (n !== node && ts.isFunctionLike(n)) return;
             if (n.getStart(sf) > firstAwaitPos) {
-              // Ban post-await getStageHost() / getActiveHost() calls
+              // Ban post-await getStageHost() / getActiveHost() / getHost() calls
               if (
                 ts.isCallExpression(n) &&
                 ((ts.isIdentifier(n.expression) &&
-                  (n.expression.text === 'getActiveHost' || n.expression.text === 'getStageHost')) ||
+                  (n.expression.text === 'getActiveHost' ||
+                    n.expression.text === 'getStageHost' ||
+                    n.expression.text === 'getHost')) ||
                   (ts.isPropertyAccessExpression(n.expression) &&
-                    (n.expression.name.text === 'getActiveHost' || n.expression.name.text === 'getStageHost')))
+                    (n.expression.name.text === 'getActiveHost' ||
+                      n.expression.name.text === 'getStageHost' ||
+                      n.expression.name.text === 'getHost')))
               ) {
                 const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line;
                 fail(

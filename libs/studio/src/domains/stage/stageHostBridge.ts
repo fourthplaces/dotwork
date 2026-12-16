@@ -108,6 +108,9 @@ export function createStageHostPort(
     applyAiHostCommand(cmd) {
       const { host, hostGeneration } = getHostInfo();
       if (!host || hostGeneration !== cmd.hostGeneration) return;
+      if (cmd.hydrateBaseline && host.authoring?.hydrateSnapshot) {
+        host.authoring.hydrateSnapshot(cmd.hydrateBaseline);
+      }
       if (cmd.setScene && host.authoring?.setControl) {
         host.authoring.setControl('render.scene', cmd.setScene);
       }
@@ -160,6 +163,7 @@ export function createStageHostPort(
           text: 'Cutout cancelled.',
           projectId: req.projectId,
           hostGeneration: req.hostGeneration,
+          docRevision: req.docRevision,
           maskDataUrl: null,
           cutoutDataUrl: null,
         };
@@ -170,6 +174,7 @@ export function createStageHostPort(
           text: result?.error || 'Vision cutout failed.',
           projectId: req.projectId,
           hostGeneration: req.hostGeneration,
+          docRevision: req.docRevision,
           maskDataUrl: null,
           cutoutDataUrl: null,
         };
@@ -180,6 +185,7 @@ export function createStageHostPort(
         text: `Subject cutout ready${ms}.`,
         projectId: req.projectId,
         hostGeneration: req.hostGeneration,
+        docRevision: req.docRevision,
         maskDataUrl: result.maskDataUrl ?? null,
         cutoutDataUrl: result.cutoutDataUrl ?? null,
       };

@@ -306,12 +306,29 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
   in variantsReset
   in previewViewportWidthSelected(widthPx: f64?)
   in docVariantToggled(name: string, exclusivePeers: string[]?)
-  in cutoutRequested(dataUrl: string, projectId: string?, hostGeneration: u64)
+  in cutoutRequested(dataUrl: string, projectId: string?, hostGeneration: u64, docRevision: u64)
   in cutoutAssetsProposed(
     projectId: string?,
     hostGeneration: u64,
+    docRevision: u64,
     maskDataUrl: string?,
     cutoutDataUrl: string?,
+  )
+  in wsCommandPatchProposed(
+    callId: string,
+    projectId: string?,
+    hostGeneration: u64,
+    docRevision: u64,
+    proposal: AiHostPatchProposal,
+    draggingControls: string[],
+  )
+  in controlDragReleased(controlId: string)
+  in variationPreviewRequested(
+    projectId: string?,
+    hostGeneration: u64,
+    docRevision: u64,
+    patch: AiHostPatchProposal?,
+    apply: bool,
   )
   in exportRequested(bundleJson: string, filename: string, destination: "download" | "embed")
   in sessionUndoRequested
@@ -345,6 +362,8 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       docRevision: u64 = 0
       inspectSelectionRev: u64 = 0
       lastRejectedAiPatchCallId: string? = null
+      heldAiParams: Map<string, HeldAiParamEntry> = {}
+      previewBaseline: PersistedBoardSnapshot? = null
       loading: bool = false
       progressText: string = ""
       progressDetail: string = ""
@@ -407,6 +426,8 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on projectOpened -> ready.idle
         on homePressed -> ready.idle set {
           activeProjectId: null,
+          heldAiParams: {},
+          previewBaseline: null,
           loading: false,
           progressText: "",
           progressDetail: "",
@@ -449,6 +470,8 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on hostAttached -> ready.idle set {
           hasAuthoring: ev.hasAuthoring,
           hostGeneration: ev.hostGeneration,
+          heldAiParams: {},
+          previewBaseline: null,
         }
         on hostDetached -> ready.idle
         on boardSynced set { canvases: ev.canvases, activeCanvasId: ev.activeCanvasId }
@@ -502,6 +525,9 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on inspectorControlChanged
         on patchProposed
         on aiPatchProposed -> ready.applyingAiPatch | stay
+        on wsCommandPatchProposed -> ready.applyingAiPatch | stay
+        on controlDragReleased -> ready.applyingAiPatch | stay
+        on variationPreviewRequested -> ready.applyingAiPatch | stay
         on cutoutAssetsProposed -> ready.applyingCutout | stay
         on historyUndone
         on historyRedone
@@ -558,6 +584,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       pendingDataUrl: string = ""
       pendingProjectId: string? = null
       pendingHostGeneration: u64 = 0
+      pendingDocRevision: u64 = 0
       lastOk: bool = false
       lastText: string = ""
     }
@@ -566,6 +593,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
       pendingDataUrl: ev.dataUrl,
       pendingProjectId: ev.projectId,
       pendingHostGeneration: ev.hostGeneration,
+      pendingDocRevision: ev.docRevision,
     }
 
     states initial idle {
@@ -775,6 +803,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     ok (
       projectId: string?,
       hostGeneration: u64,
+      docRevision: u64,
       text: string,
       maskDataUrl: string?,
       cutoutDataUrl: string?,

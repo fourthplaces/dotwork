@@ -440,12 +440,18 @@ export function makePort() {
   assert.equal(good.status, 0, good.output);
 });
 
-test('wall 2d rejects direct StageHost.authoring mutations in designer/hostPort.ts and post-await host re-acquisition', () => {
+test('wall 2d rejects direct StageHost.authoring mutations in designer/hostPort.ts, wsSessionSync.ts, DotworkStudio.tsx and post-await host re-acquisition', () => {
   const bad = check({
     'libs/studio/src/domains/designer/hostPort.ts': `export async function applyAi(getActiveHost: () => any) {
   await Promise.resolve();
   const h = getActiveHost();
   h.authoring.setControl('k', 1);
+}\n`,
+    'libs/studio/src/session/wsSessionSync.ts': `export function onWs(host: any) {
+  host.authoring.fireCue('burst');
+}\n`,
+    'libs/studio/src/DotworkStudio.tsx': `export function onRelease(host: any) {
+  host.authoring.setParam('glow', 2);
 }\n`,
     'designers/dotwork-desktop/src/machine/projectDrawerMachine.ts': `export function makeDrawer() {
   // @wall-allow: io-handle
@@ -458,6 +464,8 @@ test('wall 2d rejects direct StageHost.authoring mutations in designer/hostPort.
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /designer\/hostPort\.ts.*StageHost\.authoring\.setControl/, bad.output);
+  assert.match(bad.output, /wsSessionSync\.ts.*StageHost\.authoring\.fireCue/, bad.output);
+  assert.match(bad.output, /DotworkStudio\.tsx.*StageHost\.authoring\.setParam/, bad.output);
   assert.match(bad.output, /designer\/hostPort\.ts.*post-await `getActiveHost\(\)`/, bad.output);
   assert.match(bad.output, /projectDrawerMachine\.ts.*post-await `activeHtmlHost`/, bad.output);
 

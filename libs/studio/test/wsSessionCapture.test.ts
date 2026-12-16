@@ -68,8 +68,6 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
           }) as unknown as ReturnType<StudioSessionWsDeps['getState']>,
         getProject: () => ({ id: 'proj-1' }) as ReturnType<StudioSessionWsDeps['getProject']>,
         findActiveCanvas: () => fakeCanvas,
-        getPreviewBaseline: () => null,
-        setPreviewBaseline: () => {},
         dispatch: () => {},
       } as unknown as StudioSessionWsDeps);
 
@@ -175,8 +173,6 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
           }) as unknown as ReturnType<StudioSessionWsDeps['getState']>,
         getProject: () => ({ id: 'proj-1' }) as ReturnType<StudioSessionWsDeps['getProject']>,
         findActiveCanvas: () => null,
-        getPreviewBaseline: () => null,
-        setPreviewBaseline: () => {},
         dispatch: () => {},
       } as unknown as StudioSessionWsDeps);
 

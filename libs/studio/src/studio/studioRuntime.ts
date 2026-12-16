@@ -736,6 +736,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           stage.in.cutoutAssetsProposed({
             projectId: ev.projectId,
             hostGeneration: ev.hostGeneration,
+            docRevision: ev.docRevision,
             maskDataUrl: ev.maskDataUrl,
             cutoutDataUrl: ev.cutoutDataUrl,
           });
@@ -1491,7 +1492,11 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     getState: assembleState,
     getInspectSelectionRev: () => stage.views.docToken().inspectSelectionRev,
     opts,
-    onCutoutRequested: (req) => stage.in.cutoutRequested(req),
+    onCutoutRequested: (req) =>
+      stage.in.cutoutRequested({
+        ...req,
+        docRevision: stage.views.docToken().docRevision,
+      }),
     onExportRequested: (bundleJson, filename, destination) =>
       stage.in.exportRequested({ bundleJson, filename, destination }),
     onSessionUndoRequested: () => stage.in.sessionUndoRequested(),
@@ -2750,6 +2755,32 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         stage.in.cutoutFinished();
         studioShell.in.noticeShown({ kind: event.ok ? 'info' : 'error', text: event.text });
         return;
+      case 'stage/wsCommandPatchProposed': {
+        const tok = stage.views.docToken();
+        stage.in.wsCommandPatchProposed({
+          callId: event.callId,
+          projectId: event.projectId,
+          hostGeneration: tok.hostGeneration,
+          docRevision: tok.docRevision,
+          proposal: event.proposal,
+          draggingControls: event.draggingControls ? [...event.draggingControls] : [],
+        });
+        return;
+      }
+      case 'stage/controlDragReleased':
+        stage.in.controlDragReleased({ controlId: event.controlId });
+        return;
+      case 'stage/variationPreviewRequested': {
+        const tok = stage.views.docToken();
+        stage.in.variationPreviewRequested({
+          projectId: event.projectId,
+          hostGeneration: tok.hostGeneration,
+          docRevision: tok.docRevision,
+          patch: event.patch,
+          apply: Boolean(event.apply),
+        });
+        return;
+      }
       case 'stage/exportFinished':
         studioShell.in.noticeShown({ kind: event.ok ? 'info' : 'error', text: event.text });
         return;
@@ -3075,7 +3106,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
   dispatchImpl = dispatch;
 
   // Subscribe to async `.machine` completions settling outside synchronous `dispatch()`
-  let lastAsyncState = assembleState(); // @wall-allow: derived-memo
+  let lastAsyncState = assembleState(); // @wall-allow: scheduler
   const unsubGroup = group.subscribe(() => {
     if (disposed || suppressGroupBroadcast) return;
     const prevAsyncState = lastAsyncState;

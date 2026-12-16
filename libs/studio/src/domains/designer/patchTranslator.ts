@@ -1,6 +1,7 @@
 // Pure translator from backend LLM designer patch JSON into canonical DesignerPatch ops.
 
 import { makeShadedPalette } from '@dotwork/particle-host/protocol';
+import type { PersistedBoardSnapshot } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 
 type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['designerPatches'][number];
@@ -183,9 +184,17 @@ export type AiHostPatchProposal = {
   readonly fireCue?: string | null;
 };
 
+export type HeldAiParamEntry = {
+  readonly key: string;
+  readonly value: unknown;
+  readonly projectId: string | null;
+  readonly hostGeneration: number;
+};
+
 export type FilteredAiHostCommand = {
   readonly callId: string;
   readonly hostGeneration: number;
+  readonly hydrateBaseline?: PersistedBoardSnapshot | null;
   readonly setScene: string | null;
   readonly setControls: ReadonlyArray<{
     readonly id: string;
@@ -198,20 +207,27 @@ export type FilteredAiHostCommand = {
 export type CutoutAssetApply = {
   readonly projectId: string | null;
   readonly hostGeneration: number;
+  readonly docRevision: number;
   readonly maskDataUrl: string | null;
   readonly cutoutDataUrl: string | null;
 };
 
 /**
- * Pure lock-filtering helper evaluated inside `stage.machine` against CURRENT
- * `renderInspectorSections` at commit time (never pre-await in `designer/hostPort.ts`).
+ * Pure lock- and drag-filtering helper evaluated inside `stage.machine` against CURRENT
+ * `renderInspectorSections` at commit time (never pre-await in `designer/hostPort.ts` or WS sync).
  */
-export function filterAiHostPatchByLocks(
+export function filterAiHostPatchWithHold(
   callId: string,
+  projectId: string | null,
   hostGeneration: number,
   proposal: AiHostPatchProposal,
   sections: ReadonlyArray<{ readonly controls: ReadonlyArray<{ readonly id: string; readonly locked?: boolean }> }>,
-): FilteredAiHostCommand | null {
+  draggingControls: ReadonlyArray<string> = [],
+  hydrateBaseline: PersistedBoardSnapshot | null = null,
+): {
+  readonly cmd: FilteredAiHostCommand | null;
+  readonly held: ReadonlyArray<HeldAiParamEntry>;
+} {
   const lockedBare = new Set<string>();
   for (const sec of sections) {
     for (const c of sec.controls) {
@@ -222,17 +238,29 @@ export function filterAiHostPatchByLocks(
       }
     }
   }
+  const draggingBare = new Set<string>();
+  for (const d of draggingControls) {
+    draggingBare.add(d);
+    const bare = d.includes('.') ? (d.split('.').pop() ?? d) : d;
+    draggingBare.add(bare);
+  }
+  const sceneLocked = lockedBare.has('render.scene') || lockedBare.has('scene');
   const setScene =
-    typeof proposal.setScene === 'string' && proposal.setScene.length > 0
+    !sceneLocked && typeof proposal.setScene === 'string' && proposal.setScene.length > 0
       ? proposal.setScene
       : null;
   const setControls: Array<{ readonly id: string; readonly value: number | string | boolean }> = [];
   const setParams: Array<{ readonly key: string; readonly value: unknown }> = [];
+  const held: HeldAiParamEntry[] = [];
 
   if (proposal.setRoles) {
     for (const [role, hex] of Object.entries(proposal.setRoles)) {
       const cid = `role.${role}`;
       if (lockedBare.has(cid) || lockedBare.has(role)) continue;
+      if (draggingBare.has(cid) || draggingBare.has(role)) {
+        held.push({ key: cid, value: hex, projectId, hostGeneration });
+        continue;
+      }
       setControls.push({ id: cid, value: hex });
     }
   }
@@ -240,6 +268,10 @@ export function filterAiHostPatchByLocks(
     for (const [k, v] of Object.entries(proposal.setParams)) {
       const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
       if (lockedBare.has(k) || lockedBare.has(bare)) continue;
+      if (draggingBare.has(k) || draggingBare.has(bare)) {
+        held.push({ key: k, value: v, projectId, hostGeneration });
+        continue;
+      }
       if (
         (k.includes('.') || k.includes(':')) &&
         (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean')
@@ -253,15 +285,28 @@ export function filterAiHostPatchByLocks(
   const fireCue =
     typeof proposal.fireCue === 'string' && proposal.fireCue.length > 0 ? proposal.fireCue : null;
 
-  if (!setScene && setControls.length === 0 && setParams.length === 0 && !fireCue) {
-    return null;
+  if (!hydrateBaseline && !setScene && setControls.length === 0 && setParams.length === 0 && !fireCue) {
+    return { cmd: null, held };
   }
   return {
-    callId,
-    hostGeneration,
-    setScene,
-    setControls,
-    setParams,
-    fireCue,
+    cmd: {
+      callId,
+      hostGeneration,
+      ...(hydrateBaseline ? { hydrateBaseline } : {}),
+      setScene,
+      setControls,
+      setParams,
+      fireCue,
+    },
+    held,
   };
+}
+
+export function filterAiHostPatchByLocks(
+  callId: string,
+  hostGeneration: number,
+  proposal: AiHostPatchProposal,
+  sections: ReadonlyArray<{ readonly controls: ReadonlyArray<{ readonly id: string; readonly locked?: boolean }> }>,
+): FilteredAiHostCommand | null {
+  return filterAiHostPatchWithHold(callId, null, hostGeneration, proposal, sections).cmd;
 }

@@ -67,10 +67,7 @@ export interface StudioSessionWsDeps {
   pushBufferedCommand: (cmd: RendererCommand) => void;
   getLiveCssOverlay: () => LiveCssOverlayController | null;
   getDraggingControls: () => ReadonlySet<string>;
-  getHeldAiParams: () => Map<string, unknown>;
   getPendingEngineSnapshotMap: () => Map<string, unknown>;
-  getPreviewBaseline: () => PersistedBoardSnapshot | null;
-  setPreviewBaseline: (snap: PersistedBoardSnapshot | null) => void;
   syncSnapshotIntoMachine: (snap: StudioSessionSnapshot) => void;
   notifySessionMutated: (
     snap: StudioSessionSnapshot,
@@ -246,12 +243,12 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   };
 
   const restoreBaseline = () => {
-    const baseline = deps.getPreviewBaseline();
-    const host = deps.getHost();
-    if (baseline && host?.authoring?.hydrateSnapshot) {
-      host.authoring.hydrateSnapshot(baseline);
-      deps.setPreviewBaseline(null);
-    }
+    deps.dispatch({
+      type: 'stage/variationPreviewRequested',
+      projectId: deps.getProject().id,
+      patch: null,
+      apply: false,
+    });
   };
 
   const handleCaptureRequest = async ({
@@ -397,11 +394,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         host.send({ kind: 'setPlaying', playing: false });
         if (plan.fromState && host.authoring?.setControl) {
           mutatedScene = true;
+          // @wall-allow: io-handle
           host.authoring.setControl('render.scene', plan.fromState);
           await waitAnimationFrames(2);
         }
         if (plan.toState && host.authoring?.setControl) {
           mutatedScene = true;
+          // @wall-allow: io-handle
           host.authoring.setControl('render.scene', plan.toState);
         }
         if (plan.cue) {
@@ -560,14 +559,17 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       for (const role of touchedRoles) {
         const cid = `role.${role}`;
         const prevRole = savedControlValues.get(cid);
+        // @wall-allow: io-handle
         host.authoring?.setControl?.(cid, typeof prevRole === 'string' ? prevRole : '');
       }
       for (const cid of touchedDurableControls) {
         if (savedControlValues.has(cid)) {
           const prevVal = savedControlValues.get(cid)!;
           if ((cid.includes('.') || cid.includes(':')) && host.authoring?.setControl) {
+            // @wall-allow: io-handle
             host.authoring.setControl(cid, prevVal);
           } else {
+            // @wall-allow: io-handle
             host.authoring?.setParam?.(cid, prevVal);
           }
         }
@@ -588,6 +590,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         host.send({ kind: 'seek', timeSeconds: savedTimeSecs });
       }
       if (mutatedScene && host.authoring?.setControl) {
+        // @wall-allow: io-handle
         host.authoring.setControl('render.scene', savedSceneControlValue);
       }
       if (mutatedPlaying) {
@@ -1132,22 +1135,43 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         deps.onLiveUpdateDuringHistoryMode?.();
         return;
       }
-      const lockedSet = selectLockedParamSet(deps.getState());
-      const politeness: PatchPoliteness = {
-        lockedParams: lockedSet,
-        draggingControls: deps.getDraggingControls(),
-        heldParams: deps.getHeldAiParams(),
-      };
+      const projectId = deps.getProject().id;
+      const draggingControls = Array.from(deps.getDraggingControls());
+      const wsCallId = `ws:${cmd}:${String(ev.seq ?? '')}`;
       if (cmd === 'params.set') {
         const values = (p.values ?? p) as Record<string, unknown>;
-        applyPatchToHost(host, { setParams: values }, politeness);
+        deps.dispatch({
+          type: 'stage/wsCommandPatchProposed',
+          callId: wsCallId,
+          projectId,
+          proposal: { setParams: values },
+          draggingControls,
+        });
       } else if (cmd === 'roles.set') {
         const roles = (p.roles ?? p) as Record<string, string>;
-        applyPatchToHost(host, { setRoles: roles }, politeness);
+        deps.dispatch({
+          type: 'stage/wsCommandPatchProposed',
+          callId: wsCallId,
+          projectId,
+          proposal: { setRoles: roles },
+          draggingControls,
+        });
       } else if (cmd === 'trigger.select' && typeof p.trigger === 'string') {
-        applyPatchToHost(host, { setScene: p.trigger }, politeness);
+        deps.dispatch({
+          type: 'stage/wsCommandPatchProposed',
+          callId: wsCallId,
+          projectId,
+          proposal: { setScene: p.trigger },
+          draggingControls,
+        });
       } else if (cmd === 'cue.fire' && typeof p.id === 'string') {
-        applyPatchToHost(host, { fireCue: p.id }, politeness);
+        deps.dispatch({
+          type: 'stage/wsCommandPatchProposed',
+          callId: wsCallId,
+          projectId,
+          proposal: { fireCue: p.id },
+          draggingControls,
+        });
       } else if (cmd === 'stage.focus' && typeof p.targetId === 'string') {
         const focusPath =
           typeof p.activePcPath === 'string' && p.activePcPath.trim()
@@ -1184,16 +1208,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           restoreBaseline();
         } else {
           const target = cur.proposals.find((item) => item.id === vid);
-          if (target && host) {
-            const baseline = deps.getPreviewBaseline();
-            if (!baseline) {
-              deps.setPreviewBaseline(
-                deps.getState().stage.renderBoardsByProject[deps.getProject().id] ?? null,
-              );
-            } else if (host.authoring?.hydrateSnapshot) {
-              host.authoring.hydrateSnapshot(baseline);
-            }
-            applyPatchToHost(host, target.patch);
+          if (target) {
+            deps.dispatch({
+              type: 'stage/variationPreviewRequested',
+              projectId,
+              patch: target.patch,
+              apply: false,
+            });
           }
         }
         deps.dispatch({ type: 'session/stagingPreviewChanged', previewingId: vid });
@@ -1201,11 +1222,16 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         const vid = typeof p.variationId === 'string' ? p.variationId : '';
         const cur = deps.getState().session.staging;
         const target = cur.proposals.find((item) => item.id === vid);
-        if (target && host) {
+        if (target) {
+          deps.dispatch({
+            type: 'stage/variationPreviewRequested',
+            projectId,
+            patch: target.patch,
+            apply: true,
+          });
+        } else {
           restoreBaseline();
-          applyPatchToHost(host, target.patch);
         }
-        deps.setPreviewBaseline(null);
         deps.dispatch({ type: 'session/stagingCleared' });
       } else if (cmd === 'variations.discard') {
         restoreBaseline();

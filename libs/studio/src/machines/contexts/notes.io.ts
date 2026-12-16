@@ -128,42 +128,52 @@ async function withBoundedSignal(
   deadlineMs = DEFAULT_EFFECT_DEADLINE_MS,
 ): Promise<void> {
   if (parentSignal.aborted) throw new Error(`${label} cancelled`);
-  const timeoutSignal =
-    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(deadlineMs)
-      : null;
-  const combinedSignal =
-    timeoutSignal && typeof AbortSignal.any === 'function'
-      ? AbortSignal.any([parentSignal, timeoutSignal])
-      : parentSignal;
-  const result = run(combinedSignal);
-  if (!result || typeof (result as Promise<void>).then !== 'function') {
-    return;
-  }
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      reject(
-        new Error(
-          timeoutSignal?.aborted ? `${label} timed out after ${deadlineMs}ms` : `${label} cancelled`,
-        ),
-      );
-    };
-    if (combinedSignal.aborted) {
-      onAbort();
+  const ctl = new AbortController();
+  let timedOut = false; // @wall-allow: scheduler
+  const onParentAbort = () => ctl.abort();
+  parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  const timeoutSig = AbortSignal.timeout(deadlineMs);
+  const onTimeoutAbort = () => {
+    timedOut = true;
+    ctl.abort();
+  };
+  timeoutSig.addEventListener('abort', onTimeoutAbort, { once: true });
+  const cleanup = () => {
+    parentSignal.removeEventListener('abort', onParentAbort);
+    timeoutSig.removeEventListener('abort', onTimeoutAbort);
+  };
+  try {
+    const result = run(ctl.signal);
+    if (!result || typeof (result as Promise<void>).then !== 'function') {
       return;
     }
-    combinedSignal.addEventListener('abort', onAbort, { once: true });
-    Promise.resolve(result).then(
-      () => {
-        combinedSignal.removeEventListener('abort', onAbort);
-        resolve();
-      },
-      (err) => {
-        combinedSignal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        reject(
+          new Error(
+            timedOut ? `${label} timed out after ${deadlineMs}ms` : `${label} cancelled`,
+          ),
+        );
+      };
+      if (ctl.signal.aborted) {
+        onAbort();
+        return;
+      }
+      ctl.signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve(result).then(
+        () => {
+          ctl.signal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        (err) => {
+          ctl.signal.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      );
+    });
+  } finally {
+    cleanup();
+  }
 }
 
 export const notesIo = defineNotesIo<{ readonly roomHost: RoomHostPort }>({
