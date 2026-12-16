@@ -3,12 +3,9 @@ import { describe, it } from 'node:test';
 import { initialState } from '../src/app/state.ts';
 import { rootReducer } from '../src/app/reducer.ts';
 import { createMachine } from '../src/app/machineTypes.ts';
+import { shallowEqual } from '../src/app/hooks.ts';
 import { createEditCommitController } from '../src/studio/editCommitController.ts';
-import {
-  createEditCommitContext,
-  EditCommitSpec,
-} from '../src/machines/contexts/editCommit.gen.ts';
-import { editCommitIo } from '../src/machines/contexts/editCommit.io.ts';
+import { EditCommitSpec } from '../src/machines/contexts/editCommit.gen.ts';
 import { editCommitPure } from '../src/machines/contexts/editCommit.pure.ts';
 import {
   createHistoryReelContext,
@@ -16,111 +13,28 @@ import {
 } from '../src/machines/contexts/historyReel.gen.ts';
 import { historyReelIo } from '../src/machines/contexts/historyReel.io.ts';
 import { historyReelPure } from '../src/machines/contexts/historyReel.pure.ts';
-import {
-  autoVerifyContext,
-  createContextBus,
-  createFakeClock,
-} from '../src/machines/runtime.ts';
+import { autoVerifyContext, createFakeClock } from '../src/machines/runtime.ts';
 
-describe('Studio .machine contexts (wired editCommit, historyReel, and chaos fuzzing)', () => {
-  it('editCommit.machine: buffers live-CSS scrubs, debounces 140ms, coalesces during commit, and drains cleanly for undo/export without aborting in-flight commit', async () => {
+const tick = () => new Promise<void>((r) => setImmediate(r));
+
+describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqual, and chaos fuzzing)', () => {
+  it('editCommitController: mixed buffer+debounce never cancels debounce timer or flushes buffered scrub mid-drag', async () => {
     const clock = createFakeClock(1000);
-    const bus = createContextBus();
-    const published: string[] = [];
-    bus.subscribe((fact) => published.push(fact));
-
-    let flushCalls = 0;
-    let aborted = false;
-    let resolveFlush: ((count: number) => void) | null = null;
-
-    const ctx = createEditCommitContext({
-      pure: editCommitPure,
-      io: editCommitIo,
-      clock,
-      bus,
-      enforceProperties: true,
-      ports: {
-        commitPort: {
-          async flushBatch(_batch, _gen, signal) {
-            flushCalls += 1;
-            signal.addEventListener('abort', () => {
-              aborted = true;
-            });
-            return new Promise<number>((resolve) => {
-              resolveFlush = resolve;
-            });
-          },
-        },
-      },
-    });
-
-    assert.equal(ctx.views.isIdle(), true);
-    ctx.in.enqueued({
-      key: 'a',
-      targetId: null,
-      controlId: 'opacity',
-      value: 0.4,
-      clientSeq: 1,
-      mode: 'debounce',
-    });
-    assert.equal(ctx.views.isIdle(), false);
-    assert.equal(ctx.views.pendingCount(), 1);
-
-    // Enqueue again before 140ms resets timer and coalesces by key
-    clock.advance(80);
-    ctx.in.enqueued({
-      key: 'a',
-      targetId: null,
-      controlId: 'opacity',
-      value: 0.8,
-      clientSeq: 2,
-      mode: 'debounce',
-    });
-    assert.equal(flushCalls, 0);
-    clock.advance(140);
-    assert.equal(flushCalls, 1);
-    assert.equal(ctx.views.isCommitting(), true);
-
-    // Undo requested mid-commit transitions normal -> drainingForUndo WITHOUT aborting commit!
-    ctx.in.undoDrainRequested();
-    assert.equal(aborted, false, 'sibling transition to drainingForUndo MUST NOT abort in-flight commit');
-    assert.equal(ctx.getSnapshot().queue.state, 'committing.drainingForUndo');
-
-    // Enqueue another edit during drain — must coalesce and flush a 2nd batch before emitting drainedForUndo
-    ctx.in.enqueued({
-      key: 'b',
-      targetId: null,
-      controlId: 'radius',
-      value: 12,
-      clientSeq: 3,
-      mode: 'debounce',
-    });
-    assert.equal(ctx.views.pendingCount(), 1);
-
-    resolveFlush!(1);
-    await new Promise((r) => setImmediate(r));
-
-    assert.equal(flushCalls, 2);
-    assert.equal(ctx.views.isCommitting(), true);
-    assert.deepEqual(published, []);
-
-    resolveFlush!(1);
-    await new Promise((r) => setImmediate(r));
-
-    assert.equal(ctx.views.isIdle(), true);
-    assert.deepEqual(published, ['editCommit/drainedForUndo']);
-
-    ctx.dispose();
-  });
-
-  it('editCommitController: drives production buffer -> flush and immediate commit paths cleanly', async () => {
-    const clock = createFakeClock(2000);
     const committed: Array<{ controlId: string; value: unknown }> = [];
-    const ctrl = createEditCommitController({ clock });
+    const ctrl = createEditCommitController({ clock, enforceProperties: true });
     ctrl.setExecutor(async (item) => {
       committed.push({ controlId: item.controlId, value: item.value });
     });
 
+    // Enqueue a debounced control, then a buffered live-CSS scrub while debouncing
+    await ctrl.enqueue({
+      key: 'radius',
+      targetId: null,
+      controlId: 'radius',
+      value: 12,
+      mode: 'debounce',
+    });
+    clock.advance(60);
     await ctrl.enqueue({
       key: 'bg',
       targetId: null,
@@ -128,25 +42,104 @@ describe('Studio .machine contexts (wired editCommit, historyReel, and chaos fuz
       value: '#111',
       mode: 'buffer',
     });
-    await ctrl.enqueue({
-      key: 'bg',
-      targetId: null,
-      controlId: 'bg',
-      value: '#222',
-      mode: 'buffer',
-    });
-    assert.equal(committed.length, 0);
+    assert.equal(ctrl.context.getSnapshot().queue.state, 'debouncing');
+
+    // After 140ms from last enqueue, ONLY the debounced control commits; buffered scrub stays buffered!
+    clock.advance(140);
+    await tick();
+    assert.deepEqual(committed, [{ controlId: 'radius', value: 12 }]);
+    assert.equal(ctrl.context.getSnapshot().queue.state, 'buffering');
     assert.equal(ctrl.hasPending(), true);
 
+    // Explicit flush commits the buffered scrub
     await ctrl.flush();
-    assert.deepEqual(committed, [{ controlId: 'bg', value: '#222' }]);
-    assert.equal(ctrl.hasPending(), false);
+    assert.deepEqual(committed, [
+      { controlId: 'radius', value: 12 },
+      { controlId: 'bg', value: '#111' },
+    ]);
+    assert.equal(ctrl.context.views.isIdle(), true);
     ctrl.dispose();
   });
 
-  it('historyReel.machine: drives dynamic nextBeatDelayMs playback timer and launch-fences load/prepare/apply', async () => {
+  it('editCommitController: preserves newly queued edits on commit.fail and keeps cancelPendingAndAwaitIdle fenced until in-flight settles', async () => {
+    const clock = createFakeClock(2000);
+    const committed: string[] = [];
+    let abortedCount = 0;
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: () => void;
+    let callIdx = 0;
+
+    const ctrl = createEditCommitController({ clock, enforceProperties: true });
+    ctrl.setExecutor(async (item, signal) => {
+      callIdx += 1;
+      signal.addEventListener('abort', () => {
+        abortedCount += 1;
+      });
+      if (callIdx === 1) {
+        return new Promise<void>((_res, rej) => {
+          rejectFirst = rej;
+        });
+      }
+      if (callIdx === 2) {
+        return new Promise<void>((res) => {
+          resolveSecond = res;
+        });
+      }
+      committed.push(`${item.controlId}=${String(item.value)}`);
+    });
+
+    // Batch 1 starts committing immediately
+    const p1 = ctrl.enqueue({
+      key: 'a',
+      targetId: null,
+      controlId: 'opacity',
+      value: 0.5,
+      mode: 'immediate',
+    });
+    assert.equal(ctrl.isCommitting(), true);
+
+    // Unrelated edit queued during batch 1 MUST NOT be lost when batch 1 fails!
+    await ctrl.enqueue({
+      key: 'b',
+      targetId: null,
+      controlId: 'radius',
+      value: 16,
+      mode: 'debounce',
+    });
+    rejectFirst(new Error('network blip'));
+    await tick();
+    assert.equal(ctrl.context.getSnapshot().queue.state, 'debouncing');
+    assert.equal(ctrl.hasPending(), true);
+
+    // Batch 2 commits radius=16; cancelPendingAndAwaitIdle MUST enter busy.cancelling,
+    // fire AbortSignal, and NOT resolve until batch 2 actually settles!
+    clock.advance(140);
+    assert.equal(ctrl.isCommitting(), true);
+
+    let cancelResolved = false;
+    const cancelP = ctrl.cancelPendingAndAwaitIdle().then(() => {
+      cancelResolved = true;
+    });
+    assert.equal(ctrl.context.getSnapshot().queue.state, 'busy.cancelling');
+    assert.equal(ctrl.context.views.isIdle(), false);
+    assert.equal(abortedCount, 1);
+    await tick();
+    assert.equal(cancelResolved, false, 'cancelPendingAndAwaitIdle must wait until in-flight settles');
+
+    resolveSecond();
+    await cancelP;
+    await p1;
+    assert.equal(cancelResolved, true);
+    assert.equal(ctrl.context.views.isIdle(), true);
+    ctrl.dispose();
+  });
+
+  it('historyReel.machine: reschedules speedSet during playing, blocks exit during applying, renders on blink toggle, and clears RAM on exit', async () => {
     const clock = createFakeClock(5000);
     let resolveLoad!: () => void;
+    let resolveApply!: () => void;
+    const renderedEvents: Array<{ index: number; blink: boolean }> = [];
+    let hydrateCalls = 0;
 
     const ctx = createHistoryReelContext({
       pure: historyReelPure,
@@ -163,22 +156,38 @@ describe('Studio .machine contexts (wired editCommit, historyReel, and chaos fuz
               canvasPath: 'app.pc',
               beats: [
                 { id: 'b0', rev: 1, atMs: 1000, label: 'init', author: 'user', by: 'user', kind: 'edit', renderOk: true, ops: [], treeSha256: 'a' },
-                { id: 'b1', rev: 2, atMs: 1200, label: 'step 1', author: 'user', by: 'user', kind: 'edit', renderOk: true, ops: [], treeSha256: 'b' },
-                { id: 'b2', rev: 3, atMs: 1400, label: 'step 2', author: 'user', by: 'user', kind: 'edit', renderOk: true, ops: [], treeSha256: 'c' },
+                { id: 'b1', rev: 2, atMs: 1400, label: 'step 1', author: 'user', by: 'user', kind: 'edit', renderOk: true, ops: [], treeSha256: 'b' },
+                { id: 'b2', rev: 3, atMs: 1800, label: 'step 2', author: 'user', by: 'user', kind: 'edit', renderOk: true, ops: [], treeSha256: 'c' },
               ],
               refs: { main: 'b2' },
               activeRef: 'main',
               liveBeatId: 'b2',
               timelineBeatIds: ['b0', 'b1', 'b2'],
-              tape: null,
+              tape: {
+                canvasPath: 'app.pc',
+                beatIds: ['b0', 'b1', 'b2'],
+                initialOutput: null,
+                steps: [],
+              } as never,
               playheadIndex: 0,
               elementScope: null,
             };
           },
+          async renderPlayhead(opts) {
+            renderedEvents.push({ index: opts.playheadIndex, blink: opts.blinkCommitted });
+            return ['v1'];
+          },
+          async hydrateLive() {
+            hydrateCalls += 1;
+          },
           async prepareCommit() {
             return { beatId: 'b1', targetRef: 'main' } as never;
           },
-          async applyPrepared() {},
+          async applyPrepared() {
+            await new Promise<void>((r) => {
+              resolveApply = r;
+            });
+          },
         },
       },
     });
@@ -188,30 +197,68 @@ describe('Studio .machine contexts (wired editCommit, historyReel, and chaos fuz
     assert.equal(ctx.views.state().loading, true);
 
     resolveLoad();
-    await new Promise((r) => setImmediate(r));
-
+    await tick();
     assert.equal(ctx.views.isActive(), true);
-    assert.equal(ctx.views.state().loading, false);
-    assert.equal(ctx.views.state().playheadIndex, 0);
+    assert.equal(renderedEvents.length, 1);
+    assert.deepEqual(renderedEvents[0], { index: 0, blink: false });
 
-    // Dynamic nextBeatDelayMs advances b0 -> b1 -> b2 and stops automatically at end
+    // Blink on then off ALWAYS re-renders (never stuck on live scene!)
+    ctx.in.blinkToggled();
+    await tick();
+    assert.deepEqual(renderedEvents[renderedEvents.length - 1], { index: 0, blink: true });
+    ctx.in.blinkToggled();
+    await tick();
+    assert.deepEqual(renderedEvents[renderedEvents.length - 1], { index: 0, blink: false });
+
+    // Changing playback speed during playing immediately reschedules nextBeatDelayMs (400ms / 5 = 80ms)
     ctx.in.playToggled();
     assert.equal(ctx.views.state().playing, true);
-    clock.advance(200);
+    ctx.in.speedSet({ speed: '5' });
+    clock.advance(80);
     assert.equal(ctx.views.state().playheadIndex, 1);
-    clock.advance(200);
+    clock.advance(80);
     assert.equal(ctx.views.state().playheadIndex, 2);
     assert.equal(ctx.views.state().playing, false);
 
-    // Prepare + apply cycle returns cleanly to inactive
+    // Prepare + apply: exitRequested during applying MUST be ignored so disk write + hydration never desync!
     ctx.in.prepareRequested({ strategy: null, fullGraph: false });
-    await new Promise((r) => setImmediate(r));
+    await tick();
     assert.equal(ctx.getSnapshot().reel.state, 'active.prepared');
 
     ctx.in.applyRequested({ allowWarnings: false });
-    await new Promise((r) => setImmediate(r));
+    assert.equal(ctx.getSnapshot().reel.state, 'active.applying');
+    ctx.in.exitRequested();
+    ctx.in.refSelected({ refName: 'other' });
+    assert.equal(ctx.getSnapshot().reel.state, 'active.applying');
+
+    resolveApply();
+    await tick();
     assert.equal(ctx.views.isActive(), false);
+    assert.equal(ctx.views.state().tape, null);
+    assert.equal(ctx.views.state().beats.length, 0);
+    assert.equal(hydrateCalls, 0); // applyPrepared already hydrated live!
+
+    // Explicit exit triggers launch-fenced hydrateLive and frees RAM
+    ctx.in.enterRequested({ canvasPath: 'app.pc', refName: 'main', elementScope: null });
+    resolveLoad();
+    await tick();
+    ctx.in.exitRequested();
+    await tick();
+    assert.equal(ctx.views.state().tape, null);
+    assert.equal(hydrateCalls, 1);
+
     ctx.dispose();
+  });
+
+  it('shallowEqual compares Set/Map/Date by identity and plain objects/arrays shallowly', () => {
+    assert.equal(shallowEqual(new Set(['a']), new Set(['b', 'c'])), false);
+    assert.equal(shallowEqual(new Map([['a', 1]]), new Map([['b', 2]])), false);
+    assert.equal(shallowEqual(new Date(0), new Date(99999)), false);
+    assert.equal(shallowEqual(new Set(), new Map()), false);
+    const sameSet = new Set(['a']);
+    assert.equal(shallowEqual(sameSet, sameSet), true);
+    assert.equal(shallowEqual({ a: 1, b: 'x' }, { a: 1, b: 'x' }), true);
+    assert.equal(shallowEqual([1, 2], [1, 2]), true);
   });
 
   it('produceCow pure store: 1,000 consecutive 120fps canvas pans preserve exact references on all 10 untouched slices', () => {
@@ -244,27 +291,26 @@ describe('Studio .machine contexts (wired editCommit, historyReel, and chaos fuz
     machine.dispose();
   });
 
-  it('passes autoVerifyContext chaos fuzzing & anti-vacuity on editCommit and historyReel', async () => {
+  it('passes non-vacuous autoVerifyContext chaos fuzzing with strict requiredStates on editCommit and historyReel', async () => {
     const commitReport = await autoVerifyContext(EditCommitSpec, editCommitPure, {
-      steps: 1000,
+      steps: 1200,
       seed: 777,
       requiredStates: [
-        'queue.idle.ready',
+        'queue.idle',
         'queue.buffering',
         'queue.debouncing',
-        'queue.committing.normal',
-        'queue.committing.drainingForUndo',
-        'queue.committing.drainingForExport',
+        'queue.busy.committing',
+        'queue.busy.cancelling',
       ],
     });
     assert.ok(
       commitReport.propertyMutationCatches[
-        'idle never has pending items and generation is monotonic'
+        'idle never has pending items, pending map matches pendingKeys, and generation is monotonic'
       ] >= 1,
     );
 
     const reelReport = await autoVerifyContext(HistoryReelSpec, historyReelPure, {
-      steps: 1000,
+      steps: 6000,
       seed: 888,
       requiredStates: [
         'reel.inactive',
@@ -273,11 +319,12 @@ describe('Studio .machine contexts (wired editCommit, historyReel, and chaos fuz
         'reel.active.playing',
         'reel.active.preparing',
         'reel.active.prepared',
+        'reel.active.applying',
       ],
     });
     assert.ok(
       reelReport.propertyMutationCatches[
-        'inactive never claims active or playing and playheadIndex stays bounded'
+        'inactive clears tape and prepared, playing implies timeline has beats, and playheadIndex stays bounded'
       ] >= 1,
     );
   });

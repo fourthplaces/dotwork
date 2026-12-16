@@ -6,7 +6,7 @@ import {
 } from '../machines/contexts/editCommit.gen.ts';
 import { editCommitIo } from '../machines/contexts/editCommit.io.ts';
 import { editCommitPure } from '../machines/contexts/editCommit.pure.ts';
-import { type ClockPort, createContextBus } from '../machines/runtime.ts';
+import { type ClockPort, createMachineGroup } from '../machines/runtime.ts';
 
 export type EditCommitExecutor = (
   item: PendingCommitItem,
@@ -25,6 +25,7 @@ export interface EditCommitController {
     mode: 'buffer' | 'debounce' | 'immediate';
   }): Promise<void>;
   hasPending(): boolean;
+  isCommitting(): boolean;
   flush(): Promise<void>;
   drainForExport(): Promise<void>;
   cancelPendingAndAwaitIdle(): Promise<void>;
@@ -33,15 +34,17 @@ export interface EditCommitController {
 
 /**
  * `.machine`-backed coalesced PC inspector commit controller.
- * Replaces manual `PcScrubQueue` (`timer`, `inFlight`, `inFlightPromise`, `generation`, `pending`)
- * with launch-fenced `editCommit.machine` states and deterministic drain waiters.
+ * Single-flight commits, mixed-mode buffering/debouncing, and cancellation fencing
+ * (`busy.committing -> busy.cancelling -> idle`) all live inside `editCommit.machine`
+ * with zero parallel `inFlightPromise` state outside the machine.
  */
 export function createEditCommitController(opts?: {
   clock?: ClockPort;
+  enforceProperties?: boolean;
 }): EditCommitController {
-  const bus = createContextBus();
+  const group = createMachineGroup({ clock: opts?.clock });
   let executor: EditCommitExecutor | null = null;
-  let inFlightPromise: Promise<void> | null = null;
+  let activeAbortController: AbortController | null = null;
   const idleWaiters = new Set<() => void>();
 
   const notifyIdleWaiters = () => {
@@ -54,29 +57,36 @@ export function createEditCommitController(opts?: {
   const context = createEditCommitContext({
     pure: editCommitPure,
     io: editCommitIo,
-    bus,
-    clock: opts?.clock,
-    enforceProperties: false,
+    group,
+    enforceProperties: opts?.enforceProperties ?? false,
     ports: {
       commitPort: {
-        async flushBatch(batch, generation, signal) {
+        async flushBatch(batch, _generation, signal) {
           const exec = executor;
           if (!exec || batch.length === 0) return 0;
+          const ctl = new AbortController();
+          activeAbortController = ctl;
+          const onOuterAbort = () => ctl.abort();
+          if (signal.aborted) {
+            ctl.abort();
+          } else {
+            signal.addEventListener('abort', onOuterAbort, { once: true });
+          }
           let committed = 0;
-          const run = (async () => {
+          try {
             for (const item of batch) {
-              if (signal.aborted || context.views.generation() !== generation) break;
-              await exec(item, signal);
+              if (ctl.signal.aborted) break;
+              await exec(item, ctl.signal);
               committed += 1;
             }
-          })();
-          inFlightPromise = run;
-          try {
-            await run;
             return committed;
           } finally {
-            if (inFlightPromise === run) inFlightPromise = null;
+            signal.removeEventListener('abort', onOuterAbort);
+            if (activeAbortController === ctl) activeAbortController = null;
           }
+        },
+        abortInFlight() {
+          activeAbortController?.abort();
         },
       },
     },
@@ -114,6 +124,9 @@ export function createEditCommitController(opts?: {
     hasPending() {
       return context.views.pendingCount() > 0;
     },
+    isCommitting() {
+      return context.views.isCommitting();
+    },
     flush() {
       if (context.views.isIdle()) return Promise.resolve();
       context.in.flushRequested();
@@ -121,20 +134,17 @@ export function createEditCommitController(opts?: {
     },
     drainForExport() {
       if (context.views.isIdle()) return Promise.resolve();
-      context.in.exportDrainRequested();
+      context.in.flushRequested();
       return awaitIdle();
     },
-    async cancelPendingAndAwaitIdle() {
-      const running = inFlightPromise;
+    cancelPendingAndAwaitIdle() {
       context.in.resetRequested();
-      if (running) {
-        await running.catch(() => {});
-      }
-      notifyIdleWaiters();
+      return awaitIdle();
     },
     dispose() {
       unsubIdle();
-      context.dispose();
+      activeAbortController?.abort();
+      group.dispose();
       notifyIdleWaiters();
     },
   };

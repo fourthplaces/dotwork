@@ -235,7 +235,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     if (!editCommitRef.current) {
       editCommitRef.current = createEditCommitController();
     }
-    const editCommitControllerRef = editCommitRef as React.MutableRefObject<EditCommitController>;
     useEffect(() => {
       if (!editCommitRef.current) {
         editCommitRef.current = createEditCommitController();
@@ -276,7 +275,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         return;
       }
       draggingControlsRef.current.delete(controlId);
-      const editCommit = editCommitControllerRef.current;
+      const editCommit = editCommitRef.current;
       let shouldFlush = true;
       const activeEdit = editSessionRef.current.active;
       if (activeEdit) {
@@ -290,20 +289,19 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           shouldFlush = commitRes.effects.some((e) => e.kind === 'commitWorkspaceTransaction');
         } else {
           // A mid-drag debounced commit or external update advanced `pcTree.revision`:
-          // cleanly close the stale EditSession so it never wedges, and flush any newer pending
-          // slider value the user dragged before releasing.
+          // cleanly close the stale EditSession so it never wedges, and never abort an in-flight commit.
           const cancelRes = transitionEditSessionCore(editSessionRef.current, {
             type: 'cancel',
             editId: activeEdit.editId,
           });
           editSessionRef.current = cancelRes.state;
-          shouldFlush = editCommit.hasPending();
+          shouldFlush = Boolean(editCommit && (editCommit.hasPending() || editCommit.isCommitting()));
         }
-        if (!shouldFlush) {
+        if (!shouldFlush && editCommit) {
           void editCommit.cancelPendingAndAwaitIdle();
         }
       }
-      if (shouldFlush) {
+      if (shouldFlush && editCommit) {
         void editCommit.flush();
       }
       holdTransformCommitterRef.current?.flush();
@@ -662,7 +660,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           schedulePresenceSyncRef,
           handleSelectPcPageRef,
           handlePcLayerMutateRef,
-          editCommitRef: editCommitControllerRef,
+          editCommitRef,
           draggingControlsRef,
           editSessionRef,
           holdTransformCommitterRef,

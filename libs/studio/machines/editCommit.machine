@@ -5,6 +5,7 @@ context editCommit (layer: core, reaches: [commitPort]) {
     controlId: string
     value: InspectorControlValue
     clientSeq: u64?
+    mode: "buffer" | "debounce" | "immediate"
     seq: u64
   }
 
@@ -17,19 +18,14 @@ context editCommit (layer: core, reaches: [commitPort]) {
     mode: "buffer" | "debounce" | "immediate"
   )
   in flushRequested
-  in undoDrainRequested
-  in exportDrainRequested
   in resetRequested
-
-  pub fact drainedForUndo
-  pub fact drainedForExport
 
   machine queue {
     data {
       pending: Map<string, PendingCommitItem> = {}
       pendingKeys: string[] = []
       activeBatch: PendingCommitItem[] = []
-      pendingDrain: "none" | "undo" | "export" = "none"
+      pendingFlush: bool = false
       generation: u64 = 0
       nextSeq: u64 = 0
       committedCount: u64 = 0
@@ -38,77 +34,65 @@ context editCommit (layer: core, reaches: [commitPort]) {
 
     states initial idle {
       idle {
-        initial ready
-
-        ready {}
-
-        drainedUndo {
-          on_enter emit pub drainedForUndo
-        }
-
-        drainedExport {
-          on_enter emit pub drainedForExport
-        }
-
-        on enqueued -> buffering | debouncing | committing
+        on enqueued -> buffering | debouncing | busy.committing
         on flushRequested
-        on undoDrainRequested
-        on exportDrainRequested
         on resetRequested
       }
 
       buffering {
-        on enqueued -> buffering | debouncing | committing
-        on flushRequested -> committing
-        on undoDrainRequested -> committing.drainingForUndo
-        on exportDrainRequested -> committing.drainingForExport
-        on resetRequested -> idle.ready
+        on enqueued -> buffering | debouncing | busy.committing
+        on flushRequested -> busy.committing
+        on resetRequested -> idle
       }
 
       debouncing {
-        after 140ms -> committing
-        on enqueued -> buffering | debouncing | committing
-        on flushRequested -> committing
-        on undoDrainRequested -> committing.drainingForUndo
-        on exportDrainRequested -> committing.drainingForExport
-        on resetRequested -> idle.ready
+        after 140ms -> busy.committing | buffering | idle
+        on enqueued -> debouncing | busy.committing
+        on flushRequested -> busy.committing
+        on resetRequested -> idle
       }
 
-      committing {
-        initial normal
+      busy {
+        initial committing
 
-        normal {
-          on undoDrainRequested -> drainingForUndo
-          on exportDrainRequested -> drainingForExport
+        committing {
+          on enqueued
+          on flushRequested
+          on resetRequested -> cancelling
         }
 
-        drainingForUndo {
-          on exportDrainRequested -> drainingForExport
+        cancelling {
+          after 30s -> idle
+          on enqueued
+          on flushRequested
+          on resetRequested
+          on abortInFlight.ok
+          on abortInFlight.fail
         }
 
-        drainingForExport {
-          on undoDrainRequested -> drainingForUndo
-        }
-
-        on enqueued
-        on flushRequested
-        on resetRequested -> idle.ready
-        on commit.ok -> idle.ready | idle.drainedUndo | idle.drainedExport | committing
-        on commit.fail -> idle.ready
+        on commit.ok -> idle | buffering | debouncing | busy.committing
+        on commit.fail -> idle | buffering | debouncing
       }
     }
 
-    property "idle never has pending items and generation is monotonic"
+    property "idle never has pending items, pending map matches pendingKeys, and generation is monotonic"
   }
 
-  effect commit (in: committing, concurrency: leading, uses: [commitPort]) {
-    on enter committing
+  effect commit (in: queue.busy, concurrency: leading, uses: [commitPort]) {
+    on enter queue.busy.committing
     ok (committed: u64)
     fail (msg: string)
   }
 
-  view isIdle: bool reads queue
-  view isCommitting: bool reads queue
-  view pendingCount: u64 reads queue
-  view generation: u64 reads queue
+  effect abortInFlight (in: queue.busy.cancelling, concurrency: latest, uses: [commitPort]) {
+    on enter queue.busy.cancelling
+    ok ()
+    fail (msg: string)
+  }
+
+  pub view isIdle: bool reads queue
+  pub view isCommitting: bool reads queue
+  pub view isBusy: bool reads queue
+  pub view pendingCount: u64 reads queue
+  pub view generation: u64 reads queue
 }

@@ -3,7 +3,7 @@ context historyReel (layer: domain, reaches: [historyPort]) {
   in exitRequested
   in seeked(index: u64)
   in playToggled
-  in speedSet(speed: HistoryPlaybackSpeed)
+  in speedSet(speed: "0.5" | "1" | "2" | "5" | "10")
   in blinkToggled
   in liveUpdated
   in refSelected(refName: string)
@@ -12,10 +12,8 @@ context historyReel (layer: domain, reaches: [historyPort]) {
   in prepareStrategySet(strategy: GraftStrategy)
   in preparedDismissed
   in applyRequested(allowWarnings: bool)
-  in beatsRefreshed(beats: HistoryBeat[], refs: Map<string, string>, liveBeatId: string?)
   in refsUpdated(refs: Map<string, string>, activeRef: string?)
   in beatBookmarkToggled(beatId: string, bookmarked: bool)
-  in changedVirtIdsUpdated(virtIds: string[])
   in errorReported(msg: string)
 
   machine reel {
@@ -28,7 +26,7 @@ context historyReel (layer: domain, reaches: [historyPort]) {
       timelineBeatIds: string[] = []
       tape: PatchTapeWindow? = null
       playheadIndex: u64 = 0
-      playbackSpeed: HistoryPlaybackSpeed? = null
+      playbackSpeed: "0.5" | "1" | "2" | "5" | "10" = "1"
       blinkCommitted: bool = false
       elementScope: ElementTimeMachineScope? = null
       changedVirtIds: string[] = []
@@ -38,26 +36,32 @@ context historyReel (layer: domain, reaches: [historyPort]) {
       error: string? = null
       pendingFullGraph: bool = false
       pendingAllowWarnings: bool = false
+      needsLiveHydrate: bool = false
     }
 
     states initial inactive {
       inactive {
         on enterRequested -> loading
         on liveUpdated
-        on beatsRefreshed
         on refsUpdated
         on beatBookmarkToggled
         on speedSet
         on blinkToggled
         on prepareStrategySet
         on errorReported
+        on hydrateLive.ok
+        on hydrateLive.fail
       }
 
       loading {
         on exitRequested -> inactive
         on enterRequested -> loading
+        on refSelected -> loading
+        on elementScopeSet -> loading
+        on speedSet
+        on prepareStrategySet
+        on blinkToggled
         on liveUpdated
-        on beatsRefreshed
         on refsUpdated
         on beatBookmarkToggled
         on errorReported
@@ -69,25 +73,41 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         initial scrubbing
 
         scrubbing {
+          on exitRequested -> inactive
+          on enterRequested -> loading
+          on refSelected -> loading
+          on elementScopeSet -> loading
           on playToggled -> playing | stay
           on seeked
           on prepareRequested -> preparing
-          on prepareStrategySet -> preparing | stay
+          on prepareStrategySet
           on blinkToggled
+          on speedSet
         }
 
         playing {
           after nextBeatDelayMs -> playing | scrubbing
+          on exitRequested -> inactive
+          on enterRequested -> loading
+          on refSelected -> loading
+          on elementScopeSet -> loading
           on playToggled -> scrubbing
           on blinkToggled -> scrubbing
           on seeked -> scrubbing
+          on speedSet -> playing
           on prepareRequested -> preparing
+          on prepareStrategySet
         }
 
         preparing {
+          on exitRequested -> inactive
+          on enterRequested -> loading
+          on refSelected -> loading
+          on elementScopeSet -> loading
           on preparedDismissed -> scrubbing
           on seeked -> scrubbing
           on blinkToggled
+          on speedSet
           on prepareRequested -> preparing
           on prepareStrategySet -> preparing
           on prepareCommit.ok -> prepared
@@ -95,9 +115,14 @@ context historyReel (layer: domain, reaches: [historyPort]) {
         }
 
         prepared {
+          on exitRequested -> inactive
+          on enterRequested -> loading
+          on refSelected -> loading
+          on elementScopeSet -> loading
           on preparedDismissed -> scrubbing
           on seeked -> scrubbing
           on blinkToggled
+          on speedSet
           on applyRequested -> applying
           on prepareRequested -> preparing
           on prepareStrategySet -> preparing
@@ -105,29 +130,25 @@ context historyReel (layer: domain, reaches: [historyPort]) {
 
         applying {
           on blinkToggled
+          on speedSet
           on applyPrepared.ok -> inactive
           on applyPrepared.fail -> prepared
         }
 
-        on exitRequested -> inactive
-        on enterRequested -> loading
-        on refSelected -> loading
-        on elementScopeSet -> loading
-        on speedSet
         on liveUpdated
-        on beatsRefreshed
         on refsUpdated
         on beatBookmarkToggled
-        on changedVirtIdsUpdated
         on errorReported
+        on renderPlayhead.ok
+        on renderPlayhead.fail
       }
     }
 
-    property "inactive never claims active or playing and playheadIndex stays bounded"
+    property "inactive clears tape and prepared, playing implies timeline has beats, and playheadIndex stays bounded"
   }
 
-  effect loadReel (in: loading, concurrency: latest, uses: [historyPort]) {
-    on enter loading
+  effect loadReel (in: reel.loading, concurrency: latest, uses: [historyPort]) {
+    on enter reel.loading
     ok (
       canvasPath: string?,
       beats: HistoryBeat[],
@@ -142,18 +163,30 @@ context historyReel (layer: domain, reaches: [historyPort]) {
     fail (msg: string)
   }
 
-  effect prepareCommit (in: active.preparing, concurrency: latest, uses: [historyPort]) {
-    on enter active.preparing
-    ok (prepared: PreparedHistoryCommit)
+  effect renderPlayhead (in: reel.active, concurrency: latest, uses: [historyPort]) {
+    on enter reel.active.scrubbing | enter reel.active.playing | seeked | blinkToggled
+    ok (changedVirtIds: string[])
     fail (msg: string)
   }
 
-  effect applyPrepared (in: active.applying, concurrency: leading, uses: [historyPort]) {
-    on enter active.applying
+  effect hydrateLive (in: reel.inactive, concurrency: latest, uses: [historyPort]) {
+    on enter reel.inactive
     ok ()
     fail (msg: string)
   }
 
-  view state: HistoryReelState reads reel
-  view isActive: bool reads reel
+  effect prepareCommit (in: reel.active.preparing, concurrency: latest, uses: [historyPort]) {
+    on enter reel.active.preparing
+    ok (prepared: PreparedHistoryCommit)
+    fail (msg: string)
+  }
+
+  effect applyPrepared (in: reel.active.applying, concurrency: leading, uses: [historyPort]) {
+    on enter reel.active.applying
+    ok ()
+    fail (msg: string)
+  }
+
+  pub view state: HistoryReelState reads reel
+  pub view isActive: bool reads reel
 }

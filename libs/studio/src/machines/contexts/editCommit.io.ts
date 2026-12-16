@@ -10,6 +10,7 @@ export interface EditCommitPort {
     generation: number,
     signal: AbortSignal,
   ): Promise<number>;
+  abortInFlight(): void;
 }
 
 export interface EditCommitIoPorts extends EditCommitPorts {
@@ -22,6 +23,15 @@ export const editCommitIo = defineEditCommitIo<EditCommitIoPorts>({
       try {
         const committed = await commitPort.flushBatch(data.activeBatch, data.generation, signal);
         return ok(committed);
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+
+    async abortInFlight(_input, { commitPort, ok, fail }) {
+      try {
+        commitPort.abortInFlight();
+        return ok();
       } catch (err) {
         return fail(err instanceof Error ? err.message : String(err));
       }

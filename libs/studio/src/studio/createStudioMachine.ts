@@ -110,7 +110,7 @@ export interface CreateStudioMachineOptions {
     handlePcLayerMutateRef: MutableRefObject<
       ((op: PcMutationOp | PcMutationOp[], label?: string) => void) | null
     >;
-    editCommitRef: MutableRefObject<EditCommitController>;
+    editCommitRef: MutableRefObject<EditCommitController | null>;
     draggingControlsRef: MutableRefObject<Set<string>>;
     editSessionRef: MutableRefObject<EditSessionState>;
     holdTransformCommitterRef: MutableRefObject<
@@ -180,7 +180,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         type: 'cancel',
       }).state;
     }
-    await refs.editCommitRef.current.cancelPendingAndAwaitIdle();
+    await refs.editCommitRef.current?.cancelPendingAndAwaitIdle();
     refs.holdTransformCommitterRef.current?.cancelAll();
     refs.hostRef.current?.authoring?.clearPreviewControl?.();
   };
@@ -358,7 +358,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       },
       onExportBundle: async (bundleJson, filename) => {
         // Flush and await any active in-flight placement or PC scrub commits before exporting.
-        await refs.editCommitRef.current.drainForExport();
+        await refs.editCommitRef.current?.drainForExport();
         refs.holdTransformCommitterRef.current?.flush();
         await refs.holdTransformCommitterRef.current?.whenIdle();
         if (sessionClient) {
@@ -519,7 +519,9 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         // at 0ms in stageEngine, while AST writes are buffered (live-CSS scrub), trailing-debounced
         // (140ms state-scoped timer), or immediately committed with single-flight launch-fenced coalescing.
         const controller = refs.editCommitRef.current;
-        controller.setExecutor(async (next) => {
+        if (!controller) return;
+        controller.setExecutor(async (next, signal) => {
+          if (signal.aborted) return;
           try {
             const mutableVal: InspectorControlValue = Array.isArray(next.value)
               ? [next.value[0], next.value[1]]
@@ -531,6 +533,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
               next.clientSeq ?? undefined,
             );
           } catch (err) {
+            if (signal.aborted) return;
             const overrideKey = `${next.targetId ?? ''}|${next.controlId}`;
             refs.hostRef.current?.authoring?.clearPreviewControl?.(
               next.controlId,
@@ -549,6 +552,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
               kind: 'error',
               text: `Could not save ${next.controlId}: ${detail}`,
             });
+            throw err;
           }
         });
 
