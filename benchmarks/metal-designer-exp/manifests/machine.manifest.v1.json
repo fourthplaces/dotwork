@@ -1,0 +1,59 @@
+{
+  "schema": "machine.manifest.v1",
+  "producer": "tinkertank",
+  "context": "designer",
+  "layer": "domain",
+  "allow": [],
+  "reaches": [],
+  "types": {
+    "LayerKind": { "kind": "enum", "variants": ["folder", "node", "component"] },
+    "InspectorKind": { "kind": "enum", "variants": ["section", "decl", "provenance"] },
+    "LayerRow": { "kind": "struct", "fields": {"id": "string", "kind": "LayerKind", "label": "string", "tagLabel": "string", "depthPx": "string", "countLabel": "string", "docUrl": "string", "expanded": "bool", "selected": "bool", "hovered": "bool"} },
+    "InspectorRow": { "kind": "struct", "fields": {"id": "string", "kind": "InspectorKind", "title": "string", "propName": "string", "valueText": "string", "sourceText": "string", "docUrl": "string"} },
+    "UiView": { "kind": "struct", "fields": {"phase": "string", "statusText": "string", "selectedLabel": "string", "addingStyle": "bool"} },
+    "DraftView": { "kind": "struct", "fields": {"filterQuery": "string", "renameDraft": "string", "newPropName": "string", "newPropValue": "string"} },
+    "TreeView": { "kind": "struct", "fields": {"rows": "LayerRow[]"} },
+    "InspectorView": { "kind": "struct", "fields": {"rows": "InspectorRow[]"} }
+  },
+  "in_facts": [
+    { "name": "selectNode", "fields": {"id": "string"} },
+    { "name": "hoverNode", "fields": {"id": "string"} },
+    { "name": "toggleFolder", "fields": {"id": "string"} },
+    { "name": "filterChanged", "fields": {"value": "string"} },
+    { "name": "sortToggled", "fields": {} },
+    { "name": "deleteNode", "fields": {"id": "string"} },
+    { "name": "startRename", "fields": {} },
+    { "name": "renameInput", "fields": {"value": "string"} },
+    { "name": "renameCommitted", "fields": {"value": "string"} },
+    { "name": "renameCancelled", "fields": {} },
+    { "name": "openAddStyle", "fields": {} },
+    { "name": "addStylePropInput", "fields": {"value": "string"} },
+    { "name": "addStyleValInput", "fields": {"value": "string"} },
+    { "name": "addStyleSubmitted", "fields": {} },
+    { "name": "addStyleCancelled", "fields": {} },
+    { "name": "styleValueCommitted", "fields": {"id": "string", "value": "string"} },
+    { "name": "removeStyle", "fields": {"id": "string"} }
+  ],
+  "pub_facts": [],
+  "machines": {
+    "flow": {
+      "ephemeral": false,
+      "initial": "idle",
+      "states": ["idle", "renaming", "addingStyle"],
+      "legal_inputs_by_state": {
+        "addingStyle": ["addStyleCancelled", "addStylePropInput", "addStyleSubmitted", "addStyleValInput"],
+        "idle": ["deleteNode", "filterChanged", "hoverNode", "openAddStyle", "removeStyle", "renameCancelled", "renameCommitted", "renameInput", "selectNode", "sortToggled", "startRename", "styleValueCommitted", "toggleFolder"],
+        "renaming": ["renameCancelled", "renameCommitted", "renameInput"]
+      },
+      "properties": ["addingStyle only exits on submit or cancel"]
+    }
+  },
+  "views": {
+    "ui": { "pub": true, "type": "UiView", "fields": {"phase": "string", "statusText": "string", "selectedLabel": "string", "addingStyle": "bool"} },
+    "draft": { "pub": true, "type": "DraftView", "fields": {"filterQuery": "string", "renameDraft": "string", "newPropName": "string", "newPropValue": "string"} },
+    "tree": { "pub": true, "type": "TreeView", "fields": {"rows": "LayerRow[]"} },
+    "inspector": { "pub": true, "type": "InspectorView", "fields": {"rows": "InspectorRow[]"} }
+  },
+  "effects": [],
+  "resources": []
+}

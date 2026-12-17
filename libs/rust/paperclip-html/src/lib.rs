@@ -8,6 +8,7 @@
 
 pub mod css;
 pub mod diff;
+pub mod dom;
 pub mod engine;
 pub mod import;
 pub mod lens;
@@ -29,6 +30,7 @@ pub use diff::{
     build_html_rendered_tree, collect_non_root_css_rules, diff_html, effective_frames,
     extract_root_tokens, format_css_rule, DomParityNode, HtmlPatch, PatchedHtmlState,
 };
+pub use dom::{dom_direct_setters, emit_dom_js, emit_dom_ts, DomCodegenOptions};
 pub use engine::{html_capabilities, HtmlTargetEngine};
 pub use import::{
     import_css_tokens_to_pc, import_html_to_pc, ColorRoleHint, ComponentImportEntry,

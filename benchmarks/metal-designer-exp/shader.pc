@@ -1,0 +1,5 @@
+target dotwork/skin
+
+public component ShaderBox {
+  prop intensity = 0.5
+}

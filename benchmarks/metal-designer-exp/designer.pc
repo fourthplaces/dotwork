@@ -1,0 +1,328 @@
+target html
+
+import "./shader.pc" as shader
+
+public token bgSurface = #0c0e14
+public token bgPanel = #131722
+public token bgRowHover = #1d2434
+public token bgRowSelected = #1e3a8a
+public token borderSubtle = #263044
+public token inkPrimary = #f1f5f9
+public token inkMuted = #94a3b8
+public token accent = #3b82f6
+public token danger = #ef4444
+public token space1 = 4px
+public token space2 = 8px
+public token space3 = 12px
+public token radiusSm = 6px
+
+public component LayerIcon {
+  prop stroke: string = "#60a5fa"
+
+  render svg iconRoot (viewBox: "0 0 16 16", width: "14", height: "14") {
+    path glyph (d: "M2 4h12M2 8h8M2 12h10", stroke: stroke, fill: "none")
+  }
+}
+
+public component FolderRow {
+  prop label: string = "Folder"
+  prop depthPx: string = "0px"
+  prop countLabel: string = "0"
+  variant expanded
+  variant selected
+  variant hovered
+
+  render div folderRoot {
+    style {
+      display: flex
+      alignItems: center
+      gap: space2
+      padding: space1 space2
+      paddingLeft: depthPx
+      color: inkPrimary
+      borderRadius: radiusSm
+      fontSize: 12px
+    }
+    style variant hovered { background: bgRowHover }
+    style variant selected { background: bgRowSelected }
+    button toggleBtn (type: "button") {
+      style { background: transparent; color: inkMuted; border: none; cursor: pointer }
+      text "▸"
+    }
+    button selectBtn (type: "button") {
+      style { flex: 1; textAlign: left; background: transparent; color: inkPrimary; border: none; cursor: pointer }
+      text label
+    }
+    span countBadge {
+      style { color: inkMuted; fontSize: 11px }
+      text countLabel
+    }
+    button deleteBtn (type: "button") {
+      style { background: transparent; color: danger; border: none; cursor: pointer }
+      text "×"
+    }
+  }
+}
+
+public component NodeRow {
+  prop label: string = "Node"
+  prop tagLabel: string = "div"
+  prop depthPx: string = "12px"
+  prop docUrl: string = "https://dotwork.dev/docs"
+  variant selected
+  variant hovered
+
+  render div nodeRoot {
+    style {
+      display: flex
+      alignItems: center
+      gap: space2
+      padding: space1 space2
+      paddingLeft: depthPx
+      color: inkPrimary
+      borderRadius: radiusSm
+      fontSize: 12px
+    }
+    style variant hovered { background: bgRowHover }
+    style variant selected { background: bgRowSelected }
+    span tagPill {
+      style { color: accent; fontSize: 11px }
+      text tagLabel
+    }
+    button selectBtn (type: "button") {
+      style { flex: 1; textAlign: left; background: transparent; color: inkPrimary; border: none; cursor: pointer }
+      text label
+    }
+    a docLink (href: docUrl) {
+      style { color: inkMuted; fontSize: 11px }
+      text "ref"
+    }
+    button deleteBtn (type: "button") {
+      style { background: transparent; color: danger; border: none; cursor: pointer }
+      text "×"
+    }
+  }
+}
+
+public component ComponentRow {
+  prop label: string = "Component"
+  prop depthPx: string = "0px"
+  variant selected
+  variant hovered
+
+  render div compRoot {
+    style {
+      display: flex
+      alignItems: center
+      gap: space2
+      padding: space1 space2
+      paddingLeft: depthPx
+      color: inkPrimary
+      borderRadius: radiusSm
+      fontSize: 12px
+    }
+    style variant hovered { background: bgRowHover }
+    style variant selected { background: bgRowSelected }
+    button selectBtn (type: "button") {
+      style { flex: 1; textAlign: left; background: transparent; color: accent; border: none; cursor: pointer }
+      text label
+    }
+    button deleteBtn (type: "button") {
+      style { background: transparent; color: danger; border: none; cursor: pointer }
+      text "×"
+    }
+  }
+}
+
+public component SectionHeader {
+  prop title: string = "Styles"
+
+  render div secRoot {
+    style {
+      padding: space2 space2
+      color: inkMuted
+      fontSize: 11px
+      borderBottom: 1px solid borderSubtle
+    }
+    text title
+  }
+}
+
+public component StyleDeclRow {
+  prop propName: string = "display"
+  prop valueText: string = "flex"
+
+  render div declRoot {
+    style {
+      display: flex
+      alignItems: center
+      gap: space2
+      padding: space1 space2
+      color: inkPrimary
+      fontSize: 12px
+    }
+    span propLbl {
+      style { minWidth: 92px; color: inkMuted }
+      text propName
+    }
+    input valIn (type: "text", value: valueText) {
+      style { flex: 1; background: bgSurface; color: inkPrimary; border: 1px solid borderSubtle; borderRadius: radiusSm; padding: space1 }
+    }
+    button removeStyleBtn (type: "button") {
+      style { background: transparent; color: danger; border: none; cursor: pointer }
+      text "×"
+    }
+  }
+}
+
+public component ProvenanceRow {
+  prop sourceText: string = "designer.pc:1"
+  prop docUrl: string = "https://dotwork.dev/docs"
+
+  render div provRoot {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      padding: space1 space2
+      color: inkMuted
+      fontSize: 11px
+    }
+    span srcSpan { text sourceText }
+    a sourceLink (href: docUrl) {
+      style { color: accent }
+      text "open"
+    }
+  }
+}
+
+public component AddStyleForm {
+  prop propName: string = ""
+  prop propVal: string = ""
+
+  render form addForm {
+    style {
+      display: flex
+      flexDirection: column
+      gap: space2
+      padding: space2
+      background: bgSurface
+      border: 1px solid borderSubtle
+      borderRadius: radiusSm
+    }
+    input propNameIn (type: "text", placeholder: "property", autofocus: "true") {
+      style { background: bgPanel; color: inkPrimary; border: 1px solid borderSubtle; padding: space1; borderRadius: radiusSm }
+    }
+    input propValIn (type: "text", placeholder: "value") {
+      style { background: bgPanel; color: inkPrimary; border: 1px solid borderSubtle; padding: space1; borderRadius: radiusSm }
+    }
+    div formActions {
+      style { display: flex; gap: space2 }
+      button confirmAddBtn (type: "submit") {
+        style { background: accent; color: inkPrimary; border: none; padding: space1 space2; borderRadius: radiusSm }
+        text "Add"
+      }
+      button cancelAddBtn (type: "button") {
+        style { background: bgRowHover; color: inkPrimary; border: none; padding: space1 space2; borderRadius: radiusSm }
+        text "Cancel"
+      }
+    }
+  }
+}
+
+public component DesignerWorkbench {
+  prop statusText: string = "Ready"
+  prop selectedLabel: string = "None"
+  prop shaderIntensity = 0.65
+  variant phase = idle | renaming | addingStyle
+
+  render div workbenchRoot {
+    style {
+      display: flex
+      gap: space3
+      padding: space3
+      background: bgSurface
+      color: inkPrimary
+      minHeight: 540px
+    }
+    div leftPane {
+      style {
+        display: flex
+        flexDirection: column
+        gap: space2
+        width: 340px
+        background: bgPanel
+        border: 1px solid borderSubtle
+        borderRadius: radiusSm
+        padding: space2
+      }
+      div treeToolbar {
+        style { display: flex; gap: space2; alignItems: center }
+        input filterIn (type: "text", placeholder: "Filter layers...") {
+          style { flex: 1; background: bgSurface; color: inkPrimary; border: 1px solid borderSubtle; padding: space1 space2; borderRadius: radiusSm }
+        }
+        button sortBtn (type: "button") {
+          style { background: bgRowHover; color: inkPrimary; border: none; padding: space1 space2; borderRadius: radiusSm }
+          text "Sort"
+        }
+      }
+      div treeScroll {
+        style { display: flex; flexDirection: column; gap: 2px; maxHeight: 420px; overflow: auto }
+        slot layerTree {
+          span emptyTree {
+            style { color: inkMuted; fontSize: 12px; padding: space2 }
+            text "No matching layers"
+          }
+        }
+      }
+      span statusBar {
+        style { color: inkMuted; fontSize: 11px }
+        text statusText
+      }
+    }
+    div rightPane {
+      style {
+        display: flex
+        flexDirection: column
+        gap: space2
+        flex: 1
+        background: bgPanel
+        border: 1px solid borderSubtle
+        borderRadius: radiusSm
+        padding: space2
+      }
+      div inspectorHeader {
+        style { display: flex; gap: space2; alignItems: center; justifyContent: space-between }
+        span selTitle {
+          style { color: inkPrimary; fontSize: 13px }
+          text selectedLabel
+        }
+        input renameIn (type: "text", placeholder: "Rename node...") {
+          style { background: bgSurface; color: inkPrimary; border: 1px solid borderSubtle; padding: space1; borderRadius: radiusSm }
+        }
+        button openAddStyleBtn (type: "button") {
+          style { background: accent; color: inkPrimary; border: none; padding: space1 space2; borderRadius: radiusSm }
+          text "+ Style"
+        }
+      }
+      shader.ShaderBox previewBox (intensity: shaderIntensity)
+      div addStyleHost {
+        slot addStyleSlot {
+          span addStyleFallback {
+            style { color: inkMuted; fontSize: 11px }
+            text "Press + Style to add a declaration"
+          }
+        }
+      }
+      div inspectorList {
+        style { display: flex; flexDirection: column; gap: 2px }
+        slot inspectorRows {
+          span emptyInspector {
+            style { color: inkMuted; fontSize: 12px; padding: space2 }
+            text "Select a node to inspect"
+          }
+        }
+      }
+    }
+  }
+}

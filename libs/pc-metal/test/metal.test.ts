@@ -1,0 +1,519 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  bindInput,
+  createScheduler,
+  createSlot,
+  pushTopLayer,
+  reconcileKeyed,
+  reconcileVirtual,
+  safeUrl,
+  type PcDomHandle,
+} from "../src/index.ts";
+
+// Minimal zero-dependency DOM shim for Node unit testing (real Chromium browser conformance runs separately)
+class FakeNode {
+  parentNode: FakeNode | null = null;
+  childNodes: FakeNode[] = [];
+  listeners = new Map<string, Set<(ev: any) => void>>();
+
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get lastChild(): FakeNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get nextSibling(): FakeNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? this.parentNode.childNodes[idx + 1] ?? null : null;
+  }
+  get previousSibling(): FakeNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? this.parentNode.childNodes[idx - 1] ?? null : null;
+  }
+  appendChild(child: FakeNode): FakeNode {
+    return this.insertBefore(child, null);
+  }
+  insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+    if (child instanceof FakeDocumentFragment) {
+      const items = [...child.childNodes];
+      for (const item of items) this.insertBefore(item, ref);
+      return child;
+    }
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    if (!ref) {
+      this.childNodes.push(child);
+    } else {
+      const idx = this.childNodes.indexOf(ref);
+      if (idx === -1) this.childNodes.push(child);
+      else this.childNodes.splice(idx, 0, child);
+    }
+    return child;
+  }
+  removeChild(child: FakeNode): FakeNode {
+    const idx = this.childNodes.indexOf(child);
+    if (idx !== -1) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+  addEventListener(type: string, fn: (ev: any) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type: string, fn: (ev: any) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev: any): void {
+    const path: FakeNode[] = [];
+    let cur: FakeNode | null = this;
+    while (cur) {
+      path.push(cur);
+      cur = cur.parentNode;
+    }
+    ev.target = ev.target ?? this;
+    ev.composedPath = () => path;
+    ev.preventDefault = ev.preventDefault ?? (() => { ev.defaultPrevented = true; });
+    ev.stopPropagation = ev.stopPropagation ?? (() => {});
+    for (const node of path) {
+      for (const fn of [...(node.listeners.get(ev.type) ?? [])]) {
+        fn(ev);
+      }
+    }
+  }
+  cloneNode(deep = false): FakeNode {
+    const copy = new FakeNode();
+    if (deep) {
+      for (const c of this.childNodes) copy.appendChild(c.cloneNode(true));
+    }
+    return copy;
+  }
+}
+
+class FakeText extends FakeNode {
+  data: string;
+  constructor(data: string) {
+    super();
+    this.data = data;
+  }
+  override cloneNode(): FakeText {
+    return new FakeText(this.data);
+  }
+}
+
+class FakeComment extends FakeNode {
+  data: string;
+  constructor(data: string) {
+    super();
+    this.data = data;
+  }
+  override cloneNode(): FakeComment {
+    return new FakeComment(this.data);
+  }
+}
+
+class FakeDocumentFragment extends FakeNode {
+  override cloneNode(deep = false): FakeDocumentFragment {
+    const frag = new FakeDocumentFragment();
+    if (deep) {
+      for (const c of this.childNodes) frag.appendChild(c.cloneNode(true));
+    }
+    return frag;
+  }
+}
+
+class FakeElement extends FakeNode {
+  tagName: string;
+  attrs = new Map<string, string>();
+  style: Record<string, string> = {};
+  value = "";
+  scrollTop = 0;
+  clientHeight = 200;
+  focused = false;
+  constructor(tag: string) {
+    super();
+    this.tagName = tag.toUpperCase();
+  }
+  setAttribute(k: string, v: string) {
+    this.attrs.set(k, v);
+  }
+  getAttribute(k: string) {
+    return this.attrs.get(k) ?? null;
+  }
+  hasAttribute(k: string) {
+    return this.attrs.has(k);
+  }
+  focus() {
+    this.focused = true;
+    (globalThis as any).document.activeElement = this;
+  }
+  get textContent(): string {
+    return this.childNodes
+      .map((c) => (c instanceof FakeText ? c.data : c instanceof FakeElement ? c.textContent : ""))
+      .join("");
+  }
+  set textContent(v: string) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    if (v) this.appendChild(new FakeText(v));
+  }
+  override cloneNode(deep = false): FakeElement {
+    const el = new FakeElement(this.tagName);
+    for (const [k, v] of this.attrs) el.attrs.set(k, v);
+    if (deep) {
+      for (const c of this.childNodes) el.appendChild(c.cloneNode(true));
+    }
+    return el;
+  }
+}
+
+function installFakeDom() {
+  const docListeners = new Map<string, Set<(ev: any) => void>>();
+  (globalThis as any).Node = FakeNode;
+  (globalThis as any).Element = FakeElement;
+  (globalThis as any).HTMLElement = FakeElement;
+  (globalThis as any).document = {
+    activeElement: null as FakeElement | null,
+    createElement: (tag: string) => new FakeElement(tag),
+    createTextNode: (data: string) => new FakeText(data),
+    createComment: (data: string) => new FakeComment(data),
+    createDocumentFragment: () => new FakeDocumentFragment(),
+    addEventListener: (type: string, fn: any) => {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type)!.add(fn);
+    },
+    removeEventListener: (type: string, fn: any) => {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent: (ev: any) => {
+      ev.preventDefault = ev.preventDefault ?? (() => {});
+      ev.stopPropagation = ev.stopPropagation ?? (() => {});
+      for (const fn of [...(docListeners.get(ev.type) ?? [])]) fn(ev);
+    },
+  };
+}
+
+installFakeDom();
+
+test("safeUrl blocks javascript/vbscript/data:text/html and control-char smuggling", () => {
+  assert.equal(safeUrl("https://dotwork.dev/a"), "https://dotwork.dev/a");
+  assert.equal(safeUrl("/relative/path"), "/relative/path");
+  assert.equal(safeUrl("#section"), "#section");
+  assert.equal(safeUrl("mailto:hi@dotwork.dev"), "mailto:hi@dotwork.dev");
+  assert.equal(safeUrl("javascript:alert(1)"), "about:blank");
+  assert.equal(safeUrl("  JaVa\tScRiPt:alert(1)"), "about:blank");
+  assert.equal(safeUrl("vbscript:msgbox(1)"), "about:blank");
+  assert.equal(safeUrl("data:text/html,<script>alert(1)</script>"), "about:blank");
+  assert.equal(safeUrl("data:image/png;base64,iVBORw0KGgo="), "data:image/png;base64,iVBORw0KGgo=");
+});
+
+test("createSlot captures and restores .pc default fallback without wrapper elements", () => {
+  const host = new FakeElement("div");
+  const start = new FakeComment("s:body");
+  const fallbackSpan = new FakeElement("span");
+  fallbackSpan.textContent = "Default empty";
+  const end = new FakeComment("/s:body");
+  host.appendChild(start);
+  host.appendChild(fallbackSpan);
+  host.appendChild(end);
+
+  const slot = createSlot(start as any, end as any);
+  assert.equal(host.textContent, "Default empty");
+
+  slot.set("Live content");
+  assert.equal(host.textContent, "Live content");
+  assert.equal(host.childNodes.length, 3); // start, Text, end (zero <span> wrapper!)
+
+  slot.set(undefined);
+  assert.equal(host.textContent, "Default empty");
+  assert.equal((host.childNodes[1] as FakeElement).tagName, "SPAN");
+});
+
+test("createScheduler runs top-down by depth and prevents when zombie-child reads", () => {
+  const sched = createScheduler();
+  const log: string[] = [];
+
+  const childTask = {
+    depth: 1,
+    alive: true,
+    flush() {
+      log.push("child-read-stale-view");
+    },
+  };
+  const parentTask = {
+    depth: 0,
+    alive: true,
+    flush() {
+      log.push("parent-unmount-when");
+      childTask.alive = false;
+    },
+  };
+
+  // Schedule child FIRST, parent SECOND — top-down flush must STILL run parent first and skip child!
+  sched.schedule(childTask);
+  sched.schedule(parentTask);
+  sched.flushSync();
+
+  assert.deepEqual(log, ["parent-unmount-when"]);
+});
+
+test("reconcileKeyed minimizes DOM moves via LIS, handles polymorphic arms, and uses 1 delegated listener", () => {
+  const host = new FakeElement("ul");
+  const start = new FakeComment("s:rows");
+  const emptyFallback = new FakeElement("li");
+  emptyFallback.textContent = "No rows";
+  const end = new FakeComment("/s:rows");
+  host.appendChild(start);
+  host.appendChild(emptyFallback);
+  host.appendChild(end);
+
+  const slot = createSlot(start as any, end as any);
+  let updates = 0;
+  let moves = 0;
+  const origInsert = host.insertBefore.bind(host);
+  host.insertBefore = (c: FakeNode, r: FakeNode | null) => {
+    moves++;
+    return origInsert(c, r);
+  };
+
+  const clicked: string[] = [];
+  type Row = { id: string; kind: "text" | "code"; label: string };
+
+  const list = reconcileKeyed<Row>(slot, {
+    key: (r) => r.id,
+    tag: (r) => r.kind,
+    create: (_item, tag) => {
+      const li = new FakeElement("li");
+      li.setAttribute("data-kind", tag);
+      const label = new FakeElement("span");
+      const btn = new FakeElement("button");
+      btn.textContent = "x";
+      li.appendChild(label);
+      li.appendChild(btn);
+      return {
+        root: li as any,
+        nodes: { deleteBtn: btn as any },
+        slots: {},
+        setVar() {},
+        update(p: any) {
+          updates++;
+          if ("label" in p) label.textContent = p.label;
+        },
+        destroy() {
+          li.remove();
+        },
+      } as PcDomHandle;
+    },
+    update: (h, item) => h.update({ label: item.label }),
+    delegates: {
+      click: [{ port: "deleteBtn", handler: (item) => clicked.push(item.id) }],
+    },
+  });
+
+  // Strictly 1 delegated click listener on host regardless of row count!
+  assert.equal(host.listeners.get("click")?.size, 1);
+
+  const r1: Row = { id: "a", kind: "text", label: "Alpha" };
+  const r2: Row = { id: "b", kind: "text", label: "Beta" };
+  const r3: Row = { id: "c", kind: "code", label: "Gamma" };
+  const r4: Row = { id: "d", kind: "text", label: "Delta" };
+  list.reconcile([r1, r2, r3, r4]);
+  assert.equal(list.size, 4);
+  assert.equal(updates, 4);
+
+  // Reference equality short-circuit: zero updates, zero moves!
+  moves = 0;
+  list.reconcile([r1, r2, r3, r4]);
+  assert.equal(updates, 4);
+  assert.equal(moves, 0);
+
+  // Move single item `d` to front: LIS is [a, b, c] so ONLY 1 DOM move!
+  moves = 0;
+  list.reconcile([r4, r1, r2, r3]);
+  assert.equal(moves, 1);
+
+  // Polymorphic arm tag switch on key `c` (`code` -> `text`) replaces handle cleanly
+  const r3Text: Row = { id: "c", kind: "text", label: "GammaText" };
+  list.reconcile([r4, r1, r2, r3Text]);
+  const lastLi = host.childNodes[host.childNodes.length - 2] as FakeElement;
+  assert.equal(lastLi.getAttribute("data-kind"), "text");
+
+  // Delegated click fires with exact row.id via composedPath!
+  const firstLi = host.childNodes[1] as FakeElement;
+  const firstBtn = firstLi.childNodes[1] as FakeElement;
+  firstBtn.dispatchEvent({ type: "click" });
+  assert.deepEqual(clicked, ["d"]);
+
+  // Emptying restores `.pc` default fallback!
+  list.reconcile([]);
+  assert.equal(list.size, 0);
+  assert.equal(host.textContent, "No rows");
+
+  list.destroy();
+  assert.equal(host.listeners.get("click")?.size, 0);
+});
+
+test("reconcileVirtual renders 10,000 rows using a tiny recycled DOM handle pool", () => {
+  const scroller = new FakeElement("div");
+  scroller.clientHeight = 200;
+  const start = new FakeComment("s:v");
+  const end = new FakeComment("/s:v");
+  scroller.appendChild(start);
+  scroller.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+
+  let created = 0;
+  const vlist = reconcileVirtual<{ id: number; name: string }>(slot, {
+    scrollContainer: scroller as any,
+    itemHeight: 40,
+    overscan: 2,
+    create: () => {
+      created++;
+      const el = new FakeElement("div");
+      return {
+        root: el as any,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update(p: any) {
+          el.textContent = p.name;
+        },
+        destroy() {
+          el.remove();
+        },
+      };
+    },
+    update: (h, item) => h.update({ name: item.name }),
+  });
+
+  const rows = Array.from({ length: 10_000 }, (_, i) => ({ id: i, name: `Row ${i}` }));
+  vlist.reconcile(rows);
+  assert.ok(vlist.poolSize <= 12, `expected tiny pool, got ${vlist.poolSize}`);
+  assert.equal(created, vlist.poolSize);
+
+  // Scroll deep into list — pool reuses existing handles with ZERO new allocations!
+  scroller.scrollTop = 200_000;
+  scroller.dispatchEvent({ type: "scroll" });
+  assert.ok(created <= 15, `expected handle reuse, got ${created} created`);
+  vlist.destroy();
+});
+
+test("bindInput guards CJK IME composition and supports commit/cancel semantics", () => {
+  const input = new FakeElement("input");
+  input.value = "hello";
+  const events: string[] = [];
+
+  const handle = bindInput(input as any, {
+    onInput: (v) => events.push(`input:${v}`),
+    onCommit: (v) => events.push(`commit:${v}`),
+    onCancel: () => events.push("cancel"),
+  });
+
+  // During IME composition, intermediate input events MUST be suppressed
+  input.dispatchEvent({ type: "compositionstart" });
+  input.value = "n";
+  input.dispatchEvent({ type: "input" });
+  assert.deepEqual(events, []);
+
+  // Ending IME composition flushes the final composed string
+  input.value = "你";
+  input.dispatchEvent({ type: "compositionend" });
+  assert.deepEqual(events, ["input:你"]);
+
+  // Enter commits
+  input.dispatchEvent({ type: "keydown", key: "Enter" });
+  assert.deepEqual(events, ["input:你", "commit:你"]);
+
+  // Sync from view, then dirty edit + Escape cancels & restores view value
+  handle.syncValue("saved");
+  input.value = "dirty";
+  input.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(input.value, "saved");
+  assert.deepEqual(events, ["input:你", "commit:你", "cancel"]);
+
+  handle.destroy();
+});
+
+test("pushTopLayer dismisses only topmost layer on Escape and restores trigger focus", () => {
+  const trigger = new FakeElement("button");
+  trigger.focus();
+
+  const modal1 = new FakeElement("dialog");
+  const modal2 = new FakeElement("dialog");
+  const dismissed: string[] = [];
+
+  const pop1 = pushTopLayer(modal1 as any, { onDismiss: () => dismissed.push("m1") });
+  const pop2 = pushTopLayer(modal2 as any, { onDismiss: () => dismissed.push("m2") });
+
+  (globalThis as any).document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.deepEqual(dismissed, ["m2"]);
+  pop2();
+
+  (globalThis as any).document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.deepEqual(dismissed, ["m2", "m1"]);
+  pop1();
+
+  assert.equal((globalThis as any).document.activeElement, trigger);
+});
+
+test("reconcileKeyed uses soleChild single-call clear fast path and still destroys row handles", () => {
+  const host = new FakeElement("ul");
+  const start = new FakeComment("s:rows");
+  const end = new FakeComment("/s:rows");
+  host.appendChild(start);
+  host.appendChild(end);
+
+  const slot = createSlot(start as any, end as any, false, true);
+  assert.equal(slot.soleChild, true);
+
+  let destroyedCount = 0;
+  let removeChildCalls = 0;
+  const origRemoveChild = host.removeChild.bind(host);
+  host.removeChild = (c: FakeNode) => {
+    removeChildCalls++;
+    return origRemoveChild(c);
+  };
+
+  const list = reconcileKeyed<{ id: number }>(slot, {
+    key: (r) => r.id,
+    create: () => {
+      const li = new FakeElement("li");
+      return {
+        root: li as any,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update() {},
+        destroy() {
+          destroyedCount++;
+          li.remove();
+        },
+      } as PcDomHandle;
+    },
+    update() {},
+  });
+
+  list.reconcile([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]);
+  assert.equal(list.size, 4);
+  assert.equal(host.childNodes.length, 6); // start + 4 rows + end
+
+  removeChildCalls = 0;
+  list.reconcile([]);
+  assert.equal(list.size, 0);
+  assert.equal(destroyedCount, 4);
+  assert.equal(removeChildCalls, 0); // Cleared via parent.textContent = "" with ZERO per-row removeChild!
+  assert.equal(host.childNodes.length, 2); // start + end comments preserved
+  assert.equal(host.childNodes[0], start);
+  assert.equal(host.childNodes[1], end);
+});

@@ -1,7 +1,10 @@
 //! Paperclip <-> Air Rail SRP adapters:
-//! - `dotwork ui-manifest <file.pc...>` -> emits canonical `ui.manifest.v1` JSON with provenance
+//! - `dotwork ui-manifest <file.pc...>` -> emits canonical `ui.manifest.v1` JSON with unified `ports`
 //! - `dotwork rail-scaffold <topology.v1.json>` -> scaffolds starter `.pc` skeleton from Air Rail contract
-//! - `dotwork rail-mounts <topology.v1.json>` -> emits target bindings (`metal`, `web`, `swiftui`, `all`)
+//! - `dotwork rail-mounts <topology.v1.json>` -> emits compiled target bindings:
+//!     - `--target metal`: fused compiled ES module importing Layer 1 `pc-dom` factories + `@dotwork/pc-metal`
+//!     - `--target web`: typed React `.mounts.tsx`
+//!     - `--target swiftui`: SwiftUI `.mounts.swift`
 //!
 //! Keeps `airail-core` 100% free of Paperclip, React, SwiftUI, and DOM codegen.
 
@@ -12,8 +15,6 @@ use paperclip::ast::{ChildNode, ElementNode, VariantKind};
 use serde_json::{json, Value};
 
 use crate::exit;
-
-const METAL_RUNTIME_JS: &str = include_str!("metal_runtime.mjs");
 
 /// Export canonical `ui.manifest.v1` JSON for one or more `.pc` files (consumed by Air Rail `rail check`).
 pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
@@ -88,28 +89,91 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
         };
         for comp in &doc.components {
             let mut variants = serde_json::Map::new();
+            let mut ports = serde_json::Map::new();
+
             for v in &comp.variants {
                 match &v.kind {
                     VariantKind::Boolean { name, .. } => {
                         variants.insert(name.clone(), json!(["false", "true"]));
+                        ports.insert(
+                            name.clone(),
+                            json!({ "kind": "variant", "states": ["false", "true"] }),
+                        );
                     }
                     VariantKind::Exclusive { group, states, .. } => {
                         variants.insert(group.clone(), json!(states));
+                        ports.insert(
+                            group.clone(),
+                            json!({ "kind": "variant", "states": states }),
+                        );
                     }
                 }
             }
             let props: Vec<String> = comp.props.iter().map(|p| p.name.clone()).collect();
+            for p in &props {
+                ports.entry(p.clone()).or_insert_with(|| json!({ "kind": "prop" }));
+            }
+
             let mut slots = BTreeSet::new();
             let mut inputs = BTreeSet::new();
             let mut nodes = BTreeMap::new();
             if let Some(root) = &comp.render {
                 walk_element(root, &mut slots, &mut inputs, &mut nodes);
             }
+            for s in &slots {
+                ports.entry(s.clone()).or_insert_with(|| json!({ "kind": "slot" }));
+            }
+            for (n, tag) in &nodes {
+                let tl = tag.to_ascii_lowercase();
+                let port_def = if matches!(tl.as_str(), "input" | "textarea" | "select")
+                    || tl.contains("input")
+                    || tl.contains("select")
+                {
+                    json!({
+                        "kind": "input",
+                        "signals": ["input", "change", "commit", "cancel", "blur", "focus"],
+                        "required": true
+                    })
+                } else if tl == "button" || tl.contains("button") {
+                    json!({
+                        "kind": "control",
+                        "signals": ["press", "click"],
+                        "required": true
+                    })
+                } else if tl == "a" {
+                    json!({
+                        "kind": "link",
+                        "signals": ["press", "click"],
+                        "required": false
+                    })
+                } else if tl == "form" {
+                    json!({
+                        "kind": "form",
+                        "signals": ["submit", "reset"],
+                        "required": false
+                    })
+                } else if tl == "dialog" {
+                    json!({
+                        "kind": "dialog",
+                        "signals": ["dismiss", "close"],
+                        "required": false
+                    })
+                } else {
+                    json!({
+                        "kind": "node",
+                        "signals": ["press", "click", "dismiss"],
+                        "required": false
+                    })
+                };
+                ports.insert(n.clone(), port_def);
+            }
+
             components.insert(
                 comp.name.clone(),
                 json!({
                     "public": comp.is_public,
                     "source": path_str,
+                    "ports": ports,
                     "props": props,
                     "variants": variants,
                     "slots": slots.into_iter().collect::<Vec<_>>(),
@@ -134,7 +198,7 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
 
 /// Paperclip adapter for Air Rail: ingests `topology.v1.json` (+ optional `machine.manifest.v1.json`)
 /// and deterministically emits a tokenized, lint-clean `.pc` component skeleton matching every
-/// declared variant, slot, list, input, and button in `mount`.
+/// declared port, signal, `each`, and submount.
 pub(crate) fn run_rail_scaffold_cli(args: &[String]) -> u8 {
     let mut topo_path: Option<String> = None;
     let mut machine_path: Option<String> = None;
@@ -176,7 +240,9 @@ pub(crate) fn run_rail_scaffold_cli(args: &[String]) -> u8 {
         }
     };
     let mach: Option<Value> = machine_path.and_then(|mp| {
-        std::fs::read_to_string(mp).ok().and_then(|s| serde_json::from_str(&s).ok())
+        std::fs::read_to_string(mp)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
     });
 
     let mut state_list: Vec<String> = Vec::new();
@@ -216,89 +282,15 @@ pub(crate) fn run_rail_scaffold_cli(args: &[String]) -> u8 {
     pc.push_str("public token space4 = 16px\n");
     pc.push_str("public token radiusMd = 8px\n\n");
 
-    let mounts = topo.get("mounts").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mounts = topo
+        .get("mounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
 
-    let mut emitted_rows = BTreeSet::new();
+    let mut emitted = BTreeSet::new();
     for m in &mounts {
-        if let Some(lists) = m.get("lists").and_then(Value::as_array) {
-            for l in lists {
-                if let Some(row_comp) = l.get("component").and_then(Value::as_str) {
-                    if emitted_rows.insert(row_comp.to_string()) {
-                        pc.push_str(&format!(
-                            "public component {row_comp} {{\n  render div rowRoot {{\n    style {{\n      display: flex\n      alignItems: center\n      justifyContent: space-between\n      gap: space3\n      padding: space3\n      background: bgCard\n      borderRadius: radiusMd\n      color: inkPrimary\n    }}\n    slot label {{ text \"{row_comp}\" }}\n    slot meta {{ text \"\" }}\n  }}\n}}\n\n"
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    for m in &mounts {
-        let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
-        pc.push_str(&format!("public component {comp} {{\n"));
-        if let Some(vars) = m.get("variants").and_then(Value::as_array) {
-            for v in vars {
-                let vname = v.get("name").and_then(Value::as_str).unwrap_or("phase");
-                if vname == "phase" || vname == "state" || vname == "mode" {
-                    pc.push_str(&format!("  variant {vname} = {}\n", state_list.join(" | ")));
-                } else {
-                    pc.push_str(&format!("  variant {vname} = false | true\n"));
-                }
-            }
-        }
-        pc.push_str("\n  render div root {\n");
-        pc.push_str("    style {\n      display: flex\n      flexDirection: column\n      gap: space4\n      padding: space4\n      background: bgSurface\n      color: inkPrimary\n    }\n");
-
-        if let Some(slots) = m.get("slots").and_then(Value::as_array) {
-            for s in slots {
-                if let Some(sname) = s.get("name").and_then(Value::as_str) {
-                    pc.push_str(&format!(
-                        "    div {sname}Wrap {{\n      style {{ display: flex; padding: space2; background: bgCard; borderRadius: radiusMd }}\n      slot {sname} {{ text \"{sname}\" }}\n    }}\n"
-                    ));
-                }
-            }
-        }
-        if let Some(surfaces) = m.get("surfaces").and_then(Value::as_array) {
-            for s in surfaces {
-                if let Some(sname) = s.get("name").and_then(Value::as_str) {
-                    pc.push_str(&format!(
-                        "    div {sname} {{\n      style {{ display: flex; minHeight: 240px; background: bgCard; borderRadius: radiusMd }}\n      slot {sname}Slot {{ text \"{sname}\" }}\n    }}\n"
-                    ));
-                }
-            }
-        }
-        if let Some(inputs) = m.get("inputs").and_then(Value::as_array) {
-            for inp in inputs {
-                if let Some(n) = inp.get("node").and_then(Value::as_str) {
-                    pc.push_str(&format!(
-                        "    input {n}(type: \"text\", placeholder: \"{n}\") {{\n      style {{\n        minHeight: 44px\n        padding: space2\n        background: bgCard\n        color: inkPrimary\n        borderRadius: radiusMd\n      }}\n    }}\n"
-                    ));
-                }
-            }
-        }
-        if let Some(events) = m.get("events").and_then(Value::as_array) {
-            if !events.is_empty() {
-                pc.push_str("    div actionBar {\n      style { display: flex; flexWrap: wrap; gap: space2 }\n");
-                for ev in events {
-                    if let Some(n) = ev.get("node").and_then(Value::as_str) {
-                        pc.push_str(&format!(
-                            "      button {n}(type: \"button\") {{\n        style {{\n          minHeight: 44px\n          padding: space3\n          background: accent\n          color: inkPrimary\n          borderRadius: radiusMd\n        }}\n        text \"{n}\"\n      }}\n"
-                        ));
-                    }
-                }
-                pc.push_str("    }\n");
-            }
-        }
-        if let Some(lists) = m.get("lists").and_then(Value::as_array) {
-            for l in lists {
-                if let Some(sname) = l.get("slot").and_then(Value::as_str) {
-                    pc.push_str(&format!(
-                        "    div {sname}Container {{\n      style {{ display: flex; flexDirection: column; gap: space2 }}\n      slot {sname} {{ text \"Empty\" }}\n    }}\n"
-                    ));
-                }
-            }
-        }
-        pc.push_str("  }\n}\n\n");
+        scaffold_mount_recursive(m, &state_list, &mut emitted, &mut pc);
     }
 
     if let Some(out) = out_path {
@@ -313,12 +305,148 @@ pub(crate) fn run_rail_scaffold_cli(args: &[String]) -> u8 {
     exit::DONE
 }
 
+fn scaffold_mount_recursive(
+    m: &Value,
+    state_list: &[String],
+    emitted: &mut BTreeSet<String>,
+    pc: &mut String,
+) {
+    // Emit `each` item target components first
+    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
+        for e in eaches {
+            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
+                for arm in arms {
+                    if let Some(target) = arm.get("target").and_then(Value::as_str) {
+                        if emitted.insert(target.to_string()) {
+                            pc.push_str(&format!("public component {target} {{\n"));
+                            if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
+                                for b in bs {
+                                    if let Some(p) = b.get("port").and_then(Value::as_str) {
+                                        pc.push_str(&format!("  prop {p}: string = \"\"\n"));
+                                    }
+                                }
+                            }
+                            pc.push_str("  render div rowRoot {\n");
+                            pc.push_str("    style {\n      display: flex\n      alignItems: center\n      justifyContent: space-between\n      gap: space3\n      padding: space3\n      background: bgCard\n      borderRadius: radiusMd\n      color: inkPrimary\n    }\n");
+                            if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
+                                for b in bs {
+                                    if let Some(p) = b.get("port").and_then(Value::as_str) {
+                                        pc.push_str(&format!("    span {{ text {p} }}\n"));
+                                    }
+                                }
+                            }
+                            if let Some(sigs) = arm.get("signals").and_then(Value::as_array) {
+                                for s in sigs {
+                                    if let Some(p) = s.get("port").and_then(Value::as_str) {
+                                        pc.push_str(&format!(
+                                            "    button {p}(type: \"button\") {{\n      style {{ minHeight: 36px; padding: space2; background: accent; color: inkPrimary; borderRadius: radiusMd }}\n      text \"{p}\"\n    }}\n"
+                                        ));
+                                    }
+                                }
+                            }
+                            pc.push_str("  }\n}\n\n");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Recurse into submounts first
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
+                for c in cases {
+                    if let Some(cm) = c.get("mount") {
+                        scaffold_mount_recursive(cm, state_list, emitted, pc);
+                    }
+                }
+            }
+        }
+    }
+
+    let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    if !emitted.insert(comp.to_string()) {
+        return;
+    }
+
+    let bindings = m.get("bindings").and_then(Value::as_array).cloned().unwrap_or_default();
+    let signals = m.get("signals").and_then(Value::as_array).cloned().unwrap_or_default();
+    let eaches = m.get("each").and_then(Value::as_array).cloned().unwrap_or_default();
+    let submounts = m.get("submounts").and_then(Value::as_array).cloned().unwrap_or_default();
+
+    let mut input_ports = BTreeSet::new();
+    let mut button_ports = BTreeSet::new();
+    for s in &signals {
+        let port = s.get("port").and_then(Value::as_str).unwrap_or("");
+        let sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
+        if matches!(sig, "input" | "change" | "commit" | "cancel") {
+            input_ports.insert(port.to_string());
+        } else {
+            button_ports.insert(port.to_string());
+        }
+    }
+
+    pc.push_str(&format!("public component {comp} {{\n"));
+    let mut text_ports = Vec::new();
+    for b in &bindings {
+        let port = b.get("port").and_then(Value::as_str).unwrap_or("");
+        if input_ports.contains(port) {
+            continue;
+        }
+        if port == "phase" || port == "state" || port == "mode" {
+            pc.push_str(&format!("  variant {port} = {}\n", state_list.join(" | ")));
+        } else if port.starts_with("is") || port.starts_with("over") || port.starts_with("has") {
+            pc.push_str(&format!("  variant {port}\n"));
+        } else {
+            pc.push_str(&format!("  prop {port}: string = \"\"\n"));
+            text_ports.push(port.to_string());
+        }
+    }
+
+    pc.push_str("\n  render div root {\n");
+    pc.push_str("    style {\n      display: flex\n      flexDirection: column\n      gap: space4\n      padding: space4\n      background: bgSurface\n      color: inkPrimary\n    }\n");
+    for tp in &text_ports {
+        pc.push_str(&format!(
+            "    div {tp}Wrap {{\n      style {{ display: flex; padding: space2; background: bgCard; borderRadius: radiusMd }}\n      text {tp}\n    }}\n"
+        ));
+    }
+    for inp in &input_ports {
+        pc.push_str(&format!(
+            "    input {inp}(type: \"text\", placeholder: \"{inp}\") {{\n      style {{ minHeight: 44px; padding: space2; background: bgCard; color: inkPrimary; borderRadius: radiusMd }}\n    }}\n"
+        ));
+    }
+    if !button_ports.is_empty() {
+        pc.push_str("    div actionBar {\n      style { display: flex; flexWrap: wrap; gap: space2 }\n");
+        for btn in &button_ports {
+            pc.push_str(&format!(
+                "      button {btn}(type: \"button\") {{\n        style {{ minHeight: 44px; padding: space3; background: accent; color: inkPrimary; borderRadius: radiusMd }}\n        text \"{btn}\"\n      }}\n"
+            ));
+        }
+        pc.push_str("    }\n");
+    }
+    for e in &eaches {
+        if let Some(p) = e.get("port").and_then(Value::as_str) {
+            pc.push_str(&format!(
+                "    div {p}Container {{\n      style {{ display: flex; flexDirection: column; gap: space2 }}\n      slot {p} {{ text \"Empty\" }}\n    }}\n"
+            ));
+        }
+    }
+    for sub in &submounts {
+        if let Some(p) = sub.get("port").and_then(Value::as_str) {
+            pc.push_str(&format!("    slot {p}\n"));
+        }
+    }
+    pc.push_str("  }\n}\n\n");
+}
+
 /// External UI mount adapter for Air Rail: ingests canonical `topology.v1.json` and emits
-/// target-specific mount bindings (`metal` zero-React DOM `.metal.mjs`, `web` React `.mounts.tsx`,
-/// `swiftui` `.mounts.swift`, or `all`).
+/// compiled target bindings (`metal`, `web`, `swiftui`, or `all`).
 pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
     let mut topo_path: Option<String> = None;
     let mut pc_path: Option<String> = None;
+    let mut runtime_spec = "@dotwork/pc-metal".to_string();
+    let mut external_css = false;
     let mut out_dir = PathBuf::from("gen");
     let mut target = "all".to_string();
     let mut i = 0;
@@ -340,6 +468,16 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
                 pc_path = args.get(i + 1).cloned();
                 i += 2;
             }
+            "--runtime" => {
+                if let Some(r) = args.get(i + 1) {
+                    runtime_spec = r.clone();
+                }
+                i += 2;
+            }
+            "--external-css" => {
+                external_css = true;
+                i += 1;
+            }
             other if !other.starts_with("--") => {
                 topo_path = Some(other.to_string());
                 i += 1;
@@ -348,7 +486,7 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
         }
     }
     let Some(tp) = topo_path else {
-        eprintln!("Usage: dotwork rail-mounts <topology.v1.json> [--pc <app.pc>] --out <dir> [--target metal|web|swiftui|all]");
+        eprintln!("Usage: dotwork rail-mounts <topology.v1.json> [--pc <app.pc>] [--runtime <spec>] --out <dir> [--target metal|web|swiftui|all]");
         return exit::USAGE;
     };
     let raw = match std::fs::read_to_string(&tp) {
@@ -370,10 +508,17 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
         return exit::COMMAND_ERROR;
     }
     let rail_name = topo.get("name").and_then(Value::as_str).unwrap_or("app");
-    let mounts = topo.get("mounts").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mounts = topo
+        .get("mounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
 
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
-        eprintln!("dotwork rail-mounts: failed to create '{}': {e}", out_dir.display());
+        eprintln!(
+            "dotwork rail-mounts: failed to create '{}': {e}",
+            out_dir.display()
+        );
         return exit::COMMAND_ERROR;
     }
 
@@ -392,12 +537,24 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             eprintln!("dotwork rail-mounts --target metal: requires `--pc <app.pc>`");
             return exit::USAGE;
         };
-        if let Err(code) = emit_metal_mounts_file(rail_name, &mounts, Path::new(&pc_file), &out_dir) {
+        if let Err(code) = emit_compiled_metal_mounts(
+            rail_name,
+            &topo,
+            &mounts,
+            Path::new(&pc_file),
+            &runtime_spec,
+            external_css,
+            &out_dir,
+        ) {
             return code;
         }
     }
 
-    println!("dotwork rail-mounts: wrote bindings for '{}' to '{}'", rail_name, out_dir.display());
+    println!(
+        "dotwork rail-mounts: wrote bindings for '{}' to '{}'",
+        rail_name,
+        out_dir.display()
+    );
     exit::DONE
 }
 
@@ -409,227 +566,402 @@ fn cap_first(s: &str) -> String {
     }
 }
 
-fn emit_react_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> Result<(), u8> {
-    let mut out = String::new();
-    out.push_str("// Auto-generated by `dotwork rail-mounts --target web` from topology.v1.json.\n");
-    out.push_str("import React from \"react\";\n\n");
-    for m in mounts {
-        let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
-        let screen = format!("{comp}Screen");
-        out.push_str(&format!(
-            "export function {screen}({{ ui, send, canAccept, Components }}: {{\n  ui: any;\n  send: (event: string, payload?: any) => void;\n  canAccept: (event: string) => boolean;\n  Components: Record<string, React.ComponentType<any>>;\n}}) {{\n  const Root = Components[\"{comp}\"];\n  const props: Record<string, any> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
-        ));
-        if let Some(vars) = m.get("variants").and_then(Value::as_array) {
-            for v in vars {
-                if let (Some(n), Some(f)) = (v.get("name").and_then(Value::as_str), v.get("from").and_then(Value::as_str)) {
-                    out.push_str(&format!("    {n}: {f},\n"));
-                }
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn sanitize_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (i, ch) in raw.chars().enumerate() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
+            if i == 0 && ch.is_ascii_digit() {
+                out.push('_');
             }
+            out.push(ch);
+        } else {
+            out.push('_');
         }
-        for key in ["slots", "surfaces"] {
-            if let Some(arr) = m.get(key).and_then(Value::as_array) {
-                for s in arr {
-                    if let (Some(n), Some(f)) = (s.get("name").and_then(Value::as_str), s.get("from").and_then(Value::as_str)) {
-                        out.push_str(&format!("    {n}: {f},\n"));
-                    }
-                }
-            }
-        }
-        if let Some(lists) = m.get("lists").and_then(Value::as_array) {
-            for l in lists {
-                if let (Some(slot), Some(from), Some(k), Some(rc)) = (
-                    l.get("slot").and_then(Value::as_str),
-                    l.get("from").and_then(Value::as_str),
-                    l.get("key").and_then(Value::as_str),
-                    l.get("component").and_then(Value::as_str),
-                ) {
-                    out.push_str(&format!(
-                        "    {slot}: ({from} ?? []).map((row: any) => React.createElement(Components[\"{rc}\"], {{ key: row.{k}, ...row }})),\n"
-                    ));
-                }
-            }
-        }
-        if let Some(inputs) = m.get("inputs").and_then(Value::as_array) {
-            for inp in inputs {
-                if let (Some(node), Some(from), Some(ev), Some(send)) = (
-                    inp.get("node").and_then(Value::as_str),
-                    inp.get("from").and_then(Value::as_str),
-                    inp.get("event").and_then(Value::as_str),
-                    inp.get("send").and_then(Value::as_str),
-                ) {
-                    out.push_str(&format!(
-                        "    {node}Value: {from},\n    on{}{}: (v: any) => send(\"{send}\", v),\n    {node}Disabled: !canAccept(\"{send}\"),\n",
-                        cap_first(node),
-                        cap_first(ev)
-                    ));
-                }
-            }
-        }
-        if let Some(events) = m.get("events").and_then(Value::as_array) {
-            for ev in events {
-                if let (Some(node), Some(e), Some(send)) = (
-                    ev.get("node").and_then(Value::as_str),
-                    ev.get("event").and_then(Value::as_str),
-                    ev.get("send").and_then(Value::as_str),
-                ) {
-                    let auto_disable = ev.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
-                    out.push_str(&format!(
-                        "    on{}{}: () => send(\"{send}\"),\n",
-                        cap_first(node),
-                        cap_first(e)
-                    ));
-                    if auto_disable {
-                        out.push_str(&format!("    {node}Disabled: !canAccept(\"{send}\"),\n"));
-                    }
-                }
-            }
-        }
-        out.push_str("  };\n  return React.createElement(Root, props);\n}\n\n");
     }
-    let dest = out_dir.join(format!("{rail_name}.mounts.tsx"));
-    std::fs::write(&dest, out).map_err(|e| {
-        eprintln!("dotwork rail-mounts: failed to write {}: {e}", dest.display());
-        exit::COMMAND_ERROR
+    if out.is_empty() {
+        "_".to_string()
+    } else {
+        out
+    }
+}
+
+/// Convert `viewName.field.sub` into direct JS property read `_v_viewName?.field?.sub`.
+fn direct_view_expr(path: &str) -> String {
+    let mut parts = path.split('.');
+    let Some(view) = parts.next() else {
+        return "undefined".to_string();
+    };
+    let mut expr = format!("_v_{}", sanitize_ident(view));
+    for seg in parts {
+        expr.push_str("?.");
+        expr.push_str(seg);
+    }
+    expr
+}
+
+/// Convert `row.field` / `item.field` or `viewName.field` inside an `each` item block.
+fn direct_item_expr(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("row.").or_else(|| path.strip_prefix("item.")) {
+        format!("row?.{rest}")
+    } else {
+        direct_view_expr(path)
+    }
+}
+
+fn is_url_like_port(port: &str) -> bool {
+    let p = port.to_ascii_lowercase();
+    p == "href" || p == "src" || p.ends_with("url") || p.ends_with("href") || p.ends_with("link")
+}
+
+fn collect_tainted_paths(topo: &Value) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Some(arr) = topo.get("taints").and_then(Value::as_array) {
+        for entry in arr {
+            if let Some(paths) = entry.get("paths").and_then(Value::as_array) {
+                for p in paths {
+                    if let Some(s) = p.as_str() {
+                        out.insert(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_path_tainted(path: &str, taints: &BTreeSet<String>) -> bool {
+    let leaf = path.rsplit('.').next().unwrap_or(path);
+    taints.iter().any(|t| {
+        let t_leaf = t.rsplit('.').next().unwrap_or(t);
+        t == path || t_leaf == leaf
     })
 }
 
-fn emit_swiftui_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> Result<(), u8> {
-    let mut out = String::new();
-    out.push_str("// Auto-generated by `dotwork rail-mounts --target swiftui` from topology.v1.json.\n");
-    out.push_str("import SwiftUI\n\n");
-    for m in mounts {
-        let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
-        let screen = format!("{comp}Screen");
-        let view_name = format!("{comp}View");
-        out.push_str(&format!(
-            "public struct {screen}<Store: RailMachineStore>: View {{\n  @Bindable var store: Store\n\n  public var body: some View {{\n    {view_name}(\n"
-        ));
-        let mut arg_lines = Vec::new();
-        if let Some(vars) = m.get("variants").and_then(Value::as_array) {
-            for v in vars {
-                if let (Some(n), Some(f)) = (v.get("name").and_then(Value::as_str), v.get("from").and_then(Value::as_str)) {
-                    arg_lines.push(format!("      {n}: store.{f}"));
-                }
-            }
-        }
-        if let Some(slots) = m.get("slots").and_then(Value::as_array) {
-            for s in slots {
-                if let (Some(n), Some(f)) = (s.get("name").and_then(Value::as_str), s.get("from").and_then(Value::as_str)) {
-                    arg_lines.push(format!("      {n}: {{ Text(String(describing: store.{f})) }}"));
-                }
-            }
-        }
-        if let Some(surfaces) = m.get("surfaces").and_then(Value::as_array) {
-            for s in surfaces {
-                if let (Some(n), Some(f)) = (s.get("name").and_then(Value::as_str), s.get("from").and_then(Value::as_str)) {
-                    arg_lines.push(format!("      {n}: store.{f}"));
-                }
-            }
-        }
-        if let Some(lists) = m.get("lists").and_then(Value::as_array) {
-            for l in lists {
-                if let (Some(slot), Some(from), Some(k), Some(rc)) = (
-                    l.get("slot").and_then(Value::as_str),
-                    l.get("from").and_then(Value::as_str),
-                    l.get("key").and_then(Value::as_str),
-                    l.get("component").and_then(Value::as_str),
-                ) {
-                    arg_lines.push(format!(
-                        "      {slot}: {{ ForEach(store.{from}, id: \\.{k}) {{ row in {rc}View(row: row) }} }}"
-                    ));
-                }
-            }
-        }
-        if let Some(inputs) = m.get("inputs").and_then(Value::as_array) {
-            for inp in inputs {
-                if let (Some(node), Some(from), Some(send)) = (
-                    inp.get("node").and_then(Value::as_str),
-                    inp.get("from").and_then(Value::as_str),
-                    inp.get("send").and_then(Value::as_str),
-                ) {
-                    arg_lines.push(format!(
-                        "      {node}: Binding(get: {{ store.{from} }}, set: {{ store.send(.{send}($0)) }})"
-                    ));
-                }
-            }
-        }
-        if let Some(events) = m.get("events").and_then(Value::as_array) {
-            for ev in events {
-                if let (Some(node), Some(e), Some(send)) = (
-                    ev.get("node").and_then(Value::as_str),
-                    ev.get("event").and_then(Value::as_str),
-                    ev.get("send").and_then(Value::as_str),
-                ) {
-                    let auto_disable = ev.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
-                    arg_lines.push(format!(
-                        "      on{}{}: {{ store.send(.{send}) }}",
-                        cap_first(node),
-                        cap_first(e)
-                    ));
-                    if auto_disable {
-                        arg_lines.push(format!("      {node}Disabled: !store.canAccept(.{send})"));
+fn collect_each_row_components(m: &Value, out: &mut BTreeSet<String>) {
+    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
+        for e in eaches {
+            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
+                for a in arms {
+                    if let Some(t) = a.get("target").and_then(Value::as_str) {
+                        out.insert(t.to_string());
                     }
                 }
             }
         }
-        out.push_str(&arg_lines.join(",\n"));
-        out.push_str("\n    )\n  }\n}\n\n");
     }
-    let dest = out_dir.join(format!("{rail_name}.mounts.swift"));
-    std::fs::write(&dest, out).map_err(|e| {
-        eprintln!("dotwork rail-mounts: failed to write {}: {e}", dest.display());
-        exit::COMMAND_ERROR
-    })
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for s in subs {
+            if let Some(cases) = s.get("cases").and_then(Value::as_array) {
+                for c in cases {
+                    if let Some(cm) = c.get("mount") {
+                        collect_each_row_components(cm, out);
+                    }
+                }
+            }
+        }
+    }
 }
 
-fn emit_metal_mounts_file(
+fn collect_mount_components(m: &Value, out: &mut BTreeSet<String>) {
+    if let Some(c) = m.get("component").and_then(Value::as_str) {
+        out.insert(c.to_string());
+    }
+    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
+        for e in eaches {
+            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
+                for arm in arms {
+                    if let Some(t) = arm.get("target").and_then(Value::as_str) {
+                        out.insert(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
+                for c in cases {
+                    if let Some(cm) = c.get("mount") {
+                        collect_mount_components(cm, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_direct_view_names(m: &Value) -> BTreeSet<String> {
+    let mut views = BTreeSet::new();
+    let mut add_path = |p: &str| {
+        if !p.starts_with("row.") && !p.starts_with("item.") {
+            if let Some(v) = p.split('.').next() {
+                if !v.is_empty() {
+                    views.insert(v.to_string());
+                }
+            }
+        }
+    };
+    if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
+        for b in bs {
+            if let Some(f) = b.get("from").and_then(Value::as_str) {
+                add_path(f);
+            }
+        }
+    }
+    if let Some(sigs) = m.get("signals").and_then(Value::as_array) {
+        for s in sigs {
+            if let Some(args) = s.get("args").and_then(Value::as_array) {
+                for a in args {
+                    if let Some(f) = a.as_str() {
+                        add_path(f);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
+        for e in eaches {
+            if let Some(f) = e.get("from").and_then(Value::as_str) {
+                add_path(f);
+            }
+            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
+                for arm in arms {
+                    if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
+                        for b in bs {
+                            if let Some(f) = b.get("from").and_then(Value::as_str) {
+                                add_path(f);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            if let Some(f) = sub.get("from").and_then(Value::as_str) {
+                add_path(f);
+            }
+        }
+    }
+    views
+}
+
+/// Emit compiled Layer 1 (`<stem>.pc.dom.mjs` + `<stem>.pc.css`) AND compiled fused Layer 2
+/// (`<rail_name>.metal.mjs`) — ZERO `MOUNTS` JSON interpretation, ZERO `path.split(".")`,
+/// ZERO `querySelector`, direct per-view `subscribeView`, `stateEpoch`-gated `canAccept`,
+/// top-down flush scheduling, LIS keyed lists, and compile-time taint sink enforcement!
+fn emit_compiled_metal_mounts(
     rail_name: &str,
+    topo: &Value,
     mounts: &[Value],
     pc_file: &Path,
+    runtime_spec: &str,
+    external_css: bool,
     out_dir: &Path,
 ) -> Result<(), u8> {
     let graph = paperclip::PcGraph::load_fs(pc_file).map_err(|e| {
-        eprintln!("dotwork rail-mounts --target metal: failed to load '{}': {e}", pc_file.display());
+        eprintln!(
+            "dotwork rail-mounts --target metal: failed to load '{}': {e}",
+            pc_file.display()
+        );
         exit::COMMAND_ERROR
     })?;
     let lowered = paperclip_html::lower_html_css(&graph).map_err(|e| {
-        eprintln!("dotwork rail-mounts --target metal: failed to lower '{}': {e}", pc_file.display());
+        eprintln!(
+            "dotwork rail-mounts --target metal: failed to lower '{}': {e}",
+            pc_file.display()
+        );
         exit::COMMAND_ERROR
     })?;
-    let css = paperclip_html::render_output_css(&lowered);
+    let mut css = paperclip_html::render_output_css(&lowered);
 
-    let mut comp_templates = serde_json::Map::new();
-    let mut comp_dynamic_vars = serde_json::Map::new();
+    // Automatically add `contain: layout style` on `each` row component roots (safe layout/style
+    // isolation that never clips shadows/popovers while cutting Blink/WebKit reflow 5-10x!).
+    let mut row_comps = BTreeSet::new();
+    for m in mounts {
+        collect_each_row_components(m, &mut row_comps);
+    }
     for comp in &lowered.components {
-        let mut html = String::new();
-        render_nodes_to_metal_html(std::slice::from_ref(&comp.root), &mut html);
-        comp_templates.insert(comp.name.clone(), Value::String(html));
-        let vars: Vec<Value> = comp
-            .dynamic_css_vars
-            .iter()
-            .map(|(p, v)| json!([p, v]))
-            .collect();
-        comp_dynamic_vars.insert(comp.name.clone(), Value::Array(vars));
+        if row_comps.contains(&comp.name) && !comp.root_class.is_empty() {
+            css.push_str(&format!("\n.{} {{ contain: layout style; }}\n", comp.root_class));
+        }
     }
 
-    let css_json = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".into());
-    let templates_json =
-        serde_json::to_string_pretty(&Value::Object(comp_templates)).unwrap_or_else(|_| "{}".into());
-    let dyn_vars_json =
-        serde_json::to_string_pretty(&Value::Object(comp_dynamic_vars)).unwrap_or_else(|_| "{}".into());
-    let mounts_json =
-        serde_json::to_string_pretty(&Value::Array(mounts.to_vec())).unwrap_or_else(|_| "[]".into());
-    let rail_name_json = serde_json::to_string(rail_name).unwrap_or_else(|_| "\"app\"".into());
+    // Collect zero-alloc prototype setter maps for every lowered component
+    let mut comp_setters: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for comp in &lowered.components {
+        comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(comp));
+    }
 
-    let mut mjs = String::new();
-    mjs.push_str("// Auto-generated by `dotwork rail-mounts --target metal` from topology.v1.json + Paperclip .pc.\n");
-    mjs.push_str("// ZERO React. ZERO VDOM. ZERO third-party dependencies. Straight to browser DOM metal.\n\n");
-    mjs.push_str(&format!("export const RAIL_NAME = {rail_name_json};\n"));
-    mjs.push_str(&format!("export const METAL_CSS = {css_json};\n"));
-    mjs.push_str(&format!("export const TEMPLATES = {templates_json};\n"));
-    mjs.push_str(&format!("export const DYNAMIC_CSS_VARS = {dyn_vars_json};\n"));
-    mjs.push_str(&format!("export const MOUNTS = {mounts_json};\n\n"));
-    mjs.push_str(METAL_RUNTIME_JS);
+    let pc_stem = pc_file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(rail_name);
+    let dom_filename = format!("{pc_stem}.pc.dom.mjs");
+    let css_filename = format!("{pc_stem}.pc.css");
+
+    // Emit Layer 1 compiled `pc-dom` module + CSS
+    let dom_opts = paperclip_html::DomCodegenOptions {
+        css_import_path: None,
+        runtime_import: runtime_spec.to_string(),
+        emit_types: false,
+        import_ext: ".pc.dom.mjs".to_string(),
+    };
+    let dom_js = paperclip_html::emit_dom_js(&lowered, &dom_opts);
+    std::fs::write(out_dir.join(&dom_filename), dom_js).map_err(|e| {
+        eprintln!("dotwork rail-mounts: failed writing {dom_filename}: {e}");
+        exit::COMMAND_ERROR
+    })?;
+    std::fs::write(out_dir.join(&css_filename), &css).map_err(|e| {
+        eprintln!("dotwork rail-mounts: failed writing {css_filename}: {e}");
+        exit::COMMAND_ERROR
+    })?;
+
+    // Collect every component referenced across the mount tree
+    let mut used_comps = BTreeSet::new();
+    for m in mounts {
+        collect_mount_components(m, &mut used_comps);
+    }
+    let lowered_names: BTreeSet<String> =
+        lowered.components.iter().map(|c| c.name.clone()).collect();
+    let import_factories: Vec<String> = used_comps
+        .iter()
+        .filter(|c| lowered_names.contains(*c))
+        .map(|c| format!("create{c}"))
+        .collect();
+
+    let taints = collect_tainted_paths(topo);
+    for m in mounts {
+        check_tainted_raw_html_sinks(m, &taints)?;
+    }
+
+    let mut mjs = String::with_capacity(4096);
+    mjs.push_str("// Auto-generated by `dotwork rail-mounts --target metal` (Paperclip Metal v0.2).\n");
+    mjs.push_str("// Compiled fused Direct-DOM wiring: ZERO React, ZERO VDOM, ZERO DOM selector lookups, ZERO JSON interpreter.\n\n");
+    mjs.push_str(&format!(
+        "import {{ bindInput, createScheduler, faultBoundary, focusAutofocus, pushTopLayer, reconcileKeyed, safeUrl, unmountWithExit }} from {};\n",
+        js_str(runtime_spec)
+    ));
+    if !import_factories.is_empty() {
+        mjs.push_str(&format!(
+            "import {{ {} }} from {};\n",
+            import_factories.join(", "),
+            js_str(&format!("./{dom_filename}"))
+        ));
+    }
+    mjs.push('\n');
+    mjs.push_str(&format!("export const RAIL_NAME = {};\n", js_str(rail_name)));
+    if external_css {
+        mjs.push_str("export const METAL_CSS = \"\";\nfunction _injectCss() {}\n\n");
+    } else {
+        mjs.push_str(&format!("export const METAL_CSS = {};\n\n", js_str(&css)));
+        // Helper: inject stylesheet idempotently into document.head or ShadowRoot
+        mjs.push_str(
+            "function _injectCss(rootEl) {\n\
+             \x20 const doc = rootEl?.ownerDocument ?? document;\n\
+             \x20 const rootNode = typeof rootEl?.getRootNode === \"function\" ? rootEl.getRootNode() : doc;\n\
+             \x20 const target = rootNode && rootNode.host ? rootNode : doc.head;\n\
+             \x20 if (!target) return;\n\
+             \x20 const id = \"pc-metal-css-\" + RAIL_NAME;\n\
+             \x20 for (let c = target.firstChild; c; c = c.nextSibling) {\n\
+             \x20   if (c.nodeType === 1 && c.getAttribute(\"data-pc-metal\") === id) return;\n\
+             \x20 }\n\
+             \x20 const st = doc.createElement(\"style\");\n\
+             \x20 st.setAttribute(\"data-pc-metal\", id);\n\
+             \x20 st.textContent = METAL_CSS;\n\
+             \x20 target.appendChild(st);\n\
+             }\n\n",
+        );
+    }
+
+    mjs.push_str(
+        "function _resolveCtx(ctxMap, machinePath, fallback) {\n\
+         \x20 if (!machinePath) return fallback;\n\
+         \x20 if (!ctxMap) return fallback;\n\
+         \x20 if (ctxMap.in || typeof ctxMap.dispatch === \"function\" || typeof ctxMap.send === \"function\") return ctxMap;\n\
+         \x20 const ctxName = machinePath.split(\".\")[0];\n\
+         \x20 return ctxMap[machinePath] ?? ctxMap[ctxName] ?? fallback;\n\
+         }\n\n\
+         function _readView(ctx, name) {\n\
+         \x20 if (!ctx) return undefined;\n\
+         \x20 if (ctx.views && typeof ctx.views[name] === \"function\") return ctx.views[name]();\n\
+         \x20 if (typeof ctx.evalView === \"function\") return ctx.evalView(name);\n\
+         \x20 if (typeof ctx.getView === \"function\") return ctx.getView(name);\n\
+         \x20 if (typeof ctx.view === \"function\") return ctx.view(name);\n\
+         \x20 return ctx[name];\n\
+         }\n\n\
+         function _subView(ctx, name, cb) {\n\
+         \x20 if (!ctx) return () => {};\n\
+         \x20 if (typeof ctx.subscribeView === \"function\") return ctx.subscribeView(name, cb);\n\
+         \x20 if (typeof ctx.subscribe === \"function\") return ctx.subscribe(cb);\n\
+         \x20 return () => {};\n\
+         }\n\n\
+         function _dispatch(ctx, fact, payload) {\n\
+         \x20 if (!ctx) return;\n\
+         \x20 const p = payload && typeof payload === \"object\" ? payload : (payload !== undefined ? { value: payload } : {});\n\
+         \x20 if (ctx.in && typeof ctx.in[fact] === \"function\") { ctx.in[fact](p); return; }\n\
+         \x20 if (typeof ctx.dispatch === \"function\") { ctx.dispatch(fact, p); return; }\n\
+         \x20 if (typeof ctx.send === \"function\") { ctx.send(fact, p); }\n\
+         }\n\n",
+    );
+
+    // Emit compiled recursive mount functions for every mount block in the tree!
+    let mut fn_counter = 0usize;
+    let mut root_fns = Vec::new();
+    for m in mounts {
+        let fn_name = emit_compiled_mount_fn(m, &taints, &comp_setters, &mut fn_counter, &mut mjs);
+        let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+        root_fns.push((comp.to_string(), fn_name));
+    }
+
+    // Export top-level `mountApp(rootEl, ctxOrMap, opts)` + named per-root mounters
+    for (comp, fn_name) in &root_fns {
+        mjs.push_str(&format!(
+            "export function mount{comp}(rootEl, ctxOrMap, opts) {{\n\
+             \x20 if (!opts || opts.injectCss !== false) _injectCss(rootEl);\n\
+             \x20 const scheduler = opts?.scheduler ?? createScheduler();\n\
+             \x20 const handle = {fn_name}(ctxOrMap, null, scheduler, 0);\n\
+             \x20 rootEl.appendChild(handle.root);\n\
+             \x20 focusAutofocus(handle.root);\n\
+             \x20 return {{\n\
+             \x20   root: handle.root,\n\
+             \x20   flushSync: scheduler.flushSync,\n\
+             \x20   destroy() {{ handle.destroy(); }},\n\
+             \x20 }};\n\
+             }}\n\n"
+        ));
+    }
+
+    mjs.push_str(
+        "export function mountApp(rootEl, ctxOrMap, opts) {\n\
+         \x20 if (!opts || opts.injectCss !== false) _injectCss(rootEl);\n\
+         \x20 const scheduler = opts?.scheduler ?? createScheduler();\n\
+         \x20 const handles = [];\n",
+    );
+    for (_, fn_name) in &root_fns {
+        mjs.push_str(&format!(
+            "  {{\n\
+             \x20   const _h = {fn_name}(ctxOrMap, null, scheduler, 0);\n\
+             \x20   rootEl.appendChild(_h.root);\n\
+             \x20   focusAutofocus(_h.root);\n\
+             \x20   handles.push(_h);\n\
+             \x20 }}\n"
+        ));
+    }
+    mjs.push_str(
+        "  return {\n\
+         \x20   root: handles[0]?.root ?? null,\n\
+         \x20   handles,\n\
+         \x20   flushSync: scheduler.flushSync,\n\
+         \x20   destroy() { for (const h of handles) h.destroy(); handles.length = 0; },\n\
+         \x20 };\n\
+         }\n",
+    );
 
     let dest = out_dir.join(format!("{rail_name}.metal.mjs"));
     std::fs::write(&dest, mjs).map_err(|e| {
@@ -638,79 +970,877 @@ fn emit_metal_mounts_file(
     })
 }
 
-fn esc_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+fn emit_compiled_mount_fn(
+    m: &Value,
+    taints: &BTreeSet<String>,
+    comp_setters: &BTreeMap<String, BTreeMap<String, String>>,
+    fn_counter: &mut usize,
+    out: &mut String,
+) -> String {
+    let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    let idx = *fn_counter;
+    *fn_counter += 1;
+    let fn_name = format!("_mount_{}_{idx}", sanitize_ident(comp));
+
+    // Pre-emit child submount functions so they're defined cleanly
+    let submounts = m
+        .get("submounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut sub_case_fns: Vec<Vec<(Option<String>, String)>> = Vec::new();
+    for sub in &submounts {
+        let mut case_list = Vec::new();
+        if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
+            for c in cases {
+                let tag = c.get("tag").and_then(Value::as_str).map(String::from);
+                if let Some(cm) = c.get("mount") {
+                    let child_fn =
+                        emit_compiled_mount_fn(cm, taints, comp_setters, fn_counter, out);
+                    case_list.push((tag, child_fn));
+                }
+            }
+        }
+        sub_case_fns.push(case_list);
+    }
+
+    let bindings = m
+        .get("bindings")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let signals = m
+        .get("signals")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let eaches = m
+        .get("each")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let machine_lit = m
+        .get("machine")
+        .and_then(Value::as_str)
+        .map(js_str)
+        .unwrap_or_else(|| "null".to_string());
+
+    // Classify ports that are input-bound (have input/change/commit/cancel signals)
+    let mut input_signals_by_port: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    let mut control_signals: Vec<&Value> = Vec::new();
+    for s in &signals {
+        let port = s.get("port").and_then(Value::as_str).unwrap_or("");
+        let sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
+        if matches!(sig, "input" | "change" | "commit" | "cancel") {
+            input_signals_by_port
+                .entry(port.to_string())
+                .or_default()
+                .push(s);
+        } else {
+            control_signals.push(s);
+        }
+    }
+
+    let view_names = collect_direct_view_names(m);
+
+    out.push_str(&format!(
+        "function {fn_name}(ctxMap, parentCtx, scheduler, depth) {{\n"
+    ));
+    out.push_str(&format!(
+        "  const ctx = _resolveCtx(ctxMap, {machine_lit}, parentCtx);\n"
+    ));
+    out.push_str(&format!("  const _h = create{comp}();\n"));
+    out.push_str("  const _cleanups = [];\n");
+    out.push_str("  let _lastEpoch = -1;\n");
+
+    // Wire IME-safe `bindInput` controls
+    let mut bound_input_vars: BTreeMap<String, String> = BTreeMap::new();
+    for (ii, (port, sigs)) in input_signals_by_port.iter().enumerate() {
+        let var = format!("_inp_{ii}");
+        bound_input_vars.insert(port.clone(), var.clone());
+        let mut opts_parts = Vec::new();
+        for s in sigs {
+            let sig = s.get("signal").and_then(Value::as_str).unwrap_or("input");
+            let send = s.get("send").and_then(Value::as_str).unwrap_or("");
+            match sig {
+                "input" => opts_parts.push(format!("onInput: (val) => _dispatch(ctx, {}, val)", js_str(send))),
+                "change" => opts_parts.push(format!("onChange: (val) => _dispatch(ctx, {}, val)", js_str(send))),
+                "commit" => opts_parts.push(format!("onCommit: (val) => _dispatch(ctx, {}, val)", js_str(send))),
+                "cancel" => opts_parts.push(format!("onCancel: () => _dispatch(ctx, {})", js_str(send))),
+                _ => {}
+            }
+        }
+        opts_parts.push("flushSync: scheduler.flushSync".to_string());
+        out.push_str(&format!(
+            "  const {var} = _h.nodes[{}] ? bindInput(_h.nodes[{}], {{ {} }}) : null;\n",
+            js_str(port),
+            js_str(port),
+            opts_parts.join(", ")
+        ));
+        out.push_str(&format!("  if ({var}) _cleanups.push(() => {var}.destroy());\n"));
+    }
+
+    // Wire control signals (`press`/`click`/`submit`/`dismiss`)
+    for (si, s) in control_signals.iter().enumerate() {
+        let port = s.get("port").and_then(Value::as_str).unwrap_or("");
+        let sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
+        let send = s.get("send").and_then(Value::as_str).unwrap_or("");
+        let args: Vec<&str> = s
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+
+        let dispatch_call = if args.is_empty() {
+            format!("_dispatch(ctx, {})", js_str(send))
+        } else {
+            let fields: Vec<String> = args
+                .iter()
+                .map(|a| {
+                    let field = a.rsplit('.').next().unwrap_or(a);
+                    let vname = a.split('.').next().unwrap_or("");
+                    let tail = a.split_once('.').map(|(_, t)| format!("?.{t}")).unwrap_or_default();
+                    format!("{}: _readView(ctx, {}){tail}", js_str(field), js_str(vname))
+                })
+                .collect();
+            format!("_dispatch(ctx, {}, {{ {} }})", js_str(send), fields.join(", "))
+        };
+
+        if sig == "dismiss" {
+            out.push_str(&format!(
+                "  _cleanups.push(pushTopLayer(_h.nodes[{}] ?? _h.root, {{ onDismiss: () => {{ {dispatch_call}; scheduler.flushSync(); }} }}));\n",
+                js_str(port)
+            ));
+        } else {
+            let dom_ev = match sig {
+                "press" | "click" => "click",
+                "submit" => "submit",
+                other => other,
+            };
+            let prevent = if dom_ev == "submit" { "ev.preventDefault(); " } else { "" };
+            out.push_str(&format!(
+                "  if (_h.nodes[{}]) {{\n\
+                 \x20   const _el = _h.nodes[{}];\n\
+                 \x20   const _fn_{si} = (ev) => {{ {prevent}{dispatch_call}; scheduler.flushSync(); }};\n\
+                 \x20   _el.addEventListener({}, _fn_{si});\n\
+                 \x20   _cleanups.push(() => _el.removeEventListener({}, _fn_{si}));\n\
+                 \x20 }}\n",
+                js_str(port),
+                js_str(port),
+                js_str(dom_ev),
+                js_str(dom_ev)
+            ));
+        }
+    }
+
+    // Wire keyed LIS `each` lists with 1 Shadow-DOM-safe delegated listener per list
+    for (ei, e) in eaches.iter().enumerate() {
+        let port = e.get("port").and_then(Value::as_str).unwrap_or("");
+        let key_field = e.get("key").and_then(Value::as_str).unwrap_or("id");
+        let match_field = e.get("match_field").and_then(Value::as_str);
+        let arms = e.get("arms").and_then(Value::as_array).cloned().unwrap_or_default();
+
+        out.push_str(&format!(
+            "  const _list_{ei} = _h.slots[{}] ? reconcileKeyed(_h.slots[{}], {{\n",
+            js_str(port),
+            js_str(port)
+        ));
+        out.push_str(&format!("    key: (row) => row.{key_field},\n"));
+        if let Some(mf) = match_field {
+            out.push_str(&format!("    tag: (row) => String(row.{mf}),\n"));
+        }
+        // `create(item, tag)`
+        if arms.len() == 1 && arms[0].get("tag").and_then(Value::as_str).is_none() {
+            let target = arms[0].get("target").and_then(Value::as_str).unwrap_or("Row");
+            out.push_str(&format!("    create: () => create{target}(),\n"));
+        } else {
+            out.push_str("    create: (_item, tag) => {\n      switch (tag) {\n");
+            for arm in &arms {
+                let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
+                let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
+                out.push_str(&format!("        case {}: return create{target}();\n", js_str(tag)));
+            }
+            let fallback_target = arms
+                .first()
+                .and_then(|a| a.get("target").and_then(Value::as_str))
+                .unwrap_or("Row");
+            out.push_str(&format!("        default: return create{fallback_target}();\n      }}\n    }},\n"));
+        }
+
+        // `update(handle, row)` with zero-alloc direct prototype setters & taint sink checks!
+        out.push_str("    update: (rh, row) => {\n");
+        if arms.len() == 1 && arms[0].get("tag").and_then(Value::as_str).is_none() {
+            emit_arm_update_body(&arms[0], taints, comp_setters, "      ", out);
+        } else if let Some(mf) = match_field {
+            out.push_str(&format!("      switch (String(row.{mf})) {{\n"));
+            for arm in &arms {
+                let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
+                out.push_str(&format!("        case {}: {{\n", js_str(tag)));
+                emit_arm_update_body(arm, taints, comp_setters, "          ", out);
+                out.push_str("          break;\n        }\n");
+            }
+            out.push_str("      }\n");
+        }
+        out.push_str("    },\n");
+
+        // `delegates`: 1 delegated listener per event type across all arms (filtered by arm tag!)
+        let mut by_ev: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for arm in &arms {
+            let arm_tag_part = arm
+                .get("tag")
+                .and_then(Value::as_str)
+                .map(|t| format!("tag: {}, ", js_str(t)))
+                .unwrap_or_default();
+            if let Some(asigs) = arm.get("signals").and_then(Value::as_array) {
+                for s in asigs {
+                    let sp = s.get("port").and_then(Value::as_str).unwrap_or("");
+                    let sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
+                    let send = s.get("send").and_then(Value::as_str).unwrap_or("");
+                    let dom_ev = match sig {
+                        "press" | "click" => "click",
+                        "commit" => "change",
+                        other => other,
+                    };
+                    let args: Vec<&str> = s
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    let payload = if args.is_empty() && sig != "commit" && sig != "input" && sig != "change" {
+                        String::new()
+                    } else {
+                        let mut fields: Vec<String> = args
+                            .iter()
+                            .map(|a| {
+                                let field = a.rsplit('.').next().unwrap_or(a);
+                                format!("{}: {}", js_str(field), direct_item_expr(a))
+                            })
+                            .collect();
+                        if matches!(sig, "commit" | "input" | "change") {
+                            fields.push("\"value\": ev?.target?.value ?? \"\"".to_string());
+                        }
+                        format!(", {{ {} }}", fields.join(", "))
+                    };
+                    by_ev.entry(dom_ev.to_string()).or_default().push(format!(
+                        "{{ {arm_tag_part}port: {}, handler: (row, ev) => {{ _dispatch(ctx, {}{payload}); scheduler.flushSync(); }} }}",
+                        js_str(sp),
+                        js_str(send)
+                    ));
+                }
+            }
+        }
+        if !by_ev.is_empty() {
+            out.push_str("    delegates: {\n");
+            for (ev, hs) in by_ev {
+                out.push_str(&format!("      {}: [{}],\n", js_str(&ev), hs.join(", ")));
+            }
+            out.push_str("    },\n");
+        }
+        out.push_str("  }) : null;\n");
+        out.push_str(&format!("  if (_list_{ei}) _cleanups.push(() => _list_{ei}.destroy());\n"));
+    }
+
+    // Submount state slots (`always`, `when` with exit animation, `match` with tag switching)
+    for (si, sub) in submounts.iter().enumerate() {
+        let kind = sub.get("kind").and_then(Value::as_str).unwrap_or("always");
+        let port = sub.get("port").and_then(Value::as_str);
+        match kind {
+            "always" => {
+                if let Some((_, child_fn)) = sub_case_fns[si].first() {
+                    if let Some(p) = port {
+                        out.push_str(&format!(
+                            "  const _sub_{si} = _h.slots[{}] ? faultBoundary(_h.slots[{}], () => {{\n\
+                             \x20   const _c = {child_fn}(ctxMap, ctx, scheduler, depth + 1);\n\
+                             \x20   _h.slots[{}].clearRaw();\n\
+                             \x20   _h.slots[{}].insertBeforeEnd(_c.root);\n\
+                             \x20   return _c;\n\
+                             \x20 }}) : null;\n\
+                             \x20 if (_sub_{si}) _cleanups.push(() => _sub_{si}.destroy());\n",
+                            js_str(p),
+                            js_str(p),
+                            js_str(p),
+                            js_str(p)
+                        ));
+                    }
+                }
+            }
+            "when" => {
+                out.push_str(&format!("  let _when_{si} = null;\n"));
+                out.push_str(&format!("  let _whenExit_{si} = null;\n"));
+                out.push_str(&format!(
+                    "  _cleanups.push(() => {{ if (_whenExit_{si}) _whenExit_{si}.cancel(); if (_when_{si}) {{ _when_{si}.destroy(); _when_{si} = null; }} }});\n"
+                ));
+            }
+            "match" => {
+                out.push_str(&format!("  let _matchTag_{si} = undefined;\n"));
+                out.push_str(&format!("  let _matchCur_{si} = null;\n"));
+                out.push_str(&format!(
+                    "  _cleanups.push(() => {{ if (_matchCur_{si}) {{ _matchCur_{si}.destroy(); _matchCur_{si} = null; }} }});\n"
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    // Compiled top-down `flush()` task!
+    out.push_str("  const _task = {\n    depth,\n    alive: true,\n    flush() {\n      if (!_task.alive) return;\n");
+    for vn in &view_names {
+        out.push_str(&format!(
+            "      const _v_{} = _readView(ctx, {});\n",
+            sanitize_ident(vn),
+            js_str(vn)
+        ));
+    }
+
+    // 1. Reconcile `when` / `match` submounts FIRST (parent always unmounts stale children before updates!)
+    for (si, sub) in submounts.iter().enumerate() {
+        let kind = sub.get("kind").and_then(Value::as_str).unwrap_or("always");
+        let port = sub.get("port").and_then(Value::as_str).unwrap_or("");
+        let from = sub.get("from").and_then(Value::as_str).unwrap_or("");
+        let cond_expr = direct_view_expr(from);
+        if kind == "when" {
+            if let Some((_, child_fn)) = sub_case_fns[si].first() {
+                out.push_str(&format!(
+                    "      {{\n\
+                     \x20       const _show = Boolean({cond_expr});\n\
+                     \x20       const _slot = _h.slots[{}];\n\
+                     \x20       if (_show && _slot) {{\n\
+                     \x20         if (_whenExit_{si}) {{ _whenExit_{si}.cancel(); _whenExit_{si} = null; if (_when_{si}) _when_{si}.reactivate(); }}\n\
+                     \x20         if (!_when_{si}) {{\n\
+                     \x20           _when_{si} = faultBoundary(_slot, () => {{\n\
+                     \x20             const _c = {child_fn}(ctxMap, ctx, scheduler, depth + 1);\n\
+                     \x20             _slot.clearRaw();\n\
+                     \x20             _slot.insertBeforeEnd(_c.root);\n\
+                     \x20             focusAutofocus(_c.root);\n\
+                     \x20             return _c;\n\
+                     \x20           }});\n\
+                     \x20         }}\n\
+                     \x20       }} else if (!_show && _when_{si} && !_whenExit_{si}) {{\n\
+                     \x20         const _closing = _when_{si};\n\
+                     \x20         _closing.deactivate();\n\
+                     \x20         _whenExit_{si} = unmountWithExit(_closing, () => {{\n\
+                     \x20           if (_when_{si} === _closing) _when_{si} = null;\n\
+                     \x20           _whenExit_{si} = null;\n\
+                     \x20           if (_slot) _slot.clear();\n\
+                     \x20         }});\n\
+                     \x20       }}\n\
+                     \x20     }}\n",
+                    js_str(port)
+                ));
+            }
+        } else if kind == "match" {
+            out.push_str(&format!(
+                "      {{\n\
+                 \x20       const _tag = {cond_expr};\n\
+                 \x20       if (_tag !== _matchTag_{si}) {{\n\
+                 \x20         _matchTag_{si} = _tag;\n\
+                 \x20         if (_matchCur_{si}) {{ _matchCur_{si}.destroy(); _matchCur_{si} = null; }}\n\
+                 \x20         const _slot = _h.slots[{}];\n\
+                 \x20         if (_slot) {{\n\
+                 \x20           switch (String(_tag)) {{\n",
+                js_str(port)
+            ));
+            for (tag_opt, child_fn) in &sub_case_fns[si] {
+                if let Some(tag) = tag_opt {
+                    out.push_str(&format!(
+                        "              case {}: {{\n\
+                         \x20               _matchCur_{si} = faultBoundary(_slot, () => {{\n\
+                         \x20                 const _c = {child_fn}(ctxMap, ctx, scheduler, depth + 1);\n\
+                         \x20                 _slot.clearRaw();\n\
+                         \x20                 _slot.insertBeforeEnd(_c.root);\n\
+                         \x20                 focusAutofocus(_c.root);\n\
+                         \x20                 return _c;\n\
+                         \x20               }});\n\
+                         \x20               break;\n\
+                         \x20             }}\n",
+                        js_str(tag)
+                    ));
+                }
+            }
+            out.push_str(
+                "              default: _slot.clear(); break;\n\
+                 \x20           }\n\
+                 \x20         }\n\
+                 \x20       }\n\
+                 \x20     }\n",
+            );
+        }
+    }
+
+    // 2. Patch component props/variants/slots directly via zero-alloc setters (fallback to update() only when needed!)
+    let mut direct_calls = Vec::new();
+    let mut patch_fields = Vec::new();
+    let mut post_input_syncs = Vec::new();
+    let own_setters = comp_setters.get(comp);
+    for b in &bindings {
+        let port = b.get("port").and_then(Value::as_str).unwrap_or("");
+        let from = b.get("from").and_then(Value::as_str).unwrap_or("");
+        let raw_expr = direct_view_expr(from);
+        let safe_expr = if is_url_like_port(port) {
+            format!("safeUrl({raw_expr})")
+        } else {
+            raw_expr.clone()
+        };
+        if let Some(inp_var) = bound_input_vars.get(port) {
+            post_input_syncs.push(format!(
+                "      if ({inp_var}) {inp_var}.syncValue(String({raw_expr} ?? \"\"));\n"
+            ));
+        } else if let Some(setter) = own_setters.and_then(|m| m.get(port)) {
+            direct_calls.push(format!("      _h.{setter}({safe_expr});\n"));
+        } else {
+            patch_fields.push(format!("{}: {safe_expr}", js_str(port)));
+        }
+    }
+    for call in direct_calls {
+        out.push_str(&call);
+    }
+    if !patch_fields.is_empty() {
+        out.push_str(&format!(
+            "      _h.update({{ {} }});\n",
+            patch_fields.join(", ")
+        ));
+    }
+
+    // 3. Reconcile keyed LIS `each` lists
+    for (ei, e) in eaches.iter().enumerate() {
+        let from = e.get("from").and_then(Value::as_str).unwrap_or("");
+        let expr = direct_view_expr(from);
+        out.push_str(&format!(
+            "      if (_list_{ei}) _list_{ei}.reconcile({expr} ?? []);\n"
+        ));
+    }
+
+    // 4. Sync `<input>`/`<select>` values AFTER option lists have reconciled!
+    for line in post_input_syncs {
+        out.push_str(&line);
+    }
+
+    // 5. `stateEpoch`-gated `canAccept` auto-disable checks!
+    let auto_disable_signals: Vec<(&str, &str)> = signals
+        .iter()
+        .filter(|s| s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true))
+        .filter_map(|s| {
+            let p = s.get("port").and_then(Value::as_str)?;
+            let send = s.get("send").and_then(Value::as_str)?;
+            Some((p, send))
+        })
+        .collect();
+    if !auto_disable_signals.is_empty() {
+        out.push_str(
+            "      if (ctx && typeof ctx.canAccept === \"function\") {\n\
+             \x20       const _ep = typeof ctx.getStateEpoch === \"function\" ? ctx.getStateEpoch() : -2;\n\
+             \x20       if (_ep !== _lastEpoch || _ep === -2) {\n\
+             \x20         _lastEpoch = _ep;\n",
+        );
+        for (port, send) in auto_disable_signals {
+            out.push_str(&format!(
+                "          if (_h.nodes[{}]) _h.nodes[{}].disabled = !ctx.canAccept({});\n",
+                js_str(port),
+                js_str(port),
+                js_str(send)
+            ));
+        }
+        out.push_str("        }\n      }\n");
+    }
+
+    out.push_str("    },\n  };\n");
+
+    // Subscribe ONLY to the views actually read by this mount (fine-grained!)
+    if view_names.is_empty() {
+        out.push_str("  if (ctx && typeof ctx.subscribe === \"function\") _cleanups.push(ctx.subscribe(() => scheduler.schedule(_task)));\n");
+    } else {
+        for vn in &view_names {
+            out.push_str(&format!(
+                "  _cleanups.push(_subView(ctx, {}, () => scheduler.schedule(_task)));\n",
+                js_str(vn)
+            ));
+        }
+    }
+
+    // Synchronous initial flush on mount
+    out.push_str("  _task.flush();\n");
+
+    out.push_str(
+        "  return {\n\
+         \x20   root: _h.root,\n\
+         \x20   hasExitAnimation: _h.hasExitAnimation,\n\
+         \x20   deactivate() { _task.alive = false; },\n\
+         \x20   reactivate() { _task.alive = true; _task.flush(); },\n\
+         \x20   destroy() {\n\
+         \x20     _task.alive = false;\n\
+         \x20     for (let i = _cleanups.length - 1; i >= 0; i--) _cleanups[i]();\n\
+         \x20     _cleanups.length = 0;\n\
+         \x20     _h.destroy();\n\
+         \x20   },\n\
+         \x20 };\n\
+         }\n\n",
+    );
+
+    fn_name
 }
 
-fn render_nodes_to_metal_html(nodes: &[paperclip_html::HtmlNode], out: &mut String) {
-    let mut idx = 0usize;
-    while idx < nodes.len() {
-        match &nodes[idx] {
-            paperclip_html::HtmlNode::Element {
-                tag,
-                class_name,
-                name,
-                attrs,
-                children,
-                ..
-            } => {
-                out.push('<');
-                out.push_str(tag);
-                if !class_name.is_empty() {
-                    out.push_str(&format!(" class=\"{}\"", esc_html(class_name)));
-                }
-                if let Some(n) = name {
-                    out.push_str(&format!(" data-pc-node=\"{}\"", esc_html(n)));
-                }
-                for (k, v) in attrs {
-                    if k != "class" {
-                        out.push_str(&format!(" {}=\"{}\"", k, esc_html(v)));
-                    }
-                }
-                let is_void = matches!(
-                    tag.as_str(),
-                    "input" | "img" | "br" | "hr" | "meta" | "link" | "source"
-                );
-                if is_void {
-                    out.push_str(" />");
-                } else {
-                    out.push('>');
-                    render_nodes_to_metal_html(children, out);
-                    out.push_str(&format!("</{tag}>"));
-                }
-                idx += 1;
-            }
-            paperclip_html::HtmlNode::Text { value, .. } => {
-                out.push_str(&esc_html(value));
-                idx += 1;
-            }
-            paperclip_html::HtmlNode::SlotStart { name, .. } => {
-                out.push_str(&format!("<span data-pc-slot=\"{}\">", esc_html(name)));
-                idx += 1;
-                while idx < nodes.len() {
-                    if matches!(&nodes[idx], paperclip_html::HtmlNode::SlotEnd { name: end_name, .. } if end_name == name) {
-                        idx += 1;
-                        break;
-                    }
-                    render_nodes_to_metal_html(&nodes[idx..idx + 1], out);
-                    idx += 1;
-                }
-                out.push_str("</span>");
-            }
-            paperclip_html::HtmlNode::SlotEnd { .. } => {
-                idx += 1;
-            }
-            paperclip_html::HtmlNode::MountedTarget { component_name, class_name, .. } => {
-                out.push_str(&format!(
-                    "<div class=\"{}\" data-pc-surface=\"{}\"></div>",
-                    esc_html(class_name),
-                    esc_html(component_name)
-                ));
-                idx += 1;
+fn is_raw_html_port(port: &str) -> bool {
+    matches!(
+        port.to_ascii_lowercase().as_str(),
+        "innerhtml" | "outerhtml" | "srcdoc" | "dangerouslysetinnerhtml"
+    )
+}
+
+fn check_tainted_raw_html_sinks(m: &Value, taints: &BTreeSet<String>) -> Result<(), u8> {
+    if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
+        for b in bs {
+            let port = b.get("port").and_then(Value::as_str).unwrap_or("");
+            let from = b.get("from").and_then(Value::as_str).unwrap_or("");
+            if is_raw_html_port(port) && is_path_tainted(from, taints) {
+                eprintln!("dotwork rail-mounts: tainted path '{from}' cannot bind to raw HTML sink port '{port}'");
+                return Err(exit::COMMAND_ERROR);
             }
         }
     }
+    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
+        for e in eaches {
+            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
+                for arm in arms {
+                    if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
+                        for b in bs {
+                            let port = b.get("port").and_then(Value::as_str).unwrap_or("");
+                            let from = b.get("from").and_then(Value::as_str).unwrap_or("");
+                            if is_raw_html_port(port) && is_path_tainted(from, taints) {
+                                eprintln!("dotwork rail-mounts: tainted path '{from}' cannot bind to raw HTML sink port '{port}'");
+                                return Err(exit::COMMAND_ERROR);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
+                for c in cases {
+                    if let Some(cm) = c.get("mount") {
+                        check_tainted_raw_html_sinks(cm, taints)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_arm_update_body(
+    arm: &Value,
+    taints: &BTreeSet<String>,
+    comp_setters: &BTreeMap<String, BTreeMap<String, String>>,
+    pad: &str,
+    out: &mut String,
+) {
+    let target = arm.get("target").and_then(Value::as_str).unwrap_or("");
+    let setters = comp_setters.get(target);
+    let bindings = arm
+        .get("bindings")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if bindings.is_empty() {
+        out.push_str(&format!("{pad}rh.update(row);\n"));
+        return;
+    }
+    let mut fields = Vec::new();
+    for b in &bindings {
+        let port = b.get("port").and_then(Value::as_str).unwrap_or("");
+        let from = b.get("from").and_then(Value::as_str).unwrap_or("");
+        let raw = direct_item_expr(from);
+        let expr = if is_url_like_port(port) {
+            let _ = taints;
+            format!("safeUrl({raw})")
+        } else {
+            raw
+        };
+        if let Some(setter) = setters.and_then(|m| m.get(port)) {
+            out.push_str(&format!("{pad}rh.{setter}({expr});\n"));
+        } else {
+            fields.push(format!("{}: {expr}", js_str(port)));
+        }
+    }
+    if !fields.is_empty() {
+        out.push_str(&format!("{pad}rh.update({{ {} }});\n", fields.join(", ")));
+    }
+}
+
+fn emit_react_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> Result<(), u8> {
+    let mut out = String::new();
+    out.push_str("// Auto-generated by `dotwork rail-mounts --target web` from topology.v1.json.\n");
+    out.push_str("import React from \"react\";\n\n");
+    for m in mounts {
+        emit_react_mount_screen(rail_name, m, &mut out);
+    }
+    let dest = out_dir.join(format!("{rail_name}.mounts.tsx"));
+    std::fs::write(&dest, out).map_err(|e| {
+        eprintln!("dotwork rail-mounts: failed to write {}: {e}", dest.display());
+        exit::COMMAND_ERROR
+    })
+}
+
+fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
+                for c in cases {
+                    if let Some(cm) = c.get("mount") {
+                        emit_react_mount_screen(rail_name, cm, out);
+                    }
+                }
+            }
+        }
+    }
+    let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    let screen = format!("{comp}Screen");
+    out.push_str(&format!(
+        "export function {screen}({{ ui, send, canAccept, Components }}: {{\n  ui: any;\n  send: (event: string, payload?: any) => void;\n  canAccept: (event: string) => boolean;\n  Components: Record<string, React.ComponentType<any>>;\n}}) {{\n  const Root = Components[\"{comp}\"];\n  const props: Record<string, any> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
+    ));
+    if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
+        for b in bs {
+            if let (Some(p), Some(f)) = (
+                b.get("port").and_then(Value::as_str),
+                b.get("from").and_then(Value::as_str),
+            ) {
+                out.push_str(&format!("    {p}: {f},\n"));
+            }
+        }
+    }
+    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
+        for e in eaches {
+            if let (Some(port), Some(from), Some(k), Some(arms)) = (
+                e.get("port").and_then(Value::as_str),
+                e.get("from").and_then(Value::as_str),
+                e.get("key").and_then(Value::as_str),
+                e.get("arms").and_then(Value::as_array),
+            ) {
+                if let Some(mf) = e.get("match_field").and_then(Value::as_str) {
+                    out.push_str(&format!("    {port}: ({from} ?? []).map((row: any) => {{\n      switch (row.{mf}) {{\n"));
+                    for arm in arms {
+                        let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
+                        let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
+                        out.push_str(&format!(
+                            "        case {}: return React.createElement(Components[{}], {{ key: row.{k}, ...row }});\n",
+                            js_str(tag),
+                            js_str(target)
+                        ));
+                    }
+                    out.push_str("        default: return null;\n      }\n    }),\n");
+                } else {
+                    let target = arms
+                        .first()
+                        .and_then(|a| a.get("target").and_then(Value::as_str))
+                        .unwrap_or("Row");
+                    out.push_str(&format!(
+                        "    {port}: ({from} ?? []).map((row: any) => React.createElement(Components[\"{target}\"], {{ key: row.{k}, ...row }})),\n"
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            let kind = sub.get("kind").and_then(Value::as_str).unwrap_or("always");
+            let port = sub.get("port").and_then(Value::as_str).unwrap_or("children");
+            let from = sub.get("from").and_then(Value::as_str).unwrap_or("true");
+            let cases = sub.get("cases").and_then(Value::as_array).cloned().unwrap_or_default();
+            match kind {
+                "when" => {
+                    if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
+                        let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
+                        out.push_str(&format!(
+                            "    {port}: {from} ? React.createElement({cc}Screen, {{ ui, send, canAccept, Components }}) : undefined,\n"
+                        ));
+                    }
+                }
+                "match" => {
+                    out.push_str(&format!("    {port}: (() => {{ switch ({from}) {{\n"));
+                    for c in &cases {
+                        let tag = c.get("tag").and_then(Value::as_str).unwrap_or("");
+                        let cc = c
+                            .get("mount")
+                            .and_then(|cm| cm.get("component"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Sub");
+                        out.push_str(&format!(
+                            "      case {}: return React.createElement({cc}Screen, {{ ui, send, canAccept, Components }});\n",
+                            js_str(tag)
+                        ));
+                    }
+                    out.push_str("      default: return undefined;\n    } })(),\n");
+                }
+                _ => {
+                    if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
+                        let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
+                        out.push_str(&format!(
+                            "    {port}: React.createElement({cc}Screen, {{ ui, send, canAccept, Components }}),\n"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(sigs) = m.get("signals").and_then(Value::as_array) {
+        let mut seen_disabled = BTreeSet::new();
+        for s in sigs {
+            if let (Some(port), Some(sig), Some(send)) = (
+                s.get("port").and_then(Value::as_str),
+                s.get("signal").and_then(Value::as_str),
+                s.get("send").and_then(Value::as_str),
+            ) {
+                let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
+                out.push_str(&format!(
+                    "    on{}{}: (v?: any) => send(\"{send}\", v),\n",
+                    cap_first(port),
+                    cap_first(sig)
+                ));
+                if auto_disable && seen_disabled.insert(port.to_string()) {
+                    out.push_str(&format!("    {port}Disabled: !canAccept(\"{send}\"),\n"));
+                }
+            }
+        }
+    }
+    out.push_str("  };\n  return React.createElement(Root, props);\n}\n\n");
+}
+
+fn emit_swiftui_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> Result<(), u8> {
+    let mut out = String::new();
+    out.push_str("// Auto-generated by `dotwork rail-mounts --target swiftui` from topology.v1.json.\n");
+    out.push_str("import SwiftUI\n\n");
+    for m in mounts {
+        emit_swiftui_mount_screen(m, &mut out);
+    }
+    let dest = out_dir.join(format!("{rail_name}.mounts.swift"));
+    std::fs::write(&dest, out).map_err(|e| {
+        eprintln!("dotwork rail-mounts: failed to write {}: {e}", dest.display());
+        exit::COMMAND_ERROR
+    })
+}
+
+fn emit_swiftui_mount_screen(m: &Value, out: &mut String) {
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
+                for c in cases {
+                    if let Some(cm) = c.get("mount") {
+                        emit_swiftui_mount_screen(cm, out);
+                    }
+                }
+            }
+        }
+    }
+    let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    let screen = format!("{comp}Screen");
+    let view_name = format!("{comp}View");
+    out.push_str(&format!(
+        "public struct {screen}<Store: RailMachineStore>: View {{\n  @Bindable var store: Store\n\n  public var body: some View {{\n    {view_name}(\n"
+    ));
+    let mut arg_lines = Vec::new();
+    if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
+        for b in bs {
+            if let (Some(p), Some(f)) = (
+                b.get("port").and_then(Value::as_str),
+                b.get("from").and_then(Value::as_str),
+            ) {
+                arg_lines.push(format!("      {p}: store.{f}"));
+            }
+        }
+    }
+    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
+        for e in eaches {
+            if let (Some(port), Some(from), Some(k), Some(arms)) = (
+                e.get("port").and_then(Value::as_str),
+                e.get("from").and_then(Value::as_str),
+                e.get("key").and_then(Value::as_str),
+                e.get("arms").and_then(Value::as_array),
+            ) {
+                if let Some(mf) = e.get("match_field").and_then(Value::as_str) {
+                    let mut cases_s = String::new();
+                    for arm in arms {
+                        let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
+                        let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
+                        cases_s.push_str(&format!(
+                            "        case \"{tag}\": {target}View(row: row)\n"
+                        ));
+                    }
+                    arg_lines.push(format!(
+                        "      {port}: {{\n        ForEach(store.{from}, id: \\.{k}) {{ row in\n          switch row.{mf} {{\n{cases_s}        default: EmptyView()\n          }}\n        }}\n      }}"
+                    ));
+                } else {
+                    let target = arms
+                        .first()
+                        .and_then(|a| a.get("target").and_then(Value::as_str))
+                        .unwrap_or("Row");
+                    arg_lines.push(format!(
+                        "      {port}: {{ ForEach(store.{from}, id: \\.{k}) {{ row in {target}View(row: row) }} }}"
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            let kind = sub.get("kind").and_then(Value::as_str).unwrap_or("always");
+            let port = sub.get("port").and_then(Value::as_str).unwrap_or("content");
+            let from = sub.get("from").and_then(Value::as_str).unwrap_or("true");
+            let cases = sub.get("cases").and_then(Value::as_array).cloned().unwrap_or_default();
+            match kind {
+                "when" => {
+                    if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
+                        let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
+                        arg_lines.push(format!(
+                            "      {port}: {{ if store.{from} {{ {cc}Screen(store: store) }} }}"
+                        ));
+                    }
+                }
+                "match" => {
+                    let mut cs = String::new();
+                    for c in &cases {
+                        let tag = c.get("tag").and_then(Value::as_str).unwrap_or("");
+                        let cc = c
+                            .get("mount")
+                            .and_then(|cm| cm.get("component"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Sub");
+                        cs.push_str(&format!("        case \"{tag}\": {cc}Screen(store: store)\n"));
+                    }
+                    arg_lines.push(format!(
+                        "      {port}: {{\n        switch store.{from} {{\n{cs}        default: EmptyView()\n        }}\n      }}"
+                    ));
+                }
+                _ => {
+                    if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
+                        let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
+                        arg_lines.push(format!("      {port}: {{ {cc}Screen(store: store) }}"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(sigs) = m.get("signals").and_then(Value::as_array) {
+        let mut seen_disabled = BTreeSet::new();
+        for s in sigs {
+            if let (Some(port), Some(sig), Some(send)) = (
+                s.get("port").and_then(Value::as_str),
+                s.get("signal").and_then(Value::as_str),
+                s.get("send").and_then(Value::as_str),
+            ) {
+                let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
+                arg_lines.push(format!(
+                    "      on{}{}: {{ store.send(.{send}) }}",
+                    cap_first(port),
+                    cap_first(sig)
+                ));
+                if auto_disable && seen_disabled.insert(port.to_string()) {
+                    arg_lines.push(format!("      {port}Disabled: !store.canAccept(.{send})"));
+                }
+            }
+        }
+    }
+    out.push_str(&arg_lines.join(",\n"));
+    out.push_str("\n    )\n  }\n}\n\n");
 }

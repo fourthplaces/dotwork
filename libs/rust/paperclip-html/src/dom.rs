@@ -1,0 +1,1859 @@
+//! Compiled Paperclip Direct-DOM target (`pc-dom` / Paperclip Metal Layer 1).
+//!
+//! Compiles [`HtmlCssOutput`] directly into standalone zero-React ES modules:
+//! - Shared SVG-namespace-safe `<template>` (`tpl(html, isSvg)`)
+//! - DOM Comment anchors (`<!--s:name-->` / `<!--/s:name-->`) for slots (zero wrapper `<span>`)
+//! - Compile-time `.firstChild` / `.nextSibling` child-pointer walks (ZERO `querySelector` / `querySelectorAll`)
+//! - Monomorphic ES6 `class` handles (1 V8 object per row, zero per-row closures) + direct prototype setters
+//! - Compiled `className` fast path (no `DOMTokenList` allocation on <=3-variant non-SVG components)
+//! - Optional SSR hydration via `createComp(initial, existingRoot)`
+//! - Full Paperclip v2 IR parity: dynamic text, dynamic attrs with `safeUrl()`, boolean/exclusive/derived
+//!   variants, `dynamic_css_vars` (`len`/`angle`/`insets`/`raw`) + 120fps `blend` CSS vars,
+//!   slot fallback restoration (`hasFallback` / `soleChild`), nested `.pc` component composition, and `MountedTarget` hooks.
+//!
+//! Pure `paperclip-html` module: ZERO `dotwork-*` and ZERO `airail` dependencies.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use paperclip::ast::{Expr, TriggerAtom, VariantKind};
+use paperclip::engine::BindingSource;
+
+use crate::css::{HtmlCssOutput, HtmlNode, LoweredComponent, ReactComponentCall};
+
+/// Options controlling compiled `pc-dom` ES module emission.
+#[derive(Debug, Clone)]
+pub struct DomCodegenOptions {
+    /// Optional CSS import specifier (e.g. `"./ReceiptApp.pc.css"`). Omit when CSS is injected externally.
+    pub css_import_path: Option<String>,
+    /// Runtime module specifier (default: `"@dotwork/pc-metal"`).
+    pub runtime_import: String,
+    /// When `true`, emit TypeScript types (`.pc.dom.ts`); when `false`, emit plain ES module (`.pc.dom.mjs`).
+    pub emit_types: bool,
+    /// File extension used for imported `.pc` sibling modules (e.g. `".pc.dom.ts"` or `".pc.dom.mjs"`).
+    pub import_ext: String,
+}
+
+impl Default for DomCodegenOptions {
+    fn default() -> Self {
+        Self {
+            css_import_path: None,
+            runtime_import: "@dotwork/pc-metal".to_string(),
+            emit_types: true,
+            import_ext: ".pc.dom.ts".to_string(),
+        }
+    }
+}
+
+/// Emit a typed TypeScript Direct-DOM module (`.pc.dom.ts`).
+pub fn emit_dom_ts(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
+    let mut o = opts.clone();
+    o.emit_types = true;
+    emit_dom_module(output, &o)
+}
+
+/// Emit a zero-build plain ES module (`.pc.dom.mjs`).
+pub fn emit_dom_js(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
+    let mut o = opts.clone();
+    o.emit_types = false;
+    emit_dom_module(output, &o)
+}
+
+/// Return the map of Paperclip port name -> compiled zero-alloc prototype setter method name
+/// (e.g. `"title"` -> `"set_title"`) emitted on `class <Comp>Handle` for `comp`.
+///
+/// External fused binders (like `dotwork rail-mounts --target metal`) use this to call
+/// `handle.set_<port>(val)` directly with ZERO temporary `{ ... }` props object allocations per row!
+pub fn dom_direct_setters(comp: &LoweredComponent) -> BTreeMap<String, String> {
+    let mut ctx = CompileCtx {
+        local_components: &BTreeSet::new(),
+        imported_namespaces: &BTreeSet::new(),
+        tpl: CompiledTemplate::default(),
+    };
+    ctx.compile_root(comp);
+    collect_direct_setters(comp, &ctx.tpl)
+}
+
+fn is_valid_js_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn js_prop_access(obj: &str, prop: &str) -> String {
+    if is_valid_js_ident(prop) {
+        format!("{obj}.{prop}")
+    } else {
+        format!("{obj}[{}]", js_str(prop))
+    }
+}
+
+fn collect_direct_setters(comp: &LoweredComponent, tpl: &CompiledTemplate) -> BTreeMap<String, String> {
+    // Exclude props that participate in cross-prop derived variants, member-path CSS vars,
+    // dynamic var guards, child component forwarding, or mounted target host_prop forwarding
+    // (those stay cleanly coordinated through `update(next)`).
+    let mut excluded: BTreeSet<String> = BTreeSet::new();
+    for triggers in comp.derived_variants.values() {
+        collect_trigger_props(triggers, &mut excluded);
+    }
+    for triggers in comp.dynamic_var_guards.values() {
+        collect_trigger_props(triggers, &mut excluded);
+    }
+    for (prop_path, _) in &comp.dynamic_css_vars {
+        if let Some((head, _)) = prop_path.split_once('.') {
+            excluded.insert(head.to_string());
+        } else if comp.dynamic_var_guards.contains_key(prop_path) {
+            excluded.insert(prop_path.clone());
+        }
+    }
+    for cc in &tpl.child_comps {
+        for host_prop in cc.prop_args.values() {
+            excluded.insert(host_prop.clone());
+        }
+    }
+    for mt in &tpl.mounted_targets {
+        for (_, host_prop) in &mt.host_prop_bindings {
+            excluded.insert(host_prop.clone());
+        }
+    }
+
+    let mut candidate_ports: BTreeSet<String> = BTreeSet::new();
+    for v in &comp.variants {
+        match &v.kind {
+            VariantKind::Boolean { name, .. } => {
+                if !comp.blend_driven_variants.contains(name)
+                    && !comp.derived_variants.contains_key(name)
+                {
+                    candidate_ports.insert(name.clone());
+                }
+            }
+            VariantKind::Exclusive { group, .. } => {
+                candidate_ports.insert(group.clone());
+            }
+        }
+    }
+    for (prop_path, _) in &comp.dynamic_css_vars {
+        if !prop_path.contains('.') {
+            candidate_ports.insert(prop_path.clone());
+        }
+    }
+    for dt in &tpl.dyn_texts {
+        candidate_ports.insert(dt.prop_name.clone());
+    }
+    for da in &tpl.dyn_attrs {
+        candidate_ports.insert(da.prop_name.clone());
+    }
+    for s in &tpl.slots {
+        candidate_ports.insert(s.name.clone());
+    }
+
+    // Map each eligible port to `set_<sanitized>`, dropping any sanitized-name collision.
+    let mut by_method: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for port in candidate_ports {
+        if excluded.contains(&port) {
+            continue;
+        }
+        let method = format!("set_{}", sanitize_ident(&port));
+        by_method.entry(method).or_default().push(port);
+    }
+    let mut out = BTreeMap::new();
+    for (method, ports) in by_method {
+        if ports.len() == 1 {
+            out.insert(ports.into_iter().next().unwrap(), method);
+        }
+    }
+    out
+}
+
+fn is_void_html_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn is_svg_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "svg"
+            | "g"
+            | "path"
+            | "circle"
+            | "rect"
+            | "line"
+            | "polyline"
+            | "polygon"
+            | "ellipse"
+            | "text"
+            | "tspan"
+            | "defs"
+            | "use"
+            | "clipPath"
+            | "mask"
+            | "linearGradient"
+            | "radialGradient"
+            | "stop"
+            | "pattern"
+            | "filter"
+            | "foreignObject"
+            | "symbol"
+            | "marker"
+    )
+}
+
+fn is_url_attr(attr: &str) -> bool {
+    matches!(
+        attr.to_ascii_lowercase().as_str(),
+        "href" | "src" | "action" | "formaction" | "xlink:href" | "poster" | "data"
+    )
+}
+
+fn is_bool_attr(attr: &str) -> bool {
+    matches!(
+        attr.to_ascii_lowercase().as_str(),
+        "disabled"
+            | "checked"
+            | "selected"
+            | "readonly"
+            | "required"
+            | "hidden"
+            | "open"
+            | "multiple"
+            | "autofocus"
+            | "novalidate"
+    )
+}
+
+fn is_interactive_tag(tag: &str) -> bool {
+    matches!(tag, "button" | "input" | "textarea" | "select" | "a" | "summary")
+}
+
+fn sanitize_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (i, ch) in raw.chars().enumerate() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
+            if i == 0 && ch.is_ascii_digit() {
+                out.push('_');
+            }
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "_".to_string()
+    } else {
+        out
+    }
+}
+
+fn escape_html_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn escape_html_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+#[derive(Debug, Clone)]
+struct DynTextBinding {
+    path: Vec<usize>,
+    prop_name: String,
+    default_value: String,
+}
+
+#[derive(Debug, Clone)]
+struct DynAttrBinding {
+    path: Vec<usize>,
+    attr: String,
+    prop_name: String,
+}
+
+#[derive(Debug, Clone)]
+struct SlotAnchorBinding {
+    name: String,
+    start_path: Vec<usize>,
+    end_path: Vec<usize>,
+    has_fallback: bool,
+    sole_child: bool,
+}
+
+#[derive(Debug, Clone)]
+struct NamedNodeBinding {
+    name: String,
+    path: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct ChildCompBinding {
+    anchor_path: Vec<usize>,
+    callee: String,
+    scope_class: String,
+    instance_name: Option<String>,
+    static_args: BTreeMap<String, String>,
+    prop_args: BTreeMap<String, String>,
+    bool_variants: BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Clone)]
+struct MountedTargetBinding {
+    path: Vec<usize>,
+    target: String,
+    component_name: String,
+    source_file: String,
+    params_json: String,
+    host_prop_bindings: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct CompiledTemplate {
+    html: String,
+    is_svg: bool,
+    root_base_class: String,
+    dyn_texts: Vec<DynTextBinding>,
+    dyn_attrs: Vec<DynAttrBinding>,
+    slots: Vec<SlotAnchorBinding>,
+    named_nodes: Vec<NamedNodeBinding>,
+    child_comps: Vec<ChildCompBinding>,
+    mounted_targets: Vec<MountedTargetBinding>,
+    primary_control_path: Option<Vec<usize>>,
+    interactive_count: usize,
+}
+
+struct CompileCtx<'a> {
+    local_components: &'a BTreeSet<String>,
+    imported_namespaces: &'a BTreeSet<String>,
+    tpl: CompiledTemplate,
+}
+
+impl<'a> CompileCtx<'a> {
+    fn compile_root(&mut self, comp: &LoweredComponent) {
+        if let HtmlNode::Element { tag, class_name, .. } = &comp.root {
+            self.tpl.is_svg = is_svg_tag(tag);
+            self.tpl.root_base_class = class_name.clone();
+        }
+        let initial_exclusive: Vec<String> = comp
+            .variants
+            .iter()
+            .filter_map(|v| match &v.kind {
+                VariantKind::Exclusive { initial, .. } => {
+                    Some(format!("v-{}", sanitize_ident(initial)))
+                }
+                _ => None,
+            })
+            .collect();
+        self.emit_node(&comp.root, &[], true, &initial_exclusive);
+    }
+
+    fn can_compose_child(&self, call: &ReactComponentCall) -> bool {
+        if call.external_script.is_some() || !call.part_overrides.is_empty() || !call.slots.is_empty() {
+            return false;
+        }
+        if call.prop_args.is_empty() {
+            return false;
+        }
+        match &call.import_namespace {
+            None => self.local_components.contains(&call.component_name),
+            Some(ns) => self.imported_namespaces.contains(ns),
+        }
+    }
+
+    fn emit_node(
+        &mut self,
+        node: &HtmlNode,
+        path: &[usize],
+        is_root: bool,
+        initial_root_classes: &[String],
+    ) {
+        match node {
+            HtmlNode::Element {
+                tag,
+                class_name,
+                name,
+                attrs,
+                attr_props,
+                react_instance,
+                children,
+                ..
+            } => {
+                // Dynamic nested .pc component composition at a comment anchor
+                if !is_root {
+                    if let Some(call) = react_instance {
+                        if self.can_compose_child(call) {
+                            let idx = self.tpl.child_comps.len();
+                            self.tpl.html.push_str(&format!("<!--c:{idx}-->"));
+                            let callee = match &call.import_namespace {
+                                Some(ns) => format!("_pc_{ns}.create{}", call.component_name),
+                                None => format!("create{}", call.component_name),
+                            };
+                            self.tpl.child_comps.push(ChildCompBinding {
+                                anchor_path: path.to_vec(),
+                                callee,
+                                scope_class: call.scope_class.clone(),
+                                instance_name: call.instance_name.clone().or_else(|| name.clone()),
+                                static_args: call.static_args.clone(),
+                                prop_args: call.prop_args.clone(),
+                                bool_variants: call.bool_variants.clone(),
+                            });
+                            return;
+                        }
+                    }
+                }
+
+                if is_interactive_tag(tag) {
+                    self.tpl.interactive_count += 1;
+                    if self.tpl.interactive_count == 1 {
+                        self.tpl.primary_control_path = Some(path.to_vec());
+                    } else {
+                        self.tpl.primary_control_path = None;
+                    }
+                }
+
+                if let Some(n) = name {
+                    // If this named element is a non-interactive wrapper around a single interactive
+                    // child (e.g. a kit.PrimaryButton wrapper), find that inner interactive child
+                    // so `nodes[n]` forwards seamlessly to the real control!
+                    let target_path = if !is_interactive_tag(tag) && react_instance.is_some() {
+                        find_single_interactive_descendant(children, path)
+                            .unwrap_or_else(|| path.to_vec())
+                    } else {
+                        path.to_vec()
+                    };
+                    self.tpl.named_nodes.push(NamedNodeBinding {
+                        name: n.clone(),
+                        path: target_path,
+                    });
+                }
+
+                for (attr, prop) in attr_props {
+                    self.tpl.dyn_attrs.push(DynAttrBinding {
+                        path: path.to_vec(),
+                        attr: attr.clone(),
+                        prop_name: prop.clone(),
+                    });
+                }
+
+                self.tpl.html.push('<');
+                self.tpl.html.push_str(tag);
+                let mut full_class = class_name.clone();
+                if is_root {
+                    for extra in initial_root_classes {
+                        if !full_class.is_empty() {
+                            full_class.push(' ');
+                        }
+                        full_class.push_str(extra);
+                    }
+                }
+                if !full_class.is_empty() {
+                    self.tpl.html.push_str(" class=\"");
+                    self.tpl.html.push_str(&escape_html_attr(&full_class));
+                    self.tpl.html.push('"');
+                }
+                for (k, v) in attrs {
+                    if k == "class" || attr_props.contains_key(k) {
+                        continue;
+                    }
+                    if is_bool_attr(k) {
+                        if v == "true" || v.is_empty() || v == k {
+                            self.tpl.html.push(' ');
+                            self.tpl.html.push_str(k);
+                        }
+                        continue;
+                    }
+                    let safe_v = if is_url_attr(k) {
+                        sanitize_static_url(v)
+                    } else {
+                        v.as_str()
+                    };
+                    self.tpl.html.push(' ');
+                    self.tpl.html.push_str(k);
+                    self.tpl.html.push_str("=\"");
+                    self.tpl.html.push_str(&escape_html_attr(safe_v));
+                    self.tpl.html.push('"');
+                }
+                self.tpl.html.push('>');
+
+                if is_void_html_tag(tag) {
+                    return;
+                }
+
+                self.emit_children(children, path);
+
+                self.tpl.html.push_str("</");
+                self.tpl.html.push_str(tag);
+                self.tpl.html.push('>');
+            }
+            HtmlNode::Text { value, prop_name, .. } => {
+                if let Some(p) = prop_name {
+                    // Emit non-empty placeholder so HTML parser never drops an empty Text node!
+                    let emitted = if value.is_empty() { " " } else { value.as_str() };
+                    self.tpl.html.push_str(&escape_html_text(emitted));
+                    self.tpl.dyn_texts.push(DynTextBinding {
+                        path: path.to_vec(),
+                        prop_name: p.clone(),
+                        default_value: value.clone(),
+                    });
+                } else {
+                    self.tpl.html.push_str(&escape_html_text(value));
+                }
+            }
+            HtmlNode::SlotStart { name, .. } => {
+                self.tpl.html.push_str(&format!("<!--s:{name}-->"));
+            }
+            HtmlNode::SlotEnd { name, .. } => {
+                self.tpl.html.push_str(&format!("<!--/s:{name}-->"));
+            }
+            HtmlNode::MountedTarget {
+                target,
+                component_name,
+                source_file,
+                class_name,
+                params,
+                bindings,
+                ..
+            } => {
+                self.tpl.html.push_str("<div");
+                if !class_name.is_empty() {
+                    self.tpl.html.push_str(" class=\"");
+                    self.tpl.html.push_str(&escape_html_attr(class_name));
+                    self.tpl.html.push('"');
+                }
+                self.tpl.html.push_str(" data-pc-target=\"");
+                self.tpl.html.push_str(&escape_html_attr(target));
+                self.tpl.html.push_str("\" data-pc-component=\"");
+                self.tpl.html.push_str(&escape_html_attr(component_name));
+                self.tpl.html.push_str("\"></div>");
+
+                let mut host_prop_bindings = Vec::new();
+                for (param_name, src) in bindings {
+                    if let BindingSource::HostProp { prop, .. } = src {
+                        host_prop_bindings.push((param_name.clone(), prop.clone()));
+                    }
+                }
+                let params_json =
+                    serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string());
+                self.tpl.mounted_targets.push(MountedTargetBinding {
+                    path: path.to_vec(),
+                    target: target.clone(),
+                    component_name: component_name.clone(),
+                    source_file: source_file.clone(),
+                    params_json,
+                    host_prop_bindings,
+                });
+            }
+        }
+    }
+
+    fn emit_children(&mut self, children: &[HtmlNode], parent_path: &[usize]) {
+        let mut child_idx = 0usize;
+        let mut prev_was_text = false;
+        let mut open_slots: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut outside_slot_nodes = 0usize;
+        let mut completed_slots_in_parent: Vec<usize> = Vec::new();
+
+        for child in children {
+            match child {
+                HtmlNode::Text { value, prop_name, .. } => {
+                    // Static empty text nodes are skipped (HTML parser creates no node for "")
+                    if prop_name.is_none() && value.is_empty() {
+                        continue;
+                    }
+                    // Prevent adjacent DOM Text nodes from merging inside `<template>`
+                    if prev_was_text {
+                        self.tpl.html.push_str("<!---->");
+                        child_idx += 1;
+                    }
+                    let mut p = parent_path.to_vec();
+                    p.push(child_idx);
+                    self.emit_node(child, &p, false, &[]);
+                    if open_slots.is_empty() {
+                        outside_slot_nodes += 1;
+                    }
+                    child_idx += 1;
+                    prev_was_text = true;
+                }
+                HtmlNode::SlotStart { name, .. } => {
+                    let mut p = parent_path.to_vec();
+                    p.push(child_idx);
+                    self.emit_node(child, &p, false, &[]);
+                    open_slots.push((name.clone(), p));
+                    child_idx += 1;
+                    prev_was_text = false;
+                }
+                HtmlNode::SlotEnd { name, .. } => {
+                    let mut p = parent_path.to_vec();
+                    p.push(child_idx);
+                    self.emit_node(child, &p, false, &[]);
+                    if let Some((open_name, start_path)) = open_slots.pop() {
+                        let slot_name = if open_name.is_empty() {
+                            name.clone()
+                        } else {
+                            open_name
+                        };
+                        let start_idx = start_path.last().copied().unwrap_or(0);
+                        let end_idx = p.last().copied().unwrap_or(0);
+                        let has_fallback = end_idx > start_idx + 1;
+                        let slot_vec_idx = self.tpl.slots.len();
+                        self.tpl.slots.push(SlotAnchorBinding {
+                            name: slot_name,
+                            start_path,
+                            end_path: p,
+                            has_fallback,
+                            sole_child: false,
+                        });
+                        if open_slots.is_empty() {
+                            completed_slots_in_parent.push(slot_vec_idx);
+                        }
+                    }
+                    child_idx += 1;
+                    prev_was_text = false;
+                }
+                other => {
+                    let mut p = parent_path.to_vec();
+                    p.push(child_idx);
+                    self.emit_node(other, &p, false, &[]);
+                    if open_slots.is_empty() {
+                        outside_slot_nodes += 1;
+                    }
+                    child_idx += 1;
+                    prev_was_text = false;
+                }
+            }
+        }
+        if outside_slot_nodes == 0 && completed_slots_in_parent.len() == 1 {
+            self.tpl.slots[completed_slots_in_parent[0]].sole_child = true;
+        }
+    }
+}
+
+fn find_single_interactive_descendant(children: &[HtmlNode], parent_path: &[usize]) -> Option<Vec<usize>> {
+    let mut found: Option<Vec<usize>> = None;
+    let mut count = 0usize;
+    walk_interactive(children, parent_path, &mut found, &mut count);
+    if count == 1 {
+        found
+    } else {
+        None
+    }
+}
+
+fn walk_interactive(
+    children: &[HtmlNode],
+    parent_path: &[usize],
+    found: &mut Option<Vec<usize>>,
+    count: &mut usize,
+) {
+    let mut child_idx = 0usize;
+    let mut prev_was_text = false;
+    for child in children {
+        match child {
+            HtmlNode::Text { value, prop_name, .. } => {
+                if prop_name.is_none() && value.is_empty() {
+                    continue;
+                }
+                if prev_was_text {
+                    child_idx += 1;
+                }
+                child_idx += 1;
+                prev_was_text = true;
+            }
+            HtmlNode::Element { tag, children: grand, .. } => {
+                let mut p = parent_path.to_vec();
+                p.push(child_idx);
+                if is_interactive_tag(tag) {
+                    *count += 1;
+                    if *count == 1 {
+                        *found = Some(p.clone());
+                    }
+                }
+                walk_interactive(grand, &p, found, count);
+                child_idx += 1;
+                prev_was_text = false;
+            }
+            _ => {
+                child_idx += 1;
+                prev_was_text = false;
+            }
+        }
+    }
+}
+
+fn sanitize_static_url(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:") || lower.starts_with("vbscript:") || lower.starts_with("data:text/html") {
+        "about:blank"
+    } else {
+        raw
+    }
+}
+
+/// Trie of DOM child-index paths so we emit minimal O(1) `first()` / `next()` walks with zero `querySelector`.
+#[derive(Default)]
+struct WalkTrie {
+    children: BTreeMap<usize, WalkTrie>,
+    needed: bool,
+}
+
+impl WalkTrie {
+    fn insert(&mut self, path: &[usize]) {
+        if path.is_empty() {
+            self.needed = true;
+            return;
+        }
+        self.children.entry(path[0]).or_default().insert(&path[1..]);
+    }
+}
+
+fn emit_walk_trie(
+    trie: &WalkTrie,
+    parent_var: &str,
+    cur_path: &mut Vec<usize>,
+    var_map: &mut BTreeMap<Vec<usize>, String>,
+    counter: &mut usize,
+    indent: &str,
+    emit_types: bool,
+    used_next: &mut bool,
+    out: &mut String,
+) {
+    let mut prev_idx: Option<usize> = None;
+    let mut prev_var: Option<String> = None;
+    let ty = if emit_types { ": any" } else { "" };
+
+    for (&idx, child_trie) in &trie.children {
+        cur_path.push(idx);
+        let var = format!("_n{}", *counter);
+        *counter += 1;
+
+        match (prev_idx, &prev_var) {
+            (None, _) => match idx {
+                0 => out.push_str(&format!("{indent}const {var}{ty} = {parent_var}.firstChild;\n")),
+                1 => out.push_str(&format!(
+                    "{indent}const {var}{ty} = {parent_var}.firstChild.nextSibling;\n"
+                )),
+                2 => out.push_str(&format!(
+                    "{indent}const {var}{ty} = {parent_var}.firstChild.nextSibling.nextSibling;\n"
+                )),
+                n => {
+                    *used_next = true;
+                    out.push_str(&format!(
+                        "{indent}const {var}{ty} = next({parent_var}.firstChild, {n});\n"
+                    ));
+                }
+            },
+            (Some(p_idx), Some(p_var)) => {
+                let delta = idx - p_idx;
+                match delta {
+                    1 => out.push_str(&format!("{indent}const {var}{ty} = {p_var}.nextSibling;\n")),
+                    2 => out.push_str(&format!(
+                        "{indent}const {var}{ty} = {p_var}.nextSibling.nextSibling;\n"
+                    )),
+                    n => {
+                        *used_next = true;
+                        out.push_str(&format!("{indent}const {var}{ty} = next({p_var}, {n});\n"));
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+
+        if child_trie.needed {
+            var_map.insert(cur_path.clone(), var.clone());
+        }
+        if !child_trie.children.is_empty() {
+            emit_walk_trie(
+                child_trie,
+                &var,
+                cur_path,
+                var_map,
+                counter,
+                indent,
+                emit_types,
+                used_next,
+                out,
+            );
+        }
+
+        prev_idx = Some(idx);
+        prev_var = Some(var);
+        cur_path.pop();
+    }
+}
+
+fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
+    let mut header = String::with_capacity(1024);
+    header.push_str("// Auto-generated by Paperclip Metal (`paperclip-html` pc-dom). Do not edit.\n");
+
+    if let Some(css_path) = &opts.css_import_path {
+        header.push_str(&format!("import {};\n", js_str(css_path)));
+    }
+
+    // Import runtime primitives from @dotwork/pc-metal (computed lazily from emitted body!)
+    let mut runtime_syms: BTreeSet<&'static str> = BTreeSet::new();
+    runtime_syms.insert("tpl");
+
+    let local_components: BTreeSet<String> =
+        output.components.iter().map(|c| c.name.clone()).collect();
+    let mut imported_namespaces: BTreeSet<String> = BTreeSet::new();
+    for imp in &output.imports {
+        if imp.has_html_components {
+            imported_namespaces.insert(imp.namespace.clone());
+        }
+    }
+
+    let mut compiled: Vec<(&LoweredComponent, CompiledTemplate)> = Vec::new();
+    let mut need_empty_sentinel = false;
+    for comp in &output.components {
+        let mut ctx = CompileCtx {
+            local_components: &local_components,
+            imported_namespaces: &imported_namespaces,
+            tpl: CompiledTemplate::default(),
+        };
+        ctx.compile_root(comp);
+        let t = ctx.tpl;
+        if t.dyn_attrs.iter().any(|a| is_url_attr(&a.attr)) {
+            runtime_syms.insert("safeUrl");
+        }
+        if !t.slots.is_empty() {
+            runtime_syms.insert("createSlot");
+        } else {
+            need_empty_sentinel = true;
+        }
+        let has_named_child = t.child_comps.iter().any(|c| c.instance_name.is_some());
+        if t.named_nodes.is_empty() && !has_named_child {
+            need_empty_sentinel = true;
+        }
+        if !t.mounted_targets.is_empty() {
+            runtime_syms.insert("mountTarget");
+        }
+        compiled.push((comp, t));
+    }
+
+    // Emit all component classes first so we know whether `next` helper was actually needed!
+    let mut comp_body = String::with_capacity(4096);
+    let mut used_next = false;
+    for (comp, tpl) in &compiled {
+        let has_exit_anim = component_has_exit_animation(comp, output);
+        emit_component_class(
+            &mut comp_body,
+            comp,
+            tpl,
+            has_exit_anim,
+            opts.emit_types,
+            &mut used_next,
+        );
+    }
+    if used_next {
+        runtime_syms.insert("next");
+    }
+
+    let syms: Vec<&str> = runtime_syms.into_iter().collect();
+    header.push_str(&format!(
+        "import {{ {} }} from {};\n",
+        syms.join(", "),
+        js_str(&opts.runtime_import)
+    ));
+
+    // Import sibling .pc modules referenced by dynamic child component composition
+    let mut used_namespaces: BTreeSet<String> = BTreeSet::new();
+    for (_, t) in &compiled {
+        for cc in &t.child_comps {
+            if let Some(rest) = cc.callee.strip_prefix("_pc_") {
+                if let Some((ns, _)) = rest.split_once('.') {
+                    used_namespaces.insert(ns.to_string());
+                }
+            }
+        }
+    }
+    for imp in &output.imports {
+        if used_namespaces.contains(&imp.namespace) {
+            let spec = imp
+                .path
+                .strip_suffix(".pc")
+                .map(|stem| format!("{stem}{}", opts.import_ext))
+                .unwrap_or_else(|| imp.path.clone());
+            header.push_str(&format!(
+                "import * as _pc_{} from {};\n",
+                imp.namespace,
+                js_str(&spec)
+            ));
+        }
+    }
+    header.push('\n');
+
+    if need_empty_sentinel {
+        if opts.emit_types {
+            header.push_str("const _EMPTY: Record<string, any> = Object.freeze({});\n");
+        } else {
+            header.push_str("const _EMPTY = Object.freeze({});\n");
+        }
+    }
+
+    // Emit on-demand CSS formatting helpers
+    let need_len = output
+        .components
+        .iter()
+        .any(|c| c.dynamic_var_formats.values().any(|f| f == "len" || f == "insets"));
+    let need_angle = output
+        .components
+        .iter()
+        .any(|c| c.dynamic_var_formats.values().any(|f| f == "angle"));
+    let need_insets = output
+        .components
+        .iter()
+        .any(|c| c.dynamic_var_formats.values().any(|f| f == "insets"));
+    if need_len {
+        if opts.emit_types {
+            header.push_str("const _pcLen = (v: number | string): string => (typeof v === \"number\" ? `${v}px` : String(v));\n");
+        } else {
+            header.push_str("const _pcLen = (v) => (typeof v === \"number\" ? `${v}px` : String(v));\n");
+        }
+    }
+    if need_angle {
+        if opts.emit_types {
+            header.push_str("const _pcAngle = (v: number | string): string => (typeof v === \"number\" ? `${v}deg` : String(v));\n");
+        } else {
+            header.push_str("const _pcAngle = (v) => (typeof v === \"number\" ? `${v}deg` : String(v));\n");
+        }
+    }
+    if need_insets {
+        if opts.emit_types {
+            header.push_str("const _pcInsets = (v: any): string => (typeof v === \"object\" && v !== null ? `${_pcLen(v.top)} ${_pcLen(v.right)} ${_pcLen(v.bottom)} ${_pcLen(v.left)}` : _pcLen(v));\n");
+        } else {
+            header.push_str("const _pcInsets = (v) => (typeof v === \"object\" && v !== null ? `${_pcLen(v.top)} ${_pcLen(v.right)} ${_pcLen(v.bottom)} ${_pcLen(v.left)}` : _pcLen(v));\n");
+        }
+    }
+    if need_empty_sentinel || need_len || need_angle || need_insets {
+        header.push('\n');
+    }
+
+    // Export public design tokens
+    for (name, css_var) in &output.public_tokens {
+        header.push_str(&format!("export const {name} = \"var({css_var})\";\n"));
+    }
+    if !output.public_tokens.is_empty() {
+        header.push('\n');
+    }
+
+    // Emit shared handle TS interface if emit_types
+    if opts.emit_types && !compiled.is_empty() {
+        header.push_str(
+            "export interface PcDomHandle<P = Record<string, any>> {\n\
+             \x20 readonly root: Element;\n\
+             \x20 readonly nodes: Record<string, Element>;\n\
+             \x20 readonly slots: Record<string, any>;\n\
+             \x20 readonly primaryControl?: Element;\n\
+             \x20 setVar(cssVar: string, value: string | number | undefined): void;\n\
+             \x20 update(next: Partial<P>): void;\n\
+             \x20 destroy(): void;\n\
+             }\n\n",
+        );
+    }
+
+    header.push_str(&comp_body);
+    header
+}
+
+fn component_has_exit_animation(comp: &LoweredComponent, output: &HtmlCssOutput) -> bool {
+    let rc = comp.root_class.as_str();
+    output.rules.iter().any(|rule| {
+        if !rule.selector.contains(rc) {
+            return false;
+        }
+        if rule.selector.contains("v-exiting") || rule.selector.contains("data-pc-exiting") {
+            return true;
+        }
+        rule.declarations.iter().any(|(prop, _)| {
+            matches!(
+                prop.as_str(),
+                "transition" | "transition-duration" | "animation" | "animation-duration"
+            )
+        })
+    })
+}
+
+fn emit_component_class(
+    out: &mut String,
+    comp: &LoweredComponent,
+    tpl: &CompiledTemplate,
+    has_exit_anim: bool,
+    emit_types: bool,
+    used_next: &mut bool,
+) {
+    let cname = &comp.name;
+    let export_kw = if comp.is_public { "export " } else { "" };
+
+    let active_variant_count = comp
+        .variants
+        .iter()
+        .filter(|v| match &v.kind {
+            VariantKind::Boolean { name, .. } => !comp.blend_driven_variants.contains(name),
+            VariantKind::Exclusive { .. } => true,
+        })
+        .count();
+    let use_class_name = !tpl.is_svg && active_variant_count <= 3;
+    let direct_setters = collect_direct_setters(comp, tpl);
+
+    // Shared `<template>` singleton (created once per component class, cloned on every mount!)
+    out.push_str(&format!(
+        "const _t_{cname} = tpl({}, {});\n",
+        js_str(&tpl.html),
+        if tpl.is_svg { "true" } else { "false" }
+    ));
+
+    // Monomorphic ES6 class handle (1 V8 object per row, prototype methods, zero closures!)
+    if emit_types {
+        out.push_str(&format!("class _H_{cname} implements PcDomHandle {{\n"));
+        out.push_str("  readonly root: any;\n");
+        out.push_str("  readonly nodes: Record<string, Element>;\n");
+        out.push_str("  readonly slots: Record<string, any>;\n");
+        out.push_str("  readonly hasExitAnimation: boolean;\n");
+        if !tpl.mounted_targets.is_empty() {
+            out.push_str("  _inInit: boolean;\n");
+        }
+        if tpl.primary_control_path.is_some() {
+            out.push_str("  readonly primaryControl: Element;\n");
+        }
+        for ti in 0..tpl.dyn_texts.len() {
+            out.push_str(&format!("  _t{ti}: any;\n"));
+            out.push_str(&format!("  _dt{ti}: string;\n"));
+        }
+        for ai in 0..tpl.dyn_attrs.len() {
+            out.push_str(&format!("  _a{ai}: any;\n"));
+            out.push_str(&format!("  _da{ai}: any;\n"));
+        }
+        for ci in 0..tpl.child_comps.len() {
+            out.push_str(&format!("  _c{ci}: any;\n"));
+        }
+        for mi in 0..tpl.mounted_targets.len() {
+            out.push_str(&format!("  _m{mi}: any;\n"));
+        }
+        for (vi, v) in comp.variants.iter().enumerate() {
+            match &v.kind {
+                VariantKind::Boolean { name, .. } => {
+                    if !comp.blend_driven_variants.contains(name) {
+                        out.push_str(&format!("  _vb{vi}: boolean;\n"));
+                    }
+                }
+                VariantKind::Exclusive { .. } => {
+                    out.push_str(&format!("  _ve{vi}: string;\n"));
+                }
+            }
+        }
+        for di in 0..comp.dynamic_css_vars.len() {
+            out.push_str(&format!("  _cv{di}: any;\n"));
+        }
+        for si in 0..tpl.slots.len() {
+            out.push_str(&format!("  _sl{si}: any;\n"));
+        }
+        out.push_str("  _sc: string;\n");
+        out.push_str("  constructor(initial?: Record<string, any>, existingRoot?: Element) {\n");
+    } else {
+        out.push_str(&format!("class _H_{cname} {{\n"));
+        out.push_str("  constructor(initial, existingRoot) {\n");
+    }
+
+    if emit_types {
+        out.push_str(&format!("    const root: any = existingRoot ?? _t_{cname}();\n"));
+    } else {
+        out.push_str(&format!("    const root = existingRoot ?? _t_{cname}();\n"));
+    }
+    out.push_str("    this.root = root;\n");
+
+    // Build minimal walk trie across ALL referenced DOM paths (zero querySelector!)
+    let mut trie = WalkTrie::default();
+    for dt in &tpl.dyn_texts {
+        trie.insert(&dt.path);
+    }
+    for da in &tpl.dyn_attrs {
+        trie.insert(&da.path);
+    }
+    for s in &tpl.slots {
+        trie.insert(&s.start_path);
+        trie.insert(&s.end_path);
+    }
+    for nn in &tpl.named_nodes {
+        trie.insert(&nn.path);
+    }
+    for cc in &tpl.child_comps {
+        trie.insert(&cc.anchor_path);
+    }
+    for mt in &tpl.mounted_targets {
+        trie.insert(&mt.path);
+    }
+    if let Some(pcp) = &tpl.primary_control_path {
+        trie.insert(pcp);
+    }
+
+    let mut var_map: BTreeMap<Vec<usize>, String> = BTreeMap::new();
+    var_map.insert(vec![], "root".to_string());
+    let mut counter = 0usize;
+    let mut cur_path = Vec::new();
+    emit_walk_trie(
+        &trie,
+        "root",
+        &mut cur_path,
+        &mut var_map,
+        &mut counter,
+        "    ",
+        emit_types,
+        used_next,
+        out,
+    );
+
+    // Store referenced dynamic text & attr DOM nodes on `this`
+    for (ti, dt) in tpl.dyn_texts.iter().enumerate() {
+        let tv = &var_map[&dt.path];
+        out.push_str(&format!("    this._t{ti} = {tv};\n"));
+        out.push_str(&format!("    this._dt{ti} = {};\n", js_str(&dt.default_value)));
+        if dt.default_value.is_empty() {
+            out.push_str(&format!("    {tv}.data = \"\";\n"));
+        }
+    }
+    for (ai, da) in tpl.dyn_attrs.iter().enumerate() {
+        let av = &var_map[&da.path];
+        out.push_str(&format!("    this._a{ai} = {av};\n"));
+        out.push_str(&format!("    this._da{ai} = undefined;\n"));
+    }
+
+    // Initialize slot handles (comment-anchor backed, with static `hasFallback` & `soleChild`!)
+    if tpl.slots.is_empty() {
+        out.push_str("    this.slots = _EMPTY;\n");
+    } else {
+        out.push_str("    this.slots = {\n");
+        for s in &tpl.slots {
+            let sv = &var_map[&s.start_path];
+            let ev = &var_map[&s.end_path];
+            out.push_str(&format!(
+                "      {}: createSlot({sv}, {ev}, {}, {}),\n",
+                js_str(&s.name),
+                if s.has_fallback { "true" } else { "false" },
+                if s.sole_child { "true" } else { "false" }
+            ));
+        }
+        out.push_str("    };\n");
+        for si in 0..tpl.slots.len() {
+            out.push_str(&format!("    this._sl{si} = undefined;\n"));
+        }
+    }
+
+    // Mount dynamic nested .pc child components at their comment anchors
+    for (ci, cc) in tpl.child_comps.iter().enumerate() {
+        let av = &var_map[&cc.anchor_path];
+        out.push_str(&format!("    const _c{ci} = {}({{", cc.callee));
+        let mut first_arg = true;
+        for (k, v) in &cc.static_args {
+            if !first_arg {
+                out.push_str(", ");
+            }
+            first_arg = false;
+            out.push_str(&format!("{}: {}", js_str(k), js_str(v)));
+        }
+        for (k, b) in &cc.bool_variants {
+            if !first_arg {
+                out.push_str(", ");
+            }
+            first_arg = false;
+            out.push_str(&format!("{}: {}", js_str(k), if *b { "true" } else { "false" }));
+        }
+        out.push_str("});\n");
+        if !cc.scope_class.is_empty() {
+            out.push_str(&format!(
+                "    _c{ci}.root.classList.add({});\n",
+                js_str(&cc.scope_class)
+            ));
+        }
+        out.push_str(&format!(
+            "    if ({av}.parentNode) {av}.parentNode.insertBefore(_c{ci}.root, {av});\n"
+        ));
+        out.push_str(&format!("    this._c{ci} = _c{ci};\n"));
+    }
+
+    // Mount cross-target engines (`HtmlNode::MountedTarget`) — merge initial HostProp bindings
+    // directly into initial `params` so GPU engines get exact 1 mount + 0 redundant initial update!
+    for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
+        let mv = &var_map[&mt.path];
+        if mt.host_prop_bindings.is_empty() {
+            out.push_str(&format!(
+                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: {} }});\n",
+                js_str(&mt.target),
+                js_str(&mt.component_name),
+                js_str(&mt.source_file),
+                mt.params_json
+            ));
+        } else {
+            let ty_ann = if emit_types { ": any" } else { "" };
+            out.push_str(&format!(
+                "    const _mp{mi}{ty_ann} = Object.assign({{}}, {});\n",
+                mt.params_json
+            ));
+            out.push_str("    if (initial) { ");
+            for (param_name, host_prop) in &mt.host_prop_bindings {
+                let acc = js_prop_access("initial", host_prop);
+                out.push_str(&format!(
+                    "if ({acc} !== undefined) _mp{mi}[{}] = {acc}; ",
+                    js_str(param_name)
+                ));
+            }
+            out.push_str("}\n");
+            out.push_str(&format!(
+                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi} }});\n",
+                js_str(&mt.target),
+                js_str(&mt.component_name),
+                js_str(&mt.source_file)
+            ));
+        }
+    }
+
+    // Expose named nodes map (reuse frozen `_EMPTY` when component has no named nodes!)
+    let has_named_child = tpl.child_comps.iter().any(|c| c.instance_name.is_some());
+    if tpl.named_nodes.is_empty() && !has_named_child {
+        out.push_str("    this.nodes = _EMPTY;\n");
+    } else {
+        out.push_str("    this.nodes = {\n");
+        for nn in &tpl.named_nodes {
+            let nv = &var_map[&nn.path];
+            out.push_str(&format!("      {}: {nv},\n", js_str(&nn.name)));
+        }
+        for (ci, cc) in tpl.child_comps.iter().enumerate() {
+            if let Some(inst) = &cc.instance_name {
+                out.push_str(&format!(
+                    "      {}: this._c{ci}.primaryControl ?? this._c{ci}.root,\n",
+                    js_str(inst)
+                ));
+            }
+        }
+        out.push_str("    };\n");
+    }
+
+    if let Some(pcp) = &tpl.primary_control_path {
+        out.push_str(&format!("    this.primaryControl = {};\n", &var_map[pcp]));
+    }
+
+    // Initialize monomorphic dirty-check fields on `this` (initial exclusive `v-*` is baked into `<template>`!)
+    for (vi, v) in comp.variants.iter().enumerate() {
+        match &v.kind {
+            VariantKind::Boolean { name, .. } => {
+                if !comp.blend_driven_variants.contains(name) {
+                    out.push_str(&format!("    this._vb{vi} = false;\n"));
+                }
+            }
+            VariantKind::Exclusive { initial, .. } => {
+                out.push_str(&format!("    this._ve{vi} = {};\n", js_str(initial)));
+            }
+        }
+    }
+    for di in 0..comp.dynamic_css_vars.len() {
+        out.push_str(&format!("    this._cv{di} = undefined;\n"));
+    }
+    out.push_str("    this._sc = \"\";\n");
+    out.push_str(&format!(
+        "    this.hasExitAnimation = {};\n",
+        if has_exit_anim { "true" } else { "false" }
+    ));
+    if !tpl.mounted_targets.is_empty() {
+        out.push_str("    this._inInit = true;\n");
+        out.push_str("    if (initial) this.update(initial);\n");
+        out.push_str("    this._inInit = false;\n");
+    } else {
+        out.push_str("    if (initial) this.update(initial);\n");
+    }
+    out.push_str("  }\n");
+
+    // Compiled `className` helper (zero DOMTokenList allocation on <=3-variant non-SVG components!)
+    if use_class_name {
+        out.push_str("  _cls() {\n");
+        let base = &tpl.root_base_class;
+        if base.is_empty() {
+            out.push_str("    let c = \"\";\n");
+        } else {
+            out.push_str(&format!("    let c = {};\n", js_str(base)));
+        }
+        for (vi, v) in comp.variants.iter().enumerate() {
+            match &v.kind {
+                VariantKind::Boolean { name, .. } => {
+                    if comp.blend_driven_variants.contains(name) {
+                        continue;
+                    }
+                    let cls = format!("v-{}", sanitize_ident(name));
+                    if base.is_empty() {
+                        out.push_str(&format!(
+                            "    if (this._vb{vi}) c = c ? c + {} : {};\n",
+                            js_str(&format!(" {cls}")),
+                            js_str(&cls)
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "    if (this._vb{vi}) c += {};\n",
+                            js_str(&format!(" {cls}"))
+                        ));
+                    }
+                }
+                VariantKind::Exclusive { .. } => {
+                    if base.is_empty() {
+                        out.push_str(&format!(
+                            "    if (this._ve{vi}) c = c ? c + \" v-\" + this._ve{vi} : \"v-\" + this._ve{vi};\n"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "    if (this._ve{vi}) c += \" v-\" + this._ve{vi};\n"
+                        ));
+                    }
+                }
+            }
+        }
+        if base.is_empty() {
+            out.push_str("    if (this._sc) c = c ? c + \" \" + this._sc : this._sc;\n");
+        } else {
+            out.push_str("    if (this._sc) c += \" \" + this._sc;\n");
+        }
+        out.push_str("    this.root.className = c;\n");
+        out.push_str("  }\n");
+    }
+
+    // 120fps direct CSS custom property fast path (for `blend` drivers)
+    if emit_types {
+        out.push_str("  setVar(cssVar: string, value: string | number | undefined) {\n");
+    } else {
+        out.push_str("  setVar(cssVar, value) {\n");
+    }
+    out.push_str("    if (value === undefined) this.root.style.removeProperty(cssVar);\n");
+    out.push_str("    else this.root.style.setProperty(cssVar, String(value));\n");
+    out.push_str("  }\n");
+
+    // Direct zero-alloc prototype setters `set_<port>(v)`!
+    for (port, method) in &direct_setters {
+        if emit_types {
+            out.push_str(&format!("  {method}(v: any) {{\n"));
+        } else {
+            out.push_str(&format!("  {method}(v) {{\n"));
+        }
+        let mut touched_cls = false;
+        // Variant target
+        for (vi, v) in comp.variants.iter().enumerate() {
+            match &v.kind {
+                VariantKind::Boolean { name, .. }
+                    if name == port
+                        && !comp.blend_driven_variants.contains(name)
+                        && !comp.derived_variants.contains_key(name) =>
+                {
+                    let cls = format!("v-{}", sanitize_ident(name));
+                    if use_class_name {
+                        out.push_str(&format!(
+                            "    const _b = Boolean(v); if (_b !== this._vb{vi}) {{ this._vb{vi} = _b; this._cls(); }}\n"
+                        ));
+                        touched_cls = true;
+                    } else {
+                        out.push_str(&format!(
+                            "    const _b = Boolean(v); if (_b !== this._vb{vi}) {{ this._vb{vi} = _b; this.root.classList.toggle({}, _b); }}\n",
+                            js_str(&cls)
+                        ));
+                    }
+                }
+                VariantKind::Exclusive { group, initial, .. } if group == port => {
+                    if use_class_name {
+                        out.push_str(&format!(
+                            "    const _e = v ?? {}; if (_e !== this._ve{vi}) {{ this._ve{vi} = _e; this._cls(); }}\n",
+                            js_str(initial)
+                        ));
+                        touched_cls = true;
+                    } else {
+                        out.push_str(&format!(
+                            "    const _e = v ?? {}; if (_e !== this._ve{vi}) {{ this.root.classList.remove(\"v-\" + this._ve{vi}); this._ve{vi} = _e; this.root.classList.add(\"v-\" + _e); }}\n",
+                            js_str(initial)
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = touched_cls;
+        // Dynamic CSS var target
+        for (di, (prop_path, css_var)) in comp.dynamic_css_vars.iter().enumerate() {
+            if prop_path == port {
+                let fmt = comp.dynamic_var_formats.get(prop_path).map(String::as_str);
+                let formatted = match fmt {
+                    Some("len") => "_pcLen(v)",
+                    Some("angle") => "_pcAngle(v)",
+                    Some("insets") => "_pcInsets(v)",
+                    _ => "String(v)",
+                };
+                out.push_str(&format!(
+                    "    const _cv = v === undefined ? undefined : {formatted}; if (_cv !== this._cv{di}) {{ this._cv{di} = _cv; if (_cv === undefined) this.root.style.removeProperty({}); else this.root.style.setProperty({}, _cv); }}\n",
+                    js_str(css_var),
+                    js_str(css_var)
+                ));
+            }
+        }
+        // Dynamic text targets
+        for (ti, dt) in tpl.dyn_texts.iter().enumerate() {
+            if &dt.prop_name == port {
+                out.push_str(&format!(
+                    "    const _s{ti} = v == null ? {} : String(v); if (_s{ti} !== this._dt{ti}) {{ this._dt{ti} = _s{ti}; this._t{ti}.data = _s{ti}; }}\n",
+                    js_str(&dt.default_value)
+                ));
+            }
+        }
+        // Dynamic attribute targets
+        for (ai, da) in tpl.dyn_attrs.iter().enumerate() {
+            if &da.prop_name == port {
+                let a = js_str(&da.attr);
+                if is_url_attr(&da.attr) {
+                    out.push_str(&format!(
+                        "    const _u{ai} = safeUrl(v); if (_u{ai} !== this._da{ai}) {{ this._da{ai} = _u{ai}; this._a{ai}.setAttribute({a}, _u{ai}); }}\n"
+                    ));
+                } else if is_bool_attr(&da.attr) {
+                    out.push_str(&format!(
+                        "    const _ba{ai} = Boolean(v); if (_ba{ai} !== this._da{ai}) {{ this._da{ai} = _ba{ai}; this._a{ai}[{a}] = _ba{ai}; if (_ba{ai}) this._a{ai}.setAttribute({a}, \"\"); else this._a{ai}.removeAttribute({a}); }}\n"
+                    ));
+                } else if da.attr == "value" {
+                    out.push_str(&format!(
+                        "    const _va{ai} = v == null ? \"\" : String(v); if (_va{ai} !== this._da{ai}) {{ this._da{ai} = _va{ai}; if (this._a{ai}.value !== _va{ai}) this._a{ai}.value = _va{ai}; }}\n"
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "    const _sa{ai} = v == null ? null : String(v); if (_sa{ai} !== this._da{ai}) {{ this._da{ai} = _sa{ai}; if (_sa{ai} === null) this._a{ai}.removeAttribute({a}); else this._a{ai}.setAttribute({a}, _sa{ai}); }}\n"
+                    ));
+                }
+            }
+        }
+        // Slot targets
+        for (si, s) in tpl.slots.iter().enumerate() {
+            if &s.name == port {
+                let sn = js_str(&s.name);
+                out.push_str(&format!(
+                    "    if (v !== this._sl{si}) {{ this._sl{si} = v; this.slots[{sn}].set(v); }}\n"
+                ));
+            }
+        }
+        out.push_str("  }\n");
+    }
+
+    // Compiled direct-DOM `update(next)` patcher (monomorphic property access, zero `in` operator!)
+    if emit_types {
+        out.push_str("  update(next: Record<string, any>) {\n");
+    } else {
+        out.push_str("  update(next) {\n");
+    }
+    out.push_str("    if (!next) return;\n");
+    if use_class_name {
+        out.push_str("    let _cd = false;\n");
+        out.push_str("    const _sc = next.$$scopeClassName;\n");
+        out.push_str("    if (_sc !== undefined && _sc !== this._sc) { this._sc = _sc || \"\"; _cd = true; }\n");
+    } else {
+        out.push_str("    const _sc = next.$$scopeClassName;\n");
+        out.push_str("    if (_sc !== undefined && _sc !== this._sc) {\n");
+        out.push_str("      if (this._sc) this.root.classList.remove(this._sc);\n");
+        out.push_str("      this._sc = _sc || \"\";\n");
+        out.push_str("      if (this._sc) this.root.classList.add(this._sc);\n");
+        out.push_str("    }\n");
+    }
+
+    // Resolve local props if needed by derived variants or member-path CSS vars
+    let mut needed_locals: BTreeSet<String> = BTreeSet::new();
+    for triggers in comp.derived_variants.values() {
+        collect_trigger_props(triggers, &mut needed_locals);
+    }
+    for triggers in comp.dynamic_var_guards.values() {
+        collect_trigger_props(triggers, &mut needed_locals);
+    }
+    for (prop_path, _) in &comp.dynamic_css_vars {
+        if let Some((head, _)) = prop_path.split_once('.') {
+            needed_locals.insert(head.to_string());
+        }
+    }
+    for pname in &needed_locals {
+        let acc = js_prop_access("next", pname);
+        if let Some(def_expr) = comp.resolved_prop_defaults.get(pname) {
+            let lit = expr_to_js_literal(def_expr);
+            out.push_str(&format!(
+                "    const _lp_{} = {acc} ?? {lit};\n",
+                sanitize_ident(pname)
+            ));
+        } else {
+            out.push_str(&format!(
+                "    const _lp_{} = {acc};\n",
+                sanitize_ident(pname)
+            ));
+        }
+    }
+
+    // 1. Boolean, exclusive, and derived variants
+    for (vi, v) in comp.variants.iter().enumerate() {
+        match &v.kind {
+            VariantKind::Boolean { name, .. } => {
+                if comp.blend_driven_variants.contains(name) {
+                    continue;
+                }
+                let cls = format!("v-{}", sanitize_ident(name));
+                if let Some(triggers) = comp.derived_variants.get(name) {
+                    let cond = triggers_to_js(triggers);
+                    out.push_str(&format!("    const _nv_{vi} = Boolean({cond});\n"));
+                    if use_class_name {
+                        out.push_str(&format!(
+                            "    if (_nv_{vi} !== this._vb{vi}) {{ this._vb{vi} = _nv_{vi}; _cd = true; }}\n"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "    if (_nv_{vi} !== this._vb{vi}) {{ this._vb{vi} = _nv_{vi}; this.root.classList.toggle({}, _nv_{vi}); }}\n",
+                            js_str(&cls)
+                        ));
+                    }
+                } else {
+                    let acc = js_prop_access("next", name);
+                    if use_class_name {
+                        out.push_str(&format!(
+                            "    if ({acc} !== undefined) {{ const _b = Boolean({acc}); if (_b !== this._vb{vi}) {{ this._vb{vi} = _b; _cd = true; }} }}\n"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "    if ({acc} !== undefined) {{ const _b = Boolean({acc}); if (_b !== this._vb{vi}) {{ this._vb{vi} = _b; this.root.classList.toggle({}, _b); }} }}\n",
+                            js_str(&cls)
+                        ));
+                    }
+                }
+            }
+            VariantKind::Exclusive { group, initial, .. } => {
+                let acc = js_prop_access("next", group);
+                if use_class_name {
+                    out.push_str(&format!(
+                        "    if ({acc} !== undefined) {{ const _e = {acc} ?? {}; if (_e !== this._ve{vi}) {{ this._ve{vi} = _e; _cd = true; }} }}\n",
+                        js_str(initial)
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "    if ({acc} !== undefined) {{ const _e = {acc} ?? {}; if (_e !== this._ve{vi}) {{ this.root.classList.remove(\"v-\" + this._ve{vi}); this._ve{vi} = _e; this.root.classList.add(\"v-\" + _e); }} }}\n",
+                        js_str(initial)
+                    ));
+                }
+            }
+        }
+    }
+    if use_class_name {
+        out.push_str("    if (_cd) this._cls();\n");
+    }
+
+    // 2. Dynamic CSS variables (`--pc-*` + `blend` drivers)
+    for (di, (prop_path, css_var)) in comp.dynamic_css_vars.iter().enumerate() {
+        let fmt = comp.dynamic_var_formats.get(prop_path).map(String::as_str);
+        let (check_expr, raw_expr) = if let Some((head, tail)) = prop_path.split_once('.') {
+            let lh = format!("_lp_{}", sanitize_ident(head));
+            let acc = format!("{lh}?.{tail}");
+            let guard = comp
+                .dynamic_var_guards
+                .get(prop_path)
+                .map(|g| format!("({}) && ", triggers_to_js(g)))
+                .unwrap_or_default();
+            (format!("{guard}{acc} !== undefined"), acc)
+        } else {
+            let acc = js_prop_access("next", prop_path);
+            (format!("{acc} !== undefined"), acc)
+        };
+        let formatted = match fmt {
+            Some("len") => format!("_pcLen({raw_expr})"),
+            Some("angle") => format!("_pcAngle({raw_expr})"),
+            Some("insets") => format!("_pcInsets({raw_expr})"),
+            _ => format!("String({raw_expr})"),
+        };
+        out.push_str(&format!(
+            "    if ({check_expr}) {{ const _v = {raw_expr} === undefined ? undefined : {formatted}; if (_v !== this._cv{di}) {{ this._cv{di} = _v; if (_v === undefined) this.root.style.removeProperty({}); else this.root.style.setProperty({}, _v); }} }}\n",
+            js_str(css_var),
+            js_str(css_var)
+        ));
+    }
+
+    // 3. Dynamic text nodes
+    for (ti, dt) in tpl.dyn_texts.iter().enumerate() {
+        let acc = js_prop_access("next", &dt.prop_name);
+        out.push_str(&format!(
+            "    if ({acc} !== undefined) {{ const _s = {acc} === null ? {} : String({acc}); if (_s !== this._dt{ti}) {{ this._dt{ti} = _s; this._t{ti}.data = _s; }} }}\n",
+            js_str(&dt.default_value)
+        ));
+    }
+
+    // 4. Dynamic attributes (with `safeUrl` on URL sinks, boolean & value property handling)
+    for (ai, da) in tpl.dyn_attrs.iter().enumerate() {
+        let acc = js_prop_access("next", &da.prop_name);
+        let a = js_str(&da.attr);
+        if is_url_attr(&da.attr) {
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _u = safeUrl({acc}); if (_u !== this._da{ai}) {{ this._da{ai} = _u; this._a{ai}.setAttribute({a}, _u); }} }}\n"
+            ));
+        } else if is_bool_attr(&da.attr) {
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _b = Boolean({acc}); if (_b !== this._da{ai}) {{ this._da{ai} = _b; this._a{ai}[{a}] = _b; if (_b) this._a{ai}.setAttribute({a}, \"\"); else this._a{ai}.removeAttribute({a}); }} }}\n"
+            ));
+        } else if da.attr == "value" {
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _s = {acc} === null ? \"\" : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (this._a{ai}.value !== _s) this._a{ai}.value = _s; }} }}\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _s = {acc} === null ? null : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (_s === null) this._a{ai}.removeAttribute({a}); else this._a{ai}.setAttribute({a}, _s); }} }}\n"
+            ));
+        }
+    }
+
+    // 5. Slot prop updates (supports explicit `{ slot: undefined }` fallback restoration!)
+    for (si, s) in tpl.slots.iter().enumerate() {
+        let sn = js_str(&s.name);
+        let acc = js_prop_access("next", &s.name);
+        out.push_str(&format!(
+            "    if ({acc} !== undefined || Object.prototype.hasOwnProperty.call(next, {sn})) {{ const _v = {acc}; if (_v !== this._sl{si}) {{ this._sl{si} = _v; this.slots[{sn}].set(_v); }} }}\n"
+        ));
+    }
+
+    // 6. Forward dynamic props to nested `.pc` child component factories
+    for (ci, cc) in tpl.child_comps.iter().enumerate() {
+        if !cc.prop_args.is_empty() {
+            out.push_str("    { const _cp: any = {}; let _ch = false; ".replace(
+                if emit_types { "" } else { ": any" },
+                "",
+            ).as_str());
+            for (child_prop, host_prop) in &cc.prop_args {
+                let acc = js_prop_access("next", host_prop);
+                out.push_str(&format!(
+                    "if ({acc} !== undefined) {{ _cp[{}] = {acc}; _ch = true; }} ",
+                    js_str(child_prop)
+                ));
+            }
+            out.push_str(&format!("if (_ch) this._c{ci}.update(_cp); }}\n"));
+        }
+    }
+
+    // 7. Forward dynamic HostProp bindings to `MountedTarget` engines (skip during initial mount merge)
+    for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
+        if !mt.host_prop_bindings.is_empty() {
+            let ty_ann = if emit_types { ": any" } else { "" };
+            out.push_str(&format!(
+                "    if (this._m{mi} && !this._inInit) {{ const _mp{ty_ann} = {{}}; let _mh = false; "
+            ));
+            for (param_name, host_prop) in &mt.host_prop_bindings {
+                let acc = js_prop_access("next", host_prop);
+                out.push_str(&format!(
+                    "if ({acc} !== undefined) {{ _mp[{}] = {acc}; _mh = true; }} ",
+                    js_str(param_name)
+                ));
+            }
+            out.push_str(&format!("if (_mh) this._m{mi}.update(_mp); }}\n"));
+        }
+    }
+
+    out.push_str("  }\n");
+
+    // Clean destroy() (zero detached node or engine leaks!)
+    out.push_str("  destroy() {\n");
+    for mi in 0..tpl.mounted_targets.len() {
+        out.push_str(&format!("    if (this._m{mi}) this._m{mi}.destroy();\n"));
+    }
+    for ci in 0..tpl.child_comps.len() {
+        out.push_str(&format!("    this._c{ci}.destroy();\n"));
+    }
+    for s in &tpl.slots {
+        out.push_str(&format!(
+            "    this.slots[{}].destroy();\n",
+            js_str(&s.name)
+        ));
+    }
+    out.push_str("    this.root.remove();\n");
+    out.push_str("  }\n");
+    out.push_str("}\n");
+
+    if emit_types {
+        out.push_str(&format!(
+            "{export_kw}function create{cname}(initial?: Record<string, any>, existingRoot?: Element): PcDomHandle {{\n  return new _H_{cname}(initial, existingRoot);\n}}\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "{export_kw}function create{cname}(initial, existingRoot) {{\n  return new _H_{cname}(initial, existingRoot);\n}}\n\n"
+        ));
+    }
+}
+
+fn collect_trigger_props(triggers: &[Vec<TriggerAtom>], out: &mut BTreeSet<String>) {
+    for combo in triggers {
+        for atom in combo {
+            match atom {
+                TriggerAtom::Compare { left, .. } | TriggerAtom::Reference(left) => {
+                    if let Some(head) = left.segments.first() {
+                        out.insert(head.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn triggers_to_js(triggers: &[Vec<TriggerAtom>]) -> String {
+    let mut or_parts = Vec::new();
+    for combo in triggers {
+        let mut and_parts = Vec::new();
+        for atom in combo {
+            match atom {
+                TriggerAtom::Compare { left, op, right } => {
+                    if let Some(head) = left.segments.first() {
+                        let ts_op = match op.as_str() {
+                            "==" => "===",
+                            "!=" => "!==",
+                            other => other,
+                        };
+                        let rhs = expr_to_js_literal(right);
+                        let lhs = if left.segments.len() == 1 {
+                            format!("_lp_{}", sanitize_ident(head))
+                        } else {
+                            format!("_lp_{}?.{}", sanitize_ident(head), left.segments[1..].join("."))
+                        };
+                        and_parts.push(format!("({lhs} {ts_op} {rhs})"));
+                    }
+                }
+                TriggerAtom::Reference(path) => {
+                    if let Some(head) = path.segments.first() {
+                        let lhs = if path.segments.len() == 1 {
+                            format!("_lp_{}", sanitize_ident(head))
+                        } else {
+                            format!("_lp_{}?.{}", sanitize_ident(head), path.segments[1..].join("."))
+                        };
+                        and_parts.push(format!("({lhs} !== undefined)"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !and_parts.is_empty() {
+            or_parts.push(format!("({})", and_parts.join(" && ")));
+        }
+    }
+    if or_parts.is_empty() {
+        "false".to_string()
+    } else {
+        or_parts.join(" || ")
+    }
+}
+
+fn expr_to_js_literal(expr: &Expr) -> String {
+    match expr {
+        Expr::Str(s) | Expr::HexColor(s) | Expr::Keyword(s) | Expr::Raw(s) => js_str(s),
+        Expr::Number(n) => format!("{n}"),
+        Expr::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        Expr::Measurement { value, unit } => js_str(&format!("{value}{unit}")),
+        _ => "undefined".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::lower_html_css;
+    use paperclip::semantic::{MemoryFileLoader, PcGraph};
+
+    fn lower_single(src: &str) -> HtmlCssOutput {
+        let mut loader = MemoryFileLoader::default();
+        loader.files.insert("test.pc".to_string(), src.to_string());
+        let graph = PcGraph::load("test.pc", &loader).expect("valid .pc");
+        lower_html_css(&graph).expect("lower ok")
+    }
+
+    #[test]
+    fn emits_zero_query_selector_comment_anchors_and_safe_url() {
+        let src = r##"
+public component Card {
+  prop title: string = "Hello"
+  prop href: string = "https://example.com"
+  variant active
+  variant phase = idle | saving
+
+  render div {
+    style { display: flex }
+    h2 heading { text title }
+    a link (href: href) { text "Open" }
+    div body {
+      slot content {
+        span { text "Empty fallback" }
+      }
+    }
+    button saveBtn { text "Save" }
+  }
+}
+"##;
+        let out = lower_single(src);
+        let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+
+        // ZERO querySelector anywhere in generated code!
+        assert!(!ts.contains("querySelector"), "must not emit querySelector:\n{ts}");
+        // ZERO <span data-pc-slot> wrapper bug!
+        assert!(!ts.contains("data-pc-slot"), "must not wrap slots in span:\n{ts}");
+        // Uses DOM Comment anchors for slots with static hasFallback=true, soleChild=true!
+        assert!(ts.contains("<!--s:content-->"), "missing SlotStart anchor:\n{ts}");
+        assert!(ts.contains("<!--/s:content-->"), "missing SlotEnd anchor:\n{ts}");
+        assert!(ts.contains("createSlot(") && ts.contains(", true, true)"), "missing hasFallback/soleChild flags:\n{ts}");
+        // Uses inlined .firstChild / .nextSibling pointer walks (zero first() wrapper)!
+        assert!(ts.contains(".firstChild"), "missing inlined .firstChild walk:\n{ts}");
+        assert!(ts.contains(".nextSibling"), "missing inlined .nextSibling walk:\n{ts}");
+        assert!(!ts.contains("first("), "should inline .firstChild instead of first():\n{ts}");
+        // Emits monomorphic ES6 class handle + SSR existingRoot + direct prototype setters!
+        assert!(ts.contains("class _H_Card"), "missing monomorphic ES6 class:\n{ts}");
+        assert!(ts.contains("existingRoot ?? _t_Card()"), "missing SSR hydration hook:\n{ts}");
+        assert!(ts.contains("set_title("), "missing direct set_title setter:\n{ts}");
+        assert!(ts.contains("set_active("), "missing direct set_active setter:\n{ts}");
+        // Compiled className fast path (zero classList on <=3-variant non-SVG root)!
+        assert!(ts.contains("this.root.className = c;"), "missing compiled className fast path:\n{ts}");
+        assert!(!ts.contains("root.classList"), "should not allocate DOMTokenList on 2-variant Card:\n{ts}");
+        // Sanitizes dynamic URL attrs via safeUrl!
+        assert!(ts.contains("safeUrl("), "missing safeUrl on href:\n{ts}");
+        // Bakes initial exclusive variant straight into <template>!
+        assert!(ts.contains("v-idle"), "missing exclusive variant initial:\n{ts}");
+        // Exposes named nodes directly!
+        assert!(ts.contains("\"saveBtn\""), "missing saveBtn in nodes:\n{ts}");
+        // dom_direct_setters helper matches emitted setters!
+        let setters = dom_direct_setters(&out.components[0]);
+        assert_eq!(setters.get("title").map(String::as_str), Some("set_title"));
+        assert_eq!(setters.get("active").map(String::as_str), Some("set_active"));
+        assert_eq!(setters.get("phase").map(String::as_str), Some("set_phase"));
+        assert_eq!(setters.get("href").map(String::as_str), Some("set_href"));
+        assert_eq!(setters.get("content").map(String::as_str), Some("set_content"));
+    }
+
+    #[test]
+    fn emits_svg_namespace_flag_for_svg_root_components() {
+        let src = r##"
+public component BadgeIcon {
+  prop stroke: string = "#fff"
+  render svg (viewBox: "0 0 24 24") {
+    circle dot (cx: "12", cy: "12", r: "8", stroke: stroke)
+  }
+}
+"##;
+        let out = lower_single(src);
+        let js = emit_dom_js(&out, &DomCodegenOptions::default());
+        assert!(js.contains("tpl(\"<svg"), "expected svg template:\n{js}");
+        assert!(js.contains(", true);"), "expected isSvg=true flag:\n{js}");
+        assert!(!js.contains("querySelector"), "zero querySelector:\n{js}");
+    }
+}

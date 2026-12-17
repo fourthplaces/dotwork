@@ -1,0 +1,114 @@
+context designer (layer: domain) {
+  enum LayerKind { folder, node, component }
+  enum InspectorKind { section, decl, provenance }
+
+  struct LayerRow {
+    id: string,
+    kind: LayerKind,
+    label: string,
+    tagLabel: string,
+    depthPx: string,
+    countLabel: string,
+    docUrl: string,
+    expanded: bool,
+    selected: bool,
+    hovered: bool,
+  }
+
+  struct InspectorRow {
+    id: string,
+    kind: InspectorKind,
+    title: string,
+    propName: string,
+    valueText: string,
+    sourceText: string,
+    docUrl: string,
+  }
+
+  struct UiView {
+    phase: string,
+    statusText: string,
+    selectedLabel: string,
+    addingStyle: bool,
+  }
+
+  struct DraftView {
+    filterQuery: string,
+    renameDraft: string,
+    newPropName: string,
+    newPropValue: string,
+  }
+
+  struct TreeView {
+    rows: LayerRow[],
+  }
+
+  struct InspectorView {
+    rows: InspectorRow[],
+  }
+
+  in selectNode(id: string)
+  in hoverNode(id: string)
+  in toggleFolder(id: string)
+  in filterChanged(value: string)
+  in sortToggled
+  in deleteNode(id: string)
+  in startRename
+  in renameInput(value: string)
+  in renameCommitted(value: string)
+  in renameCancelled
+  in openAddStyle
+  in addStylePropInput(value: string)
+  in addStyleValInput(value: string)
+  in addStyleSubmitted
+  in addStyleCancelled
+  in styleValueCommitted(id: string, value: string)
+  in removeStyle(id: string)
+
+  machine flow {
+    data {
+      selectedId: string = "",
+      hoveredId: string = "",
+      filterQuery: string = "",
+      renameDraft: string = "",
+      newPropName: string = "",
+      newPropValue: string = "",
+      sortDesc: bool = false,
+      mutationCount: i64 = 0,
+    }
+    states initial idle {
+      idle {
+        on selectNode
+        on hoverNode
+        on toggleFolder
+        on filterChanged
+        on sortToggled
+        on deleteNode
+        on styleValueCommitted
+        on removeStyle
+        on renameInput
+        on renameCommitted
+        on renameCancelled
+        on startRename -> renaming
+        on openAddStyle -> addingStyle
+      }
+      renaming {
+        on renameInput
+        on renameCommitted -> idle
+        on renameCancelled -> idle
+      }
+      addingStyle {
+        on addStylePropInput
+        on addStyleValInput
+        on addStyleSubmitted -> idle
+        on addStyleCancelled -> idle
+      }
+    }
+    property "addingStyle only exits on submit or cancel"
+  }
+
+  pub view ui: UiView reads flow
+  pub view draft: DraftView reads flow
+  pub view tree: TreeView reads flow
+  pub view inspector: InspectorView reads flow
+}

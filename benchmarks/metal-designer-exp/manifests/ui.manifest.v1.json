@@ -1,0 +1,789 @@
+{
+  "components": {
+    "AddStyleForm": {
+      "inputs": [
+        "propNameIn",
+        "propValIn"
+      ],
+      "nodes": {
+        "addForm": "form",
+        "cancelAddBtn": "button",
+        "confirmAddBtn": "button",
+        "formActions": "div",
+        "propNameIn": "input",
+        "propValIn": "input"
+      },
+      "ports": {
+        "addForm": {
+          "kind": "form",
+          "required": false,
+          "signals": [
+            "submit",
+            "reset"
+          ]
+        },
+        "cancelAddBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "confirmAddBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "formActions": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "propName": {
+          "kind": "prop"
+        },
+        "propNameIn": {
+          "kind": "input",
+          "required": true,
+          "signals": [
+            "input",
+            "change",
+            "commit",
+            "cancel",
+            "blur",
+            "focus"
+          ]
+        },
+        "propVal": {
+          "kind": "prop"
+        },
+        "propValIn": {
+          "kind": "input",
+          "required": true,
+          "signals": [
+            "input",
+            "change",
+            "commit",
+            "cancel",
+            "blur",
+            "focus"
+          ]
+        }
+      },
+      "props": [
+        "propName",
+        "propVal"
+      ],
+      "public": true,
+      "slots": [],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {}
+    },
+    "ComponentRow": {
+      "inputs": [],
+      "nodes": {
+        "compRoot": "div",
+        "deleteBtn": "button",
+        "selectBtn": "button"
+      },
+      "ports": {
+        "compRoot": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "deleteBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "depthPx": {
+          "kind": "prop"
+        },
+        "hovered": {
+          "kind": "variant",
+          "states": [
+            "false",
+            "true"
+          ]
+        },
+        "label": {
+          "kind": "prop"
+        },
+        "selectBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "selected": {
+          "kind": "variant",
+          "states": [
+            "false",
+            "true"
+          ]
+        }
+      },
+      "props": [
+        "label",
+        "depthPx"
+      ],
+      "public": true,
+      "slots": [],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {
+        "hovered": [
+          "false",
+          "true"
+        ],
+        "selected": [
+          "false",
+          "true"
+        ]
+      }
+    },
+    "DesignerWorkbench": {
+      "inputs": [
+        "filterIn",
+        "renameIn"
+      ],
+      "nodes": {
+        "addStyleFallback": "span",
+        "addStyleHost": "div",
+        "emptyInspector": "span",
+        "emptyTree": "span",
+        "filterIn": "input",
+        "inspectorHeader": "div",
+        "inspectorList": "div",
+        "leftPane": "div",
+        "openAddStyleBtn": "button",
+        "previewBox": "ShaderBox",
+        "renameIn": "input",
+        "rightPane": "div",
+        "selTitle": "span",
+        "sortBtn": "button",
+        "statusBar": "span",
+        "treeScroll": "div",
+        "treeToolbar": "div",
+        "workbenchRoot": "div"
+      },
+      "ports": {
+        "addStyleFallback": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "addStyleHost": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "addStyleSlot": {
+          "kind": "slot"
+        },
+        "emptyInspector": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "emptyTree": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "filterIn": {
+          "kind": "input",
+          "required": true,
+          "signals": [
+            "input",
+            "change",
+            "commit",
+            "cancel",
+            "blur",
+            "focus"
+          ]
+        },
+        "inspectorHeader": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "inspectorList": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "inspectorRows": {
+          "kind": "slot"
+        },
+        "layerTree": {
+          "kind": "slot"
+        },
+        "leftPane": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "openAddStyleBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "phase": {
+          "kind": "variant",
+          "states": [
+            "idle",
+            "renaming",
+            "addingStyle"
+          ]
+        },
+        "previewBox": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "renameIn": {
+          "kind": "input",
+          "required": true,
+          "signals": [
+            "input",
+            "change",
+            "commit",
+            "cancel",
+            "blur",
+            "focus"
+          ]
+        },
+        "rightPane": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "selTitle": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "selectedLabel": {
+          "kind": "prop"
+        },
+        "shaderIntensity": {
+          "kind": "prop"
+        },
+        "sortBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "statusBar": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "statusText": {
+          "kind": "prop"
+        },
+        "treeScroll": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "treeToolbar": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "workbenchRoot": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        }
+      },
+      "props": [
+        "statusText",
+        "selectedLabel",
+        "shaderIntensity"
+      ],
+      "public": true,
+      "slots": [
+        "addStyleSlot",
+        "inspectorRows",
+        "layerTree"
+      ],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {
+        "phase": [
+          "idle",
+          "renaming",
+          "addingStyle"
+        ]
+      }
+    },
+    "FolderRow": {
+      "inputs": [],
+      "nodes": {
+        "countBadge": "span",
+        "deleteBtn": "button",
+        "folderRoot": "div",
+        "selectBtn": "button",
+        "toggleBtn": "button"
+      },
+      "ports": {
+        "countBadge": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "countLabel": {
+          "kind": "prop"
+        },
+        "deleteBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "depthPx": {
+          "kind": "prop"
+        },
+        "expanded": {
+          "kind": "variant",
+          "states": [
+            "false",
+            "true"
+          ]
+        },
+        "folderRoot": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "hovered": {
+          "kind": "variant",
+          "states": [
+            "false",
+            "true"
+          ]
+        },
+        "label": {
+          "kind": "prop"
+        },
+        "selectBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "selected": {
+          "kind": "variant",
+          "states": [
+            "false",
+            "true"
+          ]
+        },
+        "toggleBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        }
+      },
+      "props": [
+        "label",
+        "depthPx",
+        "countLabel"
+      ],
+      "public": true,
+      "slots": [],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {
+        "expanded": [
+          "false",
+          "true"
+        ],
+        "hovered": [
+          "false",
+          "true"
+        ],
+        "selected": [
+          "false",
+          "true"
+        ]
+      }
+    },
+    "LayerIcon": {
+      "inputs": [],
+      "nodes": {
+        "glyph": "path",
+        "iconRoot": "svg"
+      },
+      "ports": {
+        "glyph": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "iconRoot": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "stroke": {
+          "kind": "prop"
+        }
+      },
+      "props": [
+        "stroke"
+      ],
+      "public": true,
+      "slots": [],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {}
+    },
+    "NodeRow": {
+      "inputs": [],
+      "nodes": {
+        "deleteBtn": "button",
+        "docLink": "a",
+        "nodeRoot": "div",
+        "selectBtn": "button",
+        "tagPill": "span"
+      },
+      "ports": {
+        "deleteBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "depthPx": {
+          "kind": "prop"
+        },
+        "docLink": {
+          "kind": "link",
+          "required": false,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "docUrl": {
+          "kind": "prop"
+        },
+        "hovered": {
+          "kind": "variant",
+          "states": [
+            "false",
+            "true"
+          ]
+        },
+        "label": {
+          "kind": "prop"
+        },
+        "nodeRoot": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "selectBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "selected": {
+          "kind": "variant",
+          "states": [
+            "false",
+            "true"
+          ]
+        },
+        "tagLabel": {
+          "kind": "prop"
+        },
+        "tagPill": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        }
+      },
+      "props": [
+        "label",
+        "tagLabel",
+        "depthPx",
+        "docUrl"
+      ],
+      "public": true,
+      "slots": [],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {
+        "hovered": [
+          "false",
+          "true"
+        ],
+        "selected": [
+          "false",
+          "true"
+        ]
+      }
+    },
+    "ProvenanceRow": {
+      "inputs": [],
+      "nodes": {
+        "provRoot": "div",
+        "sourceLink": "a",
+        "srcSpan": "span"
+      },
+      "ports": {
+        "docUrl": {
+          "kind": "prop"
+        },
+        "provRoot": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "sourceLink": {
+          "kind": "link",
+          "required": false,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "sourceText": {
+          "kind": "prop"
+        },
+        "srcSpan": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        }
+      },
+      "props": [
+        "sourceText",
+        "docUrl"
+      ],
+      "public": true,
+      "slots": [],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {}
+    },
+    "SectionHeader": {
+      "inputs": [],
+      "nodes": {
+        "secRoot": "div"
+      },
+      "ports": {
+        "secRoot": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "title": {
+          "kind": "prop"
+        }
+      },
+      "props": [
+        "title"
+      ],
+      "public": true,
+      "slots": [],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {}
+    },
+    "StyleDeclRow": {
+      "inputs": [
+        "valIn"
+      ],
+      "nodes": {
+        "declRoot": "div",
+        "propLbl": "span",
+        "removeStyleBtn": "button",
+        "valIn": "input"
+      },
+      "ports": {
+        "declRoot": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "propLbl": {
+          "kind": "node",
+          "required": false,
+          "signals": [
+            "press",
+            "click",
+            "dismiss"
+          ]
+        },
+        "propName": {
+          "kind": "prop"
+        },
+        "removeStyleBtn": {
+          "kind": "control",
+          "required": true,
+          "signals": [
+            "press",
+            "click"
+          ]
+        },
+        "valIn": {
+          "kind": "input",
+          "required": true,
+          "signals": [
+            "input",
+            "change",
+            "commit",
+            "cancel",
+            "blur",
+            "focus"
+          ]
+        },
+        "valueText": {
+          "kind": "prop"
+        }
+      },
+      "props": [
+        "propName",
+        "valueText"
+      ],
+      "public": true,
+      "slots": [],
+      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "variants": {}
+    }
+  },
+  "producer": "dotwork",
+  "schema": "ui.manifest.v1",
+  "source_digest": "fnv1a64:fa4b6e4b317df443"
+}

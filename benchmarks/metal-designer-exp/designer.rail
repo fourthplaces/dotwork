@@ -1,0 +1,81 @@
+rail designer_exp (version: v1, host: "mothership/v1", mode: closed) {
+  cap {
+    store doc (table: nodes, scope: owner(user_id))
+    taint untrusted: [external.docUrl]
+  }
+
+  mount DesignerWorkbench to designer.flow {
+    phase         <- ui.phase
+    statusText    <- ui.statusText
+    selectedLabel <- ui.selectedLabel
+
+    filterIn <- draft.filterQuery
+    on filterIn.input -> filterChanged
+
+    renameIn <- draft.renameDraft
+    on renameIn.input  -> renameInput
+    on renameIn.commit -> renameCommitted
+    on renameIn.cancel -> renameCancelled
+
+    on sortBtn.press         -> sortToggled
+    on openAddStyleBtn.press -> openAddStyle
+
+    when ui.addingStyle mount AddStyleForm at addStyleSlot {
+      propNameIn <- draft.newPropName
+      on propNameIn.input -> addStylePropInput
+      propValIn  <- draft.newPropValue
+      on propValIn.input  -> addStyleValInput
+      on addForm.submit       -> addStyleSubmitted
+      on confirmAddBtn.press  -> addStyleSubmitted
+      on cancelAddBtn.press   -> addStyleCancelled
+    }
+
+    each layerTree <- tree.rows (key: id) match kind {
+      folder => FolderRow {
+        label      <- row.label
+        depthPx    <- row.depthPx
+        countLabel <- row.countLabel
+        expanded   <- row.expanded
+        selected   <- row.selected
+        hovered    <- row.hovered
+        on toggleBtn.press -> toggleFolder(row.id)
+        on selectBtn.press -> selectNode(row.id)
+        on deleteBtn.press -> deleteNode(row.id)
+      }
+      node => NodeRow {
+        label    <- row.label
+        tagLabel <- row.tagLabel
+        depthPx  <- row.depthPx
+        docUrl   <- row.docUrl
+        selected <- row.selected
+        hovered  <- row.hovered
+        on selectBtn.press -> selectNode(row.id)
+        on deleteBtn.press -> deleteNode(row.id)
+      }
+      component => ComponentRow {
+        label    <- row.label
+        depthPx  <- row.depthPx
+        selected <- row.selected
+        hovered  <- row.hovered
+        on selectBtn.press -> selectNode(row.id)
+        on deleteBtn.press -> deleteNode(row.id)
+      }
+    }
+
+    each inspectorRows <- inspector.rows (key: id) match kind {
+      section => SectionHeader {
+        title <- row.title
+      }
+      decl => StyleDeclRow {
+        propName  <- row.propName
+        valueText <- row.valueText
+        on valIn.commit         -> styleValueCommitted(row.id)
+        on removeStyleBtn.press -> removeStyle(row.id)
+      }
+      provenance => ProvenanceRow {
+        sourceText <- row.sourceText
+        docUrl     <- row.docUrl
+      }
+    }
+  }
+}
