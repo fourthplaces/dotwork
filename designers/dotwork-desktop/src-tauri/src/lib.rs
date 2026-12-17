@@ -5,11 +5,12 @@
 //! (`recents.json`), native macOS File menu, and native Open/Save dialogs for `.dotproj` ZIP
 //! projects and `.dotwork` bundles.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -23,12 +24,62 @@ use serde::{Deserialize, Serialize};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{Emitter, Manager, State};
 
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum GalleryPathStamp {
+    File(FileStamp),
+    Dir {
+        manifest: FileStamp,
+        preview: Option<FileStamp>,
+    },
+}
+
+#[derive(Clone)]
+struct CachedGallerySummary {
+    stamp: GalleryPathStamp,
+    id: String,
+    title: String,
+    design_count: usize,
+    source_count: usize,
+    pc_count: usize,
+    engine_badge: String,
+    render_module_id: Option<String>,
+    preview_data_url: Option<String>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+fn gallery_path_stamp(path: &Path) -> Option<GalleryPathStamp> {
+    if path.is_dir() {
+        Some(GalleryPathStamp::Dir {
+            manifest: file_stamp(&path.join("project.json"))?,
+            preview: file_stamp(&path.join("preview.png")),
+        })
+    } else {
+        Some(GalleryPathStamp::File(file_stamp(path)?))
+    }
+}
+
 struct DesktopState {
     server: SessionBackend,
     projects_dir: PathBuf,
     recents_file: PathBuf,
     recents: Mutex<Vec<String>>,
     archived: Mutex<Vec<String>>,
+    /// Cached gallery metadata + preview URLs keyed by `(path, mtime, len)` so Home/Cmd+Tab
+    /// does zero `.dotproj` archive reads for unchanged projects.
+    gallery_cache: Mutex<HashMap<PathBuf, CachedGallerySummary>>,
     /// Canonical paths explicitly dropped onto the native window via OS drag-and-drop.
     /// Prevents untrusted webview JS from supplying arbitrary disk paths to IPC commands.
     dropped_paths: Mutex<HashSet<PathBuf>>,
@@ -653,10 +704,17 @@ fn gallery_list_blocking(state: &DesktopState) -> Result<Vec<GalleryProjectCard>
             }
             continue;
         }
-        if let Ok(summary) = DotprojArchive::read_summary(&path) {
-            let path_str = path.display().to_string();
-            let is_local = path.starts_with(&state.projects_dir);
-            let is_archived = archived_set.contains(&path_str);
+        let path_str = path.display().to_string();
+        let is_local = path.starts_with(&state.projects_dir);
+        let is_archived = archived_set.contains(&path_str);
+        let stamp = gallery_path_stamp(&path);
+        let cached = stamp.as_ref().and_then(|st| {
+            let guard = state.gallery_cache.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&path).filter(|entry| &entry.stamp == st).cloned()
+        });
+        let entry = if let Some(hit) = cached {
+            Some(hit)
+        } else if let Ok(summary) = DotprojArchive::read_summary(&path) {
             let render_module_id = summary.manifest.render_module_id.clone();
             let preview_data_url = summary
                 .preview_png
@@ -672,20 +730,41 @@ fn gallery_list_blocking(state: &DesktopState) -> Result<Vec<GalleryProjectCard>
             } else {
                 "Dotwork".to_string()
             };
-            cards.push(GalleryProjectCard {
+            let built = CachedGallerySummary {
+                stamp: stamp.unwrap_or(GalleryPathStamp::File(FileStamp {
+                    modified: None,
+                    len: 0,
+                })),
                 id: summary.manifest.id,
                 title: summary.manifest.title,
-                path: path_str.clone(),
-                display_dir: display_dir_for(&path),
                 design_count: summary.manifest.designs.len(),
                 source_count: summary.manifest.sources.len(),
                 pc_count: summary.manifest.pc_entries.len(),
-                is_recent: recent_set.contains(&path_str),
-                is_local,
-                is_archived,
                 engine_badge,
                 render_module_id,
                 preview_data_url,
+            };
+            let mut guard = state.gallery_cache.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(path.clone(), built.clone());
+            Some(built)
+        } else {
+            None
+        };
+        if let Some(entry) = entry {
+            cards.push(GalleryProjectCard {
+                id: entry.id,
+                title: entry.title,
+                path: path_str.clone(),
+                display_dir: display_dir_for(&path),
+                design_count: entry.design_count,
+                source_count: entry.source_count,
+                pc_count: entry.pc_count,
+                is_recent: recent_set.contains(&path_str),
+                is_local,
+                is_archived,
+                engine_badge: entry.engine_badge,
+                render_module_id: entry.render_module_id,
+                preview_data_url: entry.preview_data_url,
             });
         }
     }
@@ -1113,16 +1192,16 @@ fn create_from_attachment_inputs(
 }
 
 fn write_dotproj_atomic(server: &SessionBackend, session_id: &str, path: &str) -> Result<(), String> {
-    let bytes = server.export_dotproj(session_id, None)?;
     let dst = PathBuf::from(path);
     if dst.is_dir() {
-        let archive = DotprojArchive::from_bytes(&bytes)?;
-        archive.write_dir_with_options(
+        return server.save_dotproj_dir(
+            session_id,
             &dst,
+            None,
             dotwork_server::dotproj::ActivePreservation::PreserveExisting,
-        )?;
-        return Ok(());
+        );
     }
+    let bytes = server.export_dotproj(session_id, None)?;
     write_dotproj_bytes_atomic(&dst, &bytes)?;
     Ok(())
 }
@@ -1333,17 +1412,18 @@ async fn gallery_save(
             let clean = b64.split(',').next_back().unwrap_or(&b64);
             B64.decode(clean).ok()
         });
-        let bytes = state.server.export_dotproj(&session_id, preview)?;
         let dst = ensure_authorized_dotproj_path(state, &path)?;
         if dst.is_dir() {
-            let archive = DotprojArchive::from_bytes(&bytes)?;
             let preservation = if explicit.unwrap_or(false) {
                 dotwork_server::dotproj::ActivePreservation::ExplicitSave
             } else {
                 dotwork_server::dotproj::ActivePreservation::PreserveExisting
             };
-            archive.write_dir_with_options(&dst, preservation)?;
+            state
+                .server
+                .save_dotproj_dir(&session_id, &dst, preview, preservation)?;
         } else {
+            let bytes = state.server.export_dotproj(&session_id, preview)?;
             write_dotproj_bytes_atomic(&dst, &bytes)?;
         }
         record_recent(state, &path);
@@ -1589,7 +1669,11 @@ pub fn run() {
     let starter_modules_dir = find_starter_modules_dir();
     if saved_state.archived.is_empty() {
         if let Some(store) = server.embedded_store() {
-            ensure_starter_projects(&projects_dir, &store, starter_modules_dir.as_deref());
+            let bg_projects_dir = projects_dir.clone();
+            let bg_modules_dir = starter_modules_dir.clone();
+            std::thread::spawn(move || {
+                ensure_starter_projects(&bg_projects_dir, &store, bg_modules_dir.as_deref());
+            });
         }
     }
 
@@ -1617,6 +1701,7 @@ pub fn run() {
         recents_file,
         recents: Mutex::new(saved_state.paths),
         archived: Mutex::new(saved_state.archived),
+        gallery_cache: Mutex::new(HashMap::new()),
         dropped_paths: Mutex::new(HashSet::new()),
         starter_modules_dir,
         initial_open_path,

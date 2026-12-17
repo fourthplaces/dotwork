@@ -544,7 +544,7 @@ export function createHtmlStageHost(
         for (const s of surfaces.values()) {
           s.setPreviewViewportWidth(w);
         }
-        emitRectsAll();
+        scheduleEmitRectsAll();
         return;
       }
       if (controlId === 'docVariants') {
@@ -556,7 +556,7 @@ export function createHtmlStageHost(
         for (const s of surfaces.values()) {
           s.setDocVariants([...activeDocVariants]);
         }
-        emitRectsAll();
+        scheduleEmitRectsAll();
         return;
       }
       if (controlId.startsWith('docVariant:')) {
@@ -567,7 +567,7 @@ export function createHtmlStageHost(
           for (const s of surfaces.values()) {
             s.setDocVariants([...activeDocVariants]);
           }
-          emitRectsAll();
+          scheduleEmitRectsAll();
         }
         return;
       }
@@ -577,14 +577,14 @@ export function createHtmlStageHost(
         for (const s of surfaces.values()) {
           s.setForcedVariants(forcedVariants);
         }
-        emitRectsAll();
+        scheduleEmitRectsAll();
         emitPlaytest();
       }
     },
     setLayerState: (layerId, stateId) => {
       forcedVariants = { ...forcedVariants, [layerId]: stateId === 'on' || stateId === 'true' };
       for (const s of surfaces.values()) s.setForcedVariants(forcedVariants);
-      emitRectsAll();
+      scheduleEmitRectsAll();
       emitPlaytest();
     },
     previewControl: (controlId, value, targetEntityId) => {
@@ -607,7 +607,7 @@ export function createHtmlStageHost(
       for (const s of surfaces.values()) {
         s.setDragInflation(active);
       }
-      emitRectsAll();
+      scheduleEmitRectsAll();
     },
     attachSurfaceElement,
   };
@@ -691,7 +691,7 @@ export function createHtmlStageHost(
           for (const s of surfaces.values()) {
             s.setScopedVariants(command.targetId, command.variants);
           }
-          emitRectsAll();
+          scheduleEmitRectsAll();
           break;
         }
         forcedVariants = { ...forcedVariants, ...command.variants };
@@ -699,7 +699,7 @@ export function createHtmlStageHost(
           s.clearScopedVariants();
           s.setForcedVariants(forcedVariants);
         }
-        emitRectsAll();
+        scheduleEmitRectsAll();
         emitPlaytest();
         break;
       }

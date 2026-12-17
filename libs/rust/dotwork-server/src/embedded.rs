@@ -490,6 +490,28 @@ impl SessionBackend {
         }
     }
 
+    /// Persist a session directly to an exploded directory-backed `.dotproj` without
+    /// ZIP-compressing and immediately ZIP-decompressing on embedded sessions.
+    pub fn save_dotproj_dir(
+        &self,
+        session_id: &str,
+        dir: &std::path::Path,
+        preview_png: Option<Vec<u8>>,
+        preservation: crate::dotproj::ActivePreservation,
+    ) -> Result<(), String> {
+        match self {
+            Self::Embedded(srv) => {
+                let archive = srv.store().build_dotproj_archive(session_id, preview_png)?;
+                archive.write_dir_with_options(dir, preservation)
+            }
+            Self::Remote { .. } => {
+                let bytes = self.export_dotproj(session_id, preview_png)?;
+                let archive = crate::dotproj::DotprojArchive::from_bytes(&bytes)?;
+                archive.write_dir_with_options(dir, preservation)
+            }
+        }
+    }
+
     pub fn close_session(&self, session_id: &str) -> Result<(), String> {
         match self {
             Self::Embedded(srv) => srv.store().close_session(session_id),

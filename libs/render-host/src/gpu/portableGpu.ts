@@ -116,8 +116,11 @@ interface PassProgramState {
   program: WebGLProgram;
   vao: WebGLVertexArrayObject;
   instanceBuffer: WebGLBuffer | null;
+  instanceBufferCap: number;
   triVertexBuffer: WebGLBuffer | null;
+  triVertexBufferCap: number;
   triIndexBuffer: WebGLBuffer | null;
+  triIndexBufferCap: number;
   firstInstanceLoc: WebGLUniformLocation | null;
   uboBlockNames: string[];
   samplerLocations: WebGLUniformLocation[];
@@ -397,18 +400,38 @@ export class PortableGpuWebGL2Runner {
           input.triangleIndices.length > 0
         ) {
           gl.bindBuffer(gl.ARRAY_BUFFER, pass.triVertexBuffer);
-          gl.bufferData(gl.ARRAY_BUFFER, input.triangleVertices, gl.DYNAMIC_DRAW);
+          const vBytes = input.triangleVertices.byteLength;
+          if (vBytes > pass.triVertexBufferCap) {
+            pass.triVertexBufferCap = Math.max(vBytes, pass.triVertexBufferCap * 2, 1024);
+            gl.bufferData(gl.ARRAY_BUFFER, pass.triVertexBufferCap, gl.DYNAMIC_DRAW);
+          }
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, input.triangleVertices);
+
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pass.triIndexBuffer);
-          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, input.triangleIndices, gl.DYNAMIC_DRAW);
+          const iBytes = input.triangleIndices.byteLength;
+          if (iBytes > pass.triIndexBufferCap) {
+            pass.triIndexBufferCap = Math.max(iBytes, pass.triIndexBufferCap * 2, 512);
+            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pass.triIndexBufferCap, gl.DYNAMIC_DRAW);
+          }
+          gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, input.triangleIndices);
           gl.drawElements(gl.TRIANGLES, input.triangleIndices.length, gl.UNSIGNED_SHORT, 0);
         }
       } else if (pass.instanceBuffer && !pass.spec.isFinalPresent) {
         if (input.instanceBytes && (input.instanceCount ?? 0) > 0) {
           gl.bindBuffer(gl.ARRAY_BUFFER, pass.instanceBuffer);
-          gl.bufferData(gl.ARRAY_BUFFER, input.instanceBytes, gl.DYNAMIC_DRAW);
           const slices = input.passDraws?.[pass.spec.id];
           const instStride = resolvePassInstanceLayout(pass.spec)?.strideBytes ?? 0;
           if (slices && slices.length > 0 && instStride > 0) {
+            let maxSliceBytes = 0;
+            for (const sl of slices) {
+              if (sl.instanceCount > 0) {
+                maxSliceBytes = Math.max(maxSliceBytes, sl.instanceCount * instStride);
+              }
+            }
+            if (maxSliceBytes > pass.instanceBufferCap) {
+              pass.instanceBufferCap = Math.max(maxSliceBytes, pass.instanceBufferCap * 2, 4096);
+              gl.bufferData(gl.ARRAY_BUFFER, pass.instanceBufferCap, gl.DYNAMIC_DRAW);
+            }
             const defaultBlend = pass.spec.blend ?? 'none';
             for (const sl of slices) {
               if (sl.instanceCount <= 0) continue;
@@ -420,6 +443,12 @@ export class PortableGpuWebGL2Runner {
             }
             this.applyBlendMode(defaultBlend);
           } else {
+            const neededBytes = input.instanceBytes.byteLength;
+            if (neededBytes > pass.instanceBufferCap) {
+              pass.instanceBufferCap = Math.max(neededBytes, pass.instanceBufferCap * 2, 4096);
+              gl.bufferData(gl.ARRAY_BUFFER, pass.instanceBufferCap, gl.DYNAMIC_DRAW);
+            }
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, input.instanceBytes);
             gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, input.instanceCount ?? 0);
           }
         }
@@ -686,8 +715,11 @@ export class PortableGpuWebGL2Runner {
         program,
         vao,
         instanceBuffer,
+        instanceBufferCap: 0,
         triVertexBuffer,
+        triVertexBufferCap: 0,
         triIndexBuffer,
+        triIndexBufferCap: 0,
         firstInstanceLoc,
         uboBlockNames: allUboNames,
         samplerLocations,

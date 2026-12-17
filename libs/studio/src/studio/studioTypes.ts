@@ -98,6 +98,8 @@ export interface DotworkStudioProps {
   onSelectionContext?: (context: StudioSelectionContext) => void;
   /** Called when internal Follow Mode starts, switches target, or breaks free (`null`). */
   onFollowChange?: (targetPrincipalId: string | null) => void;
+  /** Whether this Studio instance is currently active/visible (e.g. active Desktop tab). Defaults to `true`. */
+  isActive?: boolean;
 }
 
 /** What the person has selected on the canvas, as a host shows it to its agent. */

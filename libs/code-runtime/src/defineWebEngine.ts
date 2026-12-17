@@ -935,8 +935,10 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         }
       };
 
+      const isDocHidden = () => typeof document !== 'undefined' && Boolean(document.hidden);
+
       const shouldAnimateNow = (): boolean => {
-        if (!isVisibleInViewport) return false;
+        if (!isVisibleInViewport || isDocHidden()) return false;
         return spec.controller ? animate && playing && mode === 'preview' : animate && playing;
       };
 
@@ -1444,6 +1446,21 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           scheduleFrame();
         });
       };
+
+      const onDocumentVisibilityChange = () => {
+        if (disposed) return;
+        if (isDocHidden()) {
+          stopRaf();
+        } else if (shouldAnimateNow() && !rafId) {
+          scheduleFrame();
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onDocumentVisibilityChange);
+        disposers.push(() => {
+          document.removeEventListener('visibilitychange', onDocumentVisibilityChange);
+        });
+      }
 
       let ownedCanvas = false;
 

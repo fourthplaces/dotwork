@@ -574,10 +574,21 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         });
       };
 
+      const isDocHidden = () => typeof document !== 'undefined' && Boolean(document.hidden);
+
       const scheduleTick = () => {
-        if (disposed || !playing || rafId !== null || typeof requestAnimationFrame !== 'function') return;
+        if (
+          disposed ||
+          !playing ||
+          isDocHidden() ||
+          rafId !== null ||
+          typeof requestAnimationFrame !== 'function'
+        ) {
+          return;
+        }
         rafId = requestAnimationFrame(() => {
           rafId = null;
+          if (disposed || !playing || isDocHidden()) return;
           renderFrame(descriptor.fixedStepSecs);
           if (spec.bounds && geometry.hasObservers()) {
             commitGpuBounds(true);
@@ -585,6 +596,21 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
           scheduleTick();
         });
       };
+
+      const onVisibilityChange = () => {
+        if (disposed) return;
+        if (isDocHidden()) {
+          if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
+        } else if (playing) {
+          scheduleTick();
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
 
       const applyPayload = (payload: unknown) => {
         const rawTokens =
@@ -800,6 +826,9 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         },
         dispose() {
           disposed = true;
+          if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+          }
           if (rafId !== null && typeof cancelAnimationFrame === 'function') {
             cancelAnimationFrame(rafId);
             rafId = null;

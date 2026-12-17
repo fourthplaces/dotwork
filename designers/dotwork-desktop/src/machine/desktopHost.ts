@@ -51,6 +51,7 @@ export interface CreateDesktopHostDeps {
   readonly getStudioHandle: (sessionId: string) => DotworkStudioHandle | null;
   readonly clearStudioHandle: (sessionId: string) => void;
   readonly getCustomPluginsBySession: () => Readonly<Record<string, readonly RenderEnginePlugin[]>>;
+  readonly isViewingHome?: () => boolean;
 }
 
 function classifyPostDrop(
@@ -536,7 +537,9 @@ export function createTauriDesktopHostPort(deps: CreateDesktopHostDeps): Combine
 
       if (typeof window !== 'undefined') {
         const onFocus = () => {
-          if (!disposed) callbacks.onWindowFocused();
+          if (disposed) return;
+          if (deps.isViewingHome && !deps.isViewingHome()) return;
+          callbacks.onWindowFocused();
         };
         window.addEventListener('focus', onFocus);
         cleanups.push(() => window.removeEventListener('focus', onFocus));

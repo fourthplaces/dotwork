@@ -162,6 +162,12 @@ export async function acquireWebGPU(): Promise<SharedGpu | null> {
   return sharedPromise;
 }
 
+interface DynamicBindGroupCacheEntry {
+  pipeline: WgpuPipeline;
+  views: unknown[];
+  bindGroup: unknown;
+}
+
 interface PassResources {
   plan: ArtworkPassPlan;
   pipelineOut: WgpuPipeline;
@@ -169,11 +175,13 @@ interface PassResources {
   hasTextures: boolean;
   staticBindGroup: unknown | null;
   staticBindGroupOffscreen: unknown | null;
+  dynamicBindGroupCache: DynamicBindGroupCacheEntry[];
 }
 
 interface PassTarget {
   textures: [WgpuTexture, WgpuTexture];
   views: [unknown, unknown];
+  presentBindGroups: [unknown, unknown];
   width: number;
   height: number;
   read: 0 | 1;
@@ -335,6 +343,7 @@ export class WebGpuRenderer {
             hasTextures,
             staticBindGroup,
             staticBindGroupOffscreen,
+            dynamicBindGroupCache: [],
           };
         }),
       );
@@ -470,14 +479,8 @@ export class WebGpuRenderer {
         targetObj.read = (1 - targetObj.read) as 0 | 1;
         if (isFinal) {
           // Present the just-rendered feedback target via a dedicated fullscreen copy/blit
-          // pipeline instead of re-executing the stateful fragment shader a second time.
-          const copyBindGroup = this.gpu.device.createBindGroup({
-            layout: this.presentPipeline.getBindGroupLayout(0),
-            entries: [
-              { binding: 0, resource: targetObj.views[targetObj.read] },
-              { binding: 1, resource: this.gpu.sampler },
-            ],
-          });
+          // pipeline using the cached per-target ping-pong GPUBindGroup (0 allocs/frame).
+          const copyBindGroup = targetObj.presentBindGroups[targetObj.read];
           const presentPass = encoder.beginRenderPass({
             colorAttachments: [
               {
@@ -510,13 +513,35 @@ export class WebGpuRenderer {
     const usage = GPU_TEX_USAGE_RENDER_ATTACHMENT | GPU_TEX_USAGE_TEXTURE_BINDING | GPU_TEX_USAGE_COPY_DST;
     const t0 = this.gpu.device.createTexture({ size: [w, h, 1], format, usage });
     const t1 = this.gpu.device.createTexture({ size: [w, h, 1], format, usage });
+    const v0 = t0.createView();
+    const v1 = t1.createView();
+    const presentLayout = this.presentPipeline.getBindGroupLayout(0);
+    const bg0 = this.gpu.device.createBindGroup({
+      layout: presentLayout,
+      entries: [
+        { binding: 0, resource: v0 },
+        { binding: 1, resource: this.gpu.sampler },
+      ],
+    });
+    const bg1 = this.gpu.device.createBindGroup({
+      layout: presentLayout,
+      entries: [
+        { binding: 0, resource: v1 },
+        { binding: 1, resource: this.gpu.sampler },
+      ],
+    });
     const created: PassTarget = {
       textures: [t0, t1],
-      views: [t0.createView(), t1.createView()],
+      views: [v0, v1],
+      presentBindGroups: [bg0, bg1],
       width: w,
       height: h,
       read: 0,
     };
+    // Target texture views changed (resize/recreate) — invalidate cached dynamic bind groups.
+    for (const p of this.passes) {
+      p.dynamicBindGroupCache.length = 0;
+    }
     this.targets.set(idx, created);
     return created;
   }
@@ -557,6 +582,9 @@ export class WebGpuRenderer {
             m.view = m.tex.createView();
             m.width = w;
             m.height = h;
+            for (const p of this.passes) {
+              p.dynamicBindGroupCache.length = 0;
+            }
           }
           this.gpu.device.queue.copyExternalImageToTexture({ source: m.source }, { texture: m.tex }, [w, h]);
           m.uploaded = true;
@@ -574,6 +602,24 @@ export class WebGpuRenderer {
     feedbackClear: boolean,
   ): unknown {
     const p = passRes.plan;
+    const resolvedViews: unknown[] = [];
+    for (const input of p.inputs) {
+      if (input.textureSlot === null) continue;
+      resolvedViews.push(this.resolveInputView(input, passIdx, feedbackClear));
+    }
+    // Check bounded per-pass cache (steady-state ping-pong hits 100% with <= 2 entries).
+    for (const cached of passRes.dynamicBindGroupCache) {
+      if (cached.pipeline !== pipeline || cached.views.length !== resolvedViews.length) continue;
+      let match = true;
+      for (let i = 0; i < resolvedViews.length; i += 1) {
+        if (cached.views[i] !== resolvedViews[i]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return cached.bindGroup;
+    }
+
     const entries: Array<{ binding: number; resource: unknown }> = [
       {
         binding: 0,
@@ -594,16 +640,22 @@ export class WebGpuRenderer {
         },
       });
     }
+    let viewIdx = 0;
     for (const input of p.inputs) {
       if (input.textureSlot === null) continue;
       const k = input.textureSlot;
-      entries.push({ binding: 2 + 2 * k, resource: this.resolveInputView(input, passIdx, feedbackClear) });
+      entries.push({ binding: 2 + 2 * k, resource: resolvedViews[viewIdx++]! });
       entries.push({ binding: 3 + 2 * k, resource: this.gpu.sampler });
     }
-    return this.gpu.device.createBindGroup({
+    const bindGroup = this.gpu.device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
       entries,
     });
+    if (passRes.dynamicBindGroupCache.length >= 8) {
+      passRes.dynamicBindGroupCache.shift();
+    }
+    passRes.dynamicBindGroupCache.push({ pipeline, views: resolvedViews, bindGroup });
+    return bindGroup;
   }
 
   dispose(): void {

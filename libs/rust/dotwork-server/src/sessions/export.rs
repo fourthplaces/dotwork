@@ -681,8 +681,13 @@ impl SessionStore {
         result
     }
 
-    /// Pack the entire session into a `.dotproj` ZIP archive (ready to write to disk by Desktop host).
-    pub fn export_dotproj(&self, session_id: &str, preview_png: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    /// Assemble the live session into an in-memory [`DotprojArchive`] without ZIP encoding.
+    /// Used directly by directory-backed `.dotproj` saves to avoid a ZIP compress+decompress round-trip.
+    pub fn build_dotproj_archive(
+        &self,
+        session_id: &str,
+        preview_png: Option<Vec<u8>>,
+    ) -> Result<DotprojArchive, String> {
         let session = {
             let guard = self.sessions.read();
             guard
@@ -736,7 +741,12 @@ impl SessionStore {
                 Some(exported.skin_hash),
             );
         }
-        archive.to_bytes()
+        Ok(archive)
+    }
+
+    /// Pack the entire session into a `.dotproj` ZIP archive (ready to write to disk by Desktop host).
+    pub fn export_dotproj(&self, session_id: &str, preview_png: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+        self.build_dotproj_archive(session_id, preview_png)?.to_bytes()
     }
 
 }

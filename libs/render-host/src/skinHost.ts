@@ -327,21 +327,40 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
     frameIndex += 1;
   };
 
+  const isDocHidden = () => typeof document !== 'undefined' && Boolean(document.hidden);
+
   const scheduleLoop = () => {
-    if (disposed || rafId !== null || typeof requestAnimationFrame !== 'function') return;
+    if (disposed || rafId !== null || isDocHidden() || typeof requestAnimationFrame !== 'function') {
+      return;
+    }
     lastTs = typeof performance !== 'undefined' ? performance.now() : 0;
     const tick = (now: number) => {
       rafId = null;
-      if (disposed) return;
+      if (disposed || isDocHidden()) return;
       const dt = lastTs > 0 ? Math.max(0, (now - lastTs) / 1000) : 1 / 60;
       lastTs = now;
       renderOnce(playing ? dt : 0);
-      if (playing && surfaces.size > 0) {
+      if (playing && surfaces.size > 0 && !isDocHidden()) {
         rafId = requestAnimationFrame(tick);
       }
     };
     rafId = requestAnimationFrame(tick);
   };
+
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (isDocHidden()) {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    } else if (playing && surfaces.size > 0) {
+      scheduleLoop();
+    }
+  };
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
 
   const ensureInitialized = async (): Promise<void> => {
     if (initPromise) return initPromise;
@@ -773,6 +792,9 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       if (rafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(rafId);
         rafId = null;

@@ -447,6 +447,8 @@ export class HtmlPatchSurface {
   private hasSlotAnchors = false;
   private cachedSlotAnchors: SlotAnchorInfo[] | null = null;
   private deferCssA11ySync = false;
+  private deferRulesFlush = false;
+  private rulesFlushDirty = false;
   private skippedFrames = new WeakSet<HTMLElement>();
   private skippedFrameCount = 0;
   private unframedResizeObserver: ResizeObserver | null = null;
@@ -866,6 +868,8 @@ export class HtmlPatchSurface {
     const dirtySubtrees = new Map<Node, { frame: number; path: number[] }>();
 
     this.deferCssA11ySync = true;
+    this.deferRulesFlush = true;
+    this.rulesFlushDirty = false;
     try {
       for (const patch of patches) {
         switch (patch.op) {
@@ -1017,13 +1021,17 @@ export class HtmlPatchSurface {
       }
     } finally {
       this.deferCssA11ySync = false;
+      this.deferRulesFlush = false;
       if (patches.length > 0) {
         this.cachedSlotAnchors = null;
       }
     }
 
     // Flush batched post-patch invariants ONCE per `applyPatches` call instead of per-patch!
-    if (cssRulesDirty) {
+    if (this.rulesFlushDirty) {
+      this.rulesFlushDirty = false;
+      this.replaceAllRules(this.currentRulesText);
+    } else if (cssRulesDirty) {
       this.syncPreviewA11yRules();
     }
     if (framesReindexDirty) {
@@ -2114,6 +2122,10 @@ export class HtmlPatchSurface {
 
   private replaceAllRules(rules: string[]): void {
     this.currentRulesText = [...rules];
+    if (this.deferRulesFlush) {
+      this.rulesFlushDirty = true;
+      return;
+    }
     if (this.adoptedRulesSheet) {
       this.adoptedRulesSheet.replaceSync(rules.join('\n'));
     } else {
@@ -2267,10 +2279,17 @@ export class HtmlPatchSurface {
   }
 
   private repackUnframedFrames(baseLeft: number, baseTop: number, defaultWidth: number): void {
-    let cursorX = baseLeft;
+    // Phase 1 (READ): measure all unframed frame widths before mutating any inline style
+    // so we trigger at most one layout pass instead of N interleaved read-after-write reflows.
+    const unframed: Array<{ wrapper: HTMLElement; width: number }> = [];
     for (let idx = 0; idx < this.frameEls.length; idx += 1) {
       if (this.frameBounds[idx] !== null) continue;
       const wrapper = this.frameEls[idx]!;
+      unframed.push({ wrapper, width: this.measureUnframedWidth(wrapper, defaultWidth) });
+    }
+    // Phase 2 (WRITE): apply positions without interleaving layout reads.
+    let cursorX = baseLeft;
+    for (const { wrapper, width } of unframed) {
       const curLeft = Number.parseFloat(wrapper.style.left);
       if (!Number.isFinite(curLeft) || Math.abs(curLeft - cursorX) >= 1) {
         wrapper.style.left = `${cursorX}px`;
@@ -2279,7 +2298,7 @@ export class HtmlPatchSurface {
       if (!Number.isFinite(curTop) || Math.abs(curTop - baseTop) >= 1) {
         wrapper.style.top = `${baseTop}px`;
       }
-      cursorX += this.measureUnframedWidth(wrapper, defaultWidth) + 48;
+      cursorX += width + 48;
     }
   }
 
@@ -2376,14 +2395,23 @@ export class HtmlPatchSurface {
         wrapper.style.contain = 'layout style';
         wrapper.style.contentVisibility = '';
         wrapper.style.containIntrinsicSize = '';
-        wrapper.style.left = `${unframedCursorX}px`;
-        wrapper.style.top = `${baseTop}px`;
         this.markFrameVisible(wrapper);
-        const measuredW = this.measureUnframedWidth(wrapper, defaultUnframedWidth);
-        unframedCursorX += measuredW + 48;
         unframedWrappers.push(wrapper);
       }
     });
+
+    // Split read/write phases for unframed artboards: measure all widths first, then write positions.
+    if (unframedWrappers.length > 0) {
+      const widths = unframedWrappers.map((wrapper) =>
+        this.measureUnframedWidth(wrapper, defaultUnframedWidth),
+      );
+      for (let i = 0; i < unframedWrappers.length; i += 1) {
+        const wrapper = unframedWrappers[i]!;
+        wrapper.style.left = `${unframedCursorX}px`;
+        wrapper.style.top = `${baseTop}px`;
+        unframedCursorX += widths[i]! + 48;
+      }
+    }
 
     if (unframedWrappers.length > 1 && typeof ResizeObserver === 'function') {
       const ro = new ResizeObserver(() => {

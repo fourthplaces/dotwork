@@ -230,6 +230,22 @@ fn fixed_time() -> DateTime {
     DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).expect("valid ZIP epoch")
 }
 
+fn write_file_if_changed(dst: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Ok(meta) = std::fs::metadata(dst) {
+        if meta.len() == bytes.len() as u64 {
+            if let Ok(existing) = std::fs::read(dst) {
+                if existing.as_slice() == bytes {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    if let Some(p) = dst.parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(dst, bytes).map_err(|e| e.to_string())
+}
+
 fn sanitize_rel_subpath(raw: &str, expected_prefix: &str) -> Result<String, String> {
     let mut cur = raw.trim();
     loop {
@@ -605,18 +621,20 @@ impl DotprojArchive {
         static DIR_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
         let manifest_dst = dir.join("project.json");
-        let seq = DIR_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let manifest_tmp = dir.join(format!("project.json.{}.{seq}.tmp", std::process::id()));
-        if let Err(e) = std::fs::write(&manifest_tmp, manifest_json) {
-            let _ = std::fs::remove_file(&manifest_tmp);
-            return Err(e.to_string());
-        }
-        if let Err(e) = std::fs::rename(&manifest_tmp, &manifest_dst) {
-            let _ = std::fs::remove_file(&manifest_tmp);
-            return Err(e.to_string());
+        if std::fs::read(&manifest_dst).ok().as_deref() != Some(manifest_json.as_slice()) {
+            let seq = DIR_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let manifest_tmp = dir.join(format!("project.json.{}.{seq}.tmp", std::process::id()));
+            if let Err(e) = std::fs::write(&manifest_tmp, &manifest_json) {
+                let _ = std::fs::remove_file(&manifest_tmp);
+                return Err(e.to_string());
+            }
+            if let Err(e) = std::fs::rename(&manifest_tmp, &manifest_dst) {
+                let _ = std::fs::remove_file(&manifest_tmp);
+                return Err(e.to_string());
+            }
         }
         if let Some(ref png) = self.preview_png {
-            std::fs::write(dir.join("preview.png"), png).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("preview.png"), png)?;
         }
         for (id, bytes) in &self.design_bundles {
             let entry_path = manifest
@@ -626,91 +644,52 @@ impl DotprojArchive {
                 .map(|d| d.file.clone())
                 .unwrap_or_else(|| format!("designs/{id}.dotwork"));
             let safe = sanitize_rel_subpath(&entry_path, "")?;
-            let dst = dir.join(safe);
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, bytes).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join(safe), bytes)?;
         }
         for (rel, text) in &self.pc_files {
             let Ok(clean) = sanitize_rel_subpath(rel, "pc/") else {
                 continue;
             };
-            let dst = dir.join("pc").join(clean);
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("pc").join(clean), text.as_bytes())?;
         }
         for (rel, text) in &self.code_files {
             let Ok(clean) = sanitize_rel_subpath(rel, "code/") else {
                 continue;
             };
-            let dst = dir.join("code").join(clean);
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("code").join(clean), text.as_bytes())?;
         }
         for (rel, text) in &self.engine_files {
             let Ok(clean) = sanitize_rel_subpath(rel, "engines/") else {
                 continue;
             };
-            let dst = dir.join("engines").join(clean);
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("engines").join(clean), text.as_bytes())?;
         }
         for (thread, msgs) in &self.conversation_logs {
             let dst = dir
                 .join("conversations")
                 .join(format!("{}.jsonl", sanitize_entry_name(thread)));
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, encode_jsonl(msgs)?).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dst, &encode_jsonl(msgs)?)?;
         }
         if let Some(ref raw) = self.room_threads_json {
-            let dst = dir.join("room").join("threads.json");
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, raw.as_bytes()).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("room").join("threads.json"), raw.as_bytes())?;
         }
         if let Some(ref raw) = self.room_messages_jsonl {
-            let dst = dir.join("room").join("messages.jsonl");
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, raw.as_bytes()).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("room").join("messages.jsonl"), raw.as_bytes())?;
         }
         if let Some(ref raw) = self.room_doodle_json {
-            let dst = dir.join("room").join("doodle.json");
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, raw.as_bytes()).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("room").join("doodle.json"), raw.as_bytes())?;
         }
         for (rel, bytes) in &self.sources_files {
             let Ok(clean) = sanitize_rel_subpath(rel, "sources/") else {
                 continue;
             };
-            let dst = dir.join("sources").join(clean);
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, bytes).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("sources").join(clean), bytes)?;
         }
         for (rel, bytes) in &self.assets {
             let Ok(clean) = sanitize_rel_subpath(rel, "assets/") else {
                 continue;
             };
-            let dst = dir.join("assets").join(clean);
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dst, bytes).map_err(|e| e.to_string())?;
+            write_file_if_changed(&dir.join("assets").join(clean), bytes)?;
         }
         Ok(())
     }
@@ -807,11 +786,13 @@ impl DotprojArchive {
                 preview_png,
             });
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        // Open via File so ZipArchive seeks directly to the central directory + project.json +
+        // preview.png without loading the entire archive into RAM.
+        let file = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
         const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
         const MAX_PREVIEW_BYTES: u64 = 32 * 1024 * 1024;
-        let mut archive = ZipArchive::new(Cursor::new(bytes))
-            .map_err(|e| format!("invalid .dotproj ZIP: {e}"))?;
+        let mut archive =
+            ZipArchive::new(file).map_err(|e| format!("invalid .dotproj ZIP: {e}"))?;
         let manifest: DotprojManifest = {
             let file = archive
                 .by_name("project.json")

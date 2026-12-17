@@ -142,6 +142,7 @@ function WorkspacePanes(props: {
                     ref={(handle) => {
                       props.studioRefs.current[tab.sessionId] = handle;
                     }}
+                    isActive={isVisible}
                     project={projectEntry}
                     sessionId={tab.sessionId}
                     endpoint={tab.endpoint}
@@ -289,6 +290,7 @@ function DesktopShell(): React.ReactElement {
           },
           getCustomPluginsBySession: () =>
             machineRef.current?.getState().customPluginsBySession ?? {},
+          isViewingHome: () => machineRef.current?.getState().activeTabId === 'home',
         }),
       });
       machineRef.current = created;

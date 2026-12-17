@@ -148,6 +148,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       onSelectionContext,
       onFollowChange,
       enableSelfHostHmr = false,
+      isActive = true,
     } = props;
 
     const windowIdRef = useRef<string | null>(windowId ?? null);
@@ -338,6 +339,17 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const signalBus = useMemo(() => createSignalBus(), []);
     const hostRef = useRef<StageHost | null>(null);
+    const isActiveRef = useRef<boolean>(isActive);
+    isActiveRef.current = isActive;
+
+    // Suspend GPU/RAF frame submissions immediately when this Studio tab is hidden
+    // without mutating the user's logical play/pause toggle in `stage.machine`.
+    useEffect(() => {
+      const host = hostRef.current;
+      if (!host) return;
+      const desiredPlaying = isActive ? (machineRef.current?.getState().stage.playing ?? true) : false;
+      host.send({ kind: 'setPlaying', playing: desiredPlaying });
+    }, [isActive]);
     const localCursorRef = useRef<[number, number] | null>(null);
     const lastCursorEmitAtRef = useRef<number>(0);
     const viewportOriginRef = useRef<{
