@@ -16,6 +16,7 @@ mod import_cmd;
 mod lint_cmd;
 mod mcp_cmd;
 mod preview_cmd;
+mod rail_adapter;
 mod render_cmd;
 mod scaffold_cmd;
 mod shotgun_cmd;
@@ -126,6 +127,9 @@ fn main() -> ExitCode {
         Some("add") => agent_cmd::run_add_cli(rest),
         Some("new") => scaffold_cmd::run_new_cli(rest),
         Some("pc-compile") => run_pc_compile_cli(rest),
+        Some("ui-manifest") => rail_adapter::run_ui_manifest_cli(rest),
+        Some("rail-scaffold") => rail_adapter::run_rail_scaffold_cli(rest),
+        Some("rail-mounts") => rail_adapter::run_rail_mounts_cli(rest),
         Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),
@@ -1685,3 +1689,4 @@ fn run_pc_compile_cli(args: &[String]) -> u8 {
     println!("{out}");
     if ok { exit::DONE } else { exit::COMMAND_ERROR }
 }
+
