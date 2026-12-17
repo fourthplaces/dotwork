@@ -861,3 +861,86 @@ test("pushTopLayer does not steal focus when closing a non-topmost background la
   popFg();
   assert.equal(fgFocused, 1);
 });
+
+test("reconcileKeyed delegates IME-safe Enter/blur commit and Escape revert for row inputs", () => {
+  const host = new FakeElement("div");
+  const start = new FakeComment("s:rows");
+  const end = new FakeComment("/s:rows");
+  host.appendChild(start);
+  host.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+
+  const committed: Array<{ id: string; val: string }> = [];
+  const cancelled: string[] = [];
+  const rowInputs = new Map<string, any>();
+
+  const list = reconcileKeyed(slot, {
+    key: (r: { id: string; val: string }) => r.id,
+    create: (r) => {
+      const root = new FakeElement("div");
+      const inp = new FakeElement("input") as any;
+      inp.value = r.val;
+      inp.defaultValue = r.val;
+      root.appendChild(inp);
+      rowInputs.set(r.id, inp);
+      return {
+        root: root as any,
+        slots: {},
+        nodes: { valueCommitted: inp, valueCancelled: inp },
+        update(next: any) {
+          if (next?.val !== undefined) inp.value = next.val;
+        },
+        destroy() {
+          root.remove();
+        },
+      };
+    },
+    update: (h, r) => h.update(r),
+    delegates: {
+      commit: [
+        {
+          port: "valueCommitted",
+          handler: (row, ev) => committed.push({ id: row.id, val: (ev.target as any).value }),
+        },
+      ],
+      cancel: [
+        {
+          port: "valueCancelled",
+          handler: (row) => cancelled.push(row.id),
+        },
+      ],
+    },
+  });
+
+  list.reconcile([{ id: "decl-gap", val: "8px" }]);
+  const inp = rowInputs.get("decl-gap");
+  // Focus captures baseline "8px"
+  inp.dispatchEvent({ type: "focusin" });
+  // IME Enter must NOT commit
+  inp.dispatchEvent({ type: "compositionstart" });
+  inp.value = "12px";
+  inp.dispatchEvent({ type: "keydown", key: "Enter" });
+  assert.equal(committed.length, 0);
+  inp.dispatchEvent({ type: "compositionend" });
+
+  // Escape reverts value to "8px" and fires cancel delegate
+  inp.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(inp.value, "8px");
+  assert.deepEqual(cancelled, ["decl-gap"]);
+
+  // Real Enter commits "16px", and subsequent focusout does NOT double-commit
+  inp.value = "16px";
+  inp.dispatchEvent({ type: "keydown", key: "Enter" });
+  inp.dispatchEvent({ type: "focusout" });
+  assert.deepEqual(committed, [{ id: "decl-gap", val: "16px" }]);
+
+  // Dirty blur commits "24px"
+  inp.value = "24px";
+  inp.dispatchEvent({ type: "focusout" });
+  assert.deepEqual(committed, [
+    { id: "decl-gap", val: "16px" },
+    { id: "decl-gap", val: "24px" },
+  ]);
+
+  list.destroy();
+});

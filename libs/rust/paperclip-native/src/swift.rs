@@ -2884,7 +2884,42 @@ impl<'a> SwiftCtx<'a> {
                         inter.element_submit.get(&el.id).cloned(),
                     )
                 };
-                if let Some(bind) = binding_param {
+                let sig_inputs: Vec<String> = el
+                    .signals
+                    .iter()
+                    .filter(|s| matches!(s.event.as_str(), "input" | "change"))
+                    .map(|s| format!("on{}", sanitize_swift_type_name(&s.target)))
+                    .collect();
+                let sig_commits: Vec<(String, bool)> = el
+                    .signals
+                    .iter()
+                    .filter(|s| matches!(s.event.as_str(), "commit" | "submit"))
+                    .map(|s| {
+                        let has_params = comp
+                            .signals
+                            .iter()
+                            .find(|d| d.name == s.target)
+                            .is_some_and(|d| !d.params.is_empty());
+                        (format!("on{}", sanitize_swift_type_name(&s.target)), has_params)
+                    })
+                    .collect();
+                let sig_disabled: Vec<String> = {
+                    let mut d = Vec::new();
+                    for s in &el.signals {
+                        let name = format!("{}Disabled", escape_swift_ident(&s.target));
+                        if !d.contains(&name) {
+                            d.push(name);
+                        }
+                    }
+                    d
+                };
+                if !sig_inputs.is_empty() {
+                    let calls: Vec<String> = sig_inputs.iter().map(|cb| format!("{cb}?($0)")).collect();
+                    out.push_str(&format!(
+                        "{pad}{ctor}({placeholder}, text: Binding(get: {{ {text_val} }}, set: {{ {} }}))",
+                        calls.join("; ")
+                    ));
+                } else if let Some(bind) = binding_param {
                     out.push_str(&format!(
                         "{pad}{ctor}({placeholder}, text: {bind} ?? .constant({text_val}))"
                     ));
@@ -2896,8 +2931,17 @@ impl<'a> SwiftCtx<'a> {
                         out.push_str(&format!("\n{pad}.submitLabel(.{})", swift_case_ident(s)));
                     }
                 }
-                if let Some(on_sub) = submit_param {
+                if !sig_commits.is_empty() {
+                    let calls: Vec<String> = sig_commits
+                        .iter()
+                        .map(|(cb, has_p)| if *has_p { format!("{cb}?({text_val})") } else { format!("{cb}?()") })
+                        .collect();
+                    out.push_str(&format!("\n{pad}.onSubmit {{ {} }}", calls.join("; ")));
+                } else if let Some(on_sub) = submit_param {
                     out.push_str(&format!("\n{pad}.onSubmit {{ {on_sub}?() }}"));
+                }
+                if !sig_disabled.is_empty() {
+                    out.push_str(&format!("\n{pad}.disabled({})", sig_disabled.join(" || ")));
                 }
                 self.emit_style_modifiers(
                     StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
@@ -3106,13 +3150,32 @@ impl<'a> SwiftCtx<'a> {
                     .and_then(|(_, v)| v.as_str_like())
                     .map(|r| format!("role: .{}, ", swift_case_ident(r)))
                     .unwrap_or_default();
-                let action_body = self
-                    .current_interactions
-                    .borrow()
-                    .element_primary
-                    .get(&el.id)
-                    .map(|act| format!("{{ {act}?() }}"))
-                    .unwrap_or_else(|| "{}".to_string());
+                let sig_presses: Vec<String> = el
+                    .signals
+                    .iter()
+                    .filter(|s| matches!(s.event.as_str(), "press" | "click"))
+                    .map(|s| format!("on{}?()", sanitize_swift_type_name(&s.target)))
+                    .collect();
+                let sig_disabled: Vec<String> = {
+                    let mut d = Vec::new();
+                    for s in &el.signals {
+                        let name = format!("{}Disabled", escape_swift_ident(&s.target));
+                        if !d.contains(&name) {
+                            d.push(name);
+                        }
+                    }
+                    d
+                };
+                let action_body = if !sig_presses.is_empty() {
+                    format!("{{ {} }}", sig_presses.join("; "))
+                } else {
+                    self.current_interactions
+                        .borrow()
+                        .element_primary
+                        .get(&el.id)
+                        .map(|act| format!("{{ {act}?() }}"))
+                        .unwrap_or_else(|| "{}".to_string())
+                };
                 let this_override_field = override_surface.element_parts.get(&el.id).map(String::as_str);
                 if el.children.is_empty() {
                     let lbl = el
@@ -3150,6 +3213,9 @@ impl<'a> SwiftCtx<'a> {
                 if let Some((_, tint)) = el.args.iter().find(|(k, _)| k == "tint") {
                     let t_s = self.swift_prop_or_expr(file, comp, tint, Some(&TypeExpr::Primitive { primitive: PrimitiveType::Color }));
                     out.push_str(&format!("\n{pad}.tint({t_s})"));
+                }
+                if !sig_disabled.is_empty() {
+                    out.push_str(&format!("\n{pad}.disabled({})", sig_disabled.join(" || ")));
                 }
                 self.emit_style_modifiers(
                     StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
@@ -3759,6 +3825,37 @@ impl<'a> SwiftCtx<'a> {
         if let Some((_, tag_v)) = el.args.iter().find(|(k, _)| k == "tag") {
             let tg = self.swift_prop_or_expr(file, comp, tag_v, None);
             out.push_str(&format!("\n{pad}.tag({tg})"));
+        }
+
+        if !el.signals.is_empty() {
+            let sig_presses: Vec<String> = el
+                .signals
+                .iter()
+                .filter(|s| matches!(s.event.as_str(), "press" | "click"))
+                .map(|s| format!("on{}?()", sanitize_swift_type_name(&s.target)))
+                .collect();
+            let sig_submits: Vec<String> = el
+                .signals
+                .iter()
+                .filter(|s| matches!(s.event.as_str(), "submit" | "commit"))
+                .map(|s| format!("on{}?()", sanitize_swift_type_name(&s.target)))
+                .collect();
+            let mut sig_disabled = Vec::new();
+            for s in &el.signals {
+                let name = format!("{}Disabled", escape_swift_ident(&s.target));
+                if !sig_disabled.contains(&name) {
+                    sig_disabled.push(name);
+                }
+            }
+            if !sig_presses.is_empty() {
+                out.push_str(&format!("\n{pad}.onTapGesture {{ {} }}", sig_presses.join("; ")));
+            }
+            if !sig_submits.is_empty() {
+                out.push_str(&format!("\n{pad}.onSubmit {{ {} }}", sig_submits.join("; ")));
+            }
+            if !sig_disabled.is_empty() {
+                out.push_str(&format!("\n{pad}.disabled({})", sig_disabled.join(" || ")));
+            }
         }
 
         // Emit core SwiftUI modifiers from base styles + optional border variant
@@ -4551,7 +4648,7 @@ impl<'a> SwiftCtx<'a> {
                         }
                     }
                 }
-            } else if let Some(ref raw_name) = el.name {
+            } else if let Some(raw_name) = el.name.as_ref().filter(|_| el.signals.is_empty()) {
                 match el.tag.as_str() {
                     "Button" => {
                         let (pref, fb) = if el.id == root_id && raw_name == "root" {
@@ -8217,5 +8314,50 @@ public component Panel {
             "calc(...) length must lower to CGFloat, never a String literal:\n{}",
             out.swift
         );
+    }
+
+    #[test]
+    fn swiftui_wires_component_signals_into_button_textfield_and_containers() {
+        let src = r#"
+target swiftui
+
+public component SearchRow {
+  prop query: string = ""
+  signal queryChanged(value: string)
+  signal queryCommitted(value: string)
+  signal deleted
+  signal rowTapped
+
+  render HStack root {
+    on press -> rowTapped
+    TextField searchIn (placeholder: "Search...", value: query) {
+      on input -> queryChanged
+      on commit -> queryCommitted
+    }
+    Button delBtn (label: "Delete") {
+      on press -> deleted
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("row.pc", src);
+        let graph = PcGraph::load("row.pc", &loader).expect("load row.pc");
+        let out = compile_swiftui_with_options(
+            &graph,
+            &SwiftUiOptions {
+                emit_previews: false,
+                ..Default::default()
+            },
+        )
+        .expect("compile swiftui");
+        assert!(out.swift.contains("var onQueryChanged: ((String) -> Void)?"), "missing signal prop:\n{}", out.swift);
+        assert!(out.swift.contains("var onDeleted: (() -> Void)?"), "missing deleted prop:\n{}", out.swift);
+        assert!(out.swift.contains("Binding(get: { query }, set: { onQueryChanged?($0) })"), "TextField binding missing:\n{}", out.swift);
+        assert!(out.swift.contains(".onSubmit { onQueryCommitted?(query) }"), "TextField onSubmit missing:\n{}", out.swift);
+        assert!(out.swift.contains("action: { onDeleted?() }"), "Button action missing:\n{}", out.swift);
+        assert!(out.swift.contains(".disabled(deletedDisabled)"), "Button disabled missing:\n{}", out.swift);
+        assert!(out.swift.contains(".onTapGesture { onRowTapped?() }"), "Container tap missing:\n{}", out.swift);
+        // Should NOT synthesize duplicate legacy interaction params when explicit `on ... -> ...` is present
+        assert!(!out.swift.contains("onDelBtn"), "must not emit duplicate legacy button callback:\n{}", out.swift);
     }
 }

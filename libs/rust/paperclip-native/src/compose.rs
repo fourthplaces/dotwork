@@ -2188,17 +2188,36 @@ impl<'a> ComposeCtx<'a> {
         match el.tag.as_str() {
             "Button" => {
                 self.require_import("androidx.compose.material3.Button");
-                let on_click = self
-                    .current_interactions
-                    .borrow()
-                    .element_primary
-                    .get(&el.id)
-                    .map(|cb| format!("{{ {cb}?.invoke() }}"))
-                    .unwrap_or_else(|| "{}".to_string());
+                let sig_presses: Vec<String> = el
+                    .signals
+                    .iter()
+                    .filter(|s| matches!(s.event.as_str(), "press" | "click"))
+                    .map(|s| format!("on{}?.invoke()", pascal_case(&s.target)))
+                    .collect();
+                let mut sig_disabled = Vec::new();
+                for s in &el.signals {
+                    let name = format!("{}Disabled", s.target);
+                    if !sig_disabled.contains(&name) {
+                        sig_disabled.push(name);
+                    }
+                }
+                let on_click = if !sig_presses.is_empty() {
+                    format!("{{ {} }}", sig_presses.join("; "))
+                } else {
+                    self.current_interactions
+                        .borrow()
+                        .element_primary
+                        .get(&el.id)
+                        .map(|cb| format!("{{ {cb}?.invoke() }}"))
+                        .unwrap_or_else(|| "{}".to_string())
+                };
                 let mut btn_args = vec![
                     format!("onClick = {on_click}"),
                     format!("modifier = {mod_chain}"),
                 ];
+                if !sig_disabled.is_empty() {
+                    btn_args.push(format!("enabled = !({})", sig_disabled.join(" || ")));
+                }
                 if let Some(ref r) = resolved_radius {
                     btn_args.push(format!("shape = RoundedCornerShape({r})"));
                 }
@@ -2271,15 +2290,48 @@ impl<'a> ComposeCtx<'a> {
                         inter.element_submit.get(&el.id).cloned(),
                     )
                 };
-                let on_change = on_change_cb
-                    .map(|cb| format!("{{ {cb}?.invoke(it) }}"))
-                    .unwrap_or_else(|| "{}".to_string());
+                let sig_inputs: Vec<String> = el
+                    .signals
+                    .iter()
+                    .filter(|s| matches!(s.event.as_str(), "input" | "change"))
+                    .map(|s| format!("on{}?.invoke(it)", pascal_case(&s.target)))
+                    .collect();
+                let sig_commits: Vec<(String, bool)> = el
+                    .signals
+                    .iter()
+                    .filter(|s| matches!(s.event.as_str(), "commit" | "submit"))
+                    .map(|s| {
+                        let has_params = comp
+                            .signals
+                            .iter()
+                            .find(|d| d.name == s.target)
+                            .is_some_and(|d| !d.params.is_empty());
+                        (format!("on{}", pascal_case(&s.target)), has_params)
+                    })
+                    .collect();
+                let mut sig_disabled = Vec::new();
+                for s in &el.signals {
+                    let name = format!("{}Disabled", s.target);
+                    if !sig_disabled.contains(&name) {
+                        sig_disabled.push(name);
+                    }
+                }
+                let on_change = if !sig_inputs.is_empty() {
+                    format!("{{ {} }}", sig_inputs.join("; "))
+                } else {
+                    on_change_cb
+                        .map(|cb| format!("{{ {cb}?.invoke(it) }}"))
+                        .unwrap_or_else(|| "{}".to_string())
+                };
                 let mut tf_args = vec![
                     format!("value = {value_expr}"),
                     format!("onValueChange = {on_change}"),
                     format!("modifier = {mod_chain}"),
                     "singleLine = true".to_string(),
                 ];
+                if !sig_disabled.is_empty() {
+                    tf_args.push(format!("enabled = !({})", sig_disabled.join(" || ")));
+                }
                 if let Some(ph) = placeholder_opt {
                     tf_args.push(format!("placeholder = {{ Text(text = {ph}) }}"));
                 }
@@ -2320,7 +2372,17 @@ impl<'a> ComposeCtx<'a> {
                         tf_args.push(format!("keyboardOptions = KeyboardOptions(imeAction = {ime})"));
                     }
                 }
-                if let Some(sub_cb) = on_submit_cb {
+                if !sig_commits.is_empty() {
+                    self.require_import("androidx.compose.foundation.text.KeyboardActions");
+                    let calls: Vec<String> = sig_commits
+                        .iter()
+                        .map(|(cb, has_p)| if *has_p { format!("{cb}?.invoke({value_expr})") } else { format!("{cb}?.invoke()") })
+                        .collect();
+                    tf_args.push(format!(
+                        "keyboardActions = KeyboardActions(onAny = {{ {} }})",
+                        calls.join("; ")
+                    ));
+                } else if let Some(sub_cb) = on_submit_cb {
                     self.require_import("androidx.compose.foundation.text.KeyboardActions");
                     tf_args.push(format!(
                         "keyboardActions = KeyboardActions(onAny = {{ {sub_cb}?.invoke() }})"
@@ -3197,7 +3259,35 @@ impl<'a> ComposeCtx<'a> {
             return;
         }
 
-        let mut layout_args = vec![format!("modifier = {mod_chain}")];
+        let sig_presses: Vec<String> = el
+            .signals
+            .iter()
+            .filter(|s| matches!(s.event.as_str(), "press" | "click"))
+            .map(|s| format!("on{}?.invoke()", pascal_case(&s.target)))
+            .collect();
+        let final_mod_chain = if !sig_presses.is_empty() {
+            self.require_import("androidx.compose.foundation.clickable");
+            let mut sig_disabled = Vec::new();
+            for s in &el.signals {
+                let name = format!("{}Disabled", s.target);
+                if !sig_disabled.contains(&name) {
+                    sig_disabled.push(name);
+                }
+            }
+            let enabled_arg = if sig_disabled.is_empty() {
+                String::new()
+            } else {
+                format!("enabled = !({})", sig_disabled.join(" || "))
+            };
+            format!(
+                "{mod_chain}.clickable({enabled_arg}) {{ {} }}",
+                sig_presses.join("; ")
+            )
+        } else {
+            mod_chain
+        };
+
+        let mut layout_args = vec![format!("modifier = {final_mod_chain}")];
         if let Some(ref gap) = resolved_gap {
             if container == "Row" {
                 layout_args.push(format!("horizontalArrangement = Arrangement.spacedBy({gap})"));
@@ -4728,7 +4818,7 @@ impl<'a> ComposeCtx<'a> {
                         }
                     }
                 }
-            } else if let Some(ref raw_name) = el.name {
+            } else if let Some(raw_name) = el.name.as_ref().filter(|_| el.signals.is_empty()) {
                 let pascal = pascal_case(raw_name);
                 match el.tag.as_str() {
                     "Button" | "NavigationBarItem" => {
@@ -6096,5 +6186,41 @@ public component ModalShell {
         assert!(kt.contains("header()"));
         assert!(kt.contains("footer()"));
         assert!(kt.contains("content()"));
+    }
+
+    #[test]
+    fn compose_wires_component_signals_into_button_textfield_and_containers() {
+        let src = r#"
+target compose
+
+public component SearchRow {
+  prop query: string = ""
+  signal queryChanged(value: string)
+  signal queryCommitted(value: string)
+  signal deleted
+  signal rowTapped
+
+  render Row root {
+    on press -> rowTapped
+    TextField searchIn (placeholder: "Search...", value: query) {
+      on input -> queryChanged
+      on commit -> queryCommitted
+    }
+    Button delBtn (label: "Delete") {
+      on press -> deleted
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("row.pc", src);
+        let graph = PcGraph::load("row.pc", &loader).expect("load row.pc");
+        let kt = compile_compose(&graph).expect("compile compose").kotlin;
+        assert!(kt.contains("onQueryChanged: ((String) -> Unit)? = null"), "missing signal param:\n{kt}");
+        assert!(kt.contains("onValueChange = { onQueryChanged?.invoke(it) }"), "TextField onValueChange missing:\n{kt}");
+        assert!(kt.contains("keyboardActions = KeyboardActions(onAny = { onQueryCommitted?.invoke(query) })"), "TextField submit missing:\n{kt}");
+        assert!(kt.contains("onClick = { onDeleted?.invoke() }"), "Button onClick missing:\n{kt}");
+        assert!(kt.contains("enabled = !(deletedDisabled)"), "Button enabled missing:\n{kt}");
+        assert!(kt.contains(".clickable(enabled = !(rowTappedDisabled)) { onRowTapped?.invoke() }"), "Container clickable missing:\n{kt}");
+        assert!(!kt.contains("onDelBtnClick"), "must not emit duplicate legacy button callback:\n{kt}");
     }
 }

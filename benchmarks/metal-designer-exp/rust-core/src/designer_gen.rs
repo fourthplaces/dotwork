@@ -4,6 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+// External value type `DocIndex` (from "./doc_index.ts")
+use super::DocIndex;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerKind {
     Folder,
@@ -104,6 +107,7 @@ impl DesignerState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesignerData {
+    pub doc: Option<DocIndex>,
     pub selected_id: String,
     pub hovered_id: String,
     pub filter_query: String,
@@ -117,6 +121,7 @@ pub struct DesignerData {
 impl Default for DesignerData {
     fn default() -> Self {
         Self {
+            doc: None,
             selected_id: String::from(""),
             hovered_id: String::from(""),
             filter_query: String::from(""),

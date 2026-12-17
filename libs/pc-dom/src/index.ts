@@ -412,6 +412,50 @@ interface DelegateRecord<T> {
   handle: PcDomHandle;
 }
 
+function matchAndDispatchDelegate<T>(
+  ev: Event,
+  parentEl: Node,
+  handlers: Array<{ tag?: string; port?: string; handler: (item: T, event: Event, handle: PcDomHandle) => void }>,
+  lookup: (el: Element) => DelegateRecord<T> | undefined,
+): boolean {
+  const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
+  let matchedRec: DelegateRecord<T> | undefined;
+  let hitIdx = -1;
+  for (let i = 0; i < path.length; i++) {
+    const n = path[i];
+    if (n instanceof Element) {
+      const rec = lookup(n);
+      if (rec) {
+        matchedRec = rec;
+        hitIdx = i;
+        break;
+      }
+    }
+    if (n === parentEl) break;
+  }
+  if (!matchedRec) return false;
+  let dispatched = false;
+  for (let h = 0; h < handlers.length; h++) {
+    const spec = handlers[h];
+    if (spec.tag && spec.tag !== matchedRec.tag) continue;
+    if (!spec.port) {
+      spec.handler(matchedRec.item, ev, matchedRec.handle);
+      dispatched = true;
+    } else {
+      const portEl = matchedRec.handle.nodes[spec.port];
+      if (!portEl) continue;
+      for (let i = 0; i <= hitIdx; i++) {
+        if (path[i] === portEl) {
+          spec.handler(matchedRec.item, ev, matchedRec.handle);
+          dispatched = true;
+          break;
+        }
+      }
+    }
+  }
+  return dispatched;
+}
+
 function attachDelegates<T>(
   parentEl: Node | null,
   delegates: DelegateSpec<T> | undefined,
@@ -419,43 +463,97 @@ function attachDelegates<T>(
   cleanups: Array<() => void>,
 ): void {
   if (!delegates || !parentEl) return;
+  const commitHandlers = delegates.commit;
+  const cancelHandlers = delegates.cancel;
+
   for (const [eventType, handlers] of Object.entries(delegates)) {
+    if (eventType === "commit" || eventType === "cancel") continue;
     const listener = (ev: Event) => {
-      const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
-      let matchedRec: DelegateRecord<T> | undefined;
-      let hitIdx = -1;
-      for (let i = 0; i < path.length; i++) {
-        const n = path[i];
-        if (n instanceof Element) {
-          const rec = lookup(n);
-          if (rec) {
-            matchedRec = rec;
-            hitIdx = i;
-            break;
-          }
-        }
-        if (n === parentEl) break;
-      }
-      if (!matchedRec) return;
-      for (let h = 0; h < handlers.length; h++) {
-        const spec = handlers[h];
-        if (spec.tag && spec.tag !== matchedRec.tag) continue;
-        if (!spec.port) {
-          spec.handler(matchedRec.item, ev, matchedRec.handle);
-        } else {
-          const portEl = matchedRec.handle.nodes[spec.port];
-          if (!portEl) continue;
-          for (let i = 0; i <= hitIdx; i++) {
-            if (path[i] === portEl) {
-              spec.handler(matchedRec.item, ev, matchedRec.handle);
-              break;
-            }
-          }
-        }
-      }
+      matchAndDispatchDelegate(ev, parentEl, handlers, lookup);
     };
     parentEl.addEventListener(eventType, listener);
     cleanups.push(() => parentEl.removeEventListener(eventType, listener));
+  }
+
+  // Unified IME-safe delegated `commit` (Enter / dirty blur / change) & `cancel` (Escape revert)
+  // for inline editors inside `each` lists — 1 listener per list, zero per-row allocations!
+  if (commitHandlers || cancelHandlers) {
+    let composingEl: EventTarget | null = null;
+    const baseline = new WeakMap<Element, string>();
+
+    const getVal = (el: EventTarget | null): string | null =>
+      el && typeof (el as HTMLInputElement).value === "string"
+        ? (el as HTMLInputElement).value
+        : null;
+
+    const onCompStart = (ev: Event) => {
+      composingEl = ev.target;
+    };
+    const onCompEnd = (ev: Event) => {
+      if (composingEl === ev.target) composingEl = null;
+    };
+    const onFocusIn = (ev: Event) => {
+      if (ev.target instanceof Element) {
+        const v = getVal(ev.target);
+        if (v !== null) baseline.set(ev.target, v);
+      }
+    };
+    const onKeyDown = (ev: Event) => {
+      const ke = ev as KeyboardEvent;
+      const t = ev.target;
+      if (!(t instanceof Element) || composingEl === t || ke.isComposing) return;
+      const val = getVal(t);
+      if (val === null) return;
+      if (ke.key === "Enter" && commitHandlers) {
+        baseline.set(t, val);
+        matchAndDispatchDelegate(ev, parentEl, commitHandlers, lookup);
+      } else if (ke.key === "Escape") {
+        const prev = baseline.get(t) ?? (t as HTMLInputElement).defaultValue ?? "";
+        (t as HTMLInputElement).value = prev;
+        baseline.set(t, prev);
+        if (cancelHandlers) {
+          matchAndDispatchDelegate(ev, parentEl, cancelHandlers, lookup);
+        }
+      }
+    };
+    const onFocusOut = (ev: Event) => {
+      if (!commitHandlers) return;
+      const t = ev.target;
+      if (!(t instanceof Element) || composingEl === t) return;
+      const val = getVal(t);
+      if (val === null) return;
+      const prev = baseline.get(t) ?? (t as HTMLInputElement).defaultValue ?? "";
+      if (val !== prev) {
+        baseline.set(t, val);
+        matchAndDispatchDelegate(ev, parentEl, commitHandlers, lookup);
+      }
+    };
+    const onChange = (ev: Event) => {
+      if (!commitHandlers) return;
+      const t = ev.target;
+      if (!(t instanceof Element) || composingEl === t) return;
+      const val = getVal(t);
+      if (val === null) return;
+      if (baseline.get(t) !== val) {
+        baseline.set(t, val);
+        matchAndDispatchDelegate(ev, parentEl, commitHandlers, lookup);
+      }
+    };
+
+    parentEl.addEventListener("compositionstart", onCompStart);
+    parentEl.addEventListener("compositionend", onCompEnd);
+    parentEl.addEventListener("focusin", onFocusIn);
+    parentEl.addEventListener("keydown", onKeyDown);
+    parentEl.addEventListener("focusout", onFocusOut);
+    parentEl.addEventListener("change", onChange);
+    cleanups.push(() => {
+      parentEl.removeEventListener("compositionstart", onCompStart);
+      parentEl.removeEventListener("compositionend", onCompEnd);
+      parentEl.removeEventListener("focusin", onFocusIn);
+      parentEl.removeEventListener("keydown", onKeyDown);
+      parentEl.removeEventListener("focusout", onFocusOut);
+      parentEl.removeEventListener("change", onChange);
+    });
   }
 }
 

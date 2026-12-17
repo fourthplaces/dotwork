@@ -655,6 +655,39 @@ const html = `<!doctype html>
         wb.destroy();
       }
 
+      // 11. Unified row-level IME + Enter commit + Escape revert inside each (StyleDeclRow)
+      {
+        stageLive.textContent = "";
+        core1kSeed.reset();
+        const app = mountArmD(stageLive, core1kSeed, { virtualized: false });
+        // Find first StyleDeclRow input inside inspectorList
+        const allInputs = [...stageLive.querySelectorAll("input")];
+        const styleIn = allInputs[2]; // [0]=filter, [1]=rename, [2]=first StyleDeclRow input
+        const initialVal = styleIn?.value ?? "";
+        styleIn.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+        // IME Enter must NOT commit
+        styleIn.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        styleIn.value = "ime-temp";
+        styleIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        const committedDuringIme = core1kSeed.view_inspector_json().includes("ime-temp");
+        styleIn.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+        // Escape MUST revert to initialVal
+        styleIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        const revertedOnEsc = styleIn.value === initialVal;
+        // Real Enter commits "grid" straight into Rust DesignerMachine
+        styleIn.value = "grid";
+        styleIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        const committedInRust = core1kSeed.view_inspector_json().includes('"valueText":"grid"');
+        craft.rowLevelImeCommitCancel = {
+          pass: !committedDuringIme && revertedOnEsc && committedInRust,
+          initialVal,
+          committedDuringIme,
+          revertedOnEsc,
+          committedInRust,
+        };
+        app.destroy();
+      }
+
     const report = {
       sizes: SIZES,
       authoringLoc: LOC,

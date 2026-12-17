@@ -45,9 +45,9 @@ function _mount_AddStyleForm_1(ctxMap, parentCtx, scheduler, depth, opts) {
   const _h = createAddStyleForm();
   const _cleanups = [];
   let _lastEpoch = -1;
-  const _inp_0 = _h.nodes["propNameChanged"] ? bindInput(_h.nodes["propNameChanged"], { onInput: (val) => _dispatch(ctx, "addStylePropInput", val), flushSync: scheduler.flushSync }) : null;
+  const _inp_0 = _h.nodes["propNameChanged"] ? bindInput(_h.nodes["propNameChanged"], { onInput: (val) => _dispatch(ctx, "addStylePropInput", { "value": val }), flushSync: scheduler.flushSync }) : null;
   if (_inp_0) _cleanups.push(() => _inp_0.destroy());
-  const _inp_1 = _h.nodes["propValChanged"] ? bindInput(_h.nodes["propValChanged"], { onInput: (val) => _dispatch(ctx, "addStyleValInput", val), flushSync: scheduler.flushSync }) : null;
+  const _inp_1 = _h.nodes["propValChanged"] ? bindInput(_h.nodes["propValChanged"], { onInput: (val) => _dispatch(ctx, "addStyleValInput", { "value": val }), flushSync: scheduler.flushSync }) : null;
   if (_inp_1) _cleanups.push(() => _inp_1.destroy());
   if (_h.nodes["submitted"]) {
     const _el = _h.nodes["submitted"];
@@ -104,9 +104,9 @@ function _mount_DesignerWorkbench_0(ctxMap, parentCtx, scheduler, depth, opts) {
   const _cleanups = [];
   let _lastEpoch = -1;
   let _dirtyViews = -1;
-  const _inp_0 = _h.nodes["renameInput"] ? bindInput(_h.nodes["renameInput"], { onInput: (val) => _dispatch(ctx, "renameInput", val), onCommit: (val) => _dispatch(ctx, "renameCommitted", val), onCancel: () => _dispatch(ctx, "renameCancelled"), flushSync: scheduler.flushSync }) : null;
+  const _inp_0 = _h.nodes["renameInput"] ? bindInput(_h.nodes["renameInput"], { onInput: (val) => _dispatch(ctx, "renameInput", { "value": val }), onCommit: (val) => _dispatch(ctx, "renameCommitted", { "value": val }), onCancel: () => _dispatch(ctx, "renameCancelled"), flushSync: scheduler.flushSync }) : null;
   if (_inp_0) _cleanups.push(() => _inp_0.destroy());
-  const _inp_1 = _h.nodes["filterChanged"] ? bindInput(_h.nodes["filterChanged"], { onInput: (val) => _dispatch(ctx, "filterChanged", val), flushSync: scheduler.flushSync }) : null;
+  const _inp_1 = _h.nodes["filterChanged"] ? bindInput(_h.nodes["filterChanged"], { onInput: (val) => _dispatch(ctx, "filterChanged", { "value": val }), flushSync: scheduler.flushSync }) : null;
   if (_inp_1) _cleanups.push(() => _inp_1.destroy());
   if (_h.nodes["sortRequested"]) {
     const _el = _h.nodes["sortRequested"];
@@ -198,8 +198,8 @@ function _mount_DesignerWorkbench_0(ctxMap, parentCtx, scheduler, depth, opts) {
       }
     },
     delegates: {
-      "change": [{ tag: "decl", port: "valueCommitted", handler: (row, ev) => { _dispatch(ctx, "styleValueCommitted", { "id": row?.id, "value": ev?.target?.value ?? "" }); scheduler.flushSync(); } }],
       "click": [{ tag: "decl", port: "removed", handler: (row, ev) => { _dispatch(ctx, "removeStyle", { "id": row?.id }); scheduler.flushSync(); } }],
+      "commit": [{ tag: "decl", port: "valueCommitted", handler: (row, ev) => { _dispatch(ctx, "styleValueCommitted", { "id": row?.id, "value": ev?.target?.value ?? "" }); scheduler.flushSync(); } }],
     },
   };
   const _list_1 = _h.slots["inspectorRows"] ? (_vcfg_1 ? reconcileVirtual(_h.slots["inspectorRows"], { ..._lopts_1, scrollContainer: _vcfg_1.scrollContainer ?? _h.nodes[_vcfg_1.scrollPort] ?? _h.slots["inspectorRows"].parent, itemHeight: _vcfg_1.itemHeight, overscan: _vcfg_1.overscan, window: _vcfg_1.window }) : reconcileKeyed(_h.slots["inspectorRows"], _lopts_1)) : null;

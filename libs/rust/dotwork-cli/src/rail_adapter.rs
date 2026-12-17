@@ -1,8 +1,10 @@
 //! Paperclip <-> Air Rail SRP adapters:
-//! - `dotwork ui-manifest <file.pc...>` -> emits canonical `ui.manifest.v1` JSON with unified `ports`
-//! - `dotwork rail-scaffold <topology.v1.json>` -> scaffolds starter `.pc` skeleton from Air Rail contract
-//! - `dotwork rail-mounts <topology.v1.json>` -> validates taint sinks up front, then emits compiled target bindings:
-//!     - `--target dom` (alias `metal`): fused compiled ES module importing Layer 1 `pc-dom` factories + `@dotwork/pc-dom`
+//! - `dotwork ui-manifest <file.pc...>` -> emits canonical `ui.manifest.v1` JSON with pure `ports`
+//!   (`prop` | `variant` | `slot` | `signal` — zero DOM `nodes` or `inputs` leaked)
+//! - `dotwork rail-scaffold <topology.v1.json>` -> scaffolds starter `.pc` components with typed `signal`s
+//! - `dotwork rail-mounts <topology.v1.json>` -> deserializes `topology.v1.json` ONCE into a typed
+//!   `TopologyPlan` IR, validates taint sinks up front, and emits compiled target bindings:
+//!     - `--target dom` (alias `metal`): fused compiled ES module importing Layer 1 `pc-dom` + `@dotwork/pc-dom`
 //!     - `--target web`: typed React `.mounts.tsx`
 //!     - `--target swiftui`: typed SwiftUI `.mounts.swift`
 //!
@@ -12,862 +14,136 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use paperclip::ast::{ChildNode, ElementNode, VariantKind};
-use serde_json::{json, Value};
+use serde::Deserialize;
+use serde_json::json;
 
 use crate::exit;
 
-/// Export canonical `ui.manifest.v1` JSON for one or more `.pc` files (consumed by Air Rail `rail check`).
-pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
-    let files: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-    if files.is_empty() {
-        eprintln!("Usage: dotwork ui-manifest <file.pc...>");
-        return exit::USAGE;
-    }
+// ── Typed Binding IR (deserialized ONCE from `topology.v1.json`) ─────────────
 
-    fn walk_element(
-        el: &ElementNode,
-        slots: &mut BTreeSet<String>,
-        inputs: &mut BTreeSet<String>,
-        nodes: &mut BTreeMap<String, String>,
-        signal_events: &mut BTreeMap<String, String>,
-        forwarded_nodes: &mut BTreeSet<String>,
-    ) {
-        if !el.signals.is_empty() {
-            for fwd in &el.signals {
-                signal_events
-                    .entry(fwd.target.clone())
-                    .or_insert_with(|| fwd.event.clone());
-            }
-            if let Some(name) = &el.name {
-                forwarded_nodes.insert(name.clone());
-            }
-        }
-        if let Some(name) = &el.name {
-            let tag_lower = el.tag.to_ascii_lowercase();
-            nodes.insert(name.clone(), el.tag.clone());
-            if matches!(tag_lower.as_str(), "input" | "textarea" | "select")
-                || tag_lower.contains("input")
-                || tag_lower.contains("select")
-            {
-                inputs.insert(name.clone());
-            }
-        }
-        for child in &el.children {
-            match child {
-                ChildNode::Element(sub) => {
-                    walk_element(sub, slots, inputs, nodes, signal_events, forwarded_nodes)
-                }
-                ChildNode::Slot { name, children, .. } => {
-                    slots.insert(name.clone());
-                    for sub in children {
-                        if let ChildNode::Element(e) = sub {
-                            walk_element(e, slots, inputs, nodes, signal_events, forwarded_nodes);
-                        }
-                    }
-                }
-                ChildNode::Insert { children, .. } => {
-                    for sub in children {
-                        if let ChildNode::Element(e) = sub {
-                            walk_element(e, slots, inputs, nodes, signal_events, forwarded_nodes);
-                        }
-                    }
-                }
-                ChildNode::Text { name: Some(n), .. } => {
-                    nodes.insert(n.clone(), "text".to_string());
-                }
-                ChildNode::Text { .. } => {}
-            }
-        }
-    }
-
-    let mut components = serde_json::Map::new();
-    let mut digest_acc: u64 = 0xcbf29ce484222325;
-    for path_str in files {
-        let src = match std::fs::read_to_string(path_str) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("dotwork ui-manifest: failed to read {path_str}: {e}");
-                return exit::COMMAND_ERROR;
-            }
-        };
-        for b in src.as_bytes() {
-            digest_acc ^= *b as u64;
-            digest_acc = digest_acc.wrapping_mul(0x100000001b3);
-        }
-        let doc = match paperclip::parser::parse_document(&src, path_str) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("dotwork ui-manifest: parse error in {path_str}: {e:?}");
-                return exit::COMMAND_ERROR;
-            }
-        };
-        for comp in &doc.components {
-            let mut variants = serde_json::Map::new();
-            let mut ports = serde_json::Map::new();
-
-            for v in &comp.variants {
-                match &v.kind {
-                    VariantKind::Boolean { name, .. } => {
-                        variants.insert(name.clone(), json!(["false", "true"]));
-                        ports.insert(
-                            name.clone(),
-                            json!({ "kind": "variant", "states": ["false", "true"] }),
-                        );
-                    }
-                    VariantKind::Exclusive { group, states, .. } => {
-                        variants.insert(group.clone(), json!(states));
-                        ports.insert(
-                            group.clone(),
-                            json!({ "kind": "variant", "states": states }),
-                        );
-                    }
-                }
-            }
-            let props: Vec<String> = comp.props.iter().map(|p| p.name.clone()).collect();
-            for p in &props {
-                ports.entry(p.clone()).or_insert_with(|| json!({ "kind": "prop" }));
-            }
-
-            let mut slots = BTreeSet::new();
-            let mut inputs = BTreeSet::new();
-            let mut nodes = BTreeMap::new();
-            let mut signal_events = BTreeMap::new();
-            let mut forwarded_nodes = BTreeSet::new();
-            if let Some(root) = &comp.render {
-                walk_element(
-                    root,
-                    &mut slots,
-                    &mut inputs,
-                    &mut nodes,
-                    &mut signal_events,
-                    &mut forwarded_nodes,
-                );
-            }
-            for s in &slots {
-                ports.entry(s.clone()).or_insert_with(|| json!({ "kind": "slot" }));
-            }
-            for (n, tag) in &nodes {
-                let tl = tag.to_ascii_lowercase();
-                let is_encapsulated = forwarded_nodes.contains(n);
-                let port_def = if matches!(tl.as_str(), "input" | "textarea" | "select")
-                    || tl.contains("input")
-                    || tl.contains("select")
-                {
-                    json!({
-                        "kind": "input",
-                        "signals": ["input", "change", "commit", "cancel", "blur", "focus"],
-                        "required": !is_encapsulated
-                    })
-                } else if tl == "button" || tl.contains("button") {
-                    json!({
-                        "kind": "control",
-                        "signals": ["press", "click"],
-                        "required": !is_encapsulated
-                    })
-                } else if tl == "a" {
-                    json!({
-                        "kind": "link",
-                        "signals": ["press", "click"],
-                        "required": false
-                    })
-                } else if tl == "form" {
-                    json!({
-                        "kind": "form",
-                        "signals": ["submit", "reset"],
-                        "required": false
-                    })
-                } else if tl == "dialog" {
-                    json!({
-                        "kind": "dialog",
-                        "signals": ["dismiss", "close"],
-                        "required": false
-                    })
-                } else {
-                    json!({
-                        "kind": "node",
-                        "signals": ["press", "click", "dismiss"],
-                        "required": false
-                    })
-                };
-                ports.insert(n.clone(), port_def);
-            }
-
-            let mut signals_map = serde_json::Map::new();
-            for sig in &comp.signals {
-                let mut params_obj = serde_json::Map::new();
-                for p in &sig.params {
-                    let ty_str = p
-                        .type_expr
-                        .as_ref()
-                        .map(|t| t.format_inline())
-                        .unwrap_or_else(|| "any".to_string());
-                    params_obj.insert(p.name.clone(), json!(ty_str));
-                }
-                let ev = signal_events
-                    .get(&sig.name)
-                    .cloned()
-                    .unwrap_or_else(|| "press".to_string());
-                signals_map.insert(
-                    sig.name.clone(),
-                    json!({
-                        "event": ev,
-                        "params": params_obj,
-                    }),
-                );
-                ports.insert(
-                    sig.name.clone(),
-                    json!({
-                        "kind": "signal",
-                        "event": ev,
-                        "params": params_obj,
-                        "required": true,
-                    }),
-                );
-            }
-
-            components.insert(
-                comp.name.clone(),
-                json!({
-                    "public": comp.is_public,
-                    "source": path_str,
-                    "ports": ports,
-                    "signals": signals_map,
-                    "props": props,
-                    "variants": variants,
-                    "slots": slots.into_iter().collect::<Vec<_>>(),
-                    "inputs": inputs.into_iter().collect::<Vec<_>>(),
-                    "nodes": nodes,
-                }),
-            );
-        }
-    }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&json!({
-            "schema": "ui.manifest.v1",
-            "producer": "dotwork",
-            "source_digest": format!("fnv1a64:{digest_acc:016x}"),
-            "components": components,
-        }))
-        .unwrap_or_default()
-    );
-    exit::DONE
+#[derive(Debug, Clone, Deserialize)]
+struct TopologyPlan {
+    schema: String,
+    #[serde(default = "default_app_name")]
+    name: String,
+    #[serde(default)]
+    taints: Vec<TaintRule>,
+    #[serde(default)]
+    mounts: Vec<MountPlan>,
 }
 
-/// Paperclip adapter for Air Rail: ingests `topology.v1.json` (+ optional `machine.manifest.v1.json`)
-/// and deterministically emits a tokenized, lint-clean `.pc` component skeleton matching every
-/// declared port, signal, `each`, and submount.
-pub(crate) fn run_rail_scaffold_cli(args: &[String]) -> u8 {
-    let mut topo_path: Option<String> = None;
-    let mut machine_path: Option<String> = None;
-    let mut out_path: Option<String> = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--machine" => {
-                machine_path = args.get(i + 1).cloned();
-                i += 2;
-            }
-            "--out" => {
-                out_path = args.get(i + 1).cloned();
-                i += 2;
-            }
-            other if !other.starts_with("--") => {
-                topo_path = Some(other.to_string());
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    let Some(tp) = topo_path else {
-        eprintln!("Usage: dotwork rail-scaffold <topology.v1.json> [--machine <machine.manifest.v1.json>] [--out <file.pc>]");
-        return exit::USAGE;
-    };
-    let topo_raw = match std::fs::read_to_string(&tp) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("dotwork rail-scaffold: failed to read {tp}: {e}");
-            return exit::COMMAND_ERROR;
-        }
-    };
-    let topo: Value = match serde_json::from_str(&topo_raw) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("dotwork rail-scaffold: invalid JSON in {tp}: {e}");
-            return exit::COMMAND_ERROR;
-        }
-    };
-    let mach: Option<Value> = machine_path.and_then(|mp| {
-        std::fs::read_to_string(mp)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-    });
-
-    let mut state_list: Vec<String> = Vec::new();
-    if let Some(arr) = mach
-        .as_ref()
-        .and_then(|m| m.get("machines"))
-        .and_then(Value::as_object)
-        .and_then(|machines| machines.values().next())
-        .and_then(|first| first.get("states"))
-        .and_then(Value::as_array)
-    {
-        for s in arr {
-            if let Some(st) = s.as_str() {
-                let top = st.split('.').next().unwrap_or(st).to_string();
-                if !state_list.contains(&top) {
-                    state_list.push(top);
-                }
-            }
-        }
-    }
-    if state_list.is_empty() {
-        state_list = vec!["idle".into(), "active".into()];
-    }
-
-    let mut pc = String::new();
-    pc.push_str("target html\n\n");
-    pc.push_str("// Auto-scaffolded by `dotwork rail-scaffold` from Air Rail topology.v1.json\n");
-    pc.push_str("public token bgSurface = #0f1115\n");
-    pc.push_str("public token bgCard = #171a21\n");
-    pc.push_str("public token borderSubtle = #282e3a\n");
-    pc.push_str("public token inkPrimary = #f3f5f8\n");
-    pc.push_str("public token inkMuted = #9aa4b2\n");
-    pc.push_str("public token accent = #3b82f6\n");
-    pc.push_str("public token danger = #ef4444\n");
-    pc.push_str("public token space2 = 8px\n");
-    pc.push_str("public token space3 = 12px\n");
-    pc.push_str("public token space4 = 16px\n");
-    pc.push_str("public token radiusMd = 8px\n\n");
-
-    let mounts = topo
-        .get("mounts")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut emitted = BTreeSet::new();
-    for m in &mounts {
-        scaffold_mount_recursive(m, &state_list, &mut emitted, &mut pc);
-    }
-
-    if let Some(out) = out_path {
-        if let Err(e) = std::fs::write(&out, &pc) {
-            eprintln!("dotwork rail-scaffold: failed to write {out}: {e}");
-            return exit::COMMAND_ERROR;
-        }
-        println!("dotwork rail-scaffold: wrote {out}");
-    } else {
-        print!("{pc}");
-    }
-    exit::DONE
+fn default_app_name() -> String {
+    "app".to_string()
 }
 
-fn scaffold_mount_recursive(
-    m: &Value,
-    state_list: &[String],
-    emitted: &mut BTreeSet<String>,
-    pc: &mut String,
-) {
-    // Emit `each` item target components first
-    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
-        for e in eaches {
-            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
-                for arm in arms {
-                    if let Some(target) = arm.get("target").and_then(Value::as_str) {
-                        if emitted.insert(target.to_string()) {
-                            pc.push_str(&format!("public component {target} {{\n"));
-                            if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
-                                for b in bs {
-                                    if let Some(p) = b.get("port").and_then(Value::as_str) {
-                                        pc.push_str(&format!("  prop {p}: string = \"\"\n"));
-                                    }
-                                }
-                            }
-                            pc.push_str("  render div rowRoot {\n");
-                            pc.push_str("    style {\n      display: flex\n      alignItems: center\n      justifyContent: space-between\n      gap: space3\n      padding: space3\n      background: bgCard\n      borderRadius: radiusMd\n      color: inkPrimary\n    }\n");
-                            if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
-                                for b in bs {
-                                    if let Some(p) = b.get("port").and_then(Value::as_str) {
-                                        pc.push_str(&format!("    span {{ text {p} }}\n"));
-                                    }
-                                }
-                            }
-                            if let Some(sigs) = arm.get("signals").and_then(Value::as_array) {
-                                for s in sigs {
-                                    if let Some(p) = s.get("port").and_then(Value::as_str) {
-                                        pc.push_str(&format!(
-                                            "    button {p}(type: \"button\") {{\n      style {{ minHeight: 36px; padding: space2; background: accent; color: inkPrimary; borderRadius: radiusMd }}\n      text \"{p}\"\n    }}\n"
-                                        ));
-                                    }
-                                }
-                            }
-                            pc.push_str("  }\n}\n\n");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Recurse into submounts first
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
-                for c in cases {
-                    if let Some(cm) = c.get("mount") {
-                        scaffold_mount_recursive(cm, state_list, emitted, pc);
-                    }
-                }
-            }
-        }
-    }
-
-    let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
-    if !emitted.insert(comp.to_string()) {
-        return;
-    }
-
-    let bindings = m.get("bindings").and_then(Value::as_array).cloned().unwrap_or_default();
-    let signals = m.get("signals").and_then(Value::as_array).cloned().unwrap_or_default();
-    let eaches = m.get("each").and_then(Value::as_array).cloned().unwrap_or_default();
-    let submounts = m.get("submounts").and_then(Value::as_array).cloned().unwrap_or_default();
-
-    let mut input_ports = BTreeSet::new();
-    let mut button_ports = BTreeSet::new();
-    for s in &signals {
-        let port = s.get("port").and_then(Value::as_str).unwrap_or("");
-        let sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
-        if matches!(sig, "input" | "change" | "commit" | "cancel") {
-            input_ports.insert(port.to_string());
-        } else {
-            button_ports.insert(port.to_string());
-        }
-    }
-
-    pc.push_str(&format!("public component {comp} {{\n"));
-    let mut text_ports = Vec::new();
-    for b in &bindings {
-        let port = b.get("port").and_then(Value::as_str).unwrap_or("");
-        if input_ports.contains(port) {
-            continue;
-        }
-        if port == "phase" || port == "state" || port == "mode" {
-            pc.push_str(&format!("  variant {port} = {}\n", state_list.join(" | ")));
-        } else if port.starts_with("is") || port.starts_with("over") || port.starts_with("has") {
-            pc.push_str(&format!("  variant {port}\n"));
-        } else {
-            pc.push_str(&format!("  prop {port}: string = \"\"\n"));
-            text_ports.push(port.to_string());
-        }
-    }
-
-    pc.push_str("\n  render div root {\n");
-    pc.push_str("    style {\n      display: flex\n      flexDirection: column\n      gap: space4\n      padding: space4\n      background: bgSurface\n      color: inkPrimary\n    }\n");
-    for tp in &text_ports {
-        pc.push_str(&format!(
-            "    div {tp}Wrap {{\n      style {{ display: flex; padding: space2; background: bgCard; borderRadius: radiusMd }}\n      text {tp}\n    }}\n"
-        ));
-    }
-    for inp in &input_ports {
-        pc.push_str(&format!(
-            "    input {inp}(type: \"text\", placeholder: \"{inp}\") {{\n      style {{ minHeight: 44px; padding: space2; background: bgCard; color: inkPrimary; borderRadius: radiusMd }}\n    }}\n"
-        ));
-    }
-    if !button_ports.is_empty() {
-        pc.push_str("    div actionBar {\n      style { display: flex; flexWrap: wrap; gap: space2 }\n");
-        for btn in &button_ports {
-            pc.push_str(&format!(
-                "      button {btn}(type: \"button\") {{\n        style {{ minHeight: 44px; padding: space3; background: accent; color: inkPrimary; borderRadius: radiusMd }}\n        text \"{btn}\"\n      }}\n"
-            ));
-        }
-        pc.push_str("    }\n");
-    }
-    for e in &eaches {
-        if let Some(p) = e.get("port").and_then(Value::as_str) {
-            pc.push_str(&format!(
-                "    div {p}Container {{\n      style {{ display: flex; flexDirection: column; gap: space2 }}\n      slot {p} {{ text \"Empty\" }}\n    }}\n"
-            ));
-        }
-    }
-    for sub in &submounts {
-        if let Some(p) = sub.get("port").and_then(Value::as_str) {
-            pc.push_str(&format!("    slot {p}\n"));
-        }
-    }
-    pc.push_str("  }\n}\n\n");
+#[derive(Debug, Clone, Deserialize)]
+struct TaintRule {
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
-/// External UI mount adapter for Air Rail: ingests canonical `topology.v1.json`, validates
-/// taint sinks once BEFORE touching disk, and emits compiled target bindings
-/// (`dom` / `metal`, `web`, `swiftui`, or `all`).
-pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
-    let mut topo_path: Option<String> = None;
-    let mut pc_path: Option<String> = None;
-    let mut runtime_spec = "@dotwork/pc-dom".to_string();
-    let mut external_css = false;
-    let mut out_dir = PathBuf::from("gen");
-    let mut target = "all".to_string();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--out" => {
-                if let Some(p) = args.get(i + 1) {
-                    out_dir = PathBuf::from(p);
-                }
-                i += 2;
-            }
-            "--target" => {
-                if let Some(t) = args.get(i + 1) {
-                    target = t.clone();
-                }
-                i += 2;
-            }
-            "--pc" => {
-                pc_path = args.get(i + 1).cloned();
-                i += 2;
-            }
-            "--runtime" => {
-                if let Some(r) = args.get(i + 1) {
-                    runtime_spec = r.clone();
-                }
-                i += 2;
-            }
-            "--external-css" => {
-                external_css = true;
-                i += 1;
-            }
-            other if !other.starts_with("--") => {
-                topo_path = Some(other.to_string());
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    let Some(tp) = topo_path else {
-        eprintln!("Usage: dotwork rail-mounts <topology.v1.json> [--pc <app.pc>] [--runtime <spec>] --out <dir> [--target metal|web|swiftui|all]");
-        return exit::USAGE;
-    };
-    let raw = match std::fs::read_to_string(&tp) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("dotwork rail-mounts: failed to read {tp}: {e}");
-            return exit::COMMAND_ERROR;
-        }
-    };
-    let topo: Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("dotwork rail-mounts: invalid JSON in {tp}: {e}");
-            return exit::COMMAND_ERROR;
-        }
-    };
-    if topo.get("schema").and_then(Value::as_str) != Some("topology.v1") {
-        eprintln!("dotwork rail-mounts: expected schema \"topology.v1\" in {tp}");
-        return exit::COMMAND_ERROR;
-    }
-    let rail_name = topo.get("name").and_then(Value::as_str).unwrap_or("app");
-    let mounts = topo
-        .get("mounts")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    // Validate taint sinks ONCE across ALL targets BEFORE creating or writing any output file!
-    let taints = collect_tainted_paths(&topo);
-    for m in &mounts {
-        if let Err(code) = check_tainted_raw_html_sinks(m, &taints) {
-            return code;
-        }
-    }
-
-    if let Err(e) = std::fs::create_dir_all(&out_dir) {
-        eprintln!(
-            "dotwork rail-mounts: failed to create '{}': {e}",
-            out_dir.display()
-        );
-        return exit::COMMAND_ERROR;
-    }
-
-    // Lower `.pc` once upfront when provided so Direct-DOM, React, and SwiftUI share
-    // the exact same canonical signal contract index (`CompSignalIndex`).
-    let lowered_opt = if let Some(ref pc_file_str) = pc_path {
-        let pc_file = Path::new(pc_file_str);
-        let graph = match paperclip::PcGraph::load_fs(pc_file) {
-            Ok(g) => g,
-            Err(e) => {
-                eprintln!(
-                    "dotwork rail-mounts: failed to load '{}': {e}",
-                    pc_file.display()
-                );
-                return exit::COMMAND_ERROR;
-            }
-        };
-        match paperclip_html::lower_html_css(&graph) {
-            Ok(l) => Some(l),
-            Err(e) => {
-                eprintln!(
-                    "dotwork rail-mounts: failed to lower '{}': {e}",
-                    pc_file.display()
-                );
-                return exit::COMMAND_ERROR;
-            }
-        }
-    } else {
-        None
-    };
-    let comp_sigs = lowered_opt
-        .as_ref()
-        .map(build_comp_signal_index)
-        .unwrap_or_default();
-
-    if target == "all" || target == "web" {
-        if let Err(code) = emit_react_mounts_file(rail_name, &mounts, &comp_sigs, &out_dir) {
-            return code;
-        }
-    }
-    if target == "all" || target == "swiftui" {
-        if let Err(code) = emit_swiftui_mounts_file(rail_name, &mounts, &comp_sigs, &out_dir) {
-            return code;
-        }
-    }
-    if target == "dom" || target == "metal" || (target == "all" && pc_path.is_some()) {
-        let (Some(pc_file), Some(lowered)) = (pc_path.as_deref(), lowered_opt.as_ref()) else {
-            eprintln!("dotwork rail-mounts --target {target}: requires `--pc <app.pc>`");
-            return exit::USAGE;
-        };
-        if let Err(code) = emit_compiled_metal_mounts(
-            rail_name,
-            &taints,
-            &mounts,
-            Path::new(pc_file),
-            lowered,
-            &comp_sigs,
-            &runtime_spec,
-            external_css,
-            &out_dir,
-        ) {
-            return code;
-        }
-    }
-
-    println!(
-        "dotwork rail-mounts: wrote bindings for '{}' to '{}'",
-        rail_name,
-        out_dir.display()
-    );
-    exit::DONE
+#[derive(Debug, Clone, Deserialize)]
+struct MountPlan {
+    component: String,
+    #[serde(default)]
+    machine: Option<String>,
+    #[serde(default)]
+    bindings: Vec<BindingSpec>,
+    #[serde(default)]
+    signals: Vec<SignalSpec>,
+    #[serde(default)]
+    each: Vec<EachPlan>,
+    #[serde(default)]
+    submounts: Vec<SubmountPlan>,
 }
 
-fn cap_first(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        None => String::new(),
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-    }
+#[derive(Debug, Clone, Deserialize)]
+struct BindingSpec {
+    port: String,
+    from: String,
 }
 
-fn js_str(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+#[derive(Debug, Clone, Deserialize)]
+struct SignalSpec {
+    signal: String,
+    send: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default = "default_true")]
+    auto_disable: bool,
 }
 
-fn sanitize_ident(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for (i, ch) in raw.chars().enumerate() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
-            if i == 0 && ch.is_ascii_digit() {
-                out.push('_');
-            }
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        "_".to_string()
-    } else {
-        out
-    }
+fn default_true() -> bool {
+    true
 }
 
-/// Convert `viewName.field.sub` into direct JS property read `_v_viewName?.field?.sub`.
-fn direct_view_expr(path: &str) -> String {
-    let mut parts = path.split('.');
-    let Some(view) = parts.next() else {
-        return "undefined".to_string();
-    };
-    let mut expr = format!("_v_{}", sanitize_ident(view));
-    for seg in parts {
-        expr.push_str("?.");
-        expr.push_str(seg);
-    }
-    expr
+#[derive(Debug, Clone, Deserialize)]
+struct EachPlan {
+    port: String,
+    from: String,
+    key: String,
+    #[serde(default)]
+    match_field: Option<String>,
+    #[serde(default)]
+    arms: Vec<EachArmPlan>,
 }
 
-/// Convert `row.field` / `item.field` or `viewName.field` inside an `each` item block.
-fn direct_item_expr(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("row.").or_else(|| path.strip_prefix("item.")) {
-        format!("row?.{rest}")
-    } else {
-        direct_view_expr(path)
-    }
+#[derive(Debug, Clone, Deserialize)]
+struct EachArmPlan {
+    #[serde(default)]
+    tag: Option<String>,
+    target: String,
+    #[serde(default)]
+    bindings: Vec<BindingSpec>,
+    #[serde(default)]
+    signals: Vec<SignalSpec>,
 }
 
-fn is_url_like_port(port: &str) -> bool {
-    let p = port.to_ascii_lowercase();
-    p == "href" || p == "src" || p.ends_with("url") || p.ends_with("href") || p.ends_with("link")
+#[derive(Debug, Clone, Deserialize)]
+struct SubmountPlan {
+    #[serde(default)]
+    port: Option<String>,
+    #[serde(default = "default_always")]
+    kind: String,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    cases: Vec<SubmountCasePlan>,
 }
 
-fn collect_tainted_paths(topo: &Value) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    if let Some(arr) = topo.get("taints").and_then(Value::as_array) {
-        for entry in arr {
-            if let Some(paths) = entry.get("paths").and_then(Value::as_array) {
-                for p in paths {
-                    if let Some(s) = p.as_str() {
-                        out.insert(s.to_string());
-                    }
-                }
-            }
-        }
-    }
-    out
+fn default_always() -> String {
+    "always".to_string()
 }
 
-fn is_path_tainted(path: &str, taints: &BTreeSet<String>) -> bool {
-    let leaf = path.rsplit('.').next().unwrap_or(path);
-    taints.iter().any(|t| {
-        let t_leaf = t.rsplit('.').next().unwrap_or(t);
-        t == path || t_leaf == leaf
-    })
+#[derive(Debug, Clone, Deserialize)]
+struct SubmountCasePlan {
+    #[serde(default)]
+    tag: Option<String>,
+    mount: MountPlan,
 }
 
-fn collect_each_row_components(m: &Value, out: &mut BTreeSet<String>) {
-    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
-        for e in eaches {
-            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
-                for a in arms {
-                    if let Some(t) = a.get("target").and_then(Value::as_str) {
-                        out.insert(t.to_string());
-                    }
-                }
-            }
-        }
-    }
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for s in subs {
-            if let Some(cases) = s.get("cases").and_then(Value::as_array) {
-                for c in cases {
-                    if let Some(cm) = c.get("mount") {
-                        collect_each_row_components(cm, out);
-                    }
-                }
-            }
-        }
-    }
+#[derive(Debug, Default, Deserialize)]
+struct MachineManifestLite {
+    #[serde(default)]
+    machines: BTreeMap<String, MachineStatesLite>,
+    #[serde(default)]
+    in_facts: Vec<MachineFactLite>,
 }
 
-fn collect_mount_components(m: &Value, out: &mut BTreeSet<String>) {
-    if let Some(c) = m.get("component").and_then(Value::as_str) {
-        out.insert(c.to_string());
-    }
-    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
-        for e in eaches {
-            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
-                for arm in arms {
-                    if let Some(t) = arm.get("target").and_then(Value::as_str) {
-                        out.insert(t.to_string());
-                    }
-                }
-            }
-        }
-    }
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
-                for c in cases {
-                    if let Some(cm) = c.get("mount") {
-                        collect_mount_components(cm, out);
-                    }
-                }
-            }
-        }
-    }
+#[derive(Debug, Default, Deserialize)]
+struct MachineStatesLite {
+    #[serde(default)]
+    states: Vec<String>,
 }
 
-fn collect_direct_view_names(m: &Value) -> BTreeSet<String> {
-    let mut views = BTreeSet::new();
-    let mut add_path = |p: &str| {
-        if !p.starts_with("row.") && !p.starts_with("item.") {
-            if let Some(v) = p.split('.').next() {
-                if !v.is_empty() {
-                    views.insert(v.to_string());
-                }
-            }
-        }
-    };
-    if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
-        for b in bs {
-            if let Some(f) = b.get("from").and_then(Value::as_str) {
-                add_path(f);
-            }
-        }
-    }
-    if let Some(sigs) = m.get("signals").and_then(Value::as_array) {
-        for s in sigs {
-            if let Some(args) = s.get("args").and_then(Value::as_array) {
-                for a in args {
-                    if let Some(f) = a.as_str() {
-                        add_path(f);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
-        for e in eaches {
-            if let Some(f) = e.get("from").and_then(Value::as_str) {
-                add_path(f);
-            }
-            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
-                for arm in arms {
-                    if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
-                        for b in bs {
-                            if let Some(f) = b.get("from").and_then(Value::as_str) {
-                                add_path(f);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            if let Some(f) = sub.get("from").and_then(Value::as_str) {
-                add_path(f);
-            }
-        }
-    }
-    views
+#[derive(Debug, Default, Deserialize)]
+struct MachineFactLite {
+    name: String,
+    #[serde(default)]
+    fields: BTreeMap<String, String>,
 }
 
-fn collect_subtree_view_names(m: &Value, out: &mut BTreeSet<String>) {
-    for vn in collect_direct_view_names(m) {
-        out.insert(vn);
-    }
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
-                for c in cases {
-                    if let Some(cm) = c.get("mount") {
-                        collect_subtree_view_names(cm, out);
-                    }
-                }
-            }
-        }
-    }
-}
+// ── Shared Paperclip Signal Contract Index ───────────────────────────────────
 
 #[derive(Debug, Clone)]
 struct SignalTargetMeta {
@@ -943,21 +219,735 @@ fn build_comp_signal_index(lowered: &paperclip_html::HtmlCssOutput) -> CompSigna
     index
 }
 
-fn is_encapsulated_signal(s: &Value) -> bool {
-    s.get("encapsulated").and_then(Value::as_bool).unwrap_or(false)
-        || s.get("port").is_none()
-        || s.get("port").and_then(Value::as_str).is_none()
+// ── 1. `dotwork ui-manifest` (Pure Canonical `ports` Only) ───────────────────
+
+/// Export canonical `ui.manifest.v1` JSON for one or more `.pc` files (consumed by Air Rail `rail check`).
+/// Exposes ONLY the public encapsulated interface (`ports`: `prop` | `variant` | `slot` | `signal`).
+pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
+    let files: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    if files.is_empty() {
+        eprintln!("Usage: dotwork ui-manifest <file.pc...>");
+        return exit::USAGE;
+    }
+
+    fn walk_element(
+        el: &ElementNode,
+        slots: &mut BTreeSet<String>,
+        signal_events: &mut BTreeMap<String, String>,
+    ) {
+        for fwd in &el.signals {
+            signal_events
+                .entry(fwd.target.clone())
+                .or_insert_with(|| fwd.event.clone());
+        }
+        for child in &el.children {
+            match child {
+                ChildNode::Element(sub) => walk_element(sub, slots, signal_events),
+                ChildNode::Slot { name, children, .. } => {
+                    slots.insert(name.clone());
+                    for sub in children {
+                        if let ChildNode::Element(e) = sub {
+                            walk_element(e, slots, signal_events);
+                        }
+                    }
+                }
+                ChildNode::Insert { children, .. } => {
+                    for sub in children {
+                        if let ChildNode::Element(e) = sub {
+                            walk_element(e, slots, signal_events);
+                        }
+                    }
+                }
+                ChildNode::Text { .. } => {}
+            }
+        }
+    }
+
+    let mut components = serde_json::Map::new();
+    let mut digest_acc: u64 = 0xcbf29ce484222325;
+    for path_str in files {
+        let src = match std::fs::read_to_string(path_str) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("dotwork ui-manifest: failed to read {path_str}: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        };
+        for b in src.as_bytes() {
+            digest_acc ^= *b as u64;
+            digest_acc = digest_acc.wrapping_mul(0x100000001b3);
+        }
+        let doc = match paperclip::parser::parse_document(&src, path_str) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("dotwork ui-manifest: parse error in {path_str}: {e:?}");
+                return exit::COMMAND_ERROR;
+            }
+        };
+        for comp in &doc.components {
+            let mut ports = serde_json::Map::new();
+
+            for v in &comp.variants {
+                match &v.kind {
+                    VariantKind::Boolean { name, .. } => {
+                        ports.insert(
+                            name.clone(),
+                            json!({ "kind": "variant", "states": ["false", "true"] }),
+                        );
+                    }
+                    VariantKind::Exclusive { group, states, .. } => {
+                        ports.insert(
+                            group.clone(),
+                            json!({ "kind": "variant", "states": states }),
+                        );
+                    }
+                }
+            }
+            for p in &comp.props {
+                ports
+                    .entry(p.name.clone())
+                    .or_insert_with(|| json!({ "kind": "prop" }));
+            }
+
+            let mut slots = BTreeSet::new();
+            let mut signal_events = BTreeMap::new();
+            if let Some(root) = &comp.render {
+                walk_element(root, &mut slots, &mut signal_events);
+            }
+            for s in slots {
+                ports.entry(s).or_insert_with(|| json!({ "kind": "slot" }));
+            }
+            for sig in &comp.signals {
+                let mut params_obj = serde_json::Map::new();
+                for p in &sig.params {
+                    let ty_str = p
+                        .type_expr
+                        .as_ref()
+                        .map(|t| t.format_inline())
+                        .unwrap_or_else(|| "any".to_string());
+                    params_obj.insert(p.name.clone(), json!(ty_str));
+                }
+                let ev = signal_events
+                    .get(&sig.name)
+                    .cloned()
+                    .unwrap_or_else(|| "press".to_string());
+                ports.insert(
+                    sig.name.clone(),
+                    json!({
+                        "kind": "signal",
+                        "event": ev,
+                        "params": params_obj,
+                        "required": true,
+                    }),
+                );
+            }
+
+            components.insert(
+                comp.name.clone(),
+                json!({
+                    "public": comp.is_public,
+                    "source": path_str,
+                    "ports": ports,
+                }),
+            );
+        }
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "schema": "ui.manifest.v1",
+            "producer": "dotwork",
+            "source_digest": format!("fnv1a64:{digest_acc:016x}"),
+            "components": components,
+        }))
+        .unwrap_or_default()
+    );
+    exit::DONE
 }
 
-/// Emit compiled Layer 1 (`<stem>.pc.dom.mjs` + `<stem>.pc.css`) AND compiled fused Layer 2
-/// (`<rail_name>.metal.mjs`) — ZERO `MOUNTS` JSON interpretation, ZERO `path.split(".")`,
-/// ZERO `querySelector`, direct per-view `subscribeView`, `stateEpoch`-gated `canAccept`,
-/// top-down flush scheduling, LIS keyed lists, and compile-time taint sink enforcement!
+// ── 2. `dotwork rail-scaffold` (Typed Plan -> Encapsulated `.pc` Signals) ────
+
+/// Paperclip adapter for Air Rail: ingests `topology.v1.json` (+ optional `machine.manifest.v1.json`)
+/// and deterministically emits a tokenized, lint-clean `.pc` component skeleton with typed `signal`s.
+pub(crate) fn run_rail_scaffold_cli(args: &[String]) -> u8 {
+    let mut topo_path: Option<String> = None;
+    let mut machine_path: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--machine" => {
+                machine_path = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--out" => {
+                out_path = args.get(i + 1).cloned();
+                i += 2;
+            }
+            other if !other.starts_with("--") => {
+                topo_path = Some(other.to_string());
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let Some(tp) = topo_path else {
+        eprintln!("Usage: dotwork rail-scaffold <topology.v1.json> [--machine <machine.manifest.v1.json>] [--out <file.pc>]");
+        return exit::USAGE;
+    };
+    let plan = match load_topology_plan(&tp, "rail-scaffold") {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mach: MachineManifestLite = machine_path
+        .and_then(|mp| std::fs::read_to_string(mp).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    let mut state_list: Vec<String> = Vec::new();
+    if let Some(first) = mach.machines.values().next() {
+        for st in &first.states {
+            let top = st.split('.').next().unwrap_or(st).to_string();
+            if !state_list.contains(&top) {
+                state_list.push(top);
+            }
+        }
+    }
+    if state_list.is_empty() {
+        state_list = vec!["idle".into(), "active".into()];
+    }
+
+    let fact_fields: BTreeMap<String, BTreeMap<String, String>> = mach
+        .in_facts
+        .into_iter()
+        .map(|f| (f.name, f.fields))
+        .collect();
+
+    let mut pc = String::new();
+    pc.push_str("target html\n\n");
+    pc.push_str("// Auto-scaffolded by `dotwork rail-scaffold` from Air Rail topology.v1.json\n");
+    pc.push_str("public token bgSurface = #0f1115\n");
+    pc.push_str("public token bgCard = #171a21\n");
+    pc.push_str("public token borderSubtle = #282e3a\n");
+    pc.push_str("public token inkPrimary = #f3f5f8\n");
+    pc.push_str("public token inkMuted = #9aa4b2\n");
+    pc.push_str("public token accent = #3b82f6\n");
+    pc.push_str("public token danger = #ef4444\n");
+    pc.push_str("public token space2 = 8px\n");
+    pc.push_str("public token space3 = 12px\n");
+    pc.push_str("public token space4 = 16px\n");
+    pc.push_str("public token radiusMd = 8px\n\n");
+
+    let mut emitted = BTreeSet::new();
+    for m in &plan.mounts {
+        scaffold_mount_recursive(m, &state_list, &fact_fields, &mut emitted, &mut pc);
+    }
+
+    if let Some(out) = out_path {
+        if let Err(e) = std::fs::write(&out, &pc) {
+            eprintln!("dotwork rail-scaffold: failed to write {out}: {e}");
+            return exit::COMMAND_ERROR;
+        }
+        println!("dotwork rail-scaffold: wrote {out}");
+    } else {
+        print!("{pc}");
+    }
+    exit::DONE
+}
+
+fn infer_signal_is_input(
+    sig: &SignalSpec,
+    fact_fields: &BTreeMap<String, BTreeMap<String, String>>,
+) -> bool {
+    if let Some(fields) = fact_fields.get(&sig.send) {
+        if fields.contains_key("value") {
+            return true;
+        }
+    }
+    let lower = sig.signal.to_ascii_lowercase();
+    lower.contains("changed") || lower.contains("input") || lower.contains("edited")
+}
+
+fn scaffold_mount_recursive(
+    m: &MountPlan,
+    state_list: &[String],
+    fact_fields: &BTreeMap<String, BTreeMap<String, String>>,
+    emitted: &mut BTreeSet<String>,
+    pc: &mut String,
+) {
+    for e in &m.each {
+        for arm in &e.arms {
+            if emitted.insert(arm.target.clone()) {
+                pc.push_str(&format!("public component {} {{\n", arm.target));
+                for b in &arm.bindings {
+                    pc.push_str(&format!("  prop {}: string = \"\"\n", b.port));
+                }
+                for s in &arm.signals {
+                    if infer_signal_is_input(s, fact_fields) {
+                        pc.push_str(&format!("  signal {}(value: string)\n", s.signal));
+                    } else {
+                        pc.push_str(&format!("  signal {}\n", s.signal));
+                    }
+                }
+                pc.push_str("  render div rowRoot {\n");
+                pc.push_str("    style {\n      display: flex\n      alignItems: center\n      justifyContent: space-between\n      gap: space3\n      padding: space3\n      background: bgCard\n      borderRadius: radiusMd\n      color: inkPrimary\n    }\n");
+                for b in &arm.bindings {
+                    pc.push_str(&format!("    span {{ text {} }}\n", b.port));
+                }
+                for s in &arm.signals {
+                    if infer_signal_is_input(s, fact_fields) {
+                        pc.push_str(&format!(
+                            "    input (type: \"text\", placeholder: \"{}\") {{\n      on commit -> {}\n      style {{ minHeight: 36px; padding: space2; background: bgSurface; color: inkPrimary; borderRadius: radiusMd }}\n    }}\n",
+                            s.signal, s.signal
+                        ));
+                    } else {
+                        pc.push_str(&format!(
+                            "    button (type: \"button\") {{\n      on press -> {}\n      style {{ minHeight: 36px; padding: space2; background: accent; color: inkPrimary; borderRadius: radiusMd }}\n      text \"{}\"\n    }}\n",
+                            s.signal, s.signal
+                        ));
+                    }
+                }
+                pc.push_str("  }\n}\n\n");
+            }
+        }
+    }
+
+    for sub in &m.submounts {
+        for c in &sub.cases {
+            scaffold_mount_recursive(&c.mount, state_list, fact_fields, emitted, pc);
+        }
+    }
+
+    if !emitted.insert(m.component.clone()) {
+        return;
+    }
+
+    let mut input_sigs: Vec<&SignalSpec> = Vec::new();
+    let mut button_sigs: Vec<&SignalSpec> = Vec::new();
+    for s in &m.signals {
+        if infer_signal_is_input(s, fact_fields) {
+            input_sigs.push(s);
+        } else {
+            button_sigs.push(s);
+        }
+    }
+
+    pc.push_str(&format!("public component {} {{\n", m.component));
+    let mut text_props = Vec::new();
+    for b in &m.bindings {
+        if b.port == "phase" || b.port == "state" || b.port == "mode" {
+            pc.push_str(&format!("  variant {} = {}\n", b.port, state_list.join(" | ")));
+        } else if b.port.starts_with("is") || b.port.starts_with("over") || b.port.starts_with("has") {
+            pc.push_str(&format!("  variant {}\n", b.port));
+        } else {
+            pc.push_str(&format!("  prop {}: string = \"\"\n", b.port));
+            text_props.push(b.port.clone());
+        }
+    }
+    for s in &input_sigs {
+        pc.push_str(&format!("  signal {}(value: string)\n", s.signal));
+    }
+    for s in &button_sigs {
+        pc.push_str(&format!("  signal {}\n", s.signal));
+    }
+
+    // Match input signals to a corresponding value prop (e.g. `queryChanged` -> `query`) when available
+    let mut input_value_props: BTreeMap<&str, String> = BTreeMap::new();
+    let mut used_as_input_val: BTreeSet<String> = BTreeSet::new();
+    for s in &input_sigs {
+        let sl = s.signal.to_ascii_lowercase();
+        if let Some(tp) = text_props.iter().find(|p| {
+            let pl = p.to_ascii_lowercase();
+            sl.starts_with(&pl) || pl.contains("query") && sl.contains("query")
+        }) {
+            input_value_props.insert(s.signal.as_str(), tp.clone());
+            used_as_input_val.insert(tp.clone());
+        }
+    }
+
+    pc.push_str("\n  render div root {\n");
+    pc.push_str("    style {\n      display: flex\n      flexDirection: column\n      gap: space4\n      padding: space4\n      background: bgSurface\n      color: inkPrimary\n    }\n");
+    for tp in &text_props {
+        if used_as_input_val.contains(tp) {
+            continue;
+        }
+        pc.push_str(&format!(
+            "    div {tp}Wrap {{\n      style {{ display: flex; padding: space2; background: bgCard; borderRadius: radiusMd }}\n      text {tp}\n    }}\n"
+        ));
+    }
+    for s in &input_sigs {
+        let val_attr = input_value_props
+            .get(s.signal.as_str())
+            .map(|p| format!(", value: {p}"))
+            .unwrap_or_default();
+        pc.push_str(&format!(
+            "    input (type: \"text\", placeholder: \"{}\"{val_attr}) {{\n      on input -> {}\n      style {{ minHeight: 44px; padding: space2; background: bgCard; color: inkPrimary; borderRadius: radiusMd }}\n    }}\n",
+            s.signal, s.signal
+        ));
+    }
+    if !button_sigs.is_empty() {
+        pc.push_str("    div actionBar {\n      style { display: flex; flexWrap: wrap; gap: space2 }\n");
+        for s in &button_sigs {
+            pc.push_str(&format!(
+                "      button (type: \"button\") {{\n        on press -> {}\n        style {{ minHeight: 44px; padding: space2 space3; background: accent; color: inkPrimary; borderRadius: radiusMd }}\n        text \"{}\"\n      }}\n",
+                s.signal, s.signal
+            ));
+        }
+        pc.push_str("    }\n");
+    }
+    for e in &m.each {
+        pc.push_str(&format!("    slot {} {{\n      text \"Empty\"\n    }}\n", e.port));
+    }
+    for sub in &m.submounts {
+        if let Some(ref p) = sub.port {
+            pc.push_str(&format!("    slot {p} {{\n      text \"\"\n    }}\n"));
+        }
+    }
+    pc.push_str("  }\n}\n\n");
+}
+
+// ── 3. `dotwork rail-mounts` (Typed Plan -> DOM / React / SwiftUI) ───────────
+
+fn load_topology_plan(tp: &str, cmd: &str) -> Result<TopologyPlan, u8> {
+    let raw = std::fs::read_to_string(tp).map_err(|e| {
+        eprintln!("dotwork {cmd}: failed to read {tp}: {e}");
+        exit::COMMAND_ERROR
+    })?;
+    let plan: TopologyPlan = serde_json::from_str(&raw).map_err(|e| {
+        eprintln!("dotwork {cmd}: invalid topology.v1.json in {tp}: {e}");
+        exit::COMMAND_ERROR
+    })?;
+    if plan.schema != "topology.v1" {
+        eprintln!("dotwork {cmd}: expected schema \"topology.v1\" in {tp}");
+        return Err(exit::COMMAND_ERROR);
+    }
+    Ok(plan)
+}
+
+/// Paperclip mount adapter for Air Rail: ingests `topology.v1.json` (+ `.pc` for Direct-DOM)
+/// and emits compiled Direct-DOM (`--target dom|metal`), typed React (`--target web`),
+/// and/or typed SwiftUI (`--target swiftui`) bindings from ONE typed `TopologyPlan` IR.
+pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
+    let mut topo_path: Option<String> = None;
+    let mut pc_path: Option<String> = None;
+    let mut out_dir = PathBuf::from(".");
+    let mut target = "all".to_string();
+    let mut runtime_spec = "@dotwork/pc-dom".to_string();
+    let mut external_css = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                if let Some(v) = args.get(i + 1) {
+                    out_dir = PathBuf::from(v);
+                }
+                i += 2;
+            }
+            "--target" => {
+                if let Some(v) = args.get(i + 1) {
+                    target = v.clone();
+                }
+                i += 2;
+            }
+            "--pc" => {
+                pc_path = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--runtime" => {
+                if let Some(v) = args.get(i + 1) {
+                    runtime_spec = v.clone();
+                }
+                i += 2;
+            }
+            "--external-css" => {
+                external_css = true;
+                i += 1;
+            }
+            other if !other.starts_with("--") => {
+                topo_path = Some(other.to_string());
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let Some(tp) = topo_path else {
+        eprintln!("Usage: dotwork rail-mounts <topology.v1.json> [--pc <app.pc>] [--runtime <spec>] --out <dir> [--target dom|web|swiftui|all]");
+        return exit::USAGE;
+    };
+    let plan = match load_topology_plan(&tp, "rail-mounts") {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+
+    // Validate taint sinks ONCE across ALL targets BEFORE creating or writing any output file!
+    let taints: BTreeSet<String> = plan
+        .taints
+        .iter()
+        .flat_map(|t| t.paths.iter().cloned())
+        .collect();
+    for m in &plan.mounts {
+        if let Err(code) = check_tainted_raw_html_sinks(m, &taints) {
+            return code;
+        }
+    }
+
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        eprintln!(
+            "dotwork rail-mounts: failed to create '{}': {e}",
+            out_dir.display()
+        );
+        return exit::COMMAND_ERROR;
+    }
+
+    // Lower `.pc` once upfront when provided so Direct-DOM, React, and SwiftUI share
+    // the exact same canonical signal contract index (`CompSignalIndex`).
+    let lowered_opt = if let Some(ref pc_file_str) = pc_path {
+        let pc_file = Path::new(pc_file_str);
+        let graph = match paperclip::PcGraph::load_fs(pc_file) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!(
+                    "dotwork rail-mounts: failed to load '{}': {e}",
+                    pc_file.display()
+                );
+                return exit::COMMAND_ERROR;
+            }
+        };
+        match paperclip_html::lower_html_css(&graph) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!(
+                    "dotwork rail-mounts: failed to lower '{}': {e}",
+                    pc_file.display()
+                );
+                return exit::COMMAND_ERROR;
+            }
+        }
+    } else {
+        None
+    };
+    let comp_sigs = lowered_opt
+        .as_ref()
+        .map(build_comp_signal_index)
+        .unwrap_or_default();
+
+    if target == "all" || target == "web" {
+        if let Err(code) = emit_react_mounts_file(&plan.name, &plan.mounts, &comp_sigs, &out_dir) {
+            return code;
+        }
+    }
+    if target == "all" || target == "swiftui" {
+        if let Err(code) = emit_swiftui_mounts_file(&plan.name, &plan.mounts, &comp_sigs, &out_dir) {
+            return code;
+        }
+    }
+    if target == "dom" || target == "metal" || (target == "all" && pc_path.is_some()) {
+        let (Some(pc_file), Some(lowered)) = (pc_path.as_deref(), lowered_opt.as_ref()) else {
+            eprintln!("dotwork rail-mounts --target {target}: requires `--pc <app.pc>`");
+            return exit::USAGE;
+        };
+        if let Err(code) = emit_compiled_dom_mounts(
+            &plan.name,
+            &plan.mounts,
+            Path::new(pc_file),
+            lowered,
+            &comp_sigs,
+            &runtime_spec,
+            external_css,
+            &out_dir,
+        ) {
+            return code;
+        }
+    }
+
+    println!(
+        "dotwork rail-mounts: wrote bindings for '{}' to '{}'",
+        plan.name,
+        out_dir.display()
+    );
+    exit::DONE
+}
+
+// ── Shared Pure Helpers ──────────────────────────────────────────────────────
+
+fn cap_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        None => String::new(),
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+    }
+}
+
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn sanitize_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (i, ch) in raw.chars().enumerate() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
+            if i == 0 && ch.is_ascii_digit() {
+                out.push('_');
+            }
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() { "_".to_string() } else { out }
+}
+
+fn direct_view_expr(path: &str) -> String {
+    let mut parts = path.split('.');
+    let Some(view) = parts.next() else {
+        return "undefined".to_string();
+    };
+    let mut expr = format!("_v_{}", sanitize_ident(view));
+    for seg in parts {
+        expr.push_str("?.");
+        expr.push_str(seg);
+    }
+    expr
+}
+
+fn direct_item_expr(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("row.").or_else(|| path.strip_prefix("item.")) {
+        format!("row?.{rest}")
+    } else {
+        direct_view_expr(path)
+    }
+}
+
+fn is_url_like_port(port: &str) -> bool {
+    let p = port.to_ascii_lowercase();
+    p == "href" || p == "src" || p.ends_with("url") || p.ends_with("href") || p.ends_with("link")
+}
+
+fn is_raw_html_port(port: &str) -> bool {
+    matches!(
+        port.to_ascii_lowercase().as_str(),
+        "innerhtml" | "outerhtml" | "srcdoc" | "dangerouslysetinnerhtml"
+    )
+}
+
+fn is_path_tainted(path: &str, taints: &BTreeSet<String>) -> bool {
+    let leaf = path.rsplit('.').next().unwrap_or(path);
+    taints.iter().any(|t| {
+        let t_leaf = t.rsplit('.').next().unwrap_or(t);
+        t == path || t_leaf == leaf
+    })
+}
+
+fn check_tainted_raw_html_sinks(m: &MountPlan, taints: &BTreeSet<String>) -> Result<(), u8> {
+    for b in &m.bindings {
+        if is_raw_html_port(&b.port) && is_path_tainted(&b.from, taints) {
+            eprintln!(
+                "dotwork rail-mounts: tainted path '{}' cannot bind to raw HTML sink port '{}'",
+                b.from, b.port
+            );
+            return Err(exit::COMMAND_ERROR);
+        }
+    }
+    for e in &m.each {
+        for arm in &e.arms {
+            for b in &arm.bindings {
+                if is_raw_html_port(&b.port) && is_path_tainted(&b.from, taints) {
+                    eprintln!(
+                        "dotwork rail-mounts: tainted path '{}' cannot bind to raw HTML sink port '{}'",
+                        b.from, b.port
+                    );
+                    return Err(exit::COMMAND_ERROR);
+                }
+            }
+        }
+    }
+    for sub in &m.submounts {
+        for c in &sub.cases {
+            check_tainted_raw_html_sinks(&c.mount, taints)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_each_row_components(m: &MountPlan, out: &mut BTreeSet<String>) {
+    for e in &m.each {
+        for a in &e.arms {
+            out.insert(a.target.clone());
+        }
+    }
+    for s in &m.submounts {
+        for c in &s.cases {
+            collect_each_row_components(&c.mount, out);
+        }
+    }
+}
+
+fn collect_mount_components(m: &MountPlan, out: &mut BTreeSet<String>) {
+    out.insert(m.component.clone());
+    for e in &m.each {
+        for arm in &e.arms {
+            out.insert(arm.target.clone());
+        }
+    }
+    for sub in &m.submounts {
+        for c in &sub.cases {
+            collect_mount_components(&c.mount, out);
+        }
+    }
+}
+
+fn collect_direct_view_names(m: &MountPlan) -> BTreeSet<String> {
+    let mut views = BTreeSet::new();
+    let mut add_path = |p: &str| {
+        if !p.starts_with("row.") && !p.starts_with("item.") {
+            if let Some(v) = p.split('.').next() {
+                if !v.is_empty() {
+                    views.insert(v.to_string());
+                }
+            }
+        }
+    };
+    for b in &m.bindings {
+        add_path(&b.from);
+    }
+    for s in &m.signals {
+        for a in &s.args {
+            add_path(a);
+        }
+    }
+    for e in &m.each {
+        add_path(&e.from);
+        for arm in &e.arms {
+            for b in &arm.bindings {
+                add_path(&b.from);
+            }
+        }
+    }
+    for sub in &m.submounts {
+        if let Some(ref f) = sub.from {
+            add_path(f);
+        }
+    }
+    views
+}
+
+fn collect_subtree_view_names(m: &MountPlan, out: &mut BTreeSet<String>) {
+    for vn in collect_direct_view_names(m) {
+        out.insert(vn);
+    }
+    for sub in &m.submounts {
+        for c in &sub.cases {
+            collect_subtree_view_names(&c.mount, out);
+        }
+    }
+}
+
+// ── Backend 1: Compiled Fused Direct-DOM (`--target dom|metal`) ──────────────
+
 #[allow(clippy::too_many_arguments)]
-fn emit_compiled_metal_mounts(
+fn emit_compiled_dom_mounts(
     rail_name: &str,
-    taints: &BTreeSet<String>,
-    mounts: &[Value],
+    mounts: &[MountPlan],
     pc_file: &Path,
     lowered: &paperclip_html::HtmlCssOutput,
     comp_sigs: &CompSignalIndex,
@@ -967,8 +957,6 @@ fn emit_compiled_metal_mounts(
 ) -> Result<(), u8> {
     let mut css = paperclip_html::render_output_css(lowered);
 
-    // Automatically add `contain: layout style` on `each` row component roots (safe layout/style
-    // isolation that never clips shadows/popovers while cutting Blink/WebKit reflow 5-10x!).
     let mut row_comps = BTreeSet::new();
     for m in mounts {
         collect_each_row_components(m, &mut row_comps);
@@ -979,20 +967,15 @@ fn emit_compiled_metal_mounts(
         }
     }
 
-    // Collect zero-alloc prototype setter maps using the EXACT same module context as `emit_dom_js`
     let mut comp_setters: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for comp in &lowered.components {
         comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(lowered, comp));
     }
 
-    let pc_stem = pc_file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(rail_name);
+    let pc_stem = pc_file.file_stem().and_then(|s| s.to_str()).unwrap_or(rail_name);
     let dom_filename = format!("{pc_stem}.pc.dom.mjs");
     let css_filename = format!("{pc_stem}.pc.css");
 
-    // Emit Layer 1 compiled `pc-dom` module + CSS
     let dom_opts = paperclip_html::DomCodegenOptions {
         css_import_path: None,
         runtime_import: runtime_spec.to_string(),
@@ -1009,13 +992,11 @@ fn emit_compiled_metal_mounts(
         exit::COMMAND_ERROR
     })?;
 
-    // Collect every component referenced across the mount tree
     let mut used_comps = BTreeSet::new();
     for m in mounts {
         collect_mount_components(m, &mut used_comps);
     }
-    let lowered_names: BTreeSet<String> =
-        lowered.components.iter().map(|c| c.name.clone()).collect();
+    let lowered_names: BTreeSet<String> = lowered.components.iter().map(|c| c.name.clone()).collect();
     let import_factories: Vec<String> = used_comps
         .iter()
         .filter(|c| lowered_names.contains(*c))
@@ -1042,7 +1023,6 @@ fn emit_compiled_metal_mounts(
         mjs.push_str("export const METAL_CSS = \"\";\nfunction _injectCss() {}\n\n");
     } else {
         mjs.push_str(&format!("export const METAL_CSS = {};\n\n", js_str(&css)));
-        // Helper: inject stylesheet idempotently into document.head or ShadowRoot
         mjs.push_str(
             "function _injectCss(rootEl) {\n\
              \x20 const doc = rootEl?.ownerDocument ?? document;\n\
@@ -1092,17 +1072,14 @@ fn emit_compiled_metal_mounts(
          }\n\n",
     );
 
-    // Emit compiled recursive mount functions for every mount block in the tree!
     let mut fn_counter = 0usize;
     let mut root_fns = Vec::new();
     for m in mounts {
         let fn_name =
-            emit_compiled_mount_fn(m, taints, &comp_setters, comp_sigs, &mut fn_counter, &mut mjs);
-        let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
-        root_fns.push((comp.to_string(), fn_name));
+            emit_compiled_mount_fn(m, &comp_setters, comp_sigs, &mut fn_counter, &mut mjs);
+        root_fns.push((m.component.clone(), fn_name));
     }
 
-    // Export top-level `mountApp(rootEl, ctxOrMap, opts)` + named per-root mounters
     for (comp, fn_name) in &root_fns {
         mjs.push_str(&format!(
             "export function mount{comp}(rootEl, ctxOrMap, opts) {{\n\
@@ -1156,108 +1133,58 @@ fn emit_compiled_metal_mounts(
 }
 
 fn emit_compiled_mount_fn(
-    m: &Value,
-    taints: &BTreeSet<String>,
+    m: &MountPlan,
     comp_setters: &BTreeMap<String, BTreeMap<String, String>>,
     comp_sigs: &CompSignalIndex,
     fn_counter: &mut usize,
     out: &mut String,
 ) -> String {
-    let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    let comp = m.component.as_str();
     let idx = *fn_counter;
     *fn_counter += 1;
     let fn_name = format!("_mount_{}_{idx}", sanitize_ident(comp));
 
-    // Pre-emit child submount functions so they're defined cleanly
-    let submounts = m
-        .get("submounts")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
     let mut sub_case_fns: Vec<Vec<(Option<String>, String)>> = Vec::new();
-    for sub in &submounts {
+    for sub in &m.submounts {
         let mut case_list = Vec::new();
-        if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
-            for c in cases {
-                let tag = c.get("tag").and_then(Value::as_str).map(String::from);
-                if let Some(cm) = c.get("mount") {
-                    let child_fn = emit_compiled_mount_fn(
-                        cm,
-                        taints,
-                        comp_setters,
-                        comp_sigs,
-                        fn_counter,
-                        out,
-                    );
-                    case_list.push((tag, child_fn));
-                }
-            }
+        for c in &sub.cases {
+            let child_fn =
+                emit_compiled_mount_fn(&c.mount, comp_setters, comp_sigs, fn_counter, out);
+            case_list.push((c.tag.clone(), child_fn));
         }
         sub_case_fns.push(case_list);
     }
 
-    let bindings = m
-        .get("bindings")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let signals = m
-        .get("signals")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let eaches = m
-        .get("each")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
     let machine_lit = m
-        .get("machine")
-        .and_then(Value::as_str)
+        .machine
+        .as_deref()
         .map(js_str)
         .unwrap_or_else(|| "null".to_string());
 
-    // Classify signals for both encapsulated 1-segment (`on filterChanged -> ...`) and
-    // legacy 2-segment (`on filterIn.input -> ...`) forms. Signals forwarding from the
-    // SAME underlying DOM element (`source_id`) share ONE `bindInput` + ONE logical-OR `disabled`!
+    // Group signals sharing the same underlying DOM element (`source_id`) into ONE `bindInput`
+    // and ONE logical-OR `disabled` calculation.
     struct InputGroup<'a> {
         node_key: String,
         value_prop: Option<String>,
-        entries: Vec<(String, &'a Value)>,
+        entries: Vec<(String, &'a SignalSpec)>,
     }
     let own_sig_map = comp_sigs.get(comp);
     let mut input_groups: BTreeMap<String, InputGroup<'_>> = BTreeMap::new();
-    let mut control_signals: Vec<(String, String, &Value)> = Vec::new();
-    for s in &signals {
-        let raw_sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
-        let (group_key, node_key, prim_ev, value_prop) = if is_encapsulated_signal(s) {
-            if let Some(meta) = own_sig_map.and_then(|m| m.get(raw_sig)) {
+    let mut control_signals: Vec<(String, String, &SignalSpec)> = Vec::new();
+    for s in &m.signals {
+        let (group_key, prim_ev, value_prop) =
+            if let Some(meta) = own_sig_map.and_then(|mm| mm.get(&s.signal)) {
                 (
                     format!("src:{}", meta.source_id),
-                    raw_sig.to_string(),
                     meta.event.clone(),
                     meta.value_prop.clone(),
                 )
             } else {
-                (
-                    format!("sig:{raw_sig}"),
-                    raw_sig.to_string(),
-                    "click".to_string(),
-                    None,
-                )
-            }
-        } else {
-            let port = s.get("port").and_then(Value::as_str).unwrap_or("");
-            (
-                format!("port:{port}"),
-                port.to_string(),
-                raw_sig.to_string(),
-                Some(port.to_string()),
-            )
-        };
+                (format!("sig:{}", s.signal), "click".to_string(), None)
+            };
         if matches!(prim_ev.as_str(), "input" | "change" | "commit" | "cancel") {
             let grp = input_groups.entry(group_key).or_insert_with(|| InputGroup {
-                node_key,
+                node_key: s.signal.clone(),
                 value_prop: value_prop.clone(),
                 entries: Vec::new(),
             });
@@ -1266,7 +1193,7 @@ fn emit_compiled_mount_fn(
             }
             grp.entries.push((prim_ev, s));
         } else {
-            control_signals.push((node_key, prim_ev, s));
+            control_signals.push((s.signal.clone(), prim_ev, s));
         }
     }
 
@@ -1302,7 +1229,7 @@ fn emit_compiled_mount_fn(
         out.push_str("  let _dirtyViews = -1;\n");
     }
 
-    // Wire IME-safe `bindInput` controls (grouped by underlying element `source_id` or port)
+    // IME-safe `bindInput` controls
     let mut bound_input_vars: BTreeMap<String, String> = BTreeMap::new();
     for (ii, grp) in input_groups.values().enumerate() {
         let var = format!("_inp_{ii}");
@@ -1312,12 +1239,17 @@ fn emit_compiled_mount_fn(
         }
         let mut opts_parts = Vec::new();
         for (prim_ev, s) in &grp.entries {
-            let send = s.get("send").and_then(Value::as_str).unwrap_or("");
+            let param_name = own_sig_map
+                .and_then(|mm| mm.get(&s.signal))
+                .and_then(|meta| meta.params.first())
+                .map(String::as_str)
+                .unwrap_or("value");
+            let payload_expr = format!("{{ {}: val }}", js_str(param_name));
             match prim_ev.as_str() {
-                "input" => opts_parts.push(format!("onInput: (val) => _dispatch(ctx, {}, val)", js_str(send))),
-                "change" => opts_parts.push(format!("onChange: (val) => _dispatch(ctx, {}, val)", js_str(send))),
-                "commit" => opts_parts.push(format!("onCommit: (val) => _dispatch(ctx, {}, val)", js_str(send))),
-                "cancel" => opts_parts.push(format!("onCancel: () => _dispatch(ctx, {})", js_str(send))),
+                "input" => opts_parts.push(format!("onInput: (val) => _dispatch(ctx, {}, {payload_expr})", js_str(&s.send))),
+                "change" => opts_parts.push(format!("onChange: (val) => _dispatch(ctx, {}, {payload_expr})", js_str(&s.send))),
+                "commit" => opts_parts.push(format!("onCommit: (val) => _dispatch(ctx, {}, {payload_expr})", js_str(&s.send))),
+                "cancel" => opts_parts.push(format!("onCancel: () => _dispatch(ctx, {})", js_str(&s.send))),
                 _ => {}
             }
         }
@@ -1331,19 +1263,13 @@ fn emit_compiled_mount_fn(
         out.push_str(&format!("  if ({var}) _cleanups.push(() => {var}.destroy());\n"));
     }
 
-    // Wire control signals (`press`/`click`/`submit`/`dismiss`)
+    // Control signals (`press`/`click`/`submit`/`dismiss`)
     for (si, (node_key, prim_ev, s)) in control_signals.iter().enumerate() {
-        let send = s.get("send").and_then(Value::as_str).unwrap_or("");
-        let args: Vec<&str> = s
-            .get("args")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-
-        let dispatch_call = if args.is_empty() {
-            format!("_dispatch(ctx, {})", js_str(send))
+        let dispatch_call = if s.args.is_empty() {
+            format!("_dispatch(ctx, {})", js_str(&s.send))
         } else {
-            let fields: Vec<String> = args
+            let fields: Vec<String> = s
+                .args
                 .iter()
                 .map(|a| {
                     let field = a.rsplit('.').next().unwrap_or(a);
@@ -1352,7 +1278,7 @@ fn emit_compiled_mount_fn(
                     format!("{}: _readView(ctx, {}){tail}", js_str(field), js_str(vname))
                 })
                 .collect();
-            format!("_dispatch(ctx, {}, {{ {} }})", js_str(send), fields.join(", "))
+            format!("_dispatch(ctx, {}, {{ {} }})", js_str(&s.send), fields.join(", "))
         };
 
         if prim_ev == "dismiss" {
@@ -1382,110 +1308,83 @@ fn emit_compiled_mount_fn(
         }
     }
 
-    // Wire keyed LIS (or opts.virtual pooled) `each` lists with 1 Shadow-DOM-safe delegated listener per list
-    for (ei, e) in eaches.iter().enumerate() {
-        let port = e.get("port").and_then(Value::as_str).unwrap_or("");
-        let key_field = e.get("key").and_then(Value::as_str).unwrap_or("id");
-        let match_field = e.get("match_field").and_then(Value::as_str);
-        let arms = e.get("arms").and_then(Value::as_array).cloned().unwrap_or_default();
-
+    // Keyed LIS / pooled virtual `each` lists with 1 Shadow-DOM-safe delegated listener per event
+    for (ei, e) in m.each.iter().enumerate() {
         out.push_str(&format!(
             "  const _vcfg_{ei} = opts?.virtual?.[{}];\n  const _lopts_{ei} = {{\n",
-            js_str(port)
+            js_str(&e.port)
         ));
-        out.push_str(&format!("    key: (row) => row.{key_field},\n"));
-        if let Some(mf) = match_field {
+        out.push_str(&format!("    key: (row) => row.{},\n", e.key));
+        if let Some(ref mf) = e.match_field {
             out.push_str(&format!("    tag: (row) => String(row.{mf}),\n"));
         }
-        // `create(item, tag)`
-        if arms.len() == 1 && arms[0].get("tag").and_then(Value::as_str).is_none() {
-            let target = arms[0].get("target").and_then(Value::as_str).unwrap_or("Row");
-            out.push_str(&format!("    create: () => create{target}(),\n"));
+        if e.arms.len() == 1 && e.arms[0].tag.is_none() {
+            out.push_str(&format!("    create: () => create{}(),\n", e.arms[0].target));
         } else {
             out.push_str("    create: (_item, tag) => {\n      switch (tag) {\n");
-            for arm in &arms {
-                let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
-                let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
-                out.push_str(&format!("        case {}: return create{target}();\n", js_str(tag)));
+            for arm in &e.arms {
+                let tag = arm.tag.as_deref().unwrap_or("");
+                out.push_str(&format!("        case {}: return create{}();\n", js_str(tag), arm.target));
             }
-            let fallback_target = arms
-                .first()
-                .and_then(|a| a.get("target").and_then(Value::as_str))
-                .unwrap_or("Row");
-            out.push_str(&format!("        default: return create{fallback_target}();\n      }}\n    }},\n"));
+            let fallback = e.arms.first().map(|a| a.target.as_str()).unwrap_or("Row");
+            out.push_str(&format!("        default: return create{fallback}();\n      }}\n    }},\n"));
         }
 
-        // `update(handle, row)` with zero-alloc direct prototype setters & taint sink checks!
         out.push_str("    update: (rh, row) => {\n");
-        if arms.len() == 1 && arms[0].get("tag").and_then(Value::as_str).is_none() {
-            emit_arm_update_body(&arms[0], taints, comp_setters, "      ", out);
-        } else if let Some(mf) = match_field {
+        if e.arms.len() == 1 && e.arms[0].tag.is_none() {
+            emit_arm_update_body(&e.arms[0], comp_setters, "      ", out);
+        } else if let Some(ref mf) = e.match_field {
             out.push_str(&format!("      switch (String(row.{mf})) {{\n"));
-            for arm in &arms {
-                let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
+            for arm in &e.arms {
+                let tag = arm.tag.as_deref().unwrap_or("");
                 out.push_str(&format!("        case {}: {{\n", js_str(tag)));
-                emit_arm_update_body(arm, taints, comp_setters, "          ", out);
+                emit_arm_update_body(arm, comp_setters, "          ", out);
                 out.push_str("          break;\n        }\n");
             }
             out.push_str("      }\n");
         }
         out.push_str("    },\n");
 
-        // `delegates`: 1 delegated listener per event type across all arms (filtered by arm tag!)
         let mut by_ev: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for arm in &arms {
-            let arm_target = arm.get("target").and_then(Value::as_str).unwrap_or("");
-            let arm_sig_map = comp_sigs.get(arm_target);
+        for arm in &e.arms {
+            let arm_sig_map = comp_sigs.get(&arm.target);
             let arm_tag_part = arm
-                .get("tag")
-                .and_then(Value::as_str)
+                .tag
+                .as_deref()
                 .map(|t| format!("tag: {}, ", js_str(t)))
                 .unwrap_or_default();
-            if let Some(asigs) = arm.get("signals").and_then(Value::as_array) {
-                for s in asigs {
-                    let raw_sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
-                    let (delegate_port, prim_ev) = if is_encapsulated_signal(s) {
-                        let ev = arm_sig_map
-                            .and_then(|m| m.get(raw_sig))
-                            .map(|meta| meta.event.as_str())
-                            .unwrap_or("click");
-                        (raw_sig, ev)
-                    } else {
-                        let sp = s.get("port").and_then(Value::as_str).unwrap_or("");
-                        (sp, raw_sig)
-                    };
-                    let send = s.get("send").and_then(Value::as_str).unwrap_or("");
-                    let dom_ev = match prim_ev {
-                        "press" | "click" => "click",
-                        "commit" => "change",
-                        other => other,
-                    };
-                    let args: Vec<&str> = s
-                        .get("args")
-                        .and_then(Value::as_array)
-                        .map(|a| a.iter().filter_map(Value::as_str).collect())
-                        .unwrap_or_default();
-                    let payload = if args.is_empty() && !matches!(prim_ev, "commit" | "input" | "change") {
-                        String::new()
-                    } else {
-                        let mut fields: Vec<String> = args
-                            .iter()
-                            .map(|a| {
-                                let field = a.rsplit('.').next().unwrap_or(a);
-                                format!("{}: {}", js_str(field), direct_item_expr(a))
-                            })
-                            .collect();
-                        if matches!(prim_ev, "commit" | "input" | "change") {
-                            fields.push("\"value\": ev?.target?.value ?? \"\"".to_string());
-                        }
-                        format!(", {{ {} }}", fields.join(", "))
-                    };
-                    by_ev.entry(dom_ev.to_string()).or_default().push(format!(
-                        "{{ {arm_tag_part}port: {}, handler: (row, ev) => {{ _dispatch(ctx, {}{payload}); scheduler.flushSync(); }} }}",
-                        js_str(delegate_port),
-                        js_str(send)
-                    ));
-                }
+            for s in &arm.signals {
+                let prim_ev = arm_sig_map
+                    .and_then(|mm| mm.get(&s.signal))
+                    .map(|meta| meta.event.as_str())
+                    .unwrap_or("click");
+                // Row-level `commit` and `cancel` are first-class IME-safe delegated events in `@dotwork/pc-dom`!
+                let delegate_ev = match prim_ev {
+                    "press" | "click" => "click",
+                    other => other,
+                };
+                let takes_val = matches!(prim_ev, "commit" | "input" | "change");
+                let payload = if s.args.is_empty() && !takes_val {
+                    String::new()
+                } else {
+                    let mut fields: Vec<String> = s
+                        .args
+                        .iter()
+                        .map(|a| {
+                            let field = a.rsplit('.').next().unwrap_or(a);
+                            format!("{}: {}", js_str(field), direct_item_expr(a))
+                        })
+                        .collect();
+                    if takes_val {
+                        fields.push("\"value\": ev?.target?.value ?? \"\"".to_string());
+                    }
+                    format!(", {{ {} }}", fields.join(", "))
+                };
+                by_ev.entry(delegate_ev.to_string()).or_default().push(format!(
+                    "{{ {arm_tag_part}port: {}, handler: (row, ev) => {{ _dispatch(ctx, {}{payload}); scheduler.flushSync(); }} }}",
+                    js_str(&s.signal),
+                    js_str(&s.send)
+                ));
             }
         }
         if !by_ev.is_empty() {
@@ -1498,36 +1397,29 @@ fn emit_compiled_mount_fn(
         out.push_str("  };\n");
         out.push_str(&format!(
             "  const _list_{ei} = _h.slots[{}] ? (_vcfg_{ei} ? reconcileVirtual(_h.slots[{}], {{ ..._lopts_{ei}, scrollContainer: _vcfg_{ei}.scrollContainer ?? _h.nodes[_vcfg_{ei}.scrollPort] ?? _h.slots[{}].parent, itemHeight: _vcfg_{ei}.itemHeight, overscan: _vcfg_{ei}.overscan, window: _vcfg_{ei}.window }}) : reconcileKeyed(_h.slots[{}], _lopts_{ei})) : null;\n",
-            js_str(port),
-            js_str(port),
-            js_str(port),
-            js_str(port)
+            js_str(&e.port),
+            js_str(&e.port),
+            js_str(&e.port),
+            js_str(&e.port)
         ));
         out.push_str(&format!("  if (_list_{ei}) _cleanups.push(() => _list_{ei}.destroy());\n"));
     }
 
-    // Submount state slots (`always`, `when` with exit animation, `match` with tag switching)
-    for (si, sub) in submounts.iter().enumerate() {
-        let kind = sub.get("kind").and_then(Value::as_str).unwrap_or("always");
-        let port = sub.get("port").and_then(Value::as_str);
-        match kind {
+    // Submount slots (`always`, `when` with exit transition, `match`)
+    for (si, sub) in m.submounts.iter().enumerate() {
+        match sub.kind.as_str() {
             "always" => {
-                if let Some((_, child_fn)) = sub_case_fns[si].first() {
-                    if let Some(p) = port {
-                        out.push_str(&format!(
-                            "  const _sub_{si} = _h.slots[{}] ? faultBoundary(_h.slots[{}], () => {{\n\
-                             \x20   const _c = {child_fn}(ctxMap, ctx, scheduler, depth + 1, opts);\n\
-                             \x20   _h.slots[{}].clearRaw();\n\
-                             \x20   _h.slots[{}].insertBeforeEnd(_c.root);\n\
-                             \x20   return _c;\n\
-                             \x20 }}) : null;\n\
-                             \x20 if (_sub_{si}) _cleanups.push(() => _sub_{si}.destroy());\n",
-                            js_str(p),
-                            js_str(p),
-                            js_str(p),
-                            js_str(p)
-                        ));
-                    }
+                if let (Some((_, child_fn)), Some(p)) = (sub_case_fns[si].first(), sub.port.as_deref()) {
+                    out.push_str(&format!(
+                        "  const _sub_{si} = _h.slots[{}] ? faultBoundary(_h.slots[{}], () => {{\n\
+                         \x20   const _c = {child_fn}(ctxMap, ctx, scheduler, depth + 1, opts);\n\
+                         \x20   _h.slots[{}].clearRaw();\n\
+                         \x20   _h.slots[{}].insertBeforeEnd(_c.root);\n\
+                         \x20   return _c;\n\
+                         \x20 }}) : null;\n\
+                         \x20 if (_sub_{si}) _cleanups.push(() => _sub_{si}.destroy());\n",
+                        js_str(p), js_str(p), js_str(p), js_str(p)
+                    ));
                 }
             }
             "when" => {
@@ -1548,7 +1440,7 @@ fn emit_compiled_mount_fn(
         }
     }
 
-    // Compiled top-down `flush()` task!
+    // Compiled top-down `flush()`
     out.push_str("  const _task = {\n    depth,\n    alive: true,\n    flush() {\n      if (!_task.alive) return;\n");
     if use_dirty_mask {
         out.push_str("      const _dv = _dirtyViews;\n      _dirtyViews = 0;\n");
@@ -1569,16 +1461,15 @@ fn emit_compiled_mount_fn(
         }
     }
 
-    // 1. Reconcile `when` / `match` submounts FIRST (parent always unmounts stale children before updates!)
-    for (si, sub) in submounts.iter().enumerate() {
-        let kind = sub.get("kind").and_then(Value::as_str).unwrap_or("always");
-        let port = sub.get("port").and_then(Value::as_str).unwrap_or("");
-        let from = sub.get("from").and_then(Value::as_str).unwrap_or("");
+    // 1. Reconcile `when` / `match` submounts FIRST (zero zombie children)
+    for (si, sub) in m.submounts.iter().enumerate() {
+        let port = sub.port.as_deref().unwrap_or("");
+        let from = sub.from.as_deref().unwrap_or("");
         let cond_expr = direct_view_expr(from);
         let guard_open = view_bit_for(from)
             .map(|b| format!("      if (_dv & {b}) {{\n"))
             .unwrap_or_else(|| "      {\n".to_string());
-        if kind == "when" {
+        if sub.kind == "when" {
             if let Some((_, child_fn)) = sub_case_fns[si].first() {
                 out.push_str(&format!(
                     "{guard_open}\
@@ -1608,7 +1499,7 @@ fn emit_compiled_mount_fn(
                     js_str(port)
                 ));
             }
-        } else if kind == "match" {
+        } else if sub.kind == "match" {
             out.push_str(&format!(
                 "{guard_open}\
                  \x20       const _tag = {cond_expr};\n\
@@ -1647,30 +1538,28 @@ fn emit_compiled_mount_fn(
         }
     }
 
-    // 2. Patch component props/variants/slots directly via zero-alloc setters (guarded per dirty view!)
+    // 2. Zero-alloc direct setters & patches (guarded by per-view dirty mask)
     let mut direct_calls = Vec::new();
     let mut patch_fields: Vec<(Option<u32>, String)> = Vec::new();
     let mut post_input_syncs = Vec::new();
     let own_setters = comp_setters.get(comp);
-    for b in &bindings {
-        let port = b.get("port").and_then(Value::as_str).unwrap_or("");
-        let from = b.get("from").and_then(Value::as_str).unwrap_or("");
-        let raw_expr = direct_view_expr(from);
-        let safe_expr = if is_url_like_port(port) {
+    for b in &m.bindings {
+        let raw_expr = direct_view_expr(&b.from);
+        let safe_expr = if is_url_like_port(&b.port) {
             format!("safeUrl({raw_expr})")
         } else {
             raw_expr.clone()
         };
-        let bit = view_bit_for(from);
-        let guard = bit.map(|b| format!("if (_dv & {b}) ")).unwrap_or_default();
-        if let Some(inp_var) = bound_input_vars.get(port) {
+        let bit = view_bit_for(&b.from);
+        let guard = bit.map(|bt| format!("if (_dv & {bt}) ")).unwrap_or_default();
+        if let Some(inp_var) = bound_input_vars.get(&b.port) {
             post_input_syncs.push(format!(
                 "      {guard}if ({inp_var}) {inp_var}.syncValue(String({raw_expr} ?? \"\"));\n"
             ));
-        } else if let Some(setter) = own_setters.and_then(|m| m.get(port)) {
+        } else if let Some(setter) = own_setters.and_then(|mm| mm.get(&b.port)) {
             direct_calls.push(format!("      {guard}_h.{setter}({safe_expr});\n"));
         } else {
-            patch_fields.push((bit, format!("{}: {safe_expr}", js_str(port))));
+            patch_fields.push((bit, format!("{}: {safe_expr}", js_str(&b.port))));
         }
     }
     for call in direct_calls {
@@ -1679,64 +1568,46 @@ fn emit_compiled_mount_fn(
     if !patch_fields.is_empty() {
         if use_dirty_mask {
             for (bit, field) in patch_fields {
-                let guard = bit.map(|b| format!("if (_dv & {b}) ")).unwrap_or_default();
+                let guard = bit.map(|bt| format!("if (_dv & {bt}) ")).unwrap_or_default();
                 out.push_str(&format!("      {guard}_h.update({{ {field} }});\n"));
             }
         } else {
             let fields: Vec<String> = patch_fields.into_iter().map(|(_, f)| f).collect();
-            out.push_str(&format!(
-                "      _h.update({{ {} }});\n",
-                fields.join(", ")
-            ));
+            out.push_str(&format!("      _h.update({{ {} }});\n", fields.join(", ")));
         }
     }
 
-    // 3. Reconcile keyed LIS or virtualized `each` lists (skip untouched views!)
-    for (ei, e) in eaches.iter().enumerate() {
-        let from = e.get("from").and_then(Value::as_str).unwrap_or("");
-        let expr = direct_view_expr(from);
-        let guard = view_bit_for(from)
-            .map(|b| format!("if (_dv & {b}) "))
+    // 3. Reconcile keyed / virtual `each` lists
+    for (ei, e) in m.each.iter().enumerate() {
+        let expr = direct_view_expr(&e.from);
+        let guard = view_bit_for(&e.from)
+            .map(|bt| format!("if (_dv & {bt}) "))
             .unwrap_or_default();
         out.push_str(&format!(
             "      {guard}if (_list_{ei}) _list_{ei}.reconcile(_vcfg_{ei}?.window ? undefined : ({expr} ?? []));\n"
         ));
     }
 
-    // 4. Sync `<input>`/`<select>` values AFTER option lists have reconciled!
+    // 4. Sync `<input>`/`<select>` values AFTER option lists reconcile
     for line in post_input_syncs {
         out.push_str(&line);
     }
 
-    // 5. `stateEpoch`-gated `canAccept` auto-disable checks (grouped per DOM element via logical OR!)
+    // 5. `stateEpoch`-gated `canAccept` auto-disable (grouped by DOM `source_id` via logical OR!)
     let mut auto_disable_by_group: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
-    for s in &signals {
-        if !s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true) {
+    for s in &m.signals {
+        if !s.auto_disable {
             continue;
         }
-        let Some(send) = s.get("send").and_then(Value::as_str) else {
-            continue;
-        };
-        let (group_key, node_key) = if is_encapsulated_signal(s) {
-            let Some(sig_name) = s.get("signal").and_then(Value::as_str) else {
-                continue;
-            };
-            let gk = own_sig_map
-                .and_then(|m| m.get(sig_name))
-                .map(|meta| format!("src:{}", meta.source_id))
-                .unwrap_or_else(|| format!("sig:{sig_name}"));
-            (gk, sig_name.to_string())
-        } else {
-            let Some(p) = s.get("port").and_then(Value::as_str) else {
-                continue;
-            };
-            (format!("port:{p}"), p.to_string())
-        };
+        let gk = own_sig_map
+            .and_then(|mm| mm.get(&s.signal))
+            .map(|meta| format!("src:{}", meta.source_id))
+            .unwrap_or_else(|| format!("sig:{}", s.signal));
         let entry = auto_disable_by_group
-            .entry(group_key)
-            .or_insert_with(|| (node_key, Vec::new()));
-        if !entry.1.iter().any(|x| x == send) {
-            entry.1.push(send.to_string());
+            .entry(gk)
+            .or_insert_with(|| (s.signal.clone(), Vec::new()));
+        if !entry.1.iter().any(|x| x == &s.send) {
+            entry.1.push(s.send.clone());
         }
     }
     if !auto_disable_by_group.is_empty() {
@@ -1750,10 +1621,7 @@ fn emit_compiled_mount_fn(
             let cond = if sends.len() == 1 {
                 format!("!ctx.canAccept({})", js_str(&sends[0]))
             } else {
-                let ors: Vec<String> = sends
-                    .iter()
-                    .map(|s| format!("ctx.canAccept({})", js_str(s)))
-                    .collect();
+                let ors: Vec<String> = sends.iter().map(|s| format!("ctx.canAccept({})", js_str(s))).collect();
                 format!("!({})", ors.join(" || "))
             };
             out.push_str(&format!(
@@ -1767,7 +1635,6 @@ fn emit_compiled_mount_fn(
 
     out.push_str("    },\n  };\n");
 
-    // Subscribe ONLY to the views actually read by this mount (fine-grained!)
     if view_names.is_empty() {
         out.push_str("  if (ctx && typeof ctx.subscribe === \"function\") _cleanups.push(ctx.subscribe(() => scheduler.schedule(_task)));\n");
     } else {
@@ -1786,9 +1653,7 @@ fn emit_compiled_mount_fn(
         }
     }
 
-    // Synchronous initial flush on mount
     out.push_str("  _task.flush();\n");
-
     let reactivate_body = if use_dirty_mask {
         "_task.alive = true; _dirtyViews = -1; _task.flush();"
     } else {
@@ -1814,89 +1679,29 @@ fn emit_compiled_mount_fn(
     fn_name
 }
 
-fn is_raw_html_port(port: &str) -> bool {
-    matches!(
-        port.to_ascii_lowercase().as_str(),
-        "innerhtml" | "outerhtml" | "srcdoc" | "dangerouslysetinnerhtml"
-    )
-}
-
-fn check_tainted_raw_html_sinks(m: &Value, taints: &BTreeSet<String>) -> Result<(), u8> {
-    if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
-        for b in bs {
-            let port = b.get("port").and_then(Value::as_str).unwrap_or("");
-            let from = b.get("from").and_then(Value::as_str).unwrap_or("");
-            if is_raw_html_port(port) && is_path_tainted(from, taints) {
-                eprintln!("dotwork rail-mounts: tainted path '{from}' cannot bind to raw HTML sink port '{port}'");
-                return Err(exit::COMMAND_ERROR);
-            }
-        }
-    }
-    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
-        for e in eaches {
-            if let Some(arms) = e.get("arms").and_then(Value::as_array) {
-                for arm in arms {
-                    if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
-                        for b in bs {
-                            let port = b.get("port").and_then(Value::as_str).unwrap_or("");
-                            let from = b.get("from").and_then(Value::as_str).unwrap_or("");
-                            if is_raw_html_port(port) && is_path_tainted(from, taints) {
-                                eprintln!("dotwork rail-mounts: tainted path '{from}' cannot bind to raw HTML sink port '{port}'");
-                                return Err(exit::COMMAND_ERROR);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
-                for c in cases {
-                    if let Some(cm) = c.get("mount") {
-                        check_tainted_raw_html_sinks(cm, taints)?;
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 fn emit_arm_update_body(
-    arm: &Value,
-    taints: &BTreeSet<String>,
+    arm: &EachArmPlan,
     comp_setters: &BTreeMap<String, BTreeMap<String, String>>,
     pad: &str,
     out: &mut String,
 ) {
-    let target = arm.get("target").and_then(Value::as_str).unwrap_or("");
-    let setters = comp_setters.get(target);
-    let bindings = arm
-        .get("bindings")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if bindings.is_empty() {
+    let setters = comp_setters.get(&arm.target);
+    if arm.bindings.is_empty() {
         out.push_str(&format!("{pad}rh.update(row);\n"));
         return;
     }
     let mut fields = Vec::new();
-    for b in &bindings {
-        let port = b.get("port").and_then(Value::as_str).unwrap_or("");
-        let from = b.get("from").and_then(Value::as_str).unwrap_or("");
-        let raw = direct_item_expr(from);
-        let expr = if is_url_like_port(port) {
-            let _ = taints;
+    for b in &arm.bindings {
+        let raw = direct_item_expr(&b.from);
+        let expr = if is_url_like_port(&b.port) {
             format!("safeUrl({raw})")
         } else {
             raw
         };
-        if let Some(setter) = setters.and_then(|m| m.get(port)) {
+        if let Some(setter) = setters.and_then(|mm| mm.get(&b.port)) {
             out.push_str(&format!("{pad}rh.{setter}({expr});\n"));
         } else {
-            fields.push(format!("{}: {expr}", js_str(port)));
+            fields.push(format!("{}: {expr}", js_str(&b.port)));
         }
     }
     if !fields.is_empty() {
@@ -1904,77 +1709,54 @@ fn emit_arm_update_body(
     }
 }
 
-fn emit_react_arm_props(arm: &Value, key_field: &str, comp_sigs: &CompSignalIndex) -> String {
-    let target = arm.get("target").and_then(Value::as_str).unwrap_or("");
-    let sig_map = comp_sigs.get(target);
+// ── Backend 2: Typed React (`--target web`) ──────────────────────────────────
+
+fn emit_react_arm_props(arm: &EachArmPlan, key_field: &str, comp_sigs: &CompSignalIndex) -> String {
+    let sig_map = comp_sigs.get(&arm.target);
     let mut parts = vec![format!("key: row.{key_field}")];
-    if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
-        for b in bs {
-            if let (Some(port), Some(from)) = (
-                b.get("port").and_then(Value::as_str),
-                b.get("from").and_then(Value::as_str),
-            ) {
-                let expr = direct_item_expr(from);
-                if is_url_like_port(port) {
-                    parts.push(format!("{port}: _safeUrl({expr})"));
-                } else {
-                    parts.push(format!("{port}: {expr}"));
-                }
-            }
+    for b in &arm.bindings {
+        let expr = direct_item_expr(&b.from);
+        if is_url_like_port(&b.port) {
+            parts.push(format!("{}: _safeUrl({expr})", b.port));
+        } else {
+            parts.push(format!("{}: {expr}", b.port));
         }
     }
-    if let Some(sigs) = arm.get("signals").and_then(Value::as_array) {
-        for s in sigs {
-            let Some(sig) = s.get("signal").and_then(Value::as_str) else { continue };
-            let Some(send) = s.get("send").and_then(Value::as_str) else { continue };
-            let args: Vec<&str> = s
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            let encap = is_encapsulated_signal(s);
-            let meta = if encap { sig_map.and_then(|m| m.get(sig)) } else { None };
-            let sig_params: Vec<String> = if let Some(m) = meta {
-                m.params.clone()
-            } else if matches!(sig, "input" | "change" | "commit") {
-                vec!["value".to_string()]
-            } else {
-                Vec::new()
-            };
-            let mut fields: Vec<String> = args
-                .iter()
-                .map(|a| {
-                    let f = a.rsplit('.').next().unwrap_or(a);
-                    format!("{f}: {}", direct_item_expr(a))
-                })
-                .collect();
-            for p in &sig_params {
-                fields.push(p.clone());
-            }
-            let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: any")).collect();
-            let handler = if fields.is_empty() {
-                format!("({}) => send(\"{send}\")", fn_params.join(", "))
-            } else {
-                format!(
-                    "({}) => send(\"{send}\", {{ {} }})",
-                    fn_params.join(", "),
-                    fields.join(", ")
-                )
-            };
-            if encap {
-                parts.push(format!("on{}: {handler}", cap_first(sig)));
-            } else {
-                let port = s.get("port").and_then(Value::as_str).unwrap_or("");
-                parts.push(format!("on{}{}: {handler}", cap_first(port), cap_first(sig)));
-            }
+    for s in &arm.signals {
+        let sig_params: Vec<String> = sig_map
+            .and_then(|mm| mm.get(&s.signal))
+            .map(|meta| meta.params.clone())
+            .unwrap_or_default();
+        let mut fields: Vec<String> = s
+            .args
+            .iter()
+            .map(|a| {
+                let f = a.rsplit('.').next().unwrap_or(a);
+                format!("{f}: {}", direct_item_expr(a))
+            })
+            .collect();
+        for p in &sig_params {
+            fields.push(p.clone());
         }
+        let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: any")).collect();
+        let handler = if fields.is_empty() {
+            format!("({}) => send(\"{}\")", fn_params.join(", "), s.send)
+        } else {
+            format!(
+                "({}) => send(\"{}\", {{ {} }})",
+                fn_params.join(", "),
+                s.send,
+                fields.join(", ")
+            )
+        };
+        parts.push(format!("on{}: {handler}", cap_first(&s.signal)));
     }
     parts.join(", ")
 }
 
 fn emit_react_mounts_file(
     rail_name: &str,
-    mounts: &[Value],
+    mounts: &[MountPlan],
     comp_sigs: &CompSignalIndex,
     out_dir: &Path,
 ) -> Result<(), u8> {
@@ -2003,22 +1785,16 @@ fn emit_react_mounts_file(
 
 fn emit_react_mount_screen(
     rail_name: &str,
-    m: &Value,
+    m: &MountPlan,
     comp_sigs: &CompSignalIndex,
     out: &mut String,
 ) {
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
-                for c in cases {
-                    if let Some(cm) = c.get("mount") {
-                        emit_react_mount_screen(rail_name, cm, comp_sigs, out);
-                    }
-                }
-            }
+    for sub in &m.submounts {
+        for c in &sub.cases {
+            emit_react_mount_screen(rail_name, &c.mount, comp_sigs, out);
         }
     }
-    let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    let comp = m.component.as_str();
     let own_sig_map = comp_sigs.get(comp);
     let screen = format!("{comp}Screen");
     let mut all_views = BTreeSet::new();
@@ -2039,218 +1815,155 @@ fn emit_react_mount_screen(
     out.push_str(&format!(
         "  const Root = Components[\"{comp}\"];\n  const props: Record<string, any> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
     ));
-    if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
-        for b in bs {
-            if let (Some(p), Some(f)) = (
-                b.get("port").and_then(Value::as_str),
-                b.get("from").and_then(Value::as_str),
-            ) {
-                let expr = if is_url_like_port(p) {
-                    format!("_safeUrl({f})")
-                } else {
-                    f.to_string()
-                };
-                out.push_str(&format!("    {p}: {expr},\n"));
+    for b in &m.bindings {
+        let expr = if is_url_like_port(&b.port) {
+            format!("_safeUrl({})", b.from)
+        } else {
+            b.from.clone()
+        };
+        out.push_str(&format!("    {}: {expr},\n", b.port));
+    }
+    for e in &m.each {
+        if let Some(ref mf) = e.match_field {
+            out.push_str(&format!(
+                "    {}: ({} ?? []).map((row: any) => {{\n      switch (row.{mf}) {{\n",
+                e.port, e.from
+            ));
+            for arm in &e.arms {
+                let tag = arm.tag.as_deref().unwrap_or("");
+                let arm_props = emit_react_arm_props(arm, &e.key, comp_sigs);
+                out.push_str(&format!(
+                    "        case {}: return React.createElement(Components[{}], {{ {arm_props} }});\n",
+                    js_str(tag),
+                    js_str(&arm.target)
+                ));
             }
+            out.push_str("        default: return null;\n      }\n    }),\n");
+        } else if let Some(arm) = e.arms.first() {
+            let arm_props = emit_react_arm_props(arm, &e.key, comp_sigs);
+            out.push_str(&format!(
+                "    {}: ({} ?? []).map((row: any) => React.createElement(Components[\"{}\"], {{ {arm_props} }})),\n",
+                e.port, e.from, arm.target
+            ));
         }
     }
-    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
-        for e in eaches {
-            if let (Some(port), Some(from), Some(k), Some(arms)) = (
-                e.get("port").and_then(Value::as_str),
-                e.get("from").and_then(Value::as_str),
-                e.get("key").and_then(Value::as_str),
-                e.get("arms").and_then(Value::as_array),
-            ) {
-                if let Some(mf) = e.get("match_field").and_then(Value::as_str) {
-                    out.push_str(&format!("    {port}: ({from} ?? []).map((row: any) => {{\n      switch (row.{mf}) {{\n"));
-                    for arm in arms {
-                        let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
-                        let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
-                        let arm_props = emit_react_arm_props(arm, k, comp_sigs);
-                        out.push_str(&format!(
-                            "        case {}: return React.createElement(Components[{}], {{ {arm_props} }});\n",
-                            js_str(tag),
-                            js_str(target)
-                        ));
-                    }
-                    out.push_str("        default: return null;\n      }\n    }),\n");
-                } else if let Some(arm) = arms.first() {
-                    let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
-                    let arm_props = emit_react_arm_props(arm, k, comp_sigs);
+    for sub in &m.submounts {
+        let port = sub.port.as_deref().unwrap_or("children");
+        let from = sub.from.as_deref().unwrap_or("true");
+        match sub.kind.as_str() {
+            "when" => {
+                if let Some(c) = sub.cases.first() {
                     out.push_str(&format!(
-                        "    {port}: ({from} ?? []).map((row: any) => React.createElement(Components[\"{target}\"], {{ {arm_props} }})),\n"
+                        "    {port}: {from} ? React.createElement({}Screen, {{ views, send, canAccept, Components }}) : undefined,\n",
+                        c.mount.component
+                    ));
+                }
+            }
+            "match" => {
+                out.push_str(&format!("    {port}: (() => {{ switch ({from}) {{\n"));
+                for c in &sub.cases {
+                    let tag = c.tag.as_deref().unwrap_or("");
+                    out.push_str(&format!(
+                        "      case {}: return React.createElement({}Screen, {{ views, send, canAccept, Components }});\n",
+                        js_str(tag),
+                        c.mount.component
+                    ));
+                }
+                out.push_str("      default: return undefined;\n    } })(),\n");
+            }
+            _ => {
+                if let Some(c) = sub.cases.first() {
+                    out.push_str(&format!(
+                        "    {port}: React.createElement({}Screen, {{ views, send, canAccept, Components }}),\n",
+                        c.mount.component
                     ));
                 }
             }
         }
     }
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            let kind = sub.get("kind").and_then(Value::as_str).unwrap_or("always");
-            let port = sub.get("port").and_then(Value::as_str).unwrap_or("children");
-            let from = sub.get("from").and_then(Value::as_str).unwrap_or("true");
-            let cases = sub.get("cases").and_then(Value::as_array).cloned().unwrap_or_default();
-            match kind {
-                "when" => {
-                    if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
-                        let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
-                        out.push_str(&format!(
-                            "    {port}: {from} ? React.createElement({cc}Screen, {{ views, send, canAccept, Components }}) : undefined,\n"
-                        ));
-                    }
-                }
-                "match" => {
-                    out.push_str(&format!("    {port}: (() => {{ switch ({from}) {{\n"));
-                    for c in &cases {
-                        let tag = c.get("tag").and_then(Value::as_str).unwrap_or("");
-                        let cc = c
-                            .get("mount")
-                            .and_then(|cm| cm.get("component"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("Sub");
-                        out.push_str(&format!(
-                            "      case {}: return React.createElement({cc}Screen, {{ views, send, canAccept, Components }});\n",
-                            js_str(tag)
-                        ));
-                    }
-                    out.push_str("      default: return undefined;\n    } })(),\n");
-                }
-                _ => {
-                    if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
-                        let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
-                        out.push_str(&format!(
-                            "    {port}: React.createElement({cc}Screen, {{ views, send, canAccept, Components }}),\n"
-                        ));
-                    }
-                }
+    let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for s in &m.signals {
+        let sig_params: Vec<String> = own_sig_map
+            .and_then(|mm| mm.get(&s.signal))
+            .map(|meta| meta.params.clone())
+            .unwrap_or_default();
+        let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: any")).collect();
+        let handler = if sig_params.is_empty() {
+            format!("() => send(\"{}\")", s.send)
+        } else {
+            format!(
+                "({}) => send(\"{}\", {{ {} }})",
+                fn_params.join(", "),
+                s.send,
+                sig_params.join(", ")
+            )
+        };
+        out.push_str(&format!("    on{}: {handler},\n", cap_first(&s.signal)));
+        if s.auto_disable {
+            let entry = disabled_by_prop.entry(s.signal.clone()).or_default();
+            if !entry.iter().any(|x| x == &s.send) {
+                entry.push(s.send.clone());
             }
         }
     }
-    if let Some(sigs) = m.get("signals").and_then(Value::as_array) {
-        let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for s in sigs {
-            let Some(sig) = s.get("signal").and_then(Value::as_str) else { continue };
-            let Some(send) = s.get("send").and_then(Value::as_str) else { continue };
-            let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
-            let encap = is_encapsulated_signal(s);
-            let meta = if encap { own_sig_map.and_then(|m| m.get(sig)) } else { None };
-            let sig_params: Vec<String> = if let Some(meta) = meta {
-                meta.params.clone()
-            } else if matches!(sig, "input" | "change" | "commit") {
-                vec!["value".to_string()]
-            } else {
-                Vec::new()
-            };
-            let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: any")).collect();
-            let handler = if sig_params.is_empty() {
-                format!("() => send(\"{send}\")")
-            } else {
-                format!(
-                    "({}) => send(\"{send}\", {{ {} }})",
-                    fn_params.join(", "),
-                    sig_params.join(", ")
-                )
-            };
-            if encap {
-                out.push_str(&format!("    on{}: {handler},\n", cap_first(sig)));
-                if auto_disable {
-                    let entry = disabled_by_prop.entry(sig.to_string()).or_default();
-                    if !entry.iter().any(|x| x == send) {
-                        entry.push(send.to_string());
-                    }
-                }
-            } else {
-                let port = s.get("port").and_then(Value::as_str).unwrap_or("");
-                out.push_str(&format!(
-                    "    on{}{}: {handler},\n",
-                    cap_first(port),
-                    cap_first(sig)
-                ));
-                if auto_disable {
-                    let entry = disabled_by_prop.entry(port.to_string()).or_default();
-                    if !entry.iter().any(|x| x == send) {
-                        entry.push(send.to_string());
-                    }
-                }
-            }
-        }
-        for (prop_base, sends) in disabled_by_prop {
-            let cond = if sends.len() == 1 {
-                format!("!canAccept(\"{}\")", sends[0])
-            } else {
-                let ors: Vec<String> = sends.iter().map(|s| format!("canAccept(\"{s}\")")).collect();
-                format!("!({})", ors.join(" || "))
-            };
-            out.push_str(&format!("    {prop_base}Disabled: {cond},\n"));
-        }
+    for (prop_base, sends) in disabled_by_prop {
+        let cond = if sends.len() == 1 {
+            format!("!canAccept(\"{}\")", sends[0])
+        } else {
+            let ors: Vec<String> = sends.iter().map(|s| format!("canAccept(\"{s}\")")).collect();
+            format!("!({})", ors.join(" || "))
+        };
+        out.push_str(&format!("    {prop_base}Disabled: {cond},\n"));
     }
     out.push_str("  };\n  return React.createElement(Root, props);\n}\n\n");
 }
 
-fn emit_swiftui_arm_call(arm: &Value, comp_sigs: &CompSignalIndex) -> String {
-    let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
-    let sig_map = comp_sigs.get(target);
+// ── Backend 3: Typed SwiftUI (`--target swiftui`) ────────────────────────────
+
+fn emit_swiftui_arm_call(arm: &EachArmPlan, comp_sigs: &CompSignalIndex) -> String {
+    let sig_map = comp_sigs.get(&arm.target);
     let mut args = vec!["row: row".to_string()];
-    if let Some(sigs) = arm.get("signals").and_then(Value::as_array) {
-        for s in sigs {
-            let Some(sig) = s.get("signal").and_then(Value::as_str) else { continue };
-            let Some(send) = s.get("send").and_then(Value::as_str) else { continue };
-            let raw_args: Vec<&str> = s
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            let encap = is_encapsulated_signal(s);
-            let meta = if encap { sig_map.and_then(|m| m.get(sig)) } else { None };
-            let sig_params: Vec<String> = if let Some(meta) = meta {
-                meta.params.clone()
-            } else if matches!(sig, "input" | "change" | "commit") {
-                vec!["value".to_string()]
-            } else {
-                Vec::new()
-            };
-            let mut payload_parts: Vec<String> = raw_args
-                .iter()
-                .map(|a| {
-                    let field = a.rsplit('.').next().unwrap_or(a);
-                    let expr = if let Some(rest) =
-                        a.strip_prefix("row.").or_else(|| a.strip_prefix("item."))
-                    {
-                        format!("row.{rest}")
-                    } else {
-                        format!("store.{a}")
-                    };
-                    format!("{field}: {expr}")
-                })
-                .collect();
-            for p in &sig_params {
-                payload_parts.push(format!("{p}: {p}"));
-            }
-            let call = if payload_parts.is_empty() {
-                format!("store.send(.{send})")
-            } else {
-                format!("store.send(.{send}({}))", payload_parts.join(", "))
-            };
-            let closure = if sig_params.is_empty() {
-                format!("{{ {call} }}")
-            } else {
-                format!("{{ {} in {call} }}", sig_params.join(", "))
-            };
-            if encap {
-                args.push(format!("on{}: {closure}", cap_first(sig)));
-            } else {
-                let port = s.get("port").and_then(Value::as_str).unwrap_or("");
-                args.push(format!("on{}{}: {closure}", cap_first(port), cap_first(sig)));
-            }
+    for s in &arm.signals {
+        let sig_params: Vec<String> = sig_map
+            .and_then(|mm| mm.get(&s.signal))
+            .map(|meta| meta.params.clone())
+            .unwrap_or_default();
+        let mut payload_parts: Vec<String> = s
+            .args
+            .iter()
+            .map(|a| {
+                let field = a.rsplit('.').next().unwrap_or(a);
+                let expr = if let Some(rest) =
+                    a.strip_prefix("row.").or_else(|| a.strip_prefix("item."))
+                {
+                    format!("row.{rest}")
+                } else {
+                    format!("store.{a}")
+                };
+                format!("{field}: {expr}")
+            })
+            .collect();
+        for p in &sig_params {
+            payload_parts.push(format!("{p}: {p}"));
         }
+        let call = if payload_parts.is_empty() {
+            format!("store.send(.{})", s.send)
+        } else {
+            format!("store.send(.{}({}))", s.send, payload_parts.join(", "))
+        };
+        let closure = if sig_params.is_empty() {
+            format!("{{ {call} }}")
+        } else {
+            format!("{{ {} in {call} }}", sig_params.join(", "))
+        };
+        args.push(format!("on{}: {closure}", cap_first(&s.signal)));
     }
-    format!("{target}View({})", args.join(", "))
+    format!("{}View({})", arm.target, args.join(", "))
 }
 
 fn emit_swiftui_mounts_file(
     rail_name: &str,
-    mounts: &[Value],
+    mounts: &[MountPlan],
     comp_sigs: &CompSignalIndex,
     out_dir: &Path,
 ) -> Result<(), u8> {
@@ -2267,19 +1980,13 @@ fn emit_swiftui_mounts_file(
     })
 }
 
-fn emit_swiftui_mount_screen(m: &Value, comp_sigs: &CompSignalIndex, out: &mut String) {
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
-                for c in cases {
-                    if let Some(cm) = c.get("mount") {
-                        emit_swiftui_mount_screen(cm, comp_sigs, out);
-                    }
-                }
-            }
+fn emit_swiftui_mount_screen(m: &MountPlan, comp_sigs: &CompSignalIndex, out: &mut String) {
+    for sub in &m.submounts {
+        for c in &sub.cases {
+            emit_swiftui_mount_screen(&c.mount, comp_sigs, out);
         }
     }
-    let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    let comp = m.component.as_str();
     let own_sig_map = comp_sigs.get(comp);
     let screen = format!("{comp}Screen");
     let view_name = format!("{comp}View");
@@ -2287,142 +1994,97 @@ fn emit_swiftui_mount_screen(m: &Value, comp_sigs: &CompSignalIndex, out: &mut S
         "public struct {screen}<Store: RailMachineStore>: View {{\n  @Bindable var store: Store\n\n  public var body: some View {{\n    {view_name}(\n"
     ));
     let mut arg_lines = Vec::new();
-    if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
-        for b in bs {
-            if let (Some(p), Some(f)) = (
-                b.get("port").and_then(Value::as_str),
-                b.get("from").and_then(Value::as_str),
-            ) {
-                arg_lines.push(format!("      {p}: store.{f}"));
+    for b in &m.bindings {
+        arg_lines.push(format!("      {}: store.{}", b.port, b.from));
+    }
+    for e in &m.each {
+        if let Some(ref mf) = e.match_field {
+            let mut cases_s = String::new();
+            for arm in &e.arms {
+                let tag = arm.tag.as_deref().unwrap_or("");
+                let arm_call = emit_swiftui_arm_call(arm, comp_sigs);
+                cases_s.push_str(&format!("        case \"{tag}\": {arm_call}\n"));
             }
+            arg_lines.push(format!(
+                "      {}: {{\n        ForEach(store.{}, id: \\.{}) {{ row in\n          switch row.{mf} {{\n{cases_s}        default: EmptyView()\n          }}\n        }}\n      }}",
+                e.port, e.from, e.key
+            ));
+        } else if let Some(arm) = e.arms.first() {
+            let arm_call = emit_swiftui_arm_call(arm, comp_sigs);
+            arg_lines.push(format!(
+                "      {}: {{ ForEach(store.{}, id: \\.{}) {{ row in {arm_call} }} }}",
+                e.port, e.from, e.key
+            ));
         }
     }
-    if let Some(eaches) = m.get("each").and_then(Value::as_array) {
-        for e in eaches {
-            if let (Some(port), Some(from), Some(k), Some(arms)) = (
-                e.get("port").and_then(Value::as_str),
-                e.get("from").and_then(Value::as_str),
-                e.get("key").and_then(Value::as_str),
-                e.get("arms").and_then(Value::as_array),
-            ) {
-                if let Some(mf) = e.get("match_field").and_then(Value::as_str) {
-                    let mut cases_s = String::new();
-                    for arm in arms {
-                        let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
-                        let arm_call = emit_swiftui_arm_call(arm, comp_sigs);
-                        cases_s.push_str(&format!("        case \"{tag}\": {arm_call}\n"));
-                    }
+    for sub in &m.submounts {
+        let port = sub.port.as_deref().unwrap_or("content");
+        let from = sub.from.as_deref().unwrap_or("true");
+        match sub.kind.as_str() {
+            "when" => {
+                if let Some(c) = sub.cases.first() {
                     arg_lines.push(format!(
-                        "      {port}: {{\n        ForEach(store.{from}, id: \\.{k}) {{ row in\n          switch row.{mf} {{\n{cases_s}        default: EmptyView()\n          }}\n        }}\n      }}"
-                    ));
-                } else if let Some(arm) = arms.first() {
-                    let arm_call = emit_swiftui_arm_call(arm, comp_sigs);
-                    arg_lines.push(format!(
-                        "      {port}: {{ ForEach(store.{from}, id: \\.{k}) {{ row in {arm_call} }} }}"
+                        "      {port}: {{ if store.{from} {{ {}Screen(store: store) }} }}",
+                        c.mount.component
                     ));
                 }
             }
-        }
-    }
-    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
-        for sub in subs {
-            let kind = sub.get("kind").and_then(Value::as_str).unwrap_or("always");
-            let port = sub.get("port").and_then(Value::as_str).unwrap_or("content");
-            let from = sub.get("from").and_then(Value::as_str).unwrap_or("true");
-            let cases = sub.get("cases").and_then(Value::as_array).cloned().unwrap_or_default();
-            match kind {
-                "when" => {
-                    if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
-                        let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
-                        arg_lines.push(format!(
-                            "      {port}: {{ if store.{from} {{ {cc}Screen(store: store) }} }}"
-                        ));
-                    }
-                }
-                "match" => {
-                    let mut cs = String::new();
-                    for c in &cases {
-                        let tag = c.get("tag").and_then(Value::as_str).unwrap_or("");
-                        let cc = c
-                            .get("mount")
-                            .and_then(|cm| cm.get("component"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("Sub");
-                        cs.push_str(&format!("        case \"{tag}\": {cc}Screen(store: store)\n"));
-                    }
-                    arg_lines.push(format!(
-                        "      {port}: {{\n        switch store.{from} {{\n{cs}        default: EmptyView()\n        }}\n      }}"
+            "match" => {
+                let mut cs = String::new();
+                for c in &sub.cases {
+                    let tag = c.tag.as_deref().unwrap_or("");
+                    cs.push_str(&format!(
+                        "        case \"{tag}\": {}Screen(store: store)\n",
+                        c.mount.component
                     ));
                 }
-                _ => {
-                    if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
-                        let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
-                        arg_lines.push(format!("      {port}: {{ {cc}Screen(store: store) }}"));
-                    }
-                }
-            }
-        }
-    }
-    if let Some(sigs) = m.get("signals").and_then(Value::as_array) {
-        let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for s in sigs {
-            let Some(sig) = s.get("signal").and_then(Value::as_str) else { continue };
-            let Some(send) = s.get("send").and_then(Value::as_str) else { continue };
-            let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
-            let encap = is_encapsulated_signal(s);
-            let meta = if encap { own_sig_map.and_then(|m| m.get(sig)) } else { None };
-            let sig_params: Vec<String> = if let Some(meta) = meta {
-                meta.params.clone()
-            } else if matches!(sig, "input" | "change" | "commit") {
-                vec!["value".to_string()]
-            } else {
-                Vec::new()
-            };
-            let closure = if sig_params.is_empty() {
-                format!("{{ store.send(.{send}) }}")
-            } else {
-                let p_args: Vec<String> = sig_params.iter().map(|p| format!("{p}: {p}")).collect();
-                format!(
-                    "{{ {} in store.send(.{send}({})) }}",
-                    sig_params.join(", "),
-                    p_args.join(", ")
-                )
-            };
-            if encap {
-                arg_lines.push(format!("      on{}: {closure}", cap_first(sig)));
-                if auto_disable {
-                    let entry = disabled_by_prop.entry(sig.to_string()).or_default();
-                    if !entry.iter().any(|x| x == send) {
-                        entry.push(send.to_string());
-                    }
-                }
-            } else {
-                let port = s.get("port").and_then(Value::as_str).unwrap_or("");
                 arg_lines.push(format!(
-                    "      on{}{}: {closure}",
-                    cap_first(port),
-                    cap_first(sig)
+                    "      {port}: {{\n        switch store.{from} {{\n{cs}        default: EmptyView()\n        }}\n      }}"
                 ));
-                if auto_disable {
-                    let entry = disabled_by_prop.entry(port.to_string()).or_default();
-                    if !entry.iter().any(|x| x == send) {
-                        entry.push(send.to_string());
-                    }
+            }
+            _ => {
+                if let Some(c) = sub.cases.first() {
+                    arg_lines.push(format!(
+                        "      {port}: {{ {}Screen(store: store) }}",
+                        c.mount.component
+                    ));
                 }
             }
         }
-        for (prop_base, sends) in disabled_by_prop {
-            let cond = if sends.len() == 1 {
-                format!("!store.canAccept(.{})", sends[0])
-            } else {
-                let ors: Vec<String> = sends
-                    .iter()
-                    .map(|s| format!("store.canAccept(.{s})"))
-                    .collect();
-                format!("!({})", ors.join(" || "))
-            };
-            arg_lines.push(format!("      {prop_base}Disabled: {cond}"));
+    }
+    let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for s in &m.signals {
+        let sig_params: Vec<String> = own_sig_map
+            .and_then(|mm| mm.get(&s.signal))
+            .map(|meta| meta.params.clone())
+            .unwrap_or_default();
+        let closure = if sig_params.is_empty() {
+            format!("{{ store.send(.{}) }}", s.send)
+        } else {
+            let p_args: Vec<String> = sig_params.iter().map(|p| format!("{p}: {p}")).collect();
+            format!(
+                "{{ {} in store.send(.{}({})) }}",
+                sig_params.join(", "),
+                s.send,
+                p_args.join(", ")
+            )
+        };
+        arg_lines.push(format!("      on{}: {closure}", cap_first(&s.signal)));
+        if s.auto_disable {
+            let entry = disabled_by_prop.entry(s.signal.clone()).or_default();
+            if !entry.iter().any(|x| x == &s.send) {
+                entry.push(s.send.clone());
+            }
         }
+    }
+    for (prop_base, sends) in disabled_by_prop {
+        let cond = if sends.len() == 1 {
+            format!("!store.canAccept(.{})", sends[0])
+        } else {
+            let ors: Vec<String> = sends.iter().map(|s| format!("store.canAccept(.{s})")).collect();
+            format!("!({})", ors.join(" || "))
+        };
+        arg_lines.push(format!("      {prop_base}Disabled: {cond}"));
     }
     out.push_str(&arg_lines.join(",\n"));
     out.push_str("\n    )\n  }\n}\n\n");
