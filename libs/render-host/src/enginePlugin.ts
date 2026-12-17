@@ -192,6 +192,8 @@ export interface SkinEnginePluginOptions {
   defaultModuleId?: string;
   ensureWasm?: SkinStageHostOptions['ensureWasm'];
   loadModule?: SkinStageHostOptions['loadModule'];
+  /** Optional host factory override for static poster captures (defaults to `createSkinStageHost`). */
+  createPreviewHost?: typeof createSkinStageHost;
 }
 
 export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): RenderEnginePlugin {
@@ -202,52 +204,103 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
     canvasTools: SKIN_CANVAS_TOOLS,
     dropActions: skinDropActions,
     createPreviewProvider() {
+      const MAX_POSTER_CACHE = 32;
       const activeHosts = new Set<StageHost>();
+      const posterCache = new Map<
+        string,
+        { dataUrl: string; width: number; height: number; format: 'png' | 'webp' | 'svg' }
+      >();
+      const putCache = (
+        key: string,
+        entry: { dataUrl: string; width: number; height: number; format: 'png' | 'webp' | 'svg' },
+      ) => {
+        if (posterCache.has(key)) posterCache.delete(key);
+        posterCache.set(key, entry);
+        if (posterCache.size > MAX_POSTER_CACHE) {
+          const oldest = posterCache.keys().next().value;
+          if (oldest !== undefined) posterCache.delete(oldest);
+        }
+      };
       return {
         acquire(req, onFrame) {
           const w = Math.max(80, Math.round(req.width));
           const h = Math.max(48, Math.round(req.height));
           const compKey = req.name.toLowerCase().replace(/[^a-z0-9]/g, '');
           const moduleId = COMPONENT_MODULE_ALIASES[compKey] ?? defaultModuleId;
+          const cacheKey = `${moduleId}|${w}x${h}|${req.compiledRevision}|${req.environmentKey ?? ''}`;
           let released = false;
+
+          const cached = posterCache.get(cacheKey);
+          if (cached) {
+            // Refresh LRU order and publish immediately with zero GPU host allocation.
+            putCache(cacheKey, cached);
+            onFrame({
+              ...cached,
+              revision: req.compiledRevision,
+              environmentKey: req.environmentKey,
+            });
+            return {
+              update() {},
+              release() {
+                released = true;
+              },
+            };
+          }
 
           if (typeof document !== 'undefined') {
             const canvas = document.createElement('canvas');
             canvas.width = w;
             canvas.height = h;
-            const previewHost = createSkinStageHost({
+            const hostFactory = options?.createPreviewHost ?? createSkinStageHost;
+            const previewHost = hostFactory({
               moduleId,
               useSharedContext: true,
               transparent: false,
               preserveDrawingBuffer: true,
+              playing: false,
               ensureWasm: options?.ensureWasm,
               loadModule: options?.loadModule,
             });
             activeHosts.add(previewHost);
+            let hostDisposed = false;
+            const disposePreviewHost = () => {
+              if (hostDisposed) return;
+              hostDisposed = true;
+              activeHosts.delete(previewHost);
+              previewHost.dispose();
+            };
             previewHost.authoring?.attachCanvasElement?.(`preview-${req.componentId}`, canvas);
             previewHost.send({ kind: 'mount', width: w, height: h, dpr: 1 });
             void previewHost
               .captureFrame?.({ width: w, height: h, time: 1.5, format: 'png' })
               .then((captured) => {
-                if (released || !captured) return;
-                onFrame({
+                if (!captured) return;
+                const entry = {
                   dataUrl: captured.dataUrl,
                   width: captured.width,
                   height: captured.height,
                   format: captured.format,
+                };
+                putCache(cacheKey, entry);
+                if (released) return;
+                onFrame({
+                  ...entry,
                   revision: req.compiledRevision,
                   environmentKey: req.environmentKey,
                 });
               })
               .catch(() => {
                 /* headless fallback */
+              })
+              .finally(() => {
+                // Static poster capture is complete: dispose immediately so zero idle GPU/RAF hosts linger.
+                disposePreviewHost();
               });
             return {
               update() {},
               release() {
                 released = true;
-                activeHosts.delete(previewHost);
-                previewHost.dispose();
+                disposePreviewHost();
               },
             };
           }
@@ -262,6 +315,7 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         dispose() {
           for (const h of activeHosts) h.dispose();
           activeHosts.clear();
+          posterCache.clear();
         },
       };
     },

@@ -888,6 +888,7 @@ export function Stage(props: {
       : `canvas:${project?.targetId ?? 'default'}`;
 
   const previewCanvases: PreviewCanvasOption[] = useMemo(() => {
+    if (!previewMode) return [];
     if (pcTree && pcTree.nodes.length > 0) {
       const split = splitPcLayerTree(pcTree, pcInterface, {
         entities: entityRows,
@@ -915,7 +916,7 @@ export function Stage(props: {
       label: v.label,
       sceneIndex: idx,
     }));
-  }, [pcTree, pcInterface, entityRows, activeSceneIndex, playtest?.variants]);
+  }, [previewMode, pcTree, pcInterface, entityRows, activeSceneIndex, playtest?.variants]);
 
   const siblingSnapTargets = useMemo<Box[]>(() => {
     if (!selected) return [];

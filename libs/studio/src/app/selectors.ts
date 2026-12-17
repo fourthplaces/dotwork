@@ -51,7 +51,6 @@ import type { NoteItem } from '../domains/notes/state.ts';
 export type EntityRow = RenderedEntity & {
   hidden: boolean;
   selected: boolean;
-  hovered: boolean;
   focused: boolean;
 };
 
@@ -176,13 +175,11 @@ const memoEntityRow = memoize(
     ent: RenderedEntity,
     hidden: boolean,
     selected: boolean,
-    hovered: boolean,
     focused: boolean,
   ): EntityRow => ({
     ...ent,
     hidden,
     selected,
-    hovered,
     focused,
   }),
 );
@@ -225,7 +222,6 @@ const memoEntityRows = memoize(
     hiddenIds: Set<string>,
     authoredHiddenIds: Set<string>,
     selectedEntityId: string | null,
-    hoveredEntityId: string | null,
     focusedEntityId: string | null,
   ): EntityRow[] => {
     if (source.length === 0) return EMPTY_ENTITY_ROWS;
@@ -234,7 +230,6 @@ const memoEntityRows = memoize(
         ent,
         hiddenIds.has(ent.id) || authoredHiddenIds.has(ent.id),
         selectedEntityId === ent.id,
-        hoveredEntityId === ent.id,
         focusedEntityId === ent.id,
       ),
     );
@@ -258,7 +253,6 @@ export const selectEntityRows = (s: DotworkState): EntityRow[] => {
     hiddenIds,
     authoredHiddenIds,
     s.selection.entityId,
-    s.selection.hoveredEntityId,
     s.selection.focusedEntityId,
   );
 };

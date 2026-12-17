@@ -6,10 +6,10 @@ use paperclip::{NoopAssetResolver, PcGraph, TargetSchema, TargetStyleModel};
 use paperclip::engine::{
     ClockModel, ComponentPreviewPolicy, EngineCapabilities, EngineCompileContext,
     EngineCompileOutput, EngineCompositionCapabilities, EngineInteractionCapabilities,
-    EngineModeSpec, EngineSurfaceKind, PaperclipTargetEngine,
+    EngineModeSpec, EngineSurfaceKind, EngineTypedPayload, PaperclipTargetEngine,
 };
 
-use crate::css::{lower_html_css, lower_html_css_with_options, HtmlLowerOptions};
+use crate::css::{lower_html_css_with_options, HtmlLowerOptions};
 use crate::diff::build_html_rendered_tree;
 use crate::schema::html_target_schema;
 
@@ -99,7 +99,11 @@ impl PaperclipTargetEngine for HtmlTargetEngine {
     }
 
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
-        let out = lower_html_css(graph)?;
+        let opts = HtmlLowerOptions {
+            preview_mode: true,
+            ..HtmlLowerOptions::default()
+        };
+        let out = lower_html_css_with_options(graph, &opts)?;
         let nodes = build_html_rendered_tree(&out);
         let payload = serde_json::to_value(&out)
             .map_err(|e| format!("serialize HtmlCssOutput payload: {e}"))?;
@@ -109,6 +113,7 @@ impl PaperclipTargetEngine for HtmlTargetEngine {
             nodes,
             payload,
             mounted_artifacts: std::collections::BTreeMap::new(),
+            typed_payload: EngineTypedPayload::new(out),
         })
     }
 
@@ -122,6 +127,7 @@ impl PaperclipTargetEngine for HtmlTargetEngine {
             asset_resolver: ctx.asset_resolver.unwrap_or(&noop),
             extra_fonts: ctx.extra_fonts,
             global_styles: ctx.global_styles,
+            preview_mode: true,
             ..HtmlLowerOptions::default()
         };
         let out = lower_html_css_with_options(graph, &opts)?;
@@ -134,6 +140,7 @@ impl PaperclipTargetEngine for HtmlTargetEngine {
             nodes,
             payload,
             mounted_artifacts: std::collections::BTreeMap::new(),
+            typed_payload: EngineTypedPayload::new(out),
         })
     }
 }

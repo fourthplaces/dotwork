@@ -113,11 +113,16 @@ impl HtmlCompileCache {
         let lowered = if let Some(ref r) = resolver {
             let opts = HtmlLowerOptions {
                 asset_resolver: r,
+                preview_mode: true,
                 ..Default::default()
             };
             lower_html_css_with_options(&graph, &opts)?
         } else {
-            lower_html_css_with_options(&graph, &HtmlLowerOptions::default())?
+            let opts = HtmlLowerOptions {
+                preview_mode: true,
+                ..Default::default()
+            };
+            lower_html_css_with_options(&graph, &opts)?
         };
         let out = Arc::new(lowered);
         let dep_paths: Vec<String> = graph
@@ -151,11 +156,16 @@ impl HtmlCompileCache {
         let lowered = if let Some(ref r) = resolver {
             let opts = HtmlLowerOptions {
                 asset_resolver: r,
+                preview_mode: true,
                 ..Default::default()
             };
             lower_html_css_with_options(&graph, &opts)?
         } else {
-            lower_html_css_with_options(&graph, &HtmlLowerOptions::default())?
+            let opts = HtmlLowerOptions {
+                preview_mode: true,
+                ..Default::default()
+            };
+            lower_html_css_with_options(&graph, &opts)?
         };
         Ok(Arc::new(lowered))
     }

@@ -207,17 +207,27 @@ impl GraphHistoryStore {
             }
         }
 
-        let mut blobs = BlobStore::default();
-        for sha in needed_blobs {
-            let bytes = fs::read(dir.join("blobs").join(&sha))
-                .map_err(|e| format!("read blob {sha}: {e}"))?;
-            blobs.put_with_hash(sha, bytes);
-        }
-
         let live_tree = trees
             .get(&head.live_tree_sha256)
             .ok_or_else(|| "Missing live tree after reload".to_string())?
             .clone();
+        let live_text_shas: std::collections::HashSet<&str> = live_tree
+            .docs
+            .values()
+            .filter(|d| d.kind == crate::workspace_store::DocKind::Text)
+            .map(|d| d.sha256.as_str())
+            .collect();
+
+        let mut blobs = BlobStore::default();
+        for sha in needed_blobs {
+            let bytes = fs::read(dir.join("blobs").join(&sha))
+                .map_err(|e| format!("read blob {sha}: {e}"))?;
+            if live_text_shas.contains(sha.as_str()) {
+                blobs.put_resident_with_hash(sha, bytes);
+            } else {
+                blobs.put_with_hash(sha, bytes);
+            }
+        }
 
         Ok(Self {
             blobs,

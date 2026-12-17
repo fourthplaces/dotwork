@@ -438,7 +438,7 @@ describe('Studio functional purity, structural sharing & memoization', () => {
     }
   });
 
-  it('selectEntityRows preserves per-row === for untouched entities on hover change', () => {
+  it('selectEntityRows keeps full array === on hover change (hover is decoupled from structural rows)', () => {
     const { machine } = makeStudioMachine();
 
     const beforeRows = selectEntityRows(machine.getState());
@@ -447,10 +447,8 @@ describe('Studio functional purity, structural sharing & memoization', () => {
     machine.contexts.selection.in.entityHovered({ entityId: 'sun' });
     const afterRows = selectEntityRows(machine.getState());
 
-    assert.equal(afterRows[0], beforeRows[0], 'untouched sky row keeps ===');
-    assert.notEqual(afterRows[1], beforeRows[1], 'hovered sun row updates');
-    assert.equal(afterRows[1]?.hovered, true);
-    assert.equal(afterRows[2], beforeRows[2], 'untouched moon row keeps ===');
+    assert.equal(afterRows, beforeRows, 'hover must not invalidate selectEntityRows array identity');
+    assert.equal(machine.getState().selection.hoveredEntityId, 'sun');
   });
 
   it('custom engine registry updates bump inspectorRegistryVersion and invalidate selectInspectorSections', () => {

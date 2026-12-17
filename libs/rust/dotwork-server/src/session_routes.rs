@@ -3513,14 +3513,33 @@ async fn compile_pc_file(
     let store_bg = store.clone();
     let id_bg = id.clone();
     let path_bg = path.clone();
-    let res = tokio::task::spawn_blocking(move || store_bg.compile_pc_engine(&id_bg, &path_bg)).await;
+    let res = tokio::task::spawn_blocking(move || store_bg.compile_pc_engine_arc(&id_bg, &path_bg)).await;
     match res {
-        Ok(Ok(compiled)) => ok_json(json!({
-            "ok": true,
-            "sessionId": id,
-            "path": path,
-            "compiled": compiled,
-        })),
+        Ok(Ok(compiled)) => {
+            #[derive(serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct CompilePcResponse<'a> {
+                ok: bool,
+                session_id: &'a str,
+                path: &'a str,
+                compiled: &'a Value,
+            }
+            let body = CompilePcResponse {
+                ok: true,
+                session_id: &id,
+                path: &path,
+                compiled: compiled.as_ref(),
+            };
+            match serde_json::to_vec(&body) {
+                Ok(bytes) => (
+                    StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    bytes,
+                )
+                    .into_response(),
+                Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
         Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

@@ -92,7 +92,7 @@ pub use export::pack_brushwork_dotwork;
 pub use live_draft::{LiveDraftStrategyInput, LivePinTarget, LIVE_BAR_DEFAULT_REF};
 use coordination::{finish_reconciled_command, parse_conflict_policy};
 use helpers::*;
-use pc_live::{compute_layer_tree_id_remap, resolve_pc_entry_path};
+use pc_live::compute_layer_tree_id_remap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,7 +258,7 @@ pub struct Session {
     pub live_html_cache: Option<BTreeMap<String, paperclip_html::HtmlCssOutput>>,
     /// Per-entry compiled engine payload cache keyed by `clean_path -> (session_rev, compiled_json)`.
     /// Auto-invalidated whenever `self.rev` bumps and bypassed while streaming buffers are active.
-    pub compile_cache: BTreeMap<String, (u64, Value)>,
+    pub compile_cache: BTreeMap<String, (u64, Arc<Value>)>,
     pub pc_ast_cache: paperclip::ParsedDocCache,
     /// Incremental dependency index mapping compiled cross-target child artifacts to their
     /// transitive `.pc` file closures and parent canvases.
@@ -1863,29 +1863,31 @@ impl SessionStore {
                 );
             }
         } else {
-            for (k, v) in &sources_files {
-                let _ = workspace.seed_blob(
-                    &format!("sources/{k}"),
-                    v,
-                    None,
-                    Some(RetentionPolicy::ImmutableSource),
-                );
-            }
-            for (k, v) in &pc_files {
-                let _ = workspace.seed_text(&format!("pc/{k}"), v, Some(RetentionPolicy::Versioned));
-            }
-            for (k, v) in &code_files {
-                let _ = workspace.seed_text(&format!("code/{k}"), v, Some(RetentionPolicy::Versioned));
-            }
-            for (k, v) in &engine_files {
-                let _ = workspace.seed_text(&format!("engines/{k}"), v, Some(RetentionPolicy::Versioned));
-            }
-            for (k, v) in &assets {
-                let _ = workspace.seed_blob(&format!("assets/{k}"), v, None, Some(RetentionPolicy::Versioned));
-            }
-            if let Some(ref prev) = preview_png {
-                let _ = workspace.seed_blob("preview.png", prev, Some("image/png"), Some(RetentionPolicy::Versioned));
-            }
+            workspace.seed_batch(|b| {
+                for (k, v) in &sources_files {
+                    let _ = b.seed_blob(
+                        &format!("sources/{k}"),
+                        v,
+                        None,
+                        Some(RetentionPolicy::ImmutableSource),
+                    );
+                }
+                for (k, v) in &pc_files {
+                    let _ = b.seed_text(&format!("pc/{k}"), v, Some(RetentionPolicy::Versioned));
+                }
+                for (k, v) in &code_files {
+                    let _ = b.seed_text(&format!("code/{k}"), v, Some(RetentionPolicy::Versioned));
+                }
+                for (k, v) in &engine_files {
+                    let _ = b.seed_text(&format!("engines/{k}"), v, Some(RetentionPolicy::Versioned));
+                }
+                for (k, v) in &assets {
+                    let _ = b.seed_blob(&format!("assets/{k}"), v, None, Some(RetentionPolicy::Versioned));
+                }
+                if let Some(ref prev) = preview_png {
+                    let _ = b.seed_blob("preview.png", prev, Some("image/png"), Some(RetentionPolicy::Versioned));
+                }
+            });
         }
 
         let mut room = RoomState::new();
@@ -2525,6 +2527,14 @@ impl Session {
     /// Marks anchors `orphaned = true` when their file or component no longer exists instead of
     /// letting pins silently drift onto unrelated nodes.
     pub(crate) fn reconcile_room_anchors(&mut self) -> bool {
+        if !self
+            .room
+            .threads
+            .values()
+            .any(|t| matches!(t.anchor, Some(ThreadAnchor::Html { .. })))
+        {
+            return false;
+        }
         let pc_files = self.workspace.text_map_under("pc/");
         if pc_files.is_empty() {
             return false;
@@ -2927,9 +2937,14 @@ impl Session {
             })
             .collect();
 
-        let pc_files = self.workspace.text_map_under("pc/");
-        let pc_paths: Vec<String> = pc_files.keys().cloned().collect();
-        let active_pc_path = resolve_pc_entry_path(&self.pc_entries, &pc_files, None).ok();
+        let pc_paths: Vec<String> = self
+            .workspace
+            .list_prefix("pc/")
+            .into_iter()
+            .filter_map(|(p, _)| p.strip_prefix("pc/").map(str::to_string))
+            .collect();
+        let active_pc_path =
+            pc_live::resolve_pc_entry_path_from_paths(&self.pc_entries, &pc_paths, None).ok();
         let code_paths: Vec<String> = self
             .workspace
             .list_prefix("code/")

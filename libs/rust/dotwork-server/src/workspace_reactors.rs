@@ -322,10 +322,16 @@ pub fn lower_and_diff_html_entries_with_overlays(
             pc_ast_cache,
             overlays,
         ) {
-            if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
+            let preview_opts = paperclip_html::HtmlLowerOptions {
+                preview_mode: true,
+                ..paperclip_html::HtmlLowerOptions::default()
+            };
+            if let Ok(next_out) = paperclip_html::lower_html_css_with_options(&graph, &preview_opts) {
                 let (had_cached, tier) = if let Some(prev_out) = html_cache.get(html_path) {
                     let patches = paperclip_html::diff_html(prev_out, &next_out);
-                    let css_changed = prev_out.css != next_out.css;
+                    let css_changed = prev_out.rules != next_out.rules
+                        || prev_out.keyframes != next_out.keyframes
+                        || prev_out.property_rules != next_out.property_rules;
                     let tier = if patches.is_empty() && !css_changed {
                         paperclip::live::PatchTier::NoOp
                     } else if patches.iter().all(|p| {
@@ -355,7 +361,8 @@ pub fn lower_and_diff_html_entries_with_overlays(
                 };
 
                 if tier != paperclip::live::PatchTier::NoOp {
-                    let live_css = paperclip_html::sanitize_live_css(&next_out.css);
+                    let rendered_css = paperclip_html::render_output_css(&next_out);
+                    let live_css = paperclip_html::sanitize_live_css(&rendered_css);
                     let style_hash = paperclip::live::content_hash_hex(live_css.as_bytes());
                     batch.live_envelopes.push(paperclip::live::LivePatchEnvelope {
                         protocol_version: paperclip::live::LIVE_PROTOCOL_VERSION,
@@ -1050,8 +1057,13 @@ impl WorkspaceReactor for HtmlReactor {
             let is_already_emitted = report.live_envelopes.iter().any(|e| e.file == *rel);
             if !is_already_emitted {
                 if let Ok(graph) = paperclip::PcGraph::load_cached(rel, &mem, ctx.pc_ast_cache) {
-                    if let Ok(tok_out) = paperclip_html::lower_html_css(&graph) {
-                        let live_css = paperclip_html::sanitize_live_css(&tok_out.css);
+                    let preview_opts = paperclip_html::HtmlLowerOptions {
+                        preview_mode: true,
+                        ..paperclip_html::HtmlLowerOptions::default()
+                    };
+                    if let Ok(tok_out) = paperclip_html::lower_html_css_with_options(&graph, &preview_opts) {
+                        let rendered_css = paperclip_html::render_output_css(&tok_out);
+                        let live_css = paperclip_html::sanitize_live_css(&rendered_css);
                         if !live_css.trim().is_empty() {
                             let sh = paperclip::live::content_hash_hex(live_css.as_bytes());
                             report.live_envelopes.push(paperclip::live::LivePatchEnvelope {

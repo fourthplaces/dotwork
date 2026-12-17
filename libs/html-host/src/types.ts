@@ -148,7 +148,7 @@ export type HtmlCssOutput = {
   rules: HtmlCssRule[];
   keyframes: string[];
   timelines?: HtmlCompiledTimeline[];
-  css: string;
+  css?: string;
 };
 
 export type HtmlPatch =

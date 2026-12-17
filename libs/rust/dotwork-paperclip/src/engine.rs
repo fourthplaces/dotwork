@@ -220,6 +220,7 @@ impl PaperclipTargetEngine for SkinTargetEngine {
             nodes,
             payload,
             mounted_artifacts: BTreeMap::new(),
+            typed_payload: Default::default(),
         })
     }
 
@@ -362,6 +363,7 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
             nodes,
             payload,
             mounted_artifacts: BTreeMap::new(),
+            typed_payload: Default::default(),
         })
     }
 

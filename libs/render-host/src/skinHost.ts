@@ -46,6 +46,7 @@ export interface SkinStageHostOptions {
   useSharedContext?: boolean;
   transparent?: boolean;
   preserveDrawingBuffer?: boolean;
+  playing?: boolean;
   ensureWasm?: () => Promise<void>;
   loadModule?: (moduleId: StarterRenderModuleId) => Promise<LoadedRenderModule>;
 }
@@ -122,7 +123,7 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
   ];
   let activeSurfaceId: SurfaceId = 'surface-1';
   let disposed = false;
-  let playing = true;
+  let playing = options.playing ?? true;
   let viewportMode: 'design' | 'preview' = 'design';
   let viewportZoom = 1;
   const syncSurfacePixelRendering = () => {

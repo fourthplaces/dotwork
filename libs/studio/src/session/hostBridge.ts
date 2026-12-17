@@ -106,9 +106,17 @@ export function createHostBridgeObserver(
       lastActiveVariantSig = variantSig;
     }
 
+    const inspectorSelectionChanged =
+      !lastInspectorSelection ||
+      state.selection.entityId !== lastInspectorSelection.entityId ||
+      state.selection.focusedEntityId !== lastInspectorSelection.focusedEntityId ||
+      state.selection.entityIds !== lastInspectorSelection.entityIds ||
+      state.selection.selectedRef !== lastInspectorSelection.selectedRef ||
+      state.selection.scopeStack !== lastInspectorSelection.scopeStack;
+
     if (
       state.stage !== lastInspectorStage ||
-      state.selection !== lastInspectorSelection ||
+      inspectorSelectionChanged ||
       state.session.pcTree !== lastInspectorPcTree
     ) {
       lastInspectorStage = state.stage;

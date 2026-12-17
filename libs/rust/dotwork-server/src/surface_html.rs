@@ -293,6 +293,7 @@ pub fn render_surface_html(
     if target_id == "html" {
         let payload = compiled.get("payload").cloned().unwrap_or(Value::Null);
         if let Ok(out) = serde_json::from_value::<HtmlCssOutput>(payload) {
+            let rendered_css = paperclip_html::render_output_css(&out);
             for font in &out.fonts {
                 if let Some(ref href) = font.stylesheet {
                     if is_safe_stylesheet_href(href) {
@@ -303,7 +304,7 @@ pub fn render_surface_html(
                     }
                 }
                 if let Some(ref rule) = font.css_rule {
-                    if !out.css.contains(rule.as_str()) {
+                    if !rendered_css.contains(rule.as_str()) {
                         inline_css.push_str(&sanitize_inline_css(rule));
                         inline_css.push('\n');
                     }
@@ -322,7 +323,7 @@ pub fn render_surface_html(
                     inline_css.push('\n');
                 }
             }
-            inline_css.push_str(&sanitize_inline_css(&out.css));
+            inline_css.push_str(&sanitize_inline_css(&rendered_css));
 
             if out.frames.is_empty() {
                 for comp in &out.components {

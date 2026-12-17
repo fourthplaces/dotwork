@@ -618,6 +618,7 @@ fn run_build_once(
                     emit_imported_component_css: want_html && !want_tsx && !want_js,
                     css_mode: effective_css_mode,
                     target_chain: &html_target_chain,
+                    preview_mode: false,
                 };
                 match lower_html_css_with_options(graph, &lower_opts) {
                     Ok(lowered) => {

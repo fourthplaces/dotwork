@@ -105,6 +105,7 @@ pub fn lower_generic_json(graph: &PcGraph) -> Result<EngineCompileOutput, String
             "interface": iface,
         }),
         mounted_artifacts: std::collections::BTreeMap::new(),
+        typed_payload: Default::default(),
     })
 }
 

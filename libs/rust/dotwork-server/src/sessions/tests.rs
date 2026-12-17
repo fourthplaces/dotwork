@@ -297,7 +297,8 @@ mod brushwork_bundle_tests {
             let s = g.get(&sid).unwrap();
             let live_out = s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap();
             let live_json = serde_json::to_string(live_out).unwrap();
-            assert!(live_out.css.contains("32px"), "human edit immediately reflected in live cache");
+            let live_css = paperclip_html::render_output_css(live_out);
+            assert!(live_css.contains("32px"), "human edit immediately reflected in live cache");
             assert!(live_json.contains("$48.2K"), "Worker 1 did NOT blink out");
             assert!(live_json.contains("Live Activity"), "Worker 2 did NOT blink out");
             assert!(live_json.contains("Publish Now"), "Worker 3 did NOT blink out");
@@ -1466,5 +1467,104 @@ public component StatusBadge {
             .expect("write v3");
         let c3 = store.compile_pc_engine(&sid, "card.pc").expect("compile v3");
         assert!(serde_json::to_string(&c3).unwrap().contains("v3"));
+    }
+
+    #[test]
+    fn wave1_text_stays_resident_seed_batch_is_single_snapshot_and_preview_is_lean() {
+        let mut ws = crate::workspace_store::WorkspaceDocumentStore::new(
+            crate::workspace_store::ProjectMetaState::default(),
+        );
+        // 80 KB text source (exceeds BLOB_DISK_SPILL_THRESHOLD = 64 KB) must remain resident in RAM!
+        let big_pc = format!(
+            "target html\n// {}\npublic component Big {{\n  render div root {{ text \"ok\" }}\n}}\n",
+            "x".repeat(80 * 1024)
+        );
+        ws.seed_batch(|b| {
+            for i in 0..15 {
+                let _ = b.seed_text(
+                    &format!("pc/page_{i}.pc"),
+                    "target html\npublic component P { render div r { text \"p\" } }\n",
+                    Some(crate::workspace_store::RetentionPolicy::Versioned),
+                );
+            }
+            let _ = b.seed_text(
+                "pc/big.pc",
+                &big_pc,
+                Some(crate::workspace_store::RetentionPolicy::Versioned),
+            );
+        });
+        assert_eq!(
+            ws.history().spilled_blob_count(),
+            0,
+            "active >=64KB text docs must stay resident in RAM, not spill to disk CAS"
+        );
+        assert_eq!(
+            ws.history().tree_count(),
+            1,
+            "seed_batch must create exactly 1 root TreeSnapshot, not N orphan snapshots"
+        );
+
+        // Large binary blob (>= 64 KB) still spills cleanly to disk CAS.
+        let big_bin = vec![0xABu8; 80 * 1024];
+        ws.seed_blob(
+            "assets/photo.bin",
+            &big_bin,
+            Some("application/octet-stream"),
+            Some(crate::workspace_store::RetentionPolicy::Versioned),
+        )
+        .expect("seed binary blob");
+        assert_eq!(
+            ws.history().spilled_blob_count(),
+            1,
+            "large binary blobs should still spill to disk CAS"
+        );
+
+        // Verify compile_pc_engine seeds html_cache directly (via EngineTypedPayload) and emits lean preview JSON.
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Wave 1 Preview".to_string()),
+                engine: Some("html".to_string()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+        store
+            .write_pc_file(
+                &sid,
+                "nested.pc",
+                r#"
+target html
+component Wrap {
+  render div box { slot children {} }
+}
+public component Page {
+  render div root {
+    Wrap { span hi { text "hello" } }
+  }
+}
+"#,
+                "designer",
+            )
+            .expect("write nested.pc");
+        let compiled = store
+            .compile_pc_engine(&sid, "nested.pc")
+            .expect("compile nested.pc");
+        let payload_str = serde_json::to_string(&compiled["payload"]).unwrap();
+        assert!(
+            !payload_str.contains("reactInstance"),
+            "live preview payload must not emit reactInstance"
+        );
+        assert!(
+            compiled["payload"].get("css").is_none(),
+            "live preview payload must omit redundant formatted css string"
+        );
+        let has_cached_html = store
+            .sessions
+            .read()
+            .get(&sid)
+            .unwrap()
+            .html_cache
+            .contains_key("nested.pc");
+        assert!(has_cached_html, "compile_pc_engine must seed html_cache via typed_payload");
     }
 }

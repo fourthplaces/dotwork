@@ -1405,7 +1405,9 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     }
 
     if (
-      state.selection !== before.selection ||
+      state.selection.entityId !== before.selection.entityId ||
+      state.selection.focusedEntityId !== before.selection.focusedEntityId ||
+      state.selection.selectedRef !== before.selection.selectedRef ||
       state.session.pcTree !== before.session.pcTree ||
       state.session.activePcPath !== before.session.activePcPath ||
       state.stage.activeDocVariants !== before.stage.activeDocVariants ||

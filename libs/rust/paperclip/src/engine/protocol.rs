@@ -4,7 +4,10 @@
 //! rendering engine embedded in a designer shell. Zero DOM, zero WebGL, zero Dotwork runtime
 //! dependencies (`serde` + `serde_json` + `paperclip` only).
 
+use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -331,6 +334,48 @@ pub struct CompiledMountArtifact {
     pub read_only: bool,
 }
 
+/// Type-erased, target-owned typed output carried alongside JSON [`EngineCompileOutput::payload`]
+/// so in-process Rust hosts (e.g. `dotwork-server` seeding `html_cache`) never have to clone and
+/// deserialize `payload: serde_json::Value` back into Rust structs.
+#[derive(Clone, Default)]
+pub struct EngineTypedPayload(Option<Arc<dyn Any + Send + Sync>>);
+
+impl EngineTypedPayload {
+    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
+        Self(Some(Arc::new(value)))
+    }
+
+    pub fn downcast_ref<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.0.as_ref()?.downcast_ref::<T>()
+    }
+
+    /// Take ownership of the typed payload if this handle is unique, or clone it otherwise.
+    pub fn take_owned<T: Any + Send + Sync + Clone>(&mut self) -> Option<T> {
+        let arc = self.0.take()?;
+        match arc.downcast::<T>() {
+            Ok(typed) => Some(Arc::try_unwrap(typed).unwrap_or_else(|a| (*a).clone())),
+            Err(orig) => {
+                self.0 = Some(orig);
+                None
+            }
+        }
+    }
+}
+
+impl fmt::Debug for EngineTypedPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("EngineTypedPayload")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for EngineTypedPayload {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Unified compiled payload returned by any `PaperclipTargetEngine`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -342,4 +387,7 @@ pub struct EngineCompileOutput {
     /// Cross-target child artifacts compiled alongside this entry (keyed by `ArtifactKey::lookup_key`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mounted_artifacts: BTreeMap<String, CompiledMountArtifact>,
+    /// Optional target-native Rust output (never serialized; avoids JSON round-trips in-process).
+    #[serde(skip)]
+    pub typed_payload: EngineTypedPayload,
 }

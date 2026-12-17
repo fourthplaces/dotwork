@@ -386,7 +386,9 @@ public component Search {
         src_url.starts_with(&format!("{base}/api/dotwork/sessions/{sid}/assets/")),
         "local font should resolve to session HTTP asset URL (not base64): {src_url}"
     );
-    let css = compiled["payload"]["css"].as_str().unwrap_or("");
+    let lowered: paperclip_html::HtmlCssOutput =
+        serde_json::from_value(compiled["payload"].clone()).expect("deserialize HtmlCssOutput");
+    let css = paperclip_html::render_output_css(&lowered);
     assert!(
         css.contains("::placeholder {\n  color: #8e939e;"),
         "expected ::placeholder CSS rule:\n{css}"

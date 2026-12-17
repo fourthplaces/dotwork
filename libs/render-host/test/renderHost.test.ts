@@ -411,4 +411,69 @@ describe('@dotwork/render-host', () => {
 
     runner.dispose();
   });
+
+  it('createSkinEnginePlugin previewProvider starts paused, disposes host immediately after capture, and serves LRU hits with zero new hosts', async () => {
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = {
+      createElement: () => ({ width: 0, height: 0 }),
+    };
+    try {
+      const created: Array<{ playing?: boolean; disposed: boolean }> = [];
+      const plugin = createSkinEnginePlugin({
+        createPreviewHost(opts) {
+          const rec = { playing: opts.playing, disposed: false };
+          created.push(rec);
+          return {
+            capabilities: plugin.capabilities,
+            send() {},
+            subscribe: () => () => {},
+            authoring: { attachCanvasElement() {} },
+            async captureFrame() {
+              return { dataUrl: 'data:image/png;base64,AAA', width: 120, height: 80, format: 'png' as const };
+            },
+            dispose() {
+              rec.disposed = true;
+            },
+          };
+        },
+      });
+      const provider = plugin.createPreviewProvider!({
+        registry: { get: () => plugin, list: () => [plugin], register: () => {} } as never,
+      });
+      const req = {
+        componentId: 'c1',
+        name: 'Currents',
+        file: 'skin.pc',
+        targetId: 'dotwork/skin',
+        environmentKey: 'dark',
+        width: 120,
+        height: 80,
+        dpr: 1,
+        mode: 'thumbnail' as const,
+        compiledRevision: 1,
+      };
+      const frames: string[] = [];
+      const handle1 = provider.acquire(req, (f) => frames.push(f.dataUrl));
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(created.length, 1);
+      assert.equal(created[0]!.playing, false, 'preview capture must not start a 60fps loop');
+      assert.equal(created[0]!.disposed, true, 'preview host must dispose immediately after single capture');
+      assert.equal(frames.length, 1);
+
+      // Re-acquiring same key hits LRU cache without creating a second host
+      const handle2 = provider.acquire(req, (f) => frames.push(f.dataUrl));
+      assert.equal(created.length, 1, 'LRU cache hit must allocate 0 new GPU hosts');
+      assert.equal(frames.length, 2);
+
+      handle1.release();
+      handle2.release();
+      provider.dispose();
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+    }
+  });
 });

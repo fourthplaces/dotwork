@@ -161,71 +161,92 @@ pub fn extract_root_tokens(rules: &[CssRule]) -> BTreeMap<String, String> {
     tokens
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct KeyedCssRule {
-    key: String,
-    css_text: String,
+enum DiffCssEntry<'a> {
+    Rule(&'a CssRule),
+    Keyframe(&'a str),
 }
 
-fn collect_keyed_non_root_css_rules(output: &HtmlCssOutput) -> Vec<KeyedCssRule> {
-    let mut rules: Vec<KeyedCssRule> = output
-        .rules
-        .iter()
-        .filter(|r| {
-            !(r.selector == ":root"
-                && r.media.is_none()
-                && r.container.is_none()
-                && r.supports.is_none())
-        })
-        .map(|r| {
-            let key = format!(
-                "{}|{}|{}|{}|{}|{}|{}",
-                r.layer.as_deref().unwrap_or(""),
-                r.media.as_deref().unwrap_or(""),
-                r.container.as_deref().unwrap_or(""),
-                r.supports.as_deref().unwrap_or(""),
-                if r.starting_style { "1" } else { "0" },
-                r.position_try.as_deref().unwrap_or(""),
-                r.selector
-            );
-            KeyedCssRule {
-                key,
-                css_text: format_css_rule(r),
+impl<'a> DiffCssEntry<'a> {
+    #[inline]
+    fn same_key(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rule(a), Self::Rule(b)) => {
+                a.selector == b.selector
+                    && a.layer == b.layer
+                    && a.media == b.media
+                    && a.container == b.container
+                    && a.supports == b.supports
+                    && a.starting_style == b.starting_style
+                    && a.position_try == b.position_try
             }
-        })
-        .collect();
+            (Self::Keyframe(a), Self::Keyframe(b)) => {
+                let ha = a.split('{').next().unwrap_or(a).trim();
+                let hb = b.split('{').next().unwrap_or(b).trim();
+                ha == hb
+            }
+            _ => false,
+        }
+    }
+
+    #[inline]
+    fn same_body(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rule(a), Self::Rule(b)) => a.declarations == b.declarations,
+            (Self::Keyframe(a), Self::Keyframe(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    #[inline]
+    fn to_css_text(&self) -> String {
+        match self {
+            Self::Rule(r) => format_css_rule(r),
+            Self::Keyframe(kf) => (*kf).to_string(),
+        }
+    }
+}
+
+fn collect_diff_css_entries(output: &HtmlCssOutput) -> Vec<DiffCssEntry<'_>> {
+    let mut rules: Vec<DiffCssEntry<'_>> = Vec::with_capacity(output.rules.len() + output.keyframes.len());
+    for r in &output.rules {
+        if !(r.selector == ":root"
+            && r.media.is_none()
+            && r.container.is_none()
+            && r.supports.is_none())
+        {
+            rules.push(DiffCssEntry::Rule(r));
+        }
+    }
     for kf in &output.keyframes {
-        let header = kf.split('{').next().unwrap_or(kf.as_str()).trim().to_string();
-        rules.push(KeyedCssRule {
-            key: format!("kf|{header}"),
-            css_text: kf.clone(),
-        });
+        rules.push(DiffCssEntry::Keyframe(kf.as_str()));
     }
     rules
 }
 
 /// Collect non-`:root` CSSOM rule strings in deterministic order.
 pub fn collect_non_root_css_rules(output: &HtmlCssOutput) -> Vec<String> {
-    collect_keyed_non_root_css_rules(output)
+    collect_diff_css_entries(output)
         .into_iter()
-        .map(|r| r.css_text)
+        .map(|r| r.to_css_text())
         .collect()
 }
 
 /// Keyed CSSOM rule differ: preserves exact cascade order while avoiding $O(R)$ index cascades
 /// when rules are inserted or deleted near the top of a stylesheet.
+/// Compares structured [`CssRule`] fields directly with zero heap allocations for unchanged rules,
+/// formatting CSS strings only for rules emitted into patches.
 fn diff_css_rules(
-    prev: &[KeyedCssRule],
-    next: &[KeyedCssRule],
+    prev: &[DiffCssEntry<'_>],
+    next: &[DiffCssEntry<'_>],
     patches: &mut Vec<HtmlPatch>,
 ) {
     // 1. Common prefix by selector key
     let mut prefix = 0;
-    while prefix < prev.len() && prefix < next.len() && prev[prefix].key == next[prefix].key {
-        if prev[prefix].css_text != next[prefix].css_text {
+    while prefix < prev.len() && prefix < next.len() && prev[prefix].same_key(&next[prefix]) {
+        if !prev[prefix].same_body(&next[prefix]) {
             patches.push(HtmlPatch::ReplaceCssRule {
                 index: prefix,
-                css_text: next[prefix].css_text.clone(),
+                css_text: next[prefix].to_css_text(),
             });
         }
         prefix += 1;
@@ -235,7 +256,7 @@ fn diff_css_rules(
     let mut suffix = 0;
     while suffix < (prev.len() - prefix)
         && suffix < (next.len() - prefix)
-        && prev[prev.len() - 1 - suffix].key == next[next.len() - 1 - suffix].key
+        && prev[prev.len() - 1 - suffix].same_key(&next[next.len() - 1 - suffix])
     {
         suffix += 1;
     }
@@ -248,7 +269,7 @@ fn diff_css_rules(
         for (offset, rule) in next_mid.iter().enumerate() {
             patches.push(HtmlPatch::InsertCssRule {
                 index: prefix + offset,
-                css_text: rule.css_text.clone(),
+                css_text: rule.to_css_text(),
             });
         }
     } else if next_mid.is_empty() {
@@ -265,7 +286,7 @@ fn diff_css_rules(
         let mut dp = vec![vec![0u32; n + 1]; m + 1];
         for i in (0..m).rev() {
             for j in (0..n).rev() {
-                if prev_mid[i].key == next_mid[j].key {
+                if prev_mid[i].same_key(&next_mid[j]) {
                     dp[i][j] = dp[i + 1][j + 1] + 1;
                 } else {
                     dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
@@ -277,7 +298,7 @@ fn diff_css_rules(
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         let (mut i, mut j) = (0, 0);
         while i < m && j < n {
-            if prev_mid[i].key == next_mid[j].key {
+            if prev_mid[i].same_key(&next_mid[j]) {
                 matched_prev[i] = true;
                 matched_next[j] = true;
                 pairs.push((i, j));
@@ -305,7 +326,7 @@ fn diff_css_rules(
             if !matched_next[idx] {
                 mid_patches.push(HtmlPatch::InsertCssRule {
                     index: prefix + idx,
-                    css_text: rule.css_text.clone(),
+                    css_text: rule.to_css_text(),
                 });
             }
         }
@@ -334,10 +355,10 @@ fn diff_css_rules(
         patches.extend(coalesced);
         // Replace any matched rule whose declarations changed
         for (pi, nj) in pairs {
-            if prev_mid[pi].css_text != next_mid[nj].css_text {
+            if !prev_mid[pi].same_body(&next_mid[nj]) {
                 patches.push(HtmlPatch::ReplaceCssRule {
                     index: prefix + nj,
-                    css_text: next_mid[nj].css_text.clone(),
+                    css_text: next_mid[nj].to_css_text(),
                 });
             }
         }
@@ -345,10 +366,12 @@ fn diff_css_rules(
         // Fallback for giant unrelated middle windows (>256x256): index replace + tail insert/delete
         let shared = prev_mid.len().min(next_mid.len());
         for offset in 0..shared {
-            if prev_mid[offset].css_text != next_mid[offset].css_text {
+            if !(prev_mid[offset].same_key(&next_mid[offset])
+                && prev_mid[offset].same_body(&next_mid[offset]))
+            {
                 patches.push(HtmlPatch::ReplaceCssRule {
                     index: prefix + offset,
-                    css_text: next_mid[offset].css_text.clone(),
+                    css_text: next_mid[offset].to_css_text(),
                 });
             }
         }
@@ -356,7 +379,7 @@ fn diff_css_rules(
             for (offset, rule) in next_mid.iter().enumerate().skip(prev_mid.len()) {
                 patches.push(HtmlPatch::InsertCssRule {
                     index: prefix + offset,
-                    css_text: rule.css_text.clone(),
+                    css_text: rule.to_css_text(),
                 });
             }
         } else if prev_mid.len() > next_mid.len() {
@@ -372,10 +395,10 @@ fn diff_css_rules(
     let prev_suffix_start = prev.len() - suffix;
     let next_suffix_start = next.len() - suffix;
     for k in 0..suffix {
-        if prev[prev_suffix_start + k].css_text != next[next_suffix_start + k].css_text {
+        if !prev[prev_suffix_start + k].same_body(&next[next_suffix_start + k]) {
             patches.push(HtmlPatch::ReplaceCssRule {
                 index: next_suffix_start + k,
-                css_text: next[next_suffix_start + k].css_text.clone(),
+                css_text: next[next_suffix_start + k].to_css_text(),
             });
         }
     }
@@ -449,22 +472,22 @@ fn nodes_share_key(a: &HtmlNode, b: &HtmlNode) -> bool {
 /// multi-artboard document emits 1 `AddFrame`/`RemoveFrame` instead of cascading `ReplaceNode`
 /// across all trailing artboards (preserving their DOM & `<Mount>` GPU contexts).
 fn diff_frames(
-    prev: &[(Option<FrameBounds>, HtmlNode)],
-    next: &[(Option<FrameBounds>, HtmlNode)],
+    prev: &[(Option<&FrameBounds>, &HtmlNode)],
+    next: &[(Option<&FrameBounds>, &HtmlNode)],
     patches: &mut Vec<HtmlPatch>,
 ) {
     let mut prefix = 0;
     while prefix < prev.len()
         && prefix < next.len()
-        && nodes_share_key(&prev[prefix].1, &next[prefix].1)
+        && nodes_share_key(prev[prefix].1, next[prefix].1)
     {
         if prev[prefix].0 != next[prefix].0 {
             patches.push(HtmlPatch::UpdateFrameBounds {
                 index: prefix,
-                bounds: next[prefix].0.clone(),
+                bounds: next[prefix].0.cloned(),
             });
         }
-        diff_node(prefix, &mut Vec::new(), &prev[prefix].1, &next[prefix].1, patches);
+        diff_node(prefix, &mut Vec::new(), prev[prefix].1, next[prefix].1, patches);
         prefix += 1;
     }
 
@@ -472,8 +495,8 @@ fn diff_frames(
     while suffix < (prev.len() - prefix)
         && suffix < (next.len() - prefix)
         && nodes_share_key(
-            &prev[prev.len() - 1 - suffix].1,
-            &next[next.len() - 1 - suffix].1,
+            prev[prev.len() - 1 - suffix].1,
+            next[next.len() - 1 - suffix].1,
         )
     {
         suffix += 1;
@@ -486,8 +509,8 @@ fn diff_frames(
         for (offset, (bounds, node)) in next_mid.iter().enumerate() {
             patches.push(HtmlPatch::AddFrame {
                 index: prefix + offset,
-                bounds: bounds.clone(),
-                node: node.clone(),
+                bounds: bounds.cloned(),
+                node: (*node).clone(),
             });
         }
     } else if next_mid.is_empty() {
@@ -503,17 +526,17 @@ fn diff_frames(
             if prev_mid[offset].0 != next_mid[offset].0 {
                 patches.push(HtmlPatch::UpdateFrameBounds {
                     index: idx,
-                    bounds: next_mid[offset].0.clone(),
+                    bounds: next_mid[offset].0.cloned(),
                 });
             }
-            diff_node(idx, &mut Vec::new(), &prev_mid[offset].1, &next_mid[offset].1, patches);
+            diff_node(idx, &mut Vec::new(), prev_mid[offset].1, next_mid[offset].1, patches);
         }
         if next_mid.len() > prev_mid.len() {
             for (offset, (bounds, node)) in next_mid.iter().enumerate().skip(prev_mid.len()) {
                 patches.push(HtmlPatch::AddFrame {
                     index: prefix + offset,
-                    bounds: bounds.clone(),
-                    node: node.clone(),
+                    bounds: bounds.cloned(),
+                    node: (*node).clone(),
                 });
             }
         } else if prev_mid.len() > next_mid.len() {
@@ -535,10 +558,10 @@ fn diff_frames(
         if p_frame.0 != n_frame.0 {
             patches.push(HtmlPatch::UpdateFrameBounds {
                 index: final_idx,
-                bounds: n_frame.0.clone(),
+                bounds: n_frame.0.cloned(),
             });
         }
-        diff_node(final_idx, &mut Vec::new(), &p_frame.1, &n_frame.1, patches);
+        diff_node(final_idx, &mut Vec::new(), p_frame.1, n_frame.1, patches);
     }
 }
 
@@ -641,17 +664,28 @@ pub fn diff_html(prev: &HtmlCssOutput, next: &HtmlCssOutput) -> Vec<HtmlPatch> {
         });
     }
 
-    // 2. Diff CSSOM rules using selector-keyed prefix/suffix + LCS diffing
-    let prev_rules = collect_keyed_non_root_css_rules(prev);
-    let next_rules = collect_keyed_non_root_css_rules(next);
+    // 2. Diff CSSOM rules using selector-keyed prefix/suffix + LCS diffing (zero allocs for unchanged rules)
+    let prev_rules = collect_diff_css_entries(prev);
+    let next_rules = collect_diff_css_entries(next);
     diff_css_rules(&prev_rules, &next_rules, &mut patches);
 
-    // 3. Diff rendered artboard frames with keyed prefix/suffix matching
-    let prev_frames = effective_frames(prev);
-    let next_frames = effective_frames(next);
+    // 3. Diff rendered artboard frames with keyed prefix/suffix matching (borrows frames with zero clones)
+    let prev_frames = effective_frame_refs(prev);
+    let next_frames = effective_frame_refs(next);
     diff_frames(&prev_frames, &next_frames, &mut patches);
 
     patches
+}
+
+fn effective_frame_refs(output: &HtmlCssOutput) -> Vec<(Option<&FrameBounds>, &HtmlNode)> {
+    let mut out = Vec::with_capacity(output.components.len() + output.frames.len());
+    for c in &output.components {
+        out.push((c.frame.as_ref(), &c.root));
+    }
+    for (b, n) in &output.frames {
+        out.push((b.as_ref(), n));
+    }
+    out
 }
 
 /// Resolve the rendered artboard frames from an [`HtmlCssOutput`]:
@@ -1399,10 +1433,17 @@ impl PatchedHtmlState {
 mod tests {
     use super::*;
 
-    fn rule(sel: &str, decl: &str) -> KeyedCssRule {
-        KeyedCssRule {
-            key: format!("|||{sel}"),
-            css_text: format!("{sel} {{ {decl}; }}"),
+    fn rule(sel: &str, decl: &str) -> CssRule {
+        let (prop, val) = decl.split_once(':').unwrap_or((decl, ""));
+        CssRule {
+            selector: sel.to_string(),
+            layer: None,
+            media: None,
+            container: None,
+            supports: None,
+            starting_style: false,
+            position_try: None,
+            declarations: vec![(prop.trim().to_string(), val.trim().to_string())],
         }
     }
 
@@ -1426,11 +1467,13 @@ mod tests {
 
     #[test]
     fn inserting_rule_at_top_of_200_rules_emits_single_insert_patch() {
-        let prev: Vec<KeyedCssRule> = (0..200)
+        let prev_rules: Vec<CssRule> = (0..200)
             .map(|i| rule(&format!(".c{i}"), "color: white"))
             .collect();
-        let mut next = vec![rule(".inserted", "padding: 8px")];
-        next.extend(prev.clone());
+        let mut next_rules = vec![rule(".inserted", "padding: 8px")];
+        next_rules.extend(prev_rules.clone());
+        let prev: Vec<DiffCssEntry<'_>> = prev_rules.iter().map(DiffCssEntry::Rule).collect();
+        let next: Vec<DiffCssEntry<'_>> = next_rules.iter().map(DiffCssEntry::Rule).collect();
 
         let mut patches = Vec::new();
         diff_css_rules(&prev, &next, &mut patches);
@@ -1440,23 +1483,23 @@ mod tests {
             HtmlPatch::InsertCssRule { index: 0, .. }
         ));
         let applied = apply_css_patches(
-            prev.iter().map(|r| r.css_text.clone()).collect(),
+            prev.iter().map(|r| r.to_css_text()).collect(),
             &patches,
         );
-        let expected: Vec<String> = next.iter().map(|r| r.css_text.clone()).collect();
+        let expected: Vec<String> = next.iter().map(|r| r.to_css_text()).collect();
         assert_eq!(applied, expected);
     }
 
     #[test]
     fn deleting_editing_and_reordering_css_rules_produces_exact_target_sheet() {
-        let prev = vec![
+        let prev_rules = vec![
             rule(".a", "color: red"),
             rule(".b", "color: blue"),
             rule(".c", "color: green"),
             rule(".d", "color: gold"),
             rule(".e", "color: pink"),
         ];
-        let next = vec![
+        let next_rules = vec![
             rule(".new0", "gap: 4px"),
             rule(".a", "color: red"),
             rule(".c", "color: emerald"),
@@ -1464,16 +1507,18 @@ mod tests {
             rule(".d", "color: gold"),
             rule(".e", "color: coral"),
         ];
+        let prev: Vec<DiffCssEntry<'_>> = prev_rules.iter().map(DiffCssEntry::Rule).collect();
+        let next: Vec<DiffCssEntry<'_>> = next_rules.iter().map(DiffCssEntry::Rule).collect();
 
         let mut patches = Vec::new();
         diff_css_rules(&prev, &next, &mut patches);
         // Expected: delete .b, insert .new0 + .new1, replace .c + .e = 5 minimal patches
         assert!(patches.len() <= 5, "patches should be minimal: {patches:?}");
         let applied = apply_css_patches(
-            prev.iter().map(|r| r.css_text.clone()).collect(),
+            prev.iter().map(|r| r.to_css_text()).collect(),
             &patches,
         );
-        let expected: Vec<String> = next.iter().map(|r| r.css_text.clone()).collect();
+        let expected: Vec<String> = next.iter().map(|r| r.to_css_text()).collect();
         assert_eq!(applied, expected);
     }
 
@@ -1507,7 +1552,15 @@ mod tests {
             (None, make_div("f3", vec![])),
         ];
         let mut frame_patches = Vec::new();
-        diff_frames(&prev_frames, &next_frames, &mut frame_patches);
+        let prev_refs: Vec<(Option<&FrameBounds>, &HtmlNode)> = prev_frames
+            .iter()
+            .map(|(b, n)| (b.as_ref(), n))
+            .collect();
+        let next_refs: Vec<(Option<&FrameBounds>, &HtmlNode)> = next_frames
+            .iter()
+            .map(|(b, n)| (b.as_ref(), n))
+            .collect();
+        diff_frames(&prev_refs, &next_refs, &mut frame_patches);
         assert_eq!(frame_patches.len(), 1);
         assert!(matches!(frame_patches[0], HtmlPatch::AddFrame { index: 0, .. }));
 

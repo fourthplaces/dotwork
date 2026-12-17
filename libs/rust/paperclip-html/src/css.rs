@@ -292,7 +292,9 @@ pub enum HtmlNode {
 pub struct LoweredComponent {
     pub name: String,
     pub is_public: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<(Option<String>, PropDecl, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<VariantDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<LoweredScript>,
@@ -371,6 +373,11 @@ pub struct HtmlLowerOptions<'a> {
     /// Optional target fallback chain (from `dotwork.toml` `[target.name, ...target.fallback]`)
     /// used to resolve target-keyed `select(...)` expressions in priority order.
     pub target_chain: &'a [String],
+    /// When `true` (Studio live preview / `HtmlTargetEngine`), emit only live DOM + CSS rules and
+    /// omit React TSX/DTS codegen metadata (`react_instance.slots`, `attr_props`, `props`, `types`,
+    /// `public_styles`, `resolved_prop_defaults`, and redundant formatted `css` string).
+    /// Eliminates $O(2^D)$ slotted VDOM duplication and ~3–5× JSON payload bloat.
+    pub preview_mode: bool,
 }
 
 static NOOP_ASSET_RESOLVER: NoopAssetResolver = NoopAssetResolver;
@@ -386,6 +393,7 @@ impl Default for HtmlLowerOptions<'static> {
             emit_imported_component_css: true,
             css_mode: paperclip::CssMode::Standard,
             target_chain: &[],
+            preview_mode: false,
         }
     }
 }
@@ -475,6 +483,7 @@ pub struct HtmlCssOutput {
     pub keyframes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timelines: Vec<CompiledHtmlTimeline>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub css: String,
     /// Non-inlined assets to emit to disk when compiling with a file-emitting [`AssetResolver`].
     #[serde(skip)]
@@ -503,6 +512,12 @@ pub fn lower_html_css_with_options(
         ));
     }
 
+    let graph_has_container_queries = graph.documents.values().any(|d| {
+        d.components
+            .iter()
+            .any(component_decl_uses_container_query)
+    });
+
     let mut ctx = CssLowerCtx {
         graph,
         asset_resolver: options.asset_resolver,
@@ -510,6 +525,8 @@ pub fn lower_html_css_with_options(
         emit_imported_tokens: options.emit_imported_tokens,
         emit_imported_component_css: options.emit_imported_component_css,
         target_chain: options.target_chain,
+        preview_mode: options.preview_mode,
+        graph_has_container_queries,
         emitted_assets: Vec::new(),
         emitted_asset_paths: BTreeSet::new(),
         rules: Vec::new(),
@@ -616,13 +633,15 @@ pub fn lower_html_css_with_options(
             if let Some(ref def) = p.default {
                 let resolved_eval = graph.resolve_expr(&graph.entry, def);
                 resolved_prop_eval_defaults.insert(p.name.clone(), resolved_eval.clone());
-                let resolved_ts = resolve_expr_preserving_token_vars(
-                    graph,
-                    &graph.entry,
-                    def,
-                    options.token_prefix,
-                );
-                resolved_prop_defaults.insert(p.name.clone(), resolved_ts);
+                if !options.preview_mode {
+                    let resolved_ts = resolve_expr_preserving_token_vars(
+                        graph,
+                        &graph.entry,
+                        def,
+                        options.token_prefix,
+                    );
+                    resolved_prop_defaults.insert(p.name.clone(), resolved_ts);
+                }
                 let val_str = format_prop_css_value(&resolved_eval);
                 default_props.insert(p.name.clone(), val_str.clone());
                 flatten_map_prop_strings(&p.name, &resolved_eval, &mut default_props);
@@ -687,14 +706,17 @@ pub fn lower_html_css_with_options(
             ctx.emit_component_blends(&graph.entry, comp, &root_class);
         }
 
-        let typed_props: Vec<(Option<String>, PropDecl, String)> = comp
-            .all_props()
-            .into_iter()
-            .map(|(ns, p)| {
-                let inferred = graph.infer_prop_type(&graph.entry, p);
-                (ns.map(str::to_string), p.clone(), inferred)
-            })
-            .collect();
+        let typed_props: Vec<(Option<String>, PropDecl, String)> = if options.preview_mode {
+            Vec::new()
+        } else {
+            comp.all_props()
+                .into_iter()
+                .map(|(ns, p)| {
+                    let inferred = graph.infer_prop_type(&graph.entry, p);
+                    (ns.map(str::to_string), p.clone(), inferred)
+                })
+                .collect()
+        };
 
         let scripts: Vec<LoweredScript> = comp
             .scripts
@@ -712,10 +734,13 @@ pub fn lower_html_css_with_options(
                 .into_iter()
                 .filter_map(|(k, v)| v.map(|g| (k, g)))
                 .collect();
-        ctx.component_dynamic_vars.insert(
-            (graph.entry.clone(), comp.name.clone()),
-            dynamic_css_vars.clone(),
-        );
+        let (ctx_dynamic_vars, comp_dynamic_vars) = if options.preview_mode {
+            (dynamic_css_vars, Vec::new())
+        } else {
+            (dynamic_css_vars.clone(), dynamic_css_vars)
+        };
+        ctx.component_dynamic_vars
+            .insert((graph.entry.clone(), comp.name.clone()), ctx_dynamic_vars);
 
         components.push(LoweredComponent {
             name: comp.name.clone(),
@@ -723,12 +748,28 @@ pub fn lower_html_css_with_options(
             props: typed_props,
             variants: comp.variants.clone(),
             scripts,
-            dynamic_css_vars,
-            dynamic_var_formats,
-            dynamic_var_guards,
-            derived_variants,
+            dynamic_css_vars: comp_dynamic_vars,
+            dynamic_var_formats: if options.preview_mode {
+                BTreeMap::new()
+            } else {
+                dynamic_var_formats
+            },
+            dynamic_var_guards: if options.preview_mode {
+                BTreeMap::new()
+            } else {
+                dynamic_var_guards
+            },
+            derived_variants: if options.preview_mode {
+                BTreeMap::new()
+            } else {
+                derived_variants
+            },
             blend_driven_variants,
-            resolved_prop_defaults,
+            resolved_prop_defaults: if options.preview_mode {
+                BTreeMap::new()
+            } else {
+                resolved_prop_defaults
+            },
             frame,
             root,
             root_class,
@@ -768,63 +809,67 @@ pub fn lower_html_css_with_options(
     }
 
     let mut imports = Vec::new();
-    for imp in &doc.imports {
-        let resolved_imp = graph.resolve_import_path(&graph.entry, imp);
-        let target_info = graph
-            .resolved_import_targets
-            .get(&(graph.entry.clone(), imp.namespace.clone()));
-        let (has_html_components, has_tokens, has_public_types) = graph
-            .documents
-            .get(&resolved_imp)
-            .map(|target_doc| {
-                let t = target_doc.effective_target();
-                let is_html = t == "html" || t == "any";
-                let has_comps =
-                    is_html && target_doc.components.iter().any(|c| c.is_public && c.render.is_some());
-                let has_toks = !target_doc.tokens.is_empty()
-                    || target_doc
-                        .namespaces
-                        .iter()
-                        .any(|ns| !ns.tokens.is_empty());
-                let has_types = target_doc.types.iter().any(|td| td.is_public)
-                    || target_doc
-                        .namespaces
-                        .iter()
-                        .any(|ns| ns.is_public && ns_has_public_types(ns));
-                (has_comps, has_toks, has_types)
-            })
-            .unwrap_or((false, false, false));
-        imports.push(PcModuleImport {
-            namespace: imp.namespace.clone(),
-            path: imp.path.clone(),
-            has_html_components,
-            has_tokens,
-            has_public_types,
-            react_import: target_info.and_then(|t| t.react_import.clone()),
-            css_import: target_info.and_then(|t| t.css_import.clone()),
-            exports_warning: target_info.and_then(|t| t.exports_warning.clone()),
-        });
+    if !options.preview_mode {
+        for imp in &doc.imports {
+            let resolved_imp = graph.resolve_import_path(&graph.entry, imp);
+            let target_info = graph
+                .resolved_import_targets
+                .get(&(graph.entry.clone(), imp.namespace.clone()));
+            let (has_html_components, has_tokens, has_public_types) = graph
+                .documents
+                .get(&resolved_imp)
+                .map(|target_doc| {
+                    let t = target_doc.effective_target();
+                    let is_html = t == "html" || t == "any";
+                    let has_comps =
+                        is_html && target_doc.components.iter().any(|c| c.is_public && c.render.is_some());
+                    let has_toks = !target_doc.tokens.is_empty()
+                        || target_doc
+                            .namespaces
+                            .iter()
+                            .any(|ns| !ns.tokens.is_empty());
+                    let has_types = target_doc.types.iter().any(|td| td.is_public)
+                        || target_doc
+                            .namespaces
+                            .iter()
+                            .any(|ns| ns.is_public && ns_has_public_types(ns));
+                    (has_comps, has_toks, has_types)
+                })
+                .unwrap_or((false, false, false));
+            imports.push(PcModuleImport {
+                namespace: imp.namespace.clone(),
+                path: imp.path.clone(),
+                has_html_components,
+                has_tokens,
+                has_public_types,
+                react_import: target_info.and_then(|t| t.react_import.clone()),
+                css_import: target_info.and_then(|t| t.css_import.clone()),
+                exports_warning: target_info.and_then(|t| t.exports_warning.clone()),
+            });
+        }
     }
 
     let entry_token_prefix = graph.effective_token_prefix(&graph.entry, options.token_prefix);
     let mut public_tokens = Vec::new();
-    for tok in &doc.tokens {
-        if tok.is_public {
-            public_tokens.push((
-                tok.name.clone(),
-                format!("--{}", format_token_css_var(entry_token_prefix, &tok.name)),
-            ));
-        }
-    }
-    for ns in &doc.namespaces {
-        for tok in &ns.tokens {
+    if !options.preview_mode {
+        for tok in &doc.tokens {
             if tok.is_public {
-                let full = format!("{}_{}", sanitize_ident(&ns.name), sanitize_ident(&tok.name));
-                let var = format!(
-                    "--{}",
-                    format_token_css_var(entry_token_prefix, &format!("{}-{}", ns.name, tok.name))
-                );
-                public_tokens.push((full, var));
+                public_tokens.push((
+                    tok.name.clone(),
+                    format!("--{}", format_token_css_var(entry_token_prefix, &tok.name)),
+                ));
+            }
+        }
+        for ns in &doc.namespaces {
+            for tok in &ns.tokens {
+                if tok.is_public {
+                    let full = format!("{}_{}", sanitize_ident(&ns.name), sanitize_ident(&tok.name));
+                    let var = format!(
+                        "--{}",
+                        format_token_css_var(entry_token_prefix, &format!("{}-{}", ns.name, tok.name))
+                    );
+                    public_tokens.push((full, var));
+                }
             }
         }
     }
@@ -1071,7 +1116,11 @@ pub fn lower_html_css_with_options(
 
     // Emit exported `public style` blocks AFTER component rules so caller-passed `pcStyle={...}`
     // overrides deterministically win specificity ties against component rules.
-    let public_styles = ctx.emit_exported_public_styles(&graph.entry, doc);
+    let public_styles = if options.preview_mode {
+        Vec::new()
+    } else {
+        ctx.emit_exported_public_styles(&graph.entry, doc)
+    };
 
     // Optional atomic CSS deduplication pass (`css_mode = "atomic"`) preserving readable
     // element marker classes on DOM nodes for DevTools/Studio while deduplicating declarations.
@@ -1079,29 +1128,38 @@ pub fn lower_html_css_with_options(
         apply_atomic_css_pass(&mut ctx.rules, &mut components, &mut frames);
     }
 
-    // Emit `@font-face` / `@import` in this file's `.pc.css` ONLY for fonts owned directly by this
-    // entry `.pc` file (so `tokens.pc.css` emits them once rather than duplicating in every screen).
-    let entry_fonts: Vec<CompiledFont> = doc
-        .fonts
-        .iter()
-        .filter_map(|fdecl| ctx.compile_font_decl(&graph.entry, fdecl))
-        .collect();
-    let entry_font_css = render_fonts_css(&entry_fonts);
-    let body_css = render_css(&ctx.property_rules, &ctx.rules, &ctx.keyframes);
-    let css = if entry_font_css.is_empty() {
-        body_css
-    } else if body_css.trim().is_empty() {
-        entry_font_css
+    let css = if options.preview_mode {
+        String::new()
     } else {
-        format!("{entry_font_css}\n{body_css}")
+        // Emit `@font-face` / `@import` in this file's `.pc.css` ONLY for fonts owned directly by this
+        // entry `.pc` file (so `tokens.pc.css` emits them once rather than duplicating in every screen).
+        let entry_fonts: Vec<CompiledFont> = doc
+            .fonts
+            .iter()
+            .filter_map(|fdecl| ctx.compile_font_decl(&graph.entry, fdecl))
+            .collect();
+        let entry_font_css = render_fonts_css(&entry_fonts);
+        let body_css = render_css(&ctx.property_rules, &ctx.rules, &ctx.keyframes);
+        if entry_font_css.is_empty() {
+            body_css
+        } else if body_css.trim().is_empty() {
+            entry_font_css
+        } else {
+            format!("{entry_font_css}\n{body_css}")
+        }
     };
 
     let mut type_namespaces = Vec::new();
-    collect_doc_type_namespaces(&doc.namespaces, "", &mut type_namespaces);
+    let types = if options.preview_mode {
+        Vec::new()
+    } else {
+        collect_doc_type_namespaces(&doc.namespaces, "", &mut type_namespaces);
+        doc.types.clone()
+    };
 
     Ok(HtmlCssOutput {
         imports,
-        types: doc.types.clone(),
+        types,
         type_namespaces,
         public_tokens,
         public_styles,
@@ -1118,6 +1176,16 @@ pub fn lower_html_css_with_options(
         external_token_imports: !options.emit_imported_tokens,
         token_prefix: options.token_prefix.map(str::to_string),
     })
+}
+
+/// Render the full CSS stylesheet text for an [`HtmlCssOutput`] on demand (reusing `output.css`
+/// when already materialized in codegen mode, or rendering from `property_rules`/`rules`/`keyframes`
+/// in preview mode).
+pub fn render_output_css(output: &HtmlCssOutput) -> String {
+    if !output.css.is_empty() {
+        return output.css.clone();
+    }
+    render_css(&output.property_rules, &output.rules, &output.keyframes)
 }
 
 fn font_dedup_key(f: &CompiledFont) -> String {
@@ -1232,6 +1300,8 @@ struct CssLowerCtx<'a> {
     emit_imported_tokens: bool,
     emit_imported_component_css: bool,
     target_chain: &'a [String],
+    preview_mode: bool,
+    graph_has_container_queries: bool,
     emitted_assets: Vec<(String, Vec<u8>)>,
     emitted_asset_paths: BTreeSet<String>,
     rules: Vec<CssRule>,
@@ -1248,26 +1318,30 @@ struct CssLowerCtx<'a> {
     instance_stack: Vec<String>,
 }
 
-impl<'a> CssLowerCtx<'a> {
-    fn component_uses_container_query(&self, comp: &ComponentDecl) -> bool {
-        comp.variants.iter().any(|v| {
-            let triggers = match &v.kind {
-                VariantKind::Boolean { triggers, .. } | VariantKind::Exclusive { triggers, .. } => {
-                    triggers
-                }
-            };
-            triggers.iter().any(|g| {
-                g.iter().any(|a| {
-                    matches!(
-                        paperclip::parse_universal_query_atom(a),
-                        Some(
-                            paperclip::UniversalQuery::ContainerWidth { .. }
-                                | paperclip::UniversalQuery::ContainerHeight { .. }
-                        )
+fn component_decl_uses_container_query(comp: &ComponentDecl) -> bool {
+    comp.variants.iter().any(|v| {
+        let triggers = match &v.kind {
+            VariantKind::Boolean { triggers, .. } | VariantKind::Exclusive { triggers, .. } => {
+                triggers
+            }
+        };
+        triggers.iter().any(|g| {
+            g.iter().any(|a| {
+                matches!(
+                    paperclip::parse_universal_query_atom(a),
+                    Some(
+                        paperclip::UniversalQuery::ContainerWidth { .. }
+                            | paperclip::UniversalQuery::ContainerHeight { .. }
                     )
-                })
+                )
             })
         })
+    })
+}
+
+impl<'a> CssLowerCtx<'a> {
+    fn component_uses_container_query(&self, comp: &ComponentDecl) -> bool {
+        component_decl_uses_container_query(comp)
     }
 
     fn element_children_need_container_type(
@@ -1276,6 +1350,9 @@ impl<'a> CssLowerCtx<'a> {
         owner_comp: &ComponentDecl,
         el: &ElementNode,
     ) -> bool {
+        if !self.graph_has_container_queries {
+            return false;
+        }
         let owner_container_variants: BTreeSet<&str> = owner_comp
             .variants
             .iter()
@@ -2673,6 +2750,7 @@ impl<'a> CssLowerCtx<'a> {
                         }
                     }
 
+                    if !self.preview_mode {
                     let import_namespace = if target_file == self.graph.entry {
                         None
                     } else {
@@ -2776,6 +2854,7 @@ impl<'a> CssLowerCtx<'a> {
                             external_symbol_args: BTreeMap::new(),
                         });
                     }
+                    }
                 }
                 return node;
             } else if let Some(mut ext_binding) =
@@ -2797,69 +2876,71 @@ impl<'a> CssLowerCtx<'a> {
                 let mut bool_variants = BTreeMap::new();
                 let mut external_symbol_args = BTreeMap::new();
 
-                let target_bool_variants: BTreeSet<String> = target_comp
-                    .variants
-                    .iter()
-                    .filter_map(|v| match &v.kind {
-                        VariantKind::Boolean { name, .. } => Some(name.clone()),
-                        _ => None,
-                    })
-                    .collect();
+                if !self.preview_mode {
+                    let target_bool_variants: BTreeSet<String> = target_comp
+                        .variants
+                        .iter()
+                        .filter_map(|v| match &v.kind {
+                            VariantKind::Boolean { name, .. } => Some(name.clone()),
+                            _ => None,
+                        })
+                        .collect();
 
-                for (k, v) in &el.args {
-                    if target_bool_variants.contains(k) {
+                    for (k, v) in &el.args {
+                        if target_bool_variants.contains(k) {
+                            if let Some(pname) = match_component_prop_name(owner_comp, v) {
+                                prop_args.insert(k.clone(), pname);
+                                continue;
+                            }
+                            if let Some(vname) = match_component_bool_variant_name(owner_comp, v) {
+                                prop_args.insert(k.clone(), vname);
+                                continue;
+                            }
+                            let is_on = matches!(self.graph.resolve_expr(file, v), Expr::Bool(true));
+                            bool_variants.insert(k.clone(), is_on);
+                            continue;
+                        }
                         if let Some(pname) = match_component_prop_name(owner_comp, v) {
-                            prop_args.insert(k.clone(), pname);
+                            prop_args.insert(k.clone(), pname.clone());
+                            if let Some(def) = lookup_component_prop_default(owner_comp, &pname) {
+                                let resolved = self.graph.resolve_expr(file, def);
+                                static_args.insert(k.clone(), expr_to_plain_text(&resolved));
+                                let resolved_ts = resolve_expr_preserving_token_vars(
+                                    self.graph,
+                                    file,
+                                    def,
+                                    self.token_prefix,
+                                );
+                                static_expr_args.insert(k.clone(), resolved_ts);
+                            }
                             continue;
                         }
                         if let Some(vname) = match_component_bool_variant_name(owner_comp, v) {
                             prop_args.insert(k.clone(), vname);
                             continue;
                         }
-                        let is_on = matches!(self.graph.resolve_expr(file, v), Expr::Bool(true));
-                        bool_variants.insert(k.clone(), is_on);
-                        continue;
-                    }
-                    if let Some(pname) = match_component_prop_name(owner_comp, v) {
-                        prop_args.insert(k.clone(), pname.clone());
-                        if let Some(def) = lookup_component_prop_default(owner_comp, &pname) {
-                            let resolved = self.graph.resolve_expr(file, def);
-                            static_args.insert(k.clone(), expr_to_plain_text(&resolved));
-                            let resolved_ts = resolve_expr_preserving_token_vars(
-                                self.graph,
-                                file,
-                                def,
-                                self.token_prefix,
-                            );
-                            static_expr_args.insert(k.clone(), resolved_ts);
+                        if let Some((group, initial)) =
+                            match_component_exclusive_variant_name(owner_comp, v)
+                        {
+                            prop_args.insert(k.clone(), group);
+                            static_args.insert(k.clone(), initial.clone());
+                            static_expr_args.insert(k.clone(), Expr::Str(initial));
+                            continue;
                         }
-                        continue;
+                        let resolved = self.graph.resolve_expr(file, v);
+                        if let Some((sym_pkg, sym_name)) = extract_react_icon_symbol(&resolved) {
+                            external_symbol_args.insert(k.clone(), (sym_pkg, sym_name));
+                            continue;
+                        }
+                        static_args.insert(k.clone(), expr_to_plain_text(&resolved));
+                        let resolved_ts = resolve_expr_preserving_token_vars(
+                            self.graph,
+                            file,
+                            v,
+                            self.token_prefix,
+                        );
+                        static_expr_args.insert(k.clone(), resolved_ts);
                     }
-                    if let Some(vname) = match_component_bool_variant_name(owner_comp, v) {
-                        prop_args.insert(k.clone(), vname);
-                        continue;
-                    }
-                    if let Some((group, initial)) =
-                        match_component_exclusive_variant_name(owner_comp, v)
-                    {
-                        prop_args.insert(k.clone(), group);
-                        static_args.insert(k.clone(), initial.clone());
-                        static_expr_args.insert(k.clone(), Expr::Str(initial));
-                        continue;
-                    }
-                    let resolved = self.graph.resolve_expr(file, v);
-                    if let Some((sym_pkg, sym_name)) = extract_react_icon_symbol(&resolved) {
-                        external_symbol_args.insert(k.clone(), (sym_pkg, sym_name));
-                        continue;
-                    }
-                    static_args.insert(k.clone(), expr_to_plain_text(&resolved));
-                    let resolved_ts = resolve_expr_preserving_token_vars(
-                        self.graph,
-                        file,
-                        v,
-                        self.token_prefix,
-                    );
-                    static_expr_args.insert(k.clone(), resolved_ts);
                 }
 
                 let mut child_slots: BTreeMap<String, Vec<HtmlNode>> = BTreeMap::new();
@@ -2883,11 +2964,15 @@ impl<'a> CssLowerCtx<'a> {
                                     &mut lowered,
                                 );
                             }
-                            if lowered.is_empty() && name != "children" {
-                                explicit_empty_slots.insert(name.clone());
+                            if self.preview_mode {
+                                placeholder_children.extend(lowered);
+                            } else {
+                                if lowered.is_empty() && name != "children" {
+                                    explicit_empty_slots.insert(name.clone());
+                                }
+                                placeholder_children.extend(lowered.clone());
+                                child_slots.insert(name.clone(), lowered);
                             }
-                            placeholder_children.extend(lowered.clone());
-                            child_slots.insert(name.clone(), lowered);
                         }
                         other => {
                             self.lower_child_into(
@@ -2905,8 +2990,12 @@ impl<'a> CssLowerCtx<'a> {
                     }
                 }
                 if !default_children.is_empty() && !child_slots.contains_key("children") {
-                    placeholder_children.extend(default_children.clone());
-                    child_slots.insert("children".to_string(), default_children);
+                    if self.preview_mode {
+                        placeholder_children.extend(default_children);
+                    } else {
+                        placeholder_children.extend(default_children.clone());
+                        child_slots.insert("children".to_string(), default_children);
+                    }
                 }
 
                 let mut placeholder_attrs = BTreeMap::new();
@@ -2927,21 +3016,25 @@ impl<'a> CssLowerCtx<'a> {
                     name: el.name.clone(),
                     attrs: placeholder_attrs,
                     attr_props: BTreeMap::new(),
-                    react_instance: Some(ReactComponentCall {
-                        component_name: target_comp.name.clone(),
-                        import_namespace: None,
-                        scope_class: inst_scope,
-                        instance_name: el.name.clone(),
-                        static_args,
-                        static_expr_args,
-                        prop_args,
-                        bool_variants,
-                        slots: child_slots,
-                        explicit_empty_slots,
-                        part_overrides: BTreeMap::new(),
-                        external_script: Some(ext_binding),
-                        external_symbol_args,
-                    }),
+                    react_instance: if self.preview_mode {
+                        None
+                    } else {
+                        Some(ReactComponentCall {
+                            component_name: target_comp.name.clone(),
+                            import_namespace: None,
+                            scope_class: inst_scope,
+                            instance_name: el.name.clone(),
+                            static_args,
+                            static_expr_args,
+                            prop_args,
+                            bool_variants,
+                            slots: child_slots,
+                            explicit_empty_slots,
+                            part_overrides: BTreeMap::new(),
+                            external_script: Some(ext_binding),
+                            external_symbol_args,
+                        })
+                    },
                     children: placeholder_children,
                 };
             }
@@ -3171,7 +3264,11 @@ impl<'a> CssLowerCtx<'a> {
             class_name,
             name: el.name.clone(),
             attrs,
-            attr_props,
+            attr_props: if self.preview_mode {
+                BTreeMap::new()
+            } else {
+                attr_props
+            },
             react_instance: None,
             children,
         }

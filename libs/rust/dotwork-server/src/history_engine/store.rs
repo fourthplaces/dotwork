@@ -429,6 +429,34 @@ pub struct GraphHistoryStore {
     pub(super) last_coalesce_key: Option<(String, u64)>,
 }
 
+/// Batch builder for seeding initial workspace files without computing intermediate Merkle
+/// snapshots on every single file.
+pub struct SeedBatch<'a> {
+    store: &'a mut GraphHistoryStore,
+}
+
+impl SeedBatch<'_> {
+    pub fn seed_text(
+        &mut self,
+        path: &str,
+        content: &str,
+        retention: Option<RetentionPolicy>,
+    ) -> Result<(), String> {
+        self.store.insert_seed_text_raw(path, content, retention)
+    }
+
+    pub fn seed_blob(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+        media_type: Option<&str>,
+        retention: Option<RetentionPolicy>,
+    ) -> Result<(), String> {
+        self.store
+            .insert_seed_blob_raw(path, bytes, media_type, retention)
+    }
+}
+
 impl GraphHistoryStore {
     pub fn new(initial_meta: ProjectMetaState) -> Self {
         let initial_tree = Arc::new(TreeSnapshot {
@@ -485,19 +513,27 @@ impl GraphHistoryStore {
         }
     }
 
+    /// Batch-seed initial workspace files in a single pass, building and hashing exactly ONE
+    /// root [`TreeSnapshot`] at the end ($O(N)$ instead of $O(N^2)$).
+    pub fn seed_batch(&mut self, f: impl FnOnce(&mut SeedBatch<'_>)) {
+        let mut batch = SeedBatch { store: self };
+        f(&mut batch);
+        self.refresh_live_snapshot_in_place();
+    }
+
     /// Seed initial workspace files before recording user/AI edits (updates root beat #1 cleanly).
     pub fn seed_text(&mut self, path: &str, content: &str) -> Result<(), String> {
         self.seed_text_with_retention(path, content, None)
     }
 
-    pub fn seed_text_with_retention(
+    fn insert_seed_text_raw(
         &mut self,
         path: &str,
         content: &str,
         retention: Option<RetentionPolicy>,
     ) -> Result<(), String> {
         let norm = normalize_doc_path(path)?;
-        let (sha256, bytes_len) = self.blobs.put(content.as_bytes());
+        let (sha256, bytes_len) = self.blobs.put_resident(content.as_bytes());
         let doc = DocRef {
             kind: DocKind::Text,
             sha256,
@@ -506,15 +542,10 @@ impl GraphHistoryStore {
             retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
         };
         self.live_docs.insert(norm, doc);
-        self.refresh_live_snapshot_in_place();
         Ok(())
     }
 
-    pub fn seed_blob(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        self.seed_blob_with_media(path, bytes, None, None)
-    }
-
-    pub fn seed_blob_with_media(
+    fn insert_seed_blob_raw(
         &mut self,
         path: &str,
         bytes: &[u8],
@@ -533,6 +564,32 @@ impl GraphHistoryStore {
             retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
         };
         self.live_docs.insert(norm, doc);
+        Ok(())
+    }
+
+    pub fn seed_text_with_retention(
+        &mut self,
+        path: &str,
+        content: &str,
+        retention: Option<RetentionPolicy>,
+    ) -> Result<(), String> {
+        self.insert_seed_text_raw(path, content, retention)?;
+        self.refresh_live_snapshot_in_place();
+        Ok(())
+    }
+
+    pub fn seed_blob(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.seed_blob_with_media(path, bytes, None, None)
+    }
+
+    pub fn seed_blob_with_media(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+        media_type: Option<&str>,
+        retention: Option<RetentionPolicy>,
+    ) -> Result<(), String> {
+        self.insert_seed_blob_raw(path, bytes, media_type, retention)?;
         self.refresh_live_snapshot_in_place();
         Ok(())
     }
@@ -628,15 +685,29 @@ impl GraphHistoryStore {
             meta: self.live_meta.clone(),
         });
         let sha = snap.compute_hash();
+        let prev_root_sha = if self.beats.len() == 1 {
+            Some(self.beats[0].tree_sha256.clone())
+        } else {
+            None
+        };
         self.trees.insert(sha.clone(), snap);
         self.live_tree_sha256 = sha.clone();
         if self.beats.len() == 1 {
-            self.beats[0].tree_sha256 = sha;
+            self.beats[0].tree_sha256 = sha.clone();
+            if let Some(prev) = prev_root_sha {
+                if prev != sha {
+                    self.trees.remove(&prev);
+                }
+            }
         }
     }
 
     pub fn rev(&self) -> u64 {
         self.rev
+    }
+
+    pub fn spilled_blob_count(&self) -> usize {
+        self.blobs.spilled_count()
     }
 
     pub fn bump_rev(&mut self) -> u64 {
@@ -1003,7 +1074,7 @@ impl GraphHistoryStore {
                 } => {
                     let norm = normalize_doc_path(&path)?;
                     let before = staged_docs.get(&norm).cloned();
-                    let (sha256, bytes_len) = self.blobs.put(content.as_bytes());
+                    let (sha256, bytes_len) = self.blobs.put_resident(content.as_bytes());
                     let after = DocRef {
                         kind: DocKind::Text,
                         sha256,
@@ -1061,7 +1132,7 @@ impl GraphHistoryStore {
                     next.push_str(&cur[..start_byte]);
                     next.push_str(&replacement);
                     next.push_str(&cur[end_byte..]);
-                    let (sha256, bytes_len) = self.blobs.put(next.as_bytes());
+                    let (sha256, bytes_len) = self.blobs.put_resident(next.as_bytes());
                     let after = DocRef {
                         kind: DocKind::Text,
                         sha256,

@@ -164,20 +164,38 @@ impl SessionStore {
         let new_doc = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
         // Compute non-destructive cross-file refactor suggestions from Old AST <-> New AST diff
         // before committing the raw file replace (never silently rewrites other files!).
+        // Fast path: parse ONLY the edited file's previous version first; 99%+ of edits (styles,
+        // text, layout) have zero symbol-level `diff_documents` changes and skip parsing sibling files!
         let refactor_suggestions = {
             let guard = self.sessions.read();
             guard
                 .get(session_id)
                 .map(|s| {
+                    let old_src = s.workspace.read_text(&format!("pc/{clean}"));
+                    let Some(old_src) = old_src else {
+                        return Vec::new();
+                    };
+                    let Ok(old_doc) = paperclip::parse_document(&old_src, clean) else {
+                        return Vec::new();
+                    };
+                    if paperclip::diff_documents(&old_doc, &new_doc).is_empty() {
+                        return Vec::new();
+                    }
                     let pc_files = s.workspace.text_map_under("pc/");
                     let mut docs = BTreeMap::new();
+                    let norm_clean = paperclip::semantic::normalize_path(clean);
+                    docs.insert(norm_clean.clone(), old_doc);
                     for (rel, src) in &pc_files {
+                        let norm_rel = paperclip::semantic::normalize_path(rel);
+                        if norm_rel == norm_clean {
+                            continue;
+                        }
                         if let Ok(d) = paperclip::parse_document(src, rel) {
-                            docs.insert(paperclip::semantic::normalize_path(rel), d);
+                            docs.insert(norm_rel, d);
                         }
                     }
                     let graph_before = paperclip::PcGraph {
-                        entry: paperclip::semantic::normalize_path(clean),
+                        entry: norm_clean,
                         documents: docs,
                         ..Default::default()
                     };
@@ -861,6 +879,7 @@ impl SessionStore {
         let mut importers_by_file: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut component_used_by: BTreeMap<String, Vec<Value>> = BTreeMap::new();
 
+        let pc_loader = SessionPcLoader::for_session(s, &pc_files, self.allowed_roots());
         for (path, src) in &pc_files {
             if !path.ends_with(".pc") {
                 continue;
@@ -868,7 +887,6 @@ impl SessionStore {
             let Ok(doc) = paperclip::parse_document(src, path) else {
                 continue;
             };
-            let pc_loader = SessionPcLoader::for_session(s, &pc_files, self.allowed_roots());
             let mut ns_to_file: BTreeMap<String, String> = BTreeMap::new();
             for imp in &doc.imports {
                 let resolved = paperclip::semantic::normalize_path(
@@ -1313,6 +1331,17 @@ public component {comp_name} {{\n\
 
     /// For `target html`, also seeds `html_cache` so subsequent edits stream minimal [`HtmlPatch`]es!
     pub fn compile_pc_engine(&self, session_id: &str, pc_path: &str) -> Result<Value, String> {
+        let arc = self.compile_pc_engine_arc(session_id, pc_path)?;
+        Ok(Arc::try_unwrap(arc).unwrap_or_else(|v| (*v).clone()))
+    }
+
+    /// Compile any `.pc` file through the universal target engine registry, returning a shared
+    /// `Arc<Value>` so HTTP cache hits serialize directly without deep-cloning the JSON tree.
+    pub fn compile_pc_engine_arc(
+        &self,
+        session_id: &str,
+        pc_path: &str,
+    ) -> Result<Arc<Value>, String> {
         let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
         // Phase 1 (short write lock): check `(clean, rev)` cache, load cached AST graph, and
         // snapshot compile inputs, then release the global lock BEFORE running lint/lowering.
@@ -1334,7 +1363,7 @@ public component {comp_name} {{\n\
             if !has_streaming {
                 if let Some((cached_rev, cached_val)) = s.compile_cache.get(clean) {
                     if *cached_rev == s.rev {
-                        return Ok(cached_val.clone());
+                        return Ok(Arc::clone(cached_val));
                     }
                 }
             }
@@ -1352,34 +1381,35 @@ public component {comp_name} {{\n\
                 asset_blob_entries.push((rel, doc.sha256.clone()));
                 asset_blob_entries.push((ws_path, doc.sha256.clone()));
             }
-            let global_styles: Vec<String> = s
-                .project_global_styles
-                .iter()
-                .map(|entry| {
-                    if paperclip::is_external_or_data_url(entry) {
-                        entry.clone()
-                    } else if let Some(ref root) = s.project_root {
-                        let p = root.join(entry);
-                        std::fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
-                    } else {
-                        entry.clone()
-                    }
-                })
-                .collect();
+            let raw_global_styles = s.project_global_styles.clone();
             (
                 graph,
                 engine_files,
                 asset_blob_entries,
                 s.project_root.clone(),
                 s.project_fonts.clone(),
-                global_styles,
+                raw_global_styles,
                 s.rev,
                 has_streaming,
             )
         };
 
-        // Phase 2 (UNLOCKED): run validation, HTML/engine lowering, and optional portable GPU
-        // compilation without blocking concurrent session reads, WS traffic, or LiveViews.
+        // Phase 2 (UNLOCKED): resolve global stylesheet files, run validation, HTML/engine
+        // lowering, and optional portable GPU compilation without blocking concurrent session
+        // reads, WS traffic, or LiveViews.
+        let global_styles: Vec<String> = global_styles
+            .iter()
+            .map(|entry| {
+                if paperclip::is_external_or_data_url(entry) {
+                    entry.clone()
+                } else if let Some(ref root) = project_root {
+                    let p = root.join(entry);
+                    std::fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
+                } else {
+                    entry.clone()
+                }
+            })
+            .collect();
         let reg = session_engine_registry(&engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
         let asset_base = match self.http_base() {
@@ -1404,11 +1434,9 @@ public component {comp_name} {{\n\
         } else {
             None
         };
-        let html_out_for_cache = if compiled.capabilities.supports_child_mounts {
-            serde_json::from_value::<paperclip_html::HtmlCssOutput>(compiled.payload.clone()).ok()
-        } else {
-            None
-        };
+        let html_out_for_cache = compiled
+            .typed_payload
+            .take_owned::<paperclip_html::HtmlCssOutput>();
 
         // Phase 3 (short write lock): apply session companion/asset hydration and commit caches.
         let out = {
@@ -1524,13 +1552,14 @@ public component {comp_name} {{\n\
             if let Some(pg) = portable_gpu {
                 out["portableGpu"] = pg;
             }
+            let out = Arc::new(out);
             if !has_streaming && s.streaming_pc_buffers.is_empty() && s.rev == snap_rev {
                 if let Some(html_out) = html_out_for_cache {
                     s.html_cache.insert(clean.to_string(), html_out);
                 }
                 s.mount_index.record_canvas_compile(clean, &compiled, &graph);
                 s.compile_cache
-                    .insert(clean.to_string(), (snap_rev, out.clone()));
+                    .insert(clean.to_string(), (snap_rev, Arc::clone(&out)));
             }
             out
         };
@@ -3281,6 +3310,33 @@ fn compile_portable_gpu_passes_prelude(
     Some(format!(
         "globalThis.__dotworkPortableGpuPasses = Object.assign(globalThis.__dotworkPortableGpuPasses || {{}}, {{ [{id_json}]: {passes_json} }});"
     ))
+}
+
+pub(super) fn resolve_pc_entry_path_from_paths(
+    entries: &[PcEntrypoint],
+    paths: &[String],
+    requested: Option<&str>,
+) -> Result<String, String> {
+    let has = |p: &str| paths.iter().any(|k| k == p);
+    if let Some(req) = requested {
+        let clean = req.trim().trim_start_matches('/').trim_start_matches("pc/");
+        if has(clean) {
+            return Ok(clean.to_string());
+        }
+        return Err(format!("Paperclip entry `{clean}` not found in session."));
+    }
+    if let Some(ep) = entries
+        .iter()
+        .find(|e| e.active && e.target != "any" && has(&e.path))
+        .or_else(|| entries.iter().find(|e| e.target != "any" && has(&e.path)))
+        .or_else(|| entries.iter().find(|e| has(&e.path)))
+    {
+        return Ok(ep.path.clone());
+    }
+    paths
+        .first()
+        .cloned()
+        .ok_or_else(|| "Session has no `.pc` files.".to_string())
 }
 
 pub(super) fn resolve_pc_entry_path(

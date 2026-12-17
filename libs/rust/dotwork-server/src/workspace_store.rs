@@ -189,6 +189,18 @@ impl BlobStore {
         true
     }
 
+    /// Store a text source document (`pc/*`, `code/*`, `engines/*`, etc.) resident in RAM.
+    /// Never spills active text documents to disk CAS so hot reads/compiles incur zero disk I/O.
+    pub fn put_resident(&mut self, bytes: &[u8]) -> (String, u64) {
+        let hash = sha256_hex(bytes);
+        let len = bytes.len() as u64;
+        self.spilled.remove(&hash);
+        self.blobs
+            .entry(hash.clone())
+            .or_insert_with(|| Arc::from(bytes));
+        (hash, len)
+    }
+
     pub fn put(&mut self, bytes: &[u8]) -> (String, u64) {
         let hash = sha256_hex(bytes);
         let len = bytes.len() as u64;
@@ -257,6 +269,13 @@ impl BlobStore {
     {
         self.blobs.retain(|k, _| keep(k));
         self.spilled.retain(|k| keep(k));
+    }
+
+    pub fn put_resident_with_hash(&mut self, sha256: String, bytes: Vec<u8>) {
+        self.spilled.remove(&sha256);
+        self.blobs
+            .entry(sha256)
+            .or_insert_with(|| Arc::from(bytes.into_boxed_slice()));
     }
 
     pub fn put_with_hash(&mut self, sha256: String, bytes: Vec<u8>) {
@@ -473,6 +492,12 @@ impl WorkspaceDocumentStore {
 
     pub fn set_meta_silent(&mut self, meta: ProjectMetaState) {
         self.inner.set_meta_silent(meta);
+    }
+
+    /// Batch-seed initial workspace documents during session open, building and hashing only
+    /// ONE root [`TreeSnapshot`] at the end instead of $O(N^2)$ per-file snapshots.
+    pub fn seed_batch(&mut self, f: impl FnOnce(&mut crate::history_engine::SeedBatch<'_>)) {
+        self.inner.seed_batch(f);
     }
 
     /// Seed an initial document during session open without creating a history step.

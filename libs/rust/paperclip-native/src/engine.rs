@@ -351,6 +351,7 @@ impl SwiftUiTargetEngine {
                 "nodeLabels": node_labels,
             }),
             mounted_artifacts: BTreeMap::new(),
+            typed_payload: Default::default(),
         })
     }
 }
@@ -504,6 +505,7 @@ impl PaperclipTargetEngine for ComposeTargetEngine {
                 "nodeLabels": node_labels,
             }),
             mounted_artifacts: BTreeMap::new(),
+            typed_payload: Default::default(),
         })
     }
 }
