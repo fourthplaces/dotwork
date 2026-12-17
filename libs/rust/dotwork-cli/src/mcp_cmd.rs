@@ -263,7 +263,11 @@ pub fn discover_live_daemon_in_dir(daemons_dir: &Path, cwd: &Path) -> Option<Dis
         if score == 0 {
             continue;
         }
-        let started_at = val.get("startedAt").and_then(Value::as_u64).unwrap_or(0);
+        let started_at = val
+            .get("startedAtMs")
+            .or_else(|| val.get("startedAt"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let session_id = val
             .get("sessionId")
             .and_then(Value::as_str)
@@ -641,22 +645,14 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
-            // Canonical 13 coding tools: forward to live dotwork-server when connected with a
-            // session (or when the tool requires live Studio state), else run locally offline!
+            // Canonical 13 coding tools: always forward to the live dotwork-server whenever a
+            // remote URL is configured (server auto-resolves sole active session when `sessionId`
+            // is omitted), and only fall back to local offline execution when running standalone
+            // (no live server) or explicitly targeting a local filesystem `--dir` / `surface`.
             if dotwork_mcp_schema::is_coding_tool(name) {
-                let has_session = args
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .is_some_and(|s| !s.is_empty())
-                    || cfg.session_id.is_some();
-                let requires_live = matches!(
-                    name,
-                    "dotwork_shotgun" | "dotwork_take" | "dotwork_point" | "dotwork_reply"
-                );
                 let prefer_local = matches!(name, "dotwork_scaffold_engine" | "dotwork_kit")
                     && (args.get("dir").is_some() || args.get("surface").is_some());
-                if cfg.remote_url.is_some() && (has_session || requires_live) && !prefer_local {
+                if cfg.remote_url.is_some() && !prefer_local {
                     let url = cfg.remote_url.as_deref().unwrap();
                     return Some(match http_post_json(url, cfg, &{
                         let mut b = bind_session(body, cfg.session_id.as_deref());
@@ -1435,28 +1431,8 @@ fn resolve_cli_path(cwd: &Path, raw: &str) -> PathBuf {
 }
 
 fn collect_workspace_pc_files(root: &Path) -> Vec<String> {
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name_s = name.to_string_lossy();
-            if name_s.starts_with('.') || matches!(name_s.as_ref(), "node_modules" | "target" | "dist" | "build") {
-                continue;
-            }
-            if path.is_dir() {
-                walk(base, &path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("pc") {
-                if let Ok(rel) = path.strip_prefix(base) {
-                    out.push(rel.to_string_lossy().replace('\\', "/"));
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(root, root, &mut out);
-    out.sort();
-    out
+    let (pc_files, _) = crate::agent_cmd::collect_workspace_pc_and_schemas(root);
+    pc_files.into_keys().collect()
 }
 
 fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result<Vec<Value>, String> {
@@ -2553,6 +2529,15 @@ fn run_http_sse_push_reader(
     };
 
     let mut backoff_ms = 200u64;
+    let sleep_backoff = |ms: u64, stop: &std::sync::atomic::AtomicBool| -> bool {
+        for _ in 0..(ms / 50).max(1) {
+            if stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    };
     while !stop.load(Ordering::Relaxed) {
         let Ok(mut addrs) = dial_target.to_socket_addrs() else {
             return;
@@ -2561,16 +2546,12 @@ fn run_http_sse_push_reader(
             return;
         };
         let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
-            for _ in 0..(backoff_ms / 50).max(1) {
-                if stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+            if !sleep_backoff(backoff_ms, &stop) {
+                return;
             }
             backoff_ms = (backoff_ms * 2).min(2000);
             continue;
         };
-        backoff_ms = 200;
         let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -2586,6 +2567,10 @@ fn run_http_sse_push_reader(
         }
         req.push_str("\r\n");
         if stream.write_all(req.as_bytes()).is_err() || stream.flush().is_err() {
+            if !sleep_backoff(backoff_ms, &stop) {
+                return;
+            }
+            backoff_ms = (backoff_ms * 2).min(2000);
             continue;
         }
 
@@ -2594,6 +2579,7 @@ fn run_http_sse_push_reader(
         let mut headers_done = false;
         let mut is_chunked = false;
         let mut status_ok = false;
+        let mut received_sse_data = false;
         let mut sse_text = String::new();
         let mut tmp = [0u8; 4096];
 
@@ -2650,10 +2636,16 @@ fn run_http_sse_push_reader(
                             let payload = &raw_buf[line_end + 2..line_end + 2 + chunk_len];
                             sse_text.push_str(&String::from_utf8_lossy(payload));
                             raw_buf.drain(..total_needed);
+                            received_sse_data = true;
                         }
                     } else if !raw_buf.is_empty() {
                         sse_text.push_str(&String::from_utf8_lossy(&raw_buf));
                         raw_buf.clear();
+                        received_sse_data = true;
+                    }
+
+                    if received_sse_data {
+                        backoff_ms = 200;
                     }
 
                     // Drain complete newline-delimited SSE lines and emit valid JSON-RPC notifications.
@@ -2687,6 +2679,11 @@ fn run_http_sse_push_reader(
         if !status_ok {
             return;
         }
+        // Back off before reconnecting after an EOF or socket error so a dropping server never spins CPU.
+        if !sleep_backoff(backoff_ms, &stop) {
+            return;
+        }
+        backoff_ms = (backoff_ms * 2).min(2000);
     }
 }
 
@@ -2876,5 +2873,112 @@ mod session_binding_tests {
         assert!(!dead_lock.exists(), "dead daemon lockfile should be auto-pruned");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn coding_tools_forward_to_remote_url_even_without_session_id_and_sort_by_started_at_ms() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock remote mcp");
+        let addr = listener.local_addr().unwrap();
+        let seen_methods = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen_methods);
+        let srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                if let Ok(v) = serde_json::from_str::<Value>(body_str) {
+                    let tool = v.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
+                    seen_srv.lock().unwrap().push(tool);
+                }
+                let resp = serde_json::to_string(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 9,
+                    "result": { "content": [{ "type": "text", "text": "{\"ok\":true,\"from\":\"remote\"}" }], "isError": false }
+                }))
+                .unwrap();
+                let wire = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                );
+                let _ = stream.write_all(wire.as_bytes());
+            }
+        });
+
+        let cfg = McpBridgeConfig {
+            remote_url: Some(format!("http://{addr}/mcp")),
+            bearer_token: None,
+            cwd: PathBuf::from("/"),
+            session_id: None,
+            window_id: None,
+            mcp_session_id: Arc::new(Mutex::new("test-sid".to_string())),
+            profile: Some("coding".to_string()),
+        };
+
+        // Even with cwd = "/" and sessionId omitted, dotwork_context MUST forward to remote_url
+        // (never hang walking `/` offline!).
+        let reply = handle_rpc(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": { "name": "dotwork_context", "arguments": {} }
+            }),
+        )
+        .expect("rpc reply");
+        srv.join().expect("server thread");
+
+        assert_eq!(seen_methods.lock().unwrap().as_slice(), &["dotwork_context"]);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("\"from\":\"remote\""), "expected remote reply, got: {reply}");
+
+        // Verify `startedAtMs` (the actual daemon lockfile schema) ranks newer daemons first.
+        let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a1 = l1.local_addr().unwrap();
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a2 = l2.local_addr().unwrap();
+        let t2 = thread::spawn(move || {
+            if let Ok((mut s, _)) = l2.accept() {
+                let mut b = [0u8; 512];
+                let _ = s.read(&mut b);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}");
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let daemons_dir = tmp.path().join("daemons");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&daemons_dir).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(
+            daemons_dir.join("older.json"),
+            serde_json::to_string(&json!({
+                "endpoint": format!("http://{a1}"),
+                "projectRoot": proj.display().to_string(),
+                "repoRoot": proj.display().to_string(),
+                "startedAtMs": 1000u64,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            daemons_dir.join("newer.json"),
+            serde_json::to_string(&json!({
+                "endpoint": format!("http://{a2}"),
+                "projectRoot": proj.display().to_string(),
+                "repoRoot": proj.display().to_string(),
+                "startedAtMs": 9999u64,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let picked = discover_live_daemon_in_dir(&daemons_dir, &proj).expect("picked newer daemon");
+        drop(l1);
+        t2.join().unwrap();
+        assert_eq!(picked.endpoint, format!("http://{a2}"));
     }
 }

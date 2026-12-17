@@ -2842,6 +2842,46 @@ fn format_rect_compact(r: &CanvasFrameRect) -> String {
     )
 }
 
+fn extract_root_literal_px_size(el: &ElementNode) -> (Option<f64>, Option<f64>) {
+    let mut width = None;
+    let mut height = None;
+    for sb in &el.styles {
+        if !sb.is_base() {
+            continue;
+        }
+        for decl in &sb.declarations {
+            if let Expr::Measurement { value, ref unit } = decl.value {
+                if unit == "px" && value.is_finite() && value > 0.0 {
+                    match decl.name.as_str() {
+                        "width" => width = Some(value),
+                        "height" => height = Some(value),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (width, height)
+}
+
+fn expand_rect_with_root_px_overflow(
+    mut rect: CanvasFrameRect,
+    el: &ElementNode,
+) -> CanvasFrameRect {
+    let (root_w, root_h) = extract_root_literal_px_size(el);
+    if let Some(rw) = root_w {
+        if rw > rect.width {
+            rect.width = rw;
+        }
+    }
+    if let Some(rh) = root_h {
+        if rh > rect.height {
+            rect.height = rh;
+        }
+    }
+    rect
+}
+
 fn run_canvas_frame_rules(ctx: &LintContext<'_>, out: &mut Vec<RawLintFinding>) {
     for (file, doc) in &ctx.graph.documents {
         // 1. Extract & validate every explicit `@frame(...)` in this document.
@@ -2861,7 +2901,11 @@ fn run_canvas_frame_rules(ctx: &LintContext<'_>, out: &mut Vec<RawLintFinding>) 
                 });
             if let Some((ann, span)) = candidate {
                 if let Some(rect) = validate_frame_annotation(file, &comp.name, ann, span, out) {
-                    valid_frames.push(rect);
+                    let effective = match comp.render.as_ref() {
+                        Some(r) => expand_rect_with_root_px_overflow(rect, r),
+                        None => rect,
+                    };
+                    valid_frames.push(effective);
                 }
             }
         }
@@ -2880,7 +2924,7 @@ fn run_canvas_frame_rules(ctx: &LintContext<'_>, out: &mut Vec<RawLintFinding>) 
                         }
                     });
                 if let Some(rect) = validate_frame_annotation(file, &name, ann, frame.span, out) {
-                    valid_frames.push(rect);
+                    valid_frames.push(expand_rect_with_root_px_overflow(rect, frame));
                 }
             }
         }

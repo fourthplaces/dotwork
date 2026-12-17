@@ -18,12 +18,70 @@ use serde_json::{json, Value};
 
 use crate::exit;
 
+const MAX_WORKSPACE_WALK_DEPTH: usize = 12;
+const MAX_WORKSPACE_WALK_DIRS: usize = 4_000;
+const MAX_WORKSPACE_WALK_PC_FILES: usize = 512;
+
+/// Refuse to recursively crawl filesystem roots, OS system directories, or `$HOME` itself
+/// (unless `$HOME` directly houses a Dotwork project), so an MCP host launched with `cwd = /`
+/// can never hang walking the entire disk.
+pub(crate) fn is_refused_walk_root(root: &Path) -> bool {
+    let canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if canon.parent().is_none() {
+        return true;
+    }
+    let has_direct_project =
+        canon.join("dotwork.toml").is_file() || canon.join("project.json").is_file();
+    if has_direct_project {
+        return false;
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let home_canon = fs::canonicalize(&home).unwrap_or(home);
+        if canon == home_canon {
+            return true;
+        }
+    }
+    let s = canon.to_string_lossy();
+    matches!(
+        s.as_ref(),
+        "/System"
+            | "/Library"
+            | "/Applications"
+            | "/Volumes"
+            | "/Users"
+            | "/private"
+            | "/private/var"
+            | "/private/tmp"
+            | "/usr"
+            | "/var"
+            | "/etc"
+            | "/dev"
+            | "/proc"
+            | "/sys"
+            | "/tmp"
+            | "/bin"
+            | "/sbin"
+            | "/opt"
+    )
+}
+
+struct WalkBudget {
+    visited_dirs: usize,
+    collected_pc: usize,
+}
+
 fn walk_workspace_files(
     root: &Path,
     dir: &Path,
+    depth: usize,
+    budget: &mut WalkBudget,
     mut pc_out: Option<&mut BTreeMap<String, String>>,
     schema_paths: &mut Vec<PathBuf>,
 ) {
+    if depth > MAX_WORKSPACE_WALK_DEPTH || budget.visited_dirs >= MAX_WORKSPACE_WALK_DIRS {
+        return;
+    }
+    budget.visited_dirs += 1;
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -31,10 +89,16 @@ fn walk_workspace_files(
     let mut candidate_schema: Option<PathBuf> = None;
     let mut subdirs = Vec::new();
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let name = entry.file_name();
         let name_s = name.to_string_lossy();
-        if path.is_dir() {
+        if ft.is_dir() {
             if matches!(
                 name_s.as_ref(),
                 "node_modules" | "target" | ".git" | "dist" | ".build" | ".next" | ".turbo"
@@ -43,17 +107,26 @@ fn walk_workspace_files(
                 continue;
             }
             subdirs.push(path);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("pc") {
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("pc") {
             dir_has_engine_or_pc = true;
             if let Some(out) = pc_out.as_deref_mut() {
-                if let (Ok(rel), Ok(content)) = (path.strip_prefix(root), fs::read_to_string(&path))
-                {
-                    out.insert(rel.to_string_lossy().replace('\\', "/"), content);
+                if budget.collected_pc < MAX_WORKSPACE_WALK_PC_FILES {
+                    if let (Ok(rel), Ok(content)) =
+                        (path.strip_prefix(root), fs::read_to_string(&path))
+                    {
+                        out.insert(rel.to_string_lossy().replace('\\', "/"), content);
+                        budget.collected_pc += 1;
+                    }
                 }
             }
-        } else if matches!(name_s.as_ref(), "engine.ts" | "engine.tsx" | "engine.js" | "engine.mjs") {
+        } else if ft.is_file()
+            && matches!(
+                name_s.as_ref(),
+                "engine.ts" | "engine.tsx" | "engine.js" | "engine.mjs"
+            )
+        {
             dir_has_engine_or_pc = true;
-        } else if name_s.as_ref() == "schema.json" {
+        } else if ft.is_file() && name_s.as_ref() == "schema.json" {
             candidate_schema = Some(path);
         }
     }
@@ -64,11 +137,24 @@ fn walk_workspace_files(
     }
     subdirs.sort();
     for sub in subdirs {
-        walk_workspace_files(root, &sub, pc_out.as_deref_mut(), schema_paths);
+        if budget.visited_dirs >= MAX_WORKSPACE_WALK_DIRS {
+            break;
+        }
+        walk_workspace_files(
+            root,
+            &sub,
+            depth + 1,
+            budget,
+            pc_out.as_deref_mut(),
+            schema_paths,
+        );
     }
 }
 
 fn collect_engines_dir_schemas(root: &Path, schema_paths: &mut Vec<PathBuf>) {
+    if is_refused_walk_root(root) {
+        return;
+    }
     let engines_dir = root.join("engines");
     if let Ok(entries) = fs::read_dir(&engines_dir) {
         for entry in entries.flatten() {
@@ -83,8 +169,15 @@ fn collect_engines_dir_schemas(root: &Path, schema_paths: &mut Vec<PathBuf>) {
 /// Canonical recursive custom-engine `schema.json` discovery under `root`
 /// (both `engines/*/schema.json` and sibling `schema.json` next to any engine's `engine.ts` or `.pc` files).
 pub(crate) fn collect_engine_schema_paths(root: &Path) -> Vec<PathBuf> {
+    if is_refused_walk_root(root) {
+        return Vec::new();
+    }
     let mut schema_paths = Vec::new();
-    walk_workspace_files(root, root, None, &mut schema_paths);
+    let mut budget = WalkBudget {
+        visited_dirs: 0,
+        collected_pc: 0,
+    };
+    walk_workspace_files(root, root, 0, &mut budget, None, &mut schema_paths);
     collect_engines_dir_schemas(root, &mut schema_paths);
     schema_paths.sort();
     schema_paths.dedup();
@@ -96,9 +189,23 @@ pub(crate) fn collect_engine_schema_paths(root: &Path) -> Vec<PathBuf> {
 pub(crate) fn collect_workspace_pc_and_schemas(
     root: &Path,
 ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    if is_refused_walk_root(root) {
+        return (BTreeMap::new(), BTreeMap::new());
+    }
     let mut pc_files = BTreeMap::new();
     let mut schema_paths = Vec::new();
-    walk_workspace_files(root, root, Some(&mut pc_files), &mut schema_paths);
+    let mut budget = WalkBudget {
+        visited_dirs: 0,
+        collected_pc: 0,
+    };
+    walk_workspace_files(
+        root,
+        root,
+        0,
+        &mut budget,
+        Some(&mut pc_files),
+        &mut schema_paths,
+    );
     collect_engines_dir_schemas(root, &mut schema_paths);
     schema_paths.sort();
     schema_paths.dedup();
@@ -1032,5 +1139,28 @@ mod tests {
             fs::read_dir(caller_cwd.path()).unwrap().next().is_none(),
             "must never pollute caller cwd when --dir is absolute"
         );
+    }
+
+    #[test]
+    fn workspace_walker_refuses_filesystem_root_and_skips_symlink_cycles() {
+        assert!(is_refused_walk_root(Path::new("/")));
+        let (root_pcs, root_schemas) = collect_workspace_pc_and_schemas(Path::new("/"));
+        assert!(root_pcs.is_empty());
+        assert!(root_schemas.is_empty());
+
+        let tmp = tempfile::tempdir().expect("temp workspace");
+        fs::create_dir_all(tmp.path().join("pc")).unwrap();
+        fs::write(
+            tmp.path().join("pc/card.pc"),
+            "target html\npublic component Card { render div root { text \"Hi\" } }\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(tmp.path(), tmp.path().join("pc/loop"));
+        }
+        let (pcs, _) = collect_workspace_pc_and_schemas(tmp.path());
+        assert_eq!(pcs.len(), 1);
+        assert!(pcs.contains_key("pc/card.pc"));
     }
 }

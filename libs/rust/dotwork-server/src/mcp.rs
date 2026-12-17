@@ -1777,6 +1777,35 @@ pub async fn dispatch_session_tool(
     }
 
     let str_arg = |k: &str| {
+        if k == "sessionId" {
+            if let Some(val) = args
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(val.to_string());
+            }
+            let sessions = store.list_sessions();
+            return match sessions.as_slice() {
+                [only] => Ok(only.session_id.clone()),
+                [] => Err(
+                    "Missing required argument \"sessionId\" (no active sessions open on dotwork-server; call session_open first)."
+                        .to_string(),
+                ),
+                many => {
+                    let listed: Vec<String> = many
+                        .iter()
+                        .map(|s| format!("{} ({})", s.session_id, s.title))
+                        .collect();
+                    Err(format!(
+                        "Missing required argument \"sessionId\" ({} active sessions: {}). Pass sessionId or call sessions_list.",
+                        many.len(),
+                        listed.join(", ")
+                    ))
+                }
+            };
+        }
         args.get(k)
             .and_then(Value::as_str)
             .map(str::to_string)
@@ -5056,7 +5085,15 @@ async fn handle_paperclip_verify(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(str::to_string)
+        .or_else(|| {
+            let sessions = store.list_sessions();
+            if sessions.len() == 1 {
+                Some(sessions[0].session_id.clone())
+            } else {
+                None
+            }
+        });
     let requested_path = args
         .get("path")
         .and_then(Value::as_str)

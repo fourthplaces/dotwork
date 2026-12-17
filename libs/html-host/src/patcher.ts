@@ -448,6 +448,8 @@ export class HtmlPatchSurface {
   private deferCssA11ySync = false;
   private skippedFrames = new WeakSet<HTMLElement>();
   private skippedFrameCount = 0;
+  private unframedResizeObserver: ResizeObserver | null = null;
+  private unframedRelayoutPending = false;
   private lastFrameRectsByWrapper = new WeakMap<
     HTMLElement,
     {
@@ -1880,6 +1882,7 @@ export class HtmlPatchSurface {
       window.removeEventListener('blur', this.handleWindowBlur);
     }
     this.clearPreviewStyles();
+    this.disconnectUnframedObserver();
     this.mountGeneration += 1;
     this.disposeHeadNodes();
     this.disposeBackingMounts();
@@ -2212,7 +2215,47 @@ export class HtmlPatchSurface {
    *   and auto-place any remaining unframed artboards cleanly to the right of `maxRight + 48px`
    *   so newly added components/root nodes never collide with positioned artboards.
    */
+  private disconnectUnframedObserver(): void {
+    if (this.unframedResizeObserver) {
+      this.unframedResizeObserver.disconnect();
+      this.unframedResizeObserver = null;
+    }
+    this.unframedRelayoutPending = false;
+  }
+
+  private measureUnframedWidth(wrapper: HTMLElement, fallback: number): number {
+    const rawOffset = typeof wrapper.offsetWidth === 'number' ? wrapper.offsetWidth : 0;
+    if (rawOffset > 0) return Math.max(220, Math.ceil(rawOffset));
+    const rectW =
+      typeof wrapper.getBoundingClientRect === 'function'
+        ? wrapper.getBoundingClientRect().width
+        : 0;
+    if (rectW > 0) return Math.max(220, Math.ceil(rectW));
+    const child = wrapper.firstElementChild as HTMLElement | null;
+    const childOffset = child && typeof child.offsetWidth === 'number' ? child.offsetWidth : 0;
+    if (childOffset > 0) return Math.max(220, Math.ceil(childOffset));
+    return Math.max(220, fallback);
+  }
+
+  private repackUnframedFrames(baseLeft: number, baseTop: number, defaultWidth: number): void {
+    let cursorX = baseLeft;
+    for (let idx = 0; idx < this.frameEls.length; idx += 1) {
+      if (this.frameBounds[idx] !== null) continue;
+      const wrapper = this.frameEls[idx]!;
+      const curLeft = Number.parseFloat(wrapper.style.left);
+      if (!Number.isFinite(curLeft) || Math.abs(curLeft - cursorX) >= 1) {
+        wrapper.style.left = `${cursorX}px`;
+      }
+      const curTop = Number.parseFloat(wrapper.style.top);
+      if (!Number.isFinite(curTop) || Math.abs(curTop - baseTop) >= 1) {
+        wrapper.style.top = `${baseTop}px`;
+      }
+      cursorX += this.measureUnframedWidth(wrapper, defaultWidth) + 48;
+    }
+  }
+
   private relayoutFrames(): void {
+    this.disconnectUnframedObserver();
     // In interactive Preview/Export mode with a single page frame, fill the viewport edge-to-edge
     // so websites and scrollytelling stages present cleanly across Fill, 16:9, and Mobile frames.
     if (this.renderMode !== 'canvas' && this.frameEls.length === 1) {
@@ -2270,9 +2313,11 @@ export class HtmlPatchSurface {
       minTop = Math.min(minTop, b.y);
     }
     const baseTop = Number.isFinite(minTop) ? minTop : 32;
-    let unframedCursorX = maxRight + 48;
+    const unframedBaseLeft = maxRight + 48;
+    let unframedCursorX = unframedBaseLeft;
     const defaultUnframedWidth = 360;
     const enableVisibilityCulling = this.renderMode === 'canvas' && this.frameEls.length > 1;
+    const unframedWrappers: HTMLElement[] = [];
 
     this.frameEls.forEach((wrapper, idx) => {
       const bounds = this.frameBounds[idx] ?? null;
@@ -2295,8 +2340,6 @@ export class HtmlPatchSurface {
           this.markFrameVisible(wrapper);
         }
       } else {
-        wrapper.style.left = `${unframedCursorX}px`;
-        wrapper.style.top = `${baseTop}px`;
         wrapper.style.width = 'fit-content';
         wrapper.style.height = '';
         wrapper.style.minWidth = '220px';
@@ -2304,10 +2347,30 @@ export class HtmlPatchSurface {
         wrapper.style.contain = 'layout style';
         wrapper.style.contentVisibility = '';
         wrapper.style.containIntrinsicSize = '';
+        wrapper.style.left = `${unframedCursorX}px`;
+        wrapper.style.top = `${baseTop}px`;
         this.markFrameVisible(wrapper);
-        unframedCursorX += defaultUnframedWidth + 48;
+        const measuredW = this.measureUnframedWidth(wrapper, defaultUnframedWidth);
+        unframedCursorX += measuredW + 48;
+        unframedWrappers.push(wrapper);
       }
     });
+
+    if (unframedWrappers.length > 1 && typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (this.unframedRelayoutPending) return;
+        this.unframedRelayoutPending = true;
+        queueMicrotask(() => {
+          this.unframedRelayoutPending = false;
+          if (this.unframedResizeObserver !== ro) return;
+          this.repackUnframedFrames(unframedBaseLeft, baseTop, defaultUnframedWidth);
+        });
+      });
+      for (const el of unframedWrappers) {
+        ro.observe(el);
+      }
+      this.unframedResizeObserver = ro;
+    }
   }
 
   private reindexFrames(): void {

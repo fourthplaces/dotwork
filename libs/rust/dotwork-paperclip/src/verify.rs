@@ -65,6 +65,12 @@ fn budget_diagnostics_for_agent(
         }
     }
 
+    kept_diags.sort_by_key(|d| match d.severity {
+        DiagnosticSeverity::Error => 0u8,
+        DiagnosticSeverity::Warning => 1u8,
+        DiagnosticSeverity::Info => 2u8,
+    });
+
     (kept_diags, kept_findings, omitted)
 }
 
@@ -387,6 +393,34 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
     let mut diagnostics = schema_diagnostics;
     diagnostics.extend(report.all_diagnostics());
 
+    // Escalate active overlapping/invalid `@frame` lint findings on the verified file to blocking
+    // errors (matching `/channel` draft verification in `dotwork-server`), so AI agents using
+    // `dotwork verify` / `dotwork_verify` cannot overlook colliding artboards buried under style
+    // warnings while still honoring `pc-allow(no-overlapping-frames)` and `autoFix: true`.
+    let mut lint_findings_all = report.lint.findings;
+    for d in &mut diagnostics {
+        if d.file == clean_path
+            && d.severity == DiagnosticSeverity::Warning
+            && matches!(
+                d.code.as_str(),
+                "pc.lint.no-overlapping-frames" | "pc.lint.invalid-frame-bounds"
+            )
+        {
+            d.severity = DiagnosticSeverity::Error;
+        }
+    }
+    for f in &mut lint_findings_all {
+        if f.diagnostic.file == clean_path
+            && f.diagnostic.severity == DiagnosticSeverity::Warning
+            && matches!(
+                f.rule_id.as_str(),
+                "no-overlapping-frames" | "invalid-frame-bounds"
+            )
+        {
+            f.diagnostic.severity = DiagnosticSeverity::Error;
+        }
+    }
+
     // 3e. Multi-target contract parity check when workspace graph spans multiple UI targets.
     let ui_targets: BTreeSet<&str> = graph
         .documents
@@ -443,7 +477,7 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
         .filter(|d| d.severity == DiagnosticSeverity::Warning)
         .count();
     let (mut diagnostics, lint_findings, omitted_warning_count) =
-        budget_diagnostics_for_agent(&clean_path, diagnostics, report.lint.findings);
+        budget_diagnostics_for_agent(&clean_path, diagnostics, lint_findings_all);
     let auto_fixable_count = report.lint.summary.safe_fixable_count
         + diagnostics
             .iter()
@@ -912,5 +946,59 @@ public component Pill {
         let fixed = res.fixed_source.expect("fixed_source");
         assert!(fixed.contains("t.surface"));
         assert!(fixed.contains("t.accent"));
+    }
+
+    #[test]
+    fn verify_blocks_overlapping_frames_in_recommended_preset_and_auto_fixes_in_one_pass() {
+        let overlapping_src = "\
+target html
+
+/** @frame(x: 0, y: 0, width: 840, height: 640) */
+public component WinA {
+  render div root {
+    style { padding: 14px; borderRadius: 12px }
+    text \"Window A\"
+  }
+}
+
+/** @frame(x: 120, y: 40, width: 840, height: 640) */
+public component WinB {
+  render div root {
+    style { padding: 14px; borderRadius: 12px }
+    text \"Window B\"
+  }
+}
+";
+        let failed = verify_pc_workspace(&VerifyRequest {
+            path: "boards.pc".to_string(),
+            source: overlapping_src.to_string(),
+            files: BTreeMap::new(),
+            extra_schema_jsons: BTreeMap::new(),
+            lint_config: LintConfig::default(),
+            auto_fix: false,
+            variants: Vec::new(),
+        });
+        assert!(!failed.valid, "overlapping @frames must fail verify even in Recommended preset");
+        assert_eq!(failed.error_count, 1, "expected 1 blocking overlap error: {failed:#?}");
+        assert_eq!(
+            failed.diagnostics[0].code,
+            "pc.lint.no-overlapping-frames",
+            "overlap error must sort ahead of style warnings: {:?}",
+            failed.diagnostics
+        );
+        assert_eq!(failed.diagnostics[0].severity, DiagnosticSeverity::Error);
+
+        let healed = verify_pc_workspace(&VerifyRequest {
+            path: "boards.pc".to_string(),
+            source: overlapping_src.to_string(),
+            files: BTreeMap::new(),
+            extra_schema_jsons: BTreeMap::new(),
+            lint_config: LintConfig::default(),
+            auto_fix: true,
+            variants: Vec::new(),
+        });
+        assert!(healed.valid, "autoFix must separate overlapping frames cleanly: {healed:#?}");
+        assert_eq!(healed.error_count, 0);
+        assert!(healed.applied_fix_count >= 1);
     }
 }

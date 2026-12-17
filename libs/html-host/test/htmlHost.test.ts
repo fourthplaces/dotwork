@@ -1639,3 +1639,81 @@ test('HtmlPatchSurface preserves off-screen content-visibility:auto frame bounds
 
   surface.dispose();
 });
+
+test('HtmlPatchSurface packs wide unframed components by measured width (never overlapping at 360px)', async () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div');
+  const roCallbacks: Array<() => void> = [];
+  const prevRO = (globalThis as Record<string, unknown>).ResizeObserver;
+  class FakeResizeObserver {
+    constructor(cb: () => void) {
+      roCallbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  }
+  (globalThis as Record<string, unknown>).ResizeObserver = FakeResizeObserver;
+
+  try {
+    const surface = new HtmlPatchSurface(container as unknown as HTMLElement, {
+      doc: doc as unknown as Document,
+      registry: new RenderEngineRegistry(),
+      useShadowDom: false,
+      renderMode: 'canvas',
+    });
+
+    // 1 framed board (x=0..840) + 2 unframed helpers where the first helper is 780px wide!
+    surface.renderInitial({
+      components: [
+        {
+          name: 'BoardA',
+          isPublic: true,
+          variants: [],
+          rootClass: 'board_a',
+          frame: { x: 0, y: 0, width: 840, height: 620 },
+          root: { kind: 'element', sourceId: 'board-a', tag: 'div', className: 'board_a', children: [] },
+        },
+        {
+          name: 'ZenWindow',
+          isPublic: false,
+          variants: [],
+          rootClass: 'zen_win',
+          root: { kind: 'element', sourceId: 'zen-win', tag: 'div', className: 'zen_win', children: [] },
+        },
+        {
+          name: 'TopBar',
+          isPublic: false,
+          variants: [],
+          rootClass: 'top_bar',
+          root: { kind: 'element', sourceId: 'top-bar', tag: 'div', className: 'top_bar', children: [] },
+        },
+      ],
+      frames: [],
+      rules: [],
+      keyframes: [],
+      css: '',
+    });
+
+    const rootEl = surface.getRootElement() as unknown as MockElement;
+    const wrappers = rootEl.childNodes.filter(
+      (n): n is MockElement =>
+        n instanceof MockElement && n.getAttribute('data-pc-frame-index') !== null,
+    );
+    assert.equal(wrappers.length, 3);
+    // Simulate real browser layout width for ZenWindow (780px) & TopBar (320px), then fire ResizeObserver.
+    wrappers[1]!.getBoundingClientRect = () => ({ left: 0, top: 0, width: 780, height: 620, right: 780, bottom: 620 });
+    wrappers[2]!.getBoundingClientRect = () => ({ left: 0, top: 0, width: 320, height: 48, right: 320, bottom: 48 });
+    assert.equal(roCallbacks.length, 1);
+    roCallbacks[0]!();
+    await Promise.resolve();
+
+    const left1 = Number.parseFloat(wrappers[1]!.style.left);
+    const left2 = Number.parseFloat(wrappers[2]!.style.left);
+    assert.equal(left1, 888, 'first unframed helper starts 48px right of framed BoardA (840 + 48)');
+    assert.equal(left2, 888 + 780 + 48, 'second unframed helper must clear 780px ZenWindow + 48px gap (zero overlap!)');
+
+    surface.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).ResizeObserver = prevRO;
+  }
+});

@@ -508,3 +508,65 @@ async fn paperclip_verify_captures_filmstrip_png_and_supports_standalone_files()
     assert_eq!(standalone_json["valid"], true, "{standalone_json}");
     assert_eq!(standalone_json["lowerSummary"]["componentCount"], 1);
 }
+
+#[tokio::test]
+async fn mcp_auto_resolves_sole_open_session_when_session_id_omitted_and_rejects_ambiguous() {
+    let store = make_store();
+    let open1 = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "session_open", "arguments": { "title": "Zen Board" } }
+        }),
+    )
+    .await;
+    let sid1 = parse_tool_json(&open1)["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_string();
+
+    // Calling dotwork_context WITHOUT sessionId resolves to the sole active session cleanly.
+    let ctx_resp = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "dotwork_context", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_ne!(ctx_resp["result"]["isError"], true, "expected auto-resolved session: {ctx_resp}");
+    let ctx_json = parse_tool_json(&ctx_resp);
+    assert_eq!(ctx_json["sessionId"], sid1);
+
+    // Opening a second session makes omitting sessionId ambiguous -> actionable error listing both!
+    let _open2 = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "session_open", "arguments": { "title": "Second Board" } }
+        }),
+    )
+    .await;
+    let ambig_resp = mcp::handle_rpc(
+        store,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "dotwork_context", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(ambig_resp["result"]["isError"], true, "expected ambiguity error: {ambig_resp}");
+    let msg = ambig_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("2 active sessions") && msg.contains(&sid1),
+        "expected actionable session list, got: {msg}"
+    );
+}

@@ -1021,3 +1021,54 @@ public component FrameC {
         "expected ZERO overlaps after single-pass --fix:\n{fixed}"
     );
 }
+
+#[test]
+fn root_literal_px_overflowing_frame_bounds_is_caught_as_overlap() {
+    let src = r#"target html
+
+/** @frame(x: 0, y: 0, width: 600, height: 600) */
+public component OversizedWindow {
+  render div root {
+    style { width: 1000px; height: 600px }
+    text "Spills past 600px"
+  }
+}
+
+/** @frame(x: 660, y: 0, width: 600, height: 600) */
+public component NeighborWindow {
+  render div root {
+    style { width: 600px; height: 600px }
+    text "Overlapped by OversizedWindow"
+  }
+}
+"#;
+
+    let report = lint_mem(&[("spill.pc", src)], "spill.pc", &LintConfig::default());
+    let overlaps: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "no-overlapping-frames")
+        .collect();
+    assert_eq!(
+        overlaps.len(),
+        1,
+        "expected NeighborWindow overlap against OversizedWindow's 1000px root: {overlaps:#?}"
+    );
+    assert!(
+        overlaps[0].diagnostic.message.contains("NeighborWindow")
+            && overlaps[0].diagnostic.message.contains("340×600px"),
+        "unexpected overlap message: {}",
+        overlaps[0].diagnostic.message
+    );
+
+    let (fixed, count) = apply_safe_fixes("spill.pc", src, &report.findings);
+    assert_eq!(count, 1, "expected 1 safe fix:\n{fixed}");
+    let after = lint_mem(&[("spill.pc", &fixed)], "spill.pc", &LintConfig::default());
+    assert!(
+        !after
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "no-overlapping-frames"),
+        "expected ZERO overlaps after single-pass --fix:\n{fixed}"
+    );
+}
