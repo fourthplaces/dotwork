@@ -9,15 +9,15 @@ public struct AddStyleFormScreen<Store: RailMachineStore>: View {
       propNameIn: store.draft.newPropName,
       propValIn: store.draft.newPropValue,
       onPropNameInInput: { store.send(.addStylePropInput) },
-      propNameInDisabled: !store.canAccept(.addStylePropInput),
       onPropValInInput: { store.send(.addStyleValInput) },
-      propValInDisabled: !store.canAccept(.addStyleValInput),
       onAddFormSubmit: { store.send(.addStyleSubmitted) },
-      addFormDisabled: !store.canAccept(.addStyleSubmitted),
       onConfirmAddBtnPress: { store.send(.addStyleSubmitted) },
-      confirmAddBtnDisabled: !store.canAccept(.addStyleSubmitted),
       onCancelAddBtnPress: { store.send(.addStyleCancelled) },
-      cancelAddBtnDisabled: !store.canAccept(.addStyleCancelled)
+      addFormDisabled: !store.canAccept(.addStyleSubmitted),
+      cancelAddBtnDisabled: !store.canAccept(.addStyleCancelled),
+      confirmAddBtnDisabled: !store.canAccept(.addStyleSubmitted),
+      propNameInDisabled: !store.canAccept(.addStylePropInput),
+      propValInDisabled: !store.canAccept(.addStyleValInput)
     )
   }
 }
@@ -54,15 +54,15 @@ public struct DesignerWorkbenchScreen<Store: RailMachineStore>: View {
       },
       addStyleSlot: { if store.ui.addingStyle { AddStyleFormScreen(store: store) } },
       onFilterInInput: { store.send(.filterChanged) },
-      filterInDisabled: !store.canAccept(.filterChanged),
       onRenameInInput: { store.send(.renameInput) },
-      renameInDisabled: !store.canAccept(.renameInput),
       onRenameInCommit: { store.send(.renameCommitted) },
       onRenameInCancel: { store.send(.renameCancelled) },
       onSortBtnPress: { store.send(.sortToggled) },
-      sortBtnDisabled: !store.canAccept(.sortToggled),
       onOpenAddStyleBtnPress: { store.send(.openAddStyle) },
-      openAddStyleBtnDisabled: !store.canAccept(.openAddStyle)
+      filterInDisabled: !store.canAccept(.filterChanged),
+      openAddStyleBtnDisabled: !store.canAccept(.openAddStyle),
+      renameInDisabled: !(store.canAccept(.renameInput) || store.canAccept(.renameCommitted) || store.canAccept(.renameCancelled)),
+      sortBtnDisabled: !store.canAccept(.sortToggled)
     )
   }
 }

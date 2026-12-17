@@ -241,6 +241,9 @@ const html = `<!doctype html>
         app.dispatch("sortToggled", {});
         const dtSort = performance.now() - t0;
 
+        // Flush layout from sort1k before measuring whenToggle (so autofocus doesn't inherit sort1k's dirty 1k layout!)
+        void stageEl.offsetHeight;
+
         t0 = performance.now();
         app.dispatch("openAddStyle", {});
         app.dispatch("addStyleCancelled", {});

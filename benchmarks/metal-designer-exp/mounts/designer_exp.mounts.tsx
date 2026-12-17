@@ -13,15 +13,15 @@ export function AddStyleFormScreen({ ui, send, canAccept, Components }: {
     propNameIn: draft.newPropName,
     propValIn: draft.newPropValue,
     onPropNameInInput: (v?: any) => send("addStylePropInput", v),
-    propNameInDisabled: !canAccept("addStylePropInput"),
     onPropValInInput: (v?: any) => send("addStyleValInput", v),
-    propValInDisabled: !canAccept("addStyleValInput"),
     onAddFormSubmit: (v?: any) => send("addStyleSubmitted", v),
-    addFormDisabled: !canAccept("addStyleSubmitted"),
     onConfirmAddBtnPress: (v?: any) => send("addStyleSubmitted", v),
-    confirmAddBtnDisabled: !canAccept("addStyleSubmitted"),
     onCancelAddBtnPress: (v?: any) => send("addStyleCancelled", v),
+    addFormDisabled: !canAccept("addStyleSubmitted"),
     cancelAddBtnDisabled: !canAccept("addStyleCancelled"),
+    confirmAddBtnDisabled: !canAccept("addStyleSubmitted"),
+    propNameInDisabled: !canAccept("addStylePropInput"),
+    propValInDisabled: !canAccept("addStyleValInput"),
   };
   return React.createElement(Root, props);
 }
@@ -58,15 +58,15 @@ export function DesignerWorkbenchScreen({ ui, send, canAccept, Components }: {
     }),
     addStyleSlot: ui.addingStyle ? React.createElement(AddStyleFormScreen, { ui, send, canAccept, Components }) : undefined,
     onFilterInInput: (v?: any) => send("filterChanged", v),
-    filterInDisabled: !canAccept("filterChanged"),
     onRenameInInput: (v?: any) => send("renameInput", v),
-    renameInDisabled: !canAccept("renameInput"),
     onRenameInCommit: (v?: any) => send("renameCommitted", v),
     onRenameInCancel: (v?: any) => send("renameCancelled", v),
     onSortBtnPress: (v?: any) => send("sortToggled", v),
-    sortBtnDisabled: !canAccept("sortToggled"),
     onOpenAddStyleBtnPress: (v?: any) => send("openAddStyle", v),
+    filterInDisabled: !canAccept("filterChanged"),
     openAddStyleBtnDisabled: !canAccept("openAddStyle"),
+    renameInDisabled: !(canAccept("renameInput") || canAccept("renameCommitted") || canAccept("renameCancelled")),
+    sortBtnDisabled: !canAccept("sortToggled"),
   };
   return React.createElement(Root, props);
 }

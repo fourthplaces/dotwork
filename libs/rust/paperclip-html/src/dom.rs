@@ -731,52 +731,65 @@ impl WalkTrie {
     }
 }
 
-fn emit_walk_trie(
-    trie: &WalkTrie,
-    parent_var: &str,
-    cur_path: &mut Vec<usize>,
-    var_map: &mut BTreeMap<Vec<usize>, String>,
-    counter: &mut usize,
-    indent: &str,
+struct WalkEmitCtx<'a> {
+    cur_path: Vec<usize>,
+    var_map: BTreeMap<Vec<usize>, String>,
+    counter: usize,
+    indent: &'a str,
     emit_types: bool,
-    used_next: &mut bool,
-    out: &mut String,
-) {
+    used_next: &'a mut bool,
+    out: &'a mut String,
+}
+
+fn emit_walk_trie(trie: &WalkTrie, parent_var: &str, ctx: &mut WalkEmitCtx<'_>) {
     let mut prev_idx: Option<usize> = None;
     let mut prev_var: Option<String> = None;
-    let ty = if emit_types { ": any" } else { "" };
+    let ty = if ctx.emit_types { ": any" } else { "" };
 
     for (&idx, child_trie) in &trie.children {
-        cur_path.push(idx);
-        let var = format!("_n{}", *counter);
-        *counter += 1;
+        ctx.cur_path.push(idx);
+        let var = format!("_n{}", ctx.counter);
+        ctx.counter += 1;
 
         match (prev_idx, &prev_var) {
             (None, _) => match idx {
-                0 => out.push_str(&format!("{indent}const {var}{ty} = {parent_var}.firstChild;\n")),
-                1 => out.push_str(&format!(
-                    "{indent}const {var}{ty} = {parent_var}.firstChild.nextSibling;\n"
+                0 => ctx.out.push_str(&format!(
+                    "{}const {var}{ty} = {parent_var}.firstChild;\n",
+                    ctx.indent
                 )),
-                2 => out.push_str(&format!(
-                    "{indent}const {var}{ty} = {parent_var}.firstChild.nextSibling.nextSibling;\n"
+                1 => ctx.out.push_str(&format!(
+                    "{}const {var}{ty} = {parent_var}.firstChild.nextSibling;\n",
+                    ctx.indent
+                )),
+                2 => ctx.out.push_str(&format!(
+                    "{}const {var}{ty} = {parent_var}.firstChild.nextSibling.nextSibling;\n",
+                    ctx.indent
                 )),
                 n => {
-                    *used_next = true;
-                    out.push_str(&format!(
-                        "{indent}const {var}{ty} = next({parent_var}.firstChild, {n});\n"
+                    *ctx.used_next = true;
+                    ctx.out.push_str(&format!(
+                        "{}const {var}{ty} = next({parent_var}.firstChild, {n});\n",
+                        ctx.indent
                     ));
                 }
             },
             (Some(p_idx), Some(p_var)) => {
                 let delta = idx - p_idx;
                 match delta {
-                    1 => out.push_str(&format!("{indent}const {var}{ty} = {p_var}.nextSibling;\n")),
-                    2 => out.push_str(&format!(
-                        "{indent}const {var}{ty} = {p_var}.nextSibling.nextSibling;\n"
+                    1 => ctx.out.push_str(&format!(
+                        "{}const {var}{ty} = {p_var}.nextSibling;\n",
+                        ctx.indent
+                    )),
+                    2 => ctx.out.push_str(&format!(
+                        "{}const {var}{ty} = {p_var}.nextSibling.nextSibling;\n",
+                        ctx.indent
                     )),
                     n => {
-                        *used_next = true;
-                        out.push_str(&format!("{indent}const {var}{ty} = next({p_var}, {n});\n"));
+                        *ctx.used_next = true;
+                        ctx.out.push_str(&format!(
+                            "{}const {var}{ty} = next({p_var}, {n});\n",
+                            ctx.indent
+                        ));
                     }
                 }
             }
@@ -784,25 +797,15 @@ fn emit_walk_trie(
         }
 
         if child_trie.needed {
-            var_map.insert(cur_path.clone(), var.clone());
+            ctx.var_map.insert(ctx.cur_path.clone(), var.clone());
         }
         if !child_trie.children.is_empty() {
-            emit_walk_trie(
-                child_trie,
-                &var,
-                cur_path,
-                var_map,
-                counter,
-                indent,
-                emit_types,
-                used_next,
-                out,
-            );
+            emit_walk_trie(child_trie, &var, ctx);
         }
 
         prev_idx = Some(idx);
         prev_var = Some(var);
-        cur_path.pop();
+        ctx.cur_path.pop();
     }
 }
 
@@ -1111,21 +1114,17 @@ fn emit_component_class(
         trie.insert(pcp);
     }
 
-    let mut var_map: BTreeMap<Vec<usize>, String> = BTreeMap::new();
-    var_map.insert(vec![], "root".to_string());
-    let mut counter = 0usize;
-    let mut cur_path = Vec::new();
-    emit_walk_trie(
-        &trie,
-        "root",
-        &mut cur_path,
-        &mut var_map,
-        &mut counter,
-        "    ",
+    let mut walk_ctx = WalkEmitCtx {
+        cur_path: Vec::new(),
+        var_map: BTreeMap::from([(vec![], "root".to_string())]),
+        counter: 0,
+        indent: "    ",
         emit_types,
         used_next,
         out,
-    );
+    };
+    emit_walk_trie(&trie, "root", &mut walk_ctx);
+    let var_map = walk_ctx.var_map;
 
     // Store referenced dynamic text & attr DOM nodes on `this`
     for (ti, dt) in tpl.dyn_texts.iter().enumerate() {
@@ -1199,12 +1198,17 @@ fn emit_component_class(
     // directly into initial `params` so GPU engines get exact 1 mount + 0 redundant initial update!
     for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
         let mv = &var_map[&mt.path];
+        // Never leak absolute host filesystem paths (`/Users/...`) into compiled browser bundles!
+        let safe_source = std::path::Path::new(&mt.source_file)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&mt.source_file);
         if mt.host_prop_bindings.is_empty() {
             out.push_str(&format!(
                 "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: {} }});\n",
                 js_str(&mt.target),
                 js_str(&mt.component_name),
-                js_str(&mt.source_file),
+                js_str(safe_source),
                 mt.params_json
             ));
         } else {
@@ -1226,7 +1230,7 @@ fn emit_component_class(
                 "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi} }});\n",
                 js_str(&mt.target),
                 js_str(&mt.component_name),
-                js_str(&mt.source_file)
+                js_str(safe_source)
             ));
         }
     }

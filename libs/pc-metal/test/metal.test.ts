@@ -4,6 +4,7 @@ import {
   bindInput,
   createScheduler,
   createSlot,
+  createWasmContextBridge,
   pushTopLayer,
   reconcileKeyed,
   reconcileVirtual,
@@ -465,6 +466,193 @@ test("pushTopLayer dismisses only topmost layer on Escape and restores trigger f
   pop1();
 
   assert.equal((globalThis as any).document.activeElement, trigger);
+});
+
+test("reconcileVirtual supports polymorphic tags, window slices, and delegated clicks", () => {
+  const scroller = new FakeElement("div");
+  scroller.clientHeight = 120;
+  const start = new FakeComment("s:pv");
+  const end = new FakeComment("/s:pv");
+  scroller.appendChild(start);
+  scroller.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+
+  const clicked: string[] = [];
+  const allRows = Array.from({ length: 10_000 }, (_, i) => ({
+    id: `r-${i}`,
+    kind: i % 2 === 0 ? "folder" : "node",
+    label: `Row ${i}`,
+  }));
+
+  const vlist = reconcileVirtual<(typeof allRows)[number]>(slot, {
+    scrollContainer: scroller as any,
+    itemHeight: 30,
+    overscan: 1,
+    tag: (r) => r.kind,
+    window: {
+      total: () => allRows.length,
+      slice: (s, c) => allRows.slice(s, s + c),
+    },
+    create: (_item, tag) => {
+      const el = new FakeElement("div");
+      el.setAttribute("data-kind", tag);
+      const btn = new FakeElement("button");
+      el.appendChild(btn);
+      return {
+        root: el as any,
+        nodes: { actionBtn: btn as any },
+        slots: {},
+        setVar() {},
+        update(p: any) {
+          btn.textContent = p.label;
+        },
+        destroy() {
+          el.remove();
+        },
+      };
+    },
+    update: (h, item) => h.update({ label: item.label }),
+    delegates: {
+      click: [
+        { tag: "folder", port: "actionBtn", handler: (r) => clicked.push(`folder:${r.id}`) },
+        { tag: "node", port: "actionBtn", handler: (r) => clicked.push(`node:${r.id}`) },
+      ],
+    },
+  });
+
+  vlist.reconcile();
+  assert.ok(vlist.poolSize <= 10, `expected small polymorphic pool, got ${vlist.poolSize}`);
+
+  // Click folder row 0 and node row 1 via 1 delegated listener — tag filter routes cleanly!
+  const viewport = scroller.childNodes[1] as FakeElement;
+  const row0Btn = (viewport.childNodes[0] as FakeElement).childNodes[0] as FakeElement;
+  const row1Btn = (viewport.childNodes[1] as FakeElement).childNodes[0] as FakeElement;
+  row0Btn.dispatchEvent({ type: "click" });
+  row1Btn.dispatchEvent({ type: "click" });
+  assert.deepEqual(clicked, ["folder:r-0", "node:r-1"]);
+  vlist.destroy();
+});
+
+test("createWasmContextBridge pulls only dirty views by bitmask and forwards epoch/canAccept", () => {
+  let uiPulls = 0;
+  let treePulls = 0;
+  let epoch = 1;
+  let phase = "idle";
+  const fakeCore = {
+    dispatch(ev: string) {
+      if (ev === "open") {
+        phase = "open";
+        epoch++;
+        return 1 << 0; // only ui bit dirty!
+      }
+      return 1 << 1; // only tree bit dirty!
+    },
+    can_accept: (ev: string) => (phase === "idle" ? ev === "open" : ev === "close"),
+    state_epoch: () => epoch,
+  };
+
+  const bridge = createWasmContextBridge(fakeCore, {
+    ui: { bit: 1 << 0, pull: () => { uiPulls++; return { phase }; } },
+    tree: { bit: 1 << 1, pull: () => { treePulls++; return { rows: [1, 2] }; } },
+  });
+
+  let uiNotified = 0;
+  let treeNotified = 0;
+  bridge.subscribeView("ui", () => uiNotified++);
+  bridge.subscribeView("tree", () => treeNotified++);
+
+  bridge.send("open");
+  assert.equal(uiPulls, 2);
+  assert.equal(treePulls, 1); // tree was NOT pulled!
+  assert.equal(uiNotified, 1);
+  assert.equal(treeNotified, 0);
+  assert.equal(bridge.getStateEpoch(), 2);
+  assert.equal(bridge.canAccept("close"), true);
+
+  bridge.dispose();
+  bridge.send("open");
+  assert.equal(uiNotified, 1); // no notifications after dispose()
+});
+
+test("pushTopLayer ignores Escape during IME composition or defaultPrevented and skips disconnected focus restore", () => {
+  const trigger = new FakeElement("button") as any;
+  let focused = 0;
+  trigger.isConnected = false;
+  trigger.focus = () => {
+    focused++;
+  };
+  (globalThis as any).document.activeElement = trigger;
+
+  const modal = new FakeElement("dialog");
+  let dismissed = 0;
+  const pop = pushTopLayer(modal as any, {
+    onDismiss: () => dismissed++,
+  });
+
+  // Escape during CJK IME composition must NOT close modal
+  (globalThis as any).document.dispatchEvent({ type: "keydown", key: "Escape", isComposing: true });
+  assert.equal(dismissed, 0);
+
+  // Escape already handled by an inner inline-edit input (`defaultPrevented`) must NOT close modal
+  (globalThis as any).document.dispatchEvent({ type: "keydown", key: "Escape", defaultPrevented: true });
+  assert.equal(dismissed, 0);
+
+  // Regular Escape dismisses modal
+  (globalThis as any).document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(dismissed, 1);
+
+  // Popping does NOT call focus() on a detached trigger
+  pop();
+  assert.equal(focused, 0);
+});
+
+test("reconcileVirtual restores .pc empty-state fallback when total becomes 0 and remounts when non-empty", () => {
+  const scroller = new FakeElement("div");
+  scroller.clientHeight = 120;
+  const start = new FakeComment("s:v");
+  const fallback = new FakeElement("p");
+  fallback.textContent = "No matching layers";
+  const end = new FakeComment("/s:v");
+  scroller.appendChild(start);
+  scroller.appendChild(fallback);
+  scroller.appendChild(end);
+  const slot = createSlot(start as any, end as any, true);
+
+  const vlist = reconcileVirtual<{ id: number }>(slot, {
+    scrollContainer: scroller as any,
+    itemHeight: 30,
+    overscan: 1,
+    create: () => {
+      const el = new FakeElement("div");
+      return {
+        root: el as any,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update(p: any) {
+          el.textContent = `row-${p.id}`;
+        },
+        destroy() {
+          el.remove();
+        },
+      };
+    },
+    update: (h, item) => h.update(item),
+  });
+
+  vlist.reconcile([{ id: 1 }, { id: 2 }]);
+  assert.ok(!scroller.textContent.includes("No matching layers"));
+  assert.ok(scroller.textContent.includes("row-1"));
+
+  // Filter down to 0 rows -> restores `.pc` default fallback!
+  vlist.reconcile([]);
+  assert.equal(scroller.textContent, "No matching layers");
+
+  // Filter back to non-empty -> hides fallback & re-attaches virtual viewport!
+  vlist.reconcile([{ id: 42 }]);
+  assert.ok(!scroller.textContent.includes("No matching layers"));
+  assert.ok(scroller.textContent.includes("row-42"));
+  vlist.destroy();
 });
 
 test("reconcileKeyed uses soleChild single-call clear fast path and still destroys row handles", () => {

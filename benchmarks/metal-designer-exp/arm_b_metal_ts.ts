@@ -1,12 +1,5 @@
 import { createDesignerContext, defineDesignerPure } from "./gen/designer.gen.ts";
 import { mountApp } from "./mounts/designer_exp.metal.mjs";
-import {
-  createComponentRow,
-  createDesignerWorkbench,
-  createFolderRow,
-  createNodeRow,
-} from "./mounts/designer.pc.dom.mjs";
-import { createScheduler, reconcileVirtual, type PcDomHandle } from "../../libs/pc-metal/src/index.ts";
 import type { DocNode } from "./arm_a_react.tsx";
 
 export function mountArmB(rootEl: HTMLElement, snapshot: DocNode[], virtualized = false) {
@@ -240,63 +233,31 @@ export function mountArmB(rootEl: HTMLElement, snapshot: DocNode[], virtualized 
     },
   });
 
-  if (!virtualized) {
-    const mounted = mountApp(rootEl, ctx);
-    return {
-      ctx,
-      dispatch(ev: string, payload: any = {}) {
-        (ctx.in as any)[ev]?.(payload);
-        mounted.flushSync();
-      },
-      destroy() {
-        mounted.destroy();
-        ctx.dispose();
-      },
-    };
+  const mounted = mountApp(
+    rootEl,
+    ctx,
+    virtualized
+      ? { virtual: { layerTree: { scrollPort: "treeScroll", itemHeight: 28, overscan: 4 } } }
+      : undefined,
+  );
+  if (virtualized && mounted.nodes.treeScroll) {
+    (mounted.nodes.treeScroll as HTMLElement).style.height = "420px";
   }
-
-  // 10k Pooled Virtualized Mode using `@dotwork/pc-metal`'s `reconcileVirtual`!
-  const scheduler = createScheduler();
-  const wb = createDesignerWorkbench();
-  rootEl.appendChild(wb.root);
-  const scroller = wb.nodes.treeScroll as HTMLElement;
-  scroller.style.height = "420px";
-
-  const vlist = reconcileVirtual<any>(wb.slots.layerTree, {
-    scrollContainer: scroller,
-    itemHeight: 28,
-    overscan: 4,
-    create: () => createNodeRow() as PcDomHandle,
-    update: (h, row) => h.update({ label: row.label, tagLabel: row.tagLabel, depthPx: row.depthPx, selected: row.selected, hovered: row.hovered }),
-  });
-
-  const flush = () => {
-    const ui = ctx.views.ui();
-    const tr = ctx.views.tree();
-    wb.update({ phase: ui.phase, statusText: ui.statusText, selectedLabel: ui.selectedLabel });
-    vlist.reconcile(tr.rows);
-  };
-  const unsub = ctx.subscribe(flush);
-  flush();
 
   return {
     ctx,
-    get poolSize() {
-      return vlist.poolSize;
-    },
     dispatch(ev: string, payload: any = {}) {
-      if (ev === "scroll") {
+      if (ev === "scroll" && mounted.nodes.treeScroll) {
+        const scroller = mounted.nodes.treeScroll as HTMLElement;
         scroller.scrollTop = payload.scrollTop ?? 0;
         scroller.dispatchEvent(new Event("scroll"));
         return;
       }
       (ctx.in as any)[ev]?.(payload);
-      scheduler.flushSync();
+      mounted.flushSync();
     },
     destroy() {
-      unsub();
-      vlist.destroy();
-      wb.destroy();
+      mounted.destroy();
       ctx.dispose();
     },
   };

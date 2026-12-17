@@ -385,6 +385,64 @@ function lisIndices(arr: number[]): number[] {
   return out;
 }
 
+export type DelegateSpec<T> = Record<
+  string,
+  Array<{ tag?: string; port?: string; handler: (item: T, event: Event, handle: PcDomHandle) => void }>
+>;
+
+interface DelegateRecord<T> {
+  tag: string;
+  item: T;
+  handle: PcDomHandle;
+}
+
+function attachDelegates<T>(
+  parentEl: Node | null,
+  delegates: DelegateSpec<T> | undefined,
+  lookup: (el: Element) => DelegateRecord<T> | undefined,
+  cleanups: Array<() => void>,
+): void {
+  if (!delegates || !parentEl) return;
+  for (const [eventType, handlers] of Object.entries(delegates)) {
+    const listener = (ev: Event) => {
+      const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
+      let matchedRec: DelegateRecord<T> | undefined;
+      let hitIdx = -1;
+      for (let i = 0; i < path.length; i++) {
+        const n = path[i];
+        if (n instanceof Element) {
+          const rec = lookup(n);
+          if (rec) {
+            matchedRec = rec;
+            hitIdx = i;
+            break;
+          }
+        }
+        if (n === parentEl) break;
+      }
+      if (!matchedRec) return;
+      for (let h = 0; h < handlers.length; h++) {
+        const spec = handlers[h];
+        if (spec.tag && spec.tag !== matchedRec.tag) continue;
+        if (!spec.port) {
+          spec.handler(matchedRec.item, ev, matchedRec.handle);
+        } else {
+          const portEl = matchedRec.handle.nodes[spec.port];
+          if (!portEl) continue;
+          for (let i = 0; i <= hitIdx; i++) {
+            if (path[i] === portEl) {
+              spec.handler(matchedRec.item, ev, matchedRec.handle);
+              break;
+            }
+          }
+        }
+      }
+    };
+    parentEl.addEventListener(eventType, listener);
+    cleanups.push(() => parentEl.removeEventListener(eventType, listener));
+  }
+}
+
 export function reconcileKeyed<T>(
   slot: SlotHandle,
   opts: KeyedListOptions<T>,
@@ -393,49 +451,7 @@ export function reconcileKeyed<T>(
   const rootToRecord = new WeakMap<Element, RowRecord<T>>();
   const cleanups: Array<() => void> = [];
 
-  // Attach 1 Shadow-DOM-safe delegated listener per event type on slot's parent container
-  if (opts.delegates && slot.parent) {
-    const parentEl = slot.parent;
-    for (const [eventType, handlers] of Object.entries(opts.delegates)) {
-      const listener = (ev: Event) => {
-        const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
-        let matchedRec: RowRecord<T> | undefined;
-        let hitIdx = -1;
-        for (let i = 0; i < path.length; i++) {
-          const n = path[i];
-          if (n instanceof Element) {
-            const rec = rootToRecord.get(n);
-            if (rec) {
-              matchedRec = rec;
-              hitIdx = i;
-              break;
-            }
-          }
-          if (n === parentEl) break;
-        }
-        if (!matchedRec) return;
-        for (let h = 0; h < handlers.length; h++) {
-          const spec = handlers[h];
-          if (spec.tag && spec.tag !== matchedRec.tag) continue;
-          if (!spec.port) {
-            spec.handler(matchedRec.item, ev, matchedRec.handle);
-          } else {
-            const portEl = matchedRec.handle.nodes[spec.port];
-            if (!portEl) continue;
-            // Check whether `portEl` lies on the event's composedPath up to row root
-            for (let i = 0; i <= hitIdx; i++) {
-              if (path[i] === portEl) {
-                spec.handler(matchedRec.item, ev, matchedRec.handle);
-                break;
-              }
-            }
-          }
-        }
-      };
-      parentEl.addEventListener(eventType, listener);
-      cleanups.push(() => parentEl.removeEventListener(eventType, listener));
-    }
-  }
+  attachDelegates(slot.parent, opts.delegates, (el) => rootToRecord.get(el), cleanups);
 
   function mountRow(item: T, tag: string): RowRecord<T> {
     const handle = opts.create(item, tag);
@@ -641,21 +657,36 @@ export function reconcileKeyed<T>(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Pooled Virtual List (`reconcileVirtual` — RecyclerView-style handle reuse)
+// 6. Pooled Virtual List (`reconcileVirtual` — Polymorphic + Windowed + Delegated)
 // ---------------------------------------------------------------------------
+
+export interface VirtualWindowSource<T> {
+  total: () => number;
+  slice: (start: number, count: number) => readonly T[];
+}
 
 export interface VirtualListOptions<T> {
   scrollContainer: HTMLElement;
   itemHeight: number;
   overscan?: number;
-  create: () => PcDomHandle;
-  update: (handle: PcDomHandle, item: T, index: number) => void;
+  tag?: (item: T) => string;
+  create: (item: T, tag: string) => PcDomHandle;
+  update: (handle: PcDomHandle, item: T, prevItem: T | undefined) => void;
+  delegates?: DelegateSpec<T>;
+  window?: VirtualWindowSource<T>;
 }
 
 export interface VirtualListHandle<T> {
-  reconcile(items: readonly T[]): void;
+  reconcile(items?: readonly T[]): void;
   readonly poolSize: number;
   destroy(): void;
+}
+
+interface VirtualSlot<T> {
+  handle: PcDomHandle;
+  tag: string;
+  item: T;
+  visible: boolean;
 }
 
 export function reconcileVirtual<T>(
@@ -664,7 +695,11 @@ export function reconcileVirtual<T>(
 ): VirtualListHandle<T> {
   const overscan = opts.overscan ?? 4;
   let items: readonly T[] = [];
-  const pool: Array<{ handle: PcDomHandle; boundIdx: number }> = [];
+  const active: Array<VirtualSlot<T> | undefined> = [];
+  const freeByTag = new Map<string, Array<VirtualSlot<T>>>();
+  const allSlots: Array<VirtualSlot<T>> = [];
+  const rootToSlot = new WeakMap<Element, VirtualSlot<T>>();
+  const cleanups: Array<() => void> = [];
 
   const viewport = document.createElement("div");
   viewport.style.position = "relative";
@@ -672,8 +707,63 @@ export function reconcileVirtual<T>(
   slot.clearRaw();
   slot.insertBeforeEnd(viewport);
 
+  attachDelegates(viewport, opts.delegates, (el) => {
+    const s = rootToSlot.get(el);
+    return s && s.visible ? s : undefined;
+  }, cleanups);
+
+  function releaseSlot(s: VirtualSlot<T>) {
+    s.visible = false;
+    (s.handle.root as HTMLElement).style.display = "none";
+    let bucket = freeByTag.get(s.tag);
+    if (!bucket) {
+      bucket = [];
+      freeByTag.set(s.tag, bucket);
+    }
+    bucket.push(s);
+  }
+
+  function acquireSlot(item: T, tag: string): VirtualSlot<T> {
+    const bucket = freeByTag.get(tag);
+    if (bucket && bucket.length > 0) {
+      const s = bucket.pop()!;
+      s.visible = true;
+      (s.handle.root as HTMLElement).style.display = "";
+      return s;
+    }
+    const handle = opts.create(item, tag);
+    const rootEl = handle.root as HTMLElement;
+    rootEl.style.position = "absolute";
+    rootEl.style.left = "0";
+    rootEl.style.right = "0";
+    rootEl.style.top = "0";
+    viewport.appendChild(rootEl);
+    const s: VirtualSlot<T> = { handle, tag, item, visible: true };
+    allSlots.push(s);
+    rootToSlot.set(handle.root, s);
+    return s;
+  }
+
   function renderWindow() {
-    const total = items.length;
+    const total = opts.window ? opts.window.total() : items.length;
+    if (total === 0) {
+      for (let i = 0; i < active.length; i++) {
+        const cur = active[i];
+        if (cur) {
+          releaseSlot(cur);
+          active[i] = undefined;
+        }
+      }
+      active.length = 0;
+      viewport.style.height = "0px";
+      if (viewport.parentNode) viewport.remove();
+      slot.clear();
+      return;
+    }
+    if (!viewport.parentNode) {
+      slot.clearRaw();
+      slot.insertBeforeEnd(viewport);
+    }
     const h = opts.itemHeight;
     viewport.style.height = `${total * h}px`;
     const scrollTop = opts.scrollContainer.scrollTop || 0;
@@ -681,50 +771,152 @@ export function reconcileVirtual<T>(
     const startIdx = Math.max(0, Math.floor(scrollTop / h) - overscan);
     const endIdx = Math.min(total, Math.ceil((scrollTop + viewH) / h) + overscan);
     const needed = Math.max(0, endIdx - startIdx);
+    const slice = opts.window ? opts.window.slice(startIdx, needed) : null;
 
-    while (pool.length < needed) {
-      const handle = opts.create();
-      const rootEl = handle.root as HTMLElement;
-      rootEl.style.position = "absolute";
-      rootEl.style.left = "0";
-      rootEl.style.right = "0";
-      rootEl.style.top = "0";
-      viewport.appendChild(rootEl);
-      pool.push({ handle, boundIdx: -1 });
+    // Release any excess active slots beyond `needed`
+    for (let i = needed; i < active.length; i++) {
+      const cur = active[i];
+      if (cur) {
+        releaseSlot(cur);
+        active[i] = undefined;
+      }
     }
+    active.length = needed;
 
-    for (let i = 0; i < pool.length; i++) {
-      const entry = pool[i];
-      const rootEl = entry.handle.root as HTMLElement;
-      if (i < needed) {
-        const idx = startIdx + i;
-        rootEl.style.display = "";
-        rootEl.style.transform = `translate3d(0, ${idx * h}px, 0)`;
-        opts.update(entry.handle, items[idx], idx);
-        entry.boundIdx = idx;
+    for (let i = 0; i < needed; i++) {
+      const idx = startIdx + i;
+      const item = slice ? slice[i] : items[idx];
+      if (item === undefined) continue;
+      const tag = opts.tag ? opts.tag(item) : "";
+      let s = active[i];
+      let prevItem: T | undefined;
+      if (!s || s.tag !== tag) {
+        if (s) releaseSlot(s);
+        s = acquireSlot(item, tag);
+        active[i] = s;
       } else {
-        rootEl.style.display = "none";
-        entry.boundIdx = -1;
+        prevItem = s.item;
+      }
+      const rootEl = s.handle.root as HTMLElement;
+      rootEl.style.transform = `translate3d(0, ${idx * h}px, 0)`;
+      if (prevItem !== item) {
+        s.item = item;
+        opts.update(s.handle, item, prevItem);
       }
     }
   }
 
   const onScroll = () => renderWindow();
   opts.scrollContainer.addEventListener("scroll", onScroll, { passive: true });
+  cleanups.push(() => opts.scrollContainer.removeEventListener("scroll", onScroll));
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => renderWindow());
+    ro.observe(opts.scrollContainer);
+    cleanups.push(() => ro.disconnect());
+  }
 
   return {
-    reconcile(nextItems: readonly T[]) {
-      items = nextItems;
+    reconcile(nextItems?: readonly T[]) {
+      if (nextItems !== undefined) items = nextItems;
       renderWindow();
     },
     get poolSize() {
-      return pool.length;
+      return allSlots.length;
     },
     destroy() {
-      opts.scrollContainer.removeEventListener("scroll", onScroll);
-      for (const entry of pool) entry.handle.destroy();
-      pool.length = 0;
+      for (let i = 0; i < cleanups.length; i++) cleanups[i]();
+      cleanups.length = 0;
+      for (let i = 0; i < allSlots.length; i++) allSlots[i].handle.destroy();
+      allSlots.length = 0;
+      active.length = 0;
+      freeByTag.clear();
       viewport.remove();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 6b. Reusable Rust `.machine` WASM <-> Paperclip Metal Context Bridge
+// ---------------------------------------------------------------------------
+
+export interface WasmCoreLike {
+  dispatch(event: string, payloadJson: string): number;
+  can_accept(event: string): boolean;
+  state_epoch(): number;
+}
+
+export interface WasmViewSpec<V = any> {
+  bit: number;
+  pull: () => V;
+  /** Optional sparse delta updater for non-virtualized large arrays (receives cached value, returns next). */
+  patch?: (prev: V) => V;
+}
+
+export interface WasmContextBridge {
+  readonly views: Record<string, () => any>;
+  subscribeView(name: string, listener: () => void): () => void;
+  send(event: string, payload?: unknown): void;
+  canAccept(event: string): boolean;
+  getStateEpoch(): number;
+  refresh(): void;
+  dispose(): void;
+}
+
+export function createWasmContextBridge(
+  core: WasmCoreLike,
+  viewSpecs: Record<string, WasmViewSpec>,
+): WasmContextBridge {
+  const entries = Object.entries(viewSpecs);
+  const cache: Record<string, any> = {};
+  const subs: Record<string, Set<() => void>> = {};
+  const views: Record<string, () => any> = {};
+
+  for (let i = 0; i < entries.length; i++) {
+    const [name, spec] = entries[i];
+    cache[name] = spec.pull();
+    subs[name] = new Set();
+    views[name] = () => cache[name];
+  }
+
+  function notify(mask: number) {
+    for (let i = 0; i < entries.length; i++) {
+      const [name, spec] = entries[i];
+      if ((mask & spec.bit) !== 0) {
+        cache[name] = spec.patch ? spec.patch(cache[name]) : spec.pull();
+        for (const fn of subs[name]) fn();
+      }
+    }
+  }
+
+  return {
+    views,
+    subscribeView(name: string, listener: () => void) {
+      const set = subs[name];
+      if (!set) return () => {};
+      set.add(listener);
+      return () => set.delete(listener);
+    },
+    send(event: string, payload?: unknown) {
+      const mask = core.dispatch(event, JSON.stringify(payload ?? {}));
+      notify(mask);
+    },
+    canAccept(event: string) {
+      return core.can_accept(event);
+    },
+    getStateEpoch() {
+      return core.state_epoch();
+    },
+    refresh() {
+      for (let i = 0; i < entries.length; i++) {
+        const [name, spec] = entries[i];
+        cache[name] = spec.pull();
+        for (const fn of subs[name]) fn();
+      }
+    },
+    dispose() {
+      for (let i = 0; i < entries.length; i++) {
+        subs[entries[i][0]].clear();
+      }
     },
   };
 }
@@ -933,6 +1125,7 @@ let globalKeyListenerAttached = false;
 
 function handleTopLayerKeyDown(ev: KeyboardEvent) {
   if (topLayerStack.length === 0) return;
+  if (ev.isComposing || ev.defaultPrevented) return;
   const top = topLayerStack[topLayerStack.length - 1];
   if (ev.key === "Escape") {
     ev.preventDefault();
@@ -990,18 +1183,19 @@ export function pushTopLayer(
   };
   topLayerStack.push(entry);
   if (!globalKeyListenerAttached && typeof document !== "undefined") {
-    document.addEventListener("keydown", handleTopLayerKeyDown, true);
+    document.addEventListener("keydown", handleTopLayerKeyDown, false);
     globalKeyListenerAttached = true;
   }
   return () => {
     const idx = topLayerStack.indexOf(entry);
     if (idx !== -1) topLayerStack.splice(idx, 1);
     if (topLayerStack.length === 0 && globalKeyListenerAttached && typeof document !== "undefined") {
-      document.removeEventListener("keydown", handleTopLayerKeyDown, true);
+      document.removeEventListener("keydown", handleTopLayerKeyDown, false);
       globalKeyListenerAttached = false;
     }
-    if (entry.prevFocus && typeof (entry.prevFocus as HTMLElement).focus === "function") {
-      (entry.prevFocus as HTMLElement).focus();
+    const prev = entry.prevFocus as HTMLElement | null;
+    if (prev && prev.isConnected !== false && typeof prev.focus === "function") {
+      prev.focus({ preventScroll: true });
     }
   };
 }
