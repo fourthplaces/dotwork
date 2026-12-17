@@ -854,6 +854,203 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
   const variantComboForEdit = useActiveVariantCombo();
   const selectedDisplayLabel = useSelectedNodeDisplayLabel();
 
+  const activePcNode = selectedEntityId ? pcInspectedNode : null;
+  const pcIsReadOnly = Boolean(activePcNode?.isReadOnly);
+  const pcIsFallbackPreview = Boolean(activePcNode?.isFallbackPreview);
+  // Shadow children inside a component instance are `isReadOnly` to protect the defining component,
+  // but caller-side `override <path>` style edits/resets remain writable via `ownerInstanceSourceId`.
+  const canOverrideShadowChild = Boolean(
+    activePcNode?.ownerInstanceSourceId && !pcIsFallbackPreview,
+  );
+  const pcStyleIsReadOnly = pcIsReadOnly && !canOverrideShadowChild;
+  const inspectedComputed = activePcNode
+    ? (computedByVirtId[activePcNode.virtId] ??
+        (activePcNode.sourceId ? computedByVirtId[activePcNode.sourceId] : undefined) ??
+        null)
+    : null;
+
+  const {
+    pcStyles,
+    pcInheritedAndInactiveStyles,
+    pcPseudoStyles,
+    pcGlobalStyles,
+    pcAttrs,
+  } = useMemo(() => {
+    const lookupStack = (prop: string) => {
+      const stacks = activePcNode?.propertyStacks;
+      if (!stacks) return null;
+      if (stacks[prop]) return stacks[prop];
+      const kebab = prop.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+      return stacks[kebab] ?? null;
+    };
+
+    const styles: PcInspectorStyleItem[] = activePcNode
+      ? Object.entries(activePcNode.styles ?? {}).map(([property, val]) => {
+          const cls = classifyPcOrigin(val);
+          const displayValue = formatPcValue(val, property);
+          const stack = lookupStack(property);
+          const provenanceDetail = stack
+            ? buildControlProvenanceFromReconciled(
+                reconcileProperty({
+                  propKey: property,
+                  tag: activePcNode.tag,
+                  stack,
+                  allStacks: activePcNode.propertyStacks,
+                  authored: val,
+                  computed: inspectedComputed,
+                  expectedNodeId: activePcNode.virtId,
+                  expectedRevision: activePcNode.revision,
+                  expectedSelectionRev: computedSelectionRev > 0 ? computedSelectionRev : undefined,
+                  editable: !pcStyleIsReadOnly,
+                }),
+              )
+            : null;
+          return {
+            property,
+            displayValue,
+            originKind: cls.kind,
+            originSummary: cls.summary,
+            removable:
+              !pcStyleIsReadOnly &&
+              (val.origin.kind === 'baseStyle' ||
+                val.origin.kind === 'variantStyle' ||
+                (val.origin.kind === 'override' && Boolean(activePcNode.ownerInstanceSourceId))),
+            provenanceDetail,
+          };
+        })
+      : [];
+
+    const authoredStyleKeySet = new Set(
+      styles.flatMap((s) => [s.property, s.property.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()]),
+    );
+
+    const inheritedAndInactive: PcInspectorStyleItem[] = activePcNode?.propertyStacks
+      ? Object.entries(activePcNode.propertyStacks)
+          .filter(([propKey, stack]) => {
+            if (authoredStyleKeySet.has(propKey)) return false;
+            const hasInactive = Boolean(stack.inactive && stack.inactive.length > 0);
+            const hasNonLocalLayer = (stack.layers ?? []).some(
+              (l) =>
+                l.origin.kind === 'ancestorInherited' ||
+                l.origin.kind === 'slotAmbient' ||
+                l.origin.kind === 'platformDefault' ||
+                l.origin.kind === 'mixin' ||
+                l.origin.kind === 'inheritedComponentStyle',
+            );
+            return hasInactive || hasNonLocalLayer;
+          })
+          .map(([propKey, stack]) => {
+            const reconciled = reconcileProperty({
+              propKey,
+              tag: activePcNode.tag,
+              stack,
+              allStacks: activePcNode.propertyStacks,
+              authored: null,
+              computed: inspectedComputed,
+              expectedNodeId: activePcNode.virtId,
+              expectedRevision: activePcNode.revision,
+              expectedSelectionRev: computedSelectionRev > 0 ? computedSelectionRev : undefined,
+              editable: !pcStyleIsReadOnly,
+            });
+            const provenanceDetail = buildControlProvenanceFromReconciled(reconciled);
+            const displayValue =
+              reconciled.effectiveValue ??
+              (reconciled.inactive.length > 0
+                ? `inactive (${reconciled.inactive.length})`
+                : '—');
+            return {
+              property: propKey,
+              displayValue,
+              originKind: 'inherited' as const,
+              originSummary: provenanceDetail.label,
+              removable: false,
+              provenanceDetail,
+            };
+          })
+      : [];
+
+    const pseudoStyles: PcInspectorPseudoStyleGroup[] = activePcNode?.pseudoStyles
+      ? Object.entries(activePcNode.pseudoStyles).map(([pseudo, decls]) => {
+          const pseudoStacks = activePcNode.pseudoPropertyStacks?.[pseudo];
+          return {
+            pseudo,
+            styles: Object.entries(decls).map(([property, val]) => {
+              const cls = classifyPcOrigin(val);
+              const displayValue = formatPcValue(val, property);
+              const kebab = property.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+              const stack = pseudoStacks?.[property] ?? pseudoStacks?.[kebab] ?? null;
+              const provenanceDetail = stack
+                ? buildControlProvenanceFromReconciled(
+                    reconcileProperty({
+                      propKey: property,
+                      tag: activePcNode.tag,
+                      stack,
+                      authored: val,
+                      computed: null,
+                      editable: !pcIsReadOnly,
+                    }),
+                  )
+                : null;
+              return {
+                property,
+                displayValue,
+                originKind: cls.kind,
+                originSummary: cls.summary,
+                removable:
+                  !pcIsReadOnly &&
+                  (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
+                provenanceDetail,
+              };
+            }),
+          };
+        })
+      : [];
+
+    const globalStyles: PcInspectorGlobalStyleGroup[] = activePcNode?.globalStyles
+      ? Object.entries(activePcNode.globalStyles).map(([target, decls]) => ({
+          target,
+          styles: Object.entries(decls).map(([property, val]) => {
+            const cls = classifyPcOrigin(val);
+            const displayValue = formatPcValue(val, property);
+            return {
+              property,
+              displayValue,
+              originKind: cls.kind,
+              originSummary: cls.summary,
+              removable:
+                !pcIsReadOnly &&
+                (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
+            };
+          }),
+        }))
+      : [];
+
+    const attrs: PcInspectorAttrItem[] = activePcNode
+      ? Object.entries(activePcNode.args ?? {}).map(([name, val]) => {
+          const cls = classifyPcOrigin(val);
+          const displayValue = formatPcValue(val);
+          return {
+            name,
+            displayValue,
+            originSummary: cls.summary,
+          };
+        })
+      : [];
+
+    return {
+      pcStyles: styles,
+      pcInheritedAndInactiveStyles: inheritedAndInactive,
+      pcPseudoStyles: pseudoStyles,
+      pcGlobalStyles: globalStyles,
+      pcAttrs: attrs,
+    };
+  }, [activePcNode, inspectedComputed, computedSelectionRev, pcStyleIsReadOnly, pcIsReadOnly]);
+
+  const pcTokenSuggestions = useMemo(
+    () => (pcInterface?.tokens ?? []).map((t) => t.name),
+    [pcInterface?.tokens],
+  );
+
   if (!project || !scope) return null;
 
   const scopeTitle =
@@ -1383,35 +1580,12 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
   );
   const colorTokenTargetLabel = canonicalColorTarget?.displayFile ?? null;
 
-  const activePcNode = selectedEntityId ? pcInspectedNode : null;
   const activePcSourceId = activePcNode?.sourceId ?? null;
-  const pcIsReadOnly = Boolean(activePcNode?.isReadOnly);
-  const pcIsFallbackPreview = Boolean(activePcNode?.isFallbackPreview);
-  // Shadow children inside a component instance are `isReadOnly` to protect the defining component,
-  // but caller-side `override <path>` style edits/resets remain writable via `ownerInstanceSourceId`.
-  const canOverrideShadowChild = Boolean(
-    activePcNode?.ownerInstanceSourceId && !pcIsFallbackPreview,
-  );
-  const pcStyleIsReadOnly = pcIsReadOnly && !canOverrideShadowChild;
   const pcSlotInfo = pcInspectedNode?.slotInfo ?? null;
   const pcTextValue =
     pcInspectedNode?.text !== undefined && pcInspectedNode?.text !== null
       ? formatPcValue(pcInspectedNode.text)
       : null;
-
-  const inspectedComputed = activePcNode
-    ? (computedByVirtId[activePcNode.virtId] ??
-        (activePcNode.sourceId ? computedByVirtId[activePcNode.sourceId] : undefined) ??
-        null)
-    : null;
-
-  const lookupPropertyStack = (prop: string) => {
-    const stacks = activePcNode?.propertyStacks;
-    if (!stacks) return null;
-    if (stacks[prop]) return stacks[prop];
-    const kebab = prop.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-    return stacks[kebab] ?? null;
-  };
 
   const handleActivateVariant = (variantNames: string[]) => {
     for (const rawName of variantNames) {
@@ -1446,147 +1620,6 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
 
   // Compiler & lint warnings/errors flow straight to AI (`session_brief` / `designer_turn`)
   // instead of surfacing IDE diagnostic chrome in the Designer UI.
-  const pcStyles: PcInspectorStyleItem[] = activePcNode
-    ? Object.entries(activePcNode.styles ?? {}).map(([property, val]) => {
-        const cls = classifyPcOrigin(val);
-        const displayValue = formatPcValue(val, property);
-        const stack = lookupPropertyStack(property);
-        const provenanceDetail = stack
-          ? buildControlProvenanceFromReconciled(
-              reconcileProperty({
-                propKey: property,
-                tag: activePcNode.tag,
-                stack,
-                allStacks: activePcNode.propertyStacks,
-                authored: val,
-                computed: inspectedComputed,
-                expectedNodeId: activePcNode.virtId,
-                expectedRevision: activePcNode.revision,
-                expectedSelectionRev: computedSelectionRev > 0 ? computedSelectionRev : undefined,
-                editable: !pcStyleIsReadOnly,
-              }),
-            )
-          : null;
-        return {
-          property,
-          displayValue,
-          originKind: cls.kind,
-          originSummary: cls.summary,
-          removable:
-            !pcStyleIsReadOnly &&
-            (val.origin.kind === 'baseStyle' ||
-              val.origin.kind === 'variantStyle' ||
-              (val.origin.kind === 'override' && Boolean(activePcNode.ownerInstanceSourceId))),
-          provenanceDetail,
-        };
-      })
-    : [];
-
-  const authoredStyleKeySet = new Set(
-    pcStyles.flatMap((s) => [s.property, s.property.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()]),
-  );
-
-  const pcInheritedAndInactiveStyles: PcInspectorStyleItem[] = activePcNode?.propertyStacks
-    ? Object.entries(activePcNode.propertyStacks)
-        .filter(([propKey, stack]) => {
-          if (authoredStyleKeySet.has(propKey)) return false;
-          const hasInactive = Boolean(stack.inactive && stack.inactive.length > 0);
-          const hasNonLocalLayer = (stack.layers ?? []).some(
-            (l) =>
-              l.origin.kind === 'ancestorInherited' ||
-              l.origin.kind === 'slotAmbient' ||
-              l.origin.kind === 'platformDefault' ||
-              l.origin.kind === 'mixin' ||
-              l.origin.kind === 'inheritedComponentStyle',
-          );
-          return hasInactive || hasNonLocalLayer;
-        })
-        .map(([propKey, stack]) => {
-          const reconciled = reconcileProperty({
-            propKey,
-            tag: activePcNode.tag,
-            stack,
-            allStacks: activePcNode.propertyStacks,
-            authored: null,
-            computed: inspectedComputed,
-            expectedNodeId: activePcNode.virtId,
-            expectedRevision: activePcNode.revision,
-            expectedSelectionRev: computedSelectionRev > 0 ? computedSelectionRev : undefined,
-            editable: !pcStyleIsReadOnly,
-          });
-          const provenanceDetail = buildControlProvenanceFromReconciled(reconciled);
-          const displayValue =
-            reconciled.effectiveValue ??
-            (reconciled.inactive.length > 0
-              ? `inactive (${reconciled.inactive.length})`
-              : '—');
-          return {
-            property: propKey,
-            displayValue,
-            originKind: 'inherited' as const,
-            originSummary: provenanceDetail.label,
-            removable: false,
-            provenanceDetail,
-          };
-        })
-    : [];
-
-  const pcPseudoStyles: PcInspectorPseudoStyleGroup[] = activePcNode?.pseudoStyles
-    ? Object.entries(activePcNode.pseudoStyles).map(([pseudo, decls]) => {
-        const pseudoStacks = activePcNode.pseudoPropertyStacks?.[pseudo];
-        return {
-          pseudo,
-          styles: Object.entries(decls).map(([property, val]) => {
-            const cls = classifyPcOrigin(val);
-            const displayValue = formatPcValue(val, property);
-            const kebab = property.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-            const stack = pseudoStacks?.[property] ?? pseudoStacks?.[kebab] ?? null;
-            const provenanceDetail = stack
-              ? buildControlProvenanceFromReconciled(
-                  reconcileProperty({
-                    propKey: property,
-                    tag: activePcNode.tag,
-                    stack,
-                    authored: val,
-                    computed: null,
-                    editable: !pcIsReadOnly,
-                  }),
-                )
-              : null;
-            return {
-              property,
-              displayValue,
-              originKind: cls.kind,
-              originSummary: cls.summary,
-              removable:
-                !pcIsReadOnly &&
-                (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
-              provenanceDetail,
-            };
-          }),
-        };
-      })
-    : [];
-
-  const pcGlobalStyles: PcInspectorGlobalStyleGroup[] = activePcNode?.globalStyles
-    ? Object.entries(activePcNode.globalStyles).map(([target, decls]) => ({
-        target,
-        styles: Object.entries(decls).map(([property, val]) => {
-          const cls = classifyPcOrigin(val);
-          const displayValue = formatPcValue(val, property);
-          return {
-            property,
-            displayValue,
-            originKind: cls.kind,
-            originSummary: cls.summary,
-            removable:
-              !pcIsReadOnly &&
-              (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
-          };
-        }),
-      }))
-    : [];
-
   const pcGlobalTargetSuggestions: string[] = (() => {
     switch (pcInterface?.target) {
       case 'swiftui':
@@ -1597,18 +1630,6 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
         return ['a', 'h1, h2', 'blockquote', 'code', 'p', 'button'];
     }
   })();
-
-  const pcAttrs: PcInspectorAttrItem[] = activePcNode
-    ? Object.entries(activePcNode.args ?? {}).map(([name, val]) => {
-        const cls = classifyPcOrigin(val);
-        const displayValue = formatPcValue(val);
-        return {
-          name,
-          displayValue,
-          originSummary: cls.summary,
-        };
-      })
-    : [];
 
   const selectedFrameRect =
     targetEntityId && stageRects[targetEntityId] ? stageRects[targetEntityId] : null;
@@ -1636,8 +1657,6 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
     }
     return out;
   })();
-
-  const pcTokenSuggestions = (pcInterface?.tokens ?? []).map((t) => t.name);
 
   const activeImplementsContract =
     pcInspectedNode?.implementsContract ?? selectedComponentInterface?.implements ?? null;

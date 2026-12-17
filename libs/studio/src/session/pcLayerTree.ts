@@ -583,10 +583,139 @@ function projectNodes(
   }
 }
 
+interface PcSceneNameLookup {
+  readonly sceneIndex?: number | null;
+  readonly byLowerPreferInstance: Map<string, PcLayerNode>;
+}
+
+interface PcTreeIndex {
+  readonly byVirtId: Map<string, PcLayerNode>;
+  readonly bySourceId: Map<string, PcLayerNode>;
+  readonly scenes: PcSceneNameLookup[];
+  readonly sceneByIndex: Map<number, PcSceneNameLookup>;
+  readonly allScenesByLowerPreferInstance: Map<string, PcLayerNode>;
+  readonly bookLevelByLower: Map<string, PcLayerNode>;
+  readonly topComponentByLower: Map<string, PcLayerNode>;
+}
+
+const pcTreeIndexCache = new WeakMap<PcLayerTree, PcTreeIndex>();
+
+function indexNamedPreferInstance(
+  nodes: PcLayerNode[],
+  out: Map<string, PcLayerNode>,
+  preferInstance: boolean,
+): void {
+  const fallbackElements = new Map<string, PcLayerNode>();
+  const walk = (list: PcLayerNode[]) => {
+    for (const n of list) {
+      if (!n.isFallbackPreview && n.kind !== 'insert') {
+        const key = n.label.toLowerCase();
+        if (!preferInstance) {
+          if (!out.has(key)) out.set(key, n);
+        } else if (n.kind === 'instance') {
+          if (!out.has(key)) out.set(key, n);
+        } else if (n.kind === 'element' && !fallbackElements.has(key)) {
+          fallbackElements.set(key, n);
+        }
+      }
+      if (n.children?.length) walk(n.children);
+    }
+  };
+  walk(nodes);
+  if (preferInstance) {
+    for (const [k, el] of fallbackElements) {
+      if (!out.has(k)) out.set(k, el);
+    }
+  }
+}
+
+function getPcTreeIndex(tree: PcLayerTree): PcTreeIndex {
+  const cached = pcTreeIndexCache.get(tree);
+  if (cached) return cached;
+
+  const byVirtId = new Map<string, PcLayerNode>();
+  const bySourceId = new Map<string, PcLayerNode>();
+  const rawScenes: PcLayerNode[] = [];
+  const bookLevelElements: PcLayerNode[] = [];
+  const topComponentByLower = new Map<string, PcLayerNode>();
+
+  const walkAll = (nodes: PcLayerNode[]) => {
+    for (const n of nodes) {
+      if (!byVirtId.has(n.virtId)) {
+        byVirtId.set(n.virtId, n);
+      }
+      if (!n.isFallbackPreview && n.kind !== 'insert' && n.sourceId && !bySourceId.has(n.sourceId)) {
+        bySourceId.set(n.sourceId, n);
+      }
+      if (n.children?.length) walkAll(n.children);
+    }
+  };
+  walkAll(tree.nodes);
+
+  for (const n of tree.nodes) {
+    if (n.kind === 'component') {
+      const lower = n.label.toLowerCase();
+      if (!topComponentByLower.has(lower)) topComponentByLower.set(lower, n);
+    }
+    if (n.kind === 'scene') {
+      rawScenes.push(n);
+    } else if (n.kind === 'component' && n.isDocumentRoot && n.children?.length) {
+      for (const ch of n.children) {
+        if (ch.kind === 'scene') {
+          rawScenes.push(ch);
+        } else {
+          bookLevelElements.push(ch);
+        }
+      }
+    }
+  }
+
+  const scenes: PcSceneNameLookup[] = [];
+  const sceneByIndex = new Map<number, PcSceneNameLookup>();
+  const allScenesByLowerPreferInstance = new Map<string, PcLayerNode>();
+  for (const sc of rawScenes) {
+    const map = new Map<string, PcLayerNode>();
+    if (sc.children?.length) {
+      indexNamedPreferInstance(sc.children, map, true);
+      for (const [k, hit] of map) {
+        if (!allScenesByLowerPreferInstance.has(k)) {
+          allScenesByLowerPreferInstance.set(k, hit);
+        }
+      }
+    }
+    const entry: PcSceneNameLookup = {
+      sceneIndex: sc.sceneIndex,
+      byLowerPreferInstance: map,
+    };
+    scenes.push(entry);
+    if (typeof sc.sceneIndex === 'number' && !sceneByIndex.has(sc.sceneIndex)) {
+      sceneByIndex.set(sc.sceneIndex, entry);
+    }
+  }
+
+  const bookLevelByLower = new Map<string, PcLayerNode>();
+  if (bookLevelElements.length > 0) {
+    indexNamedPreferInstance(bookLevelElements, bookLevelByLower, false);
+  }
+
+  const index: PcTreeIndex = {
+    byVirtId,
+    bySourceId,
+    scenes,
+    sceneByIndex,
+    allScenesByLowerPreferInstance,
+    bookLevelByLower,
+    topComponentByLower,
+  };
+  pcTreeIndexCache.set(tree, index);
+  return index;
+}
+
 /**
  * Resolve a canvas/selection id (`virtId`, top-level `frame:N`, non-slot `sourceId`,
  * or runtime entity/instance name like `"boat"`) to its corresponding `PcLayerNode`.
  * Never walks by fragile child-index paths (`frame:0/1.2`).
+ * Backed by an immutable `WeakMap<PcLayerTree, PcTreeIndex>` for O(1) lookups.
  */
 export function resolvePcNodeByRuntimeId(
   tree: PcLayerTree | null | undefined,
@@ -594,19 +723,10 @@ export function resolvePcNodeByRuntimeId(
   activeSceneIndex?: number | null,
 ): PcLayerNode | null {
   if (!tree || !runtimeId) return null;
+  const idx = getPcTreeIndex(tree);
 
   // 1. Exact `virtId` lookup (primary canonical path for all Paperclip nodes, slots, and fallbacks)
-  const findByVirt = (nodes: PcLayerNode[]): PcLayerNode | null => {
-    for (const n of nodes) {
-      if (n.virtId === runtimeId) return n;
-      if (n.children?.length) {
-        const hit = findByVirt(n.children);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  };
-  const exactVirt = findByVirt(tree.nodes);
+  const exactVirt = idx.byVirtId.get(runtimeId);
   if (exactVirt) return exactVirt;
 
   // 2. Top-level artboard frame index (`frame:0`, `frame:1`, ...)
@@ -617,6 +737,9 @@ export function resolvePcNodeByRuntimeId(
 
   // 3. Fallback: exact non-slot, non-fallback `sourceId` (also stripping multi-screen `Frame::`
   //    prefix, hierarchical `instanceId/.../leafId` provenance paths, and `@N` suffixes)
+  const directSource = idx.bySourceId.get(runtimeId);
+  if (directSource) return directSource;
+
   const afterScope = runtimeId.includes('::')
     ? runtimeId.slice(runtimeId.indexOf('::') + 2)
     : runtimeId;
@@ -624,95 +747,61 @@ export function resolvePcNodeByRuntimeId(
     ? afterScope.slice(afterScope.lastIndexOf('/') + 1)
     : afterScope;
   const strippedRuntimeId = leafRuntimeId.replace(/@\d+$/, '');
-  const findBySource = (nodes: PcLayerNode[]): PcLayerNode | null => {
-    for (const n of nodes) {
-      if (
-        !n.isFallbackPreview &&
-        n.kind !== 'insert' &&
-        (n.sourceId === runtimeId || (strippedRuntimeId !== runtimeId && n.sourceId === strippedRuntimeId))
-      ) {
-        return n;
-      }
-      if (n.children?.length) {
-        const hit = findBySource(n.children);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  };
-  const exactSource = findBySource(tree.nodes);
-  if (exactSource) return exactSource;
+  if (strippedRuntimeId !== runtimeId) {
+    const strippedSource = idx.bySourceId.get(strippedRuntimeId);
+    if (strippedSource) return strippedSource;
+  }
 
   // 4. Runtime entity-id fallback (e.g. Brushwork/scene-graph hosts report entity ids like `"boat"`
   //    or `"her"` which match the named instance/element inside the active `Scene` or top-level components).
   const needle = runtimeId.toLowerCase();
-  const findNamedInNodes = (nodes: PcLayerNode[], preferInstance: boolean): PcLayerNode | null => {
-    let fallbackEl: PcLayerNode | null = null;
-    for (const n of nodes) {
-      if (!n.isFallbackPreview && n.kind !== 'insert') {
-        if (n.label.toLowerCase() === needle) {
-          if (!preferInstance || n.kind === 'instance') return n;
-          if (!fallbackEl && n.kind === 'element') fallbackEl = n;
-        }
-      }
-      if (n.children?.length) {
-        const hit = findNamedInNodes(n.children, preferInstance);
-        if (hit) return hit;
-      }
-    }
-    return fallbackEl;
-  };
-
-  // 4a. Collect `scene` containers and Book-level elements (e.g. `Backplate` trees inside a document root)
-  const scenes: PcLayerNode[] = [];
-  const bookLevelElements: PcLayerNode[] = [];
-  const collectScenes = (nodes: PcLayerNode[]) => {
-    for (const n of nodes) {
-      if (n.kind === 'scene') {
-        scenes.push(n);
-      } else if (n.kind === 'component' && n.isDocumentRoot && n.children?.length) {
-        for (const ch of n.children) {
-          if (ch.kind === 'scene') {
-            scenes.push(ch);
-          } else {
-            bookLevelElements.push(ch);
-          }
-        }
-      }
-    }
-  };
-  collectScenes(tree.nodes);
-
-  if (scenes.length > 0) {
+  if (idx.scenes.length > 0) {
     if (typeof activeSceneIndex === 'number') {
-      const activeScene = scenes.find((s) => s.sceneIndex === activeSceneIndex) ?? scenes[activeSceneIndex];
-      if (activeScene?.children?.length) {
-        const hit = findNamedInNodes(activeScene.children, true);
-        if (hit) return hit;
-      }
-      if (bookLevelElements.length > 0) {
-        const hit = findNamedInNodes(bookLevelElements, false);
-        if (hit) return hit;
-      }
+      const activeScene = idx.sceneByIndex.get(activeSceneIndex) ?? idx.scenes[activeSceneIndex];
+      const hit = activeScene?.byLowerPreferInstance.get(needle);
+      if (hit) return hit;
+      const bookHit = idx.bookLevelByLower.get(needle);
+      if (bookHit) return bookHit;
     } else {
-      for (const sc of scenes) {
-        if (sc.children?.length) {
-          const hit = findNamedInNodes(sc.children, true);
-          if (hit) return hit;
-        }
-      }
-      if (bookLevelElements.length > 0) {
-        const hit = findNamedInNodes(bookLevelElements, false);
-        if (hit) return hit;
-      }
+      const hit = idx.allScenesByLowerPreferInstance.get(needle);
+      if (hit) return hit;
+      const bookHit = idx.bookLevelByLower.get(needle);
+      if (bookHit) return bookHit;
     }
   }
 
   // 4b. Top-level component name match (or single non-scene tree fallback)
-  for (const n of tree.nodes) {
-    if (n.kind === 'component' && n.label.toLowerCase() === needle) return n;
+  return idx.topComponentByLower.get(needle) ?? null;
+}
+
+/**
+ * Lightweight projection of top-level preview canvases/scenes from a `PcLayerTree`
+ * without building full layer rows or component definition lists (used by `Stage.tsx`).
+ */
+export function projectPcPreviewCanvases(
+  tree: PcLayerTree | null | undefined,
+): Array<{ id: string; label: string; sceneIndex: number }> {
+  if (!tree || tree.nodes.length === 0) return [];
+  const out: Array<{ id: string; label: string; sceneIndex: number }> = [];
+  for (const node of tree.nodes) {
+    if (node.kind === 'scene') {
+      out.push({ id: node.virtId, label: node.label, sceneIndex: node.sceneIndex ?? out.length });
+    } else if (node.kind === 'component' && node.isDocumentRoot) {
+      let hasChildScenes = false;
+      for (const ch of node.children ?? []) {
+        if (ch.kind === 'scene') {
+          hasChildScenes = true;
+          out.push({ id: ch.virtId, label: ch.label, sceneIndex: ch.sceneIndex ?? out.length });
+        }
+      }
+      if (!hasChildScenes) {
+        out.push({ id: node.virtId, label: node.label, sceneIndex: node.sceneIndex ?? out.length });
+      }
+    } else if (node.kind === 'component' && node.isPublic) {
+      out.push({ id: node.virtId, label: node.label, sceneIndex: node.sceneIndex ?? out.length });
+    }
   }
-  return null;
+  return out;
 }
 
 /**

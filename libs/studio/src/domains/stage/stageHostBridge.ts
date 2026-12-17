@@ -372,7 +372,10 @@ export interface StageHostCommands {
 export interface StageHostBridge {
   readonly getActiveHost: () => StageHost | null;
   readonly getHostInfo: () => { readonly host: StageHost | null; readonly hostGeneration: number };
-  readonly syncState: (state: DotworkState, before: DotworkState) => void;
+  readonly syncCanvas: (state: DotworkState) => void;
+  readonly syncShell: (state: DotworkState) => void;
+  readonly syncSelection: (state: DotworkState) => void;
+  readonly syncStage: (state: DotworkState) => void;
   readonly commands: StageHostCommands;
   readonly dispose: () => void;
 }
@@ -413,9 +416,18 @@ export function createStageHostBridge(args: {
   let lastInspectedNodeKey: string | undefined = undefined;
   let lastViewportKey = '';
   let lastSurfaceResizeKey = '';
+  let lastMode: 'preview' | 'design' | null = null;
+  let lastPlaying: boolean | null = null;
+  let lastMountScopeVal: string | null = null;
+  let lastPreviewViewportWidthVal: number | null = null;
+  let lastDocVariantsVal: string | null = null;
+  let lastHydrated = false;
   // @wall-allow-block: scheduler
   let timelineRafId = 0;
   let timelineLastTs = 0;
+  let timelineLiveTime: number | null = null;
+  let timelineLiveDir: 'forward' | 'reverse' = 'forward';
+  let timelineLastCommitTs = 0;
 
   function computeHighlight(state: DotworkState): {
     entityIds: string[] | null;
@@ -515,8 +527,13 @@ export function createStageHostBridge(args: {
     if (timelineRafId && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(timelineRafId);
     }
+    if (timelineRafId && timelineLiveTime !== null) {
+      sinks.onTimelineTicked(timelineLiveTime, { direction: timelineLiveDir });
+    }
     timelineRafId = 0;
     timelineLastTs = 0;
+    timelineLiveTime = null;
+    timelineLastCommitTs = 0;
   }
 
   function syncTimelineLoop(state: DotworkState) {
@@ -533,12 +550,17 @@ export function createStageHostBridge(args: {
       return;
     }
     if (timelineRafId || typeof requestAnimationFrame !== 'function') return;
-    timelineLastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const startTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    timelineLastTs = startTs;
+    timelineLastCommitTs = startTs;
+    timelineLiveDir = state.stage.timelineDirection ?? 'forward';
+    timelineLiveTime = state.stage.timelineTimeSeconds ?? tl?.currentTimeSeconds ?? 0;
     if (
       tl &&
       tl.loopMode === 'once' &&
-      (state.stage.timelineTimeSeconds ?? tl.currentTimeSeconds ?? 0) >= tl.durationSeconds - 0.005
+      timelineLiveTime >= tl.durationSeconds - 0.005
     ) {
+      timelineLiveTime = 0;
       activeHost?.send({ kind: 'seek', timeSeconds: 0 });
       sinks.onTimelineTicked(0);
     }
@@ -554,40 +576,58 @@ export function createStageHostBridge(args: {
         curTl.durationSeconds <= 0
       ) {
         timelineLastTs = 0;
+        timelineLiveTime = null;
         return;
       }
       const dt = Math.min(0.1, Math.max(0, (now - timelineLastTs) / 1000));
       timelineLastTs = now;
-      const prevTime = cur.stage.timelineTimeSeconds ?? curTl.currentTimeSeconds ?? 0;
+      const prevTime = timelineLiveTime ?? cur.stage.timelineTimeSeconds ?? curTl.currentTimeSeconds ?? 0;
       const dur = curTl.durationSeconds;
       const loopMode = curTl.loopMode ?? 'loop';
       let next: number;
       if (loopMode === 'once') {
         next = Math.min(dur, prevTime + dt);
+        timelineLiveTime = next;
         const ended = next >= dur - 1e-4;
         activeHost.send({ kind: 'seek', timeSeconds: next });
-        sinks.onTimelineTicked(next, { ended });
+        if (ended || now - timelineLastCommitTs >= 66) {
+          timelineLastCommitTs = now;
+          sinks.onTimelineTicked(next, { ended });
+        }
         if (ended) {
           timelineLastTs = 0;
+          timelineLiveTime = null;
           return;
         }
       } else if (loopMode === 'pingpong') {
-        let dir: 'forward' | 'reverse' = cur.stage.timelineDirection ?? 'forward';
+        let dir: 'forward' | 'reverse' = timelineLiveDir;
         let candidate = prevTime + dt * (dir === 'reverse' ? -1 : 1);
+        let flipped = false;
         if (candidate >= dur) {
           candidate = Math.max(0, dur - (candidate - dur));
           dir = 'reverse';
+          flipped = true;
         } else if (candidate <= 0) {
           candidate = Math.min(dur, -candidate);
           dir = 'forward';
+          flipped = true;
         }
         next = candidate;
+        timelineLiveTime = next;
+        timelineLiveDir = dir;
         activeHost.send({ kind: 'seek', timeSeconds: next });
-        sinks.onTimelineTicked(next, { direction: dir });
+        if (flipped || now - timelineLastCommitTs >= 66) {
+          timelineLastCommitTs = now;
+          sinks.onTimelineTicked(next, { direction: dir });
+        }
       } else {
         next = (prevTime + dt) % dur;
+        timelineLiveTime = next;
         activeHost.send({ kind: 'seek', timeSeconds: next });
-        sinks.onTimelineTicked(next);
+        if (now - timelineLastCommitTs >= 66) {
+          timelineLastCommitTs = now;
+          sinks.onTimelineTicked(next);
+        }
       }
       timelineRafId = requestAnimationFrame(tick);
     };
@@ -610,6 +650,12 @@ export function createStageHostBridge(args: {
     lastInspectedNodeKey = undefined;
     lastViewportKey = '';
     lastSurfaceResizeKey = '';
+    lastMode = null;
+    lastPlaying = null;
+    lastMountScopeVal = null;
+    lastPreviewViewportWidthVal = null;
+    lastDocVariantsVal = null;
+    lastHydrated = false;
     if (hadHost) {
       hostGeneration = prevGen + 1;
       sinks.onHostDetached(prevGen);
@@ -716,6 +762,14 @@ export function createStageHostBridge(args: {
     const attachedGen = hostGeneration;
     const initialState = getState();
     boundProjectId = initialState.workspace.openProjectId;
+    lastMode = initialState.workspace.previewMode ? 'preview' : 'design';
+    lastPlaying = initialState.stage.playing;
+    lastHydrated = initialState.store.hydrated;
+    const initStack = initialState.selection.scopeStack;
+    const initTop = initStack.length > 1 ? initStack[initStack.length - 1] : null;
+    lastMountScopeVal = initTop?.instanceVirtId ?? '';
+    lastPreviewViewportWidthVal = initialState.stage.previewViewportWidth ?? 0;
+    lastDocVariantsVal = initialState.stage.activeDocVariants.join(' ');
     sinks.onHostAttached(Boolean(host.authoring), attachedGen);
     const activeModes = initialState.stage.activeDocVariants;
     if (activeModes.length > 0) {
@@ -855,9 +909,11 @@ export function createStageHostBridge(args: {
       height: mountSize.height,
       dpr: mountDpr,
     });
+    const initialMode: 'preview' | 'design' = state.workspace.previewMode ? 'preview' : 'design';
+    lastMode = initialMode;
     host.send({
       kind: 'setMode',
-      mode: state.workspace.previewMode ? 'preview' : 'design',
+      mode: initialMode,
     });
     syncViewportToHost(host, state);
     syncProjectionToHost(state);
@@ -1173,105 +1229,68 @@ export function createStageHostBridge(args: {
   return {
     getActiveHost: () => activeHost,
     getHostInfo: () => ({ host: activeHost, hostGeneration }),
-    syncState(state, before) {
+    syncCanvas(state) {
       const host = reconcileHost();
-
-      if (
-        host &&
-        (state.canvas.size.width !== before.canvas.size.width ||
-          state.canvas.size.height !== before.canvas.size.height ||
-          state.workspace.previewMode !== before.workspace.previewMode ||
-          state.workspace.previewViewport !== before.workspace.previewViewport)
-      ) {
+      if (!host) return;
+      syncSurfaceSizeToHost(host, state);
+      syncViewportToHost(host, state);
+    },
+    syncShell(state) {
+      const host = reconcileHost();
+      if (host) {
         syncSurfaceSizeToHost(host, state);
-      }
-
-      if (host && state.workspace.previewMode !== before.workspace.previewMode) {
-        host.send({
-          kind: 'setMode',
-          mode: state.workspace.previewMode ? 'preview' : 'design',
-        });
-      }
-
-      if (
-        host &&
-        (state.canvas.transform.z !== before.canvas.transform.z ||
-          state.workspace.previewMode !== before.workspace.previewMode ||
-          state.workspace.leftPanelOpen !== before.workspace.leftPanelOpen ||
-          state.workspace.rightPanelOpen !== before.workspace.rightPanelOpen ||
-          state.workspace.leftPanelWidth !== before.workspace.leftPanelWidth ||
-          state.workspace.rightPanelWidth !== before.workspace.rightPanelWidth ||
-          state.canvas.size.width !== before.canvas.size.width ||
-          state.canvas.size.height !== before.canvas.size.height)
-      ) {
+        const nextMode: 'preview' | 'design' = state.workspace.previewMode ? 'preview' : 'design';
+        if (nextMode !== lastMode) {
+          lastMode = nextMode;
+          host.send({ kind: 'setMode', mode: nextMode });
+        }
         syncViewportToHost(host, state);
+        if (state.store.hydrated && !lastHydrated) {
+          lastHydrated = true;
+          const pid = state.workspace.openProjectId;
+          const snap = pid ? state.stage.renderBoardsByProject[pid] : null;
+          if (snap) host.authoring?.hydrateSnapshot?.(snap);
+        }
       }
-
-      if (host && state.stage.playing !== before.stage.playing) {
-        host.send({ kind: 'setPlaying', playing: state.stage.playing });
-      }
-
-      if (
-        state.stage.timelinePlaying !== before.stage.timelinePlaying ||
-        state.workspace.previewMode !== before.workspace.previewMode ||
-        state.stage.playtest?.timeline?.durationSeconds !==
-          before.stage.playtest?.timeline?.durationSeconds
-      ) {
-        syncTimelineLoop(state);
-      }
-
-      if (
-        state.stage.baseBook !== before.stage.baseBook ||
-        state.stage.overridesByProject !== before.stage.overridesByProject ||
-        state.stage.runtimePaintings !== before.stage.runtimePaintings ||
-        state.selection.focusedEntityId !== before.selection.focusedEntityId
-      ) {
-        syncProjectionToHost(state);
-      }
-
-      if (
-        host &&
-        (state.selection.entityId !== before.selection.entityId ||
-          state.selection.focusedEntityId !== before.selection.focusedEntityId ||
-          state.selection.scopeStack !== before.selection.scopeStack ||
-          state.stage.runtimeLayers !== before.stage.runtimeLayers)
-      ) {
-        syncHighlightToHost(host, state);
-      }
-
-      if (
-        host &&
-        (state.selection.entityId !== before.selection.entityId ||
-          state.selection.entityIds !== before.selection.entityIds)
-      ) {
-        syncInspectedNodeToHost(host, state);
-      }
-
-      if (host && state.selection.scopeStack !== before.selection.scopeStack) {
-        syncScopedVariantsToHost(host, state);
-        const stack = state.selection.scopeStack;
-        const top = stack.length > 1 ? stack[stack.length - 1] : null;
-        const val = top?.instanceVirtId ?? '';
+      syncTimelineLoop(state);
+    },
+    syncSelection(state) {
+      const host = reconcileHost();
+      syncProjectionToHost(state);
+      if (!host) return;
+      syncHighlightToHost(host, state);
+      syncInspectedNodeToHost(host, state);
+      syncScopedVariantsToHost(host, state);
+      const stack = state.selection.scopeStack;
+      const top = stack.length > 1 ? stack[stack.length - 1] : null;
+      const val = top?.instanceVirtId ?? '';
+      if (val !== lastMountScopeVal) {
+        lastMountScopeVal = val;
         if (host.authoring?.setControl) host.authoring.setControl('activeMountScope', val);
         else host.send({ kind: 'setControl', controlId: 'activeMountScope', value: val });
       }
-
-      if (host && state.stage.previewViewportWidth !== before.stage.previewViewportWidth) {
-        const val = state.stage.previewViewportWidth ?? 0;
-        if (host.authoring?.setControl) host.authoring.setControl('previewViewportWidth', val);
-        else host.send({ kind: 'setControl', controlId: 'previewViewportWidth', value: val });
+    },
+    syncStage(state) {
+      const host = reconcileHost();
+      if (host && state.stage.playing !== lastPlaying) {
+        lastPlaying = state.stage.playing;
+        host.send({ kind: 'setPlaying', playing: state.stage.playing });
       }
-
-      if (host && state.stage.activeDocVariants !== before.stage.activeDocVariants) {
-        const val = state.stage.activeDocVariants.join(' ');
-        if (host.authoring?.setControl) host.authoring.setControl('docVariants', val);
-        else host.send({ kind: 'setControl', controlId: 'docVariants', value: val });
+      syncTimelineLoop(state);
+      syncProjectionToHost(state);
+      if (!host) return;
+      syncHighlightToHost(host, state);
+      const nextVpWidth = state.stage.previewViewportWidth ?? 0;
+      if (nextVpWidth !== lastPreviewViewportWidthVal) {
+        lastPreviewViewportWidthVal = nextVpWidth;
+        if (host.authoring?.setControl) host.authoring.setControl('previewViewportWidth', nextVpWidth);
+        else host.send({ kind: 'setControl', controlId: 'previewViewportWidth', value: nextVpWidth });
       }
-
-      if (host && state.store.hydrated && !before.store.hydrated) {
-        const pid = state.workspace.openProjectId;
-        const snap = pid ? state.stage.renderBoardsByProject[pid] : null;
-        if (snap) host.authoring?.hydrateSnapshot?.(snap);
+      const nextDocVariants = state.stage.activeDocVariants.join(' ');
+      if (nextDocVariants !== lastDocVariantsVal) {
+        lastDocVariantsVal = nextDocVariants;
+        if (host.authoring?.setControl) host.authoring.setControl('docVariants', nextDocVariants);
+        else host.send({ kind: 'setControl', controlId: 'docVariants', value: nextDocVariants });
       }
     },
     commands,

@@ -137,6 +137,7 @@ export type StageChromeProps = {
   onSelectTimeline?: (timelineId: string) => void;
   /** Optional pre-rendered zoom pill slot so high-frequency zoom readouts stay isolated from StageChrome. */
   zoomControlsSlot?: ReactNode;
+  telemetrySlot?: ReactNode;
   /** Optional contextual tray (e.g. AI Variations or live synthesis progress) docked natively inside the bottom bar shell. */
   trayContent?: ReactNode;
 };
@@ -1396,7 +1397,9 @@ function StageChromeInner(props: StageChromeProps) {
                     />
                   )}
 
-                  {props.dotCount > 0 ? (
+                  {props.telemetrySlot !== undefined ? (
+                    props.telemetrySlot
+                  ) : props.dotCount > 0 ? (
                     <>
                       <StageToolSep className="dw-telemetry-meta" root={{ 'aria-hidden': true }} />
                       <span className="dw-tool-meta dw-telemetry-meta">

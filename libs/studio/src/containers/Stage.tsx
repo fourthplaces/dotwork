@@ -24,6 +24,7 @@ import {
   PreviewHud,
   StageChrome,
   StageShell,
+  StageToolSep,
   StageZoomGroup,
   ToolsLayer,
   type PipelineLayerCardItem,
@@ -46,8 +47,8 @@ import { evaluatedValueToPcExpr, extractColorTokenSwatches } from '../session/pc
 import {
   bareComponentName,
   findMountedArtifactEntry,
+  projectPcPreviewCanvases,
   resolvePcNodeByRuntimeId,
-  splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
 import { planCanvasToolInsert, type PcInsertSelection } from '../session/pcInsert.ts';
 import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts';
@@ -206,6 +207,26 @@ function StageZoomControls() {
       onZoomOut={() => studio.actions.stepZoom('out')}
       onZoomReset={() => studio.actions.resetZoom()}
     />
+  );
+}
+
+/**
+ * Isolated 60fps telemetry readout subscriber.
+ * Keeps `useStageTelemetry()` out of `StageBottomBarOpen` so FPS/dotCount ticks
+ * never re-render the toolbar, dock lenses, timeline scrubber, or direct prompt.
+ */
+function StageTelemetryReadout() {
+  const { fps, dotCount } = useStageTelemetry();
+  if (dotCount <= 0) return null;
+  const dotsLabel = dotCount >= 1000 ? `${(dotCount / 1000).toFixed(1)}k` : String(dotCount);
+  return (
+    <>
+      <StageToolSep className="dw-telemetry-meta" root={{ 'aria-hidden': true }} />
+      <span className="dw-tool-meta dw-telemetry-meta">
+        {fps > 0 ? `${fps} fps · ` : ''}
+        {dotsLabel}
+      </span>
+    </>
   );
 }
 
@@ -889,21 +910,8 @@ export function Stage(props: {
 
   const previewCanvases: PreviewCanvasOption[] = useMemo(() => {
     if (!previewMode) return [];
-    if (pcTree && pcTree.nodes.length > 0) {
-      const split = splitPcLayerTree(pcTree, pcInterface, {
-        entities: entityRows,
-        selectedEntityId: null,
-        focusedEntityId: null,
-        activeSceneIndex,
-      });
-      if (split.canvases.length > 0) {
-        return split.canvases.map((c) => ({
-          id: c.id,
-          label: c.label,
-          sceneIndex: c.sceneIndex,
-        }));
-      }
-    }
+    const projected = projectPcPreviewCanvases(pcTree);
+    if (projected.length > 0) return projected;
     const variants = (playtest?.variants ?? []).filter(
       (v) =>
         v.lifecycle !== 'ephemeral' &&
@@ -916,7 +924,7 @@ export function Stage(props: {
       label: v.label,
       sceneIndex: idx,
     }));
-  }, [previewMode, pcTree, pcInterface, entityRows, activeSceneIndex, playtest?.variants]);
+  }, [previewMode, pcTree, playtest?.variants]);
 
   const siblingSnapTargets = useMemo<Box[]>(() => {
     if (!selected) return [];
@@ -2249,7 +2257,6 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
   const staging = useSessionSlice((v) => v.staging);
   const synthesisProgress = useSessionSlice((v) => v.synthesisProgress);
   const playing = useStageSlice((v) => v.playing);
-  const { fps, dotCount } = useStageTelemetry();
   const playtest = useStageSlice((v) => v.playtest);
   const selectedEntityId = useSelectionView((v) => v.entityId);
   const selectedEntityIds = useSelectionView((v) => v.entityIds);
@@ -2576,8 +2583,9 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
       filmstripLoading={filmstripLoading}
       zoom={1}
       zoomControlsSlot={<StageZoomControls />}
-      fps={fps}
-      dotCount={dotCount}
+      telemetrySlot={<StageTelemetryReadout />}
+      fps={0}
+      dotCount={0}
       loadingText=""
       loadingDetail=""
       loadingProgress={null}

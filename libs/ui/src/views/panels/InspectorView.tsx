@@ -1,4 +1,4 @@
-import { memo, useReducer, useState } from 'react';
+import { memo, useCallback, useMemo, useReducer, useState } from 'react';
 import type {
   InspectorControlProvenance,
   InspectorControlSpec,
@@ -104,18 +104,23 @@ function InspectorViewInner(props: InspectorViewProps) {
     ? `${livePopover.targetId ?? 'scene'}:${livePopover.controlId}`
     : null;
 
-  const provenanceCtxValue = {
-    activeKey: activePopoverKey,
-    openProvenance: (req: ProvenanceOpenRequest) => {
-      const nextKey = `${req.targetId ?? 'scene'}:${req.controlId}`;
-      setActivePopover((prev) => {
-        if (prev && `${prev.targetId ?? 'scene'}:${prev.controlId}` === nextKey) {
-          return null;
-        }
-        return req;
-      });
-    },
-  };
+  const openProvenance = useCallback((req: ProvenanceOpenRequest) => {
+    const nextKey = `${req.targetId ?? 'scene'}:${req.controlId}`;
+    setActivePopover((prev) => {
+      if (prev && `${prev.targetId ?? 'scene'}:${prev.controlId}` === nextKey) {
+        return null;
+      }
+      return req;
+    });
+  }, []);
+
+  const provenanceCtxValue = useMemo(
+    () => ({
+      activeKey: activePopoverKey,
+      openProvenance,
+    }),
+    [activePopoverKey, openProvenance],
+  );
 
   if (props.sections.length === 0) {
     return (

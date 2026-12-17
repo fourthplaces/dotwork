@@ -260,3 +260,100 @@ test('canvas/targetFocused resolves direct artboards AND imported componentUsage
   assert.notDeepEqual(m.getState().canvas.transform, beforeTransform, 'camera must glide to frame:2');
   m.dispose();
 });
+
+test('Wave 5: 120Hz pan and hover trigger zero observer/host/inspect work, and PcTreeIndex preserves precedence', async () => {
+  const { createStudioRuntime } = await import('../src/studio/studioRuntime.ts');
+  const { resolvePcNodeByRuntimeId, projectPcPreviewCanvases } = await import(
+    '../src/session/pcLayerTree.ts'
+  );
+
+  let inspectCalls = 0;
+  let selectionContextCalls = 0;
+  let hostCmds = 0;
+  const fakeHost = {
+    send: () => {
+      hostCmds += 1;
+    },
+    subscribe: () => () => {},
+  };
+
+  const m = createStudioRuntime({
+    autoStartHostEffects: false,
+    getStageHost: () => fakeHost as never,
+    onSelectionContext: () => {
+      selectionContextCalls += 1;
+    },
+    sessionClient: {
+      inspectPcNode: async () => {
+        inspectCalls += 1;
+        return null;
+      },
+      getPcInterface: async () => null,
+    } as never,
+    seed: {
+      openProjectId: 'p1',
+      projects: [{ id: 'p1', title: 'P1', engine: 'html', surfaceKind: 'dom' } as never],
+    },
+  });
+
+  // Prime viewport + host attachment
+  m.actions.resizeCanvas({ size: { width: 1200, height: 800 } });
+  m.actions.setTransform({ x: 0, y: 0, z: 1 });
+  const baselineHostCmds = hostCmds;
+  const baselineInspect = inspectCalls;
+  const baselineSelCtx = selectionContextCalls;
+
+  // 120Hz camera pan (x/y only) and 120Hz hover (hoveredEntityId only) must be completely silent
+  for (let i = 1; i <= 60; i++) {
+    m.actions.setTransform({ x: i * 4, y: -i * 2, z: 1 });
+    m.contexts.selection.in.entityHovered({ entityId: i % 2 === 0 ? 'frame:0' : 'frame:1' });
+  }
+
+  assert.equal(hostCmds, baselineHostCmds, 'pure pan/hover must emit 0 StageHost commands');
+  assert.equal(inspectCalls, baselineInspect, 'pure pan/hover must trigger 0 inspectPcNode calls');
+  assert.equal(
+    selectionContextCalls,
+    baselineSelCtx,
+    'pure pan/hover must emit 0 onSelectionContext callbacks',
+  );
+  m.dispose();
+
+  // Verify WeakMap PcTreeIndex lookup precedence (1: virtId, 2: frame:N, 3: stripped sourceId, 4a: instance > element)
+  const tree = {
+    entry: 'book.pc',
+    target: 'dotwork/brushwork',
+    revision: 7,
+    nodes: [
+      {
+        virtId: 'doc-root',
+        sourceId: 'src-root',
+        kind: 'component' as const,
+        label: 'Book',
+        isPublic: true,
+        isDocumentRoot: true,
+        children: [
+          {
+            virtId: 'sc-0',
+            sourceId: 'src-sc-0',
+            kind: 'scene' as const,
+            label: 'Dawn',
+            sceneIndex: 0,
+            children: [
+              { virtId: 'el-boat', sourceId: 'src-el', kind: 'element' as const, label: 'Boat' },
+              { virtId: 'inst-boat', sourceId: 'src-inst', kind: 'instance' as const, label: 'Boat' },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(resolvePcNodeByRuntimeId(tree, 'inst-boat', 0)?.virtId, 'inst-boat');
+  assert.equal(resolvePcNodeByRuntimeId(tree, 'frame:0', 0)?.virtId, 'doc-root');
+  assert.equal(resolvePcNodeByRuntimeId(tree, 'Dawn::outer/src-el@2', 0)?.virtId, 'el-boat');
+  assert.equal(
+    resolvePcNodeByRuntimeId(tree, 'boat', 0)?.virtId,
+    'inst-boat',
+    'scene name lookup must prefer instance over element',
+  );
+  assert.deepEqual(projectPcPreviewCanvases(tree), [{ id: 'sc-0', label: 'Dawn', sceneIndex: 0 }]);
+});

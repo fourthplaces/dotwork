@@ -1380,194 +1380,6 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     });
   }
 
-  function syncPaperclipInspection(state: DotworkState, before: DotworkState): void {
-    if (!opts.sessionClient) return;
-    const keys = stage.views.syncKeys();
-    const entry = state.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null;
-    const rev = Math.max(
-      state.session.pcTree?.revision ?? 0,
-      state.stage.sessionRev,
-      opts.initialSessionSnapshot?.rev ?? 0,
-    );
-    if (
-      state.session.activePcPath !== before.session.activePcPath ||
-      state.session.pcTree?.revision !== before.session.pcTree?.revision ||
-      state.stage.sessionRev !== before.stage.sessionRev
-    ) {
-      if (!keys.hasFetched || entry !== keys.lastEntry || (rev !== 0 && rev !== keys.lastRev)) {
-        stage.in.pcInterfaceRequested({ entry, rev });
-      }
-    }
-
-    if (
-      state.selection.entityId !== before.selection.entityId ||
-      state.selection.focusedEntityId !== before.selection.focusedEntityId ||
-      state.selection.selectedRef !== before.selection.selectedRef ||
-      state.session.pcTree !== before.session.pcTree ||
-      state.session.activePcPath !== before.session.activePcPath ||
-      state.stage.activeDocVariants !== before.stage.activeDocVariants ||
-      state.stage.playtest !== before.stage.playtest ||
-      state.stage.pcInterface !== before.stage.pcInterface ||
-      state.stage.previewViewportWidth !== before.stage.previewViewportWidth ||
-      state.stage.sceneIndex !== before.stage.sceneIndex ||
-      state.stage.sessionRev !== before.stage.sessionRev
-    ) {
-      const selectedId = state.selection.focusedEntityId ?? state.selection.entityId ?? null;
-      const inspectVirtId = selectedId
-        ? resolveScopedInspectVirtId(
-            state.session.pcTree,
-            selectedId,
-            state.stage.sceneIndex,
-            state.selection.selectedRef?.mountPath,
-          )
-        : null;
-      const resolvedNode =
-        inspectVirtId && state.session.pcTree
-          ? resolvePcNodeByRuntimeId(state.session.pcTree, inspectVirtId, state.stage.sceneIndex)
-          : null;
-      const shadowOwnerNode =
-        inspectVirtId && inspectVirtId.includes('.') && state.session.pcTree
-          ? resolvePcNodeByRuntimeId(
-              state.session.pcTree,
-              inspectVirtId.split('.')[0]!,
-              state.stage.sceneIndex,
-            )
-          : null;
-      const isShadowPath = Boolean(inspectVirtId && inspectVirtId.includes('.') && shadowOwnerNode);
-      const existsInTree =
-        !inspectVirtId || !state.session.pcTree || Boolean(resolvedNode) || Boolean(shadowOwnerNode);
-      const virtId = isShadowPath ? inspectVirtId : (resolvedNode?.virtId ?? inspectVirtId);
-      const resolvedEntry =
-        state.session.pcTree?.entry ??
-        state.session.activePcPath ??
-        state.stage.pcInterface?.entry ??
-        opts.getFallbackPcPath?.() ??
-        null;
-      if (!virtId || !resolvedEntry || !existsInTree) {
-        if (keys.lastEvalKey !== '' || state.stage.pcInspectedNode !== null) {
-          stage.in.pcInspectCleared();
-        }
-      } else {
-        const activeVariants = selectActiveVariantCombo(state);
-        const hasVariant = (needle: string) =>
-          activeVariants.some((v) => v.split(/[.:]/).pop()?.toLowerCase() === needle);
-        const vpWidth =
-          typeof state.stage.previewViewportWidth === 'number' &&
-          state.stage.previewViewportWidth > 0
-            ? state.stage.previewViewportWidth
-            : undefined;
-        const activeTarget = state.stage.pcInterface?.target ?? 'html';
-        const environment: PcEnvironmentContext = {
-          appearance: hasVariant('dark') ? 'dark' : 'light',
-          contrast: hasVariant('highcontrast') ? 'increased' : 'standard',
-          reducedMotion: hasVariant('reducedmotion'),
-          reducedTransparency: hasVariant('reducedtransparency'),
-          layoutDirection: hasVariant('rtl') ? 'rtl' : 'ltr',
-          deviceClass:
-            activeTarget === 'swiftui'
-              ? 'iphone'
-              : activeTarget === 'compose'
-                ? 'android-phone'
-                : 'web',
-          ...(vpWidth !== undefined ? { viewportSize: [vpWidth, 900] as [number, number] } : {}),
-        };
-        const envKey = [
-          environment.appearance,
-          environment.contrast,
-          environment.reducedMotion ? 'rm' : '',
-          environment.reducedTransparency ? 'rt' : '',
-          environment.layoutDirection,
-          environment.deviceClass,
-          vpWidth ?? '',
-        ].join(':');
-        const evalKey = `${resolvedEntry}::${virtId}::${activeVariants.join(',')}::env=${envKey}::rev=${rev}`;
-        if (evalKey !== keys.lastEvalKey) {
-          stage.in.pcInspectRequested({
-            evalKey,
-            entry: resolvedEntry,
-            virtId,
-            activeVariants,
-            environment,
-          });
-        }
-      }
-    }
-
-    if (
-      state.stage.selectedStyleMixin !== before.stage.selectedStyleMixin ||
-      state.session.pcTree !== before.session.pcTree ||
-      state.session.activePcPath !== before.session.activePcPath ||
-      state.stage.activeDocVariants !== before.stage.activeDocVariants ||
-      state.stage.sessionRev !== before.stage.sessionRev
-    ) {
-      const mixin = state.stage.selectedStyleMixin;
-      if (!mixin) {
-        if (keys.lastStyleKey !== '' || state.stage.pcInspectedStyleMixin !== null) {
-          stage.in.pcStyleMixinCleared();
-        }
-      } else {
-        const activeVariants = selectActiveVariantCombo(state);
-        const styleKey = `${entry ?? ''}|${mixin.file}|${mixin.name}|r${rev}|v:${activeVariants.join(',')}`;
-        if (styleKey !== keys.lastStyleKey) {
-          stage.in.pcStyleMixinRequested({
-            styleKey,
-            entry,
-            file: mixin.file,
-            name: mixin.name,
-            activeVariants,
-          });
-        }
-      }
-    }
-  }
-
-  function syncPresenceAndPersistence(state: DotworkState, before: DotworkState): void {
-    if (opts.sessionClient && opts.buildFocusContext) {
-      const forcePreview =
-        state.session.activePcPath !== before.session.activePcPath ||
-        state.stage.sceneIndex !== before.stage.sceneIndex;
-      const focusChanged =
-        forcePreview ||
-        state.selection.entityId !== before.selection.entityId ||
-        state.selection.pinId !== before.selection.pinId ||
-        state.stage.activeCanvasId !== before.stage.activeCanvasId ||
-        state.stage.activeDocVariants !== before.stage.activeDocVariants ||
-        state.stage.playtest !== before.stage.playtest ||
-        state.workspace.rightPanelTab !== before.workspace.rightPanelTab ||
-        state.workspace.previewMode !== before.workspace.previewMode ||
-        state.stage.playing !== before.stage.playing ||
-        state.session.doodleStrokes !== before.session.doodleStrokes;
-      if (focusChanged) {
-        const isSelectionOnly =
-          state.selection.entityId !== before.selection.entityId && !forcePreview;
-        session.in.presenceSyncScheduled({
-          forcePreview,
-          delayMs: forcePreview ? 260 : isSelectionOnly ? 40 : 160,
-        });
-      } else if (
-        state.canvas.transform !== before.canvas.transform &&
-        state.session.collaborators.length > 0 &&
-        session.views.ui().presenceState === 'idle'
-      ) {
-        session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 450 });
-      }
-    }
-
-    if (
-      shellHostBundle.storeEnabled &&
-      state.store.hydrated &&
-      (state.stage.overridesByProject !== before.stage.overridesByProject ||
-        state.stage.renderBoardsByProject !== before.stage.renderBoardsByProject ||
-        state.workspace.projects !== before.workspace.projects)
-    ) {
-      studioShell.in.studioStateDirtied({
-        overrides: state.stage.overridesByProject,
-        customProjects: state.workspace.projects.filter((p) => p.isCustom),
-        renderBoards: state.stage.renderBoardsByProject,
-      });
-    }
-  }
-
   // ── Shared multi-context helpers ─────────────────────────────────────────────────────
 
   function captureRectsImpl(rects: Record<string, Box>): void {
@@ -1709,15 +1521,397 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
 
   const hostBridgeObserver = createHostBridgeObserver(assembleState(), opts);
 
-  // ── Unified reactive post-commit observer driven by MachineGroup's own flush queue ────
+  // ── Targeted per-context observers (ZERO global `onGroupCommit` state diffing) ───────
+  // Each observer subscribes ONLY to the specific Tinkertank context(s) it reads and coalesces
+  // across multi-context `group.batch()` transactions via `group.deferNotify(...)`.
+  // Result: 120Hz camera pan, 120Hz layer hover, notes typing, and designer token streaming
+  // perform ZERO `assembleState()` diffs and wake ZERO unrelated observers.
 
-  // @wall-allow-block: scheduler
-  let lastCommittedState = assembleState();
+  const initShellView = studioShell.views.ui();
+  const initStageSlice = stage.views.slice();
+  const initSessionSlice = session.views.slice();
+  const initSelectionUi = selection.views.ui();
+  const initCanvasUi = canvas.views.ui();
+  const initPipelineUi = pipeline.views.ui();
+
+  // @wall-allow-block: derived-memo
   let lastSyncedTokenKey = "";
-  let commitDepth = 0;
+  const observerMemo = {
+    bookScreen: initShellView.screen,
+    bookOpenProjectId: initShellView.openProjectId,
+    bookHydrated: studioShell.views.storeUi().hydrated,
+    bookProjects: initShellView.projects,
+    bookOverrides: initStageSlice.overridesByProject,
+    bookLayerModes: initPipelineUi.layerModesByKey,
+    bookReloadNonce: initPipelineUi.reloadNonce,
+    inspectPcPath: initSessionSlice.activePcPath,
+    inspectPcTree: initSessionSlice.pcTree,
+    inspectSessionRev: initStageSlice.sessionRev,
+    inspectEntityId: initSelectionUi.entityId,
+    inspectFocusedId: initSelectionUi.focusedEntityId,
+    inspectSelectedRef: initSelectionUi.selectedRef,
+    inspectDocVariants: initStageSlice.activeDocVariants,
+    inspectPlaytest: initStageSlice.playtest,
+    inspectInterface: initStageSlice.pcInterface,
+    inspectVpWidth: initStageSlice.previewViewportWidth,
+    inspectSceneIndex: initStageSlice.sceneIndex,
+    inspectStyleMixin: initStageSlice.selectedStyleMixin,
+    presPcPath: initSessionSlice.activePcPath,
+    presSceneIndex: initStageSlice.sceneIndex,
+    presEntityId: initSelectionUi.entityId,
+    presPinId: initSelectionUi.pinId,
+    presActiveCanvasId: initStageSlice.activeCanvasId,
+    presDocVariants: initStageSlice.activeDocVariants,
+    presPlaytest: initStageSlice.playtest,
+    presRightTab: initShellView.rightPanelTab,
+    presPreviewMode: initShellView.previewMode,
+    presPlaying: initStageSlice.playing,
+    presDoodles: initSessionSlice.doodleStrokes,
+    presTransform: initCanvasUi.transform,
+    persistOverrides: initStageSlice.overridesByProject,
+    persistBoards: initStageSlice.renderBoardsByProject,
+    persistProjects: initShellView.projects,
+    canvasZoom: initCanvasUi.transform.z,
+    canvasWidth: initCanvasUi.size.width,
+    canvasHeight: initCanvasUi.size.height,
+    selEntityId: initSelectionUi.entityId,
+    selEntityIds: initSelectionUi.entityIds,
+    selFocusedId: initSelectionUi.focusedEntityId,
+    selSelectedRef: initSelectionUi.selectedRef,
+    selScopeStack: initSelectionUi.scopeStack,
+    selPinId: initSelectionUi.pinId,
+  };
 
-  // Keep designer's stage docToken aligned ONLY when stage itself commits.
-  const unsubStageToken = stage.subscribe(() => {
+  const flushBookLoad = () => {
+    if (disposed) return;
+    const w = studioShell.views.ui();
+    const stHydrated = studioShell.views.storeUi().hydrated;
+    const st = stage.views.slice();
+    const p = pipeline.views.ui();
+    if (
+      w.screen === observerMemo.bookScreen &&
+      w.openProjectId === observerMemo.bookOpenProjectId &&
+      stHydrated === observerMemo.bookHydrated &&
+      w.projects === observerMemo.bookProjects &&
+      st.overridesByProject === observerMemo.bookOverrides &&
+      p.layerModesByKey === observerMemo.bookLayerModes &&
+      p.reloadNonce === observerMemo.bookReloadNonce
+    ) {
+      return;
+    }
+    observerMemo.bookScreen = w.screen;
+    observerMemo.bookOpenProjectId = w.openProjectId;
+    observerMemo.bookHydrated = stHydrated;
+    observerMemo.bookProjects = w.projects;
+    observerMemo.bookOverrides = st.overridesByProject;
+    observerMemo.bookLayerModes = p.layerModesByKey;
+    observerMemo.bookReloadNonce = p.reloadNonce;
+    triggerBookLoadIfNeeded(assembleState(), false);
+  };
+
+  const flushPaperclipInspection = () => {
+    if (disposed || !opts.sessionClient) return;
+    const sess = session.views.slice();
+    const sel = selection.views.ui();
+    const st = stage.views.slice();
+
+    const interfaceInputsChanged =
+      sess.activePcPath !== observerMemo.inspectPcPath ||
+      sess.pcTree?.revision !== observerMemo.inspectPcTree?.revision ||
+      st.sessionRev !== observerMemo.inspectSessionRev;
+
+    const nodeInputsChanged =
+      sel.entityId !== observerMemo.inspectEntityId ||
+      sel.focusedEntityId !== observerMemo.inspectFocusedId ||
+      sel.selectedRef !== observerMemo.inspectSelectedRef ||
+      sess.pcTree !== observerMemo.inspectPcTree ||
+      sess.activePcPath !== observerMemo.inspectPcPath ||
+      st.activeDocVariants !== observerMemo.inspectDocVariants ||
+      st.playtest !== observerMemo.inspectPlaytest ||
+      st.pcInterface !== observerMemo.inspectInterface ||
+      st.previewViewportWidth !== observerMemo.inspectVpWidth ||
+      st.sceneIndex !== observerMemo.inspectSceneIndex ||
+      st.sessionRev !== observerMemo.inspectSessionRev;
+
+    const mixinInputsChanged =
+      st.selectedStyleMixin !== observerMemo.inspectStyleMixin ||
+      sess.pcTree !== observerMemo.inspectPcTree ||
+      sess.activePcPath !== observerMemo.inspectPcPath ||
+      st.activeDocVariants !== observerMemo.inspectDocVariants ||
+      st.sessionRev !== observerMemo.inspectSessionRev;
+
+    observerMemo.inspectPcPath = sess.activePcPath;
+    observerMemo.inspectPcTree = sess.pcTree;
+    observerMemo.inspectSessionRev = st.sessionRev;
+    observerMemo.inspectEntityId = sel.entityId;
+    observerMemo.inspectFocusedId = sel.focusedEntityId;
+    observerMemo.inspectSelectedRef = sel.selectedRef;
+    observerMemo.inspectDocVariants = st.activeDocVariants;
+    observerMemo.inspectPlaytest = st.playtest;
+    observerMemo.inspectInterface = st.pcInterface;
+    observerMemo.inspectVpWidth = st.previewViewportWidth;
+    observerMemo.inspectSceneIndex = st.sceneIndex;
+    observerMemo.inspectStyleMixin = st.selectedStyleMixin;
+
+    if (!interfaceInputsChanged && !nodeInputsChanged && !mixinInputsChanged) return;
+    const state = assembleState();
+    const keys = stage.views.syncKeys();
+    const entry = sess.activePcPath ?? opts.getFallbackPcPath?.() ?? null;
+    const rev = Math.max(
+      sess.pcTree?.revision ?? 0,
+      st.sessionRev,
+      opts.initialSessionSnapshot?.rev ?? 0,
+    );
+
+    group.batch(() => {
+      if (interfaceInputsChanged) {
+        if (!keys.hasFetched || entry !== keys.lastEntry || (rev !== 0 && rev !== keys.lastRev)) {
+          stage.in.pcInterfaceRequested({ entry, rev });
+        }
+      }
+
+      if (nodeInputsChanged) {
+        const selectedId = sel.focusedEntityId ?? sel.entityId ?? null;
+        const inspectVirtId = selectedId
+          ? resolveScopedInspectVirtId(
+              sess.pcTree,
+              selectedId,
+              st.sceneIndex,
+              sel.selectedRef?.mountPath,
+            )
+          : null;
+        const resolvedNode =
+          inspectVirtId && sess.pcTree
+            ? resolvePcNodeByRuntimeId(sess.pcTree, inspectVirtId, st.sceneIndex)
+            : null;
+        const shadowOwnerNode =
+          inspectVirtId && inspectVirtId.includes('.') && sess.pcTree
+            ? resolvePcNodeByRuntimeId(sess.pcTree, inspectVirtId.split('.')[0]!, st.sceneIndex)
+            : null;
+        const isShadowPath = Boolean(inspectVirtId && inspectVirtId.includes('.') && shadowOwnerNode);
+        const existsInTree =
+          !inspectVirtId || !sess.pcTree || Boolean(resolvedNode) || Boolean(shadowOwnerNode);
+        const virtId = isShadowPath ? inspectVirtId : (resolvedNode?.virtId ?? inspectVirtId);
+        const resolvedEntry =
+          sess.pcTree?.entry ??
+          sess.activePcPath ??
+          st.pcInterface?.entry ??
+          opts.getFallbackPcPath?.() ??
+          null;
+        if (!virtId || !resolvedEntry || !existsInTree) {
+          if (keys.lastEvalKey !== '' || st.pcInspectedNode !== null) {
+            stage.in.pcInspectCleared();
+          }
+        } else {
+          const activeVariants = selectActiveVariantCombo(state);
+          const hasVariant = (needle: string) =>
+            activeVariants.some((v) => v.split(/[.:]/).pop()?.toLowerCase() === needle);
+          const vpWidth =
+            typeof st.previewViewportWidth === 'number' && st.previewViewportWidth > 0
+              ? st.previewViewportWidth
+              : undefined;
+          const activeTarget = st.pcInterface?.target ?? 'html';
+          const environment: PcEnvironmentContext = {
+            appearance: hasVariant('dark') ? 'dark' : 'light',
+            contrast: hasVariant('highcontrast') ? 'increased' : 'standard',
+            reducedMotion: hasVariant('reducedmotion'),
+            reducedTransparency: hasVariant('reducedtransparency'),
+            layoutDirection: hasVariant('rtl') ? 'rtl' : 'ltr',
+            deviceClass:
+              activeTarget === 'swiftui'
+                ? 'iphone'
+                : activeTarget === 'compose'
+                  ? 'android-phone'
+                  : 'web',
+            ...(vpWidth !== undefined ? { viewportSize: [vpWidth, 900] as [number, number] } : {}),
+          };
+          const envKey = [
+            environment.appearance,
+            environment.contrast,
+            environment.reducedMotion ? 'rm' : '',
+            environment.reducedTransparency ? 'rt' : '',
+            environment.layoutDirection,
+            environment.deviceClass,
+            vpWidth ?? '',
+          ].join(':');
+          const evalKey = `${resolvedEntry}::${virtId}::${activeVariants.join(',')}::env=${envKey}::rev=${rev}`;
+          if (evalKey !== keys.lastEvalKey) {
+            stage.in.pcInspectRequested({
+              evalKey,
+              entry: resolvedEntry,
+              virtId,
+              activeVariants,
+              environment,
+            });
+          }
+        }
+      }
+
+      if (mixinInputsChanged) {
+        const mixin = st.selectedStyleMixin;
+        if (!mixin) {
+          if (keys.lastStyleKey !== '' || st.pcInspectedStyleMixin !== null) {
+            stage.in.pcStyleMixinCleared();
+          }
+        } else {
+          const activeVariants = selectActiveVariantCombo(state);
+          const styleKey = `${entry ?? ''}|${mixin.file}|${mixin.name}|r${rev}|v:${activeVariants.join(',')}`;
+          if (styleKey !== keys.lastStyleKey) {
+            stage.in.pcStyleMixinRequested({
+              styleKey,
+              entry,
+              file: mixin.file,
+              name: mixin.name,
+              activeVariants,
+            });
+          }
+        }
+      }
+    });
+  };
+
+  const flushPresence = () => {
+    if (disposed || !opts.sessionClient || !opts.buildFocusContext) return;
+    const sess = session.views.slice();
+    const sel = selection.views.ui();
+    const st = stage.views.slice();
+    const w = studioShell.views.ui();
+    const cv = canvas.views.ui();
+
+    const forcePreview =
+      sess.activePcPath !== observerMemo.presPcPath || st.sceneIndex !== observerMemo.presSceneIndex;
+    const selectionChanged = sel.entityId !== observerMemo.presEntityId;
+    const focusChanged =
+      forcePreview ||
+      selectionChanged ||
+      sel.pinId !== observerMemo.presPinId ||
+      st.activeCanvasId !== observerMemo.presActiveCanvasId ||
+      st.activeDocVariants !== observerMemo.presDocVariants ||
+      st.playtest !== observerMemo.presPlaytest ||
+      w.rightPanelTab !== observerMemo.presRightTab ||
+      w.previewMode !== observerMemo.presPreviewMode ||
+      st.playing !== observerMemo.presPlaying ||
+      sess.doodleStrokes !== observerMemo.presDoodles;
+    const transformChanged = cv.transform !== observerMemo.presTransform;
+
+    observerMemo.presPcPath = sess.activePcPath;
+    observerMemo.presSceneIndex = st.sceneIndex;
+    observerMemo.presEntityId = sel.entityId;
+    observerMemo.presPinId = sel.pinId;
+    observerMemo.presActiveCanvasId = st.activeCanvasId;
+    observerMemo.presDocVariants = st.activeDocVariants;
+    observerMemo.presPlaytest = st.playtest;
+    observerMemo.presRightTab = w.rightPanelTab;
+    observerMemo.presPreviewMode = w.previewMode;
+    observerMemo.presPlaying = st.playing;
+    observerMemo.presDoodles = sess.doodleStrokes;
+    observerMemo.presTransform = cv.transform;
+
+    if (focusChanged) {
+      const isSelectionOnly = selectionChanged && !forcePreview;
+      session.in.presenceSyncScheduled({
+        forcePreview,
+        delayMs: forcePreview ? 260 : isSelectionOnly ? 40 : 160,
+      });
+    } else if (
+      transformChanged &&
+      sess.collaborators.length > 0 &&
+      session.views.ui().presenceState === 'idle'
+    ) {
+      session.in.presenceSyncScheduled({ forcePreview: false, delayMs: 450 });
+    }
+  };
+
+  const flushPersistence = () => {
+    if (disposed || !shellHostBundle.storeEnabled) return;
+    const storeView = studioShell.views.storeUi();
+    if (!storeView.hydrated) return;
+    const w = studioShell.views.ui();
+    const st = stage.views.slice();
+    if (
+      st.overridesByProject === observerMemo.persistOverrides &&
+      st.renderBoardsByProject === observerMemo.persistBoards &&
+      w.projects === observerMemo.persistProjects
+    ) {
+      return;
+    }
+    observerMemo.persistOverrides = st.overridesByProject;
+    observerMemo.persistBoards = st.renderBoardsByProject;
+    observerMemo.persistProjects = w.projects;
+    studioShell.in.studioStateDirtied({
+      overrides: st.overridesByProject,
+      customProjects: w.projects.filter((p) => p.isCustom),
+      renderBoards: st.renderBoardsByProject,
+    });
+  };
+
+  const flushStageCanvas = () => {
+    if (!disposed) stageBridgeRef?.syncCanvas(assembleState());
+  };
+  const flushStageShell = () => {
+    if (!disposed) stageBridgeRef?.syncShell(assembleState());
+  };
+  const flushStageSelection = () => {
+    if (!disposed) stageBridgeRef?.syncSelection(assembleState());
+  };
+  const flushStageSlice = () => {
+    if (!disposed) stageBridgeRef?.syncStage(assembleState());
+  };
+  const flushHostBridge = () => {
+    if (!disposed) hostBridgeObserver(assembleState());
+  };
+
+  // 1. Canvas subscriber: ZERO work during 120Hz pan (x/y only) unless collaborators are present!
+  const unsubCanvas = canvas.subscribe(() => {
+    if (disposed) return;
+    const cv = canvas.views.ui();
+    const zOrSizeChanged =
+      cv.transform.z !== observerMemo.canvasZoom ||
+      cv.size.width !== observerMemo.canvasWidth ||
+      cv.size.height !== observerMemo.canvasHeight;
+    if (zOrSizeChanged) {
+      observerMemo.canvasZoom = cv.transform.z;
+      observerMemo.canvasWidth = cv.size.width;
+      observerMemo.canvasHeight = cv.size.height;
+      group.deferNotify(flushStageCanvas);
+    }
+    if (
+      opts.sessionClient &&
+      opts.buildFocusContext &&
+      cv.transform !== observerMemo.presTransform &&
+      session.views.slice().collaborators.length > 0 &&
+      session.views.ui().presenceState === 'idle'
+    ) {
+      group.deferNotify(flushPresence);
+    }
+  });
+
+  // 2. Selection subscriber: ZERO work during 120Hz hover (`hoveredEntityId` only)!
+  const unsubSelection = selection.subscribe(() => {
+    if (disposed) return;
+    const sel = selection.views.ui();
+    const nonHoverChanged =
+      sel.entityId !== observerMemo.selEntityId ||
+      sel.entityIds !== observerMemo.selEntityIds ||
+      sel.focusedEntityId !== observerMemo.selFocusedId ||
+      sel.selectedRef !== observerMemo.selSelectedRef ||
+      sel.scopeStack !== observerMemo.selScopeStack ||
+      sel.pinId !== observerMemo.selPinId;
+    if (!nonHoverChanged) return;
+    observerMemo.selEntityId = sel.entityId;
+    observerMemo.selEntityIds = sel.entityIds;
+    observerMemo.selFocusedId = sel.focusedEntityId;
+    observerMemo.selSelectedRef = sel.selectedRef;
+    observerMemo.selScopeStack = sel.scopeStack;
+    observerMemo.selPinId = sel.pinId;
+    group.deferNotify(flushPaperclipInspection);
+    group.deferNotify(flushPresence);
+    group.deferNotify(flushStageSelection);
+    group.deferNotify(flushHostBridge);
+  });
+
+  // 3. Stage subscriber: docToken -> designer, plus targeted book/inspect/presence/persistence/host sync
+  const unsubStage = stage.subscribe(() => {
     if (disposed) return;
     const tok = stage.views.docToken();
     const tokenKey = `${tok.activeProjectId ?? ""}|${tok.hostGeneration}|${tok.docRevision}`;
@@ -1729,48 +1923,46 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         docRevision: tok.docRevision,
       });
     }
+    group.deferNotify(flushBookLoad);
+    group.deferNotify(flushPaperclipInspection);
+    group.deferNotify(flushPresence);
+    group.deferNotify(flushPersistence);
+    group.deferNotify(flushStageSlice);
+    group.deferNotify(flushHostBridge);
   });
 
-  function onGroupCommit(): void {
-    if (disposed || commitDepth >= 8) return;
-    const isOutermost = commitDepth === 0;
-    commitDepth += 1;
-    try {
-      const prev = lastCommittedState;
-      const next = assembleState();
-      lastCommittedState = next;
+  // 4. Session subscriber: Paperclip inspection, presence, and host bridge
+  const unsubSession = session.subscribe(() => {
+    if (disposed) return;
+    group.deferNotify(flushPaperclipInspection);
+    group.deferNotify(flushPresence);
+    group.deferNotify(flushHostBridge);
+  });
 
-      group.batch(() => {
-        if (
-          next.workspace.screen !== prev.workspace.screen ||
-          next.workspace.openProjectId !== prev.workspace.openProjectId ||
-          next.store.hydrated !== prev.store.hydrated ||
-          next.workspace.projects !== prev.workspace.projects ||
-          next.stage.overridesByProject !== prev.stage.overridesByProject ||
-          next.pipeline.layerModesByKey !== prev.pipeline.layerModesByKey ||
-          next.pipeline.reloadNonce !== prev.pipeline.reloadNonce
-        ) {
-          triggerBookLoadIfNeeded(next, false);
-        }
+  // 5. StudioShell subscriber: book load, presence, persistence, stage shell, host bridge
+  const unsubShell = studioShell.subscribe(() => {
+    if (disposed) return;
+    group.deferNotify(flushBookLoad);
+    group.deferNotify(flushPresence);
+    group.deferNotify(flushPersistence);
+    group.deferNotify(flushStageShell);
+    group.deferNotify(flushHostBridge);
+  });
 
-        syncPaperclipInspection(next, prev);
-        syncPresenceAndPersistence(next, prev);
-        stageBridgeRef?.syncState(next, prev);
-        hostBridgeObserver(next);
-      });
-    } finally {
-      commitDepth -= 1;
+  // 6. Pipeline subscriber: ONLY book load
+  const unsubPipeline = pipeline.subscribe(() => {
+    if (disposed) return;
+    group.deferNotify(flushBookLoad);
+  });
+
+  // 7. External `studio.subscribe(listener)` bridge: ZERO `assembleState()` when `listeners.size === 0`!
+  const unsubGroup = group.subscribe(() => {
+    if (disposed || listeners.size === 0) return;
+    const settled = assembleState();
+    for (const listener of Array.from(listeners)) {
+      listener(settled);
     }
-
-    if (isOutermost && !disposed) {
-      const settled = lastCommittedState;
-      for (const listener of Array.from(listeners)) {
-        listener(settled);
-      }
-    }
-  }
-
-  const unsubGroup = group.subscribe(onGroupCommit);
+  });
 
   // ── Atomic multi-context actions & direct StageHost commands ─────────────────────────
 
@@ -3169,7 +3361,12 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       disposed = true;
       listeners.clear();
       unsubGroup();
-      unsubStageToken();
+      unsubCanvas();
+      unsubSelection();
+      unsubStage();
+      unsubSession();
+      unsubShell();
+      unsubPipeline();
       unsubBus();
       opts.registerPresenceSync?.(null);
       stageBridgeRef?.dispose();

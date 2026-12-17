@@ -1497,8 +1497,9 @@ function ToolsLayerInner(props: ToolsLayerProps) {
               }
             }}
             style={{
-              left: Math.round(sx),
-              top: Math.round(sy),
+              left: 0,
+              top: 0,
+              transform: `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0)`,
               width: Math.round(sw),
               height: Math.round(sh),
               borderRadius: radius,
@@ -1693,14 +1694,20 @@ function ToolsLayerInner(props: ToolsLayerProps) {
         <div
           className="dw-snap-guide dw-snap-guide--x"
           data-testid="snap-guide-x"
-          style={{ left: `${snapGuides.x * props.transform.z + props.transform.x}px` }}
+          style={{
+            left: 0,
+            transform: `translate3d(${snapGuides.x * props.transform.z + props.transform.x}px, 0, 0)`,
+          }}
         />
       ) : null}
       {snapGuides && typeof snapGuides.y === 'number' ? (
         <div
           className="dw-snap-guide dw-snap-guide--y"
           data-testid="snap-guide-y"
-          style={{ top: `${snapGuides.y * props.transform.z + props.transform.y}px` }}
+          style={{
+            top: 0,
+            transform: `translate3d(0, ${snapGuides.y * props.transform.z + props.transform.y}px, 0)`,
+          }}
         />
       ) : null}
 
@@ -1764,8 +1771,9 @@ function ToolsLayerInner(props: ToolsLayerProps) {
             data-testid="history-spotlight-box"
             aria-hidden="true"
             style={{
-              left: `${left}px`,
-              top: `${top}px`,
+              left: 0,
+              top: 0,
+              transform: `translate3d(${left}px, ${top}px, 0)`,
               width: `${width}px`,
               height: `${height}px`,
             }}
@@ -1848,8 +1856,9 @@ function ToolsLayerInner(props: ToolsLayerProps) {
           }}
           style={{
             position: 'absolute',
-            left: `${props.inlineTextEdit.box.x * props.transform.z + props.transform.x}px`,
-            top: `${props.inlineTextEdit.box.y * props.transform.z + props.transform.y}px`,
+            left: 0,
+            top: 0,
+            transform: `translate3d(${props.inlineTextEdit.box.x * props.transform.z + props.transform.x}px, ${props.inlineTextEdit.box.y * props.transform.z + props.transform.y}px, 0)`,
             minWidth: `${Math.max(80, props.inlineTextEdit.box.width * props.transform.z + 16)}px`,
             height: `${Math.max(24, props.inlineTextEdit.box.height * props.transform.z)}px`,
             padding: '2px 6px',

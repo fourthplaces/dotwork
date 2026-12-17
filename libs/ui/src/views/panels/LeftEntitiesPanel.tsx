@@ -1008,27 +1008,102 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
             }
           }}
         >
-          {frames.map((frame) => {
-            const canvasExpanded = !isSectionCollapsed(`canvas:${frame.id}`);
-            const byId = new Map(frame.layers.map((l) => [l.id, l]));
-            const hasAnyNested = frame.layers.some((l) => l.hasChildren || (l.indent ?? 0) > 0);
-            const hasSelectedLayer = frame.layers.some((l) => Boolean(l.selected));
-            const canvasRowSelected = frame.selected && !hasSelectedLayer;
+          {(() => {
+            const LAYER_ROW_STRIDE_PX = 30;
+            const VIRTUALIZE_THRESHOLD = 100;
+            const OVERSCAN_ROWS = 20;
 
-            const isHiddenByCollapse = (layer: LayerNode): boolean => {
-              let pid = layer.parentId ?? null;
-              const seen = new Set<string>();
-              while (pid && !seen.has(pid)) {
-                seen.add(pid);
-                if (isKeyCollapsed(frame.id, pid)) return true;
-                pid = byId.get(pid)?.parentId ?? null;
+            // Single O(N) memoized visibility pass per frame + cumulative global row offsets
+            // so virtualization works uniformly for both single-frame AND multi-frame documents.
+            let runningRow = 0;
+            const preparedFrames = frames.map((frame) => {
+              const canvasExpanded = !isSectionCollapsed(`canvas:${frame.id}`);
+              const byId = new Map<string, LayerNode>();
+              let hasAnyNested = false;
+              let hasSelectedLayer = false;
+              for (const l of frame.layers) {
+                byId.set(l.id, l);
+                if (!hasAnyNested && (l.hasChildren || (l.indent ?? 0) > 0)) hasAnyNested = true;
+                if (!hasSelectedLayer && l.selected) hasSelectedLayer = true;
               }
-              return false;
-            };
+              const canvasRowSelected = frame.selected && !hasSelectedLayer;
 
-            const visibleLayers = frame.layers.filter((l) => !isHiddenByCollapse(l));
-            const showCanvasWrapper = frames.length > 1 || visibleLayers.length === 0;
+              const hiddenCache = new Map<string, boolean>();
+              const isHiddenByCollapse = (layer: LayerNode): boolean => {
+                const cached = hiddenCache.get(layer.id);
+                if (cached !== undefined) return cached;
+                const pid = layer.parentId ?? null;
+                if (!pid) {
+                  hiddenCache.set(layer.id, false);
+                  return false;
+                }
+                if (isKeyCollapsed(frame.id, pid)) {
+                  hiddenCache.set(layer.id, true);
+                  return true;
+                }
+                const parent = byId.get(pid);
+                if (!parent) {
+                  hiddenCache.set(layer.id, false);
+                  return false;
+                }
+                // Cycle guard before recursing once per unique parent
+                hiddenCache.set(layer.id, false);
+                const hidden = isHiddenByCollapse(parent);
+                hiddenCache.set(layer.id, hidden);
+                return hidden;
+              };
 
+              const visibleLayers: LayerNode[] = [];
+              for (const l of frame.layers) {
+                if (!isHiddenByCollapse(l)) visibleLayers.push(l);
+              }
+              const showCanvasWrapper = frames.length > 1 || visibleLayers.length === 0;
+              const headerRows = showCanvasWrapper ? 1 : 0;
+              const layerStartRow = runningRow + headerRows;
+              const renderedLayerCount = canvasExpanded || !showCanvasWrapper ? visibleLayers.length : 0;
+              runningRow = layerStartRow + renderedLayerCount;
+              return {
+                frame,
+                canvasExpanded,
+                byId,
+                hasAnyNested,
+                canvasRowSelected,
+                visibleLayers,
+                showCanvasWrapper,
+                layerStartRow,
+              };
+            });
+
+            const totalRows = runningRow;
+            const shouldVirtualize = totalRows > VIRTUALIZE_THRESHOLD;
+            const maxScrollTop = shouldVirtualize
+              ? Math.max(0, totalRows * LAYER_ROW_STRIDE_PX - layerScrollWindow.height)
+              : 0;
+            const effectiveScrollTop = shouldVirtualize
+              ? Math.min(layerScrollWindow.top, maxScrollTop)
+              : 0;
+            const globalWinStart = shouldVirtualize
+              ? Math.max(0, Math.floor(effectiveScrollTop / LAYER_ROW_STRIDE_PX) - OVERSCAN_ROWS)
+              : 0;
+            const globalWinEnd = shouldVirtualize
+              ? Math.min(
+                  totalRows,
+                  Math.ceil((effectiveScrollTop + layerScrollWindow.height) / LAYER_ROW_STRIDE_PX) +
+                    OVERSCAN_ROWS,
+                )
+              : totalRows;
+
+            return preparedFrames.map(
+              ({
+                frame,
+                canvasExpanded,
+                byId,
+                hasAnyNested,
+                canvasRowSelected,
+                visibleLayers,
+                showCanvasWrapper,
+                layerStartRow,
+              }) => {
             return (
               <div key={frame.id} className="dw-canvas-group">
                 {showCanvasWrapper ? (
@@ -1113,25 +1188,11 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                 ) : null}
 
                 {(canvasExpanded || !showCanvasWrapper) && visibleLayers.length > 0 ? (() => {
-                  const LAYER_ROW_STRIDE_PX = 30;
-                  const VIRTUALIZE_THRESHOLD = 100;
-                  const OVERSCAN_ROWS = 20;
-                  const shouldVirtualize = visibleLayers.length > VIRTUALIZE_THRESHOLD && frames.length === 1;
-                  const maxScrollTop = shouldVirtualize
-                    ? Math.max(0, visibleLayers.length * LAYER_ROW_STRIDE_PX - layerScrollWindow.height)
-                    : 0;
-                  const effectiveScrollTop = shouldVirtualize
-                    ? Math.min(layerScrollWindow.top, maxScrollTop)
-                    : 0;
                   const winStart = shouldVirtualize
-                    ? Math.max(0, Math.floor(effectiveScrollTop / LAYER_ROW_STRIDE_PX) - OVERSCAN_ROWS)
+                    ? Math.max(0, Math.min(visibleLayers.length, globalWinStart - layerStartRow))
                     : 0;
                   const winEnd = shouldVirtualize
-                    ? Math.min(
-                        visibleLayers.length,
-                        Math.ceil((effectiveScrollTop + layerScrollWindow.height) / LAYER_ROW_STRIDE_PX) +
-                          OVERSCAN_ROWS,
-                      )
+                    ? Math.max(winStart, Math.min(visibleLayers.length, globalWinEnd - layerStartRow))
                     : visibleLayers.length;
                   const slicedLayers = shouldVirtualize
                     ? visibleLayers.slice(winStart, winEnd)
@@ -1144,6 +1205,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                   const selectedIdx = shouldVirtualize
                     ? visibleLayers.findIndex((l) => l.selected)
                     : -1;
+                  const selectedGlobalRow = selectedIdx >= 0 ? layerStartRow + selectedIdx : -1;
                   const selectedKey =
                     selectedIdx >= 0 ? `${frame.id}:${visibleLayers[selectedIdx]!.id}` : '';
                   const needsScrollIntoWindow =
@@ -1162,7 +1224,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                             if (!scrollEl) return;
                             const targetTop = Math.max(
                               0,
-                              selectedIdx * LAYER_ROW_STRIDE_PX - (scrollEl.clientHeight || 600) / 2,
+                              selectedGlobalRow * LAYER_ROW_STRIDE_PX - (scrollEl.clientHeight || 600) / 2,
                             );
                             const applyScroll = () => {
                               if (scrollEl.isConnected) scrollEl.scrollTop = targetTop;
@@ -1682,7 +1744,8 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                 })() : null}
               </div>
             );
-          })}
+            });
+          })()}
         </div>
         </div>
         {props.engines && props.engines.length > 1 ? (

@@ -175,9 +175,7 @@ export function useSelectionView<T = SelectionUiView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.selection, 'ui', (v) =>
-        select(v as unknown as SelectionUiView),
-      )
+    ? useMachineView(studio.contexts.selection, 'ui', select as never)
     : (useMachineView(studio.contexts.selection, 'ui') as unknown as T);
 }
 
@@ -188,9 +186,7 @@ export function useStageSlice<T = StageSliceView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.stage, 'slice', (v) =>
-        select(v as unknown as StageSliceView),
-      )
+    ? useMachineView(studio.contexts.stage, 'slice', select as never)
     : (useMachineView(studio.contexts.stage, 'slice') as unknown as T);
 }
 
@@ -201,9 +197,7 @@ export function useSessionSlice<T = SessionSliceView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.session, 'slice', (v) =>
-        select(v as unknown as SessionSliceView),
-      )
+    ? useMachineView(studio.contexts.session, 'slice', select as never)
     : (useMachineView(studio.contexts.session, 'slice') as unknown as T);
 }
 
@@ -214,9 +208,7 @@ export function useDesignerView<T = DesignerUiView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.designer, 'ui', (v) =>
-        select(v as unknown as DesignerUiView),
-      )
+    ? useMachineView(studio.contexts.designer, 'ui', select as never)
     : (useMachineView(studio.contexts.designer, 'ui') as unknown as T);
 }
 
@@ -227,9 +219,7 @@ export function useNotesSlice<T = NotesSliceView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.notes, 'slice', (v) =>
-        select(v as unknown as NotesSliceView),
-      )
+    ? useMachineView(studio.contexts.notes, 'slice', select as never)
     : (useMachineView(studio.contexts.notes, 'slice') as unknown as T);
 }
 
@@ -240,9 +230,7 @@ export function usePipelineView<T = PipelineUiView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.pipeline, 'ui', (v) =>
-        select(v as unknown as PipelineUiView),
-      )
+    ? useMachineView(studio.contexts.pipeline, 'ui', select as never)
     : (useMachineView(studio.contexts.pipeline, 'ui') as unknown as T);
 }
 
