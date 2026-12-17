@@ -29,7 +29,10 @@ import {
   selectRenderStyle,
 } from '../../app/selectors.ts';
 import type { DotworkState } from '../../app/state.ts';
-import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
+import {
+  defaultStageTelemetryBus,
+  type StageTelemetryBus,
+} from '../../app/telemetryBus.ts';
 import type { StageAsyncHostPort } from '../../machines/contexts/stage.io.ts';
 import { holdTransformKey, type PendingHoldTransform } from '../../session/brushworkTransform.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
@@ -376,6 +379,7 @@ export function createStageHostBridge(args: {
   readonly sinks: StageHostBridgeSinks;
   readonly getState: () => DotworkState;
   readonly getInspectSelectionRev?: () => number;
+  readonly telemetry?: StageTelemetryBus;
   readonly opts: StageHostBridgeOptions;
   readonly onCutoutRequested: (req: {
     readonly dataUrl: string;
@@ -392,6 +396,7 @@ export function createStageHostBridge(args: {
   readonly onSessionHistoryRestoreRequested: (cursor: number) => void;
 }): StageHostBridge {
   const { sinks, getState, opts } = args;
+  const telemetry = args.telemetry ?? defaultStageTelemetryBus;
   // @wall-allow-block: io-handle
   let activeHost: StageHost | null = null;
   let hostGeneration = 0;
@@ -672,7 +677,7 @@ export function createStageHostBridge(args: {
       if (attachedGen !== hostGeneration || activeHost !== host) return;
       switch (fact.kind) {
         case 'documentLoaded':
-          publishStageTelemetry({ dotCount: fact.instanceCount });
+          telemetry.publish({ dotCount: fact.instanceCount });
           sinks.onDocumentLoaded({
             sceneIndex: fact.sceneIndex,
             entities: fact.entities as RenderedEntity[],
@@ -697,7 +702,7 @@ export function createStageHostBridge(args: {
           sinks.onInstanceRectsCaptured(fact.instanceRects);
           return;
         case 'statsSampled':
-          publishStageTelemetry({ fps: fact.fps, dotCount: fact.instanceCount });
+          telemetry.publish({ fps: fact.fps, dotCount: fact.instanceCount });
           return;
         case 'playtestSynced':
           sinks.onPlaytestSynced(fact.playtest);
@@ -1201,7 +1206,7 @@ export function createStageHostBridge(args: {
     dispose() {
       stopWaitingForHost?.();
       detachHost();
-      resetStageTelemetry();
+      telemetry.reset();
     },
   };
 }

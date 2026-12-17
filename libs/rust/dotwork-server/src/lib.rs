@@ -46,8 +46,7 @@ pub mod workspace_store;
 
 pub use cdp_pool::{CdpPoolStats, CdpRenderRequest, CdpRenderResult, ChromeCdpPool};
 pub use code_bundler::{
-    bundle_code_entry, find_esbuild_binary, normalize_code_path, BundleOutput, BundleTarget,
-    CodeDiagnostic,
+    bundle_code_entry, normalize_code_path, BundleOutput, BundleTarget, CodeDiagnostic,
 };
 pub use config::{ServerConfig, DEFAULT_PORT, PROJECTS_ENV, ROOTS_ENV, USAGE};
 pub use designer::{

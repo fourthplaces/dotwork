@@ -63,13 +63,6 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
   in followModeUpdated(mode: FollowModeState)
   in followYielded
   in followEscaped
-  in followTargetUpdated(peerId: string?)
-  in followPageSwitchEvaluated(
-    peerId: string?,
-    peerPath: string?,
-    activePcPath: string?,
-    targetNodeId: string?,
-  )
   in attentionBeaconSet(beacon: ActiveBeaconState?)
   in attentionNudgeSet(nudge: OffscreenNudge?)
   in attentionDismissed
@@ -187,8 +180,8 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
 
   machine channel {
     data {
+      activePcPath: string? = null
       lastFollowedKey: string = ""
-      desiredFollowTarget: string? = null
       acknowledgedFollowTarget: string? = null
       channelReady: bool = false
       pendingSwitchPath: string? = null
@@ -212,8 +205,8 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
 
     on syncFollowTarget.ok set { acknowledgedFollowTarget: ev.peerId }
     on syncFollowTarget.fail | switchFollowPcPage.ok | switchFollowPcPage.fail -> stay
-    on followTargetUpdated set { desiredFollowTarget: ev.peerId }
-    on followPageSwitchEvaluated
+    on activePcPathChanged
+    on pcPagesLoaded
     on collaboratorsUpdated
     on followPeerToggled
     on autoFollowToggled
@@ -351,14 +344,28 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
   }
 
   effect syncFollowTarget (concurrency: latest, uses: [sessionHost]) {
-    on followTargetUpdated
+    on followPeerToggled
+    on autoFollowToggled
+    on followModeUpdated
+    on followYielded
+    on followEscaped
+    on collaboratorsUpdated
+    on workspaceChannel.collaboratorsUpdated
     on workspaceChannel.welcome
     ok (peerId: string?)
     fail ()
   }
 
   effect switchFollowPcPage (concurrency: latest, uses: [sessionHost]) {
-    on followPageSwitchEvaluated
+    on activePcPathChanged
+    on pcPagesLoaded
+    on followPeerToggled
+    on autoFollowToggled
+    on followModeUpdated
+    on followYielded
+    on followEscaped
+    on collaboratorsUpdated
+    on workspaceChannel.collaboratorsUpdated
     ok ()
     fail ()
   }

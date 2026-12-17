@@ -92,7 +92,7 @@ export function formatWorkspaceStandardsToml(cfg: WorkspaceAiStandardsConfig): s
   }
   if (!cfg.focusErgonomics) {
     rules.push('"html-focus-visible" = "off"');
-    rules.push('"a11y-focus-ring-visible" = "off"');
+    rules.push('"html-icon-button-label" = "off"');
   }
   if (cfg.opticalCraft) {
     rules.push('"optical-concentric-radius" = "warn"');

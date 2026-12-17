@@ -13,10 +13,6 @@ path = "src/lib.rs"
 name = "dotwork-serve"
 path = "src/bin/dotwork-serve.rs"
 
-[[bin]]
-name = "dotwork-migrate-pc"
-path = "src/bin/dotwork-migrate-pc.rs"
-
 [dependencies]
 dotwork-brushwork.workspace = true
 dotwork-runtime = { workspace = true, features = ["legacy-codecs"] }

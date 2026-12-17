@@ -4,8 +4,11 @@
   "version": "0.1.0",
   "description": "Pure visual Primitives, dumb Studio Views, and Paperclip ToolsLayer overlay for Dotwork Studio.",
   "type": "module",
+  "sideEffects": ["**/*.css"],
   "exports": {
     ".": "./src/index.ts",
+    "./live-bar": "./src/live-bar.ts",
+    "./live-bar.css": "./src/live-bar.css",
     "./styles.css": "./src/styles.css",
     "./desktop.css": "./src/styles/desktop.css"
   },

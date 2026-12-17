@@ -12,10 +12,12 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const BIN_NAME = `machine${process.platform === 'win32' ? '.exe' : ''}`;
 const TINKERTANK_DIR_NAME = 'tinkertank';
+const TINKERTANK_REV_FILE = '.tinkertank-rev';
 
 const TS_TARGETS = [
   {
@@ -35,6 +37,27 @@ const TS_TARGETS = [
     syncRuntime: false,
   },
 ];
+
+export function readPinnedTinkertankRev(root = ROOT) {
+  const revPath = join(root, TINKERTANK_REV_FILE);
+  if (!existsSync(revPath)) return null;
+  const rev = readFileSync(revPath, 'utf8').trim();
+  return rev || null;
+}
+
+function warnIfTinkertankRevDrifted(tinkerDir, root = ROOT, env = process.env) {
+  if (!tinkerDir || env.MACHINE_ALLOW_UNPINNED === '1') return;
+  const pinned = readPinnedTinkertankRev(root);
+  if (!pinned) return;
+  const res = spawnSync('git', ['-C', tinkerDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+  if (res.status !== 0) return;
+  const actual = (res.stdout ?? '').trim();
+  if (actual && actual !== pinned) {
+    console.warn(
+      `[machine-build] Warning: ${tinkerDir} is at ${actual.slice(0, 12)}, but ${TINKERTANK_REV_FILE} pins ${pinned.slice(0, 12)}.`,
+    );
+  }
+}
 
 export function findSiblingTinkertank(root = ROOT, env = process.env) {
   if (env.TINKERTANK_DIR) {
@@ -130,7 +153,17 @@ function mtimeMs(p) {
   }
 }
 
-function targetFresh(target, files, tinkerDir) {
+function stampPathFor(target) {
+  return join(ROOT, 'node_modules/.cache', `dotwork-machine-${target.name}.stamp`);
+}
+
+function writeTargetStamp(target) {
+  const stamp = stampPathFor(target);
+  mkdirSync(resolve(stamp, '..'), { recursive: true });
+  writeFileSync(stamp, `${Date.now()}\n`, 'utf8');
+}
+
+function targetFresh(target, files, tinkerDir, env = process.env) {
   const inputs = [...files];
   const outputs = [];
   if (target.syncRuntime && target.runtimeDir) {
@@ -158,9 +191,24 @@ function targetFresh(target, files, tinkerDir) {
     const t = mtimeMs(inp);
     if (t > newestInput) newestInput = t;
   }
+  if (tinkerDir) {
+    const compilerMtime = Math.max(
+      newestMtimeMs(join(tinkerDir, 'libs/compiler/src')),
+      mtimeMs(join(tinkerDir, 'libs/compiler/Cargo.toml')),
+      mtimeMs(join(tinkerDir, 'target/release', BIN_NAME)),
+    );
+    if (compilerMtime > newestInput) newestInput = compilerMtime;
+  } else if (env.MACHINE_BIN_DIR) {
+    const binMtime = mtimeMs(resolve(env.MACHINE_BIN_DIR, BIN_NAME));
+    if (binMtime > newestInput) newestInput = binMtime;
+  }
   for (const out of outputs) {
-    const t = mtimeMs(out);
-    if (t === 0 || t < newestInput) return false;
+    if (mtimeMs(out) === 0) return false;
+  }
+  const stampMtime = mtimeMs(stampPathFor(target));
+  if (stampMtime > 0 && stampMtime >= newestInput) return true;
+  for (const out of outputs) {
+    if (mtimeMs(out) < newestInput) return false;
   }
   return true;
 }
@@ -181,6 +229,7 @@ function main() {
     console.error('[machine-build] Could not locate `machine` binary in sibling tinkertank/');
     process.exit(1);
   }
+  warnIfTinkertankRevDrifted(tinkerDir);
 
   if (mode === '--check') {
     for (const target of TS_TARGETS) {
@@ -240,9 +289,11 @@ function main() {
       ...files,
     ]);
     runSync(bin, ['check', '--dir', target.outDir, ...files]);
+    writeTargetStamp(target);
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isMain = Boolean(process.argv[1]) && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain) {
   main();
 }

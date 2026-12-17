@@ -186,11 +186,19 @@ export const studioShellPure = defineStudioShellPure<{
       'catalog/thumbnailReady'(_st, ev, data) {
         data.thumbnails = { ...data.thumbnails, [ev.projectId]: ev.url };
       },
+      'catalog/bookLoadFailed'(_st, ev, data) {
+        data.notice = { kind: 'error', text: ev.said || 'Book load failed.' };
+      },
       'stage/cutoutTimedOut'(_st, _ev, data) {
         data.notice = { kind: 'error', text: 'Vision cutout timed out.' };
       },
       'stage/exportTimedOut'(_st, _ev, data) {
         data.notice = { kind: 'error', text: 'Bundle export timed out.' };
+      },
+      'stage/docVariantsChanged'(_st, ev, data) {
+        if (data.enableSelfHostHmr) {
+          data.docVariants = [...ev.activeDocVariants];
+        }
       },
       'designer/turnTimedOut'(_st, ev, data) {
         if (ev.callId) {

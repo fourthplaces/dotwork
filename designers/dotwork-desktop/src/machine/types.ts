@@ -4,7 +4,7 @@ import type {
   CreatedFromMediaReply,
   OpenedTabInfo,
   SynthesisProgressState,
-} from '../ProjectMediaPanels';
+} from './mediaTypes.ts';
 
 export type { CreatedFromMediaReply, SynthesisProgressState };
 

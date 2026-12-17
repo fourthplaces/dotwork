@@ -427,10 +427,54 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
     let mut layout_report = layout_report;
     if let Some(ref mut rep) = layout_report {
         let project_cfg = paperclip::DotworkProjectConfig::load(root);
-        let policy = project_cfg.paperclip.lint.contrast_policy;
-        if policy != paperclip::ContrastPolicy::Off {
+        let lint_cfg = &project_cfg.paperclip.lint;
+        let policy = lint_cfg.contrast_policy;
+        let check_rendered_contrast = policy != paperclip::ContrastPolicy::Off
+            && lint_cfg.effective_level("a11y-rendered-contrast", &clean_rel)
+                != paperclip::LintLevel::Off;
+        if check_rendered_contrast {
             audit_complex_bg_pixels_on_sheet(&png_bytes, rep, policy);
         }
+        let check_overflow = lint_cfg.effective_level("visual-horizontal-overflow", &clean_rel)
+            != paperclip::LintLevel::Off;
+        let check_clipping = lint_cfg.effective_level("visual-text-clipping", &clean_rel)
+            != paperclip::LintLevel::Off;
+        let check_touch = lint_cfg.effective_level("visual-touch-target", &clean_rel)
+            != paperclip::LintLevel::Off;
+        let check_a11y_name = lint_cfg.effective_level("a11y-accessible-name", &clean_rel)
+            != paperclip::LintLevel::Off;
+        let mut passed_count = 0usize;
+        let mut failed_count = 0usize;
+        for tile in &mut rep.tiles {
+            if !check_overflow {
+                tile.horizontal_overflow = false;
+                tile.overflow_node_ids.clear();
+            }
+            if !check_clipping {
+                tile.vertical_clipped = false;
+                tile.clipped_nodes.clear();
+            }
+            if !check_touch {
+                tile.small_touch_targets.clear();
+                tile.small_touch_node_ids.clear();
+            }
+            if !check_a11y_name {
+                tile.missing_accessible_names.clear();
+            }
+            let tile_failed = tile.zero_size
+                || (check_overflow && tile.horizontal_overflow)
+                || (check_clipping && (tile.vertical_clipped || !tile.clipped_nodes.is_empty()))
+                || (check_touch && !tile.small_touch_targets.is_empty())
+                || (check_a11y_name && !tile.missing_accessible_names.is_empty());
+            tile.passed = !tile_failed;
+            if tile.passed {
+                passed_count += 1;
+            } else {
+                failed_count += 1;
+            }
+        }
+        rep.passed_count = passed_count;
+        rep.failed_count = failed_count;
     }
     // Fail closed if the browser layout oracle did not produce a report.
     let dom_layout_passed = layout_report

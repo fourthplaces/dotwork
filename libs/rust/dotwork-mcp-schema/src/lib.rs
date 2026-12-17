@@ -314,18 +314,18 @@ pub fn coding_tools_list() -> Vec<Value> {
         }),
         json!({
             "name": "dotwork_import_html",
-            "description": "One-way import of raw HTML+Tailwind, CSS, or a live URL into canonical tokenized `.pc` with role-safe color snapping and auto-DRY mixins.",
-            "annotations": annotations(false, false, true, true),
+            "description": "One-way import of raw HTML+Tailwind or CSS into canonical tokenized `.pc` with role-safe color snapping and auto-DRY mixins.",
+            "annotations": annotations(false, false, true, false),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "html": { "type": "string" },
-                    "url": { "type": "string" },
                     "component": { "type": "string" },
                     "outPath": { "type": "string" },
                     "tokensFile": { "type": "string" },
                     "strict": { "type": "boolean" }
-                }
+                },
+                "required": ["html"]
             }
         }),
         json!({
@@ -392,11 +392,10 @@ pub fn tools_surface_digest(tools: &[Value]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// Render a deterministic, key-sorted JSON lockfile for `--dump-schema` and CI verification.
-pub fn render_schema_lockfile(profile: ToolProfile) -> String {
-    let tools = coding_tools_list();
-    let digest = tools_surface_digest(&tools);
-    let wire_bytes = serde_json::to_vec(&tools).map(|v| v.len()).unwrap_or(0);
+/// Render a deterministic, key-sorted JSON lockfile for an explicit profile and tool list.
+pub fn render_schema_lockfile_for_tools(profile: ToolProfile, tools: &[Value]) -> String {
+    let digest = tools_surface_digest(tools);
+    let wire_bytes = serde_json::to_vec(tools).map(|v| v.len()).unwrap_or(0);
     let doc = canonicalize_json(&json!({
         "schemaVersion": 1,
         "profile": profile.as_str(),
@@ -410,6 +409,12 @@ pub fn render_schema_lockfile(profile: ToolProfile) -> String {
         "{}\n",
         serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
     )
+}
+
+/// Render a deterministic, key-sorted JSON lockfile for `--dump-schema` and CI verification.
+pub fn render_schema_lockfile(profile: ToolProfile) -> String {
+    let tools = coding_tools_list();
+    render_schema_lockfile_for_tools(profile, &tools)
 }
 
 /// Content-hashed verification receipt proving exact candidate bytes were verified.

@@ -1,7 +1,10 @@
 import type { PlaytestStateSnapshot, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../app/state.ts';
 import { selectInspectorSections, selectNodeDisplayLabel } from '../app/selectors.ts';
-import { getStageTelemetrySnapshot } from '../app/telemetryBus.ts';
+import {
+  getStageTelemetrySnapshot,
+  type StageTelemetrySnapshot,
+} from '../app/telemetryBus.ts';
 import { resolvePcNodeByRuntimeId } from './pcLayerTree.ts';
 import { captureLivePcScreenMap } from './pcSelfHostHmr.ts';
 import {
@@ -95,6 +98,7 @@ export function buildStudioFocus(
      * user prompt/pin/feedback captures pass `true`.
      */
     includeLiveUi?: boolean;
+    telemetry?: StageTelemetrySnapshot;
   },
 ): StudioFocus {
   const activeCanvas =
@@ -287,8 +291,8 @@ export function buildStudioFocus(
       zoom: s.canvas.transform.z,
     },
     perf: {
-      fps: getStageTelemetrySnapshot().fps || s.stage.fps,
-      dotCount: getStageTelemetrySnapshot().dotCount || s.stage.dotCount,
+      fps: (extras?.telemetry ?? getStageTelemetrySnapshot()).fps || s.stage.fps,
+      dotCount: (extras?.telemetry ?? getStageTelemetrySnapshot()).dotCount || s.stage.dotCount,
       entityCount: s.stage.entities.length,
       sceneIndex: s.stage.sceneIndex,
     },

@@ -32,6 +32,9 @@ pub unsafe extern "C" fn dotwork_brushwork_create_from_json(
         if book_bytes.is_null() || book_len == 0 {
             return Err("Empty Brushwork book JSON.".to_string());
         }
+        if book_len > isize::MAX as usize {
+            return Err("Brushwork book JSON length exceeds isize::MAX.".to_string());
+        }
         let bytes = slice::from_raw_parts(book_bytes, book_len);
         let engine = BrushworkEngine::from_book_json_bytes(bytes, max_instances)?;
         Ok(Box::into_raw(Box::new(DotworkBrushworkHandle { engine })))
@@ -304,21 +307,33 @@ pub unsafe extern "C" fn dotwork_brushwork_create_with_assets(
         if book_bytes.is_null() || book_len == 0 {
             return Err("Empty Brushwork book JSON.".to_string());
         }
+        if book_len > isize::MAX as usize {
+            return Err("Brushwork book JSON length exceeds isize::MAX.".to_string());
+        }
         let bytes = slice::from_raw_parts(book_bytes, book_len);
-        let mut table: std::collections::HashMap<&str, &[u8]> =
-            std::collections::HashMap::with_capacity(asset_count);
-        if asset_count > 0 && !assets.is_null() {
+        let table: std::collections::HashMap<&str, &[u8]> = if asset_count > 0 && !assets.is_null() {
+            let max_bytes = asset_count.checked_mul(std::mem::size_of::<DotworkAssetEntry>());
+            if max_bytes.map_or(true, |b| b > isize::MAX as usize) {
+                return Err("Brushwork asset_count exceeds addressable slice limit.".to_string());
+            }
             let entries = slice::from_raw_parts(assets, asset_count);
+            let mut map = std::collections::HashMap::with_capacity(asset_count.min(4096));
             for entry in entries {
                 if entry.key.is_null() || entry.bytes.is_null() || entry.len == 0 {
                     continue;
                 }
+                if entry.len > isize::MAX as usize {
+                    return Err("Brushwork asset entry length exceeds isize::MAX.".to_string());
+                }
                 if let Ok(key) = CStr::from_ptr(entry.key).to_str() {
                     let data = slice::from_raw_parts(entry.bytes, entry.len);
-                    table.insert(key, data);
+                    map.insert(key, data);
                 }
             }
-        }
+            map
+        } else {
+            std::collections::HashMap::new()
+        };
         let engine = BrushworkEngine::from_book_json_bytes_with_assets(
             bytes,
             |k| table.get(k).copied(),
@@ -572,6 +587,10 @@ pub unsafe extern "C" fn dotwork_brushwork_apply_preview_patch_json(
         };
         if json_bytes.is_null() || json_len == 0 {
             set_last_error("Empty Brushwork preview patch JSON.".to_string());
+            return false;
+        }
+        if json_len > isize::MAX as usize {
+            set_last_error("Brushwork preview patch JSON length exceeds isize::MAX.".to_string());
             return false;
         }
         let bytes = slice::from_raw_parts(json_bytes, json_len);

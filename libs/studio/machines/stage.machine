@@ -3,7 +3,7 @@
 // bundle export job, session-backed undo/redo/restore, and all 3 `latest`-fenced Paperclip
 // inspection lanes (`pcInterface`, `pcInspectedNode`, `pcStyleMixin`).
 
-context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
+context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches: [stageHost]) {
   struct CueFlash {
     cueId: string,
     source: "manual" | "crossing",
@@ -144,8 +144,6 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     choiceLabel: string?,
     isSessionDoc: bool,
   )
-  in bookLoadStarted(progressText: string, progressDetail: string?, progressValue: f64?)
-  in bookLoadProgress(projectId: string, openProjectId: string?, detail: string, value: f64?)
   in bookLoaded(
     projectId: string,
     openProjectId: string?,
@@ -154,7 +152,6 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
     book: BookDocument,
     sceneIndex: u64,
   )
-  in bookLoadFailed
   in stageLoadProgress(detail: string, value: f64?)
   in stageLoaded(
     sceneIndex: u64,
@@ -354,6 +351,7 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
 
   pub fact cutoutTimedOut
   pub fact exportTimedOut
+  pub fact docVariantsChanged(activeDocVariants: string[])
 
   machine board {
     data {
@@ -452,10 +450,10 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
           authoringCanRedo: false,
         }
         on variationPicked
-        on bookLoadStarted
-        on bookLoadProgress
+        on catalog/bookLoadStarted
+        on catalog/bookLoadProgress
         on bookLoaded
-        on bookLoadFailed | stageLoadFailed set {
+        on catalog/bookLoadFailed | stageLoadFailed set {
           loading: false,
           progressText: "",
           progressDetail: "",
@@ -536,9 +534,9 @@ context stage (layer: domain, kernels: [stageKernel], reaches: [stageHost]) {
         on computedSynced
         on pcDiagnosticsSynced
         on mountedArtifactsSynced
-        on variantsReset set { activeDocVariants: [] }
+        on variantsReset -> stay set { activeDocVariants: [] } emit pub docVariantsChanged(activeDocVariants)
         on previewViewportWidthSelected
-        on docVariantToggled
+        on docVariantToggled -> stay emit pub docVariantsChanged(activeDocVariants)
 
         idle {}
 

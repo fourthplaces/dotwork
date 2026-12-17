@@ -6,7 +6,7 @@ import type {
   PcIndexSummary,
   ProjectSourceItem,
   StyleSuggestionSet,
-} from '../../ProjectMediaPanels.tsx';
+} from '../../machine/mediaTypes.ts';
 import {
   defineProjectDrawerIo,
   type DrawerMutation,

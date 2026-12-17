@@ -308,8 +308,6 @@ impl LspServer {
                 o.get("wsEndpoint")
                     .or_else(|| o.get("studioEndpoint"))
                     .or_else(|| o.get("endpoint"))
-                    .or_else(|| o.get("grpcEndpoint"))
-                    .or_else(|| o.get("grpcAddr"))
             })
             .and_then(Value::as_str)
             .map(str::trim)
@@ -348,8 +346,6 @@ impl LspServer {
             .get("wsEndpoint")
             .or_else(|| params.get("studioEndpoint"))
             .or_else(|| params.get("endpoint"))
-            .or_else(|| params.get("grpcEndpoint"))
-            .or_else(|| params.get("grpcAddr"))
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");

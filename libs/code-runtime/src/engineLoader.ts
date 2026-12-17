@@ -226,6 +226,21 @@ export function guardEnginePlugin(
       let lastPayloadCmd: Parameters<StageHost['send']>[0] | null = null;
       let lastError: CodeRuntimeError | null = null;
       let faulted = false;
+      const scheduledRafIds = new Set<number>();
+
+      const cancelPendingRafs = () => {
+        if (scheduledRafIds.size === 0) return;
+        const cancelRaf = (globalThis as { cancelAnimationFrame?: typeof cancelAnimationFrame })
+          .cancelAnimationFrame;
+        for (const id of scheduledRafIds) {
+          try {
+            cancelRaf?.(id);
+          } catch {
+            // ignore cancellation errors during fault/teardown
+          }
+        }
+        scheduledRafIds.clear();
+      };
 
       const retryCanvas = () => {
         if (!lastCanvasEl || !inner) return;
@@ -255,27 +270,39 @@ export function guardEnginePlugin(
 
       const report = (phase: CodeRuntimeError['phase'], err: unknown) => {
         faulted = true;
+        cancelPendingRafs();
         const ce = buildCodeError(plugin.targetId, phase, err, options?.sourceFile);
         lastError = ce;
         renderFaultUi(ce);
         options?.onError?.(ce);
       };
 
-      // Run a function with a scoped guarded `requestAnimationFrame` so async tick throws inside
-      // custom engines are caught and rendered on the canvas error card instead of unhandled errors!
+      // Run a function with a re-entrancy-safe guarded `requestAnimationFrame` so async tick throws
+      // inside custom engines are caught without stack-wrapping nested RAF guards, and pending RAFs
+      // owned by this host are cancelled cleanly on fault or dispose.
       const withGuardedRaf = <T>(phase: CodeRuntimeError['phase'], fn: () => T): T | undefined => {
-        const g = globalThis as { requestAnimationFrame?: typeof requestAnimationFrame };
-        const origRaf = g.requestAnimationFrame;
-        if (typeof origRaf === 'function') {
-          g.requestAnimationFrame = ((cb: FrameRequestCallback) =>
-            origRaf((ts: number) => {
+        const g = globalThis as {
+          requestAnimationFrame?: typeof requestAnimationFrame & { __dwBaseRaf?: typeof requestAnimationFrame };
+        };
+        const currentRaf = g.requestAnimationFrame;
+        const baseRaf = currentRaf?.__dwBaseRaf ?? currentRaf;
+        if (typeof baseRaf === 'function') {
+          const guarded = ((cb: FrameRequestCallback) => {
+            let rafId = 0;
+            rafId = baseRaf((ts: number) => {
+              scheduledRafIds.delete(rafId);
               if (faulted) return;
               try {
                 withGuardedRaf('tick', () => cb(ts));
               } catch (err) {
                 report('tick', err);
               }
-            })) as typeof requestAnimationFrame;
+            });
+            scheduledRafIds.add(rafId);
+            return rafId;
+          }) as typeof requestAnimationFrame & { __dwBaseRaf?: typeof requestAnimationFrame };
+          guarded.__dwBaseRaf = baseRaf;
+          g.requestAnimationFrame = guarded;
         }
         try {
           return fn();
@@ -283,8 +310,8 @@ export function guardEnginePlugin(
           report(phase, err);
           return undefined;
         } finally {
-          if (typeof origRaf === 'function') {
-            g.requestAnimationFrame = origRaf;
+          if (typeof currentRaf === 'function') {
+            g.requestAnimationFrame = currentRaf;
           }
         }
       };
@@ -442,6 +469,7 @@ export function guardEnginePlugin(
                 lastContainer = null;
                 lastCanvasContainer = null;
                 lastCanvasEl = null;
+                cancelPendingRafs();
                 lastPayloadCmd = null;
               }
             };

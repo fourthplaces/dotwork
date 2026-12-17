@@ -33,7 +33,13 @@ function webPrefersReducedMotion(): boolean {
   }
 }
 
-function pulseDomElement(el: Element | null, accentColor: string): boolean {
+function pulseDomElement(
+  el: Element | null,
+  accentColor: string,
+  schedule: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>,
+  cancel: (id: ReturnType<typeof setTimeout>) => void,
+  elementTimers: WeakMap<HTMLElement, ReturnType<typeof setTimeout>>,
+): boolean {
   if (!el || !(el instanceof HTMLElement)) return false;
   try {
     el.scrollIntoView({
@@ -43,14 +49,18 @@ function pulseDomElement(el: Element | null, accentColor: string): boolean {
   } catch {
     // Ignore in headless/non-browser environments.
   }
+  const prevTimer = elementTimers.get(el);
+  if (prevTimer !== undefined) cancel(prevTimer);
   el.style.setProperty('--dw-attention-accent', accentColor);
   el.classList.remove('dw-attention-target-pulse');
   // Force reflow so repeat triggers replay the highlight pulse cleanly.
   void el.offsetWidth;
   el.classList.add('dw-attention-target-pulse');
-  setTimeout(() => {
+  const timerId = schedule(() => {
+    elementTimers.delete(el);
     el.classList.remove('dw-attention-target-pulse');
   }, 3600);
+  elementTimers.set(el, timerId);
   return true;
 }
 
@@ -64,13 +74,32 @@ function escapeSelectorAttr(value: string): string {
 export function createWebAttentionAdapter(options?: {
   workspaceId?: string | null;
 }): SurfaceAttentionAdapter {
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+  const elementTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+  const schedule = (fn: () => void, ms: number): ReturnType<typeof setTimeout> => {
+    const id = setTimeout(() => {
+      pendingTimers.delete(id);
+      fn();
+    }, ms);
+    pendingTimers.add(id);
+    return id;
+  };
+  const cancel = (id: ReturnType<typeof setTimeout>) => {
+    pendingTimers.delete(id);
+    clearTimeout(id);
+  };
+  const clearAllTimers = () => {
+    for (const id of pendingTimers) clearTimeout(id);
+    pendingTimers.clear();
+  };
+
   const pulseWithRetry = (findEl: () => Element | null, accentColor: string) => {
     if (typeof document === 'undefined') return;
-    const attempt = () => pulseDomElement(findEl(), accentColor);
+    const attempt = () => pulseDomElement(findEl(), accentColor, schedule, cancel, elementTimers);
     if (!attempt()) {
-      setTimeout(() => {
+      schedule(() => {
         if (!attempt()) {
-          setTimeout(attempt, 120);
+          schedule(attempt, 120);
         }
       }, 60);
     }
@@ -240,6 +269,7 @@ export function createWebAttentionAdapter(options?: {
 
       return () => {
         clearTimeout(initialHashTimer);
+        clearAllTimers();
         bc?.close();
         window.removeEventListener('hashchange', handleHashChange);
         window.removeEventListener(DOTWORK_DEEP_LINK_EVENT, handleDeepLinkEvent);

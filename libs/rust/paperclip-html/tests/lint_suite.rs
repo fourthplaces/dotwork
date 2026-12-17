@@ -255,3 +255,88 @@ public component BadPage {
         prim.diagnostic.hint
     );
 }
+
+#[test]
+fn enforces_optical_concentric_radius_no_emoji_icons_and_reduced_motion() {
+    let pc = r#"
+target html
+
+public component CraftCard {
+  render div {
+    style {
+      borderRadius: 16px
+      padding: 12px
+      animation: "pulse 2s infinite"
+    }
+    div {
+      style {
+        borderRadius: 16px
+      }
+      button(type: "button") {
+        text "🚀 Launch"
+      }
+    }
+  }
+}
+"#;
+    let cfg = LintConfig::strict();
+    let report = lint_html(&[("craft.pc", pc)], "craft.pc", &cfg);
+    let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    for expected in [
+        "optical-concentric-radius",
+        "taste-no-emoji-icons",
+        "a11y-reduced-motion",
+    ] {
+        assert!(
+            ids.contains(&expected),
+            "expected `{expected}` finding in {ids:?}"
+        );
+    }
+
+    // Concentric radius + no emoji + reduced_motion guard should stay clean on these 3 rules.
+    let clean_pc = r#"
+target html
+
+trigger reduced_motion {
+  "@media (prefers-reduced-motion: reduce)"
+}
+
+public component CleanCraftCard {
+  variant reduced_motion trigger { reduced_motion }
+  render div {
+    style {
+      borderRadius: 16px
+      padding: 12px
+      animation: "pulse 2s infinite"
+    }
+    style variant reduced_motion {
+      animation: none
+    }
+    div {
+      style {
+        borderRadius: 4px
+      }
+      button(type: "button") {
+        text "Launch"
+      }
+    }
+  }
+}
+"#;
+    let clean_report = lint_html(&[("clean.pc", clean_pc)], "clean.pc", &cfg);
+    let clean_ids: Vec<&str> = clean_report
+        .findings
+        .iter()
+        .map(|f| f.rule_id.as_str())
+        .collect();
+    for rule in [
+        "optical-concentric-radius",
+        "taste-no-emoji-icons",
+        "a11y-reduced-motion",
+    ] {
+        assert!(
+            !clean_ids.contains(&rule),
+            "unexpected `{rule}` on clean component: {clean_ids:?}"
+        );
+    }
+}

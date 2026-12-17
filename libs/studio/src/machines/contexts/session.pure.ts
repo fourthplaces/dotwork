@@ -42,27 +42,26 @@ function offFollowMode(): FollowModeState {
   return OFF_FOLLOW_MODE;
 }
 
-function applyFollowPageSwitch(
-  ev: {
-    readonly peerId: string | null;
-    readonly peerPath: string | null;
-    readonly activePcPath: string | null;
-    readonly targetNodeId: string | null;
-  },
-  data: SessionChannelData,
-) {
-  if (!ev.peerId) {
+function recomputeFollowPageSwitch(data: SessionChannelData) {
+  const peerId = data.followingPeerId;
+  if (!peerId) {
     data.lastFollowedKey = '';
     data.pendingSwitchPath = null;
     data.pendingSwitchTarget = null;
     return;
   }
-  if (!ev.peerPath) return;
-  const key = `${ev.peerId}:${ev.peerPath}`;
-  if (ev.peerPath !== ev.activePcPath && key !== data.lastFollowedKey) {
+  const peer = data.collaborators.find((p) => p.id === peerId) ?? null;
+  const peerPath = peer?.focus?.activePcPath ?? null;
+  if (!peerPath) {
+    data.pendingSwitchPath = null;
+    data.pendingSwitchTarget = null;
+    return;
+  }
+  const key = `${peerId}:${peerPath}`;
+  if (peerPath !== data.activePcPath && key !== data.lastFollowedKey) {
     data.lastFollowedKey = key;
-    data.pendingSwitchPath = ev.peerPath;
-    data.pendingSwitchTarget = ev.targetNodeId;
+    data.pendingSwitchPath = peerPath;
+    data.pendingSwitchTarget = peer?.focus?.selectedEntityId ?? null;
   } else {
     data.pendingSwitchPath = null;
     data.pendingSwitchTarget = null;
@@ -344,11 +343,19 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
   },
   channel: {
     root: {
-      followPageSwitchEvaluated(_st, ev, data) {
-        applyFollowPageSwitch(ev, data);
+      activePcPathChanged(_st, ev, data) {
+        data.activePcPath = ev.path;
+        recomputeFollowPageSwitch(data);
+      },
+      pcPagesLoaded(_st, ev, data) {
+        if (!data.activePcPath && ev.entries.length > 0) {
+          data.activePcPath = (ev.entries.find((e) => e.active) ?? ev.entries[0])?.path ?? null;
+        }
+        recomputeFollowPageSwitch(data);
       },
       collaboratorsUpdated(_st, ev, data, kernels) {
         applyCollaboratorsUpdate(data, ev.collaborators, kernels);
+        recomputeFollowPageSwitch(data);
       },
       followPeerToggled(_st, ev, data, kernels) {
         const nextMode = kernels.sessionKernel.togglePeerFollow(
@@ -357,10 +364,12 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         );
         data.followMode = nextMode;
         data.followingPeerId = nextMode.kind === 'peer' ? nextMode.peerId : null;
+        recomputeFollowPageSwitch(data);
       },
       autoFollowToggled(_st, _ev, data, kernels) {
         data.followMode = kernels.sessionKernel.toggleAutoFollow(data.followMode ?? offFollowMode());
         data.followingPeerId = null;
+        recomputeFollowPageSwitch(data);
       },
       followResumed(_st, _ev, data, kernels) {
         data.followMode = kernels.sessionKernel.resumeFollow(data.followMode ?? offFollowMode());
@@ -369,12 +378,14 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         data.followMode = ev.mode;
         data.followingPeerId =
           ev.mode.kind === 'peer' && !ev.mode.paused ? ev.mode.peerId : null;
+        recomputeFollowPageSwitch(data);
       },
       followYielded(_st, _ev, data, kernels) {
         if (data.followingPeerId) data.followingPeerId = null;
         const cur = data.followMode ?? offFollowMode();
         const nextMode = kernels.sessionKernel.yieldFollowOnUserInput(cur);
         if (nextMode !== cur) data.followMode = nextMode;
+        recomputeFollowPageSwitch(data);
       },
       followEscaped(_st, _ev, data, kernels) {
         if (data.followingPeerId) data.followingPeerId = null;
@@ -383,6 +394,7 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
           cur.kind !== 'off' && cur.paused
             ? offFollowMode()
             : kernels.sessionKernel.yieldFollowOnUserInput(cur);
+        recomputeFollowPageSwitch(data);
       },
       attentionDismissed(_st, _ev, data) {
         if (data.activeBeacon) data.activeBeacon = null;
@@ -453,13 +465,16 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
       },
     },
     disconnected: {
-      started(_st, ev, next) {
+      started(_st, ev, next, data) {
+        data.activePcPath = ev.initialPcPath;
+        recomputeFollowPageSwitch(data);
         return ev.hasChannel ? next.active() : next.stay();
       },
     },
     active: {
       'workspaceChannel.collaboratorsUpdated'(_st, ev, data, kernels) {
         applyCollaboratorsUpdate(data, ev.collaborators, kernels);
+        recomputeFollowPageSwitch(data);
       },
       'workspaceChannel.doodleStrokesReplaced'(_st, ev, data, kernels) {
         data.doodleStrokes = kernels.sessionKernel.reconcileKeyed(
@@ -546,7 +561,7 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
             : reads.presenceSync.state.state === 'scheduled'
               ? 'scheduled'
               : 'idle',
-        followingPeerId: reads.channel.data.desiredFollowTarget,
+        followingPeerId: reads.channel.data.followingPeerId,
         settlingCount,
       };
     },

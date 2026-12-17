@@ -278,6 +278,12 @@ private struct IsolatedWebStageRepresentable: WebStageRepresentableBase {
         context.coordinator.onSelectVirtId = onSelectVirtId
         context.coordinator.sync(url: url, selectedVirtId: selectedVirtId, zoom: zoom, revision: revision, in: nsView)
     }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.stopLoading()
+        nsView.navigationDelegate = nil
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "dotworkSurface")
+    }
     #elseif os(iOS)
     func makeUIView(context: Context) -> WKWebView {
         let view = makeConfiguredWebView(coordinator: context.coordinator)
@@ -290,6 +296,12 @@ private struct IsolatedWebStageRepresentable: WebStageRepresentableBase {
         context.coordinator.onSelectVirtId = onSelectVirtId
         context.coordinator.sync(url: url, selectedVirtId: selectedVirtId, zoom: zoom, revision: revision, in: uiView)
     }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "dotworkSurface")
+    }
     #endif
 
     private func makeConfiguredWebView(coordinator: Coordinator) -> WKWebView {
@@ -297,7 +309,7 @@ private struct IsolatedWebStageRepresentable: WebStageRepresentableBase {
         config.websiteDataStore = .nonPersistent()
         let ucc = WKUserContentController()
         ucc.addUserScript(WKUserScript(source: surfaceBridgeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        ucc.add(coordinator, name: "dotworkSurface")
+        ucc.add(WeakSurfaceMessageHandler(target: coordinator), name: "dotworkSurface")
         config.userContentController = ucc
         let webView = WKWebView(frame: .zero, configuration: config)
         #if os(macOS)
@@ -305,6 +317,22 @@ private struct IsolatedWebStageRepresentable: WebStageRepresentableBase {
         #endif
         webView.navigationDelegate = coordinator
         return webView
+    }
+
+    @MainActor
+    private final class WeakSurfaceMessageHandler: NSObject, WKScriptMessageHandler {
+        private weak var target: (any WKScriptMessageHandler)?
+
+        init(target: any WKScriptMessageHandler) {
+            self.target = target
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            target?.userContentController(userContentController, didReceive: message)
+        }
     }
 
     @MainActor

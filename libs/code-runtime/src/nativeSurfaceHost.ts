@@ -357,7 +357,10 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let framesOriginY = 0;
   let framesRenderGen = 0;
   let sourceFingerprint = fingerprintNativeSource(options.initialPayload);
+  const MAX_FRAME_PREVIEW_CACHE = 64;
+  const MAX_BEAT_PREVIEW_CACHE = 64;
   const framePreviewCache = new Map<string, CachedFramePreview>();
+  let activeFrameDragCleanup: (() => void) | null = null;
   let multiDeviceEl: HTMLElement | null = null;
   let multiDeviceCards: Array<{
     preset: NativeDevicePreset;
@@ -869,9 +872,14 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           dxLogical = Math.round(dxPx / s);
           dyLogical = Math.round(dyPx / s);
         };
-        const onUp = () => {
+        const cleanupDrag = () => {
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          if (activeFrameDragCleanup === cleanupDrag) activeFrameDragCleanup = null;
+        };
+        const onUp = () => {
+          cleanupDrag();
           header.style.cursor = 'grab';
           if (moved && (dxLogical !== 0 || dyLogical !== 0)) {
             emit({
@@ -890,8 +898,11 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             });
           }
         };
+        activeFrameDragCleanup?.();
+        activeFrameDragCleanup = cleanupDrag;
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
       });
 
       const bezel = doc.createElement('div');
@@ -1031,6 +1042,11 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             height: body.preview.height || h,
             rects: body.preview.rects ?? {},
           };
+          if (framePreviewCache.has(cacheKey)) framePreviewCache.delete(cacheKey);
+          if (framePreviewCache.size >= MAX_FRAME_PREVIEW_CACHE) {
+            const oldest = framePreviewCache.keys().next().value;
+            if (oldest !== undefined) framePreviewCache.delete(oldest);
+          }
           framePreviewCache.set(cacheKey, cachedEntry);
           entry.lastPreview = cachedEntry;
           entry.img.src = cachedEntry.dataUrl;
@@ -1584,7 +1600,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       }
 
       if (beatCacheKey) {
-        if (beatPreviewCache.size >= 512) {
+        if (beatPreviewCache.has(beatCacheKey)) beatPreviewCache.delete(beatCacheKey);
+        if (beatPreviewCache.size >= MAX_BEAT_PREVIEW_CACHE) {
           const oldest = beatPreviewCache.keys().next().value;
           if (oldest !== undefined) beatPreviewCache.delete(oldest);
         }
@@ -1660,7 +1677,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     const body = (await resp.json()) as NativePreviewResponse;
     if (!body.ok || !body.preview) return null;
     const entry = { preview: body.preview, components: body.components };
-    if (beatPreviewCache.size >= 512) {
+    if (beatPreviewCache.has(key)) beatPreviewCache.delete(key);
+    if (beatPreviewCache.size >= MAX_BEAT_PREVIEW_CACHE) {
       const oldest = beatPreviewCache.keys().next().value;
       if (oldest !== undefined) beatPreviewCache.delete(oldest);
     }
@@ -1864,6 +1882,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     if (typeof window !== 'undefined') {
       window.removeEventListener('blur', onWindowBlur);
     }
+    activeFrameDragCleanup?.();
+    activeFrameDragCleanup = null;
     if (barEl) {
       barEl.remove?.();
       barEl = null;
@@ -1907,6 +1927,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       historyColdDebounceTimer = null;
     }
     cleanupMount();
+    framePreviewCache.clear();
+    beatPreviewCache.clear();
     geometry.dispose();
     listeners.clear();
   };

@@ -42,9 +42,14 @@ jobs:
         env:
           TINKERTANK_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
         run: |
+          TINKER_REV="$(tr -d '[:space:]' < .tinkertank-rev)"
           TINKER_DIR="${RUNNER_TEMP}/tinkertank"
           rm -rf "${TINKER_DIR}"
-          git clone --depth 1 "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/tinkertank.git" "${TINKER_DIR}"
+          mkdir -p "${TINKER_DIR}"
+          git -C "${TINKER_DIR}" init -q
+          git -C "${TINKER_DIR}" remote add origin "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/tinkertank.git"
+          git -C "${TINKER_DIR}" fetch --depth 1 origin "${TINKER_REV}"
+          git -C "${TINKER_DIR}" checkout -q FETCH_HEAD
           (cd "${TINKER_DIR}" && cargo build --release)
           echo "TINKERTANK_DIR=${TINKER_DIR}" >> "$GITHUB_ENV"
           echo "MACHINE_BIN_DIR=${TINKER_DIR}/target/release" >> "$GITHUB_ENV"
@@ -55,19 +60,26 @@ jobs:
         run: |
           node scripts/check-walls.mjs
           pnpm test:walls
+          pnpm machine:check
+          node scripts/check-brushwork-wasm.mjs
           node scripts/generate-engine-spec.mjs --check
           node scripts/build-surface-runtime.mjs
       - name: Rust workspace tests
-        run: cargo test --manifest-path libs/rust/Cargo.toml --workspace
+        run: |
+          cargo test --manifest-path libs/rust/Cargo.toml --workspace
+          cargo test --manifest-path libs/rust/Cargo.toml -p dotwork-player-ffi --no-default-features
       - name: Build WASM player & Paperclip outputs
         run: |
           bash scripts/build-rust-wasm.sh
+          node scripts/check-player-wasm.mjs
           cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react
           pnpm pc:build
+          node scripts/build-live-bar.mjs --check
       - name: TypeScript & JS tests
         run: |
           pnpm typecheck:dotwork
           pnpm test
+          pnpm test:agent-eval
       - name: Build player, web designer & desktop web bundles
         run: |
           pnpm --filter @dotwork/player build
@@ -98,9 +110,14 @@ jobs:
         env:
           TINKERTANK_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
         run: |
+          TINKER_REV="$(tr -d '[:space:]' < .tinkertank-rev)"
           TINKER_DIR="${RUNNER_TEMP}/tinkertank"
           rm -rf "${TINKER_DIR}"
-          git clone --depth 1 "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/tinkertank.git" "${TINKER_DIR}"
+          mkdir -p "${TINKER_DIR}"
+          git -C "${TINKER_DIR}" init -q
+          git -C "${TINKER_DIR}" remote add origin "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/tinkertank.git"
+          git -C "${TINKER_DIR}" fetch --depth 1 origin "${TINKER_REV}"
+          git -C "${TINKER_DIR}" checkout -q FETCH_HEAD
           (cd "${TINKER_DIR}" && cargo build --release)
           echo "TINKERTANK_DIR=${TINKER_DIR}" >> "$GITHUB_ENV"
           echo "MACHINE_BIN_DIR=${TINKER_DIR}/target/release" >> "$GITHUB_ENV"

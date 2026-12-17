@@ -1281,6 +1281,9 @@ fn collect_rename_byte_ranges(
             }
             // 2. All dotted/bare references in source that resolve to `(owner_file, ns_path, name)`
             for (full_start, full_end, full_text) in scan_dotted_identifiers(source) {
+                if is_non_value_symbol_position(source, full_start, full_end) {
+                    continue;
+                }
                 let rp = RefPath {
                     segments: full_text.split('.').map(str::to_string).collect(),
                 };
@@ -1316,6 +1319,9 @@ fn collect_rename_byte_ranges(
                 }
             }
             for (full_start, full_end, full_text) in scan_dotted_identifiers(source) {
+                if !is_style_mixin_extends_position(source, full_start) {
+                    continue;
+                }
                 let rp = RefPath {
                     segments: full_text.split('.').map(str::to_string).collect(),
                 };
@@ -1662,6 +1668,47 @@ fn collect_style_variant_refs(
             }
         }
     }
+}
+
+/// Returns true when `[start..end]` sits in a declaration or key position rather than a token
+/// value reference (e.g. CSS property key `gap: 8px`, named call arg `gap: val`, `slot gap`,
+/// `prop gap`, `token gap = ...`, `import ... as gap`, or `component gap`).
+fn is_non_value_symbol_position(source: &str, start: usize, end: usize) -> bool {
+    let after = source[end..].trim_start_matches([' ', '\t']);
+    if after.starts_with(':') {
+        return true;
+    }
+    let line_start = source[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let prefix = source[line_start..start].trim_end();
+    if let Some(prev_word) = prefix
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+    {
+        if matches!(
+            prev_word,
+            "token" | "prop" | "slot" | "insert" | "component" | "variant" | "style" | "as" | "trigger" | "override"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true only when `start` sits inside a `style ... extends A, B` list on the current line.
+fn is_style_mixin_extends_position(source: &str, start: usize) -> bool {
+    let line_start = source[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let prefix = &source[line_start..start];
+    let Some(ext_pos) = prefix.rfind("extends") else {
+        return false;
+    };
+    let before_ext_ok = ext_pos == 0
+        || !prefix[..ext_pos]
+            .chars()
+            .next_back()
+            .is_some_and(is_ident_char);
+    let after_ext = &prefix[ext_pos + "extends".len()..];
+    let after_ext_ok = after_ext.chars().next().is_some_and(|c| c.is_ascii_whitespace());
+    before_ext_ok && after_ext_ok && !after_ext.contains('{') && !after_ext.contains(':')
 }
 
 /// Scan all dotted identifier runs outside comments and strings.
@@ -2013,3 +2060,41 @@ fn find_trigger_by_ns<'a>(
 
 #[allow(dead_code)]
 fn _expr_unused_marker(_: &Expr) {}
+
+#[cfg(test)]
+mod rename_safety_tests {
+    use super::*;
+
+    #[test]
+    fn token_rename_ignores_css_property_keys_and_slot_declarations() {
+        let src = "\
+target html
+token gap = 8px
+public component Stack {
+  render div root {
+    style {
+      display: flex
+      gap: gap
+    }
+    slot gap
+  }
+}
+";
+        let loader = paperclip::MemoryFileLoader::default().with_file("stack.pc", src);
+        let graph = PcGraph::load("stack.pc", &loader).expect("graph");
+        let doc = graph.documents.get("stack.pc").expect("doc");
+        let target = RenameTarget::Token {
+            owner_file: "stack.pc".to_string(),
+            ns_path: Vec::new(),
+            name: "gap".to_string(),
+        };
+        let spans = collect_rename_byte_ranges(&graph, "stack.pc", doc, src, &target);
+        let mut patched = src.to_string();
+        for (start, end) in spans.into_iter().rev() {
+            patched.replace_range(start..end, "spaceSm");
+        }
+        assert!(patched.contains("token spaceSm = 8px"), "declaration should rename:\n{patched}");
+        assert!(patched.contains("gap: spaceSm"), "value should rename while CSS key stays `gap:`:\n{patched}");
+        assert!(patched.contains("slot gap"), "slot declaration must NOT be renamed:\n{patched}");
+    }
+}

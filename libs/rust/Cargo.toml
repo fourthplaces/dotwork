@@ -11,16 +11,14 @@ members = [
     "dotwork-headless-render",
     "dotwork-wasm",
     "dotwork-brushwork-wasm",
-    # The lean mobile/native player: dotwork-core + dotwork-schema + dotwork-eval only
-    # (no naga, wgpu, export or studio). See docs/export-and-player-api.md, section 8.
+    # Lean mobile/native player C ABI: dotwork-runtime + optional dotwork-brushwork only
+    # (no naga, wgpu, compiler, or server). See docs/export-and-player-api.md, section 8.
     "dotwork-player-ffi",
-    # Stateless macOS compiler C ABI: dotwork-export + dotwork-schema only (never linked on iOS).
+    # Stateless macOS compiler C ABI: dotwork-compiler + dotwork-runtime only (never linked on iOS).
     "dotwork-compiler-ffi",
     "dotwork-cli",
-    # 100% target-agnostic Paperclip (.pc) language frontend (AST, parser, semantic graph, schemas).
+    # 100% target-agnostic Paperclip (.pc) language frontend (AST, parser, semantic graph, schemas, engine protocol, live HMR).
     "paperclip",
-    # 100% target-agnostic Paperclip rendering engine protocol, capabilities, & generic JSON IR.
-    # 100% target-agnostic Paperclip Live HMR session engine (cache, reverse-deps, rev state machine, LiveTarget trait).
     # First-party HTML/CSS/React target output & VDOM/CSSOM differ plugin for Paperclip.
     "paperclip-html",
     # First-party Native (SwiftUI & Jetpack Compose) codegen target for Paperclip's Portable Core.
@@ -50,8 +48,8 @@ license = "MIT"
 # What the inheriting crates' own code uses (for example `<[[T; N]]>::as_flattened`, stable since
 # 1.80). Cargo.lock may hold newer dependency releases that need a newer toolchain; building at 1.80
 # takes a lock resolved for it (Cargo 1.84+: `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback
-# cargo update`). Crates needing more state their own floor: dotwork-studio, dotwork-player-ffi,
-# dotwork-compiler-ffi, dotwork-wasm and dotwork-cli (1.89); dotwork-brushwork leaves it to wgpu 24.
+# cargo update`). Crates needing more state their own floor: dotwork-server, dotwork-player-ffi,
+# dotwork-compiler-ffi, dotwork-wasm, and dotwork-cli (1.89).
 rust-version = "1.80"
 publish = false
 
@@ -66,8 +64,8 @@ serde = { version = "1", features = ["derive"] }
 # JavaScript (0.35, 0.333333333333, ...) read back bit-for-bit. arbitrary_precision is deliberately
 # off: serde_json::Number already keeps u64/i64 exactly, and every crate shares one Value shape.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-# naga 24 is the one wgpu 24 (dotwork-brushwork) already pins, so the workspace builds one naga.
-# spv-out: Vulkan SPIR-V for the Android target (dotwork-shader).
+# naga 24 matches wgpu 24 (dotwork-headless-render), so the workspace builds one naga.
+# spv-out: Vulkan SPIR-V for the Android target (dotwork-compiler).
 naga = { version = "24", features = ["wgsl-in", "msl-out", "glsl-out", "spv-out"] }
 bytemuck = { version = "1.21", features = ["derive"] }
 
@@ -77,8 +75,6 @@ dotwork-designer-core = { path = "dotwork-designer-core" }
 dotwork-compiler = { path = "dotwork-compiler" }
 dotwork-headless-render = { path = "dotwork-headless-render", default-features = false }
 dotwork-player-ffi = { path = "dotwork-player-ffi" }
-# Library consumers (FFI, CLI) get no default features, so the sandbox binary's optional winit
-# window isn't compiled into them; the crate's own binary keeps its default `window` feature.
 paperclip = { path = "paperclip" }
 paperclip-html = { path = "paperclip-html" }
 paperclip-native = { path = "paperclip-native" }

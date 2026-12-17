@@ -96,19 +96,7 @@
   margin-top: 14px;
 }
 
-/* Status Toast (Unplug Rule 5 visible refusals — positioning owned by StatusToast.pc.css) */
-.dw-toast {
-  z-index: var(--z-toast);
-}
-
-.dw-toast--error {
-  border-color: var(--dw-danger);
-  color: var(--dw-dangerInk);
-}
-
-[data-pc-variant~="light"] .dw-toast {
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
-}
+/* Status Toast rules live in live-bar-overlays.css so Studio and live-bar share one source. */
 
 .dw-pill-btn {
   padding: 6px 12px;

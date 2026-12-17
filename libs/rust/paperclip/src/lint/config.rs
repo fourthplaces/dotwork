@@ -1119,22 +1119,6 @@ pub const ALL_RULES: &[RuleMeta] = &[
         description: "Verify ground-truth rendered text readability over gradients, frosted glass, images, and shaders.",
     },
     RuleMeta {
-        id: "a11y-nontext-contrast",
-        category: RuleCategory::Html,
-        relaxed: LintLevel::Off,
-        recommended: LintLevel::Warn,
-        strict: LintLevel::Error,
-        description: "Require standalone icons, control borders, and interactive cues to achieve >= 3:1 rendered contrast.",
-    },
-    RuleMeta {
-        id: "a11y-focus-ring-visible",
-        category: RuleCategory::Html,
-        relaxed: LintLevel::Off,
-        recommended: LintLevel::Warn,
-        strict: LintLevel::Error,
-        description: "Verify `:focus-visible` renders an unclipped, >= 3:1 visible indicator on interactive controls.",
-    },
-    RuleMeta {
         id: "a11y-accessible-name",
         category: RuleCategory::Html,
         relaxed: LintLevel::Off,
@@ -1244,8 +1228,8 @@ impl AiStandardsConfig {
             readability,
             media_scrims: on("a11y-rendered-contrast"),
             focus_ergonomics: on("html-focus-visible")
-                || on("a11y-focus-ring-visible")
-                || on("html-icon-button-label"),
+                || on("html-icon-button-label")
+                || on("a11y-accessible-name"),
             optical_craft: on("optical-concentric-radius"),
             tokens_and_restraint: on("no-magic-color") || on("taste-no-emoji-icons"),
             rtl_and_stress: cfg.require_logical_properties || on("css-logical-properties"),
@@ -1289,9 +1273,7 @@ impl AiStandardsConfig {
         for rule in [
             "html-focus-visible",
             "html-icon-button-label",
-            "a11y-focus-ring-visible",
             "a11y-accessible-name",
-            "a11y-nontext-contrast",
             "visual-touch-target",
         ] {
             set_or_clear_rule(

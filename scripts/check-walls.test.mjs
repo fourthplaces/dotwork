@@ -509,3 +509,36 @@ test('wall 2d rejects raw timers in shells/ports/.io.ts and raw React state hook
   assert.match(bad.output, /dotwork-web\/app\/src\/main\.tsx.*raw React `useState\(\)`/, bad.output);
   assert.match(bad.output, /dotwork-web\/app\/src\/main\.tsx.*raw React `useReducer\(\)`/, bad.output);
 });
+
+test('wall 2 rejects .machine importing React .tsx views and wall 2d allows read-only let captures', () => {
+  const bad = check({
+    'designers/dotwork-desktop/machines/types.machine':
+      'types desktopTypes {\n  value type Foo from "../../View.tsx"\n}\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /types\.machine.*imports React view module '\.\.\/\.\.\/View\.tsx'/, bad.output);
+
+  const good = check({
+    'libs/studio/src/studio/studioRuntime.ts': `export function makeRuntime(cond: boolean) {
+  let initialLabel = 'a';
+  if (cond) initialLabel = 'b';
+  return { getLabel: () => initialLabel };
+}\n`,
+  });
+  assert.equal(good.status, 0, good.output);
+});
+
+test('comment stripper handles regex literals and ignores commented-out imports', () => {
+  const regexThenViolation = check({
+    'libs/studio/src/regexCheck.ts':
+      'export const r = /\'/;\nexport const bad = fetch("/api/sessions");\n',
+  });
+  assert.equal(regexThenViolation.status, 1, regexThenViolation.output);
+  assert.match(regexThenViolation.output, /wall 17.*regexCheck\.ts/, regexThenViolation.output);
+
+  const commentedImport = check({
+    'libs/studio/src/commented.ts':
+      '// import { x } from "../../designers/dotwork-web/app/src/main.tsx";\nexport const ok = 1;\n',
+  });
+  assert.equal(commentedImport.status, 0, commentedImport.output);
+});

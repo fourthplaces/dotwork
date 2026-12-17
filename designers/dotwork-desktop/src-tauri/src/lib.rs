@@ -444,8 +444,8 @@ fn authorize_dotproj_path(
 /// (or `initial_open_path`). Prevents a compromised webview from deleting or overwriting arbitrary
 /// `.dotproj` files elsewhere on disk.
 fn ensure_authorized_dotproj_path(state: &DesktopState, raw_path: &str) -> Result<PathBuf, String> {
-    let recents = state.recents.lock().expect("recents lock");
-    let archived = state.archived.lock().expect("archived lock");
+    let recents = state.recents.lock().unwrap_or_else(|e| e.into_inner());
+    let archived = state.archived.lock().unwrap_or_else(|e| e.into_inner());
     authorize_dotproj_path(
         &state.projects_dir,
         state.initial_open_path.as_deref(),
@@ -476,8 +476,8 @@ fn save_gallery_state(path: &Path, recents: &[String], archived: &[String]) {
 }
 
 fn record_recent(state: &DesktopState, file_path: &str) {
-    let mut recents = state.recents.lock().expect("recents lock");
-    let archived = state.archived.lock().expect("archived lock");
+    let mut recents = state.recents.lock().unwrap_or_else(|e| e.into_inner());
+    let archived = state.archived.lock().unwrap_or_else(|e| e.into_inner());
     recents.retain(|p| p != file_path);
     recents.insert(0, file_path.to_string());
     recents.truncate(30);
@@ -598,8 +598,8 @@ async fn gallery_list(app: tauri::AppHandle) -> Result<Vec<GalleryProjectCard>, 
 
 fn gallery_list_blocking(state: &DesktopState) -> Result<Vec<GalleryProjectCard>, String> {
     let _ = std::fs::create_dir_all(&state.projects_dir);
-    let recents = state.recents.lock().expect("recents lock").clone();
-    let archived = state.archived.lock().expect("archived lock").clone();
+    let recents = state.recents.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let archived = state.archived.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let recent_set: HashSet<String> = recents.iter().cloned().collect();
     let archived_set: HashSet<String> = archived.iter().cloned().collect();
 
@@ -694,8 +694,8 @@ fn gallery_list_blocking(state: &DesktopState) -> Result<Vec<GalleryProjectCard>
 
 #[tauri::command]
 fn gallery_archive(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
-    let recents = state.recents.lock().expect("recents lock");
-    let mut archived = state.archived.lock().expect("archived lock");
+    let recents = state.recents.lock().unwrap_or_else(|e| e.into_inner());
+    let mut archived = state.archived.lock().unwrap_or_else(|e| e.into_inner());
     if !archived.iter().any(|p| p == &path) {
         archived.insert(0, path);
     }
@@ -705,8 +705,8 @@ fn gallery_archive(state: State<'_, DesktopState>, path: String) -> Result<(), S
 
 #[tauri::command]
 fn gallery_restore(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
-    let recents = state.recents.lock().expect("recents lock");
-    let mut archived = state.archived.lock().expect("archived lock");
+    let recents = state.recents.lock().unwrap_or_else(|e| e.into_inner());
+    let mut archived = state.archived.lock().unwrap_or_else(|e| e.into_inner());
     archived.retain(|p| p != &path);
     save_gallery_state(&state.recents_file, &recents, &archived);
     Ok(())
@@ -721,8 +721,8 @@ async fn gallery_delete_permanent(app: tauri::AppHandle, path: String) -> Result
         } else if p.is_dir() {
             std::fs::remove_dir_all(&p).map_err(|e| format!("delete {path}: {e}"))?;
         }
-        let mut recents = state.recents.lock().expect("recents lock");
-        let mut archived = state.archived.lock().expect("archived lock");
+        let mut recents = state.recents.lock().unwrap_or_else(|e| e.into_inner());
+        let mut archived = state.archived.lock().unwrap_or_else(|e| e.into_inner());
         recents.retain(|x| x != &path && resolve_canonical_path(Path::new(x)).as_ref() != Some(&p));
         archived.retain(|x| x != &path && resolve_canonical_path(Path::new(x)).as_ref() != Some(&p));
         save_gallery_state(&state.recents_file, &recents, &archived);
@@ -1628,7 +1628,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let state = window.state::<DesktopState>();
-                let mut dropped = state.dropped_paths.lock().expect("dropped_paths lock");
+                let mut dropped = state.dropped_paths.lock().unwrap_or_else(|e| e.into_inner());
                 if dropped.len() > 256 {
                     dropped.clear();
                 }

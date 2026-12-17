@@ -1,34 +1,8 @@
 import { HTML_ENGINE_CAPABILITIES } from '@dotwork/html-host';
 import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import { skinEnginePlugin, STARTER_RENDER_PROJECTS } from '@dotwork/render-host';
-import type { EngineSurfaceKind, StageHost } from '@dotwork/stage-protocol';
+import type { EngineSurfaceKind } from '@dotwork/stage-protocol';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
-
-export type StudioShellState = {
-  activeHost: StageHost | null;
-  machineBump: number;
-};
-
-export type StudioShellAction =
-  | { type: 'setActiveHost'; host: StageHost | null }
-  | { type: 'bumpMachine' };
-
-export const INITIAL_STUDIO_SHELL: StudioShellState = {
-  activeHost: null,
-  machineBump: 0,
-};
-
-export function studioShellReducer(
-  state: StudioShellState,
-  action: StudioShellAction,
-): StudioShellState {
-  switch (action.type) {
-    case 'setActiveHost':
-      return state.activeHost === action.host ? state : { ...state, activeHost: action.host };
-    case 'bumpMachine':
-      return { ...state, machineBump: state.machineBump + 1 };
-  }
-}
 
 /** Public project descriptor accepted by `<DotworkStudio />`. */
 export type StudioProject = ProjectSummary;

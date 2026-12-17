@@ -311,14 +311,14 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
           data.progressValue = res.switchedBranch.baseKind === 'auto-image' ? null : 0.15;
         }
       },
-      bookLoadStarted(_st, ev, data) {
+      'catalog/bookLoadStarted'(_st, ev, data) {
         data.loading = true;
         data.progressText = ev.progressText;
         data.progressDetail = ev.progressDetail ?? '';
         data.progressValue = ev.progressValue;
       },
-      bookLoadProgress(_st, ev, data) {
-        if (ev.openProjectId !== ev.projectId) return;
+      'catalog/bookLoadProgress'(_st, ev, data) {
+        if (data.activeProjectId !== ev.projectId) return;
         data.loading = true;
         data.progressDetail = ev.detail;
         data.progressValue = ev.value;
@@ -960,9 +960,9 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
             ? Math.round(ev.widthPx)
             : null;
       },
-      docVariantToggled(_st, ev, data) {
+      docVariantToggled(_st, ev, next, data) {
         const name = ev.name.trim();
-        if (!name) return;
+        if (!name) return next.stay();
         const idx = data.activeDocVariants.indexOf(name);
         if (idx >= 0) {
           data.activeDocVariants = data.activeDocVariants.filter((_, i) => i !== idx);
@@ -973,6 +973,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
               : data.activeDocVariants;
           data.activeDocVariants = [...base, name];
         }
+        return next.stay();
       },
     },
     properties: {

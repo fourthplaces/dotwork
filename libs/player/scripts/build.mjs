@@ -4,13 +4,16 @@
 // 2) Lean shader-only standalone browser embed `dist/dotwork-player-shader.js` (+ `dist/player_wasm_bg.wasm`)
 //    with ZERO Brushwork/particle-shapes/web-frame/legacy-ReaderPlayer bloat.
 // 3) Full multi-engine standalone browser embed `dist/dotwork-player.js` (+ `dist/player_wasm_bg.wasm`).
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..');
+const distDir = resolve(pkgRoot, 'dist');
+rmSync(distDir, { recursive: true, force: true });
+mkdirSync(distDir, { recursive: true });
 const playerWasmPath = resolve(pkgRoot, '../render-host/wasm/pkg-player/player_wasm_bg.wasm');
 const brushworkWasmPath = resolve(pkgRoot, '../particle-host/wasm/pkg-brushwork/brushwork_wasm_bg.wasm');
 

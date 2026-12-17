@@ -656,13 +656,22 @@ fn load_trust_store() -> TrustStore {
         .unwrap_or_default()
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_unique_tmp_path(path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("json.{pid}.{seq}.tmp"))
+}
+
 fn save_trust_store(store: &TrustStore) -> Result<(), String> {
     let path = trust_store_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    let pid = std::process::id();
-    let tmp = path.with_extension(format!("json.{pid}.tmp"));
+    let tmp = next_unique_tmp_path(&path);
     let raw = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
     fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| format!("rename {}: {e}", path.display()))?;
@@ -857,8 +866,7 @@ fn write_ready_stamp_atomic(project_root: &Path, stamp: &ReadyStamp) -> Result<(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    let pid = std::process::id();
-    let tmp = path.with_extension(format!("json.{pid}.tmp"));
+    let tmp = next_unique_tmp_path(&path);
     let raw = serde_json::to_string_pretty(stamp).map_err(|e| e.to_string())?;
     fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| format!("rename {}: {e}", path.display()))?;
@@ -1085,8 +1093,17 @@ fn wait_for_stage_ready(child: &mut Child, stage_url: &str, timeout: Duration) -
             if stream.write_all(req.as_bytes()).is_ok() {
                 let mut buf = [0u8; 64];
                 if let Ok(n) = stream.read(&mut buf) {
-                    if n > 0 && std::str::from_utf8(&buf[..n]).unwrap_or("").starts_with("HTTP/") {
-                        return Ok(());
+                    if n > 0 {
+                        let head = std::str::from_utf8(&buf[..n]).unwrap_or("");
+                        if let Some(status) = head
+                            .strip_prefix("HTTP/")
+                            .and_then(|rest| rest.split_ascii_whitespace().nth(1))
+                            .and_then(|code| code.parse::<u16>().ok())
+                        {
+                            if (200..400).contains(&status) {
+                                return Ok(());
+                            }
+                        }
                     }
                 }
             }

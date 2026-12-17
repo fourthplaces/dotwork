@@ -19,20 +19,34 @@ thread_local! {
 }
 
 fn clear_last_error() {
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = None);
+    let _ = LAST_ERROR.try_with(|slot| {
+        if let Ok(mut guard) = slot.try_borrow_mut() {
+            *guard = None;
+        }
+    });
 }
 
 fn set_last_error(msg: impl Into<String>) {
-    let raw = msg.into().replace('\0', " ");
-    let cstr = CString::new(raw).unwrap_or_else(|_| CString::new("FFI error").unwrap());
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(cstr));
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let raw = msg.into().replace('\0', " ");
+        let cstr = CString::new(raw).unwrap_or_else(|_| CString::new("FFI error").unwrap());
+        let _ = LAST_ERROR.try_with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut() {
+                *guard = Some(cstr);
+            }
+        });
+    }));
 }
 
 fn into_c_string(text: String) -> *mut c_char {
-    match CString::new(text) {
-        Ok(c) => c.into_raw(),
-        Err(_) => {
+    match catch_unwind(AssertUnwindSafe(|| CString::new(text))) {
+        Ok(Ok(c)) => c.into_raw(),
+        Ok(Err(_)) => {
             set_last_error("Result contained interior NUL byte.");
+            ptr::null_mut()
+        }
+        Err(payload) => {
+            set_last_error(panic_message(payload));
             ptr::null_mut()
         }
     }
@@ -59,10 +73,14 @@ unsafe fn read_c_str<'a>(ptr: *const c_char, label: &str) -> Result<&'a str, Str
 
 #[no_mangle]
 pub unsafe extern "C" fn dotwork_designer_last_error() -> *const c_char {
-    LAST_ERROR.with(|slot| match slot.borrow().as_ref() {
-        Some(cstr) => cstr.as_ptr(),
-        None => ptr::null(),
-    })
+    LAST_ERROR
+        .try_with(|slot| {
+            slot.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|cstr| cstr.as_ptr()))
+                .unwrap_or(ptr::null())
+        })
+        .unwrap_or(ptr::null())
 }
 
 #[no_mangle]
@@ -74,14 +92,31 @@ pub unsafe extern "C" fn dotwork_designer_string_free(ptr: *mut c_char) {
     }
 }
 
+fn run_json_ffi(f: impl FnOnce() -> Result<String, String>) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        f()
+    }));
+    match res {
+        Ok(Ok(json)) => into_c_string(json),
+        Ok(Err(msg)) => {
+            set_last_error(msg);
+            ptr::null_mut()
+        }
+        Err(payload) => {
+            set_last_error(panic_message(payload));
+            ptr::null_mut()
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn dotwork_designer_transition_selection_json(
     state_json: *const c_char,
     event_json: *const c_char,
     ctx_json_or_null: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let state_str = read_c_str(state_json, "state_json")?;
         let event_str = read_c_str(event_json, "event_json")?;
         let state: SelectionState =
@@ -100,43 +135,20 @@ pub unsafe extern "C" fn dotwork_designer_transition_selection_json(
         };
         let out = transition_selection(&state, event, &ctx);
         serde_json::to_string(&out).map_err(|e| format!("encode result: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn dotwork_designer_decide_escape_json(
     ctx_json: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let ctx_str = read_c_str(ctx_json, "ctx_json")?;
         let ctx: EscapeContext =
             serde_json::from_str(ctx_str).map_err(|e| format!("ctx_json: {e}"))?;
         let decision = decide_escape(&ctx);
         serde_json::to_string(&decision).map_err(|e| format!("encode decision: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[no_mangle]
@@ -144,8 +156,7 @@ pub unsafe extern "C" fn dotwork_designer_transition_tool_json(
     state_json: *const c_char,
     event_json: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let state_str = read_c_str(state_json, "state_json")?;
         let event_str = read_c_str(event_json, "event_json")?;
         let state: CanvasToolState =
@@ -154,18 +165,7 @@ pub unsafe extern "C" fn dotwork_designer_transition_tool_json(
             serde_json::from_str(event_str).map_err(|e| format!("event_json: {e}"))?;
         let next = transition_tool(&state, event);
         serde_json::to_string(&next).map_err(|e| format!("encode tool state: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[no_mangle]
@@ -202,8 +202,7 @@ pub unsafe extern "C" fn dotwork_designer_transition_edit_session_json(
     state_json: *const c_char,
     event_json: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let state_str = read_c_str(state_json, "state_json")?;
         let event_str = read_c_str(event_json, "event_json")?;
         let state: EditSessionState =
@@ -212,18 +211,7 @@ pub unsafe extern "C" fn dotwork_designer_transition_edit_session_json(
             serde_json::from_str(event_str).map_err(|e| format!("event_json: {e}"))?;
         let out = transition_edit_session(&state, event);
         serde_json::to_string(&out).map_err(|e| format!("encode edit session: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[no_mangle]
@@ -232,22 +220,10 @@ pub unsafe extern "C" fn dotwork_designer_format_shortcut_label(
     is_mac: i32,
     hold: i32,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let spec = read_c_str(shortcut, "shortcut")?;
-        Ok::<String, String>(format_shortcut_label(spec, is_mac != 0, hold != 0))
-    }));
-    match res {
-        Ok(Ok(label)) => into_c_string(label),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+        Ok(format_shortcut_label(spec, is_mac != 0, hold != 0))
+    })
 }
 
 #[no_mangle]
@@ -257,8 +233,7 @@ pub unsafe extern "C" fn dotwork_designer_transition_keymap_json(
     env_json: *const c_char,
     event_json: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let holds_str = read_c_str(active_holds_json, "active_holds_json")?;
         let cmds_str = read_c_str(commands_json, "commands_json")?;
         let env_str = read_c_str(env_json, "env_json")?;
@@ -273,18 +248,7 @@ pub unsafe extern "C" fn dotwork_designer_transition_keymap_json(
             serde_json::from_str(ev_str).map_err(|e| format!("event_json: {e}"))?;
         let out = transition_keymap(&holds, &commands, &env, ev);
         serde_json::to_string(&out).map_err(|e| format!("encode keymap result: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[no_mangle]
@@ -292,26 +256,14 @@ pub unsafe extern "C" fn dotwork_designer_search_quick_find_json(
     items_json: *const c_char,
     raw_query: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let items_str = read_c_str(items_json, "items_json")?;
         let query_str = read_c_str(raw_query, "raw_query")?;
         let items: Vec<QuickFindItem> =
             serde_json::from_str(items_str).map_err(|e| format!("items_json: {e}"))?;
         let hits = search_quick_find(&items, query_str);
         serde_json::to_string(&hits).map_err(|e| format!("encode quickfind hits: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[no_mangle]
@@ -319,8 +271,7 @@ pub unsafe extern "C" fn dotwork_designer_transition_exploration_json(
     state_json: *const c_char,
     event_json: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let state_str = read_c_str(state_json, "state_json")?;
         let event_str = read_c_str(event_json, "event_json")?;
         let state: ExplorationUiState =
@@ -329,44 +280,21 @@ pub unsafe extern "C" fn dotwork_designer_transition_exploration_json(
             serde_json::from_str(event_str).map_err(|e| format!("event_json: {e}"))?;
         let next = transition_exploration(&state, event);
         serde_json::to_string(&next).map_err(|e| format!("encode exploration state: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn dotwork_designer_select_exploration_controls_json(
     state_json: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let state_str = read_c_str(state_json, "state_json")?;
         let state: ExplorationUiState =
             serde_json::from_str(state_str).map_err(|e| format!("state_json: {e}"))?;
         let partitioned = select_active_chat_controls(&state);
         serde_json::to_string(&partitioned)
             .map_err(|e| format!("encode exploration controls: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[no_mangle]
@@ -374,8 +302,7 @@ pub unsafe extern "C" fn dotwork_designer_build_exploration_start_request_json(
     state_json: *const c_char,
     options_json_or_null: *const c_char,
 ) -> *mut c_char {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        clear_last_error();
+    run_json_ffi(|| {
         let state_str = read_c_str(state_json, "state_json")?;
         let state: ExplorationUiState =
             serde_json::from_str(state_str).map_err(|e| format!("state_json: {e}"))?;
@@ -391,18 +318,7 @@ pub unsafe extern "C" fn dotwork_designer_build_exploration_start_request_json(
         };
         let req = select_build_start_request(&state, &options);
         serde_json::to_string(&req).map_err(|e| format!("encode start request: {e}"))
-    }));
-    match res {
-        Ok(Ok(json)) => into_c_string(json),
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            ptr::null_mut()
-        }
-        Err(payload) => {
-            set_last_error(panic_message(payload));
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 #[cfg(test)]

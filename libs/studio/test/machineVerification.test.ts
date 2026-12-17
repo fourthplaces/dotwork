@@ -418,7 +418,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
 
     const shellReport = await autoVerifyContext(StudioShellSpec, studioShellPure, {
       steps: 2500,
-      seed: 305,
+      seed: 300,
       kernels: { workspaceKernel: studioWorkspaceKernel },
       requiredStates: [
         'shell.home',

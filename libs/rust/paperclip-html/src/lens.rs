@@ -625,7 +625,8 @@ fn apply_html_lens_to_doc(
         .map_err(|e| format!("Failed to parse original .pc source: {e}"))?;
 
     let mut diagnostics = Vec::new();
-    if edited_html.contains("<script") || edited_html.contains("</script>") {
+    let lower_html = edited_html.to_ascii_lowercase();
+    if lower_html.contains("<script") || lower_html.contains("</script") {
         diagnostics.push(ImportDiagnostic {
             severity: "error".into(),
             code: "imperative-script-disallowed".into(),

@@ -50,8 +50,33 @@ import {
   type PcMutationOp,
   type PcProjectIndex,
 } from '../session/types.ts';
-import { useDotwork, useStudio } from '../app/hooks.ts';
+import {
+  useCanvasView,
+  useDotwork,
+  useSelectionView,
+  useSessionSlice,
+  useStageSlice,
+  useStudio,
+  useStudioShellView,
+} from '../app/hooks.ts';
 import { getEngineCapabilities } from '../app/inspector.ts';
+import {
+  enterComponentWorkshop,
+  toVariantIdentifier,
+} from '../app/componentWorkshop.ts';
+import {
+  selectActiveBranch,
+  selectActiveComponentScope,
+  selectActiveProject,
+  selectActiveScope,
+  selectActiveVariantCombo,
+  selectCanUndo,
+  selectEntityRows,
+  selectMultiSelectedItems,
+  selectNodeDisplayLabel,
+  selectInspectorSections,
+  selectScopedNotes,
+} from '../app/selectors.ts';
 
 const COMMA_JOINED_STYLE_PROPS = new Set([
   'font-family',
@@ -161,23 +186,6 @@ function parseRawToPcExpr(raw: string): PcExpr {
   }
   return { kind: 'str', value: s };
 }
-import {
-  enterComponentWorkshop,
-  toVariantIdentifier,
-} from '../app/componentWorkshop.ts';
-import {
-  selectActiveBranch,
-  selectActiveComponentScope,
-  selectActiveProject,
-  selectActiveScope,
-  selectActiveVariantCombo,
-  selectCanUndo,
-  selectEntityRows,
-  selectMultiSelectedItems,
-  selectNodeDisplayLabel,
-  selectInspectorSections,
-  selectScopedNotes,
-} from '../app/selectors.ts';
 
 /**
  * Isolated right-rail canvas minimap subscriber.
@@ -188,19 +196,19 @@ import {
 function RightRailMinimap(props: { engineRegistry?: RenderEngineRegistry }) {
   const studio = useStudio();
   const project = useDotwork(selectActiveProject);
-  const transform = useDotwork((s) => s.canvas.transform);
-  const stageSize = useDotwork((s) => s.canvas.size);
-  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
-  const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
-  const leftPanelWidth = useDotwork((s) => s.workspace.leftPanelWidth);
-  const rightPanelWidth = useDotwork((s) => s.workspace.rightPanelWidth);
-  const stageRects = useDotwork((s) => s.stage.rects);
-  const canvasFrames = useDotwork((s) => s.canvas.frames);
-  const activeFrameId = useDotwork((s) => s.canvas.activeFrameId);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+  const transform = useCanvasView((v) => v.transform);
+  const stageSize = useCanvasView((v) => v.size);
+  const leftPanelOpen = useStudioShellView((v) => v.leftPanelOpen);
+  const rightPanelOpen = useStudioShellView((v) => v.rightPanelOpen);
+  const leftPanelWidth = useStudioShellView((v) => v.leftPanelWidth);
+  const rightPanelWidth = useStudioShellView((v) => v.rightPanelWidth);
+  const stageRects = useStageSlice((v) => v.rects);
+  const canvasFrames = useCanvasView((v) => v.frames);
+  const activeFrameId = useCanvasView((v) => v.activeFrameId);
+  const pcInterface = useStageSlice((v) => v.pcInterface);
+  const pcTree = useSessionSlice((v) => v.pcTree);
+  const selectedEntityId = useSelectionView((v) => v.entityId);
+  const selectedEntityIds = useSelectionView((v) => v.entityIds);
 
   const rootTargetId = project?.targetId ?? pcTree?.target ?? null;
   const rootPlugin =

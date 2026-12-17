@@ -1,5 +1,5 @@
 import { DoodleOverlay, NewProjectModal, ShortcutsModal } from '@dotwork/ui';
-import { useDotwork, useStudio } from '../app/hooks.ts';
+import { useDotwork, useModalsView, useStudio } from '../app/hooks.ts';
 import type { CommandRegistry } from '../commands/registry.ts';
 
 export function Modals(props: {
@@ -7,7 +7,7 @@ export function Modals(props: {
   isMacPlatform?: boolean;
 }) {
   const studio = useStudio();
-  const modals = useDotwork((s) => s.modals);
+  const modals = useModalsView();
   const fullState = useDotwork((s) => (s.modals.shortcuts ? s : null));
 
   return (

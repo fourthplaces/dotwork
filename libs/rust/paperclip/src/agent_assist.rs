@@ -202,12 +202,43 @@ fn advance_scope_depths(
     (brace_depth, call_paren_depth)
 }
 
+fn find_line_comment_start(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return i;
+        }
+        i += 1;
+    }
+    line.len()
+}
+
 fn normalize_multiline_call_arg_equals(line: &str, line_no: usize) -> Option<(String, NormalizedSlip)> {
     let trimmed = line.trim_start();
     if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
         return None;
     }
-    let code_end = line.find("//").unwrap_or(line.len());
+    let code_end = find_line_comment_start(line);
     let code = &line[..code_end];
     let (rewritten, changed) = rewrite_equals_in_arg_segment(code);
     if !changed {
@@ -229,40 +260,37 @@ fn normalize_multiline_call_arg_equals(line: &str, line_no: usize) -> Option<(St
 fn rewrite_equals_in_arg_segment(args: &str) -> (String, bool) {
     let mut new_args = String::with_capacity(args.len() + 4);
     let bytes = args.as_bytes();
-    let mut i = 0usize;
-    let mut quote: Option<u8> = None;
+    let mut quote: Option<char> = None;
     let mut escape = false;
     let mut depth = 0usize;
     let mut changed = false;
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    for (i, ch) in args.char_indices() {
         if let Some(q) = quote {
-            new_args.push(b as char);
+            new_args.push(ch);
             if escape {
                 escape = false;
-            } else if b == b'\\' {
+            } else if ch == '\\' {
                 escape = true;
-            } else if b == q {
+            } else if ch == q {
                 quote = None;
             }
-            i += 1;
             continue;
         }
-        match b {
-            b'"' | b'\'' => {
-                quote = Some(b);
-                new_args.push(b as char);
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                new_args.push(ch);
             }
-            b'(' | b'[' | b'{' => {
+            '(' | '[' | '{' => {
                 depth += 1;
-                new_args.push(b as char);
+                new_args.push(ch);
             }
-            b')' | b']' | b'}' => {
+            ')' | ']' | '}' => {
                 depth = depth.saturating_sub(1);
-                new_args.push(b as char);
+                new_args.push(ch);
             }
-            b'=' if depth == 0 => {
+            '=' if depth == 0 => {
                 let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
                 let next = bytes.get(i + 1).copied();
                 let is_op = matches!(prev, Some(b'=' | b'!' | b'<' | b'>'))
@@ -280,9 +308,8 @@ fn rewrite_equals_in_arg_segment(args: &str) -> (String, bool) {
                     new_args.push('=');
                 }
             }
-            _ => new_args.push(b as char),
+            _ => new_args.push(ch),
         }
-        i += 1;
     }
     (new_args, changed)
 }
@@ -409,26 +436,11 @@ fn normalize_unquoted_trigger_pseudo(line: &str, line_no: usize) -> Option<(Stri
 fn normalize_call_arg_equals(line: &str, line_no: usize) -> Option<(String, NormalizedSlip)> {
     let trimmed = line.trim_start();
     // Never rewrite declarations, doc comments, style properties, or imports.
-    if trimmed.is_empty()
-        || trimmed.starts_with("//")
-        || trimmed.starts_with("/*")
-        || trimmed.starts_with('*')
-        || trimmed.starts_with("prop ")
-        || trimmed.starts_with("public ")
-        || trimmed.starts_with("token ")
-        || trimmed.starts_with("variant ")
-        || trimmed.starts_with("type ")
-        || trimmed.starts_with("import ")
-        || trimmed.starts_with("style")
-        || trimmed.starts_with("transition ")
-        || trimmed.starts_with("blend ")
-        || trimmed.starts_with("trigger ")
-        || trimmed.starts_with("text ")
-    {
+    if is_non_call_declaration(trimmed) {
         return None;
     }
     // Only rewrite lines that look like `render <Tag>...(...)` or `<Tag>...(...)` or `script(...)`.
-    let code_end = line.find("//").unwrap_or(line.len());
+    let code_end = find_line_comment_start(line);
     let code = &line[..code_end];
     let paren_open = code.find('(')?;
     // Skip CSS/style function lines that contain `:` before `(` (like `padding: calc(...)`).
@@ -441,64 +453,7 @@ fn normalize_call_arg_equals(line: &str, line_no: usize) -> Option<(String, Norm
     }
 
     let args = &code[paren_open + 1..paren_close];
-    let mut new_args = String::with_capacity(args.len() + 4);
-    let bytes = args.as_bytes();
-    let mut i = 0usize;
-    let mut quote: Option<u8> = None;
-    let mut escape = false;
-    let mut depth = 0usize;
-    let mut changed = false;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            new_args.push(b as char);
-            if escape {
-                escape = false;
-            } else if b == b'\\' {
-                escape = true;
-            } else if b == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'"' | b'\'' => {
-                quote = Some(b);
-                new_args.push(b as char);
-            }
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                new_args.push(b as char);
-            }
-            b')' | b']' | b'}' => {
-                depth = depth.saturating_sub(1);
-                new_args.push(b as char);
-            }
-            b'=' if depth == 0 => {
-                let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
-                let next = bytes.get(i + 1).copied();
-                let is_op = matches!(prev, Some(b'=' | b'!' | b'<' | b'>'))
-                    || matches!(next, Some(b'=' | b'>'));
-                if !is_op && precedes_ident(&args[..i]) {
-                    // Trim trailing spaces before `=` so `foo = "bar"` becomes `foo: "bar"`.
-                    while new_args.ends_with(' ') {
-                        new_args.pop();
-                    }
-                    new_args.push(':');
-                    if next != Some(b' ') {
-                        new_args.push(' ');
-                    }
-                    changed = true;
-                } else {
-                    new_args.push('=');
-                }
-            }
-            _ => new_args.push(b as char),
-        }
-        i += 1;
-    }
+    let (new_args, changed) = rewrite_equals_in_arg_segment(args);
 
     if !changed {
         return None;
@@ -855,5 +810,28 @@ public component IconButton {
         assert!(norm.text.contains("minHeight: 44px"), "style kebab should normalize:\n{}", norm.text);
         assert!(norm.text.contains("stroke-width: \"2\""), "SVG attr outside style block must NOT be corrupted:\n{}", norm.text);
         assert!(norm.text.contains("stroke-linecap: \"round\""), "SVG attr outside style block must NOT be corrupted:\n{}", norm.text);
+    }
+
+    #[test]
+    fn normalizer_preserves_utf8_and_urls_when_rewriting_call_arg_equals() {
+        let src = "\
+target html
+public component PromoLink {
+  render a link(href=\"https://example.com/café?x=1\", title=\"Café ✨ — 日本語\") {
+    text \"Go\"
+  }
+}
+";
+        let norm = normalize_llm_pc_draft(src);
+        assert!(
+            norm.text.contains("href: \"https://example.com/café?x=1\""),
+            "URL with // and UTF-8 must not be truncated or mojibaked:\n{}",
+            norm.text
+        );
+        assert!(
+            norm.text.contains("title: \"Café ✨ — 日本語\""),
+            "Non-ASCII UTF-8 strings must survive verbatim:\n{}",
+            norm.text
+        );
     }
 }

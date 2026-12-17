@@ -9,6 +9,7 @@ Concise orientation for AI coding agents and human contributors working in this 
 | Fast inner-loop verification | `RUSTC_WRAPPER='' pnpm check:fast` |
 | Full repo gate (walls, `.pc`, Rust, TS, Tauri, Swift) | `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` |
 | Architecture walls & wall self-tests | `node scripts/check-walls.mjs && pnpm test:walls` |
+| Build / verify `.machine` contexts (Tinkertank) | `pnpm machine:build` / `pnpm machine:check` |
 | Regenerate `.pc.tsx` / `.pc.css` from `.pc` | `RUSTC_WRAPPER='' pnpm pc:build` |
 | Regenerate `docs/ENGINE_SPEC.md` | `node scripts/generate-engine-spec.mjs` |
 | Build WASM player (`pkg-player`) | `RUSTC_WRAPPER='' bash scripts/build-rust-wasm.sh` |
@@ -19,6 +20,7 @@ Concise orientation for AI coding agents and human contributors working in this 
 > **macOS Environment Notes:**
 > - Always prefix Cargo commands with `RUSTC_WRAPPER=''` so stale global sccache wrappers do not interfere.
 > - Always prefix `swift test` / `swift build` with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+> - Studio/Desktop `.machine` contexts compile via the sibling `../tinkertank` repo pinned in `.tinkertank-rev` (override with `TINKERTANK_DIR` / `MACHINE_BIN_DIR`).
 
 ---
 

@@ -3,6 +3,7 @@
 @import './studio-ui.dotproj/pc/tokens.pc.css';
 @import './styles/primitives.css';
 @import './styles/stage.css';
+@import './styles/live-bar-overlays.css';
 @import './styles/panels-chat.css';
 @import './styles/library-modals.css';
 @import './styles/inspector.css';

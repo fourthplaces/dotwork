@@ -289,6 +289,11 @@ pub fn register_daemon_lockfiles(
     if std::fs::create_dir_all(&dir).is_err() {
         return DaemonLockGuard { paths: Vec::new() };
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
     let pid = std::process::id();
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -304,6 +309,7 @@ pub fn register_daemon_lockfiles(
         let canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         let repo_root = find_enclosing_git_root(&canon).unwrap_or_else(|| canon.clone());
         let file = dir.join(format!("{kind}-{pid}-{idx}.json"));
+        let tmp_file = dir.join(format!(".{kind}-{pid}-{idx}-{now_ms}.tmp"));
         let payload = serde_json::json!({
             "pid": pid,
             "kind": kind,
@@ -316,10 +322,34 @@ pub fn register_daemon_lockfiles(
             "startedAtMs": now_ms,
         });
         if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
-            if std::fs::write(&file, bytes).is_ok() {
+            if write_private_atomic(&tmp_file, &file, &bytes).is_ok() {
                 paths.push(file);
             }
         }
     }
     DaemonLockGuard { paths }
+}
+
+fn write_private_atomic(
+    tmp: &std::path::Path,
+    dest: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    if let Err(e) = std::fs::rename(tmp, dest) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(e);
+    }
+    Ok(())
 }

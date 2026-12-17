@@ -28,7 +28,15 @@ import type {
   PcRefactorResult,
   StudioRecentEdit,
 } from '../session/types.ts';
-import { useDotwork, useStudio } from '../app/hooks.ts';
+import {
+  useCanvasView,
+  useDotwork,
+  useSelectionView,
+  useSessionSlice,
+  useStageSlice,
+  useStudio,
+  useStudioShellView,
+} from '../app/hooks.ts';
 import type { DotworkState } from '../app/state.ts';
 import { LeftPanel } from './LeftPanel.tsx';
 import { QuickFindHost } from './QuickFindHost.tsx';
@@ -39,8 +47,8 @@ import { Modals } from './Modals.tsx';
 
 function HomeLibraryHost() {
   const studio = useStudio();
-  const projects = useDotwork((s) => s.workspace.projects);
-  const thumbnails = useDotwork((s) => s.workspace.thumbnails);
+  const projects = useStudioShellView((v) => v.projects);
+  const thumbnails = useStudioShellView((v) => v.thumbnails);
   return (
     <HomeLibrary
       projects={projects.map((p) => {
@@ -73,10 +81,10 @@ function HistoryTopBannerHost(props: {
   activePcPagePath?: string | null;
 }) {
   const studio = useStudio();
-  const placingComment = useDotwork((s) => s.canvas.placingComment);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
+  const placingComment = useCanvasView((v) => v.placingComment);
+  const selectedEntityId = useSelectionView((v) => v.entityId);
+  const pcTree = useSessionSlice((v) => v.pcTree);
+  const activeSceneIndex = useStageSlice((v) => v.sceneIndex);
 
   const selectedElementTarget = useMemo(
     () =>

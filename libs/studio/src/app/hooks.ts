@@ -7,10 +7,21 @@ import { createMachineReactHooks } from '../machines/react.ts';
 import type { StudioRuntime } from '../studio/studioRuntime.ts';
 import type { DotworkState } from './state.ts';
 import {
-  getStageTelemetrySnapshot,
-  subscribeStageTelemetry,
+  defaultStageTelemetryBus,
   type StageTelemetrySnapshot,
 } from './telemetryBus.ts';
+
+type StudioShellView = ReturnType<StudioRuntime['contexts']['studioShell']['views']['ui']>;
+type StudioModalsView = ReturnType<StudioRuntime['contexts']['studioShell']['views']['modalsUi']>;
+type StudioSourcesView = ReturnType<StudioRuntime['contexts']['studioShell']['views']['sourcesUi']>;
+type StudioStoreView = ReturnType<StudioRuntime['contexts']['studioShell']['views']['storeUi']>;
+type CanvasUiView = ReturnType<StudioRuntime['contexts']['canvas']['views']['ui']>;
+type SelectionUiView = ReturnType<StudioRuntime['contexts']['selection']['views']['ui']>;
+type StageSliceView = ReturnType<StudioRuntime['contexts']['stage']['views']['slice']>;
+type SessionSliceView = ReturnType<StudioRuntime['contexts']['session']['views']['slice']>;
+type DesignerUiView = ReturnType<StudioRuntime['contexts']['designer']['views']['ui']>;
+type NotesSliceView = ReturnType<StudioRuntime['contexts']['notes']['views']['slice']>;
+type PipelineUiView = ReturnType<StudioRuntime['contexts']['pipeline']['views']['ui']>;
 
 export const studioMachineHooks = createMachineReactHooks(useSyncExternalStore, { useRef });
 export const { useMachineView, useMachineSnapshot, useMachineInspector } = studioMachineHooks;
@@ -99,9 +110,132 @@ export function useDotwork<T>(
 }
 
 export function useStageTelemetry(): StageTelemetrySnapshot {
-  return useSyncExternalStore(
-    subscribeStageTelemetry,
-    getStageTelemetrySnapshot,
-    getStageTelemetrySnapshot,
-  );
+  const studio = useContext(StudioRuntimeContext);
+  const bus = studio?.telemetry ?? defaultStageTelemetryBus;
+  return useSyncExternalStore(bus.subscribe, bus.getSnapshot, bus.getSnapshot);
+}
+
+// ── Per-context Tinkertank `useMachineView` selector hooks ─────────────────────────────
+// Subscribe ONLY to the specific `.machine` context view that owns the slice, avoiding
+// full `MachineGroup` fan-out on unrelated high-frequency commits (e.g. 120fps canvas pan).
+
+export function useStudioShellView(): StudioShellView;
+export function useStudioShellView<T>(select: (view: StudioShellView) => T): T;
+export function useStudioShellView<T = StudioShellView>(
+  select?: (view: StudioShellView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.studioShell, 'ui', select)
+    : (useMachineView(studio.contexts.studioShell, 'ui') as unknown as T);
+}
+
+export function useModalsView(): StudioModalsView;
+export function useModalsView<T>(select: (view: StudioModalsView) => T): T;
+export function useModalsView<T = StudioModalsView>(
+  select?: (view: StudioModalsView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.studioShell, 'modalsUi', select)
+    : (useMachineView(studio.contexts.studioShell, 'modalsUi') as unknown as T);
+}
+
+export function useSourcesView(): StudioSourcesView;
+export function useSourcesView<T>(select: (view: StudioSourcesView) => T): T;
+export function useSourcesView<T = StudioSourcesView>(
+  select?: (view: StudioSourcesView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.studioShell, 'sourcesUi', select)
+    : (useMachineView(studio.contexts.studioShell, 'sourcesUi') as unknown as T);
+}
+
+export function useStoreView(): StudioStoreView;
+export function useStoreView<T>(select: (view: StudioStoreView) => T): T;
+export function useStoreView<T = StudioStoreView>(
+  select?: (view: StudioStoreView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.studioShell, 'storeUi', select)
+    : (useMachineView(studio.contexts.studioShell, 'storeUi') as unknown as T);
+}
+
+export function useCanvasView(): CanvasUiView;
+export function useCanvasView<T>(select: (view: CanvasUiView) => T): T;
+export function useCanvasView<T = CanvasUiView>(
+  select?: (view: CanvasUiView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.canvas, 'ui', select)
+    : (useMachineView(studio.contexts.canvas, 'ui') as unknown as T);
+}
+
+export function useSelectionView(): SelectionUiView;
+export function useSelectionView<T>(select: (view: SelectionUiView) => T): T;
+export function useSelectionView<T = SelectionUiView>(
+  select?: (view: SelectionUiView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.selection, 'ui', select)
+    : (useMachineView(studio.contexts.selection, 'ui') as unknown as T);
+}
+
+export function useStageSlice(): StageSliceView;
+export function useStageSlice<T>(select: (view: StageSliceView) => T): T;
+export function useStageSlice<T = StageSliceView>(
+  select?: (view: StageSliceView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.stage, 'slice', select)
+    : (useMachineView(studio.contexts.stage, 'slice') as unknown as T);
+}
+
+export function useSessionSlice(): SessionSliceView;
+export function useSessionSlice<T>(select: (view: SessionSliceView) => T): T;
+export function useSessionSlice<T = SessionSliceView>(
+  select?: (view: SessionSliceView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.session, 'slice', select)
+    : (useMachineView(studio.contexts.session, 'slice') as unknown as T);
+}
+
+export function useDesignerView(): DesignerUiView;
+export function useDesignerView<T>(select: (view: DesignerUiView) => T): T;
+export function useDesignerView<T = DesignerUiView>(
+  select?: (view: DesignerUiView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.designer, 'ui', select)
+    : (useMachineView(studio.contexts.designer, 'ui') as unknown as T);
+}
+
+export function useNotesSlice(): NotesSliceView;
+export function useNotesSlice<T>(select: (view: NotesSliceView) => T): T;
+export function useNotesSlice<T = NotesSliceView>(
+  select?: (view: NotesSliceView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.notes, 'slice', select)
+    : (useMachineView(studio.contexts.notes, 'slice') as unknown as T);
+}
+
+export function usePipelineView(): PipelineUiView;
+export function usePipelineView<T>(select: (view: PipelineUiView) => T): T;
+export function usePipelineView<T = PipelineUiView>(
+  select?: (view: PipelineUiView) => T,
+): T {
+  const studio = useStudio();
+  return select
+    ? useMachineView(studio.contexts.pipeline, 'ui', select)
+    : (useMachineView(studio.contexts.pipeline, 'ui') as unknown as T);
 }

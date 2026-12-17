@@ -6,7 +6,7 @@ Multi-target visual design & GPU engine platform: pure target-agnostic Paperclip
 
 | Path | Description |
 | --- | --- |
-| `libs/rust/` | 13-crate Rust workspace: pure zero-I/O `dotwork-runtime`, CPU-only `dotwork-compiler` (Naga WGSL → MSL/GLSL/SPIR-V/WGSL + `portable-gpu` validator + in-process `oxc` TS bundler), pure `paperclip`, `paperclip-html`, `paperclip-native` (SwiftUI/Compose), pure `paperclip-lsp`, `dotwork-paperclip`, leaf `dotwork-headless-render`, `dotwork-cli` (`dotwork` + `pc-lsp`), single-port HTTP/WS/MCP `dotwork-server`, and thin `dotwork-wasm` / `dotwork-player-ffi` / `dotwork-compiler-ffi`. |
+| `libs/rust/` | 20-crate Rust workspace: pure zero-I/O `dotwork-runtime`, `dotwork-brushwork`, `dotwork-designer-core`, CPU-only `dotwork-compiler` (Naga WGSL → MSL/GLSL/SPIR-V/WGSL + `portable-gpu` validator + in-process `oxc` TS bundler), pure `paperclip`, `paperclip-html`, `paperclip-native` (SwiftUI/Compose), pure `paperclip-lsp`, `dotwork-paperclip`, `dotwork-env`, `dotwork-mcp-schema`, leaf `dotwork-headless-render`, `dotwork-cli` (`dotwork` + `pc-lsp`), single-port HTTP/WS/MCP `dotwork-server`, and isolated WASM / C-ABI FFI crates. |
 | `libs/swift/` | Swift 6 Package with pure-Metal + JSC `DotworkPlayer` (zero `WebKit`), optional `DotworkBrushworkWeb`, macOS `DotworkCompiler`, lightweight `dotwork-metal-preview` CLI helper, and `Examples/DotworkIOSDemo/`. |
 | `libs/player/` | Standalone consumer Web Player (`@dotwork/player`): `<dotwork-canvas>` Web Component, React `<DotworkCanvas />`, shared `@dotwork/render-host/gpu`, and `< 1 MB` `pkg-player` WASM. |
 | `libs/render-host/` | Shared WebGPU/WebGL2 + `portable-gpu` runtime (`@dotwork/render-host/gpu`), lean `pkg-player` WASM (`< 1 MB` raw / `< 400 KB` gzip), and `dotwork/skin` Studio host. |
@@ -19,10 +19,12 @@ Multi-target visual design & GPU engine platform: pure target-agnostic Paperclip
 | `libs/spices/` | Single-source WGSL shader libraries (`wgsl/`, compiled via Naga) + deterministic Mulberry32 `js/rng.js`. |
 | `designers/dotwork-web/app` | Thin web Studio shell mounting `<DotworkStudio />` against `dotwork-server`. |
 | `designers/dotwork-desktop` | Thin Tauri desktop shell + unified `/studio/` embed entry. |
-| `scripts/check-walls.mjs` | Mechanical architecture boundary enforcer (Walls 1–21 + self-test suite). |
+| `scripts/check-walls.mjs` | Mechanical architecture boundary enforcer (Walls 1–24 + self-test suite). |
 | `docs/` | Auto-generated [`ENGINE_SPEC.md`](docs/ENGINE_SPEC.md), architecture & player API specs, and [`AGENTS.md`](AGENTS.md). |
 
 ## Quick Start
+
+> **Prerequisite — Tinkertank `.machine` Compiler:** Studio and Desktop state contexts (`libs/studio/machines/`, `designers/dotwork-desktop/machines/`) are compiled by the sibling [`tinkertank`](https://github.com/fourthplaces/tinkertank) repo pinned in [`.tinkertank-rev`](.tinkertank-rev). Clone `fourthplaces/tinkertank` next to this repo (`../tinkertank`) or set `TINKERTANK_DIR` / `MACHINE_BIN_DIR`; `pnpm machine:ensure` builds and syncs the generated `.gen.ts` / `runtime.ts` files automatically.
 
 ```bash
 pnpm install

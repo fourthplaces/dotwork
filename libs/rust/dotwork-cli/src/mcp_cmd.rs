@@ -1290,7 +1290,11 @@ fn execute_coding_tool_offline(
                     .unwrap_or_else(|_| format!("target {target}\n"));
                 let mut doc = paperclip::parse_document(&existing, file)
                     .map_err(|e| format!("failed to parse {file}: {e}"))?;
-                let _ = paperclip::apply_mutation(&mut doc, &compiled.op);
+                if !paperclip::apply_mutation(&mut doc, &compiled.op) {
+                    return Err(format!(
+                        "failed to apply slice `{slice_name}` to {file}"
+                    ));
+                }
                 if let Some(parent) = full_path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
@@ -2342,7 +2346,16 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
             .as_deref()
             .and_then(dotwork_mcp_schema::ToolProfile::parse)
             .unwrap_or(dotwork_mcp_schema::ToolProfile::Coding);
-        print!("{}", dotwork_mcp_schema::render_schema_lockfile(profile));
+        if profile == dotwork_mcp_schema::ToolProfile::Studio {
+            let mut tools = dotwork_mcp_schema::coding_tools_list();
+            tools.extend(local_tools_list());
+            print!(
+                "{}",
+                dotwork_mcp_schema::render_schema_lockfile_for_tools(profile, &tools)
+            );
+        } else {
+            print!("{}", dotwork_mcp_schema::render_schema_lockfile(profile));
+        }
         return 0;
     }
 

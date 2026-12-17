@@ -356,7 +356,7 @@ function activate(context) {
     client.start();
     activeClient = client;
 
-    const grpcEndpoint = (cfg.get('grpcEndpoint', '') || '').trim();
+    const studioEndpoint = (cfg.get('studioEndpoint', '') || '').trim();
     const sessionId = (cfg.get('sessionId', '') || '').trim();
     await client.request('initialize', {
       processId: process.pid,
@@ -366,7 +366,7 @@ function activate(context) {
         name: path.basename(f),
       })),
       initializationOptions: {
-        ...(grpcEndpoint ? { grpcEndpoint } : {}),
+        ...(studioEndpoint ? { studioEndpoint } : {}),
         ...(sessionId ? { sessionId } : {}),
       },
       capabilities: {},
@@ -595,13 +595,13 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration((ev) => {
       if (!activeClient) return;
       if (
-        ev.affectsConfiguration('paperclip.grpcEndpoint') ||
+        ev.affectsConfiguration('paperclip.studioEndpoint') ||
         ev.affectsConfiguration('paperclip.sessionId')
       ) {
         const cfg = vscode.workspace.getConfiguration('paperclip');
         void activeClient
           .request('paperclip/connectStudio', {
-            grpcEndpoint: (cfg.get('grpcEndpoint', '') || '').trim(),
+            studioEndpoint: (cfg.get('studioEndpoint', '') || '').trim(),
             sessionId: (cfg.get('sessionId', '') || '').trim(),
           })
           .then((res) => {

@@ -99,6 +99,7 @@ struct AncestorCtx {
     inline_text_ancestor: Option<(String, Span)>,
     parent_tag: Option<String>,
     in_artboard_frame: bool,
+    parent_radius_padding: Option<(f64, f64)>,
 }
 
 fn collect_primitive_components(ctx: &LintContext<'_>) -> Vec<String> {
@@ -274,6 +275,16 @@ fn lint_element_tree(
     } else {
         None
     };
+    let own_radius = base_view
+        .get("border-radius")
+        .and_then(|(o, _, e, _, _)| extract_px(&ctx.graph.resolve_expr(o, e)));
+    let own_padding = base_view
+        .get("padding")
+        .and_then(|(o, _, e, _, _)| extract_px(&ctx.graph.resolve_expr(o, e)));
+    next_anc.parent_radius_padding = match (own_radius, own_padding) {
+        (Some(r), Some(p)) if r >= 4.0 && p > 0.0 => Some((r, p)),
+        _ => None,
+    };
 
     if base_view.is_positioned(ctx.graph) {
         next_anc.has_positioned_ancestor = true;
@@ -314,7 +325,33 @@ fn lint_element_tree(
                 primitive_components,
                 out,
             ),
-            ChildNode::Text { styles, .. } => {
+            ChildNode::Text {
+                value,
+                styles,
+                span,
+                ..
+            } => {
+                if let Expr::Str(s) = ctx.graph.resolve_expr(file, value) {
+                    if let Some(emoji) = first_emoji_icon_char(&s) {
+                        out.push(RawLintFinding {
+                            rule_id: "taste-no-emoji-icons",
+                            category: RuleCategory::Html,
+                            file: file.to_string(),
+                            line: span.line,
+                            col: span.col,
+                            message: format!(
+                                "Raw emoji character `{emoji}` used in UI text; prefer a crisp vector icon."
+                            ),
+                            hint: Some(
+                                "Replace raw emoji glyphs with an SVG/icon component from your icon kit."
+                                    .to_string(),
+                            ),
+                            related: Vec::new(),
+                            fix: None,
+                            fix_context: None,
+                        });
+                    }
+                }
                 for st in styles {
                     lint_style_block_css(ctx, file, st, Some("span"), out);
                 }
@@ -834,6 +871,90 @@ fn lint_html_element_rules(
             fix_context: None,
         });
     }
+
+    // 17. `optical-concentric-radius`: nested element matches or exceeds its padded parent's radius.
+    if let Some((outer_r, pad)) = ancestors.parent_radius_padding {
+        if outer_r > pad {
+            if let Some((o, _, e, sp, _)) = base_view.get("border-radius") {
+                if let Some(inner_r) = extract_px(&ctx.graph.resolve_expr(o, e)) {
+                    if inner_r >= outer_r && inner_r < 900.0 {
+                        let expected = (outer_r - pad).max(0.0);
+                        out.push(RawLintFinding {
+                            rule_id: "optical-concentric-radius",
+                            category: RuleCategory::Css,
+                            file: file.to_string(),
+                            line: sp.line,
+                            col: sp.col,
+                            message: format!(
+                                "Nested `borderRadius: {inner_r}px` inside padded container (`borderRadius: {outer_r}px`, `padding: {pad}px`) is not optically concentric."
+                            ),
+                            hint: Some(format!(
+                                "Set inner `borderRadius` near `{expected}px` (`outerRadius - padding`)."
+                            )),
+                            related: Vec::new(),
+                            fix: None,
+                            fix_context: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 18. `a11y-reduced-motion`: CSS `animation` without a `reduced_motion` / `prefers-reduced-motion` guard.
+    let anim_entry = base_view
+        .get("animation")
+        .or_else(|| base_view.get("animation-name"));
+    if let Some((o, _, e, sp, _)) = anim_entry {
+        let anim_val = format_expr(&ctx.graph.resolve_expr(o, e))
+            .trim()
+            .trim_matches('"')
+            .to_ascii_lowercase();
+        if !anim_val.is_empty() && anim_val != "none" {
+            let has_reduced_motion_guard =
+                element_has_pseudo_or_variant(comp, el, "", "reduced_motion")
+                    || element_has_pseudo_or_variant(comp, el, "", "reduced-motion")
+                    || ctx.graph.documents.get(file).is_some_and(|doc| {
+                        doc.triggers.iter().any(|t| {
+                            let lt = t.name.to_ascii_lowercase();
+                            let body = format!("{:?}", t.combos).to_ascii_lowercase();
+                            lt.contains("reduced_motion")
+                                || lt.contains("reduced-motion")
+                                || body.contains("prefers-reduced-motion")
+                        })
+                    });
+            if !has_reduced_motion_guard {
+                out.push(RawLintFinding {
+                    rule_id: "a11y-reduced-motion",
+                    category: RuleCategory::State,
+                    file: file.to_string(),
+                    line: sp.line,
+                    col: sp.col,
+                    message: format!(
+                        "`<{tag}>` declares CSS `animation` without a `prefers-reduced-motion` / `reduced_motion` override."
+                    ),
+                    hint: Some(
+                        "Add a `prefers-reduced-motion` trigger or variant that sets `animation: none`."
+                            .to_string(),
+                    ),
+                    related: Vec::new(),
+                    fix: None,
+                    fix_context: None,
+                });
+            }
+        }
+    }
+}
+
+fn first_emoji_icon_char(text: &str) -> Option<char> {
+    text.chars().find(|&c| {
+        matches!(
+            c as u32,
+            0x1F300..=0x1FAFF
+                | 0x2600..=0x26FF
+                | 0x2702..=0x27B0
+        ) && !matches!(c, '✓' | '✔' | '✕' | '✖' | '✗' | '✘' | '✦' | '✧' | '★' | '☆')
+    })
 }
 
 // ── Self & Parent↔Child Layout Context Checks ─────────────────────────────────
@@ -2142,6 +2263,7 @@ const CORE_CSS_PROPS: &[&str] = &[
     "color",
     "background",
     "border",
+    "corner-shape",
     "outline",
     "font",
     "opacity",

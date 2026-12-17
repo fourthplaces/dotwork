@@ -56,7 +56,7 @@ import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts'
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
 import { filterDoodleStrokesForDoc, type PcMutationOp, type StudioRecentEdit } from '../session/types.ts';
-import { useDotwork, useStageTelemetry, useStudio } from '../app/hooks.ts';
+import { useCanvasView, useDotwork, useStageTelemetry, useStudio } from '../app/hooks.ts';
 import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import {
   sameNodeRef,
@@ -166,7 +166,7 @@ function StageCameraViewport(props: {
   renderBoard?: (transform: Transform) => ReactNode;
   renderTools?: (transform: Transform) => ReactNode;
 }) {
-  const transform = useDotwork((s) => s.canvas.transform);
+  const transform = useCanvasView((v) => v.transform);
   props.transformRef.current = transform;
   const effectiveTransform = props.previewMode ? IDENTITY_TRANSFORM : transform;
   return (
@@ -196,7 +196,7 @@ function StageCameraViewport(props: {
  */
 function StageZoomControls() {
   const studio = useStudio();
-  const zoomPercent = useDotwork((s) => Math.round((s.canvas.transform.z || 1) * 100));
+  const zoomPercent = useCanvasView((v) => Math.round((v.transform.z || 1) * 100));
   return (
     <StageZoomGroup
       zoomPercent={zoomPercent}

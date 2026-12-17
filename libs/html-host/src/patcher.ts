@@ -43,6 +43,7 @@ const DANGEROUS_HTML_TAGS = new Set([
   'meta',
   'link',
   'style',
+  'template',
   'foreignobject',
 ]);
 

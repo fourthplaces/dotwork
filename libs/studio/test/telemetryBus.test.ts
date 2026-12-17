@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createStageTelemetryBus,
   getStageTelemetrySnapshot,
   publishStageTelemetry,
   resetStageTelemetry,
@@ -35,6 +36,33 @@ describe('stage telemetryBus (60fps out-of-band stats)', () => {
     } finally {
       unsub();
       resetStageTelemetry();
+    }
+  });
+
+  it('isolates independent telemetry bus instances across multi-tab Studio sessions', () => {
+    const tabA = createStageTelemetryBus();
+    const tabB = createStageTelemetryBus();
+    let notificationsA = 0;
+    let notificationsB = 0;
+    const unsubA = tabA.subscribe(() => {
+      notificationsA += 1;
+    });
+    const unsubB = tabB.subscribe(() => {
+      notificationsB += 1;
+    });
+    try {
+      tabA.publish({ fps: 60, dotCount: 500 });
+      tabB.publish({ fps: 120, dotCount: 9000 });
+      assert.deepEqual(tabA.getSnapshot(), { fps: 60, dotCount: 500 });
+      assert.deepEqual(tabB.getSnapshot(), { fps: 120, dotCount: 9000 });
+      assert.equal(notificationsA, 1);
+      assert.equal(notificationsB, 1);
+      tabA.reset();
+      assert.deepEqual(tabA.getSnapshot(), { fps: 0, dotCount: 0 });
+      assert.deepEqual(tabB.getSnapshot(), { fps: 120, dotCount: 9000 });
+    } finally {
+      unsubA();
+      unsubB();
     }
   });
 });

@@ -1,8 +1,8 @@
 {
-  "estimatedTokens": 2134,
+  "estimatedTokens": 2130,
   "profile": "coding",
   "schemaVersion": 1,
-  "surfaceDigest": "3c6dc4a5ed1b76f4d93e6c485e1abd5f132be441fbba163f84bdba07e8d9ba2d",
+  "surfaceDigest": "8dbf2f47c86e66f2184b42d2fc1ee0fa3d007f207e71915269188c7309e8f14c",
   "toolCount": 13,
   "tools": [
     {
@@ -510,10 +510,10 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": true,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "One-way import of raw HTML+Tailwind, CSS, or a live URL into canonical tokenized `.pc` with role-safe color snapping and auto-DRY mixins.",
+      "description": "One-way import of raw HTML+Tailwind or CSS into canonical tokenized `.pc` with role-safe color snapping and auto-DRY mixins.",
       "inputSchema": {
         "properties": {
           "component": {
@@ -530,11 +530,11 @@
           },
           "tokensFile": {
             "type": "string"
-          },
-          "url": {
-            "type": "string"
           }
         },
+        "required": [
+          "html"
+        ],
         "type": "object"
       },
       "name": "dotwork_import_html"
@@ -620,5 +620,5 @@
       "name": "dotwork_reply"
     }
   ],
-  "wireBytes": 8534
+  "wireBytes": 8518
 }

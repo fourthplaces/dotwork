@@ -8,10 +8,12 @@
 // - Dedicated 60fps stage telemetry bus (`telemetryBus`)
 
 export {
+  createStageTelemetryBus,
   publishStageTelemetry,
   resetStageTelemetry,
   getStageTelemetrySnapshot,
   subscribeStageTelemetry,
+  type StageTelemetryBus,
   type StageTelemetrySnapshot,
 } from './app/telemetryBus.ts';
 export { useStageTelemetry } from './app/hooks.ts';

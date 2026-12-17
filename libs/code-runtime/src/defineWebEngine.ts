@@ -671,14 +671,29 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
     mutate: (ops: PcMutationOp[], label?: string) => void;
   };
   const hostAccessors: HostAccessor[] = [];
-  const getActiveHostAccessor = (): HostAccessor | null =>
-    hostAccessors.length > 0 ? hostAccessors[hostAccessors.length - 1]! : null;
+  const resolveHostAccessor = (
+    ctx?: Parameters<EngineSelectionManipulator['describeSelection']>[0],
+  ): HostAccessor | null => {
+    if (hostAccessors.length === 0) return null;
+    if (ctx && hostAccessors.length > 1) {
+      for (let i = hostAccessors.length - 1; i >= 0; i -= 1) {
+        const acc = hostAccessors[i]!;
+        if (resolveNodeForManipulator(acc.getScene(), ctx)) {
+          return acc;
+        }
+        if (ctx.entityId && acc.getLayers().some((l) => l.id === ctx.entityId)) {
+          return acc;
+        }
+      }
+    }
+    return hostAccessors[hostAccessors.length - 1]!;
+  };
 
   const selectionManipulator: EngineSelectionManipulator | undefined =
     spec.planNodeTransform || spec.onLayerTransform
       ? {
           describeSelection(ctx) {
-            const activeHostAccessor = getActiveHostAccessor();
+            const activeHostAccessor = resolveHostAccessor(ctx);
             if (!activeHostAccessor) {
               return { canMove: false, canResizeBox: false, canScale: false, canRotate: false };
             }
@@ -717,7 +732,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             return { canMove: false, canResizeBox: false, canScale: false, canRotate: false };
           },
           planTransform(gesture, ctx) {
-            const activeHostAccessor = getActiveHostAccessor();
+            const activeHostAccessor = resolveHostAccessor(ctx);
             if (!activeHostAccessor) return null;
             const scene = activeHostAccessor.getScene();
             const state = activeHostAccessor.getState();

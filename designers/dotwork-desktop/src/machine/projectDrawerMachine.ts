@@ -15,7 +15,7 @@ import {
 } from '../machines/contexts/projectDrawer.io.ts';
 import { projectDrawerPure } from '../machines/contexts/projectDrawer.pure.ts';
 import { buildRegistryForSession } from './registry';
-import type { ConversationMessage, OpenedTabInfo, PcEntrypoint } from '../ProjectMediaPanels.tsx';
+import type { ConversationMessage, OpenedTabInfo, PcEntrypoint } from './mediaTypes.ts';
 import {
   selectActivePcTarget,
   type ProjectDrawerSection,

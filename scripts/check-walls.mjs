@@ -14,11 +14,30 @@ if (process.argv[2] === '--root') {
   root = resolve(join(import.meta.dirname, '..'));
 }
 
+const REGEX_PREV_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'await', 'yield', 'new', 'else',
+]);
+
+function canStartRegexLiteral(out) {
+  let j = out.length - 1;
+  while (j >= 0 && (out[j] === ' ' || out[j] === '\t' || out[j] === '\r')) j -= 1;
+  if (j < 0) return true;
+  const prev = out[j];
+  if ('=(,:;[{!?&|^~+-*%<>\n'.includes(prev)) return true;
+  if (/[A-Za-z0-9_$]/.test(prev)) {
+    let k = j;
+    while (k >= 0 && /[A-Za-z0-9_$]/.test(out[k])) k -= 1;
+    const word = out.slice(k + 1, j + 1);
+    return REGEX_PREV_KEYWORDS.has(word);
+  }
+  return false;
+}
+
 /**
  * Strip `//` and `/* ... *\/` comments while preserving string literals (`"..."`, `'...'`, `` `...` ``)
- * so URLs like `"https://..."` inside strings never blind wall checks on the remainder of the line.
+ * and JS/TS regex literals (`/pattern/flags`) so quotes or `//` inside strings/regexes never blind wall checks.
  */
-function stripCommentsPreservingStrings(text) {
+function stripCommentsPreservingStrings(text, isJsLike = true) {
   let out = '';
   let i = 0;
   const n = text.length;
@@ -49,6 +68,31 @@ function stripCommentsPreservingStrings(text) {
       }
       if (i < n) i += 2;
       continue;
+    }
+    if (isJsLike && ch === '/' && next !== '/' && next !== '*' && canStartRegexLiteral(out)) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < n && text[j] !== '\n') {
+        if (text[j] === '\\' && j + 1 < n) {
+          j += 2;
+          continue;
+        }
+        if (text[j] === '[') inClass = true;
+        else if (text[j] === ']') inClass = false;
+        else if (text[j] === '/' && !inClass) {
+          closed = true;
+          j += 1;
+          while (j < n && /[a-z]/i.test(text[j])) j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (closed) {
+        out += text.slice(i, j);
+        i = j;
+        continue;
+      }
     }
     if (ch === '"' || ch === "'" || ch === '`') {
       quote = ch;
@@ -119,10 +163,11 @@ function importTarget(path, spec) {
 function parseFile(path) {
   const rel = relative(root, path);
   const text = readFileSync(path, 'utf8');
-  const code = stripCommentsPreservingStrings(text);
+  const isJsLike = /\.(ts|tsx|js|mjs|cjs)$/.test(path);
+  const code = stripCommentsPreservingStrings(text, isJsLike);
   const imports = [];
   const re = /^\s*(import|export)\s+(type\s+)?[^'"]*?from\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/gm;
-  for (const m of text.matchAll(re)) {
+  for (const m of code.matchAll(re)) {
     const spec = m[3] ?? m[4] ?? m[5];
     const typeOnly = Boolean(m[2]);
     const target = importTarget(path, spec);
@@ -1077,6 +1122,9 @@ for (const dir of ['libs', 'designers']) {
     if (/\bin\s+command\b/.test(code)) {
       fail(2, { rel }, '`.machine` uses forbidden `in command` pass-through escape hatch (declare typed input facts instead)');
     }
+    for (const imp of code.matchAll(/\bfrom\s+["']([^"']+\.tsx)["']/g)) {
+      fail(2, { rel }, `\`.machine\` imports React view module '${imp[1]}' (extract pure domain types to a .ts module instead)`);
+    }
     if (basename(mFile) === 'types.machine') continue;
 
     // Wall 2c: every declared `pub fact` must be emitted; every declared `in` fact must be handled & called
@@ -1191,6 +1239,27 @@ for (const dir of ['libs', 'designers']) {
     return false;
   }
 
+  function isDirectIdentMutation(node, name) {
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+      ts.isIdentifier(node.left) &&
+      node.left.text === name
+    ) {
+      return true;
+    }
+    if (
+      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
+      ts.isIdentifier(node.operand) &&
+      node.operand.text === name
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   function isVariableMutatedInInnerScope(declNode, scopeBody) {
     const name = declNode.name.text;
     const isLetOrVar = (declNode.parent.flags & ts.NodeFlags.Const) === 0;
@@ -1208,15 +1277,9 @@ for (const dir of ['libs', 'designers']) {
         return;
       }
       if (inInnerFn) {
-        if (isLetOrVar && ts.isIdentifier(node) && node.text === name) {
-          const p = node.parent;
-          if (
-            !(ts.isPropertyAccessExpression(p) && p.name === node) &&
-            !(ts.isPropertyAssignment(p) && p.name === node)
-          ) {
-            capturedAndMutated = true;
-            return;
-          }
+        if (isLetOrVar && (isDirectIdentMutation(node, name) || isContainerMutatedNode(node, name))) {
+          capturedAndMutated = true;
+          return;
         }
         if (!isLetOrVar && isContainerMutatedNode(node, name)) {
           capturedAndMutated = true;

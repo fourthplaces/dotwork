@@ -427,8 +427,17 @@ iframe {{ display: block; border: 0; background: #0a0d14; }}
         ])
         .output()
         .map_err(|e| format!("launch Chrome dump-dom: {e}"))?;
+    if !dump.status.success() {
+        return Err(format!(
+            "Chrome dump-dom failed (exit {:?}): {}",
+            dump.status.code(),
+            String::from_utf8_lossy(&dump.stderr)
+        ));
+    }
     let dumped_html = String::from_utf8_lossy(&dump.stdout);
-    let audits: Vec<BoardArtboardAudit> = extract_board_report(&dumped_html).unwrap_or_default();
+    let audits: Vec<BoardArtboardAudit> = extract_board_report(&dumped_html).ok_or_else(|| {
+        "Chrome dump-dom succeeded but did not emit a #dw-board-report audit payload.".to_string()
+    })?;
 
     // Compute exact screenshot height from audited board heights.
     let measured_max_h = audits.iter().map(|a| a.height).max().unwrap_or(max_artboard_h);

@@ -83,7 +83,7 @@ export const sessionIo = defineSessionIo<{ readonly sessionHost: SessionHostPort
       }
     },
     async syncFollowTarget(_input, ctx) {
-      const target = ctx.data.channel.desiredFollowTarget;
+      const target = ctx.data.channel.followingPeerId;
       const ack = ctx.data.channel.acknowledgedFollowTarget;
       const ready = ctx.data.channel.channelReady;
       if (!ready) return ctx.fail();

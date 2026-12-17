@@ -4,8 +4,8 @@ import React, {
   useEffect,
   useImperativeHandle,
   useMemo,
-  useReducer,
   useRef,
+  useState,
 } from 'react';
 import { StudioMachineProvider } from './app/hooks.ts';
 import {
@@ -69,8 +69,6 @@ import {
   selectActiveProject,
 } from './app/selectors.ts';
 import {
-  INITIAL_STUDIO_SHELL,
-  studioShellReducer,
   createBrushworkProject,
   createHtmlProject,
   createRenderProject,
@@ -199,7 +197,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       };
     }, [enableSelfHostHmr]);
 
-    const [shell, dispatchShell] = useReducer(studioShellReducer, INITIAL_STUDIO_SHELL);
+    const [activeHost, setActiveHost] = useState<StageHost | null>(null);
+    const [machineGen, setMachineGen] = useState(0);
     const commandRegistry = useMemo(() => createStudioCommandRegistry(), []);
     const isMacPlatform = useMemo(
       () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
@@ -601,7 +600,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       });
       createdMachinesRef.current.add(createdMachine);
       return createdMachine;
-    }, [project.id, project.renderModuleId, sessionClient, bookLoader, initialSnapshot, shell.machineBump]);
+    }, [project.id, project.renderModuleId, sessionClient, bookLoader, initialSnapshot, machineGen]);
 
     machineRef.current = machine;
 
@@ -632,7 +631,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
       if (disposedMachineRef.current === machine) {
         disposedMachineRef.current = null;
-        dispatchShell({ type: 'bumpMachine' });
+        setMachineGen((n) => n + 1);
         return;
       }
       const current = projectRef.current;
@@ -790,7 +789,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         getHost: () => hostRef.current,
         setHost: (nextHost) => {
           hostRef.current = nextHost;
-          dispatchShell({ type: 'setActiveHost', host: nextHost });
+          setActiveHost(nextHost);
           for (const cb of [...hostWaitersRef.current]) cb(nextHost);
         },
         getSurfaceElement: () => surfaceRef.current,
@@ -1048,7 +1047,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (hostRef.current) {
           hostRef.current.dispose();
           hostRef.current = null;
-          dispatchShell({ type: 'setActiveHost', host: null });
+          setActiveHost(null);
         }
         surfaceRef.current = el;
         if (!el) return;
@@ -1070,7 +1069,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (!created) return;
 
         hostRef.current = created;
-        dispatchShell({ type: 'setActiveHost', host: created });
+        setActiveHost(created);
         created.authoring?.attachSurfaceElement?.('main', el);
         // Rebind any already-mounted multi-board surface containers onto the freshly created host.
         for (const [boardId, boardEl] of boardElsRef.current) {
@@ -1319,7 +1318,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (!sessionClient) return;
         const st = machine.getState();
         const activeProj = selectActiveProject(st);
-        const focus = buildStudioFocus(st, st.session.recentEdits);
+        const focus = buildStudioFocus(st, st.session.recentEdits, {
+          telemetry: machineRef.current?.telemetry.getSnapshot(),
+        });
         const host = hostRef.current;
         let preview: string | null = null;
         if (typeof host?.captureFrame === 'function') {
@@ -1460,7 +1461,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             activeEngineId={activeEngineId}
             engineRegistry={engineRegistry}
             sessionClient={sessionClient}
-            stageHost={shell.activeHost}
+            stageHost={activeHost}
             previewProvider={previewProvider}
             onComponentDragStart={handleComponentDragStart}
             onComponentDragEnd={handleComponentDragEnd}

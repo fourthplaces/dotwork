@@ -81,12 +81,6 @@ pub fn normalize_code_path(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// Kept for backwards compatibility with callers checking optional external esbuild.
-/// The primary bundler is always the built-in in-process `oxc` compiler.
-pub fn find_esbuild_binary() -> Option<PathBuf> {
-    None
-}
-
 fn is_virtual_engine_kit_specifier(spec: &str) -> bool {
     matches!(
         spec,

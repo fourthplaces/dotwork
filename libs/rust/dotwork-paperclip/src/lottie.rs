@@ -1884,6 +1884,25 @@ fn load_external_or_preset_lottie(
     }
 
     let clean_rel = trimmed.trim_start_matches("./").trim_start_matches('/');
+    if Path::new(trimmed).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    }) || Path::new(clean_rel).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    }) {
+        return Err(format!(
+            "Invalid Lottie src `{src}`: path traversal or absolute paths are not allowed."
+        ));
+    }
     let preset_rel = format!("engines/lottie/animations/{clean_rel}.json");
 
     if let Some(extra) = opts.extra_files {
@@ -2111,5 +2130,16 @@ public component BreathingDot {
         assert_eq!(baked_scene.asset_stem, "scene");
         // Rocket-launch preset layers + 2 overlay declarative layers (Star + Text)
         assert!(baked_scene.json["layers"].as_array().unwrap().len() >= 3);
+    }
+
+    #[test]
+    fn rejects_path_traversal_in_lottie_src() {
+        let err = load_external_or_preset_lottie(
+            "../../Cargo.toml",
+            "scene.pc",
+            &LottieBakeOptions::default(),
+        )
+        .expect_err("path traversal must be rejected");
+        assert!(err.contains("path traversal"), "unexpected error: {err}");
     }
 }

@@ -11,21 +11,27 @@ use serde_json::{json, Value};
 use crate::{check_path, compile_request, inspect_path};
 
 fn into_c_string(text: String) -> *mut c_char {
-    let clean = text.replace('\0', " ");
-    CString::new(clean)
-        .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"CString encoding error"}"#).unwrap())
-        .into_raw()
+    catch_unwind(AssertUnwindSafe(|| {
+        let clean = text.replace('\0', " ");
+        CString::new(clean)
+            .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"CString encoding error"}"#).unwrap())
+            .into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 fn panic_json(payload: Box<dyn std::any::Any + Send>) -> *mut c_char {
-    let msg = if let Some(s) = payload.downcast_ref::<&str>() {
-        format!("internal panic: {s}")
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        format!("internal panic: {s}")
-    } else {
-        "internal panic".to_string()
-    };
-    into_c_string(json!({ "ok": false, "error": msg }).to_string())
+    catch_unwind(AssertUnwindSafe(|| {
+        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+            format!("internal panic: {s}")
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            format!("internal panic: {s}")
+        } else {
+            "internal panic".to_string()
+        };
+        into_c_string(json!({ "ok": false, "error": msg }).to_string())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]

@@ -386,10 +386,21 @@ export const plugin = defineWebEngine<MarkerEngineState>({
     }
     return {};
   },
-  planNodeTransform(gesture, node) {
+  planNodeTransform(gesture, node, _scene, state) {
     if (node.tag !== 'Mark' || !node.sourceId || gesture.kind !== 'move') return null;
-    const baseX = typeof node.args.x === 'number' ? node.args.x : 360;
-    const baseY = typeof node.args.y === 'number' ? node.args.y : 160;
+    const bounds = state.lastBounds[node.sourceId ?? node.id];
+    const baseX =
+      typeof node.args.x === 'number'
+        ? node.args.x
+        : bounds
+          ? bounds.x + bounds.width / 2
+          : 360;
+    const baseY =
+      typeof node.args.y === 'number'
+        ? node.args.y
+        : bounds
+          ? bounds.y + bounds.height / 2
+          : 160;
     const nextX = Math.round(baseX + gesture.dx);
     const nextY = Math.round(baseY + gesture.dy);
     return {

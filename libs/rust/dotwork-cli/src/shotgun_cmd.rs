@@ -93,33 +93,37 @@ fn http_post_json(
     stream
         .read_to_end(&mut resp_bytes)
         .map_err(|e| format!("HTTP read failed: {e}"))?;
-    let resp_str = String::from_utf8_lossy(&resp_bytes);
-    let (head, raw_body) = resp_str
-        .split_once("\r\n\r\n")
+    let sep = resp_bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| "Malformed HTTP response from dotwork-server".to_string())?;
+    let head = String::from_utf8_lossy(&resp_bytes[..sep]);
+    let raw_body_bytes = &resp_bytes[sep + 4..];
     let status = head
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(500);
-    let body_text = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        decode_chunked_body(raw_body)
+    let body_bytes = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked_body_bytes(raw_body_bytes)
     } else {
-        raw_body.to_string()
+        raw_body_bytes.to_vec()
     };
+    let body_text = String::from_utf8_lossy(&body_bytes);
     let parsed: Value = serde_json::from_str(body_text.trim())
         .unwrap_or_else(|_| json!({ "raw": body_text.trim() }));
     Ok((status, parsed))
 }
 
-fn decode_chunked_body(raw: &str) -> String {
-    let mut out = String::new();
-    let mut rest = raw;
+fn decode_chunked_body_bytes(mut rest: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
     loop {
-        let Some((size_line, after_size)) = rest.split_once("\r\n") else {
+        let Some(crlf) = rest.windows(2).position(|w| w == b"\r\n") else {
             break;
         };
+        let size_line = String::from_utf8_lossy(&rest[..crlf]);
+        let after_size = &rest[crlf + 2..];
         let hex = size_line.split(';').next().unwrap_or("").trim();
         let Ok(n) = usize::from_str_radix(hex, 16) else {
             break;
@@ -127,8 +131,9 @@ fn decode_chunked_body(raw: &str) -> String {
         if n == 0 || after_size.len() < n {
             break;
         }
-        out.push_str(&after_size[..n]);
-        rest = after_size[n..].strip_prefix("\r\n").unwrap_or(&after_size[n..]);
+        out.extend_from_slice(&after_size[..n]);
+        let tail = &after_size[n..];
+        rest = tail.strip_prefix(b"\r\n").unwrap_or(tail);
     }
     out
 }
@@ -333,5 +338,23 @@ pub fn run_shotgun_cli(args: &[String]) -> u8 {
             eprintln!("{e}");
             exit::COMMAND_ERROR
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_chunked_body_bytes;
+
+    #[test]
+    fn decode_chunked_body_handles_multibyte_utf8_split_across_chunks() {
+        // "✨" is 3 UTF-8 bytes: [0xE2, 0x9C, 0xA8]. Split across two HTTP chunks.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"2\r\n");
+        raw.extend_from_slice(&[0xE2, 0x9C]);
+        raw.extend_from_slice(b"\r\n1\r\n");
+        raw.extend_from_slice(&[0xA8]);
+        raw.extend_from_slice(b"\r\n0\r\n\r\n");
+        let decoded = decode_chunked_body_bytes(&raw);
+        assert_eq!(std::str::from_utf8(&decoded).unwrap(), "✨");
     }
 }

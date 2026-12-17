@@ -8,11 +8,8 @@ pub mod compose;
 pub mod ios_simulator;
 pub mod swiftui;
 
-use std::sync::Arc;
-
 use serde_json::{json, Value};
 
-use crate::cdp_pool::ChromeCdpPool;
 use crate::native_preview::{NativePreviewError, NativePreviewRequest, NativePreviewResult};
 use crate::surface_runner::SurfaceRunnerBackend;
 
@@ -102,16 +99,14 @@ fn resolve_target_components(
 /// any platform toolchain details into HTTP routing or Tokio async worker threads.
 pub async fn render_native_snapshot(
     req: NativeSnapshotRequest,
-    cdp_pool: Arc<ChromeCdpPool>,
 ) -> Result<NativeSnapshotOutput, NativeSnapshotError> {
     match req.target_id.as_str() {
         "compose" => {
-            let kotlin = req
+            let _kotlin = req
                 .payload
                 .get("kotlin")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .map(str::to_string)
                 .ok_or_else(|| {
                     NativeSnapshotError::Preview(NativePreviewError {
                         error: "Compiled Compose payload missing kotlin source.".to_string(),
@@ -119,31 +114,15 @@ pub async fn render_native_snapshot(
                         unavailable: false,
                     })
                 })?;
-            let (components, component) =
+            let _ =
                 resolve_target_components(&req.payload, req.requested_component.as_deref(), "Compose")
                     .map_err(NativeSnapshotError::Preview)?;
-            let toolchain = tokio::task::spawn_blocking(compose::probe_compose_toolchain)
-                .await
-                .unwrap_or_default();
-            let compose_req = compose::ComposePreviewRequest {
-                kotlin,
-                component,
-                available_components: components.clone(),
-                width: req.width,
-                height: req.height,
-                scale: req.scale,
-                color_scheme: req.color_scheme,
-            };
-            let preview = compose::render_compose_preview(&compose_req, &cdp_pool)
-                .await
-                .map_err(NativeSnapshotError::Preview)?;
-            Ok(NativeSnapshotOutput {
-                target_id: "compose".to_string(),
-                render_mode: "material3-preview".to_string(),
-                toolchain_available: toolchain.has_kotlin_compiler() || toolchain.gradle.is_some(),
-                components,
-                preview,
-            })
+            Err(NativeSnapshotError::Preview(NativePreviewError {
+                error: "Live Jetpack Compose snapshot previews require an external Compose Desktop runner in `engines/compose/runner.json`."
+                    .to_string(),
+                diagnostics: Vec::new(),
+                unavailable: true,
+            }))
         }
         "swiftui" => {
             let instrumented_swift = req

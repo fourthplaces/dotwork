@@ -3999,7 +3999,7 @@ async fn serve_native_preview(
         mode: query.mode,
         asset_files,
     };
-    match crate::runners::render_native_snapshot(req, store.cdp_pool().clone()).await {
+    match crate::runners::render_native_snapshot(req).await {
         Ok(out) => ok_json(crate::runners::native_snapshot_response_json(&id, &path, out)),
         Err(crate::runners::NativeSnapshotError::UnsupportedTarget(msg)) => {
             err_json(StatusCode::BAD_REQUEST, msg)

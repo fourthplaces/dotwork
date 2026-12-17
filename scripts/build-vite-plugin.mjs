@@ -5,29 +5,14 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { loadEsbuild } from './lib/load-esbuild.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENTRY = path.join(ROOT, 'libs/vite/src/index.ts');
 const OUT = path.join(ROOT, 'libs/vite/dist/index.mjs');
 
-function loadEsbuild() {
-  const require = createRequire(import.meta.url);
-  try {
-    return require('esbuild');
-  } catch {
-    const pnpmDir = path.join(ROOT, 'node_modules/.pnpm');
-    const esbuildDir = fs
-      .readdirSync(pnpmDir)
-      .filter((d) => d.startsWith('esbuild@'))
-      .sort()
-      .at(-1);
-    return require(path.join(pnpmDir, esbuildDir, 'node_modules/esbuild'));
-  }
-}
-
-const esbuild = loadEsbuild();
+const esbuild = loadEsbuild(ROOT);
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 await esbuild.build({
   entryPoints: [ENTRY],

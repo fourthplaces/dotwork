@@ -8,7 +8,7 @@ import type {
   ProjectSourceItem,
   SourceRole,
   StyleSuggestionSet,
-} from '../ProjectMediaPanels.tsx';
+} from './mediaTypes.ts';
 
 export type ProjectDrawerSection = 'sources' | 'pc' | 'log';
 

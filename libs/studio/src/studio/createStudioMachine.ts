@@ -175,6 +175,7 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           activePcPath: state.session.activePcPath ?? refs.projectRef.current.pcPath ?? null,
           cursor: refs.localCursorRef.current,
           includeLiveUi: focusOpts?.includeLiveUi ?? false,
+          telemetry: refs.machineRef.current?.telemetry.getSnapshot(),
         }),
       capturePresencePng: (state) => {
         const resolveFallbackCanvas = (): HTMLCanvasElement | null => {

@@ -386,6 +386,26 @@ struct DotworkBrushworkRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: DotworkBrushworkHostUIView, context: Context) {
         uiView.apply(config: config)
     }
+
+    static func dismantleUIView(_ uiView: DotworkBrushworkHostUIView, coordinator: ()) {
+        uiView.teardown()
+    }
+}
+
+@MainActor
+private final class WeakBrushworkScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    init(target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
 }
 
 @MainActor
@@ -413,7 +433,7 @@ final class DotworkBrushworkHostUIView: UIView, WKNavigationDelegate {
         let handler = DotworkBrushworkSchemeHandler(bundle: bundle, runtimeJS: runtimeJS)
         cfg.setURLSchemeHandler(handler, forURLScheme: DotworkBrushworkSchemeHandler.scheme)
         let ucc = WKUserContentController()
-        ucc.add(bridge, name: "dotwork")
+        ucc.add(WeakBrushworkScriptMessageHandler(target: bridge), name: "dotwork")
         cfg.userContentController = ucc
 
         self.webView = WKWebView(frame: .zero, configuration: cfg)
@@ -503,6 +523,14 @@ final class DotworkBrushworkHostUIView: UIView, WKNavigationDelegate {
         }
     }
 
+    func teardown() {
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "dotwork")
+        bridge.onFirstFrame = nil
+        bridge.onCue = nil
+    }
+
     private func send(_ command: DotworkBrushworkBridgeCommand) {
         if !isPageLoaded {
             pendingCommands.append(command)
@@ -536,6 +564,26 @@ struct DotworkBrushworkRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: DotworkBrushworkHostNSView, context: Context) {
         nsView.apply(config: config)
     }
+
+    static func dismantleNSView(_ nsView: DotworkBrushworkHostNSView, coordinator: ()) {
+        nsView.teardown()
+    }
+}
+
+@MainActor
+private final class WeakBrushworkScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    init(target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
 }
 
 @MainActor
@@ -562,7 +610,7 @@ final class DotworkBrushworkHostNSView: NSView, WKNavigationDelegate {
         let handler = DotworkBrushworkSchemeHandler(bundle: bundle, runtimeJS: runtimeJS)
         cfg.setURLSchemeHandler(handler, forURLScheme: DotworkBrushworkSchemeHandler.scheme)
         let ucc = WKUserContentController()
-        ucc.add(bridge, name: "dotwork")
+        ucc.add(WeakBrushworkScriptMessageHandler(target: bridge), name: "dotwork")
         cfg.userContentController = ucc
 
         self.webView = WKWebView(frame: .zero, configuration: cfg)
@@ -643,6 +691,14 @@ final class DotworkBrushworkHostNSView: NSView, WKNavigationDelegate {
             lastCalm = effectiveCalm
             send(.setCalm(effectiveCalm))
         }
+    }
+
+    func teardown() {
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "dotwork")
+        bridge.onFirstFrame = nil
+        bridge.onCue = nil
     }
 
     private func send(_ command: DotworkBrushworkBridgeCommand) {

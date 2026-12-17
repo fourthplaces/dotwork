@@ -51,7 +51,8 @@ describe('aiStandardsModel', () => {
     assert.ok(customToml.includes('contrast_policy = "wcag-aaa"'));
     assert.ok(customToml.includes('require_logical_properties = true'));
     assert.ok(customToml.includes('"a11y-rendered-contrast" = "off"'));
-    assert.ok(customToml.includes('"a11y-focus-ring-visible" = "off"'));
+    assert.ok(customToml.includes('"html-focus-visible" = "off"'));
+    assert.ok(customToml.includes('"html-icon-button-label" = "off"'));
     assert.ok(customToml.includes('"optical-concentric-radius" = "warn"'));
     assert.ok(customToml.includes('"no-magic-color" = "off"'));
   });

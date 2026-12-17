@@ -122,9 +122,42 @@ const UNSAFE_HTML_TAGS = new Set([
   'link',
   'style',
   'template',
+  'foreignobject',
 ]);
 
-const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster']);
+const URL_ATTRS = new Set([
+  'href',
+  'src',
+  'action',
+  'formaction',
+  'xlink:href',
+  'poster',
+  'data',
+  'srcset',
+]);
+
+const ACTIVE_SVG_BLOCKED_URL_ATTRS = new Set([
+  'href',
+  'action',
+  'formaction',
+  'xlink:href',
+  'data',
+]);
+
+function isUnsafeHtmlUrl(url: string, blockSvgData: boolean): boolean {
+  const compact = url.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  if (
+    compact.startsWith('javascript:') ||
+    compact.startsWith('vbscript:') ||
+    compact.startsWith('data:text/html')
+  ) {
+    return true;
+  }
+  if (blockSvgData && compact.startsWith('data:image/svg')) {
+    return true;
+  }
+  return false;
+}
 
 function isSafeHtmlTag(tag: string): boolean {
   if (!/^[a-zA-Z][a-zA-Z0-9-]*$/.test(tag)) return false;
@@ -136,12 +169,15 @@ function isSafeHtmlAttr(name: string, value: string): boolean {
   const lower = name.toLowerCase();
   if (lower.startsWith('on') || lower === 'srcdoc') return false;
   if (URL_ATTRS.has(lower)) {
-    const compact = value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-    if (
-      compact.startsWith('javascript:') ||
-      compact.startsWith('vbscript:') ||
-      compact.startsWith('data:text/html')
-    ) {
+    const blockSvgData = ACTIVE_SVG_BLOCKED_URL_ATTRS.has(lower);
+    if (lower === 'srcset') {
+      for (const candidate of value.split(',')) {
+        const urlTok = candidate.trim().split(/\s+/)[0] ?? '';
+        if (urlTok && isUnsafeHtmlUrl(urlTok, false)) return false;
+      }
+      return true;
+    }
+    if (isUnsafeHtmlUrl(value, blockSvgData)) {
       return false;
     }
   }

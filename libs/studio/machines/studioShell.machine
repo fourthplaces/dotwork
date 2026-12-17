@@ -86,7 +86,6 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
   in focusDirectPromptRequested
   in themeSelected(theme: "dark" | "light" | "atelier")
   in densitySelected(density: "default" | "compact")
-  in docVariantsUpdated(variants: string[])
   in previewToggled(active: bool?)
   in previewExited
   in previewViewportChanged(viewport: "fill" | "16:9" | "desktop" | "mobile")
@@ -148,6 +147,7 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
       previewViewport: "fill" | "16:9" | "desktop" | "mobile" = "fill"
       studioTheme: "dark" | "light" | "atelier" = "dark"
       studioDensity: "default" | "compact" = "default"
+      enableSelfHostHmr: bool = false
       docVariants: string[] = []
       directPromptFocusNonce: u64 = 0
       pending: Map<string, PendingCall> = {}
@@ -166,14 +166,16 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
     on saveEscalation.ok
     on saveEscalation.fail
     on catalog/thumbnailReady
+    on catalog/bookLoadStarted set { notice: null }
+    on catalog/bookLoadFailed
     on stage/cutoutTimedOut
     on stage/exportTimedOut
+    on stage/docVariantsChanged
     on designer/turnTimedOut
     on doodleSaved
     on focusDirectPromptRequested
     on themeSelected set { studioTheme: ev.theme }
     on densitySelected set { studioDensity: ev.density }
-    on docVariantsUpdated set { docVariants: ev.variants }
     on previewViewportChanged set { previewViewport: ev.viewport }
     on designPopoverClosed set { designPopover: null }
     on panelToggled

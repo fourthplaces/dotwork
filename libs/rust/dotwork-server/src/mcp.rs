@@ -4462,12 +4462,17 @@ pub async fn dispatch_session_tool(
                         let compiled = dotwork_paperclip::slice::compile_ui_slice(
                             &spec,
                             None,
-                            default_target.unwrap_or("html"),
+                            &rel_clean,
                             &std::collections::BTreeMap::new(),
                         )?;
                         let mut doc = paperclip::parse_document(&doc_src, &rel_clean)
-                            .unwrap_or_else(|_| paperclip::parse_document("target html\n", &rel_clean).unwrap());
-                        let _ = paperclip::apply_mutation(&mut doc, &compiled.op);
+                            .map_err(|e| format!("Failed to parse `{rel_clean}` before applying slice `{}`: {e}", spec.name))?;
+                        if !paperclip::apply_mutation(&mut doc, &compiled.op) {
+                            return Err(format!(
+                                "Failed to apply slice `{}` to `{rel_clean}`.",
+                                spec.name
+                            ));
+                        }
                         doc_src = paperclip::serialize_document(&doc);
                     }
                     staged_files.push((format!("pc/{rel_clean}"), doc_src));

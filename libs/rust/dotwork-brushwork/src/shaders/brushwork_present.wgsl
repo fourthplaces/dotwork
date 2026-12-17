@@ -78,11 +78,13 @@ fn fs_main(in: PresentOut) -> @location(0) vec4<f32> {
     let h_d = luma_of(s_d.rgb) * 0.65 + s_d.a * 0.35;
 
     let normal = normalize(vec3<f32>((h_l - h_r) * 2.4 * relief, (h_u - h_d) * 2.4 * relief, 1.0));
-    let key_dir = normalize(params.key_light.xyz);
+    let key_raw = params.key_light.xyz;
+    let key_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(key_raw), length(key_raw) > 1e-5);
     let ndotl = max(dot(normal, key_dir), 0.0);
     let cov = clamp(acc.a, 0.0, 1.0);
     let impasto_shade = mix(1.0, mix(1.0, 0.90 + ndotl * 0.24, min(relief, 1.0)), cov);
-    let half_vec = normalize(key_dir + vec3<f32>(0.0, 0.0, 1.0));
+    let half_raw = key_dir + vec3<f32>(0.0, 0.0, 1.0);
+    let half_vec = select(vec3<f32>(0.0, 0.0, 1.0), normalize(half_raw), length(half_raw) > 1e-5);
     let spec = pow(max(dot(normal, half_vec), 0.0), 22.0) * params.key_light.w * cov * min(relief, 1.0);
 
     // 2. Separable half-res luminous glow bloom (screen-clamped so highlights never burn white).

@@ -21,7 +21,7 @@ import {
   type ImpactGraftStrategy,
   type StageDraftPin,
   type StagePinItem,
-} from '@dotwork/ui';
+} from '@dotwork/ui/live-bar';
 import {
   resolveEditorHandoffUrl,
   type EditorHandoffSpec,
