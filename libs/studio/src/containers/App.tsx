@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
   HistoryReelBar,
   HistoryTopBanner,
@@ -180,7 +180,6 @@ export function App(props: {
   const screen = useStudioShellView((v) => v.screen);
   const previewMode = useStudioShellView((v) => v.previewMode);
   const isFileDragging = useStudioShellView((v) => v.isFileDragging);
-  const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
 
   const historyReel = props.historyReel;
   const historyActive = Boolean(historyReel?.state.active);
@@ -284,8 +283,6 @@ export function App(props: {
                 sessionClient={props.sessionClient}
                 onRecordRecentEdit={props.onRecordRecentEdit}
                 onPcLayerMutate={props.onPcLayerMutate}
-                selectedCanvasToolId={selectedCanvasToolId}
-                onSelectCanvasTool={setSelectedCanvasToolId}
                 canMutateCanvas={Boolean(props.onPcLayerMutate)}
               />
             )
@@ -303,8 +300,6 @@ export function App(props: {
               onDragActiveChange={props.onDragActiveChange}
               onDropTargetCommit={props.onDropTargetCommit}
               resolveBlobUrl={props.resolveBlobUrl}
-              selectedCanvasToolId={selectedCanvasToolId}
-              onSelectCanvasTool={setSelectedCanvasToolId}
               historySpotlightIds={
                 historyActive && historyReel && !historyReel.state.blinkCommitted
                   ? historyReel.state.changedVirtIds

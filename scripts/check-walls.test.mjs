@@ -502,6 +502,7 @@ test('wall 2d rejects raw timers in shells/ports/.io.ts and raw React state hook
     'libs/studio/src/DotworkStudio.tsx': 'export const run = () => setTimeout(() => {}, 1000);\n',
     'libs/studio/src/machines/contexts/session.io.ts': 'export const run = () => window.setInterval(() => {}, 1000);\n',
     'libs/studio/src/containers/BadUseDotwork.tsx': 'export function C() { return useDotwork((s) => s); }\n',
+    'libs/studio/src/containers/BadUseState.tsx': 'export function C() { const [x] = useState(0); return x; }\n',
     'designers/dotwork-web/app/src/main.tsx': 'export function App() { const [x] = useState(0); const [y] = React.useReducer((a) => a, 0); return [x, y]; }\n',
     'designers/dotwork-desktop/src/Panel.tsx': 'export function Panel() { const [x] = useState(0); return x; }\n',
   });
@@ -509,6 +510,7 @@ test('wall 2d rejects raw timers in shells/ports/.io.ts and raw React state hook
   assert.match(bad.output, /DotworkStudio\.tsx.*raw `setTimeout\(\)`/, bad.output);
   assert.match(bad.output, /session\.io\.ts.*raw `setInterval\(\)`/, bad.output);
   assert.match(bad.output, /BadUseDotwork\.tsx.*global `useDotwork` hook is retired/, bad.output);
+  assert.match(bad.output, /BadUseState\.tsx.*container uses useState/, bad.output);
   assert.match(bad.output, /dotwork-web\/app\/src\/main\.tsx.*raw React `useState\(\)`/, bad.output);
   assert.match(bad.output, /dotwork-web\/app\/src\/main\.tsx.*raw React `useReducer\(\)`/, bad.output);
   assert.match(bad.output, /dotwork-desktop\/src\/Panel\.tsx.*raw React `useState\(\)`/, bad.output);

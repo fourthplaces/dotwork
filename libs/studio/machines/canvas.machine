@@ -4,6 +4,18 @@
 // math to `kernels: [canvasKernel]`.
 
 context canvas (layer: core, kernels: [canvasKernel]) {
+  struct CanvasInlineTextEdit {
+    id: string,
+    text: string,
+    box: Box,
+  }
+
+  struct CanvasContextMenu {
+    x: f64,
+    y: f64,
+    ref: NodeRef?,
+  }
+
   struct CanvasUiView {
     size: Size,
     hasMeasuredSize: bool,
@@ -12,6 +24,10 @@ context canvas (layer: core, kernels: [canvasKernel]) {
     pendingFitTargetId: string?,
     pendingFitZoom: bool,
     placingComment: bool,
+    selectedCanvasToolId: string,
+    canvasToolMode: CanvasToolMode,
+    inlineTextEdit: CanvasInlineTextEdit?,
+    canvasMenu: CanvasContextMenu?,
     frames: BoardFrame[],
     activeFrameId: string?,
   }
@@ -83,6 +99,12 @@ context canvas (layer: core, kernels: [canvasKernel]) {
   in framesSynced(canvases: BoardCanvasItem[], activeCanvasId: string?)
   in frameSelected(frameId: string)
   in frameMoved(frameId: string, x: f64, y: f64)
+  in canvasToolSelected(toolId: string)
+  in canvasToolEventDispatched(event: CanvasToolEvent)
+  in inlineTextEditOpened(edit: CanvasInlineTextEdit)
+  in inlineTextEditClosed
+  in canvasMenuOpened(menu: CanvasContextMenu)
+  in canvasMenuClosed
 
   machine viewport {
     data {
@@ -163,5 +185,33 @@ context canvas (layer: core, kernels: [canvasKernel]) {
     property "commentModeExited always returns commentTool to off"
   }
 
-  pub view ui: CanvasUiView reads viewport, fit, commentTool
+  machine interaction {
+    data {
+      selectedCanvasToolId: string = "select"
+      canvasToolState: CanvasToolState? = null
+      inlineTextEdit: CanvasInlineTextEdit? = null
+      canvasMenu: CanvasContextMenu? = null
+    }
+
+    states initial ready {
+      ready {
+        on projectOpened | homePressed set {
+          selectedCanvasToolId: "select",
+          canvasToolState: null,
+          inlineTextEdit: null,
+          canvasMenu: null,
+        }
+        on canvasToolSelected set { selectedCanvasToolId: ev.toolId }
+        on canvasToolEventDispatched
+        on inlineTextEditOpened set { inlineTextEdit: ev.edit }
+        on inlineTextEditClosed set { inlineTextEdit: null }
+        on canvasMenuOpened set { canvasMenu: ev.menu }
+        on canvasMenuClosed set { canvasMenu: null }
+      }
+    }
+
+    property "homePressed resets interaction tool and overlays"
+  }
+
+  pub view ui: CanvasUiView reads viewport, fit, commentTool, interaction
 }

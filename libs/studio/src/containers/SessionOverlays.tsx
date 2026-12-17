@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
   AttentionOverlay,
@@ -108,9 +108,11 @@ export function StageTopBar(props: {
   const sessionHistoryCursor = useStageSlice((v) => v.sessionHistoryCursor);
   const studioTheme = useStudioShellView((v) => v.studioTheme);
   const studioDensity = useStudioShellView((v) => v.studioDensity);
-  const [openPeerId, setOpenPeerId] = useState<string | null>(null);
-  const [stateMenuOpen, setStateMenuOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const topBarPopover = useStudioShellView((v) => v.topBarPopover);
+  const topBarPopoverPeerId = useStudioShellView((v) => v.topBarPopoverPeerId);
+  const openPeerId = topBarPopover === 'peer' ? topBarPopoverPeerId : null;
+  const stateMenuOpen = topBarPopover === 'state';
+  const historyOpen = topBarPopover === 'history';
 
   const applyStudioTheme = useCallback(
     (next: 'dark' | 'light' | 'atelier') => {
@@ -145,7 +147,7 @@ export function StageTopBar(props: {
 
   const handleSelectPlaytestPill = useCallback(
     (pill: DerivedPlaytestPill) => {
-      setStateMenuOpen(false);
+      studio.contexts.studioShell.in.topBarPopoverClosed();
       if (pill.kind === 'cue') {
         studio.actions.fireCue(pill.id);
         return;
@@ -598,9 +600,7 @@ export function StageTopBar(props: {
                   aria-expanded={stateMenuOpen}
                   title="Switch active state or marker"
                   onClick={() => {
-                    setOpenPeerId(null);
-                    setHistoryOpen(false);
-                    setStateMenuOpen((v) => !v);
+                    studio.contexts.studioShell.in.topBarPopoverToggled({ kind: 'state', peerId: null });
                   }}
                 >
                   <span className="dw-top-state-dot" aria-hidden="true" />
@@ -653,14 +653,12 @@ export function StageTopBar(props: {
                       : `Revision history: step ${historyCursor} of ${historyTotal}`,
                     'data-testid': 'history-toggle',
                     onClick: () => {
-                      setOpenPeerId(null);
-                      setStateMenuOpen(false);
                       if (props.onEnterHistoryMode) {
-                        setHistoryOpen(false);
+                        studio.contexts.studioShell.in.topBarPopoverClosed();
                         props.onEnterHistoryMode();
                         return;
                       }
-                      setHistoryOpen((o) => !o);
+                      studio.contexts.studioShell.in.topBarPopoverToggled({ kind: 'history', peerId: null });
                     },
                   }}
                 >
@@ -750,9 +748,7 @@ export function StageTopBar(props: {
                   className: 'dw-presence-avatar-ring',
                   style: { cursor: 'pointer' },
                   onClick: () => {
-                    setStateMenuOpen(false);
-                    setHistoryOpen(false);
-                    setOpenPeerId((cur) => (cur === '__self__' ? null : '__self__'));
+                    studio.contexts.studioShell.in.topBarPopoverToggled({ kind: 'peer', peerId: '__self__' });
                   },
                 }}
               >
@@ -915,9 +911,7 @@ export function StageTopBar(props: {
                         boxShadow: isFollowing ? `0 0 0 2px ${accent.stroke}` : undefined,
                       },
                       onClick: () => {
-                        setStateMenuOpen(false);
-                        setHistoryOpen(false);
-                        setOpenPeerId((cur) => (cur === peer.id ? null : peer.id));
+                        studio.contexts.studioShell.in.topBarPopoverToggled({ kind: 'peer', peerId: peer.id });
                       },
                     }}
                   >
@@ -963,7 +957,7 @@ export function StageTopBar(props: {
                         data-testid={`presence-follow-btn-${peer.id}`}
                         onClick={() => {
                           studio.actions.toggleFollowPeer(peer.id);
-                          setOpenPeerId(null);
+                          studio.contexts.studioShell.in.topBarPopoverClosed();
                         }}
                       >
                         {isFollowing ? `Stop following ${peer.name}` : `Follow ${peer.name}`}
@@ -984,9 +978,7 @@ export function StageTopBar(props: {
         <div
           style={{ position: 'fixed', inset: 0, zIndex: 35, pointerEvents: 'auto' }}
           onMouseDown={() => {
-            setOpenPeerId(null);
-            setStateMenuOpen(false);
-            setHistoryOpen(false);
+            studio.contexts.studioShell.in.topBarPopoverClosed();
           }}
           aria-hidden="true"
         />

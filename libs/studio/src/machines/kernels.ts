@@ -1,6 +1,7 @@
 // Canonical pure Layer 1 kernels for all Studio `.machine` contexts.
 // Every function here is 100% deterministic, zero-I/O, and zero-Proxy.
 
+import { IDLE_CANVAS_TOOL_STATE, transitionCanvasToolState } from '@dotwork/stage-protocol';
 import {
   createInitialEditSessionState,
   transitionEditSessionCore,
@@ -117,6 +118,8 @@ export const studioSelectionKernel: DesignerCoreSelectionKernel = {
 };
 
 export const studioCanvasKernel: CanvasMathKernel = {
+  idleCanvasToolState: IDLE_CANVAS_TOOL_STATE,
+  transitionCanvasTool: transitionCanvasToolState,
   clampZoom: clampCanvasZoom,
   clampTransform,
   panOrZoom: panOrZoomTransform,

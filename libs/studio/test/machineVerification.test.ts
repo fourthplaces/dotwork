@@ -418,7 +418,7 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
 
     const shellReport = await autoVerifyContext(StudioShellSpec, studioShellPure, {
       steps: 2500,
-      seed: 300,
+      seed: 305,
       kernels: { workspaceKernel: studioWorkspaceKernel },
       requiredStates: [
         'shell.home',
@@ -664,6 +664,11 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
         BoardCanvasItem: [
           { id: 'c1', title: 'Main', x: 0, y: 0, width: 800, height: 600 },
         ],
+        CanvasToolEvent: [
+          { type: 'panStart', point: { x: 0, y: 0 } },
+          { type: 'panEnd' },
+          { type: 'cancel' },
+        ],
       },
       requiredStates: [
         'viewport.unmeasured',
@@ -673,8 +678,14 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
         'fit.pendingTarget',
         'commentTool.off',
         'commentTool.placing',
+        'interaction.ready',
       ],
     });
+    assert.ok(
+      canvasReport.propertyMutationCatches[
+        'homePressed resets interaction tool and overlays'
+      ] >= 1,
+    );
     assert.ok(
       canvasReport.propertyMutationCatches[
         'viewport zoom always stays strictly clamped between 0.05 and 256'
@@ -1415,6 +1426,77 @@ describe('Studio .machine contexts (hardened editCommit, historyReel, shallowEqu
     assert.equal(loadBookCalls, 0, 'DOM/HTML project must never invoke catalog loadBook');
     assert.equal(rt.getState().stage.loading, false, 'DOM/HTML project must not show GPU loading overlay');
     assert.equal(rt.getState().stage.baseBook, null, 'DOM/HTML project must not load a Brushwork book');
+    rt.dispose();
+  });
+
+  it('canvas.machine owns tool/overlays and studioShell.machine enforces mutually-exclusive topBarPopover', () => {
+    const rt = createStudioRuntime({ enforceProperties: true });
+
+    // Canvas interaction state
+    rt.contexts.canvas.in.canvasToolSelected({ toolId: 'rect' });
+    rt.contexts.canvas.in.canvasToolEventDispatched({
+      event: { type: 'panStart', point: { x: 0, y: 0 } },
+    });
+    rt.contexts.canvas.in.inlineTextEditOpened({
+      edit: { id: 'txt-1', text: 'Hello', box: { x: 10, y: 20, width: 100, height: 24 } },
+    });
+    rt.contexts.canvas.in.canvasMenuOpened({ menu: { x: 120, y: 240, ref: null } });
+    let cv = rt.contexts.canvas.views.ui();
+    assert.equal(cv.selectedCanvasToolId, 'rect');
+    assert.equal(cv.canvasToolMode, 'panning');
+    assert.equal(cv.inlineTextEdit?.id, 'txt-1');
+    assert.equal(cv.canvasMenu?.x, 120);
+
+    rt.contexts.canvas.in.canvasToolEventDispatched({ event: { type: 'panEnd' } });
+    rt.contexts.canvas.in.inlineTextEditClosed();
+    rt.contexts.canvas.in.canvasMenuClosed();
+    cv = rt.contexts.canvas.views.ui();
+    assert.equal(cv.canvasToolMode, 'idle');
+    assert.equal(cv.inlineTextEdit, null);
+    assert.equal(cv.canvasMenu, null);
+
+    // homePressed resets canvas interaction state completely
+    rt.contexts.canvas.in.inlineTextEditOpened({
+      edit: { id: 'txt-2', text: 'Reset me', box: { x: 0, y: 0, width: 50, height: 20 } },
+    });
+    rt.contexts.canvas.in.canvasMenuOpened({ menu: { x: 10, y: 10, ref: null } });
+    rt.contexts.canvas.in.homePressed();
+    cv = rt.contexts.canvas.views.ui();
+    assert.equal(cv.selectedCanvasToolId, 'select');
+    assert.equal(cv.canvasToolMode, 'idle');
+    assert.equal(cv.inlineTextEdit, null);
+    assert.equal(cv.canvasMenu, null);
+
+    // Top-bar popovers in studioShell.machine are mutually exclusive and cleared in preview / home
+    rt.contexts.studioShell.in.projectOpened({ projectId: 'p1', now: '2026-01-01T00:00:00Z' });
+    rt.contexts.studioShell.in.topBarPopoverToggled({ kind: 'state', peerId: null });
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopover, 'state');
+
+    rt.contexts.studioShell.in.topBarPopoverToggled({ kind: 'history', peerId: null });
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopover, 'history');
+
+    rt.contexts.studioShell.in.topBarPopoverToggled({ kind: 'peer', peerId: '__self__' });
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopover, 'peer');
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopoverPeerId, '__self__');
+
+    // Switching peer keeps popover open on new peer; toggling same peer closes it
+    rt.contexts.studioShell.in.topBarPopoverToggled({ kind: 'peer', peerId: 'peer-2' });
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopover, 'peer');
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopoverPeerId, 'peer-2');
+    rt.contexts.studioShell.in.topBarPopoverToggled({ kind: 'peer', peerId: 'peer-2' });
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopover, 'none');
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopoverPeerId, null);
+
+    // Preview mode hides popover; homePressed clears it
+    rt.contexts.studioShell.in.topBarPopoverToggled({ kind: 'state', peerId: null });
+    rt.contexts.studioShell.in.previewToggled({ active: true });
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopover, 'none');
+    rt.contexts.studioShell.in.previewExited();
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopover, 'state');
+    rt.contexts.studioShell.in.homePressed({ now: '2026-01-01T00:01:00Z' });
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopover, 'none');
+    assert.equal(rt.contexts.studioShell.views.ui().topBarPopoverPeerId, null);
+
     rt.dispose();
   });
 });

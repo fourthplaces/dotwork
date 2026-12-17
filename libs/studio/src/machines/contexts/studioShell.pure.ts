@@ -131,6 +131,35 @@ function applyDesignPopoverToggle(data: StudioShellShellData, popover: DesignPop
   }
 }
 
+function applyTopBarPopoverToggle(
+  data: StudioShellShellData,
+  kind: 'state' | 'history' | 'peer',
+  peerId: string | null,
+) {
+  if (kind === 'peer') {
+    if (!peerId || (data.topBarPopover === 'peer' && data.topBarPopoverPeerId === peerId)) {
+      data.topBarPopover = 'none';
+      data.topBarPopoverPeerId = null;
+    } else {
+      data.topBarPopover = 'peer';
+      data.topBarPopoverPeerId = peerId;
+    }
+    return;
+  }
+  if (data.topBarPopover === kind) {
+    data.topBarPopover = 'none';
+    data.topBarPopoverPeerId = null;
+  } else {
+    data.topBarPopover = kind;
+    data.topBarPopoverPeerId = null;
+  }
+}
+
+function clearTopBarPopover(data: StudioShellShellData) {
+  data.topBarPopover = 'none';
+  data.topBarPopoverPeerId = null;
+}
+
 function applyNewProject(
   data: StudioShellShellData,
   ev: { readonly id: string; readonly title: string; readonly imageDataUrl: string | null; readonly now: string },
@@ -154,6 +183,7 @@ function applyNewProject(
   data.projects = [project, ...data.projects];
   data.openProjectId = id;
   data.designPopover = null;
+  clearTopBarPopover(data);
   data.now = ev.now;
 }
 
@@ -220,6 +250,9 @@ export const studioShellPure = defineStudioShellPure<{
       focusDirectPromptRequested(_st, _ev, data) {
         data.directPromptFocusNonce += 1;
       },
+      topBarPopoverToggled(_st, ev, data) {
+        applyTopBarPopoverToggle(data, ev.kind, ev.peerId);
+      },
       panelToggled(_st, ev, data) {
         applyPanelToggle(data, ev.side);
       },
@@ -256,6 +289,7 @@ export const studioShellPure = defineStudioShellPure<{
         data.leftPanelOpen = ev.leftPanelOpen;
         data.rightPanelOpen = ev.rightPanelOpen;
         data.designPopover = null;
+        clearTopBarPopover(data);
         if (ev.openProjectId) {
           data.openProjectId = ev.openProjectId;
           return next.workspace();
@@ -267,6 +301,7 @@ export const studioShellPure = defineStudioShellPure<{
         data.now = ev.now;
         data.projects = [...ev.projects];
         data.designPopover = null;
+        clearTopBarPopover(data);
         const openProj = ev.projectId
           ? ev.projects.find((p) => p.id === ev.projectId) ?? null
           : null;
@@ -290,6 +325,7 @@ export const studioShellPure = defineStudioShellPure<{
         }
         data.openProjectId = ev.projectId;
         data.designPopover = null;
+        clearTopBarPopover(data);
         data.notice = null;
         data.now = ev.now;
         if (openProj?.engine === 'render-module') data.rightPanelTab = 'design';
@@ -315,6 +351,7 @@ export const studioShellPure = defineStudioShellPure<{
         data.leftPanelOpen = ev.leftPanelOpen;
         data.rightPanelOpen = ev.rightPanelOpen;
         data.designPopover = null;
+        clearTopBarPopover(data);
         if (ev.openProjectId) {
           data.openProjectId = ev.openProjectId;
           return next.workspace();
@@ -326,6 +363,7 @@ export const studioShellPure = defineStudioShellPure<{
         data.now = ev.now;
         data.projects = [...ev.projects];
         data.designPopover = null;
+        clearTopBarPopover(data);
         const openProj = ev.projectId
           ? ev.projects.find((p) => p.id === ev.projectId) ?? null
           : null;
@@ -349,6 +387,7 @@ export const studioShellPure = defineStudioShellPure<{
         }
         data.openProjectId = ev.projectId;
         data.designPopover = null;
+        clearTopBarPopover(data);
         data.notice = null;
         data.now = ev.now;
         if (openProj?.engine === 'render-module') data.rightPanelTab = 'design';
@@ -363,6 +402,7 @@ export const studioShellPure = defineStudioShellPure<{
         if (data.openProjectId && !data.projects.some((p) => p.id === data.openProjectId)) {
           data.openProjectId = null;
           data.designPopover = null;
+          clearTopBarPopover(data);
           return next.home();
         }
         return next.workspace();
@@ -580,6 +620,8 @@ export const studioShellPure = defineStudioShellPure<{
         viewportWidth: s.viewportWidth,
         rightPanelTab: s.rightPanelTab,
         designPopover: previewing ? null : s.designPopover,
+        topBarPopover: previewing ? 'none' : s.topBarPopover,
+        topBarPopoverPeerId: previewing ? null : s.topBarPopoverPeerId,
         previewMode: previewing,
         prePreviewPanels: previewing
           ? { left: s.leftPanelOpen, right: s.rightPanelOpen }

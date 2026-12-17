@@ -31,6 +31,8 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
     viewportWidth: f64,
     rightPanelTab: "design" | "properties" | "chat",
     designPopover: DesignPopoverId?,
+    topBarPopover: "none" | "state" | "history" | "peer",
+    topBarPopoverPeerId: string?,
     previewMode: bool,
     prePreviewPanels: PrePreviewPanels?,
     previewViewport: "fill" | "16:9" | "desktop" | "mobile",
@@ -92,6 +94,8 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
   in rightTabSelected(tab: "design" | "properties" | "chat")
   in designPopoverToggled(popover: DesignPopoverId?)
   in designPopoverClosed
+  in topBarPopoverToggled(kind: "state" | "history" | "peer", peerId: string?)
+  in topBarPopoverClosed
   in panelToggled(side: "left" | "right")
   in panelResized(side: "left" | "right", width: f64)
   in panelsAllToggled
@@ -144,6 +148,8 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
       viewportWidth: f64 = 1280
       rightPanelTab: "design" | "properties" | "chat" = "design"
       designPopover: DesignPopoverId? = null
+      topBarPopover: "none" | "state" | "history" | "peer" = "none"
+      topBarPopoverPeerId: string? = null
       previewViewport: "fill" | "16:9" | "desktop" | "mobile" = "fill"
       studioTheme: "dark" | "light" | "atelier" = "dark"
       studioDensity: "default" | "compact" = "default"
@@ -178,6 +184,8 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
     on densitySelected set { studioDensity: ev.density }
     on previewViewportChanged set { previewViewport: ev.viewport }
     on designPopoverClosed set { designPopover: null }
+    on topBarPopoverToggled
+    on topBarPopoverClosed set { topBarPopover: "none", topBarPopoverPeerId: null }
     on panelToggled
     on panelResized
     on panelsAllToggled
@@ -192,7 +200,7 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
 
     states initial home {
       home {
-        on_enter set { designPopover: null }
+        on_enter set { designPopover: null, topBarPopover: "none", topBarPopoverPeerId: null }
         on layoutSeeded -> workspace | stay
         on appOpened -> workspace | stay
         on projectOpened -> workspace | stay
@@ -206,7 +214,7 @@ context studioShell (layer: ui, allow: [stage, designer, catalog], kernels: [wor
         on layoutSeeded -> workspace | home
         on appOpened -> workspace | home
         on projectOpened -> stay
-        on homePressed -> home set { designPopover: null, now: ev.now }
+        on homePressed -> home set { designPopover: null, topBarPopover: "none", topBarPopoverPeerId: null, now: ev.now }
         on newProjectSubmitted -> stay
         on storeHydrated -> workspace | home
         on rightTabSelected

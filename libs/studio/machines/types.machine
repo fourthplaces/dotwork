@@ -99,4 +99,7 @@ types studioTypes {
   value type EditSessionState from "../../app/designerCore.ts"
   value type StudioRecentEdit from "../../session/types.ts"
   value type DropSource from "@dotwork/stage-protocol"
+  value type CanvasToolMode from "@dotwork/stage-protocol"
+  value type CanvasToolState from "@dotwork/stage-protocol"
+  value type CanvasToolEvent from "@dotwork/stage-protocol"
 }

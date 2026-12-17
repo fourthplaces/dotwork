@@ -3,9 +3,21 @@ import {
   type CanvasSnapshot,
   type CanvasViewportData,
 } from './canvas.gen.ts';
-import type { Box, CanvasClampContext, Size, Transform } from './types.gen.ts';
+import type {
+  Box,
+  CanvasClampContext,
+  CanvasToolEvent,
+  CanvasToolState,
+  Size,
+  Transform,
+} from './types.gen.ts';
 
 export interface CanvasMathKernel {
+  readonly idleCanvasToolState: CanvasToolState;
+  readonly transitionCanvasTool: (
+    prev: CanvasToolState,
+    event: CanvasToolEvent,
+  ) => CanvasToolState;
   readonly clampZoom: (z: number) => number;
   readonly clampTransform: (
     size: Size,
@@ -302,10 +314,31 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
       },
     },
   },
+  interaction: {
+    ready: {
+      canvasToolEventDispatched(_st, ev, data, kernels) {
+        const prev = data.canvasToolState ?? kernels.canvasKernel.idleCanvasToolState;
+        data.canvasToolState = kernels.canvasKernel.transitionCanvasTool(prev, ev.event);
+      },
+    },
+    properties: {
+      'homePressed resets interaction tool and overlays'(_before, after: CanvasSnapshot, ev) {
+        if (ev.type !== 'homePressed') return true;
+        const inter = after.interactionData;
+        return (
+          inter.selectedCanvasToolId === 'select' &&
+          inter.canvasToolState === null &&
+          inter.inlineTextEdit === null &&
+          inter.canvasMenu === null
+        );
+      },
+    },
+  },
   views: {
     ui(reads) {
       const vp = reads.viewport.data;
       const fitState = reads.fit.state;
+      const inter = reads.interaction.data;
       return {
         size: { width: vp.width, height: vp.height },
         hasMeasuredSize: reads.viewport.state.state === 'measured',
@@ -319,6 +352,10 @@ export const canvasPure = defineCanvasPure<{ readonly canvasKernel: CanvasMathKe
         pendingFitTargetId: fitState.state === 'pendingTarget' ? fitState.targetId : null,
         pendingFitZoom: fitState.state === 'pendingTarget' ? fitState.fitZoom : true,
         placingComment: reads.commentTool.state.state === 'placing',
+        selectedCanvasToolId: inter.selectedCanvasToolId,
+        canvasToolMode: inter.canvasToolState?.mode ?? 'idle',
+        inlineTextEdit: inter.inlineTextEdit,
+        canvasMenu: inter.canvasMenu,
         frames: vp.frames,
         activeFrameId: vp.activeFrameId,
       };

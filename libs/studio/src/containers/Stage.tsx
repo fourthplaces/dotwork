@@ -1,7 +1,5 @@
-import { useCallback, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, type MutableRefObject, type ReactNode } from 'react';
 import {
-  IDLE_CANVAS_TOOL_STATE,
-  transitionCanvasToolState,
   type Box,
   type CanvasToolEvent,
   type DropSource,
@@ -231,8 +229,6 @@ export function Stage(props: {
   onDragActiveChange?: (dragging: boolean) => void;
   onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
   resolveBlobUrl?: (sha256: string) => string;
-  selectedCanvasToolId?: string;
-  onSelectCanvasTool?: (toolId: string) => void;
   historySpotlightIds?: string[];
   historyCommentContext?: { beatId: string; beatLabel: string; refName: string } | null;
   onRecordHistoryBeatNote?: (beatId: string, text: string, sourceId?: string | null) => void;
@@ -443,20 +439,27 @@ export function Stage(props: {
   const designerTurn = useDesignerTurn();
 
   const transformStartBoxRef = useRef<Box | null>(null);
-  const [inlineTextEdit, setInlineTextEdit] = useState<{ id: string; text: string; box: Box } | null>(
-    null,
+  const inlineTextEdit = useCanvasView((v) => v.inlineTextEdit);
+  const canvasMenu = useCanvasView((v) => v.canvasMenu);
+  const selectedCanvasToolId = useCanvasView((v) => v.selectedCanvasToolId);
+  const canvasToolMode = useCanvasView((v) => v.canvasToolMode);
+  const setSelectedCanvasToolId = useCallback(
+    (toolId: string) => studio.contexts.canvas.in.canvasToolSelected({ toolId }),
+    [studio],
   );
-  const [canvasMenu, setCanvasMenu] = useState<{
-    x: number;
-    y: number;
-    ref: NodeRef | null;
-  } | null>(null);
-  const [localCanvasToolId, setLocalCanvasToolId] = useState<string>('select');
-  const selectedCanvasToolId = props.selectedCanvasToolId ?? localCanvasToolId;
-  const setSelectedCanvasToolId = props.onSelectCanvasTool ?? setLocalCanvasToolId;
-  const [canvasToolState, setCanvasToolState] = useState(IDLE_CANVAS_TOOL_STATE);
-  const dispatchCanvasTool = (event: CanvasToolEvent) =>
-    setCanvasToolState((prev) => transitionCanvasToolState(prev, event));
+  const dispatchCanvasTool = useCallback(
+    (event: CanvasToolEvent) => studio.contexts.canvas.in.canvasToolEventDispatched({ event }),
+    [studio],
+  );
+  const openCanvasMenu = useCallback(
+    (menu: { x: number; y: number; ref: NodeRef | null }) =>
+      studio.contexts.canvas.in.canvasMenuOpened({ menu }),
+    [studio],
+  );
+  const closeCanvasMenu = useCallback(
+    () => studio.contexts.canvas.in.canvasMenuClosed(),
+    [studio],
+  );
 
   const {
     activeScopeTargetId,
@@ -1117,7 +1120,7 @@ export function Stage(props: {
                         const menuH = 220;
                         const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
                         const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
-                        setCanvasMenu({ x, y, ref });
+                        openCanvasMenu({ x, y, ref });
                       }
                 }
               />
@@ -1200,7 +1203,7 @@ export function Stage(props: {
             onCanvasClick={(point, _altKey, hitTarget, shiftKey) =>
               studio.actions.clickCanvas({ point, shiftKey, hitTarget })
             }
-            toolMode={inlineTextEdit ? 'textEditing' : canvasToolState.mode}
+            toolMode={inlineTextEdit ? 'textEditing' : canvasToolMode}
             onToolEvent={dispatchCanvasTool}
             activeCanvasToolId={resolvedCanvasToolId}
             activeCanvasToolCursor={
@@ -1492,30 +1495,32 @@ export function Stage(props: {
                   stageRects[ref.runtimeId] ??
                   selected?.box;
                 if (box) {
-                  setInlineTextEdit({
-                    id: textChild.sourceId,
-                    text: textChild.label.replace(/^"(.*)"$/, '$1'),
-                    box,
+                  studio.contexts.canvas.in.inlineTextEditOpened({
+                    edit: {
+                      id: textChild.sourceId,
+                      text: textChild.label.replace(/^"(.*)"$/, '$1'),
+                      box,
+                    },
                   });
                 }
               }
             }}
             inlineTextEdit={inlineTextEdit}
             onCommitInlineText={(textId, nextText) => {
-              setInlineTextEdit(null);
+              studio.contexts.canvas.in.inlineTextEditClosed();
               if (!props.onPcLayerMutate) return;
               props.onPcLayerMutate(
                 { op: 'setTextValue', textId, value: { kind: 'str', value: nextText } },
                 'Edit text',
               );
             }}
-            onCancelInlineText={() => setInlineTextEdit(null)}
+            onCancelInlineText={() => studio.contexts.canvas.in.inlineTextEditClosed()}
             onContextMenuRef={(ref, clientPt) => {
               const menuW = 290;
               const menuH = 220;
               const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
               const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
-              setCanvasMenu({ x, y, ref });
+              openCanvasMenu({ x, y, ref });
             }}
             canvasContextMenu={
               canvasMenu ? (() => {
@@ -1603,20 +1608,20 @@ export function Stage(props: {
                       style={{ position: 'fixed', inset: 0, zIndex: 59, pointerEvents: 'auto' }}
                       onPointerDown={(e) => {
                         e.stopPropagation();
-                        setCanvasMenu(null);
+                        closeCanvasMenu();
                       }}
                       onMouseDown={(e) => {
                         e.stopPropagation();
-                        setCanvasMenu(null);
+                        closeCanvasMenu();
                       }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setCanvasMenu(null);
+                        closeCanvasMenu();
                       }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        setCanvasMenu(null);
+                        closeCanvasMenu();
                       }}
                     />
                     <PopoverSurface
@@ -1643,7 +1648,7 @@ export function Stage(props: {
                             e.preventDefault();
                             e.stopPropagation();
                             e.nativeEvent.stopPropagation();
-                            setCanvasMenu(null);
+                            closeCanvasMenu();
                           }
                         },
                         onPointerDown: (e) => e.stopPropagation(),
@@ -1660,7 +1665,7 @@ export function Stage(props: {
                           'data-testid': 'canvas-ctx-center',
                           onClick: () => {
                             studio.actions.centerBox(targetBox, false);
-                            setCanvasMenu(null);
+                            closeCanvasMenu();
                           },
                         }}
                         meta={<BadgePill>⌘2</BadgePill>}
@@ -1690,7 +1695,7 @@ export function Stage(props: {
                               { op: 'convertToComponent', elementId: menuNode.sourceId!, name },
                               `Create component ${name}`,
                             );
-                            setCanvasMenu(null);
+                            closeCanvasMenu();
                           },
                         }}
                         meta={<BadgePill>⌥⌘K</BadgePill>}
@@ -1717,7 +1722,7 @@ export function Stage(props: {
                               { op: 'convertToSlot', elementId: menuNode.sourceId!, name: slotName },
                               `Convert to slot ${slotName}`,
                             );
-                            setCanvasMenu(null);
+                            closeCanvasMenu();
                           },
                         }}
                       >
@@ -1744,7 +1749,7 @@ export function Stage(props: {
                               componentFile: instanceCompDef.file ?? null,
                               returnEntityId: returnId,
                             });
-                            setCanvasMenu(null);
+                            closeCanvasMenu();
                           },
                         }}
                       >
@@ -1783,7 +1788,7 @@ export function Stage(props: {
                                   `Push ${inspectedOverrideDecls.length} ${inspectedOverrideDecls.length === 1 ? 'override' : 'overrides'} to ${instanceCompDef?.name ?? 'main component'}`,
                                 );
                               }
-                              setCanvasMenu(null);
+                              closeCanvasMenu();
                             },
                           }}
                         >
@@ -1808,7 +1813,7 @@ export function Stage(props: {
                               if (ops.length > 0) {
                                 props.onPcLayerMutate!(ops, 'Reset instance overrides');
                               }
-                              setCanvasMenu(null);
+                              closeCanvasMenu();
                             },
                           }}
                         >
@@ -1834,7 +1839,7 @@ export function Stage(props: {
                                 `Delete ${menuNode.label}`,
                               );
                               studio.actions.selectEntity(null);
-                              setCanvasMenu(null);
+                              closeCanvasMenu();
                             },
                           }}
                           meta={<BadgePill>⌫</BadgePill>}
@@ -2222,8 +2227,6 @@ type StageBottomBarProps = {
   sessionClient?: DotworkSessionClient | null;
   onRecordRecentEdit?: (entry: Omit<StudioRecentEdit, 'at'>) => void;
   onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
-  selectedCanvasToolId?: string;
-  onSelectCanvasTool?: (toolId: string) => void;
   canMutateCanvas?: boolean;
 };
 
@@ -2288,6 +2291,7 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
       ? `${selectedEntityIds.length} items selected`
       : selectedNodeDisplayLabel;
 
+  const selectedCanvasToolId = useCanvasView((v) => v.selectedCanvasToolId);
   const {
     activePlugin,
     activeCanvasTools,
@@ -2298,10 +2302,13 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
     projectTargetId: project?.targetId,
     engineRegistry: props.engineRegistry,
     canMutateCanvas: props.canMutateCanvas ?? true,
-    selectedCanvasToolId: props.selectedCanvasToolId,
+    selectedCanvasToolId,
   });
   const activeCaps = activePlugin?.capabilities ?? null;
-  const setSelectedCanvasToolId = props.onSelectCanvasTool;
+  const setSelectedCanvasToolId = useCallback(
+    (toolId: string) => studio.contexts.canvas.in.canvasToolSelected({ toolId }),
+    [studio],
+  );
   const timelinePlaying = useStageSlice((v) => v.timelinePlaying);
   const timelineTimeSeconds = useStageSlice((v) => v.timelineTimeSeconds);
   const activeDockLens = useStageSlice((v) => v.activeDockLens);

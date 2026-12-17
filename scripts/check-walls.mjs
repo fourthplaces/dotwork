@@ -1052,7 +1052,7 @@ for (const f of all) {
       fail(2, f, 'global `useDotwork` hook is retired in libs/studio (subscribe directly to per-context Tinkertank views)');
     }
     if (isContainer) {
-      for (const m of f.code.matchAll(/\buse(Effect|LayoutEffect|Reducer)\b/g)) {
+      for (const m of f.code.matchAll(/\buse(State|Effect|LayoutEffect|Reducer)\b/g)) {
         fail(9, f, `container uses ${m[0]}`);
       }
       if (/\bfetch\(/.test(f.code)) fail(9, f, 'container calls fetch()');
