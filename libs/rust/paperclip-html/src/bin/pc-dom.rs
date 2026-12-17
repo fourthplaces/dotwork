@@ -33,7 +33,7 @@ fn main() {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
     let mut emit_js = false;
-    let mut runtime = "@dotwork/pc-metal".to_string();
+    let mut runtime = "@dotwork/pc-dom".to_string();
     let mut token_prefix: Option<String> = None;
 
     let mut i = 0;

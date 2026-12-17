@@ -1,10 +1,10 @@
 //! Paperclip <-> Air Rail SRP adapters:
 //! - `dotwork ui-manifest <file.pc...>` -> emits canonical `ui.manifest.v1` JSON with unified `ports`
 //! - `dotwork rail-scaffold <topology.v1.json>` -> scaffolds starter `.pc` skeleton from Air Rail contract
-//! - `dotwork rail-mounts <topology.v1.json>` -> emits compiled target bindings:
-//!     - `--target metal`: fused compiled ES module importing Layer 1 `pc-dom` factories + `@dotwork/pc-metal`
+//! - `dotwork rail-mounts <topology.v1.json>` -> validates taint sinks up front, then emits compiled target bindings:
+//!     - `--target dom` (alias `metal`): fused compiled ES module importing Layer 1 `pc-dom` factories + `@dotwork/pc-dom`
 //!     - `--target web`: typed React `.mounts.tsx`
-//!     - `--target swiftui`: SwiftUI `.mounts.swift`
+//!     - `--target swiftui`: typed SwiftUI `.mounts.swift`
 //!
 //! Keeps `airail-core` 100% free of Paperclip, React, SwiftUI, and DOM codegen.
 
@@ -440,12 +440,13 @@ fn scaffold_mount_recursive(
     pc.push_str("  }\n}\n\n");
 }
 
-/// External UI mount adapter for Air Rail: ingests canonical `topology.v1.json` and emits
-/// compiled target bindings (`metal`, `web`, `swiftui`, or `all`).
+/// External UI mount adapter for Air Rail: ingests canonical `topology.v1.json`, validates
+/// taint sinks once BEFORE touching disk, and emits compiled target bindings
+/// (`dom` / `metal`, `web`, `swiftui`, or `all`).
 pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
     let mut topo_path: Option<String> = None;
     let mut pc_path: Option<String> = None;
-    let mut runtime_spec = "@dotwork/pc-metal".to_string();
+    let mut runtime_spec = "@dotwork/pc-dom".to_string();
     let mut external_css = false;
     let mut out_dir = PathBuf::from("gen");
     let mut target = "all".to_string();
@@ -514,6 +515,14 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
         .cloned()
         .unwrap_or_default();
 
+    // Validate taint sinks ONCE across ALL targets BEFORE creating or writing any output file!
+    let taints = collect_tainted_paths(&topo);
+    for m in &mounts {
+        if let Err(code) = check_tainted_raw_html_sinks(m, &taints) {
+            return code;
+        }
+    }
+
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         eprintln!(
             "dotwork rail-mounts: failed to create '{}': {e}",
@@ -532,14 +541,14 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             return code;
         }
     }
-    if target == "metal" || (target == "all" && pc_path.is_some()) {
+    if target == "dom" || target == "metal" || (target == "all" && pc_path.is_some()) {
         let Some(pc_file) = pc_path else {
-            eprintln!("dotwork rail-mounts --target metal: requires `--pc <app.pc>`");
+            eprintln!("dotwork rail-mounts --target {target}: requires `--pc <app.pc>`");
             return exit::USAGE;
         };
         if let Err(code) = emit_compiled_metal_mounts(
             rail_name,
-            &topo,
+            &taints,
             &mounts,
             Path::new(&pc_file),
             &runtime_spec,
@@ -751,13 +760,30 @@ fn collect_direct_view_names(m: &Value) -> BTreeSet<String> {
     views
 }
 
+fn collect_subtree_view_names(m: &Value, out: &mut BTreeSet<String>) {
+    for vn in collect_direct_view_names(m) {
+        out.insert(vn);
+    }
+    if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
+        for sub in subs {
+            if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
+                for c in cases {
+                    if let Some(cm) = c.get("mount") {
+                        collect_subtree_view_names(cm, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Emit compiled Layer 1 (`<stem>.pc.dom.mjs` + `<stem>.pc.css`) AND compiled fused Layer 2
 /// (`<rail_name>.metal.mjs`) — ZERO `MOUNTS` JSON interpretation, ZERO `path.split(".")`,
 /// ZERO `querySelector`, direct per-view `subscribeView`, `stateEpoch`-gated `canAccept`,
 /// top-down flush scheduling, LIS keyed lists, and compile-time taint sink enforcement!
 fn emit_compiled_metal_mounts(
     rail_name: &str,
-    topo: &Value,
+    taints: &BTreeSet<String>,
     mounts: &[Value],
     pc_file: &Path,
     runtime_spec: &str,
@@ -766,14 +792,14 @@ fn emit_compiled_metal_mounts(
 ) -> Result<(), u8> {
     let graph = paperclip::PcGraph::load_fs(pc_file).map_err(|e| {
         eprintln!(
-            "dotwork rail-mounts --target metal: failed to load '{}': {e}",
+            "dotwork rail-mounts --target dom: failed to load '{}': {e}",
             pc_file.display()
         );
         exit::COMMAND_ERROR
     })?;
     let lowered = paperclip_html::lower_html_css(&graph).map_err(|e| {
         eprintln!(
-            "dotwork rail-mounts --target metal: failed to lower '{}': {e}",
+            "dotwork rail-mounts --target dom: failed to lower '{}': {e}",
             pc_file.display()
         );
         exit::COMMAND_ERROR
@@ -792,10 +818,10 @@ fn emit_compiled_metal_mounts(
         }
     }
 
-    // Collect zero-alloc prototype setter maps for every lowered component
+    // Collect zero-alloc prototype setter maps using the EXACT same module context as `emit_dom_js`
     let mut comp_setters: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for comp in &lowered.components {
-        comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(comp));
+        comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(&lowered, comp));
     }
 
     let pc_stem = pc_file
@@ -835,13 +861,8 @@ fn emit_compiled_metal_mounts(
         .map(|c| format!("create{c}"))
         .collect();
 
-    let taints = collect_tainted_paths(topo);
-    for m in mounts {
-        check_tainted_raw_html_sinks(m, &taints)?;
-    }
-
     let mut mjs = String::with_capacity(4096);
-    mjs.push_str("// Auto-generated by `dotwork rail-mounts --target metal` (Paperclip Metal v0.2).\n");
+    mjs.push_str("// Auto-generated by `dotwork rail-mounts --target dom` (Paperclip Direct-DOM v0.2).\n");
     mjs.push_str("// Compiled fused Direct-DOM wiring: ZERO React, ZERO VDOM, ZERO DOM selector lookups, ZERO JSON interpreter.\n\n");
     mjs.push_str(&format!(
         "import {{ bindInput, createScheduler, faultBoundary, focusAutofocus, pushTopLayer, reconcileKeyed, reconcileVirtual, safeUrl, unmountWithExit }} from {};\n",
@@ -867,12 +888,12 @@ fn emit_compiled_metal_mounts(
              \x20 const rootNode = typeof rootEl?.getRootNode === \"function\" ? rootEl.getRootNode() : doc;\n\
              \x20 const target = rootNode && rootNode.host ? rootNode : doc.head;\n\
              \x20 if (!target) return;\n\
-             \x20 const id = \"pc-metal-css-\" + RAIL_NAME;\n\
+             \x20 const id = \"pc-dom-css-\" + RAIL_NAME;\n\
              \x20 for (let c = target.firstChild; c; c = c.nextSibling) {\n\
-             \x20   if (c.nodeType === 1 && c.getAttribute(\"data-pc-metal\") === id) return;\n\
+             \x20   if (c.nodeType === 1 && c.getAttribute(\"data-pc-dom\") === id) return;\n\
              \x20 }\n\
              \x20 const st = doc.createElement(\"style\");\n\
-             \x20 st.setAttribute(\"data-pc-metal\", id);\n\
+             \x20 st.setAttribute(\"data-pc-dom\", id);\n\
              \x20 st.textContent = METAL_CSS;\n\
              \x20 target.appendChild(st);\n\
              }\n\n",
@@ -914,7 +935,7 @@ fn emit_compiled_metal_mounts(
     let mut fn_counter = 0usize;
     let mut root_fns = Vec::new();
     for m in mounts {
-        let fn_name = emit_compiled_mount_fn(m, &taints, &comp_setters, &mut fn_counter, &mut mjs);
+        let fn_name = emit_compiled_mount_fn(m, taints, &comp_setters, &mut fn_counter, &mut mjs);
         let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
         root_fns.push((comp.to_string(), fn_name));
     }
@@ -1652,10 +1673,74 @@ fn emit_arm_update_body(
     }
 }
 
+fn emit_react_arm_props(arm: &Value, key_field: &str) -> String {
+    let mut parts = vec![format!("key: row.{key_field}")];
+    if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
+        for b in bs {
+            if let (Some(port), Some(from)) = (
+                b.get("port").and_then(Value::as_str),
+                b.get("from").and_then(Value::as_str),
+            ) {
+                let expr = direct_item_expr(from);
+                if is_url_like_port(port) {
+                    parts.push(format!("{port}: _safeUrl({expr})"));
+                } else {
+                    parts.push(format!("{port}: {expr}"));
+                }
+            }
+        }
+    }
+    if let Some(sigs) = arm.get("signals").and_then(Value::as_array) {
+        for s in sigs {
+            if let (Some(port), Some(sig), Some(send)) = (
+                s.get("port").and_then(Value::as_str),
+                s.get("signal").and_then(Value::as_str),
+                s.get("send").and_then(Value::as_str),
+            ) {
+                let args: Vec<&str> = s
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let takes_val = matches!(sig, "input" | "change" | "commit");
+                let mut fields: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        let f = a.rsplit('.').next().unwrap_or(a);
+                        format!("{f}: {}", direct_item_expr(a))
+                    })
+                    .collect();
+                if takes_val {
+                    fields.push("value".to_string());
+                }
+                let handler = if fields.is_empty() {
+                    format!("() => send(\"{send}\")")
+                } else if takes_val {
+                    format!("(value?: any) => send(\"{send}\", {{ {} }})", fields.join(", "))
+                } else {
+                    format!("() => send(\"{send}\", {{ {} }})", fields.join(", "))
+                };
+                parts.push(format!("on{}{}: {handler}", cap_first(port), cap_first(sig)));
+            }
+        }
+    }
+    parts.join(", ")
+}
+
 fn emit_react_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> Result<(), u8> {
     let mut out = String::new();
     out.push_str("// Auto-generated by `dotwork rail-mounts --target web` from topology.v1.json.\n");
     out.push_str("import React from \"react\";\n\n");
+    out.push_str(
+        "function _safeUrl(raw: unknown): string {\n\
+         \x20 if (raw == null) return \"about:blank\";\n\
+         \x20 const s = String(raw).replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim();\n\
+         \x20 if (!s) return \"about:blank\";\n\
+         \x20 if (/^(https?:|mailto:|tel:|\\/|#|\\.\\.?\\/)/i.test(s)) return s;\n\
+         \x20 const c = s.indexOf(\":\"), sl = s.indexOf(\"/\");\n\
+         \x20 return (c === -1 || (sl !== -1 && sl < c)) ? s : \"about:blank\";\n\
+         }\n\n",
+    );
     for m in mounts {
         emit_react_mount_screen(rail_name, m, &mut out);
     }
@@ -1680,8 +1765,23 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
     }
     let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
     let screen = format!("{comp}Screen");
+    let mut all_views = BTreeSet::new();
+    collect_subtree_view_names(m, &mut all_views);
+    if all_views.is_empty() {
+        all_views.insert("ui".to_string());
+    }
+    let view_type_fields: Vec<String> = all_views.iter().map(|v| format!("{v}?: any")).collect();
+    let direct_views = collect_direct_view_names(m);
     out.push_str(&format!(
-        "export function {screen}({{ ui, send, canAccept, Components }}: {{\n  ui: any;\n  send: (event: string, payload?: any) => void;\n  canAccept: (event: string) => boolean;\n  Components: Record<string, React.ComponentType<any>>;\n}}) {{\n  const Root = Components[\"{comp}\"];\n  const props: Record<string, any> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
+        "export function {screen}({{ views, send, canAccept, Components }}: {{\n  views: {{ {} }};\n  send: (event: string, payload?: any) => void;\n  canAccept: (event: string) => boolean;\n  Components: Record<string, React.ComponentType<any>>;\n}}) {{\n",
+        view_type_fields.join("; ")
+    ));
+    if !direct_views.is_empty() {
+        let names: Vec<&str> = direct_views.iter().map(String::as_str).collect();
+        out.push_str(&format!("  const {{ {} }} = views;\n", names.join(", ")));
+    }
+    out.push_str(&format!(
+        "  const Root = Components[\"{comp}\"];\n  const props: Record<string, any> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
     ));
     if let Some(bs) = m.get("bindings").and_then(Value::as_array) {
         for b in bs {
@@ -1689,7 +1789,12 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
                 b.get("port").and_then(Value::as_str),
                 b.get("from").and_then(Value::as_str),
             ) {
-                out.push_str(&format!("    {p}: {f},\n"));
+                let expr = if is_url_like_port(p) {
+                    format!("_safeUrl({f})")
+                } else {
+                    f.to_string()
+                };
+                out.push_str(&format!("    {p}: {expr},\n"));
             }
         }
     }
@@ -1706,20 +1811,19 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
                     for arm in arms {
                         let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
                         let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
+                        let arm_props = emit_react_arm_props(arm, k);
                         out.push_str(&format!(
-                            "        case {}: return React.createElement(Components[{}], {{ key: row.{k}, ...row }});\n",
+                            "        case {}: return React.createElement(Components[{}], {{ {arm_props} }});\n",
                             js_str(tag),
                             js_str(target)
                         ));
                     }
                     out.push_str("        default: return null;\n      }\n    }),\n");
-                } else {
-                    let target = arms
-                        .first()
-                        .and_then(|a| a.get("target").and_then(Value::as_str))
-                        .unwrap_or("Row");
+                } else if let Some(arm) = arms.first() {
+                    let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
+                    let arm_props = emit_react_arm_props(arm, k);
                     out.push_str(&format!(
-                        "    {port}: ({from} ?? []).map((row: any) => React.createElement(Components[\"{target}\"], {{ key: row.{k}, ...row }})),\n"
+                        "    {port}: ({from} ?? []).map((row: any) => React.createElement(Components[\"{target}\"], {{ {arm_props} }})),\n"
                     ));
                 }
             }
@@ -1736,7 +1840,7 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
                     if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
                         let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
                         out.push_str(&format!(
-                            "    {port}: {from} ? React.createElement({cc}Screen, {{ ui, send, canAccept, Components }}) : undefined,\n"
+                            "    {port}: {from} ? React.createElement({cc}Screen, {{ views, send, canAccept, Components }}) : undefined,\n"
                         ));
                     }
                 }
@@ -1750,7 +1854,7 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
                             .and_then(Value::as_str)
                             .unwrap_or("Sub");
                         out.push_str(&format!(
-                            "      case {}: return React.createElement({cc}Screen, {{ ui, send, canAccept, Components }});\n",
+                            "      case {}: return React.createElement({cc}Screen, {{ views, send, canAccept, Components }});\n",
                             js_str(tag)
                         ));
                     }
@@ -1760,7 +1864,7 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
                     if let Some(cm) = cases.first().and_then(|c| c.get("mount")) {
                         let cc = cm.get("component").and_then(Value::as_str).unwrap_or("Sub");
                         out.push_str(&format!(
-                            "    {port}: React.createElement({cc}Screen, {{ ui, send, canAccept, Components }}),\n"
+                            "    {port}: React.createElement({cc}Screen, {{ views, send, canAccept, Components }}),\n"
                         ));
                     }
                 }
@@ -1776,11 +1880,20 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
                 s.get("send").and_then(Value::as_str),
             ) {
                 let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
-                out.push_str(&format!(
-                    "    on{}{}: (v?: any) => send(\"{send}\", v),\n",
-                    cap_first(port),
-                    cap_first(sig)
-                ));
+                let takes_val = matches!(sig, "input" | "change" | "commit");
+                if takes_val {
+                    out.push_str(&format!(
+                        "    on{}{}: (value?: any) => send(\"{send}\", {{ value }}),\n",
+                        cap_first(port),
+                        cap_first(sig)
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "    on{}{}: () => send(\"{send}\"),\n",
+                        cap_first(port),
+                        cap_first(sig)
+                    ));
+                }
                 if auto_disable {
                     let entry = disabled_by_port.entry(port.to_string()).or_default();
                     if !entry.iter().any(|x| x == send) {
@@ -1800,6 +1913,56 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
         }
     }
     out.push_str("  };\n  return React.createElement(Root, props);\n}\n\n");
+}
+
+fn emit_swiftui_arm_call(arm: &Value) -> String {
+    let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
+    let mut args = vec!["row: row".to_string()];
+    if let Some(sigs) = arm.get("signals").and_then(Value::as_array) {
+        for s in sigs {
+            if let (Some(port), Some(sig), Some(send)) = (
+                s.get("port").and_then(Value::as_str),
+                s.get("signal").and_then(Value::as_str),
+                s.get("send").and_then(Value::as_str),
+            ) {
+                let raw_args: Vec<&str> = s
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let takes_val = matches!(sig, "input" | "change" | "commit");
+                let mut payload_parts: Vec<String> = raw_args
+                    .iter()
+                    .map(|a| {
+                        let field = a.rsplit('.').next().unwrap_or(a);
+                        let expr = if let Some(rest) =
+                            a.strip_prefix("row.").or_else(|| a.strip_prefix("item."))
+                        {
+                            format!("row.{rest}")
+                        } else {
+                            format!("store.{a}")
+                        };
+                        format!("{field}: {expr}")
+                    })
+                    .collect();
+                if takes_val {
+                    payload_parts.push("value: value".to_string());
+                }
+                let call = if payload_parts.is_empty() {
+                    format!("store.send(.{send})")
+                } else {
+                    format!("store.send(.{send}({}))", payload_parts.join(", "))
+                };
+                let closure = if takes_val {
+                    format!("{{ value in {call} }}")
+                } else {
+                    format!("{{ {call} }}")
+                };
+                args.push(format!("on{}{}: {closure}", cap_first(port), cap_first(sig)));
+            }
+        }
+    }
+    format!("{target}View({})", args.join(", "))
 }
 
 fn emit_swiftui_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> Result<(), u8> {
@@ -1857,21 +2020,16 @@ fn emit_swiftui_mount_screen(m: &Value, out: &mut String) {
                     let mut cases_s = String::new();
                     for arm in arms {
                         let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
-                        let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
-                        cases_s.push_str(&format!(
-                            "        case \"{tag}\": {target}View(row: row)\n"
-                        ));
+                        let arm_call = emit_swiftui_arm_call(arm);
+                        cases_s.push_str(&format!("        case \"{tag}\": {arm_call}\n"));
                     }
                     arg_lines.push(format!(
                         "      {port}: {{\n        ForEach(store.{from}, id: \\.{k}) {{ row in\n          switch row.{mf} {{\n{cases_s}        default: EmptyView()\n          }}\n        }}\n      }}"
                     ));
-                } else {
-                    let target = arms
-                        .first()
-                        .and_then(|a| a.get("target").and_then(Value::as_str))
-                        .unwrap_or("Row");
+                } else if let Some(arm) = arms.first() {
+                    let arm_call = emit_swiftui_arm_call(arm);
                     arg_lines.push(format!(
-                        "      {port}: {{ ForEach(store.{from}, id: \\.{k}) {{ row in {target}View(row: row) }} }}"
+                        "      {port}: {{ ForEach(store.{from}, id: \\.{k}) {{ row in {arm_call} }} }}"
                     ));
                 }
             }
@@ -1925,8 +2083,14 @@ fn emit_swiftui_mount_screen(m: &Value, out: &mut String) {
                 s.get("send").and_then(Value::as_str),
             ) {
                 let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
+                let takes_val = matches!(sig, "input" | "change" | "commit");
+                let closure = if takes_val {
+                    format!("{{ value in store.send(.{send}(value: value)) }}")
+                } else {
+                    format!("{{ store.send(.{send}) }}")
+                };
                 arg_lines.push(format!(
-                    "      on{}{}: {{ store.send(.{send}) }}",
+                    "      on{}{}: {closure}",
                     cap_first(port),
                     cap_first(sig)
                 ));

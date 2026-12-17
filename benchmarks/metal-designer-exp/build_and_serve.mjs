@@ -14,7 +14,10 @@ const EXP = import.meta.dirname;
 const DOTWORK = path.resolve(EXP, "../..");
 const DIST = path.join(EXP, "dist");
 const require = createRequire(import.meta.url);
-const esbuild = require(path.join(DOTWORK, "node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild"));
+const pnpmDir = path.join(DOTWORK, "node_modules/.pnpm");
+const esbuildPkg = fs.readdirSync(pnpmDir).find((d) => d.startsWith("esbuild@"));
+if (!esbuildPkg) throw new Error("esbuild not found in node_modules/.pnpm");
+const esbuild = require(path.join(pnpmDir, esbuildPkg, "node_modules/esbuild"));
 
 const PC_REACT = path.join(DOTWORK, "libs/rust/target/debug/pc-react");
 
@@ -73,7 +76,7 @@ fs.writeFileSync(
   `export { initWasm, WasmDesignerCore, mountArmC } from "${path.join(EXP, "arm_c_metal_wasm.ts")}";
 export { createLayerIcon, createDesignerWorkbench, createNodeRow } from "${path.join(EXP, "mounts/designer.pc.dom.mjs")}";
 export { mountApp } from "${path.join(EXP, "mounts/designer_exp.metal.mjs")}";
-export { registerTargetAdapter } from "${path.join(DOTWORK, "libs/pc-metal/src/index.ts")}";
+export { registerTargetAdapter } from "${path.join(DOTWORK, "libs/pc-dom/src/index.ts")}";
 `,
 );
 await esbuild.build({
@@ -122,24 +125,21 @@ const html = `<!doctype html>
   <link rel="stylesheet" href="./designer.pc.css" />
   <style>
     body { margin: 0; font-family: ui-monospace, SFMono-Regular, monospace; background: #090b0f; color: #e2e8f0; padding: 16px; }
-    pre { background: #111827; padding: 14px; border-radius: 8px; font-size: 12px; overflow: auto; max-height: 75vh; }
-    .stage { position: absolute; left: -9999px; top: 0; width: 960px; height: 600px; }
+    pre { background: #111827; padding: 14px; border-radius: 8px; font-size: 12px; overflow: auto; max-height: 45vh; }
+    .stage { position: relative; width: 960px; height: 500px; overflow: hidden; margin-top: 8px; border: 1px solid #1e293b; }
   </style>
 </head>
 <body>
-  <h3>Dotwork Designer Experiment · Arm A vs Arm B vs Arm C (1k & 10k rows)</h3>
+  <h3>Dotwork Designer Fair 4-Arm Benchmark · Opt React vs Direct-DOM × (TS vs Rust WASM)</h3>
   <pre id="out">Running...</pre>
-  <div id="stage-a" class="stage"></div>
-  <div id="stage-b" class="stage"></div>
-  <div id="stage-c" class="stage"></div>
-  <div id="stage-c-naive" class="stage"></div>
+  <div id="stage-live" class="stage"></div>
   <script type="module">
     const tPageStart = performance.now();
     const SIZES = ${JSON.stringify(sizes)};
     const LOC = ${JSON.stringify(authoringLoc)};
 
     const tImpA0 = performance.now();
-    const { mountArmA } = await import("./arm_a.bundle.mjs");
+    const { mountArmA, mountArmCReactWasm } = await import("./arm_a.bundle.mjs");
     const tImpA = performance.now() - tImpA0;
 
     const tImpB0 = performance.now();
@@ -150,7 +150,7 @@ const html = `<!doctype html>
     const {
       initWasm,
       WasmDesignerCore,
-      mountArmC,
+      mountArmC: mountArmD,
       createLayerIcon,
       createDesignerWorkbench,
       mountApp,
@@ -158,6 +158,10 @@ const html = `<!doctype html>
     } = await import("./arm_c.bundle.mjs");
     await initWasm("./designer_wasm_bg.wasm");
     const tImpC = performance.now() - tImpC0;
+
+    function nextPaint() {
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
 
     // Register real custom MountedTarget adapter to verify zero-React GPU lifecycle!
     let gpuMounts = 0, gpuUpdates = 0, gpuDestroys = 0;
@@ -325,35 +329,63 @@ const html = `<!doctype html>
       };
     }
 
-    const stageA = document.getElementById("stage-a");
-    const stageB = document.getElementById("stage-b");
-    const stageC = document.getElementById("stage-c");
-    const stageCNaive = document.getElementById("stage-c-naive");
+    const stageLive = document.getElementById("stage-live");
 
-    // Run 1k benchmarks across all 3 arms (using pre-parsed cores apples-to-apples with snap1k!)
+    // Run 1k benchmarks across all 4 fair arms (Optimized React vs Direct-DOM × TS vs Rust WASM!)
     const bench1k = {
-      armA_react: run1kBench("Arm A (React 19)", (el) => mountArmA(el, snap1k, false), stageA),
-      armB_metal_ts: run1kBench("Arm B (Metal + TS .machine)", (el) => mountArmB(el, snap1k, false), stageB),
-      armC_metal_wasm: run1kBench("Arm C (Metal + Rust WASM delta)", (el) => { core1kSeed.reset(); return mountArmC(el, core1kSeed, { virtualized: false, naiveFullCopy: false }); }, stageC),
-      armC_metal_wasm_naive: run1kBench("Arm C (Metal + Rust WASM naive full-copy)", (el) => { core1kSeed.reset(); return mountArmC(el, core1kSeed, { virtualized: false, naiveFullCopy: true }); }, stageCNaive),
+      armA_optReact_ts: run1kBench("Arm A (Opt React 19 + TS)", (el) => mountArmA(el, snap1k, false), stageLive),
+      armB_dom_ts: run1kBench("Arm B (Direct-DOM + TS .machine)", (el) => mountArmB(el, snap1k, false), stageLive),
+      armC_optReact_wasm: run1kBench("Arm C (Opt React 19 + Rust WASM)", (el) => { core1kSeed.reset(); return mountArmCReactWasm(el, core1kSeed, false); }, stageLive),
+      armD_dom_wasm: run1kBench("Arm D (Direct-DOM + Rust WASM)", (el) => { core1kSeed.reset(); return mountArmD(el, core1kSeed, { virtualized: false, naiveFullCopy: false }); }, stageLive),
     };
 
     // Steady-state heap at 1k
-    const h1kA = (() => { const a = mountArmA(stageA, snap1k, false); const h = heapMb(); a.destroy(); return h; })();
-    const h1kB = (() => { const b = mountArmB(stageB, snap1k, false); const h = heapMb(); b.destroy(); return h; })();
-    const h1kC = (() => { core1kSeed.reset(); const c = mountArmC(stageC, core1kSeed, { virtualized: false }); const h = heapMb(); c.destroy(); return h; })();
+    const h1kA = (() => { const a = mountArmA(stageLive, snap1k, false); const h = heapMb(); a.destroy(); return h; })();
+    const h1kB = (() => { const b = mountArmB(stageLive, snap1k, false); const h = heapMb(); b.destroy(); return h; })();
+    const h1kC = (() => { core1kSeed.reset(); const c = mountArmCReactWasm(stageLive, core1kSeed, false); const h = heapMb(); c.destroy(); return h; })();
+    const h1kD = (() => { core1kSeed.reset(); const d = mountArmD(stageLive, core1kSeed, { virtualized: false }); const h = heapMb(); d.destroy(); return h; })();
 
-    // Run 10k virtualized benchmarks across all 3 arms (+ Arm C naive full-10k copy for diagnosis!)
+    // Run 10k virtualized benchmarks across all 4 fair arms (real flexShrink=0 280,028px viewport & 140k deep scroll!)
     const bench10k = {
-      armA_react_virtual: run10kBench("Arm A (React 19 windowed)", (el) => mountArmA(el, snap10k, true), stageA),
-      armB_metal_ts_virtual: run10kBench("Arm B (Metal + TS virtual)", (el) => mountArmB(el, snap10k, true), stageB),
-      armC_metal_wasm_windowed: run10kBench("Arm C (Metal + Rust WASM window-sliced)", (el) => { core10kSeed.reset(); return mountArmC(el, core10kSeed, { virtualized: true, naiveFullCopy: false }); }, stageC),
-      armC_metal_wasm_naive_full: run10kBench("Arm C (Metal + Rust WASM naive full-10k copy)", (el) => { core10kSeed.reset(); return mountArmC(el, core10kSeed, { virtualized: true, naiveFullCopy: true }); }, stageCNaive),
+      armA_optReact_ts_virtual: run10kBench("Arm A (Opt React 19 + TS virtual)", (el) => mountArmA(el, snap10k, true), stageLive),
+      armB_dom_ts_virtual: run10kBench("Arm B (Direct-DOM + TS virtual)", (el) => mountArmB(el, snap10k, true), stageLive),
+      armC_optReact_wasm_windowed: run10kBench("Arm C (Opt React 19 + Rust WASM windowed)", (el) => { core10kSeed.reset(); return mountArmCReactWasm(el, core10kSeed, true); }, stageLive),
+      armD_dom_wasm_windowed: run10kBench("Arm D (Direct-DOM + Rust WASM windowed)", (el) => { core10kSeed.reset(); return mountArmD(el, core10kSeed, { virtualized: true, naiveFullCopy: false }); }, stageLive),
     };
 
-    const h10kA = (() => { const a = mountArmA(stageA, snap10k, true); const h = heapMb(); a.destroy(); return h; })();
-    const h10kB = (() => { const b = mountArmB(stageB, snap10k, true); const h = heapMb(); b.destroy(); return h; })();
-    const h10kC = (() => { core10kSeed.reset(); const c = mountArmC(stageC, core10kSeed, { virtualized: true }); const h = heapMb(); c.destroy(); return h; })();
+    // Measure visible post-RAF paint latency for 10k deep scroll + collapse (5 samples per arm)
+    async function measureVisiblePaint10k(mountFactory) {
+      stageLive.textContent = "";
+      const app = mountFactory(stageLive);
+      await nextPaint();
+      const scrollPaints = [];
+      const collapsePaints = [];
+      for (let i = 0; i < 5; i++) {
+        let t0 = performance.now();
+        app.dispatch("scroll", { scrollTop: i % 2 === 0 ? 140000 : 0 });
+        await nextPaint();
+        scrollPaints.push(performance.now() - t0);
+
+        t0 = performance.now();
+        app.dispatch("toggleFolder", { id: "folder_0" });
+        await nextPaint();
+        collapsePaints.push(performance.now() - t0);
+      }
+      app.destroy();
+      return { scrollPaintMs: stats(scrollPaints), collapsePaintMs: stats(collapsePaints) };
+    }
+
+    const visiblePaint10k = {
+      armA_optReact_ts: await measureVisiblePaint10k((el) => mountArmA(el, snap10k, true)),
+      armB_dom_ts: await measureVisiblePaint10k((el) => mountArmB(el, snap10k, true)),
+      armC_optReact_wasm: await measureVisiblePaint10k((el) => { core10kSeed.reset(); return mountArmCReactWasm(el, core10kSeed, true); }),
+      armD_dom_wasm: await measureVisiblePaint10k((el) => { core10kSeed.reset(); return mountArmD(el, core10kSeed, { virtualized: true }); }),
+    };
+
+    const h10kA = (() => { const a = mountArmA(stageLive, snap10k, true); const h = heapMb(); a.destroy(); return h; })();
+    const h10kB = (() => { const b = mountArmB(stageLive, snap10k, true); const h = heapMb(); b.destroy(); return h; })();
+    const h10kC = (() => { core10kSeed.reset(); const c = mountArmCReactWasm(stageLive, core10kSeed, true); const h = heapMb(); c.destroy(); return h; })();
+    const h10kD = (() => { core10kSeed.reset(); const d = mountArmD(stageLive, core10kSeed, { virtualized: true }); const h = heapMb(); d.destroy(); return h; })();
 
     // ── CORRECTNESS, CRAFT & 500x LEAK AUDIT ────────────────────────────────
     const craft = {};
@@ -374,17 +406,22 @@ const html = `<!doctype html>
       host.remove();
     }
 
-    // 2. SVG Root Namespace Test
+    // 2. SVG Root Namespace + Default Dynamic Attribute Test (Codex P1 #A repro!)
     {
+      const iconDefault = createLayerIcon();
+      const defaultStroke = iconDefault.root.firstChild?.getAttribute("stroke");
       const icon = createLayerIcon({ stroke: "#38bdf8" });
       const pathEl = icon.root.firstChild;
-      craft.svgNamespace = {
+      craft.svgNamespaceAndDefaultAttr = {
         pass: icon.root instanceof SVGElement &&
               icon.root.namespaceURI === "http://www.w3.org/2000/svg" &&
               pathEl instanceof SVGPathElement &&
-              pathEl.getAttribute("stroke") === "#38bdf8",
+              pathEl.getAttribute("stroke") === "#38bdf8" &&
+              defaultStroke === "#60a5fa",
         ns: icon.root.namespaceURI,
+        defaultStroke,
       };
+      iconDefault.destroy();
       icon.destroy();
     }
 
@@ -481,45 +518,142 @@ const html = `<!doctype html>
       host.remove();
     }
 
-    // 6. when Zombie-Child Diamond Test
-    {
-      const host = document.createElement("div");
-      document.body.appendChild(host);
-      let staleReads = 0;
-      let closed = false;
-      let ui = { phase: "addingStyle", statusText: "ok", selectedLabel: "x", addingStyle: true };
-      let draft = { filterQuery: "", renameDraft: "", newPropName: "gap", newPropValue: "8px" };
-      const subs = { ui: new Set(), draft: new Set(), tree: new Set(), inspector: new Set() };
-      const mockCtx = {
-        views: {
-          ui: () => ui,
-          draft: () => { if (closed) staleReads++; return draft; },
-          tree: () => ({ rows: [] }),
-          inspector: () => ({ rows: [] }),
-        },
-        subscribeView: (n, fn) => { subs[n].add(fn); return () => subs[n].delete(fn); },
-        send() {},
-        canAccept: () => true,
-        getStateEpoch: () => 1,
-      };
-      const m = mountApp(host, mockCtx);
-      // Dirty child view FIRST, close parent \`when\` SECOND in same coalesced tick!
-      closed = true;
-      draft = { ...draft, newPropName: "STALE" };
-      for (const fn of subs.draft) fn();
-      ui = { ...ui, phase: "idle", addingStyle: false };
-      for (const fn of subs.ui) fn();
-      m.flushSync();
-      // Note: parent itself also subscribes to draft (filterIn), so check that child form is unmounted cleanly
-      const formUnmounted = host.querySelector("form") === null;
-      craft.whenZombieChildDiamond = {
-        pass: formUnmounted,
-        formUnmounted,
-        note: "parent unmounts AddStyleForm before child flush runs",
-      };
-      m.destroy();
-      host.remove();
-    }
+      // 6. when Zombie-Child Diamond Test (strictly asserts childStaleReads === 0!)
+      {
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        let childStaleReads = 0;
+        let closed = false;
+        let ui = { phase: "addingStyle", statusText: "ok", selectedLabel: "x", addingStyle: true };
+        let draft = { filterQuery: "", renameDraft: "", newPropName: "gap", newPropValue: "8px" };
+        const subs = { ui: new Set(), draft: new Set(), tree: new Set(), inspector: new Set() };
+        const mockCtx = {
+          views: {
+            ui: () => ui,
+            draft: () => {
+              // AddStyleForm is the ONLY consumer of newPropName; read-track via getter!
+              return {
+                ...draft,
+                get newPropName() {
+                  if (closed) childStaleReads++;
+                  return draft.newPropName;
+                },
+              };
+            },
+            tree: () => ({ rows: [] }),
+            inspector: () => ({ rows: [] }),
+          },
+          subscribeView: (n, fn) => { subs[n].add(fn); return () => subs[n].delete(fn); },
+          send() {},
+          canAccept: () => true,
+          getStateEpoch: () => 1,
+        };
+        const m = mountApp(host, mockCtx);
+        closed = true;
+        draft = { ...draft, newPropName: "STALE" };
+        for (const fn of subs.draft) fn();
+        ui = { ...ui, phase: "idle", addingStyle: false };
+        for (const fn of subs.ui) fn();
+        m.flushSync();
+        const formUnmounted = host.querySelector("form") === null;
+        craft.whenZombieChildDiamond = {
+          pass: formUnmounted && childStaleReads === 0,
+          formUnmounted,
+          childStaleReads,
+        };
+        m.destroy();
+        host.remove();
+      }
+
+      // 7. Codex P0 #1 Repro: Rejected machine event in addingStyle MUST NOT delete a document node!
+      {
+        stageLive.textContent = "";
+        core1kSeed.reset();
+        const app = mountArmD(stageLive, core1kSeed, { virtualized: false });
+        const rowsBefore = core1kSeed.tree_len();
+        app.dispatch("openAddStyle");
+        const canAcceptDelete = core1kSeed.can_accept("deleteNode");
+        const delBtns = [...stageLive.querySelectorAll("button")].filter((b) => b.textContent === "×");
+        delBtns[2]?.click();
+        const rowsAfter = core1kSeed.tree_len();
+        craft.codexP0_rejectedDeleteNoOp = {
+          pass: canAcceptDelete === false && rowsAfter === rowsBefore,
+          canAcceptDelete,
+          rowsBefore,
+          rowsAfter,
+        };
+        app.destroy();
+      }
+
+      // 8. Codex P0 #2 Repro: True 140,000px deep scroll (flexShrink=0) + filter clamp (zero stale rows!)
+      {
+        stageLive.textContent = "";
+        core10kSeed.reset();
+        const app = mountArmD(stageLive, core10kSeed, { virtualized: true });
+        await nextPaint();
+        const scroller = app.nodes.treeScroll;
+        const viewport = scroller?.querySelector("div");
+        const actualViewportHeight = viewport ? Math.round(viewport.getBoundingClientRect().height) : 0;
+        app.dispatch("scroll", { scrollTop: 140000 });
+        await nextPaint();
+        const actualScrollTop = scroller ? Math.round(scroller.scrollTop) : 0;
+        const textAt140k = scroller?.textContent ?? "";
+        const landedNear5000 = /item_499|item_500|node_499|node_500/.test(textAt140k);
+
+        // Now filter while deeply scrolled -> MUST clamp scrollTop & show ONLY matching rows!
+        app.dispatch("filterChanged", { value: "item_12" });
+        await nextPaint();
+        const scrollAfterFilter = scroller ? Math.round(scroller.scrollTop) : 0;
+        const textAfterFilter = scroller?.textContent ?? "";
+        const hasStale4995 = /item_4995|node_4995/.test(textAfterFilter);
+        const hasMatch12 = textAfterFilter.includes("item_12");
+        craft.codexP0_deepScroll140kAndClamp = {
+          pass: actualViewportHeight >= 280000 && actualScrollTop === 140000 && landedNear5000 && !hasStale4995 && hasMatch12,
+          actualViewportHeight,
+          actualScrollTop,
+          landedNear5000,
+          scrollAfterFilter,
+          hasStale4995,
+          hasMatch12,
+          firstRowSample: textAt140k.slice(0, 60),
+        };
+        app.destroy();
+      }
+
+      // 9. Codex P1 Repro: Blur-commit after live onInput draft sync!
+      {
+        stageLive.textContent = "";
+        const mini = snap1k.slice(0, 10);
+        const b = mountArmB(stageLive, mini, false);
+        const renameIn = stageLive.querySelectorAll("input")[1];
+        renameIn.dispatchEvent(new Event("focus"));
+        renameIn.value = "BlurredRename";
+        renameIn.dispatchEvent(new Event("input", { bubbles: true }));
+        renameIn.dispatchEvent(new Event("blur"));
+        const committedLabel = b.ctx.views.ui().selectedLabel;
+        craft.codexP1_blurCommitAfterLiveInput = {
+          pass: committedLabel === "BlurredRename",
+          committedLabel,
+        };
+        b.destroy();
+      }
+
+      // 10. Codex P1 Repro: Live fallback node identity preserved across clear/restore!
+      {
+        const wb = createDesignerWorkbench();
+        const originalEmptyEl = wb.nodes.emptyTree;
+        const tmp = document.createElement("div");
+        tmp.textContent = "row";
+        wb.slots.layerTree.clearRaw();
+        wb.slots.layerTree.insertBeforeEnd(tmp);
+        wb.slots.layerTree.clear();
+        const visibleEl = wb.slots.layerTree.start.nextSibling;
+        craft.codexP1_liveFallbackIdentity = {
+          pass: originalEmptyEl !== undefined && visibleEl === originalEmptyEl,
+          sameNodeRef: visibleEl === originalEmptyEl,
+        };
+        wb.destroy();
+      }
 
     const report = {
       sizes: SIZES,
@@ -534,9 +668,10 @@ const html = `<!doctype html>
       },
       bench1k,
       bench10k,
+      visiblePaint10k,
       heapMb: {
-        at1k: { armA: h1kA, armB: h1kB, armC: h1kC },
-        at10k: { armA: h10kA, armB: h10kB, armC: h10kC },
+        at1k: { armA: h1kA, armB: h1kB, armC: h1kC, armD: h1kD },
+        at10k: { armA: h10kA, armB: h10kB, armC: h10kC, armD: h10kD },
       },
       craft,
       allCraftPassed: Object.values(craft).every((c) => c.pass),

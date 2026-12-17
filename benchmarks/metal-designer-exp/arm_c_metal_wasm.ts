@@ -1,6 +1,6 @@
 import initWasm, { WasmDesignerCore } from "./pkg-wasm/designer_wasm.js";
 import { mountApp } from "./mounts/designer_exp.metal.mjs";
-import { createWasmContextBridge } from "../../libs/pc-metal/src/index.ts";
+import { createWasmContextBridge } from "../../libs/pc-dom/src/index.ts";
 
 export { initWasm, WasmDesignerCore };
 
@@ -67,6 +67,7 @@ export function mountArmC(rootEl: HTMLElement, core: WasmDesignerCore, opts: Arm
   }
 
   return {
+    nodes: mounted.nodes,
     dispatch(ev: string, payload: any = {}) {
       if (ev === "scroll" && mounted.nodes.treeScroll) {
         const scroller = mounted.nodes.treeScroll as HTMLElement;

@@ -385,7 +385,13 @@ impl WasmDesignerCore {
 
     /// Dispatch a domain event into the Rust `.machine` and return the exact `dirty_views` bitmask:
     /// bit 0 = ui, bit 1 = draft, bit 2 = tree, bit 3 = inspector.
+    ///
+    /// Single-authority invariant: if the `.machine` rejects `event` in its current discrete state,
+    /// ZERO document mutations, ZERO projection rebuilds, and ZERO dirty bits are produced!
     pub fn dispatch(&mut self, event: &str, payload_json: &str) -> u32 {
+        if !self.machine.can_accept(event) {
+            return 0;
+        }
         let payload: serde_json::Value =
             serde_json::from_str(payload_json).unwrap_or(serde_json::Value::Null);
         let str_arg = |k: &str| {
@@ -827,5 +833,35 @@ mod tests {
 
         let core_10k = WasmDesignerCore::new(10_000).expect("parse 10k .pc");
         assert!(core_10k.tree_len() >= 10_000);
+    }
+
+    #[test]
+    fn rejected_events_in_adding_style_never_mutate_document_or_dirty_bits() {
+        let mut core = WasmDesignerCore::new(1_000).expect("parse 1k .pc");
+        let before_len = core.tree_len();
+        let before_ui = core.view_ui_json();
+
+        // Transition into `addingStyle` (only accepts addStyle* events!)
+        let d_open = core.dispatch("openAddStyle", "{}");
+        assert_ne!(d_open, 0);
+        assert!(!core.can_accept("deleteNode"));
+        assert!(!core.can_accept("toggleFolder"));
+        assert!(!core.can_accept("renameCommitted"));
+        assert!(!core.can_accept("removeStyle"));
+        assert!(!core.can_accept("styleValueCommitted"));
+
+        let target_id = core.nodes[2].id.clone();
+        // Every rejected event MUST be an atomic no-op: dirty == 0, tree_len unchanged, doc untouched!
+        assert_eq!(core.dispatch("deleteNode", &format!(r#"{{"id":"{target_id}"}}"#)), 0);
+        assert_eq!(core.dispatch("toggleFolder", r#"{"id":"folder_0"}"#), 0);
+        assert_eq!(core.dispatch("renameCommitted", r#"{"value":"HACKED"}"#), 0);
+        assert_eq!(core.dispatch("removeStyle", r#"{"id":"decl-display"}"#), 0);
+        assert_eq!(core.dispatch("styleValueCommitted", r#"{"id":"decl-display","value":"none"}"#), 0);
+
+        assert_eq!(core.tree_len(), before_len, "rejected deleteNode/toggleFolder MUST NOT mutate tree");
+        let target_idx = core.node_idx_by_id[&target_id];
+        assert!(!core.deleted[target_idx], "target node must NOT be marked deleted");
+        assert_eq!(core.dispatch("addStyleCancelled", "{}") & (DesignerMachine::VIEW_UI_BIT as u32), DesignerMachine::VIEW_UI_BIT as u32);
+        assert_eq!(core.view_ui_json(), before_ui, "observable UI state must match pre-open state");
     }
 }

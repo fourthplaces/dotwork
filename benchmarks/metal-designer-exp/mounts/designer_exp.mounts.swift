@@ -8,8 +8,8 @@ public struct AddStyleFormScreen<Store: RailMachineStore>: View {
     AddStyleFormView(
       propNameIn: store.draft.newPropName,
       propValIn: store.draft.newPropValue,
-      onPropNameInInput: { store.send(.addStylePropInput) },
-      onPropValInInput: { store.send(.addStyleValInput) },
+      onPropNameInInput: { value in store.send(.addStylePropInput(value: value)) },
+      onPropValInInput: { value in store.send(.addStyleValInput(value: value)) },
       onAddFormSubmit: { store.send(.addStyleSubmitted) },
       onConfirmAddBtnPress: { store.send(.addStyleSubmitted) },
       onCancelAddBtnPress: { store.send(.addStyleCancelled) },
@@ -35,9 +35,9 @@ public struct DesignerWorkbenchScreen<Store: RailMachineStore>: View {
       layerTree: {
         ForEach(store.tree.rows, id: \.id) { row in
           switch row.kind {
-        case "folder": FolderRowView(row: row)
-        case "node": NodeRowView(row: row)
-        case "component": ComponentRowView(row: row)
+        case "folder": FolderRowView(row: row, onToggleBtnPress: { store.send(.toggleFolder(id: row.id)) }, onSelectBtnPress: { store.send(.selectNode(id: row.id)) }, onDeleteBtnPress: { store.send(.deleteNode(id: row.id)) })
+        case "node": NodeRowView(row: row, onSelectBtnPress: { store.send(.selectNode(id: row.id)) }, onDeleteBtnPress: { store.send(.deleteNode(id: row.id)) })
+        case "component": ComponentRowView(row: row, onSelectBtnPress: { store.send(.selectNode(id: row.id)) }, onDeleteBtnPress: { store.send(.deleteNode(id: row.id)) })
         default: EmptyView()
           }
         }
@@ -46,16 +46,16 @@ public struct DesignerWorkbenchScreen<Store: RailMachineStore>: View {
         ForEach(store.inspector.rows, id: \.id) { row in
           switch row.kind {
         case "section": SectionHeaderView(row: row)
-        case "decl": StyleDeclRowView(row: row)
+        case "decl": StyleDeclRowView(row: row, onValInCommit: { value in store.send(.styleValueCommitted(id: row.id, value: value)) }, onRemoveStyleBtnPress: { store.send(.removeStyle(id: row.id)) })
         case "provenance": ProvenanceRowView(row: row)
         default: EmptyView()
           }
         }
       },
       addStyleSlot: { if store.ui.addingStyle { AddStyleFormScreen(store: store) } },
-      onFilterInInput: { store.send(.filterChanged) },
-      onRenameInInput: { store.send(.renameInput) },
-      onRenameInCommit: { store.send(.renameCommitted) },
+      onFilterInInput: { value in store.send(.filterChanged(value: value)) },
+      onRenameInInput: { value in store.send(.renameInput(value: value)) },
+      onRenameInCommit: { value in store.send(.renameCommitted(value: value)) },
       onRenameInCancel: { store.send(.renameCancelled) },
       onSortBtnPress: { store.send(.sortToggled) },
       onOpenAddStyleBtnPress: { store.send(.openAddStyle) },

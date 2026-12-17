@@ -1,8 +1,8 @@
 {
-  "name": "@dotwork/pc-metal",
+  "name": "@dotwork/pc-dom",
   "private": true,
   "version": "0.2.0",
-  "description": "Zero-React, zero-dependency Direct-DOM runtime for compiled Paperclip Metal (pc-dom + rail-mounts).",
+  "description": "Zero-React, zero-dependency Direct-DOM runtime for Paperclip (`pc-dom` + `rail-mounts`).",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

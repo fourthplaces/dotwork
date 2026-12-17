@@ -1,5 +1,5 @@
 /**
- * @dotwork/pc-metal — Zero-React, zero-dependency Direct-DOM runtime for Paperclip Metal v0.2.
+ * @dotwork/pc-dom — Zero-React, zero-dependency Direct-DOM runtime for Paperclip (`pc-dom` v0.2).
  *
  * Provides:
  * - SVG-namespace-safe `<template>` caching (`tpl`) + O(1) `first()`/`next()` tree walks
@@ -161,7 +161,7 @@ export function createSlot(
   hasFallback = true,
   soleChild = false,
 ): SlotHandle {
-  let fallback: DocumentFragment | null = null;
+  let fallbackNodes: Node[] | null = null;
   let capturedFallback = !hasFallback;
   let showingFallback = hasFallback;
   let ownedText: Text | null = null;
@@ -169,15 +169,16 @@ export function createSlot(
   function captureFallbackIfNeeded() {
     if (capturedFallback) return;
     capturedFallback = true;
-    const frag = document.createDocumentFragment();
+    const nodes: Node[] = [];
     let cur = start.nextSibling;
     while (cur && cur !== end) {
       const nxt = cur.nextSibling;
-      frag.appendChild(cur);
+      cur.parentNode?.removeChild(cur);
+      nodes.push(cur);
       cur = nxt;
     }
-    if (frag.childNodes.length > 0) {
-      fallback = frag;
+    if (nodes.length > 0) {
+      fallbackNodes = nodes;
     }
   }
 
@@ -193,8 +194,10 @@ export function createSlot(
 
   function restoreFallback() {
     removeBetween();
-    if (fallback && end.parentNode) {
-      end.parentNode.insertBefore(fallback.cloneNode(true), end);
+    if (fallbackNodes && end.parentNode) {
+      for (let i = 0; i < fallbackNodes.length; i++) {
+        end.parentNode.insertBefore(fallbackNodes[i], end);
+      }
     }
     showingFallback = true;
   }
@@ -251,7 +254,7 @@ export function createSlot(
 
   function destroy() {
     removeBetween();
-    fallback = null;
+    fallbackNodes = null;
   }
 
   return {
@@ -285,7 +288,7 @@ export interface FlushScheduler {
   readonly pendingCount: number;
 }
 
-export function createScheduler(): FlushScheduler {
+export function createScheduler(onError?: (err: unknown) => void): FlushScheduler {
   const dirty = new Set<MountTask>();
   let scheduled = false;
   let flushing = false;
@@ -302,8 +305,21 @@ export function createScheduler(): FlushScheduler {
         dirty.clear();
         for (let i = 0; i < batch.length; i++) {
           const task = batch[i];
-          if (task.alive) {
+          if (!task.alive) continue;
+          try {
             task.flush();
+          } catch (err) {
+            if (onError) onError(err);
+            else if (typeof console !== "undefined" && typeof console.error === "function") {
+              console.error("[pc-dom] flush error:", err);
+            }
+          }
+          // Preserve strict top-down ordering if task.flush() reentrantly scheduled new tasks
+          if (dirty.size > 0 && i + 1 < batch.length) {
+            for (let j = i + 1; j < batch.length; j++) {
+              if (batch[j].alive) dirty.add(batch[j]);
+            }
+            break;
           }
         }
       }
@@ -704,6 +720,7 @@ export function reconcileVirtual<T>(
   const viewport = document.createElement("div");
   viewport.style.position = "relative";
   viewport.style.width = "100%";
+  viewport.style.flexShrink = "0";
   slot.clearRaw();
   slot.insertBeforeEnd(viewport);
 
@@ -765,9 +782,15 @@ export function reconcileVirtual<T>(
       slot.insertBeforeEnd(viewport);
     }
     const h = opts.itemHeight;
-    viewport.style.height = `${total * h}px`;
-    const scrollTop = opts.scrollContainer.scrollTop || 0;
+    const totalHeight = total * h;
+    viewport.style.height = `${totalHeight}px`;
     const viewH = opts.scrollContainer.clientHeight || h * 10;
+    const maxScroll = Math.max(0, totalHeight - viewH);
+    let scrollTop = opts.scrollContainer.scrollTop || 0;
+    if (scrollTop > maxScroll) {
+      scrollTop = maxScroll;
+      opts.scrollContainer.scrollTop = maxScroll;
+    }
     const startIdx = Math.max(0, Math.floor(scrollTop / h) - overscan);
     const endIdx = Math.min(total, Math.ceil((scrollTop + viewH) / h) + overscan);
     const needed = Math.max(0, endIdx - startIdx);
@@ -967,17 +990,30 @@ export function unmountWithExit(
   let maxMs = 0;
   if (typeof getComputedStyle === "function") {
     const cs = getComputedStyle(el);
-    const parseMaxMs = (raw: string | undefined) => {
-      if (!raw) return 0;
-      let m = 0;
-      for (const part of raw.split(",")) {
+    const parseList = (raw: string | undefined): number[] => {
+      if (!raw) return [0];
+      return raw.split(",").map((part) => {
         const s = part.trim();
-        const val = s.endsWith("ms") ? parseFloat(s) : s.endsWith("s") ? parseFloat(s) * 1000 : 0;
-        if (val > m) m = val;
+        return s.endsWith("ms") ? parseFloat(s) || 0 : s.endsWith("s") ? (parseFloat(s) || 0) * 1000 : 0;
+      });
+    };
+    const parseMaxCombined = (durRaw: string | undefined, delayRaw: string | undefined) => {
+      const durs = parseList(durRaw);
+      const delays = parseList(delayRaw);
+      let m = 0;
+      for (let i = 0; i < durs.length; i++) {
+        const dur = durs[i];
+        if (dur > 0) {
+          const total = dur + Math.max(0, delays[i % delays.length] ?? 0);
+          if (total > m) m = total;
+        }
       }
       return m;
     };
-    maxMs = Math.max(parseMaxMs(cs.transitionDuration), parseMaxMs(cs.animationDuration));
+    maxMs = Math.max(
+      parseMaxCombined(cs.transitionDuration, cs.transitionDelay),
+      parseMaxCombined(cs.animationDuration, cs.animationDelay),
+    );
   }
 
   if (maxMs <= 0) {
@@ -1020,18 +1056,25 @@ export interface BoundInputHandle {
 export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle {
   const field = el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   let composing = false;
-  let lastViewValue = String(field.value ?? "");
+  let focused = false;
+  let dirty = false;
+  let committedValue = String(field.value ?? "");
 
+  const onFocus = () => {
+    focused = true;
+  };
   const onCompStart = () => {
     composing = true;
   };
   const onCompEnd = (ev: Event) => {
     composing = false;
+    dirty = true;
     opts.onInput?.(field.value, ev);
     opts.flushSync?.();
   };
   const onInputEv = (ev: Event) => {
     if (composing) return;
+    dirty = true;
     opts.onInput?.(field.value, ev);
     opts.flushSync?.();
   };
@@ -1046,28 +1089,35 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
     if (kev.key === "Enter" && field.tagName !== "TEXTAREA") {
       if (opts.onCommit) {
         kev.preventDefault();
+        dirty = false;
+        committedValue = field.value;
         opts.onCommit(field.value, ev);
         opts.flushSync?.();
       }
     } else if (kev.key === "Escape") {
       if (opts.onCancel) {
         kev.preventDefault();
-        field.value = lastViewValue;
+        dirty = false;
+        field.value = committedValue;
         opts.onCancel(ev);
         opts.flushSync?.();
       }
     }
   };
   const onBlur = (ev: Event) => {
-    if (opts.onCommit && field.value !== lastViewValue) {
+    focused = false;
+    if (opts.onCommit && dirty) {
+      dirty = false;
+      committedValue = field.value;
       opts.onCommit(field.value, ev);
       opts.flushSync?.();
     }
   };
 
+  field.addEventListener("focus", onFocus);
   field.addEventListener("compositionstart", onCompStart);
   field.addEventListener("compositionend", onCompEnd);
-  if (opts.onInput) field.addEventListener("input", onInputEv);
+  if (opts.onInput || opts.onCommit) field.addEventListener("input", onInputEv);
   if (opts.onChange) field.addEventListener("change", onChangeEv);
   if (opts.onCommit || opts.onCancel) field.addEventListener("keydown", onKeyDown);
   if (opts.onCommit) field.addEventListener("blur", onBlur);
@@ -1075,16 +1125,19 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
   return {
     syncValue(next: string) {
       const s = next ?? "";
-      lastViewValue = s;
+      if (!focused && !dirty) {
+        committedValue = s;
+      }
       if (composing) return;
       if (field.value !== s) {
         field.value = s;
       }
     },
     destroy() {
+      field.removeEventListener("focus", onFocus);
       field.removeEventListener("compositionstart", onCompStart);
       field.removeEventListener("compositionend", onCompEnd);
-      if (opts.onInput) field.removeEventListener("input", onInputEv);
+      if (opts.onInput || opts.onCommit) field.removeEventListener("input", onInputEv);
       if (opts.onChange) field.removeEventListener("change", onChangeEv);
       if (opts.onCommit || opts.onCancel) field.removeEventListener("keydown", onKeyDown);
       if (opts.onCommit) field.removeEventListener("blur", onBlur);
@@ -1188,13 +1241,14 @@ export function pushTopLayer(
   }
   return () => {
     const idx = topLayerStack.indexOf(entry);
+    const wasTop = idx === topLayerStack.length - 1;
     if (idx !== -1) topLayerStack.splice(idx, 1);
     if (topLayerStack.length === 0 && globalKeyListenerAttached && typeof document !== "undefined") {
       document.removeEventListener("keydown", handleTopLayerKeyDown, false);
       globalKeyListenerAttached = false;
     }
     const prev = entry.prevFocus as HTMLElement | null;
-    if (prev && prev.isConnected !== false && typeof prev.focus === "function") {
+    if (wasTop && prev && prev.isConnected !== false && typeof prev.focus === "function") {
       prev.focus({ preventScroll: true });
     }
   };

@@ -1,11 +1,31 @@
 import SwiftUI
 import Observation
 
-public enum DesignerAction {
+public enum DesignerEventKind {
   case selectNode, hoverNode, toggleFolder, filterChanged, sortToggled, deleteNode
   case startRename, renameInput, renameCommitted, renameCancelled
   case openAddStyle, addStylePropInput, addStyleValInput, addStyleSubmitted, addStyleCancelled
   case styleValueCommitted, removeStyle
+}
+
+public enum DesignerAction {
+  case selectNode(id: String)
+  case hoverNode(id: String)
+  case toggleFolder(id: String)
+  case filterChanged(value: String)
+  case sortToggled
+  case deleteNode(id: String)
+  case startRename
+  case renameInput(value: String)
+  case renameCommitted(value: String)
+  case renameCancelled
+  case openAddStyle
+  case addStylePropInput(value: String)
+  case addStyleValInput(value: String)
+  case addStyleSubmitted
+  case addStyleCancelled
+  case styleValueCommitted(id: String, value: String)
+  case removeStyle(id: String)
 }
 
 public struct LayerRowModel: Identifiable {
@@ -46,19 +66,26 @@ public protocol RailMachineStore: AnyObject, Observable {
   var tree: TreeViewModel { get }
   var inspector: InspectorViewModel { get }
   func send(_ action: DesignerAction)
-  func canAccept(_ action: DesignerAction) -> Bool
+  func canAccept(_ event: DesignerEventKind) -> Bool
 }
 
 public struct FolderRowView: View {
   let row: LayerRowModel
+  let onToggleBtnPress: () -> Void
+  let onSelectBtnPress: () -> Void
+  let onDeleteBtnPress: () -> Void
   public var body: some View { Text(row.id) }
 }
 public struct NodeRowView: View {
   let row: LayerRowModel
+  let onSelectBtnPress: () -> Void
+  let onDeleteBtnPress: () -> Void
   public var body: some View { Text(row.id) }
 }
 public struct ComponentRowView: View {
   let row: LayerRowModel
+  let onSelectBtnPress: () -> Void
+  let onDeleteBtnPress: () -> Void
   public var body: some View { Text(row.id) }
 }
 public struct SectionHeaderView: View {
@@ -67,6 +94,8 @@ public struct SectionHeaderView: View {
 }
 public struct StyleDeclRowView: View {
   let row: InspectorRowModel
+  let onValInCommit: (String) -> Void
+  let onRemoveStyleBtnPress: () -> Void
   public var body: some View { Text(row.id) }
 }
 public struct ProvenanceRowView: View {
@@ -77,16 +106,16 @@ public struct ProvenanceRowView: View {
 public struct AddStyleFormView: View {
   let propNameIn: String
   let propValIn: String
-  let onPropNameInInput: () -> Void
-  let propNameInDisabled: Bool
-  let onPropValInInput: () -> Void
-  let propValInDisabled: Bool
+  let onPropNameInInput: (String) -> Void
+  let onPropValInInput: (String) -> Void
   let onAddFormSubmit: () -> Void
-  let addFormDisabled: Bool
   let onConfirmAddBtnPress: () -> Void
-  let confirmAddBtnDisabled: Bool
   let onCancelAddBtnPress: () -> Void
+  let addFormDisabled: Bool
   let cancelAddBtnDisabled: Bool
+  let confirmAddBtnDisabled: Bool
+  let propNameInDisabled: Bool
+  let propValInDisabled: Bool
   public var body: some View { EmptyView() }
 }
 
@@ -99,15 +128,15 @@ public struct DesignerWorkbenchView<LT: View, IR: View, AS: View>: View {
   @ViewBuilder let layerTree: () -> LT
   @ViewBuilder let inspectorRows: () -> IR
   @ViewBuilder let addStyleSlot: () -> AS
-  let onFilterInInput: () -> Void
-  let filterInDisabled: Bool
-  let onRenameInInput: () -> Void
-  let renameInDisabled: Bool
-  let onRenameInCommit: () -> Void
+  let onFilterInInput: (String) -> Void
+  let onRenameInInput: (String) -> Void
+  let onRenameInCommit: (String) -> Void
   let onRenameInCancel: () -> Void
   let onSortBtnPress: () -> Void
-  let sortBtnDisabled: Bool
   let onOpenAddStyleBtnPress: () -> Void
+  let filterInDisabled: Bool
   let openAddStyleBtnDisabled: Bool
+  let renameInDisabled: Bool
+  let sortBtnDisabled: Bool
   public var body: some View { EmptyView() }
 }

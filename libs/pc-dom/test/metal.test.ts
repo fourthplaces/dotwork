@@ -705,3 +705,159 @@ test("reconcileKeyed uses soleChild single-call clear fast path and still destro
   assert.equal(host.childNodes[0], start);
   assert.equal(host.childNodes[1], end);
 });
+
+test("createSlot preserves live original fallback DOM node identity across clear/restore cycles", () => {
+  const host = new FakeElement("div");
+  const start = new FakeComment("s:empty");
+  const emptyEl = new FakeElement("p");
+  emptyEl.textContent = "Empty";
+  const end = new FakeComment("/s:empty");
+  host.appendChild(start);
+  host.appendChild(emptyEl);
+  host.appendChild(end);
+
+  const slot = createSlot(start as any, end as any, true);
+  slot.set("Populated");
+  assert.equal(host.textContent, "Populated");
+  slot.clear();
+  // Exact same DOM node reference restored — listeners & `handle.nodes.empty` stay live!
+  assert.equal(host.childNodes[1], emptyEl);
+  slot.set("Again");
+  slot.clear();
+  assert.equal(host.childNodes[1], emptyEl);
+});
+
+test("bindInput commits on blur even when live onInput syncs draft value back", () => {
+  const input = new FakeElement("input");
+  input.value = "folder_0";
+  let committed = "";
+  const handle = bindInput(input as any, {
+    onInput: (v) => handle.syncValue(v), // live draft sync back (exact Studio pattern!)
+    onCommit: (v) => {
+      committed = v;
+    },
+  });
+  handle.syncValue("folder_0");
+
+  input.dispatchEvent({ type: "focus" });
+  input.value = "changed";
+  input.dispatchEvent({ type: "input" });
+  input.dispatchEvent({ type: "blur" });
+  assert.equal(committed, "changed");
+  handle.destroy();
+});
+
+test("reconcileVirtual sets flexShrink=0 and clamps deep scrollTop before window slice when list shrinks", () => {
+  const scroller = new FakeElement("div");
+  scroller.clientHeight = 280;
+  const start = new FakeComment("s:v");
+  const end = new FakeComment("/s:v");
+  scroller.appendChild(start);
+  scroller.appendChild(end);
+  const slot = createSlot(start as any, end as any, false);
+
+  let total = 10_000;
+  const slicedStarts: number[] = [];
+  const vlist = reconcileVirtual<{ id: number }>(slot, {
+    scrollContainer: scroller as any,
+    itemHeight: 28,
+    overscan: 2,
+    create: () => {
+      const el = new FakeElement("div");
+      return {
+        root: el as any,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update(p: any) {
+          el.textContent = `n_${p.id}`;
+        },
+        destroy() {
+          el.remove();
+        },
+      };
+    },
+    update: (h, item) => h.update(item),
+    window: {
+      total: () => total,
+      slice: (s, c) => {
+        slicedStarts.push(s);
+        return Array.from({ length: Math.min(c, Math.max(0, total - s)) }, (_, i) => ({ id: s + i }));
+      },
+    },
+  });
+
+  vlist.reconcile();
+  const viewport = scroller.childNodes[1] as FakeElement;
+  assert.equal(viewport.style.flexShrink, "0");
+
+  // Deep scroll to 140,000px -> index 5000
+  scroller.scrollTop = 140_000;
+  scroller.dispatchEvent({ type: "scroll" });
+  assert.ok(slicedStarts[slicedStarts.length - 1] >= 4990);
+
+  // Filter shrinks total to 500 -> scrollTop MUST clamp BEFORE slicing (no out-of-range slice!)
+  total = 500;
+  vlist.reconcile();
+  assert.ok(scroller.scrollTop <= 500 * 28 - 280);
+  assert.ok(slicedStarts[slicedStarts.length - 1] < 500);
+  vlist.destroy();
+});
+
+test("createScheduler isolates task exceptions and re-sorts reentrant lower-depth tasks", () => {
+  const errors: unknown[] = [];
+  const order: string[] = [];
+  const scheduler = createScheduler((err) => errors.push(err));
+
+  const parentTask = {
+    depth: 0,
+    alive: true,
+    flush() {
+      order.push("parent");
+    },
+  };
+  const midTask = {
+    depth: 1,
+    alive: true,
+    flush() {
+      order.push("mid");
+      scheduler.schedule(parentTask);
+      throw new Error("boom");
+    },
+  };
+  const leafTask = {
+    depth: 2,
+    alive: true,
+    flush() {
+      order.push("leaf");
+    },
+  };
+
+  scheduler.schedule(leafTask);
+  scheduler.schedule(midTask);
+  scheduler.flushSync();
+  assert.equal(errors.length, 1);
+  // parentTask (depth 0) ran BEFORE leafTask (depth 2) even though scheduled reentrantly!
+  assert.deepEqual(order, ["mid", "parent", "leaf"]);
+});
+
+test("pushTopLayer does not steal focus when closing a non-topmost background layer", () => {
+  const bgTrigger = new FakeElement("button") as any;
+  let bgFocused = 0;
+  bgTrigger.focus = () => bgFocused++;
+  const fgTrigger = new FakeElement("button") as any;
+  let fgFocused = 0;
+  fgTrigger.focus = () => fgFocused++;
+
+  (globalThis as any).document.activeElement = bgTrigger;
+  const popBg = pushTopLayer(new FakeElement("dialog") as any, { onDismiss() {} });
+  (globalThis as any).document.activeElement = fgTrigger;
+  const popFg = pushTopLayer(new FakeElement("dialog") as any, { onDismiss() {} });
+
+  // Closing background layer while foreground layer is still on top must NOT focus bgTrigger
+  popBg();
+  assert.equal(bgFocused, 0);
+  // Closing topmost layer restores fgTrigger
+  popFg();
+  assert.equal(fgFocused, 1);
+});

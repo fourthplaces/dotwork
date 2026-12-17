@@ -25,7 +25,7 @@ use crate::css::{HtmlCssOutput, HtmlNode, LoweredComponent, ReactComponentCall};
 pub struct DomCodegenOptions {
     /// Optional CSS import specifier (e.g. `"./ReceiptApp.pc.css"`). Omit when CSS is injected externally.
     pub css_import_path: Option<String>,
-    /// Runtime module specifier (default: `"@dotwork/pc-metal"`).
+    /// Runtime module specifier (default: `"@dotwork/pc-dom"`).
     pub runtime_import: String,
     /// When `true`, emit TypeScript types (`.pc.dom.ts`); when `false`, emit plain ES module (`.pc.dom.mjs`).
     pub emit_types: bool,
@@ -37,7 +37,7 @@ impl Default for DomCodegenOptions {
     fn default() -> Self {
         Self {
             css_import_path: None,
-            runtime_import: "@dotwork/pc-metal".to_string(),
+            runtime_import: "@dotwork/pc-dom".to_string(),
             emit_types: true,
             import_ext: ".pc.dom.ts".to_string(),
         }
@@ -61,12 +61,23 @@ pub fn emit_dom_js(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
 /// Return the map of Paperclip port name -> compiled zero-alloc prototype setter method name
 /// (e.g. `"title"` -> `"set_title"`) emitted on `class <Comp>Handle` for `comp`.
 ///
-/// External fused binders (like `dotwork rail-mounts --target metal`) use this to call
-/// `handle.set_<port>(val)` directly with ZERO temporary `{ ... }` props object allocations per row!
-pub fn dom_direct_setters(comp: &LoweredComponent) -> BTreeMap<String, String> {
+/// Uses the exact same `local_components` / `imported_namespaces` context as `emit_dom_module`
+/// so external fused binders can NEVER emit a setter call missing from the compiled module!
+pub fn dom_direct_setters(
+    output: &HtmlCssOutput,
+    comp: &LoweredComponent,
+) -> BTreeMap<String, String> {
+    let local_components: BTreeSet<String> =
+        output.components.iter().map(|c| c.name.clone()).collect();
+    let mut imported_namespaces: BTreeSet<String> = BTreeSet::new();
+    for imp in &output.imports {
+        if imp.has_html_components {
+            imported_namespaces.insert(imp.namespace.clone());
+        }
+    }
     let mut ctx = CompileCtx {
-        local_components: &BTreeSet::new(),
-        imported_namespaces: &BTreeSet::new(),
+        local_components: &local_components,
+        imported_namespaces: &imported_namespaces,
         tpl: CompiledTemplate::default(),
     };
     ctx.compile_root(comp);
@@ -293,6 +304,7 @@ struct DynAttrBinding {
     path: Vec<usize>,
     attr: String,
     prop_name: String,
+    default_value: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -452,10 +464,18 @@ impl<'a> CompileCtx<'a> {
                 }
 
                 for (attr, prop) in attr_props {
+                    let default_value = attrs.get(attr).map(|v| {
+                        if is_url_attr(attr) {
+                            sanitize_static_url(v)
+                        } else {
+                            v.clone()
+                        }
+                    });
                     self.tpl.dyn_attrs.push(DynAttrBinding {
                         path: path.to_vec(),
                         attr: attr.clone(),
                         prop_name: prop.clone(),
+                        default_value,
                     });
                 }
 
@@ -476,7 +496,7 @@ impl<'a> CompileCtx<'a> {
                     self.tpl.html.push('"');
                 }
                 for (k, v) in attrs {
-                    if k == "class" || attr_props.contains_key(k) {
+                    if k == "class" {
                         continue;
                     }
                     if is_bool_attr(k) {
@@ -489,12 +509,12 @@ impl<'a> CompileCtx<'a> {
                     let safe_v = if is_url_attr(k) {
                         sanitize_static_url(v)
                     } else {
-                        v.as_str()
+                        v.clone()
                     };
                     self.tpl.html.push(' ');
                     self.tpl.html.push_str(k);
                     self.tpl.html.push_str("=\"");
-                    self.tpl.html.push_str(&escape_html_attr(safe_v));
+                    self.tpl.html.push_str(&escape_html_attr(&safe_v));
                     self.tpl.html.push('"');
                 }
                 self.tpl.html.push('>');
@@ -704,14 +724,48 @@ fn walk_interactive(
     }
 }
 
-fn sanitize_static_url(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("javascript:") || lower.starts_with("vbscript:") || lower.starts_with("data:text/html") {
-        "about:blank"
-    } else {
-        raw
+/// Mirror `safeUrl()` allowlist policy in `@dotwork/pc-dom` for static template URLs.
+fn sanitize_static_url(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| !c.is_ascii_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return "about:blank".to_string();
     }
+    let lower = cleaned.to_ascii_lowercase();
+    let safe_scheme = lower.starts_with("https:")
+        || lower.starts_with("http:")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("tel:")
+        || lower.starts_with('/')
+        || lower.starts_with('#')
+        || lower.starts_with("./")
+        || lower.starts_with("../");
+    let safe_data_img = (lower.starts_with("data:image/png;base64,")
+        || lower.starts_with("data:image/jpeg;base64,")
+        || lower.starts_with("data:image/jpg;base64,")
+        || lower.starts_with("data:image/webp;base64,")
+        || lower.starts_with("data:image/gif;base64,")
+        || lower.starts_with("data:image/avif;base64,"))
+        && cleaned
+            .split_once(',')
+            .map(|(_, b64)| {
+                b64.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | ' ' | '\t'))
+            })
+            .unwrap_or(false);
+    if safe_scheme || safe_data_img {
+        return cleaned;
+    }
+    let colon = cleaned.find(':');
+    let slash = cleaned.find('/');
+    if colon.is_none() || slash.is_some_and(|s| s < colon.unwrap()) {
+        return cleaned;
+    }
+    "about:blank".to_string()
 }
 
 /// Trie of DOM child-index paths so we emit minimal O(1) `first()` / `next()` walks with zero `querySelector`.
@@ -817,7 +871,7 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
         header.push_str(&format!("import {};\n", js_str(css_path)));
     }
 
-    // Import runtime primitives from @dotwork/pc-metal (computed lazily from emitted body!)
+    // Import runtime primitives from @dotwork/pc-dom (computed lazily from emitted body!)
     let mut runtime_syms: BTreeSet<&'static str> = BTreeSet::new();
     runtime_syms.insert("tpl");
 
@@ -1023,6 +1077,20 @@ fn emit_component_class(
     let use_class_name = !tpl.is_svg && active_variant_count <= 3;
     let direct_setters = collect_direct_setters(comp, tpl);
 
+    // Collect props that must persist across partial `update(next)` calls (derived variants / member CSS vars)
+    let mut needed_locals: BTreeSet<String> = BTreeSet::new();
+    for triggers in comp.derived_variants.values() {
+        collect_trigger_props(triggers, &mut needed_locals);
+    }
+    for triggers in comp.dynamic_var_guards.values() {
+        collect_trigger_props(triggers, &mut needed_locals);
+    }
+    for (prop_path, _) in &comp.dynamic_css_vars {
+        if let Some((head, _)) = prop_path.split_once('.') {
+            needed_locals.insert(head.to_string());
+        }
+    }
+
     // Shared `<template>` singleton (created once per component class, cloned on every mount!)
     out.push_str(&format!(
         "const _t_{cname} = tpl({}, {});\n",
@@ -1074,6 +1142,9 @@ fn emit_component_class(
         }
         for si in 0..tpl.slots.len() {
             out.push_str(&format!("  _sl{si}: any;\n"));
+        }
+        for pname in &needed_locals {
+            out.push_str(&format!("  _pv_{}: any;\n", sanitize_ident(pname)));
         }
         out.push_str("  _sc: string;\n");
         out.push_str("  constructor(initial?: Record<string, any>, existingRoot?: Element) {\n");
@@ -1138,7 +1209,29 @@ fn emit_component_class(
     for (ai, da) in tpl.dyn_attrs.iter().enumerate() {
         let av = &var_map[&da.path];
         out.push_str(&format!("    this._a{ai} = {av};\n"));
-        out.push_str(&format!("    this._da{ai} = undefined;\n"));
+        let init_da = match &da.default_value {
+            Some(v) if is_bool_attr(&da.attr) => {
+                if v == "true" || v.is_empty() || v == &da.attr {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            Some(v) => js_str(v),
+            None => "undefined".to_string(),
+        };
+        out.push_str(&format!("    this._da{ai} = {init_da};\n"));
+    }
+    for pname in &needed_locals {
+        let def_lit = comp
+            .resolved_prop_defaults
+            .get(pname)
+            .map(expr_to_js_literal)
+            .unwrap_or_else(|| "undefined".to_string());
+        out.push_str(&format!(
+            "    this._pv_{} = {def_lit};\n",
+            sanitize_ident(pname)
+        ));
     }
 
     // Initialize slot handles (comment-anchor backed, with static `hasFallback` & `soleChild`!)
@@ -1181,13 +1274,13 @@ fn emit_component_class(
             first_arg = false;
             out.push_str(&format!("{}: {}", js_str(k), if *b { "true" } else { "false" }));
         }
-        out.push_str("});\n");
         if !cc.scope_class.is_empty() {
-            out.push_str(&format!(
-                "    _c{ci}.root.classList.add({});\n",
-                js_str(&cc.scope_class)
-            ));
+            if !first_arg {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("$$scopeClassName: {}", js_str(&cc.scope_class)));
         }
+        out.push_str("});\n");
         out.push_str(&format!(
             "    if ({av}.parentNode) {av}.parentNode.insertBefore(_c{ci}.root, {av});\n"
         ));
@@ -1479,31 +1572,20 @@ fn emit_component_class(
         out.push_str("    }\n");
     }
 
-    // Resolve local props if needed by derived variants or member-path CSS vars
-    let mut needed_locals: BTreeSet<String> = BTreeSet::new();
-    for triggers in comp.derived_variants.values() {
-        collect_trigger_props(triggers, &mut needed_locals);
-    }
-    for triggers in comp.dynamic_var_guards.values() {
-        collect_trigger_props(triggers, &mut needed_locals);
-    }
-    for (prop_path, _) in &comp.dynamic_css_vars {
-        if let Some((head, _)) = prop_path.split_once('.') {
-            needed_locals.insert(head.to_string());
-        }
-    }
+    // Update persisted local props for derived variants & member-path CSS vars (preserves omitted props on partial updates!)
     for pname in &needed_locals {
+        let san = sanitize_ident(pname);
         let acc = js_prop_access("next", pname);
         if let Some(def_expr) = comp.resolved_prop_defaults.get(pname) {
             let lit = expr_to_js_literal(def_expr);
             out.push_str(&format!(
-                "    const _lp_{} = {acc} ?? {lit};\n",
-                sanitize_ident(pname)
+                "    if ({} in next) this._pv_{san} = {acc} ?? {lit};\n    const _lp_{san} = this._pv_{san};\n",
+                js_str(pname)
             ));
         } else {
             out.push_str(&format!(
-                "    const _lp_{} = {acc};\n",
-                sanitize_ident(pname)
+                "    if ({} in next) this._pv_{san} = {acc};\n    const _lp_{san} = this._pv_{san};\n",
+                js_str(pname)
             ));
         }
     }
@@ -1563,33 +1645,43 @@ fn emit_component_class(
         out.push_str("    if (_cd) this._cls();\n");
     }
 
-    // 2. Dynamic CSS variables (`--pc-*` + `blend` drivers)
+    // 2. Dynamic CSS variables (`--pc-*` + `blend` drivers — supports `undefined` removal!)
     for (di, (prop_path, css_var)) in comp.dynamic_css_vars.iter().enumerate() {
         let fmt = comp.dynamic_var_formats.get(prop_path).map(String::as_str);
-        let (check_expr, raw_expr) = if let Some((head, tail)) = prop_path.split_once('.') {
+        if let Some((head, tail)) = prop_path.split_once('.') {
             let lh = format!("_lp_{}", sanitize_ident(head));
             let acc = format!("{lh}?.{tail}");
             let guard = comp
                 .dynamic_var_guards
                 .get(prop_path)
-                .map(|g| format!("({}) && ", triggers_to_js(g)))
+                .map(|g| format!("!({}) || ", triggers_to_js(g)))
                 .unwrap_or_default();
-            (format!("{guard}{acc} !== undefined"), acc)
+            let formatted = match fmt {
+                Some("len") => format!("_pcLen({acc})"),
+                Some("angle") => format!("_pcAngle({acc})"),
+                Some("insets") => format!("_pcInsets({acc})"),
+                _ => format!("String({acc})"),
+            };
+            out.push_str(&format!(
+                "    {{ const _v = ({guard}{acc} === undefined || {acc} === null) ? undefined : {formatted}; if (_v !== this._cv{di}) {{ this._cv{di} = _v; if (_v === undefined) this.root.style.removeProperty({}); else this.root.style.setProperty({}, _v); }} }}\n",
+                js_str(css_var),
+                js_str(css_var)
+            ));
         } else {
             let acc = js_prop_access("next", prop_path);
-            (format!("{acc} !== undefined"), acc)
-        };
-        let formatted = match fmt {
-            Some("len") => format!("_pcLen({raw_expr})"),
-            Some("angle") => format!("_pcAngle({raw_expr})"),
-            Some("insets") => format!("_pcInsets({raw_expr})"),
-            _ => format!("String({raw_expr})"),
-        };
-        out.push_str(&format!(
-            "    if ({check_expr}) {{ const _v = {raw_expr} === undefined ? undefined : {formatted}; if (_v !== this._cv{di}) {{ this._cv{di} = _v; if (_v === undefined) this.root.style.removeProperty({}); else this.root.style.setProperty({}, _v); }} }}\n",
-            js_str(css_var),
-            js_str(css_var)
-        ));
+            let formatted = match fmt {
+                Some("len") => format!("_pcLen({acc})"),
+                Some("angle") => format!("_pcAngle({acc})"),
+                Some("insets") => format!("_pcInsets({acc})"),
+                _ => format!("String({acc})"),
+            };
+            out.push_str(&format!(
+                "    if ({} in next) {{ const _v = ({acc} === undefined || {acc} === null) ? undefined : {formatted}; if (_v !== this._cv{di}) {{ this._cv{di} = _v; if (_v === undefined) this.root.style.removeProperty({}); else this.root.style.setProperty({}, _v); }} }}\n",
+                js_str(prop_path),
+                js_str(css_var),
+                js_str(css_var)
+            ));
+        }
     }
 
     // 3. Dynamic text nodes
@@ -1836,7 +1928,7 @@ public component Card {
         // Exposes named nodes directly!
         assert!(ts.contains("\"saveBtn\""), "missing saveBtn in nodes:\n{ts}");
         // dom_direct_setters helper matches emitted setters!
-        let setters = dom_direct_setters(&out.components[0]);
+        let setters = dom_direct_setters(&out, &out.components[0]);
         assert_eq!(setters.get("title").map(String::as_str), Some("set_title"));
         assert_eq!(setters.get("active").map(String::as_str), Some("set_active"));
         assert_eq!(setters.get("phase").map(String::as_str), Some("set_phase"));
@@ -1845,7 +1937,7 @@ public component Card {
     }
 
     #[test]
-    fn emits_svg_namespace_flag_for_svg_root_components() {
+    fn emits_svg_namespace_flag_and_default_attr_props_for_svg_root_components() {
         let src = r##"
 public component BadgeIcon {
   prop stroke: string = "#fff"
@@ -1858,6 +1950,12 @@ public component BadgeIcon {
         let js = emit_dom_js(&out, &DomCodegenOptions::default());
         assert!(js.contains("tpl(\"<svg"), "expected svg template:\n{js}");
         assert!(js.contains(", true);"), "expected isSvg=true flag:\n{js}");
+        // Default dynamic attribute MUST be baked into <template> AND _da0 cache!
+        assert!(js.contains("stroke=\\\"#fff\\\""), "missing default stroke in template:\n{js}");
+        assert!(js.contains("this._da0 = \"#fff\";"), "missing default _da0 cache:\n{js}");
         assert!(!js.contains("querySelector"), "zero querySelector:\n{js}");
+        // Static URL sanitizer matches dynamic safeUrl allowlist!
+        assert_eq!(sanitize_static_url("java\tscript:alert(1)"), "about:blank");
+        assert_eq!(sanitize_static_url("https://dotwork.dev/docs"), "https://dotwork.dev/docs");
     }
 }

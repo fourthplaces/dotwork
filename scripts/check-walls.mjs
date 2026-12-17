@@ -114,7 +114,7 @@ const TARGET_ROOTS = [
   'libs/player',
   'libs/code-runtime',
   'libs/html-host',
-  'libs/pc-metal',
+  'libs/pc-dom',
   'libs/ui',
   'libs/studio',
   'designers/dotwork-web/app',
