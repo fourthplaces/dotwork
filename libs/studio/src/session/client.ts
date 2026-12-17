@@ -245,7 +245,6 @@ export class DotworkSessionClient {
     if (!body.ok || !body.snapshot) {
       throw new Error(body.error ?? `Failed to load session snapshot (HTTP ${res.status})`);
     }
-    this.emitLiveSignal();
     return body.snapshot;
   }
 
@@ -307,7 +306,7 @@ export class DotworkSessionClient {
     if (!body.ok || !body.snapshot) {
       throw new Error(body.error ?? `Failed to import "${filename}"`);
     }
-    this.emitLiveSignal();
+    this.emitLiveSignal(['pc', 'staging']);
     return body.snapshot;
   }
 

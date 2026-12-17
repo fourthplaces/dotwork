@@ -133,6 +133,7 @@ export type StageState = {
   activeCanvasId: string | null;
   authoringCanUndo: boolean;
   authoringCanRedo: boolean;
+  sessionRev: number;
   sessionHistory: Array<{ id: string; label: string; by: 'user' | 'ai' }>;
   sessionHistoryCursor: number;
   sessionCanUndo: boolean;
@@ -215,6 +216,7 @@ export const initialStageState: StageState = {
   activeCanvasId: null,
   authoringCanUndo: false,
   authoringCanRedo: false,
+  sessionRev: 0,
   sessionHistory: [],
   sessionHistoryCursor: 0,
   sessionCanUndo: false,

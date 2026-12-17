@@ -3,6 +3,7 @@
 import type { StudioSessionSnapshot } from '../../session/types.ts';
 
 export type StageSessionSyncPayload = {
+  readonly rev: number;
   readonly history: Array<{ readonly id: string; readonly label: string; readonly by: 'user' | 'ai' }>;
   readonly cursor: number;
   readonly canUndo: boolean;
@@ -38,6 +39,7 @@ export function buildStageSessionSyncEvent(
     };
   });
   return {
+    rev: typeof snap.rev === 'number' ? snap.rev : 0,
     history: steps,
     cursor,
     canUndo: Boolean(snap.canUndo),

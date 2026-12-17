@@ -1080,9 +1080,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.lastRev = ev.rev;
         return next.fetching({ entry: ev.entry, rev: ev.rev });
       },
-      pcInterfaceSynced(_st, ev, data, kernels) {
-        data.pcInterface = kernels.stageKernel.reconcile(data.pcInterface, ev.pcInterface);
-      },
     },
     idle: {
       booted(_st, ev, next, data) {
@@ -1125,21 +1122,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.pendingVariants = [...ev.activeVariants];
         data.pendingEnvironment = ev.environment;
         return next.inspecting({ evalKey: ev.evalKey });
-      },
-      pcInspectedSynced(_st, ev, data, kernels) {
-        const prevNode = data.pcInspectedNode;
-        const nextNode = ev.pcInspectedNode;
-        if (
-          prevNode &&
-          nextNode &&
-          prevNode.virtId === nextNode.virtId &&
-          prevNode.revision > 0 &&
-          nextNode.revision > 0 &&
-          nextNode.revision < prevNode.revision
-        ) {
-          return;
-        }
-        data.pcInspectedNode = kernels.stageKernel.reconcile(prevNode, nextNode);
       },
     },
     idle: {
@@ -1192,12 +1174,6 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         data.pendingName = ev.name;
         data.pendingVariants = [...ev.activeVariants];
         return next.inspecting({ styleKey: ev.styleKey });
-      },
-      pcStyleMixinInspectedSynced(_st, ev, data, kernels) {
-        data.pcInspectedStyleMixin = kernels.stageKernel.reconcile(
-          data.pcInspectedStyleMixin,
-          ev.pcInspectedStyleMixin,
-        );
       },
     },
     idle: {
@@ -1331,6 +1307,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
         activeCanvasId: b.activeCanvasId,
         authoringCanUndo: b.authoringCanUndo,
         authoringCanRedo: b.authoringCanRedo,
+        sessionRev: b.sessionRev,
         sessionHistory: b.sessionHistory,
         sessionHistoryCursor: b.sessionHistoryCursor,
         sessionCanUndo: b.sessionCanUndo,

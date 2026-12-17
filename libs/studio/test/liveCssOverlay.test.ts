@@ -211,6 +211,24 @@ test('canvas/targetFocused resolves direct artboards AND imported componentUsage
 
   const m = createStudioRuntime({
     autoStartHostEffects: false,
+    sessionClient: {
+      getPcInterface: async () => ({
+        entry: 'studio-showcase.pc',
+        target: 'html',
+        components: [
+          { name: 'LeftSidebarCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+          { name: 'RightPanelCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+          { name: 'StageChromeCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+        ],
+        componentUsages: {
+          DiagnosticsBadge: [
+            { file: 'studio-showcase.pc', inComponent: 'StageChromeCanvas', elementId: 'diag-1', line: 10 },
+          ],
+        },
+        tokens: [],
+        docVariants: [],
+      }),
+    } as never,
     seed: {
       openProjectId: 'studio-ui',
       projects: [
@@ -228,24 +246,8 @@ test('canvas/targetFocused resolves direct artboards AND imported componentUsage
     'frame:0': { x: 32, y: 32, width: 276, height: 396 },
     'frame:2': { x: 680, y: 32, width: 580, height: 220 },
   });
-  m.contexts.stage.in.pcInterfaceSynced({
-    pcInterface: {
-      entry: 'studio-showcase.pc',
-      target: 'html',
-      components: [
-        { name: 'LeftSidebarCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
-        { name: 'RightPanelCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
-        { name: 'StageChromeCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
-      ],
-      componentUsages: {
-        DiagnosticsBadge: [
-          { file: 'studio-showcase.pc', inComponent: 'StageChromeCanvas', elementId: 'diag-1', line: 10 },
-        ],
-      },
-      tokens: [],
-      docVariants: [],
-    },
-  });
+  m.contexts.stage.in.pcInterfaceRequested({ entry: 'studio-showcase.pc', rev: 1 });
+  await new Promise((r) => setTimeout(r, 0));
   m.actions.setTransform({ x: 0, y: 0, z: 1 });
   const beforeTransform = m.getState().canvas.transform;
 

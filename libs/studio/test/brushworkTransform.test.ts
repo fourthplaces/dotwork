@@ -525,6 +525,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       route: { projectId: PROJECT_ID, path: PC_PATH },
     });
     routedMachine.contexts.stage.in.sessionSynced({
+      rev: 1,
       canUndo: true,
       canRedo: true,
       cursor: 1,

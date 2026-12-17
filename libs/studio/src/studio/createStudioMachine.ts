@@ -440,40 +440,9 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           if (isStale()) return;
           const snap = await sessionClient.mutatePc(targetPcPath, ops, 'designer', undefined, signal);
           if (isStale()) return;
+          // `syncSnapshot` updates `stage.sessionRev`, letting `stage.machine` issue one
+          // cancellable `pcInterface` + `pcInspect` refresh with zero duplicate HTTP calls.
           refs.syncSnapshotRef.current?.(snap);
-          const inspectVirtId =
-            inspected?.virtId ??
-            resolveScopedInspectVirtId(
-              st?.session.pcTree,
-              tId,
-              st?.stage.sceneIndex,
-              st?.selection.selectedRef?.mountPath,
-            );
-          const activeVariants = st ? selectActiveVariantCombo(st) : [];
-          const [refreshedIface, refreshedInspected] = await Promise.all([
-            sessionClient.getPcInterface(parentPcPath, signal),
-            inspectVirtId
-              ? sessionClient
-                  .inspectPcNode({
-                    entry: parentPcPath,
-                    virtId: inspectVirtId,
-                    activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
-                    signal,
-                  })
-                  .catch(() => null)
-              : Promise.resolve(null),
-          ]);
-          if (isStale()) return;
-          if (refreshedIface) {
-            refs.machineRef.current?.contexts.stage.in.pcInterfaceSynced({
-              pcInterface: refreshedIface,
-            });
-          }
-          if (refreshedInspected) {
-            refs.machineRef.current?.contexts.stage.in.pcInspectedSynced({
-              pcInspectedNode: refreshedInspected,
-            });
-          }
           if (typeof commitSeq === 'number') {
             const latestSeq =
               refs.machineRef.current?.getState().stage.liveControlOverrides[overrideKey]?.seq;
@@ -611,13 +580,6 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         const snap = await sessionClient.mutatePc(targetPcPath, ops);
         if (!isCurrentContext()) return;
         refs.syncSnapshotRef.current?.(snap);
-        const refreshed = await sessionClient.getPcInterface(parentPcPath);
-        if (!isCurrentContext()) return;
-        if (refreshed) {
-          refs.machineRef.current?.contexts.stage.in.pcInterfaceSynced({
-            pcInterface: refreshed,
-          });
-        }
       },
       onPcComponentInsert: async (componentName) => {
         if (!sessionClient) return;
@@ -660,13 +622,6 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         );
         if (!isCurrentContext()) return;
         refs.syncSnapshotRef.current?.(snap);
-        const refreshed = await sessionClient.getPcInterface(pcPath);
-        if (!isCurrentContext()) return;
-        if (refreshed) {
-          refs.machineRef.current?.contexts.stage.in.pcInterfaceSynced({
-            pcInterface: refreshed,
-          });
-        }
       },
       onPcLayerMutate: (ops, label) => {
         if (refs.machineRef.current !== createdMachine) return;

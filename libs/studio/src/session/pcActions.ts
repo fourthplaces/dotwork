@@ -169,72 +169,6 @@ export function createPcActions(deps: PcActionsDeps) {
           deps.studio.actions.remapScope(snap.idRemap);
         }
         deps.recordRecentEdit({ kind: 'dial', target: label ?? ops[ops.length - 1]!.op });
-        const postSt = deps.getState();
-        const rawSelId = postSt.selection.focusedEntityId ?? postSt.selection.entityId ?? null;
-        const scopedSelId = resolveScopedInspectVirtId(
-          postSt.session.pcTree,
-          rawSelId,
-          postSt.stage.sceneIndex,
-          postSt.selection.selectedRef?.mountPath,
-        );
-        const resolvedSel =
-          scopedSelId && postSt.session.pcTree
-            ? resolvePcNodeByRuntimeId(postSt.session.pcTree, scopedSelId, postSt.stage.sceneIndex)
-            : null;
-        // When auto-selecting an inserted node, skip re-inspecting the outgoing selection so a
-        // late response can never overwrite the Inspector after the new node is selected.
-        const inspectVirtId = autoSelect
-          ? null
-          : scopedSelId && scopedSelId.includes('.')
-            ? scopedSelId
-            : resolvedSel?.virtId ?? scopedSelId;
-        const activeVariants = Array.from(
-          new Set([
-            ...postSt.stage.activeDocVariants,
-            ...(postSt.stage.playtest?.variants ?? []).filter((v) => v.active).map((v) => v.id),
-          ]),
-        );
-        const selMixin = postSt.stage.selectedStyleMixin;
-        const mixinVariants = selMixin
-          ? [
-              ...postSt.stage.activeDocVariants,
-              ...(selMixin.activeVariant ? [selMixin.activeVariant] : []),
-            ]
-          : [];
-        void Promise.all([
-          sessionClient.getPcInterface(parentPcPath).catch(() => null),
-          inspectVirtId
-            ? sessionClient
-                .inspectPcNode({
-                  entry: parentPcPath,
-                  virtId: inspectVirtId,
-                  activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
-                })
-                .catch(() => null)
-            : Promise.resolve(null),
-          selMixin
-            ? sessionClient
-                .inspectPcStyleMixin({
-                  entry: parentPcPath,
-                  file: selMixin.file,
-                  name: selMixin.name,
-                  activeVariants: mixinVariants.length > 0 ? mixinVariants : undefined,
-                })
-                .catch(() => null)
-            : Promise.resolve(null),
-        ]).then(([iface, inspected, inspectedMixin]) => {
-          if (iface) {
-            deps.studio.contexts.stage.in.pcInterfaceSynced({ pcInterface: iface });
-          }
-          if (inspected) {
-            deps.studio.contexts.stage.in.pcInspectedSynced({ pcInspectedNode: inspected });
-          }
-          if (inspectedMixin) {
-            deps.studio.contexts.stage.in.pcStyleMixinInspectedSynced({
-              pcInspectedStyleMixin: inspectedMixin,
-            });
-          }
-        });
         if (autoSelect) {
           const remappedBefore = selectionBefore ? snap.idRemap?.[selectionBefore] : undefined;
           void waitForPcNode(
@@ -330,14 +264,6 @@ export function createPcActions(deps: PcActionsDeps) {
           deps.studio.actions.selectEntity(res.idRemap[curSel]!);
         }
         deps.recordRecentEdit({ kind: 'dial', target: `Override ${slotName}` });
-        void sessionClient
-          .getPcInterface(pcPath)
-          .then((iface) => {
-            if (iface) {
-              deps.studio.contexts.stage.in.pcInterfaceSynced({ pcInterface: iface });
-            }
-          })
-          .catch(() => {});
       })
       .catch(() => {});
   };
@@ -397,23 +323,6 @@ export function createPcActions(deps: PcActionsDeps) {
       if (!options.dryRun) {
         deps.syncSnapshot(snap);
         deps.studio.contexts.session.in.pcPagesRefreshRequested();
-        const st = deps.getState();
-        const pcPath =
-          st.session.pcTree?.entry ??
-          st.session.activePcPath ??
-          st.stage.pcInterface?.entry ??
-          deps.getProject().pcPath ??
-          undefined;
-        if (pcPath) {
-          void sessionClient
-            .getPcInterface(pcPath)
-            .then((iface) => {
-              if (iface) {
-                deps.studio.contexts.stage.in.pcInterfaceSynced({ pcInterface: iface });
-              }
-            })
-            .catch((err) => console.warn('[dotwork] post-refactor getPcInterface failed:', err));
-        }
         deps.recordRecentEdit({ kind: 'dial', target: `Refactor ${String(op.op ?? 'graph')}` });
       }
       return res;
@@ -634,15 +543,6 @@ export function createPcActions(deps: PcActionsDeps) {
         `Import ${target.displayFile}`,
       );
       deps.syncSnapshot(importSnap);
-    }
-
-    if (activePcPath) {
-      const refreshedIface = await sessionClient.getPcInterface(activePcPath).catch(() => null);
-      if (refreshedIface) {
-        deps.studio.contexts.stage.in.pcInterfaceSynced({
-          pcInterface: refreshedIface,
-        });
-      }
     }
 
     if (req.controlId.startsWith('pc.') || req.controlId.startsWith('schemaArg.')) {

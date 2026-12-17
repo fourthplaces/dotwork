@@ -359,6 +359,12 @@ async fn drive_workspace_channel(
         hello.topics.iter().copied().collect()
     };
 
+    // Subscribe to both lanes BEFORE joining so zero events emitted between `join_channel`
+    // and loop entry can ever be lost. Events with `seq <= welcome.durable_seq` are already
+    // reflected in `welcome` + `welcome.missed_events` and are deduplicated below.
+    let mut durable_rx = store.subscribe();
+    let mut volatile_rx = store.subscribe_volatile();
+
     let welcome = match store.join_channel(&workspace_id, principal.clone(), &hello) {
         Ok(w) => w,
         Err(err) => {
@@ -371,6 +377,7 @@ async fn drive_workspace_channel(
         }
     };
 
+    let welcome_durable_seq = welcome.durable_seq;
     let session_id = welcome.session_id.clone();
     let channel_id = welcome.channel_id.clone();
     // Single-socket consolidation: clients declaring `canRenderCapture` register directly on the
@@ -380,10 +387,6 @@ async fn drive_workspace_channel(
     } else {
         None
     };
-    // Two physically isolated broadcast channels: volatile 60Hz cursor/viewport traffic can
-    // never lag or drop events on the durable lane.
-    let mut durable_rx = store.subscribe();
-    let mut volatile_rx = store.subscribe_volatile();
 
     if socket
         .send(Message::Text(
@@ -402,6 +405,7 @@ async fn drive_workspace_channel(
     }
 
     let mut clean_bye = false;
+    let mut skipped_self_join = false;
     loop {
         tokio::select! {
             Some(cap_req) = async {
@@ -417,6 +421,24 @@ async fn drive_workspace_channel(
             ev = durable_rx.recv() => {
                 match ev {
                     Ok(event) if event.session_id == workspace_id => {
+                        if event.seq > 0 && event.seq <= welcome_durable_seq {
+                            continue;
+                        }
+                        if !skipped_self_join
+                            && matches!(
+                                event.event_type.as_str(),
+                                "participant_joined" | "participant_resumed"
+                            )
+                            && event
+                                .payload
+                                .get("session")
+                                .and_then(|s| s.get("sessionId"))
+                                .and_then(Value::as_str)
+                                == Some(session_id.as_str())
+                        {
+                            skipped_self_join = true;
+                            continue;
+                        }
                         if let Some(topic) = event_topic(&event.event_type) {
                             if !subscribed_topics.contains(&topic) {
                                 continue;

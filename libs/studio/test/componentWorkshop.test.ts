@@ -373,21 +373,32 @@ test('stageEngine sends target-scoped setVariants and mode-aware setHighlight fo
   m.dispose();
 });
 
-test('actions.pushScope snapshots callSiteArgs so mount override badges survive entityId=null', () => {
-  const m = createStudioRuntime({ autoStartHostEffects: false });
-  m.contexts.stage.in.pcInspectedSynced({
-    pcInspectedNode: {
-      virtId: 'mount-v1',
-      sourceId: 'src:mount1',
-      kind: 'instance',
-      tag: 'Currents',
-      name: 'preview',
-      args: {
-        'flow.lines': { value: 148, origin: { kind: 'instanceArg', argName: 'flow.lines' } },
-      },
-      styles: {},
+test('actions.pushScope snapshots callSiteArgs so mount override badges survive entityId=null', async () => {
+  const m = createStudioRuntime({
+    autoStartHostEffects: false,
+    sessionClient: {
+      inspectPcNode: async () =>
+        ({
+          virtId: 'mount-v1',
+          sourceId: 'src:mount1',
+          kind: 'instance',
+          tag: 'Currents',
+          name: 'preview',
+          args: {
+            'flow.lines': { value: 148, origin: { kind: 'instanceArg', argName: 'flow.lines' } },
+          },
+          styles: {},
+        }) as never,
     } as never,
   });
+  m.contexts.stage.in.pcInspectRequested({
+    evalKey: 'currents.pc::mount-v1',
+    entry: 'currents.pc',
+    virtId: 'mount-v1',
+    activeVariants: [],
+    environment: {},
+  });
+  await new Promise((r) => setTimeout(r, 0));
 
   m.actions.pushScope({
     instanceVirtId: 'mount-v1',

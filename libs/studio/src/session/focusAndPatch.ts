@@ -101,6 +101,7 @@ export function buildStudioFocus(
     telemetry?: StageTelemetrySnapshot;
   },
 ): StudioFocus {
+  const includeFullContext = extras?.includeLiveUi !== false;
   const activeCanvas =
     s.stage.canvases.find((c) => c.id === s.stage.activeCanvasId) ?? s.stage.canvases[0] ?? null;
   const layers: Array<Record<string, unknown>> = [];
@@ -113,15 +114,17 @@ export function buildStudioFocus(
         selectedLayerId = l.id;
         selectedLayerName = l.name;
       }
-      layers.push({
-        canvasId: c.id,
-        id: l.id,
-        name: l.name,
-        kind: l.kind,
-        badge: l.badge ?? null,
-        hidden: Boolean(l.hidden),
-        selected: Boolean(l.selected),
-      });
+      if (includeFullContext) {
+        layers.push({
+          canvasId: c.id,
+          id: l.id,
+          name: l.name,
+          kind: l.kind,
+          badge: l.badge ?? null,
+          hidden: Boolean(l.hidden),
+          selected: Boolean(l.selected),
+        });
+      }
     }
   }
   for (const rl of s.stage.runtimeLayers ?? []) {
@@ -131,20 +134,22 @@ export function buildStudioFocus(
       selectedLayerName = rl.name;
       selectedLayerMeta = rl.meta ?? null;
     }
-    layers.push({
-      canvasId: activeCanvas?.id ?? 'main',
-      id: rl.id,
-      parentId: rl.parentId ?? null,
-      name: rl.name,
-      kind: rl.kind,
-      badge: rl.badge ?? null,
-      color: rl.color ?? null,
-      hidden: Boolean(rl.hidden),
-      virtual: Boolean(rl.virtual),
-      selected: isSelected,
-      ...(rl.normRect ? { normRect: rl.normRect } : {}),
-      ...(rl.meta ? { meta: rl.meta } : {}),
-    });
+    if (includeFullContext) {
+      layers.push({
+        canvasId: activeCanvas?.id ?? 'main',
+        id: rl.id,
+        parentId: rl.parentId ?? null,
+        name: rl.name,
+        kind: rl.kind,
+        badge: rl.badge ?? null,
+        color: rl.color ?? null,
+        hidden: Boolean(rl.hidden),
+        virtual: Boolean(rl.virtual),
+        selected: isSelected,
+        ...(rl.normRect ? { normRect: rl.normRect } : {}),
+        ...(rl.meta ? { meta: rl.meta } : {}),
+      });
+    }
   }
 
   const resolveNodeFocusMeta = (
@@ -232,23 +237,27 @@ export function buildStudioFocus(
 
   const lockedParams: string[] = [];
   const controls: Array<Record<string, unknown>> = [];
-  for (const sec of selectInspectorSections(s)) {
-    for (const ctrl of sec.controls) {
-      if ('locked' in ctrl && ctrl.locked) {
-        lockedParams.push(ctrl.id);
+  if (includeFullContext) {
+    for (const sec of selectInspectorSections(s)) {
+      for (const ctrl of sec.controls) {
+        if ('locked' in ctrl && ctrl.locked) {
+          lockedParams.push(ctrl.id);
+        }
+        controls.push({
+          section: sec.title,
+          id: ctrl.id,
+          label: ctrl.label,
+          kind: ctrl.kind,
+          value: 'value' in ctrl ? ctrl.value : undefined,
+          min: 'min' in ctrl ? ctrl.min : undefined,
+          max: 'max' in ctrl ? ctrl.max : undefined,
+          options: 'options' in ctrl ? ctrl.options : undefined,
+          locked: 'locked' in ctrl ? Boolean(ctrl.locked) : false,
+        });
       }
-      controls.push({
-        section: sec.title,
-        id: ctrl.id,
-        label: ctrl.label,
-        kind: ctrl.kind,
-        value: 'value' in ctrl ? ctrl.value : undefined,
-        min: 'min' in ctrl ? ctrl.min : undefined,
-        max: 'max' in ctrl ? ctrl.max : undefined,
-        options: 'options' in ctrl ? ctrl.options : undefined,
-        locked: 'locked' in ctrl ? Boolean(ctrl.locked) : false,
-      });
     }
+  } else {
+    lockedParams.push(...selectLockedParamSet(s));
   }
 
   const activeVariant = s.stage.playtest?.variants?.find((v) => v.active);
@@ -296,7 +305,7 @@ export function buildStudioFocus(
       entityCount: s.stage.entities.length,
       sceneIndex: s.stage.sceneIndex,
     },
-    ...(Object.keys(s.stage.rects).length > 0 ? { rects: s.stage.rects } : {}),
+    ...(includeFullContext && Object.keys(s.stage.rects).length > 0 ? { rects: s.stage.rects } : {}),
     ...(s.stage.progressText && !s.stage.loading ? { runtimeErrors: [s.stage.progressText] } : {}),
     ...(() => {
       if (s.session.doodlesDimmed) return {};

@@ -825,7 +825,24 @@ impl SessionStore {
                     let parsed_focus = params
                         .get("focus")
                         .and_then(|v| serde_json::from_value::<StudioFocus>(v.clone()).ok());
-                    if let Some(ref focus) = parsed_focus {
+                    if let Some(mut focus) = parsed_focus {
+                        // Preserve server-cached geometry & UI maps when routine lightweight
+                        // heartbeats omit them on the same active `.pc` document.
+                        let same_doc = focus.active_pc_path == s.focus.active_pc_path;
+                        if same_doc {
+                            if focus.rects.is_empty() && !s.focus.rects.is_empty() {
+                                focus.rects = s.focus.rects.clone();
+                            }
+                            if focus.layers.is_empty() && !s.focus.layers.is_empty() {
+                                focus.layers = s.focus.layers.clone();
+                            }
+                            if focus.controls.is_empty() && !s.focus.controls.is_empty() {
+                                focus.controls = s.focus.controls.clone();
+                            }
+                            if focus.live_ui.is_empty() && !s.focus.live_ui.is_empty() {
+                                focus.live_ui = s.focus.live_ui.clone();
+                            }
+                        }
                         s.focus = focus.clone();
                         let pid = params
                             .get("participantId")
@@ -857,7 +874,7 @@ impl SessionStore {
                                 connection_id: None,
                                 kind: ParticipantKind::Human,
                                 name: pname,
-                                focus: Some(focus.clone()),
+                                focus: Some(focus),
                                 activity: None,
                                 updated_at_ms: now_epoch_ms(),
                                 ttl_ms: Some(120_000),

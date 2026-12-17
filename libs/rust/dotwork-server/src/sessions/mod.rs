@@ -364,6 +364,10 @@ pub struct Session {
     pub last_flushed_disk_pc: BTreeMap<String, DiskFlushedSnapshot>,
     /// Last observed `.git/HEAD` content for Litmus L7 branch-switch detection.
     pub last_git_head: Option<String>,
+    /// Monotonic workspace-scoped sequence counter for durable events in `durable_log`
+    /// (isolated from ephemeral broadcasts and sibling sessions so `Hello` replay cursors
+    /// remain contiguous per workspace).
+    pub next_durable_seq: CloneableMutex<u64>,
     /// Bounded ring buffer of durable `SessionEvent`s emitted on this workspace for zero-drop
     /// `Hello` cursor replay across brief disconnects. Decoupled behind its own `Mutex` so
     /// `SessionStore::emit` only needs `sessions.read()`.
@@ -1308,24 +1312,37 @@ impl SessionStore {
     }
 
     fn emit(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
-        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        let ev = SessionEvent {
-            seq,
-            session_id: session_id.to_string(),
-            event_type: event_type.to_string(),
-            rev,
-            payload,
-        };
-        {
+        let ev = {
             let guard = self.sessions.read();
             if let Some(s) = guard.get(session_id) {
                 let mut log = s.durable_log.lock();
+                let mut seq_guard = s.next_durable_seq.lock();
+                *seq_guard = seq_guard.saturating_add(1);
+                let seq = *seq_guard;
+                drop(seq_guard);
+                let ev = SessionEvent {
+                    seq,
+                    session_id: session_id.to_string(),
+                    event_type: event_type.to_string(),
+                    rev,
+                    payload,
+                };
                 log.push_back(ev.clone());
                 while log.len() > MAX_DURABLE_REPLAY_EVENTS {
                     log.pop_front();
                 }
+                ev
+            } else {
+                let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+                SessionEvent {
+                    seq,
+                    session_id: session_id.to_string(),
+                    event_type: event_type.to_string(),
+                    rev,
+                    payload,
+                }
             }
-        }
+        };
         let _ = self.events.send(ev);
     }
 
@@ -2069,6 +2086,7 @@ impl SessionStore {
             pc_rev_history: BTreeMap::new(),
             last_flushed_disk_pc: BTreeMap::new(),
             last_git_head: None,
+            next_durable_seq: CloneableMutex::new(0),
             durable_log: CloneableMutex::new(std::collections::VecDeque::new()),
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),

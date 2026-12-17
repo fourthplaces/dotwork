@@ -766,11 +766,11 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               } else if (savedSnap !== undefined) {
                 deps.getPendingEngineSnapshotMap().set(reloadedPlugin.targetId, savedSnap);
               }
-              deps.studio.actions.bumpPreviewRevision();
+              deps.studio.actions.bumpPreviewRevision(true);
             })
             .catch(() => {});
         } else if (payload.schemaUpdated === true) {
-          deps.studio.actions.bumpPreviewRevision();
+          deps.studio.actions.bumpPreviewRevision(true);
         }
         return;
       }
@@ -792,7 +792,10 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             if (changedPath) {
               deps.compiledOutputCache.delete(changedPath);
             }
-            deps.studio.actions.bumpPreviewRevision();
+            const isNewPage =
+              changedPath !== null &&
+              !deps.getState().session.pcPages.some((p) => p.path === changedPath);
+            deps.studio.actions.bumpPreviewRevision(isNewPage);
           }
           const liveOverlay = deps.getLiveCssOverlay();
           if (liveOverlay && Array.isArray(payload.liveEnvelopes)) {
@@ -816,9 +819,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           } else {
             deps.compiledOutputCache.clear();
           }
-          deps.studio.actions.bumpPreviewRevision();
-          // Note: `stageSessionSyncEngine` owns deduplicated `getPcInterface` fetches on
-          // `session/pcTreeUpdated` — avoid issuing a duplicate HTTP GET here.
+          const changedPath = typeof payload.path === 'string' ? payload.path : null;
+          const isNewPage =
+            changedPath !== null &&
+            !deps.getState().session.pcPages.some((p) => p.path === changedPath);
+          deps.studio.actions.bumpPreviewRevision(isNewPage);
+          // Note: `stage.machine` owns deduplicated `getPcInterface` fetches on
+          // `sessionRev` / `pcTree` updates — avoid issuing a duplicate HTTP GET here.
         }
         const host = deps.getHost();
         if (deps.isHistoryModeActive?.()) {

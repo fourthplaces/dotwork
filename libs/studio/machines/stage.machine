@@ -105,6 +105,7 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
     activeCanvasId: string?,
     authoringCanUndo: bool,
     authoringCanRedo: bool,
+    sessionRev: u64,
     sessionHistory: SessionHistoryEntry[],
     sessionHistoryCursor: u64,
     sessionCanUndo: bool,
@@ -177,6 +178,7 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
   in rollModeChanged(mode: RollMode)
   in historySynced(canUndo: bool, canRedo: bool)
   in sessionSynced(
+    rev: u64,
     history: SessionHistoryEntry[],
     cursor: u64,
     canUndo: bool,
@@ -298,10 +300,7 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
   in historyUndone(projectId: string?, project: StageProjectRef?, isSessionDoc: bool)
   in historyRedone(projectId: string?, project: StageProjectRef?, isSessionDoc: bool)
   in historyScrubbed(projectId: string?, project: StageProjectRef?, cursor: f64, isSessionDoc: bool)
-  in pcInterfaceSynced(pcInterface: PcGraphInterface?)
-  in pcInspectedSynced(pcInspectedNode: PcInspectedNode?)
   in styleMixinSelected(mixin: StyleMixinRef?)
-  in pcStyleMixinInspectedSynced(pcInspectedStyleMixin: PcInspectedStyleMixin?)
   in computedSynced(byNodeId: Map<string, ComputedNodeState>, selectionRev: u64?)
   in pcDiagnosticsSynced(diagnostics: PcDiagnosticItem[])
   in mountedArtifactsSynced(artifacts: Map<string, CompiledMountArtifact>, merge: bool)
@@ -402,6 +401,7 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
       activeCanvasId: string? = null
       authoringCanUndo: bool = false
       authoringCanRedo: bool = false
+      sessionRev: u64 = 0
       sessionHistory: SessionHistoryEntry[] = []
       sessionHistoryCursor: u64 = 0
       sessionCanUndo: bool = false
@@ -482,6 +482,7 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
         on rollModeChanged set { rollMode: ev.mode }
         on historySynced set { authoringCanUndo: ev.canUndo, authoringCanRedo: ev.canRedo }
         on sessionSynced set {
+          sessionRev: ev.rev,
           sessionHistory: ev.history,
           sessionHistoryCursor: ev.cursor,
           sessionCanUndo: ev.canUndo,
@@ -700,7 +701,6 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
     }
 
     on pcInterfaceRequested -> fetching | stay
-    on pcInterfaceSynced
 
     states initial idle {
       idle {
@@ -728,7 +728,6 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
     }
 
     on pcInspectRequested -> inspecting | stay
-    on pcInspectedSynced
 
     states initial idle {
       idle {
@@ -759,7 +758,6 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
     }
 
     on pcStyleMixinRequested -> inspecting | stay
-    on pcStyleMixinInspectedSynced
 
     states initial idle {
       idle {

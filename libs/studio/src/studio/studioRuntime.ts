@@ -364,7 +364,7 @@ export interface StudioActions {
   readonly resumeFollow: () => void;
   readonly setActivePcPath: (path: string | null) => void;
   readonly loadPcPages: (entries: readonly PcEntryInfo[], index?: PcProjectIndex | null) => void;
-  readonly bumpPreviewRevision: () => void;
+  readonly bumpPreviewRevision: (refreshPages?: boolean) => void;
   readonly setDoodleMode: (mode: 'off' | 'stroke' | 'arrow') => void;
   readonly commitDoodleStroke: (req: DoodleStrokeCommitRequest) => void;
   readonly undoDoodle: () => void;
@@ -1016,6 +1016,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       } else if (ev.type === 'loadInitialSnapshot.ok' && opts.sessionClient) {
         const syncEv = buildStageSessionSyncEvent(ev.snapshot, opts.sessionClient.endpoint);
         stage.in.sessionSynced({
+          rev: syncEv.rev,
           history: syncEv.history,
           cursor: syncEv.cursor,
           canUndo: syncEv.canUndo,
@@ -1379,28 +1380,22 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     });
   }
 
-  function computePcInterfaceRev(rev: number, historyLen: number, historyCursor: number): number {
-    return rev * 100000 + historyLen * 100 + Math.max(0, historyCursor);
-  }
-
   function syncPaperclipInspection(state: DotworkState, before: DotworkState): void {
     if (!opts.sessionClient) return;
     const keys = stage.views.syncKeys();
     const entry = state.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null;
-    const rev = state.session.pcTree?.revision ?? opts.initialSessionSnapshot?.rev ?? 0;
+    const rev = Math.max(
+      state.session.pcTree?.revision ?? 0,
+      state.stage.sessionRev,
+      opts.initialSessionSnapshot?.rev ?? 0,
+    );
     if (
       state.session.activePcPath !== before.session.activePcPath ||
       state.session.pcTree?.revision !== before.session.pcTree?.revision ||
-      state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
-      state.stage.sessionHistory.length !== before.stage.sessionHistory.length
+      state.stage.sessionRev !== before.stage.sessionRev
     ) {
-      const effectiveRev = computePcInterfaceRev(
-        rev,
-        state.stage.sessionHistory.length,
-        state.stage.sessionHistoryCursor,
-      );
-      if (!keys.hasFetched || entry !== keys.lastEntry || (effectiveRev !== 0 && effectiveRev !== keys.lastRev)) {
-        stage.in.pcInterfaceRequested({ entry, rev: effectiveRev });
+      if (!keys.hasFetched || entry !== keys.lastEntry || (rev !== 0 && rev !== keys.lastRev)) {
+        stage.in.pcInterfaceRequested({ entry, rev });
       }
     }
 
@@ -1415,8 +1410,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       state.stage.pcInterface !== before.stage.pcInterface ||
       state.stage.previewViewportWidth !== before.stage.previewViewportWidth ||
       state.stage.sceneIndex !== before.stage.sceneIndex ||
-      state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
-      state.stage.sessionHistory.length !== before.stage.sessionHistory.length
+      state.stage.sessionRev !== before.stage.sessionRev
     ) {
       const selectedId = state.selection.focusedEntityId ?? state.selection.entityId ?? null;
       const inspectVirtId = selectedId
@@ -1486,7 +1480,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           environment.deviceClass,
           vpWidth ?? '',
         ].join(':');
-        const evalKey = `${resolvedEntry}::${virtId}::${activeVariants.join(',')}::env=${envKey}::rev=${rev}::hist=${state.stage.sessionHistoryCursor}/${state.stage.sessionHistory.length}`;
+        const evalKey = `${resolvedEntry}::${virtId}::${activeVariants.join(',')}::env=${envKey}::rev=${rev}`;
         if (evalKey !== keys.lastEvalKey) {
           stage.in.pcInspectRequested({
             evalKey,
@@ -1504,8 +1498,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       state.session.pcTree !== before.session.pcTree ||
       state.session.activePcPath !== before.session.activePcPath ||
       state.stage.activeDocVariants !== before.stage.activeDocVariants ||
-      state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
-      state.stage.sessionHistory.length !== before.stage.sessionHistory.length
+      state.stage.sessionRev !== before.stage.sessionRev
     ) {
       const mixin = state.stage.selectedStyleMixin;
       if (!mixin) {
@@ -1514,7 +1507,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         }
       } else {
         const activeVariants = selectActiveVariantCombo(state);
-        const styleKey = `${entry ?? ''}|${mixin.file}|${mixin.name}|r${rev}|h${state.stage.sessionHistoryCursor}/${state.stage.sessionHistory.length}|v:${activeVariants.join(',')}`;
+        const styleKey = `${entry ?? ''}|${mixin.file}|${mixin.name}|r${rev}|v:${activeVariants.join(',')}`;
         if (styleKey !== keys.lastStyleKey) {
           stage.in.pcStyleMixinRequested({
             styleKey,
@@ -2744,11 +2737,11 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         });
       });
     },
-    bumpPreviewRevision() {
+    bumpPreviewRevision(refreshPages = false) {
       if (disposed) return;
       group.batch(() => {
         session.in.previewRevisionBumped();
-        if (sessionHostBundle.hasClient) {
+        if (refreshPages && sessionHostBundle.hasClient) {
           session.in.pcPagesRefreshRequested();
         }
       });
@@ -3109,6 +3102,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     group.batch(() => {
       if (initialSyncEv) {
         stage.in.sessionSynced({
+          rev: initialSyncEv.rev,
           history: initialSyncEv.history,
           cursor: initialSyncEv.cursor,
           canUndo: initialSyncEv.canUndo,
@@ -3151,11 +3145,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
             initialSnap?.activePcPath ??
             opts.getFallbackPcPath?.() ??
             null,
-          initialRev: computePcInterfaceRev(
-            rawRev,
-            initialSyncEv ? initialSyncEv.history.length : st.stage.sessionHistory.length,
-            initialSyncEv ? initialSyncEv.cursor : st.stage.sessionHistoryCursor,
-          ),
+          initialRev: rawRev,
         });
       }
     });
