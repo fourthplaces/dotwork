@@ -63,7 +63,7 @@ export const desktopMediaPure = defineDesktopMediaPure({
   ingesting: {
     'ingestMedia.ok'(_s, ev, next) {
       if (ev.outcome === 'stylePicker' && ev.pendingMedia) {
-        return next.confirmingStyle({ pending: ev.pendingMedia });
+        return next.confirmingStyle({ pending: ev.pendingMedia, selectedStyleId: null });
       }
       if (ev.outcome === 'dropPrompt' && ev.pendingDrop) {
         return next.confirmingDropAction({ pending: ev.pendingDrop });
@@ -139,6 +139,15 @@ export const desktopMediaPure = defineDesktopMediaPure({
     },
   },
 
+  synthesizing: {
+    'after:180s'(s, _ev, next) {
+      return next.confirmingStyle({ pending: s.pending, selectedStyleId: s.styleId });
+    },
+    'applyStyle.fail'(s, _ev, next) {
+      return next.confirmingStyle({ pending: s.pending, selectedStyleId: s.styleId });
+    },
+  },
+
   runningPipeline: {
     'executeDropAction.ok'(_s, ev, next) {
       if (ev.synthesized) {
@@ -203,6 +212,7 @@ export const desktopMediaPure = defineDesktopMediaPure({
         return {
           ingestingLabel: state.label,
           pendingMedia: null,
+          selectedStyleId: null,
           synthesisProgress: null,
           mediaBusy: true,
           pendingDropAction: null,
@@ -213,6 +223,7 @@ export const desktopMediaPure = defineDesktopMediaPure({
         return {
           ingestingLabel: null,
           pendingMedia: state.pending,
+          selectedStyleId: state.selectedStyleId,
           synthesisProgress: null,
           mediaBusy: false,
           pendingDropAction: null,
@@ -223,6 +234,7 @@ export const desktopMediaPure = defineDesktopMediaPure({
         return {
           ingestingLabel: null,
           pendingMedia: state.pending,
+          selectedStyleId: state.state === 'synthesizing' ? state.styleId : state.progress.styleId,
           synthesisProgress: state.progress,
           mediaBusy: true,
           pendingDropAction: null,
@@ -233,6 +245,7 @@ export const desktopMediaPure = defineDesktopMediaPure({
         return {
           ingestingLabel: null,
           pendingMedia: null,
+          selectedStyleId: null,
           synthesisProgress: null,
           mediaBusy: false,
           pendingDropAction: state.pending,
@@ -243,6 +256,7 @@ export const desktopMediaPure = defineDesktopMediaPure({
         return {
           ingestingLabel: null,
           pendingMedia: null,
+          selectedStyleId: null,
           synthesisProgress: null,
           mediaBusy: false,
           pendingDropAction: null,
@@ -260,6 +274,7 @@ export const desktopMediaPure = defineDesktopMediaPure({
       return {
         ingestingLabel: null,
         pendingMedia: null,
+        selectedStyleId: null,
         synthesisProgress: null,
         mediaBusy: false,
         pendingDropAction: null,

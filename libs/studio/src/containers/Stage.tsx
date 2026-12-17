@@ -56,25 +56,33 @@ import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts'
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
 import { filterDoodleStrokesForDoc, type PcMutationOp, type StudioRecentEdit } from '../session/types.ts';
-import { useCanvasView, useDotwork, useStageTelemetry, useStudio } from '../app/hooks.ts';
-import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import {
-  sameNodeRef,
-  selectActiveBranch,
-  selectActiveComponentScope,
-  selectActiveProject,
-  selectCanRedo,
-  selectCanUndo,
-  selectEntityRows,
-  selectExtraSelectedBoxes,
-  selectHighlightedBox,
-  selectInspectorSections,
-  selectNodeDisplayLabel,
-  selectPeerSelectionBoxes,
-  selectSelectedBox,
-  selectSelectedRef,
-  selectVisiblePins,
-} from '../app/selectors.ts';
+  useActiveBranch,
+  useActiveComponentScope,
+  useActiveProject,
+  useCanvasView,
+  useCanRedo,
+  useCanUndo,
+  useDesignerTurn,
+  useEntityRows,
+  useExtraSelectedBoxes,
+  useHighlightedBox,
+  useInspectorSections,
+  useNotesSlice,
+  usePeerSelectionBoxes,
+  usePipelineView,
+  useSelectedBox,
+  useSelectedNodeDisplayLabel,
+  useSelectedRef,
+  useSelectionView,
+  useSessionSlice,
+  useStageSlice,
+  useStageTelemetry,
+  useStudio,
+  useStudioShellView,
+  useVisiblePins,
+} from '../app/hooks.ts';
+import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import type { LayeredManifest } from '../domains/pipeline/state.ts';
 
 function boxFromWorldPoints(a: Point, b: Point): Box {
@@ -231,32 +239,32 @@ export function Stage(props: {
   onCancelSwarmWorker?: (runId: string, workerId: string) => void;
 }) {
   const studio = useStudio();
-  const project = useDotwork(selectActiveProject);
-  const activeBranch = useDotwork(selectActiveBranch);
-  const entityRows = useDotwork(selectEntityRows);
-  const baseBook = useDotwork((s) => s.stage.baseBook);
-  const pipelineState = useDotwork((s) => s.pipeline);
-  const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
-  const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
-  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
-  const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
-  const previewViewport = useDotwork((s) => s.workspace.previewViewport);
-  const activeDragSource = useDotwork((s) => s.workspace.activeDragSource);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const peerSelections = useDotwork(selectPeerSelectionBoxes);
-  const collaborators = useDotwork((s) => s.session.collaborators);
-  const followingPeer = useDotwork(
-    (s) =>
-      Boolean(s.session.followingPeerId) ||
-      (s.session.followMode.kind !== 'off' && !s.session.followMode.paused),
+  const project = useActiveProject();
+  const activeBranch = useActiveBranch();
+  const entityRows = useEntityRows();
+  const baseBook = useStageSlice((v) => v.baseBook);
+  const pipelineState = usePipelineView();
+  const filmstripFrames = useSessionSlice((v) => v.filmstripFrames);
+  const filmstripLoading = useSessionSlice((v) => v.filmstripLoading);
+  const leftPanelOpen = useStudioShellView((v) => v.leftPanelOpen);
+  const rightPanelOpen = useStudioShellView((v) => v.rightPanelOpen);
+  const previewMode = useStudioShellView((v) => v.previewMode);
+  const previewViewport = useStudioShellView((v) => v.previewViewport);
+  const activeDragSource = useStudioShellView((v) => v.activeDragSource);
+  const pcTree = useSessionSlice((v) => v.pcTree);
+  const peerSelections = usePeerSelectionBoxes();
+  const collaborators = useSessionSlice((v) => v.collaborators);
+  const followingPeer = useSessionSlice(
+    (v) =>
+      Boolean(v.followingPeerId) ||
+      (v.followMode.kind !== 'off' && !v.followMode.paused),
   );
-  const localActivePcPath = useDotwork((s) => s.session.activePcPath);
-  const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
-  const doodleMode = useDotwork((s) => s.session.doodleMode);
-  const doodleColor = useDotwork((s) => s.session.doodleColor);
-  const doodlesDimmed = useDotwork((s) => s.session.doodlesDimmed);
-  const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
+  const localActivePcPath = useSessionSlice((v) => v.activePcPath);
+  const doodleStrokes = useSessionSlice((v) => v.doodleStrokes);
+  const doodleMode = useSessionSlice((v) => v.doodleMode);
+  const doodleColor = useSessionSlice((v) => v.doodleColor);
+  const doodlesDimmed = useSessionSlice((v) => v.doodlesDimmed);
+  const readCursorsByThread = useSessionSlice((v) => v.readCursorsByThread);
   const liveDoodleStrokes = useMemo(
     () =>
       collaborators
@@ -272,7 +280,7 @@ export function Stage(props: {
         })),
     [collaborators],
   );
-  const rawPendingArtboards = useDotwork((s) => s.session.pendingArtboards);
+  const rawPendingArtboards = useSessionSlice((v) => v.pendingArtboards);
   const pendingArtboards = useMemo(() => {
     const activeDoc = (localActivePcPath ?? '').replace(/^pc\//, '');
     return rawPendingArtboards
@@ -351,30 +359,30 @@ export function Stage(props: {
         accentColor: peerNameColor(peer.name, peer.id),
       }));
   }, [collaborators, localActivePcPath]);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
-  const playing = useDotwork((s) => s.stage.playing);
-  const playtest = useDotwork((s) => s.stage.playtest);
-  const canvases = useDotwork((s) => s.stage.canvases);
-  const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
-  const canvasFrames = useDotwork((s) => s.canvas.frames);
-  const activeFrameId = useDotwork((s) => s.canvas.activeFrameId);
+  const pcInterface = useStageSlice((v) => v.pcInterface);
+  const activeSceneIndex = useStageSlice((v) => v.sceneIndex);
+  const playing = useStageSlice((v) => v.playing);
+  const playtest = useStageSlice((v) => v.playtest);
+  const canvases = useStageSlice((v) => v.canvases);
+  const activeCanvasId = useStageSlice((v) => v.activeCanvasId);
+  const canvasFrames = useCanvasView((v) => v.frames);
+  const activeFrameId = useCanvasView((v) => v.activeFrameId);
   const activeCanvasFrame =
     canvasFrames.find((f) => f.id === activeFrameId) ?? canvasFrames[0] ?? null;
-  const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
-  const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
-  const canUndo = useDotwork(selectCanUndo);
-  const canRedo = useDotwork(selectCanRedo);
-  const progressText = useDotwork((s) =>
-    s.stage.loading || s.stage.progressText ? s.stage.progressText : '',
+  const sessionHistory = useStageSlice((v) => v.sessionHistory);
+  const sessionHistoryCursor = useStageSlice((v) => v.sessionHistoryCursor);
+  const canUndo = useCanUndo();
+  const canRedo = useCanRedo();
+  const progressText = useStageSlice((v) =>
+    v.loading || v.progressText ? v.progressText : '',
   );
-  const progressDetail = useDotwork((s) =>
-    s.stage.loading || s.stage.progressText ? s.stage.progressDetail : '',
+  const progressDetail = useStageSlice((v) =>
+    v.loading || v.progressText ? v.progressDetail : '',
   );
-  const progressValue = useDotwork((s) =>
-    s.stage.loading || s.stage.progressText ? s.stage.progressValue : null,
+  const progressValue = useStageSlice((v) =>
+    v.loading || v.progressText ? v.progressValue : null,
   );
-  const stageSize = useDotwork((s) => s.canvas.size);
+  const stageSize = useCanvasView((v) => v.size);
   const observeCanvasSelection = useMemo(() => {
     const rawObserve = props.stageHost?.interaction?.observeSelection;
     if (canvases.length === 0 || !rawObserve) return undefined;
@@ -418,21 +426,21 @@ export function Stage(props: {
     stageSize.height,
   ]);
   const transformRef = useRef<Transform>(IDENTITY_TRANSFORM);
-  const placingComment = useDotwork((s) => s.canvas.placingComment);
-  const selected = useDotwork(selectSelectedBox);
-  const extraSelected = useDotwork(selectExtraSelectedBoxes);
-  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+  const placingComment = useCanvasView((v) => v.placingComment);
+  const selected = useSelectedBox();
+  const extraSelected = useExtraSelectedBoxes();
+  const selectedEntityIds = useSelectionView((v) => v.entityIds);
   const isMultiSelect = selectedEntityIds.length > 1;
-  const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
-  const highlighted = useDotwork(selectHighlightedBox);
-  const inspectorSections = useDotwork(selectInspectorSections);
-  const activePinId = useDotwork((s) => s.selection.pinId);
-  const draftPin = useDotwork((s) => s.selection.draftPin);
-  const scopeStack = useDotwork((s) => s.selection.scopeStack);
-  const activeCompScope = useDotwork(selectActiveComponentScope);
-  const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
-  const visiblePins = useDotwork(selectVisiblePins);
-  const designerTurn = useDotwork((s) => s.designer.turn);
+  const pcInspectedNode = useStageSlice((v) => v.pcInspectedNode);
+  const highlighted = useHighlightedBox();
+  const inspectorSections = useInspectorSections();
+  const activePinId = useSelectionView((v) => v.pinId);
+  const draftPin = useSelectionView((v) => v.draftPin);
+  const scopeStack = useSelectionView((v) => v.scopeStack);
+  const activeCompScope = useActiveComponentScope();
+  const mountedArtifacts = useStageSlice((v) => v.mountedArtifacts);
+  const visiblePins = useVisiblePins();
+  const designerTurn = useDesignerTurn();
 
   const transformStartBoxRef = useRef<Box | null>(null);
   const [inlineTextEdit, setInlineTextEdit] = useState<{ id: string; text: string; box: Box } | null>(
@@ -473,8 +481,8 @@ export function Stage(props: {
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
 
-  const stageRects = useDotwork((s) => s.stage.rects);
-  const stageNodeRects = useDotwork((s) => s.stage.nodeRects);
+  const stageRects = useStageSlice((v) => v.rects);
+  const stageNodeRects = useStageSlice((v) => v.nodeRects);
   const historySpotlightBoxes = useMemo(() => {
     const ids = props.historySpotlightIds;
     if (!ids || ids.length === 0) return undefined;
@@ -667,9 +675,9 @@ export function Stage(props: {
     manifest?.provider ?? pipelineState.providerStatus?.activeProvider,
   );
 
-  const stageRuntimeLayers = useDotwork((s) => s.stage.runtimeLayers);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const selectedTargetLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
+  const stageRuntimeLayers = useStageSlice((v) => v.runtimeLayers);
+  const selectedEntityId = useSelectionView((v) => v.entityId);
+  const selectedTargetLabel = useSelectedNodeDisplayLabel();
 
   // Active Component Workshop view model derived strictly from canonical `selection.scopeStack`
   const workshopComponent = useMemo(() => {
@@ -702,7 +710,7 @@ export function Stage(props: {
       usageCount: activeCompScope.usageCount ?? 0,
     };
   }, [activeCompScope, pcInterface]);
-  const selectedRef = useDotwork(selectSelectedRef, sameNodeRef);
+  const selectedRef = useSelectedRef();
 
   const frameHeaders: StageFrameHeader[] = useMemo(() => {
     if (!rootPlugin?.selectionManipulator?.buildFrameHeaders) return [];
@@ -2227,9 +2235,9 @@ type StageBottomBarProps = {
  * or Follow mode.
  */
 export function StageBottomBar(props: StageBottomBarProps) {
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
-  const isActivelyFollowing = useDotwork((s) =>
-    Boolean(s.session.followingPeerId || (s.session.followMode.kind === 'auto' && !s.session.followMode.paused)),
+  const previewMode = useStudioShellView((v) => v.previewMode);
+  const isActivelyFollowing = useSessionSlice((v) =>
+    Boolean(v.followingPeerId || (v.followMode.kind === 'auto' && !v.followMode.paused)),
   );
   if (previewMode || isActivelyFollowing) return null;
   return <StageBottomBarOpen {...props} />;
@@ -2237,48 +2245,48 @@ export function StageBottomBar(props: StageBottomBarProps) {
 
 function StageBottomBarOpen(props: StageBottomBarProps) {
   const studio = useStudio();
-  const directPromptFocusNonce = useDotwork((s) => s.workspace.directPromptFocusNonce);
-  const project = useDotwork(selectActiveProject);
-  const activeBranch = useDotwork(selectActiveBranch);
-  const staging = useDotwork((s) => s.session.staging);
-  const synthesisProgress = useDotwork((s) => s.session.synthesisProgress);
-  const playing = useDotwork((s) => s.stage.playing);
+  const directPromptFocusNonce = useStudioShellView((v) => v.directPromptFocusNonce);
+  const project = useActiveProject();
+  const activeBranch = useActiveBranch();
+  const staging = useSessionSlice((v) => v.staging);
+  const synthesisProgress = useSessionSlice((v) => v.synthesisProgress);
+  const playing = useStageSlice((v) => v.playing);
   const { fps, dotCount } = useStageTelemetry();
-  const playtest = useDotwork((s) => s.stage.playtest);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+  const playtest = useStageSlice((v) => v.playtest);
+  const selectedEntityId = useSelectionView((v) => v.entityId);
+  const selectedEntityIds = useSelectionView((v) => v.entityIds);
   const isMultiSelect = selectedEntityIds.length > 1;
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const designerTurn = useDotwork((s) => s.designer.turn);
-  const attachments = useDotwork((s) => s.notes.attachments);
-  const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
-  const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
-  const canUndo = useDotwork(selectCanUndo);
-  const canRedo = useDotwork(selectCanRedo);
-  const placingComment = useDotwork((s) => s.canvas.placingComment);
-  const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
-  const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
-  const scopeStack = useDotwork((s) => s.selection.scopeStack);
-  const activePcPath = useDotwork((s) => s.session.activePcPath);
-  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
-  const doodleMode = useDotwork((s) => s.session.doodleMode);
-  const doodleColor = useDotwork((s) => s.session.doodleColor);
-  const allDoodleStrokes = useDotwork((s) => s.session.doodleStrokes);
+  const pcTree = useSessionSlice((v) => v.pcTree);
+  const designerTurn = useDesignerTurn();
+  const attachments = useNotesSlice((v) => v.attachments);
+  const sessionHistory = useStageSlice((v) => v.sessionHistory);
+  const sessionHistoryCursor = useStageSlice((v) => v.sessionHistoryCursor);
+  const canUndo = useCanUndo();
+  const canRedo = useCanRedo();
+  const placingComment = useCanvasView((v) => v.placingComment);
+  const filmstripFrames = useSessionSlice((v) => v.filmstripFrames);
+  const filmstripLoading = useSessionSlice((v) => v.filmstripLoading);
+  const scopeStack = useSelectionView((v) => v.scopeStack);
+  const activePcPath = useSessionSlice((v) => v.activePcPath);
+  const activeSceneIndex = useStageSlice((v) => v.sceneIndex);
+  const doodleMode = useSessionSlice((v) => v.doodleMode);
+  const doodleColor = useSessionSlice((v) => v.doodleColor);
+  const allDoodleStrokes = useSessionSlice((v) => v.doodleStrokes);
   const docDoodleStrokes = useMemo(
     () => filterDoodleStrokesForDoc(allDoodleStrokes, activePcPath),
     [allDoodleStrokes, activePcPath],
   );
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const pcInterface = useStageSlice((v) => v.pcInterface);
   const doodleTokenSwatches = useMemo(
     () => extractColorTokenSwatches(pcInterface),
     [pcInterface],
   );
 
-  const directPromptTargetLabel = useDotwork((s) =>
-    s.selection.entityIds.length > 1
-      ? `${s.selection.entityIds.length} items selected`
-      : selectNodeDisplayLabel(s, s.selection.entityId),
-  );
+  const selectedNodeDisplayLabel = useSelectedNodeDisplayLabel();
+  const directPromptTargetLabel =
+    selectedEntityIds.length > 1
+      ? `${selectedEntityIds.length} items selected`
+      : selectedNodeDisplayLabel;
 
   const {
     activePlugin,
@@ -2294,12 +2302,12 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
   });
   const activeCaps = activePlugin?.capabilities ?? null;
   const setSelectedCanvasToolId = props.onSelectCanvasTool;
-  const timelinePlaying = useDotwork((s) => s.stage.timelinePlaying);
-  const timelineTimeSeconds = useDotwork((s) => s.stage.timelineTimeSeconds);
-  const activeDockLens = useDotwork((s) => s.stage.activeDockLens);
-  const autoKey = useDotwork((s) => s.stage.autoKey);
-  const selectedTimelineItem = useDotwork((s) => s.stage.selectedTimelineItem);
-  const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
+  const timelinePlaying = useStageSlice((v) => v.timelinePlaying);
+  const timelineTimeSeconds = useStageSlice((v) => v.timelineTimeSeconds);
+  const activeDockLens = useStageSlice((v) => v.activeDockLens);
+  const autoKey = useStageSlice((v) => v.autoKey);
+  const selectedTimelineItem = useStageSlice((v) => v.selectedTimelineItem);
+  const mountedArtifacts = useStageSlice((v) => v.mountedArtifacts);
 
   const selectedPcNode = useMemo(
     () =>

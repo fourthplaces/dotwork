@@ -1,10 +1,32 @@
 // Typed Studio hooks backed 100% by `.machine` contexts + React 19 `useSyncExternalStore`.
-// Zero `DotworkEvent`, zero `useSend`, zero `dispatch`.
-// Only Studio containers import `useDotwork`/`useStudio`/`useMachineView` (enforced by scripts/check-walls.mjs).
+// Zero `DotworkEvent`, zero `useDotwork`, zero `useSend`, zero `dispatch`.
+// Only Studio containers import `useStudio`/`useMachineView` (enforced by scripts/check-walls.mjs).
 
 import React, { createContext, useCallback, useContext, useRef, useSyncExternalStore } from 'react';
 import { createMachineReactHooks } from '../machines/react.ts';
 import type { StudioRuntime } from '../studio/studioRuntime.ts';
+import { DEFAULT_WORKSPACE_AI_STANDARDS, type ProjectSummary } from '../domains/workspace/state.ts';
+import type { EditingScope } from '../domains/selection/state.ts';
+import {
+  sameNodeRef,
+  selectActiveBranch,
+  selectActiveScope,
+  selectActiveVariantCombo,
+  selectCanRedo,
+  selectCanUndo,
+  selectEntityRows,
+  selectExtraSelectedBoxes,
+  selectFocusedEntity,
+  selectHighlightedBox,
+  selectInspectorSections,
+  selectMultiSelectedItems,
+  selectNodeDisplayLabel,
+  selectPeerSelectionBoxes,
+  selectScopedNotes,
+  selectSelectedBox,
+  selectSelectedRef,
+  selectVisiblePins,
+} from './selectors.ts';
 import type { DotworkState } from './state.ts';
 import {
   defaultStageTelemetryBus,
@@ -16,12 +38,14 @@ type StudioModalsView = ReturnType<StudioRuntime['contexts']['studioShell']['vie
 type StudioSourcesView = ReturnType<StudioRuntime['contexts']['studioShell']['views']['sourcesUi']>;
 type StudioStoreView = ReturnType<StudioRuntime['contexts']['studioShell']['views']['storeUi']>;
 type CanvasUiView = ReturnType<StudioRuntime['contexts']['canvas']['views']['ui']>;
-type SelectionUiView = ReturnType<StudioRuntime['contexts']['selection']['views']['ui']>;
-type StageSliceView = ReturnType<StudioRuntime['contexts']['stage']['views']['slice']>;
-type SessionSliceView = ReturnType<StudioRuntime['contexts']['session']['views']['slice']>;
-type DesignerUiView = ReturnType<StudioRuntime['contexts']['designer']['views']['ui']>;
-type NotesSliceView = ReturnType<StudioRuntime['contexts']['notes']['views']['slice']>;
-type PipelineUiView = ReturnType<StudioRuntime['contexts']['pipeline']['views']['ui']>;
+type SelectionUiView = DotworkState['selection'];
+type StageSliceView = DotworkState['stage'];
+type SessionSliceView = DotworkState['session'];
+type DesignerUiView = Omit<DotworkState['designer'], 'turn'> & {
+  readonly turn: ReturnType<StudioRuntime['contexts']['designer']['views']['ui']>['turn'];
+};
+type NotesSliceView = DotworkState['notes'];
+type PipelineUiView = DotworkState['pipeline'];
 
 export const studioMachineHooks = createMachineReactHooks(useSyncExternalStore, { useRef });
 export const { useMachineView, useMachineSnapshot, useMachineInspector } = studioMachineHooks;
@@ -77,36 +101,6 @@ export function shallowEqual(a: unknown, b: unknown): boolean {
     }
   }
   return true;
-}
-
-export function useDotwork<T>(
-  select: (state: DotworkState) => T,
-  same: (a: T, b: T) => boolean = shallowEqual,
-): T {
-  const studio = useStudio();
-  const selectRef = useRef(select);
-  selectRef.current = select;
-  const sameRef = useRef(same);
-  sameRef.current = same;
-  const cachedRef = useRef<{ hasValue: boolean; value: T }>({
-    hasValue: false,
-    value: undefined as T,
-  });
-
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => studio.subscribe(() => onStoreChange()),
-    [studio],
-  );
-  const getSnapshot = useCallback(() => {
-    const next = selectRef.current(studio.getState());
-    if (cachedRef.current.hasValue && sameRef.current(cachedRef.current.value, next)) {
-      return cachedRef.current.value;
-    }
-    cachedRef.current = { hasValue: true, value: next };
-    return next;
-  }, [studio]);
-
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function useStageTelemetry(): StageTelemetrySnapshot {
@@ -181,7 +175,9 @@ export function useSelectionView<T = SelectionUiView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.selection, 'ui', select)
+    ? useMachineView(studio.contexts.selection, 'ui', (v) =>
+        select(v as unknown as SelectionUiView),
+      )
     : (useMachineView(studio.contexts.selection, 'ui') as unknown as T);
 }
 
@@ -192,7 +188,9 @@ export function useStageSlice<T = StageSliceView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.stage, 'slice', select)
+    ? useMachineView(studio.contexts.stage, 'slice', (v) =>
+        select(v as unknown as StageSliceView),
+      )
     : (useMachineView(studio.contexts.stage, 'slice') as unknown as T);
 }
 
@@ -203,7 +201,9 @@ export function useSessionSlice<T = SessionSliceView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.session, 'slice', select)
+    ? useMachineView(studio.contexts.session, 'slice', (v) =>
+        select(v as unknown as SessionSliceView),
+      )
     : (useMachineView(studio.contexts.session, 'slice') as unknown as T);
 }
 
@@ -214,7 +214,9 @@ export function useDesignerView<T = DesignerUiView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.designer, 'ui', select)
+    ? useMachineView(studio.contexts.designer, 'ui', (v) =>
+        select(v as unknown as DesignerUiView),
+      )
     : (useMachineView(studio.contexts.designer, 'ui') as unknown as T);
 }
 
@@ -225,7 +227,9 @@ export function useNotesSlice<T = NotesSliceView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.notes, 'slice', select)
+    ? useMachineView(studio.contexts.notes, 'slice', (v) =>
+        select(v as unknown as NotesSliceView),
+      )
     : (useMachineView(studio.contexts.notes, 'slice') as unknown as T);
 }
 
@@ -236,6 +240,195 @@ export function usePipelineView<T = PipelineUiView>(
 ): T {
   const studio = useStudio();
   return select
-    ? useMachineView(studio.contexts.pipeline, 'ui', select)
+    ? useMachineView(studio.contexts.pipeline, 'ui', (v) =>
+        select(v as unknown as PipelineUiView),
+      )
     : (useMachineView(studio.contexts.pipeline, 'ui') as unknown as T);
+}
+
+// ── Derived per-context & scoped multi-context Tinkertank hooks ────────────────────────
+// Each hook subscribes ONLY to the specific `.machine` context(s) it reads — never to the
+// whole `MachineGroup` — so high-frequency commits (e.g. 120Hz canvas pan) stay isolated.
+
+type StudioViewContextKey =
+  | 'studioShell'
+  | 'stage'
+  | 'session'
+  | 'selection'
+  | 'canvas'
+  | 'notes'
+  | 'designer'
+  | 'pipeline';
+
+function useScopedContextsSelector<T>(
+  deps: readonly StudioViewContextKey[],
+  select: (state: DotworkState) => T,
+  same: (a: T, b: T) => boolean = shallowEqual,
+): T {
+  const studio = useStudio();
+  const selectRef = useRef(select);
+  selectRef.current = select;
+  const sameRef = useRef(same);
+  sameRef.current = same;
+  const depsRef = useRef(deps);
+  depsRef.current = deps;
+  const cachedRef = useRef<{ hasValue: boolean; value: T }>({
+    hasValue: false,
+    value: undefined as T,
+  });
+
+  const depsKey = deps.join(',');
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      const unsubs = depsRef.current.map((key) =>
+        studio.contexts[key].subscribe(() => onStoreChange()),
+      );
+      return () => {
+        for (const unsub of unsubs) unsub();
+      };
+    },
+    [studio, depsKey],
+  );
+  const getSnapshot = useCallback(() => {
+    const next = selectRef.current(studio.getState());
+    if (cachedRef.current.hasValue && sameRef.current(cachedRef.current.value, next)) {
+      return cachedRef.current.value;
+    }
+    cachedRef.current = { hasValue: true, value: next };
+    return next;
+  }, [studio]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useActiveProject(): ProjectSummary | null {
+  return useStudioShellView((v) =>
+    v.openProjectId
+      ? ((v.projects.find((p) => p.id === v.openProjectId) ?? null) as ProjectSummary | null)
+      : null,
+  );
+}
+
+export function useAiStandardsView(): DotworkState['workspace']['aiStandards'] {
+  return useStudioShellView((v) => ({
+    config: v.aiStandardsConfig ?? DEFAULT_WORKSPACE_AI_STANDARDS,
+    tomlSnippet: v.aiStandardsToml,
+    saving: v.aiStandardsSaving,
+    syncedToDisk: v.aiStandardsSynced,
+  }));
+}
+
+export function useDesignerTurn(): DotworkState['designer']['turn'] {
+  return useDesignerView((v) =>
+    v.turn.status !== 'idle' && v.turn.callId && v.turn.projectId
+      ? {
+          callId: v.turn.callId,
+          projectId: v.turn.projectId,
+          targetEntityId: v.turn.targetEntityId,
+          pinId: v.turn.pinId,
+          phase: v.turn.phase ?? 'drafting',
+        }
+      : null,
+  );
+}
+
+export function useActiveComponentScope(): EditingScope | null {
+  return useSelectionView((v) => {
+    const stack = v.scopeStack;
+    const top = stack.length > 0 ? stack[stack.length - 1] : null;
+    return top?.kind === 'component' ? (top as EditingScope) : null;
+  });
+}
+
+const DEPS_BRANCH: readonly StudioViewContextKey[] = ['studioShell', 'stage', 'session'];
+const DEPS_ENTITIES: readonly StudioViewContextKey[] = ['studioShell', 'stage', 'session', 'selection'];
+const DEPS_NOTES: readonly StudioViewContextKey[] = ['studioShell', 'stage', 'session', 'notes'];
+const DEPS_SCOPE: readonly StudioViewContextKey[] = [
+  'studioShell',
+  'stage',
+  'session',
+  'selection',
+  'notes',
+];
+const DEPS_BOXES: readonly StudioViewContextKey[] = [
+  'studioShell',
+  'stage',
+  'session',
+  'selection',
+  'canvas',
+];
+const DEPS_PEERS: readonly StudioViewContextKey[] = ['studioShell', 'stage', 'session', 'canvas'];
+
+export function useActiveBranch() {
+  return useScopedContextsSelector(DEPS_BRANCH, selectActiveBranch);
+}
+
+export function useCanUndo() {
+  return useScopedContextsSelector(DEPS_BRANCH, selectCanUndo);
+}
+
+export function useCanRedo() {
+  return useScopedContextsSelector(DEPS_BRANCH, selectCanRedo);
+}
+
+export function useEntityRows() {
+  return useScopedContextsSelector(DEPS_ENTITIES, selectEntityRows);
+}
+
+export function useFocusedEntity() {
+  return useScopedContextsSelector(DEPS_ENTITIES, selectFocusedEntity);
+}
+
+export function useActiveScope() {
+  return useScopedContextsSelector(DEPS_SCOPE, selectActiveScope);
+}
+
+export function useScopedNotes() {
+  return useScopedContextsSelector(DEPS_SCOPE, selectScopedNotes);
+}
+
+export function useVisiblePins() {
+  return useScopedContextsSelector(DEPS_NOTES, selectVisiblePins);
+}
+
+export function useSelectedBox() {
+  return useScopedContextsSelector(DEPS_BOXES, selectSelectedBox);
+}
+
+export function useExtraSelectedBoxes() {
+  return useScopedContextsSelector(DEPS_BOXES, selectExtraSelectedBoxes);
+}
+
+export function useHighlightedBox() {
+  return useScopedContextsSelector(DEPS_BOXES, selectHighlightedBox);
+}
+
+export function useSelectedRef() {
+  return useScopedContextsSelector(DEPS_BOXES, selectSelectedRef, sameNodeRef);
+}
+
+export function usePeerSelectionBoxes() {
+  return useScopedContextsSelector(DEPS_PEERS, selectPeerSelectionBoxes);
+}
+
+export function useInspectorSections() {
+  return useScopedContextsSelector(DEPS_ENTITIES, selectInspectorSections);
+}
+
+export function useMultiSelectedItems() {
+  return useScopedContextsSelector(DEPS_ENTITIES, selectMultiSelectedItems);
+}
+
+export function useActiveVariantCombo() {
+  return useScopedContextsSelector(DEPS_ENTITIES, selectActiveVariantCombo);
+}
+
+export function useSelectedNodeDisplayLabel(): string | null {
+  return useScopedContextsSelector(DEPS_ENTITIES, (s) =>
+    selectNodeDisplayLabel(s, s.selection.entityId),
+  );
+}
+
+export function useNodeDisplayLabel(targetId: string | null | undefined): string | null {
+  return useScopedContextsSelector(DEPS_ENTITIES, (s) => selectNodeDisplayLabel(s, targetId));
 }

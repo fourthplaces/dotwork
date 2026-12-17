@@ -30,7 +30,6 @@ import type {
 } from '../session/types.ts';
 import {
   useCanvasView,
-  useDotwork,
   useSelectionView,
   useSessionSlice,
   useStageSlice,
@@ -178,9 +177,9 @@ export function App(props: {
   onCancelSwarmWorker?: (runId: string, workerId: string) => void;
 }) {
   const studio = useStudio();
-  const screen = useDotwork((s) => s.workspace.screen);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
-  const isFileDragging = useDotwork((s) => s.workspace.isFileDragging);
+  const screen = useStudioShellView((v) => v.screen);
+  const previewMode = useStudioShellView((v) => v.previewMode);
+  const isFileDragging = useStudioShellView((v) => v.isFileDragging);
   const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
 
   const historyReel = props.historyReel;

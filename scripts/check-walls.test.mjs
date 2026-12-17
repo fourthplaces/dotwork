@@ -497,17 +497,21 @@ test('wall 2d rejects direct StageHost.authoring mutations in designer/hostPort.
   assert.equal(good.status, 0, good.output);
 });
 
-test('wall 2d rejects raw timers in shells/ports/.io.ts and raw React state hooks in dotwork-web shell', () => {
+test('wall 2d rejects raw timers in shells/ports/.io.ts and raw React state hooks in designer shells', () => {
   const bad = check({
     'libs/studio/src/DotworkStudio.tsx': 'export const run = () => setTimeout(() => {}, 1000);\n',
     'libs/studio/src/machines/contexts/session.io.ts': 'export const run = () => window.setInterval(() => {}, 1000);\n',
+    'libs/studio/src/containers/BadUseDotwork.tsx': 'export function C() { return useDotwork((s) => s); }\n',
     'designers/dotwork-web/app/src/main.tsx': 'export function App() { const [x] = useState(0); const [y] = React.useReducer((a) => a, 0); return [x, y]; }\n',
+    'designers/dotwork-desktop/src/Panel.tsx': 'export function Panel() { const [x] = useState(0); return x; }\n',
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /DotworkStudio\.tsx.*raw `setTimeout\(\)`/, bad.output);
   assert.match(bad.output, /session\.io\.ts.*raw `setInterval\(\)`/, bad.output);
+  assert.match(bad.output, /BadUseDotwork\.tsx.*global `useDotwork` hook is retired/, bad.output);
   assert.match(bad.output, /dotwork-web\/app\/src\/main\.tsx.*raw React `useState\(\)`/, bad.output);
   assert.match(bad.output, /dotwork-web\/app\/src\/main\.tsx.*raw React `useReducer\(\)`/, bad.output);
+  assert.match(bad.output, /dotwork-desktop\/src\/Panel\.tsx.*raw React `useState\(\)`/, bad.output);
 });
 
 test('wall 2 rejects .machine importing React .tsx views and wall 2d allows read-only let captures', () => {

@@ -13,12 +13,17 @@ import {
   StageToolSep,
 } from '@dotwork/ui';
 import { toVariantIdentifier } from '../app/componentWorkshop.ts';
-import { useDotwork, useStudio } from '../app/hooks.ts';
 import {
-  selectActiveBranch,
-  selectActiveComponentScope,
-  selectActiveProject,
-} from '../app/selectors.ts';
+  useActiveBranch,
+  useActiveComponentScope,
+  useActiveProject,
+  useCanvasView,
+  useSelectionView,
+  useSessionSlice,
+  useStageSlice,
+  useStudio,
+  useStudioShellView,
+} from '../app/hooks.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
 import { buildStagePlaytestPills, type DerivedPlaytestPill } from '../session/focusAndPatch.ts';
 import { peerNameColor } from '../session/peerSelection.ts';
@@ -85,24 +90,24 @@ export function StageTopBar(props: {
   onOpenTake?: (refName: string) => void;
 }) {
   const studio = useStudio();
-  const project = useDotwork(selectActiveProject);
-  const activeBranch = useDotwork(selectActiveBranch);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
-  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
-  const collaborators = useDotwork((s) => s.session.collaborators);
-  const followingPeerId = useDotwork((s) => s.session.followingPeerId);
-  const followMode = useDotwork((s) => s.session.followMode);
-  const activeBeacon = useDotwork((s) => s.session.activeBeacon);
-  const backStack = useDotwork((s) => s.session.backStack);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const scopeStack = useDotwork((s) => s.selection.scopeStack);
-  const activeCompScope = useDotwork(selectActiveComponentScope);
-  const playtest = useDotwork((s) => s.stage.playtest);
-  const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
-  const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
-  const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
-  const studioTheme = useDotwork((s) => s.workspace.studioTheme);
-  const studioDensity = useDotwork((s) => s.workspace.studioDensity);
+  const project = useActiveProject();
+  const activeBranch = useActiveBranch();
+  const previewMode = useStudioShellView((v) => v.previewMode);
+  const leftPanelOpen = useStudioShellView((v) => v.leftPanelOpen);
+  const collaborators = useSessionSlice((v) => v.collaborators);
+  const followingPeerId = useSessionSlice((v) => v.followingPeerId);
+  const followMode = useSessionSlice((v) => v.followMode);
+  const activeBeacon = useSessionSlice((v) => v.activeBeacon);
+  const backStack = useSessionSlice((v) => v.backStack);
+  const pcInterface = useStageSlice((v) => v.pcInterface);
+  const scopeStack = useSelectionView((v) => v.scopeStack);
+  const activeCompScope = useActiveComponentScope();
+  const playtest = useStageSlice((v) => v.playtest);
+  const lastCueFlash = useStageSlice((v) => v.lastCueFlash);
+  const sessionHistory = useStageSlice((v) => v.sessionHistory);
+  const sessionHistoryCursor = useStageSlice((v) => v.sessionHistoryCursor);
+  const studioTheme = useStudioShellView((v) => v.studioTheme);
+  const studioDensity = useStudioShellView((v) => v.studioDensity);
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
   const [stateMenuOpen, setStateMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1012,8 +1017,8 @@ function ActiveBeaconOverlay(props: {
   rightPanelOpen: boolean;
   rightPanelWidth: number;
 }) {
-  const canvasSize = useDotwork((s) => s.canvas.size);
-  const canvasTransform = useDotwork((s) => s.canvas.transform);
+  const canvasSize = useCanvasView((v) => v.size);
+  const canvasTransform = useCanvasView((v) => v.transform);
   const { activeBeacon, attention, leftPanelOpen, leftPanelWidth, rightPanelOpen, rightPanelWidth } =
     props;
 
@@ -1089,15 +1094,15 @@ export function SessionOverlays(props: {
   ) => Promise<PcRefactorResult | null>;
   attention?: SessionOverlayAttentionActions;
 }) {
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
-  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
-  const leftPanelWidth = useDotwork((s) => s.workspace.leftPanelWidth);
-  const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
-  const rightPanelWidth = useDotwork((s) => s.workspace.rightPanelWidth);
-  const collaborators = useDotwork((s) => s.session.collaborators);
-  const followingPeerId = useDotwork((s) => s.session.followingPeerId);
-  const followMode = useDotwork((s) => s.session.followMode);
-  const activeBeacon = useDotwork((s) => s.session.activeBeacon);
+  const previewMode = useStudioShellView((v) => v.previewMode);
+  const leftPanelOpen = useStudioShellView((v) => v.leftPanelOpen);
+  const leftPanelWidth = useStudioShellView((v) => v.leftPanelWidth);
+  const rightPanelOpen = useStudioShellView((v) => v.rightPanelOpen);
+  const rightPanelWidth = useStudioShellView((v) => v.rightPanelWidth);
+  const collaborators = useSessionSlice((v) => v.collaborators);
+  const followingPeerId = useSessionSlice((v) => v.followingPeerId);
+  const followMode = useSessionSlice((v) => v.followMode);
+  const activeBeacon = useSessionSlice((v) => v.activeBeacon);
   const { attention } = props;
 
   const followedPeer = followingPeerId

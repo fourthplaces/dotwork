@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useReducer, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import type { EngineCapabilities, RenderEnginePlugin } from '@dotwork/stage-protocol';
 import { useMachineView, useOwnedDisposable } from './machine/hooks';
 import { htmlEnginePlugin } from '@dotwork/html-host';
@@ -266,29 +266,33 @@ const StyleVisualPreview: React.FC<{
 
 export const MediaStylePickerModal: React.FC<{
   pending: CreatedFromMediaReply;
+  selectedStyleId: string | null;
   busy: boolean;
   synthesisProgress?: SynthesisProgressState | null;
+  onSelectStyle: (styleId: string) => void;
   onApplyStyle: (styleId: string) => void;
   onBack?: () => void;
   onClose: () => void;
-}> = ({ pending, busy, synthesisProgress, onApplyStyle, onBack, onClose }) => {
+}> = ({
+  pending,
+  selectedStyleId,
+  busy,
+  synthesisProgress,
+  onSelectStyle,
+  onApplyStyle,
+  onBack,
+  onClose,
+}) => {
   const { opened, sources, styleSuggestions } = pending;
   const recommended =
     styleSuggestions.options.find((o) => o.recommended)?.id ??
     styleSuggestions.options[0]?.id ??
     '';
-  const [pickerState, dispatchPicker] = useReducer(
-    (
-      prev: { pickedStyle: string | null },
-      event: { type: 'ui/stylePicked'; styleId: string },
-    ) => (event.type === 'ui/stylePicked' ? { pickedStyle: event.styleId } : prev),
-    { pickedStyle: null },
-  );
 
   const selectedStyle =
-    pickerState.pickedStyle &&
-    styleSuggestions.options.some((o) => o.id === pickerState.pickedStyle)
-      ? pickerState.pickedStyle
+    selectedStyleId &&
+    styleSuggestions.options.some((o) => o.id === selectedStyleId)
+      ? selectedStyleId
       : recommended;
 
   const thumbUrls = sources
@@ -397,7 +401,7 @@ export const MediaStylePickerModal: React.FC<{
                 key={opt.id}
                 type="button"
                 className={`desk-style-visual-card ${isSelected ? 'active' : ''}`}
-                onClick={() => dispatchPicker({ type: 'ui/stylePicked', styleId: opt.id })}
+                onClick={() => onSelectStyle(opt.id)}
               >
                 <div className="desk-style-preview-wrap">
                   <StyleVisualPreview

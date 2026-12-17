@@ -1048,6 +1048,9 @@ for (const f of all) {
     if (!isContainer && !isHooks && /\b(useSelector|useDispatch|useDotwork|useStudio|useSend)\b/.test(f.code)) {
       fail(9, f, 'uses machine React hooks outside containers/');
     }
+    if (/\buseDotwork\b/.test(f.code)) {
+      fail(2, f, 'global `useDotwork` hook is retired in libs/studio (subscribe directly to per-context Tinkertank views)');
+    }
     if (isContainer) {
       for (const m of f.code.matchAll(/\buse(Effect|LayoutEffect|Reducer)\b/g)) {
         fail(9, f, `container uses ${m[0]}`);
@@ -1312,12 +1315,15 @@ for (const dir of ['libs', 'designers']) {
     const checkClosure = isClosureGuarded(f.rel);
     const checkTimers = isTimerBanned(f.rel);
     const checkPostAwait = isPostAwaitHostGuarded(f.rel);
-    const checkWebShell = f.rel === 'designers/dotwork-web/app/src/main.tsx';
+    const checkDesignerReactState =
+      (f.rel.startsWith('designers/dotwork-web/app/src/') ||
+        f.rel.startsWith('designers/dotwork-desktop/src/')) &&
+      f.rel !== 'designers/dotwork-desktop/src/machine/hooks.ts';
     const checkDirectAuthoring =
       f.rel === 'libs/studio/src/domains/designer/hostPort.ts' ||
       f.rel === 'libs/studio/src/session/wsSessionSync.ts' ||
       f.rel === 'libs/studio/src/DotworkStudio.tsx';
-    if (!checkClosure && !checkTimers && !checkPostAwait && !checkWebShell && !checkDirectAuthoring) {
+    if (!checkClosure && !checkTimers && !checkPostAwait && !checkDesignerReactState && !checkDirectAuthoring) {
       continue;
     }
 
@@ -1406,7 +1412,7 @@ for (const dir of ['libs', 'designers']) {
         }
       }
 
-      if (checkWebShell && ts.isCallExpression(node)) {
+      if (checkDesignerReactState && ts.isCallExpression(node)) {
         const fnName = ts.isIdentifier(node.expression)
           ? node.expression.text
           : ts.isPropertyAccessExpression(node.expression)
@@ -1417,7 +1423,7 @@ for (const dir of ['libs', 'designers']) {
           fail(
             2,
             f,
-            `line ${line + 1}: raw React \`${fnName}()\` is forbidden in dotwork-web shell (drive launch state through webLaunch.machine)`,
+            `line ${line + 1}: raw React \`${fnName}()\` is forbidden in designer shells (own shell state in a .machine context)`,
           );
         }
       }

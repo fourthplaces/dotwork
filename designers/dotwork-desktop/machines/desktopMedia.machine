@@ -17,6 +17,7 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
   struct MediaUiView {
     ingestingLabel: string?
     pendingMedia: CreatedFromMediaReply?
+    selectedStyleId: string?
     synthesisProgress: SynthesisProgressState?
     mediaBusy: bool
     pendingDropAction: PendingDropAction?
@@ -28,6 +29,7 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
   in tabFilesDropped(tab: OpenedTab, files: BrowserFile[])
   in tabMediaPickRequested(tab: OpenedTab)
   in nativeFilesDropped(paths: string[], activeTab: OpenedTab?)
+  in pendingStyleSelected(styleId: string)
   in pendingStyleApplyRequested(styleId: string, artDirection: string?)
   in pendingMediaClosed
   in dropActionExecuted(tab: OpenedTab, sessionId: string, action: DropActionSpec, label: string, stages: string[])
@@ -99,7 +101,8 @@ context desktopMedia (layer: domain, reaches: [desktopHost]) {
         on ingestMedia.fail -> idle.ready emit pub errorEmitted(msg)
       }
 
-      confirmingStyle(pending: CreatedFromMediaReply) {
+      confirmingStyle(pending: CreatedFromMediaReply, selectedStyleId: string?) {
+        on pendingStyleSelected set { selectedStyleId: ev.styleId }
         on pendingStyleApplyRequested -> synthesizing emit pub errorCleared
         on pendingMediaClosed -> idle.tabBlanked | idle.ready
       }

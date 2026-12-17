@@ -289,6 +289,8 @@ export const embedSessionPure = defineEmbedSessionPure({
         sessions: data.sessions,
         resolved: data.resolved,
         engineOverride: data.engineOverride,
+        compactViewport: data.compactViewport,
+        pathInput: data.pathInput,
       };
     },
   },

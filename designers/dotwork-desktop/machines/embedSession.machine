@@ -7,11 +7,15 @@ context embedSession (layer: ui, reaches: [embedHost]) {
     sessions: EmbedSessionListItem[]
     resolved: EmbedResolvedSession?
     engineOverride: string?
+    compactViewport: bool
+    pathInput: string
   }
 
   in started(server: string, openPath: string?, sessionId: string?, surface: string)
   in retryRequested
   in engineSelected(targetId: string?)
+  in viewportCompacted(compact: bool)
+  in pathInputChanged(value: string)
   in hostFocusReceived(uri: string)
   in hostFollowReceived(targetPrincipalId: string?)
   in engagementChanged(engaged: bool)
@@ -25,6 +29,8 @@ context embedSession (layer: ui, reaches: [embedHost]) {
       sessions: EmbedSessionListItem[] = []
       resolved: EmbedResolvedSession? = null
       engineOverride: string? = null
+      compactViewport: bool = false
+      pathInput: string = ""
       waitingMessage: string? = null
       error: string? = null
       pendingFocusUri: string? = null
@@ -33,6 +39,8 @@ context embedSession (layer: ui, reaches: [embedHost]) {
     }
 
     on started -> launcher | opening | polling
+    on viewportCompacted set { compactViewport: ev.compact }
+    on pathInputChanged set { pathInput: ev.value }
     on hostFocusReceived set { pendingFocusUri: ev.uri }
     on hostFollowReceived set { pendingFollowPrincipalId: ev.targetPrincipalId, hasPendingFollow: true }
     on flushHostHandoff.ok

@@ -69,7 +69,8 @@ Read [`docs/ENGINE_SPEC.md`](docs/ENGINE_SPEC.md) (or invoke MCP tool `dotwork_e
 3. Never add `dotwork-*` dependencies to `paperclip`, `paperclip-html`, or `paperclip-lsp`.
 4. Never import across designers (`designers/*`) or import a designer from `libs/*`.
 5. Never deep-import into another workspace package's `src/` or `wasm/` internals.
-6. Every PR/wave must exit 0 on `pnpm check:all`.
+6. **Tinkertank (`.machine`) state boundary:** All Studio & Designer application/shell state, transitions, timers, effects, and cross-slice coordination live in `.machine` contexts (zero `useState`/`useReducer` in `designers/*` shells or `libs/studio/src/containers/`). Only live non-serializable ports/60fps telemetry (`StageHost`, `StageTelemetryBus`, DOM/Tauri handles) and leaf widget interaction inside pure `libs/ui` primitives stay outside `.machine`.
+7. Every PR/wave must exit 0 on `pnpm check:all`.
 
 <!-- dotwork:agent:start -->
 ## Paperclip (`.pc`) UI Authoring

@@ -2,7 +2,7 @@ import React from 'react';
 import type { StudioSessionSnapshot } from '@dotwork/studio';
 import { MenuDivider, MenuRow, PopoverSurface } from '@dotwork/ui';
 import { MediaStylePickerModal, ProjectContextDrawer } from '../ProjectMediaPanels';
-import { useDesktop, useDesktopMachine } from '../machine/hooks';
+import { useDesktop, useDesktopMachine, useMachineView } from '../machine/hooks';
 import { buildRegistryForSession } from '../machine/registry';
 import { selectActiveTab } from '../machine/state';
 
@@ -11,6 +11,7 @@ export function DesktopOverlays(): React.ReactElement {
   const contextMenu = useDesktop((s) => s.contextMenu);
   const ingestingMedia = useDesktop((s) => s.ingestingMedia);
   const pendingMedia = useDesktop((s) => s.pendingMedia);
+  const selectedStyleId = useMachineView(media, 'ui', (v) => v.selectedStyleId);
   const mediaBusy = useDesktop((s) => s.mediaBusy);
   const synthesisProgress = useDesktop((s) => s.synthesisProgress);
   const projectDrawerOpen = useDesktop((s) => s.projectDrawerOpen);
@@ -186,8 +187,10 @@ export function DesktopOverlays(): React.ReactElement {
       {pendingMedia ? (
         <MediaStylePickerModal
           pending={pendingMedia}
+          selectedStyleId={selectedStyleId}
           busy={mediaBusy}
           synthesisProgress={synthesisProgress}
+          onSelectStyle={(styleId) => media.in.pendingStyleSelected({ styleId })}
           onApplyStyle={(styleId) =>
             media.in.pendingStyleApplyRequested({ styleId, artDirection: null })
           }

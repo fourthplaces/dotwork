@@ -18,14 +18,18 @@ import {
   type LeftPcSearchSymbol,
   type LeftSidebarSection,
 } from '@dotwork/ui';
-import { useDotwork, useStudio } from '../app/hooks.ts';
-import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import {
-  selectActiveComponentScope,
-  selectActiveProject,
-  selectEntityRows,
-  selectFocusedEntity,
-} from '../app/selectors.ts';
+  useActiveComponentScope,
+  useActiveProject,
+  useEntityRows,
+  useFocusedEntity,
+  useSelectionView,
+  useSessionSlice,
+  useStageSlice,
+  useStudio,
+  useStudioShellView,
+} from '../app/hooks.ts';
+import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import {
   buildFallbackSceneLayers,
   findMountedArtifactEntry,
@@ -78,9 +82,9 @@ type LeftPanelProps = {
  */
 export function LeftPanel(props: LeftPanelProps = {}) {
   const studio = useStudio();
-  const hasProject = useDotwork((s) => Boolean(selectActiveProject(s)));
-  const open = useDotwork((s) => s.workspace.leftPanelOpen);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const hasProject = Boolean(useActiveProject());
+  const open = useStudioShellView((v) => v.leftPanelOpen);
+  const previewMode = useStudioShellView((v) => v.previewMode);
 
   if (!hasProject || previewMode) return null;
 
@@ -110,26 +114,26 @@ export function LeftPanel(props: LeftPanelProps = {}) {
 
 function LeftPanelOpen(props: LeftPanelProps) {
   const studio = useStudio();
-  const project = useDotwork(selectActiveProject);
-  const activeCompScope = useDotwork(selectActiveComponentScope);
+  const project = useActiveProject();
+  const activeCompScope = useActiveComponentScope();
   const open = true;
-  const width = useDotwork((s) => s.workspace.leftPanelWidth);
+  const width = useStudioShellView((v) => v.leftPanelWidth);
   const previewMode = false;
-  const entities = useDotwork(selectEntityRows);
-  const focused = useDotwork(selectFocusedEntity);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
-  const focusedEntityId = useDotwork((s) => s.selection.focusedEntityId);
-  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
-  const canvases = useDotwork((s) => s.stage.canvases);
-  const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
-  const playtest = useDotwork((s) => s.stage.playtest);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const selectedStyleMixin = useDotwork((s) => s.stage.selectedStyleMixin);
-  const storePcPages = useDotwork((s) => s.session.pcPages);
-  const storeActivePcPath = useDotwork((s) => s.session.activePcPath);
-  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
-  const storePreviewRevision = useDotwork((s) => s.session.previewRevision);
+  const entities = useEntityRows();
+  const focused = useFocusedEntity();
+  const selectedEntityId = useSelectionView((v) => v.entityId);
+  const selectedEntityIds = useSelectionView((v) => v.entityIds);
+  const focusedEntityId = useSelectionView((v) => v.focusedEntityId);
+  const activeSceneIndex = useStageSlice((v) => v.sceneIndex);
+  const canvases = useStageSlice((v) => v.canvases);
+  const activeCanvasId = useStageSlice((v) => v.activeCanvasId);
+  const playtest = useStageSlice((v) => v.playtest);
+  const pcInterface = useStageSlice((v) => v.pcInterface);
+  const selectedStyleMixin = useStageSlice((v) => v.selectedStyleMixin);
+  const storePcPages = useSessionSlice((v) => v.pcPages);
+  const storeActivePcPath = useSessionSlice((v) => v.activePcPath);
+  const storePcProjectIndex = useSessionSlice((v) => v.pcProjectIndex);
+  const storePreviewRevision = useSessionSlice((v) => v.previewRevision);
 
   const effectivePcPages = props.pcPages ?? storePcPages;
   const effectiveActivePcPath = props.activePcPagePath ?? storeActivePcPath;
@@ -194,12 +198,12 @@ function LeftPanelOpen(props: LeftPanelProps) {
     ];
   }, [pcInterface?.styleMixins, storePcProjectIndex?.styleLibraries, selectedStyleMixin, studio]);
 
-  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
-  const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
-  const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
-  const stageRects = useDotwork((s) => s.stage.rects);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const scopeStack = useDotwork((s) => s.selection.scopeStack);
+  const activeDocVariants = useStageSlice((v) => v.activeDocVariants);
+  const mountedArtifacts = useStageSlice((v) => v.mountedArtifacts);
+  const runtimeLayers = useStageSlice((v) => v.runtimeLayers);
+  const stageRects = useStageSlice((v) => v.rects);
+  const pcTree = useSessionSlice((v) => v.pcTree);
+  const scopeStack = useSelectionView((v) => v.scopeStack);
 
   const engineScenes = useMemo(
     () =>
@@ -303,8 +307,8 @@ function LeftPanelOpen(props: LeftPanelProps) {
     [pcTree, pcInterface, acceptsChildTargets],
   );
 
-  const revealedLayerId = useDotwork((s) => {
-    const t = s.session.activeBeacon?.stop.target;
+  const revealedLayerId = useSessionSlice((v) => {
+    const t = v.activeBeacon?.stop.target;
     return t?.kind === 'layer' ? t.id : null;
   });
 

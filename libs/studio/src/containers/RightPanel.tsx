@@ -51,8 +51,21 @@ import {
   type PcProjectIndex,
 } from '../session/types.ts';
 import {
+  useActiveBranch,
+  useActiveComponentScope,
+  useActiveProject,
+  useActiveScope,
+  useActiveVariantCombo,
   useCanvasView,
-  useDotwork,
+  useCanUndo,
+  useDesignerTurn,
+  useDesignerView,
+  useEntityRows,
+  useInspectorSections,
+  useMultiSelectedItems,
+  useNotesSlice,
+  useScopedNotes,
+  useSelectedNodeDisplayLabel,
   useSelectionView,
   useSessionSlice,
   useStageSlice,
@@ -64,19 +77,6 @@ import {
   enterComponentWorkshop,
   toVariantIdentifier,
 } from '../app/componentWorkshop.ts';
-import {
-  selectActiveBranch,
-  selectActiveComponentScope,
-  selectActiveProject,
-  selectActiveScope,
-  selectActiveVariantCombo,
-  selectCanUndo,
-  selectEntityRows,
-  selectMultiSelectedItems,
-  selectNodeDisplayLabel,
-  selectInspectorSections,
-  selectScopedNotes,
-} from '../app/selectors.ts';
 
 const COMMA_JOINED_STYLE_PROPS = new Set([
   'font-family',
@@ -195,7 +195,7 @@ function parseRawToPcExpr(raw: string): PcExpr {
  */
 function RightRailMinimap(props: { engineRegistry?: RenderEngineRegistry }) {
   const studio = useStudio();
-  const project = useDotwork(selectActiveProject);
+  const project = useActiveProject();
   const transform = useCanvasView((v) => v.transform);
   const stageSize = useCanvasView((v) => v.size);
   const leftPanelOpen = useStudioShellView((v) => v.leftPanelOpen);
@@ -359,12 +359,12 @@ type RightPanelProps = {
  */
 export function RightPanel(props: RightPanelProps = {}) {
   const studio = useStudio();
-  const hasProjectAndScope = useDotwork(
-    (s) => Boolean(selectActiveProject(s)) && Boolean(selectActiveScope(s)),
-  );
-  const open = useDotwork((s) => s.workspace.rightPanelOpen);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
-  const rawTab = useDotwork((s) => s.workspace.rightPanelTab);
+  const hasProject = Boolean(useActiveProject());
+  const hasScope = Boolean(useActiveScope());
+  const hasProjectAndScope = hasProject && hasScope;
+  const open = useStudioShellView((v) => v.rightPanelOpen);
+  const previewMode = useStudioShellView((v) => v.previewMode);
+  const rawTab = useStudioShellView((v) => v.rightPanelTab);
 
   if (!hasProjectAndScope || previewMode) return null;
 
@@ -405,32 +405,32 @@ const NOOP_INSPECTOR_CHANGE = () => {};
  */
 function RightPanelChat(props: RightPanelProps) {
   const studio = useStudio();
-  const project = useDotwork(selectActiveProject);
-  const activeBranch = useDotwork(selectActiveBranch);
-  const width = useDotwork((s) => s.workspace.rightPanelWidth);
-  const sessionSources = useDotwork((s) => s.stage.sessionSources);
-  const staging = useDotwork((s) => s.session.staging);
-  const liveAgentSteps = useDotwork((s) => s.session.liveAgentSteps);
-  const activeSwarm = useDotwork((s) => s.session.activeSwarm);
-  const scope = useDotwork(selectActiveScope);
-  const notes = useDotwork(selectScopedNotes);
-  const attachments = useDotwork((s) => s.notes.attachments);
-  const turn = useDotwork((s) => s.designer.turn);
-  const responderMode = useDotwork((s) => s.designer.responderMode);
-  const designerReady = useDotwork((s) => s.designer.ready);
-  const availableModels = useDotwork((s) => s.designer.availableModels);
-  const runSettings = useDotwork((s) => s.designer.runSettings);
-  const queuedMessages = useDotwork((s) => s.designer.queuedMessages);
-  const collaborators = useDotwork((s) => s.session.collaborators);
-  const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
-  const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
-  const doodleColor = useDotwork((s) => s.session.doodleColor);
-  const doodlesDimmed = useDotwork((s) => s.session.doodlesDimmed);
-  const activePcPath = useDotwork((s) => s.session.activePcPath);
-  const selectedEntityCount = useDotwork((s) => s.selection.entityIds.length);
+  const project = useActiveProject();
+  const activeBranch = useActiveBranch();
+  const width = useStudioShellView((v) => v.rightPanelWidth);
+  const sessionSources = useStageSlice((v) => v.sessionSources);
+  const staging = useSessionSlice((v) => v.staging);
+  const liveAgentSteps = useSessionSlice((v) => v.liveAgentSteps);
+  const activeSwarm = useSessionSlice((v) => v.activeSwarm);
+  const scope = useActiveScope();
+  const notes = useScopedNotes();
+  const attachments = useNotesSlice((v) => v.attachments);
+  const turn = useDesignerTurn();
+  const responderMode = useDesignerView((v) => v.responderMode);
+  const designerReady = useDesignerView((v) => v.ready);
+  const availableModels = useDesignerView((v) => v.availableModels);
+  const runSettings = useDesignerView((v) => v.runSettings);
+  const queuedMessages = useDesignerView((v) => v.queuedMessages);
+  const collaborators = useSessionSlice((v) => v.collaborators);
+  const readCursorsByThread = useSessionSlice((v) => v.readCursorsByThread);
+  const doodleStrokes = useSessionSlice((v) => v.doodleStrokes);
+  const doodleColor = useSessionSlice((v) => v.doodleColor);
+  const doodlesDimmed = useSessionSlice((v) => v.doodlesDimmed);
+  const activePcPath = useSessionSlice((v) => v.activePcPath);
+  const selectedEntityCount = useSelectionView((v) => v.entityIds.length);
   const isMultiSelect = selectedEntityCount > 1;
-  const canUndoEdit = useDotwork(selectCanUndo);
-  const selectedDisplayLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
+  const canUndoEdit = useCanUndo();
+  const selectedDisplayLabel = useSelectedNodeDisplayLabel();
 
   if (!project || !scope) return null;
 
@@ -820,39 +820,39 @@ function RightPanelChat(props: RightPanelProps) {
  */
 function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'properties' }) {
   const studio = useStudio();
-  const project = useDotwork(selectActiveProject);
-  const width = useDotwork((s) => s.workspace.rightPanelWidth);
+  const project = useActiveProject();
+  const width = useStudioShellView((v) => v.rightPanelWidth);
   const activeTab = props.activeTab;
-  const designPopover = useDotwork((s) => s.workspace.designPopover);
-  const scope = useDotwork(selectActiveScope);
-  const inspectorSections = useDotwork(selectInspectorSections);
-  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
-  const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+  const designPopover = useStudioShellView((v) => v.designPopover);
+  const scope = useActiveScope();
+  const inspectorSections = useInspectorSections();
+  const activeSceneIndex = useStageSlice((v) => v.sceneIndex);
+  const runtimeLayers = useStageSlice((v) => v.runtimeLayers);
+  const selectedEntityId = useSelectionView((v) => v.entityId);
+  const selectedEntityIds = useSelectionView((v) => v.entityIds);
   const isMultiSelect = selectedEntityIds.length > 1;
-  const multiSelectedItems = useDotwork(selectMultiSelectedItems);
-  const playtest = useDotwork((s) => s.stage.playtest);
-  const rollMode = useDotwork((s) => s.stage.rollMode);
-  const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
-  const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
-  const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
-  const computedByVirtId = useDotwork((s) => s.stage.computedByVirtId);
-  const computedSelectionRev = useDotwork((s) => s.stage.computedSelectionRev);
-  const selectedStyleMixin = useDotwork((s) => s.stage.selectedStyleMixin);
-  const pcInspectedStyleMixin = useDotwork((s) => s.stage.pcInspectedStyleMixin);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const pcPages = useDotwork((s) => s.session.pcPages);
-  const stageRects = useDotwork((s) => s.stage.rects);
-  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
-  const previewViewportWidth = useDotwork((s) => s.stage.previewViewportWidth);
-  const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
-  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
-  const entityRows = useDotwork(selectEntityRows);
-  const activeCompScope = useDotwork(selectActiveComponentScope);
-  const variantComboForEdit = useDotwork(selectActiveVariantCombo);
-  const selectedDisplayLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
+  const multiSelectedItems = useMultiSelectedItems();
+  const playtest = useStageSlice((v) => v.playtest);
+  const rollMode = useStageSlice((v) => v.rollMode);
+  const lastCueFlash = useStageSlice((v) => v.lastCueFlash);
+  const morphAlpha = useStageSlice((v) => v.morphAlpha);
+  const pcInspectedNode = useStageSlice((v) => v.pcInspectedNode);
+  const computedByVirtId = useStageSlice((v) => v.computedByVirtId);
+  const computedSelectionRev = useStageSlice((v) => v.computedSelectionRev);
+  const selectedStyleMixin = useStageSlice((v) => v.selectedStyleMixin);
+  const pcInspectedStyleMixin = useStageSlice((v) => v.pcInspectedStyleMixin);
+  const pcInterface = useStageSlice((v) => v.pcInterface);
+  const pcTree = useSessionSlice((v) => v.pcTree);
+  const pcPages = useSessionSlice((v) => v.pcPages);
+  const stageRects = useStageSlice((v) => v.rects);
+  const activeDocVariants = useStageSlice((v) => v.activeDocVariants);
+  const previewViewportWidth = useStageSlice((v) => v.previewViewportWidth);
+  const pcDiagnostics = useStageSlice((v) => v.pcDiagnostics);
+  const storePcProjectIndex = useSessionSlice((v) => v.pcProjectIndex);
+  const entityRows = useEntityRows();
+  const activeCompScope = useActiveComponentScope();
+  const variantComboForEdit = useActiveVariantCombo();
+  const selectedDisplayLabel = useSelectedNodeDisplayLabel();
 
   if (!project || !scope) return null;
 

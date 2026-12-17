@@ -13,7 +13,15 @@ import {
 } from '../session/pcLayerTree.ts';
 import { buildInsertComponentOp } from '../session/pcInspector.ts';
 import type { PcMutationOp, PcProjectIndex } from '../session/types.ts';
-import { useDotwork, useStudio } from '../app/hooks.ts';
+import {
+  useAiStandardsView,
+  useModalsView,
+  useSelectionView,
+  useSessionSlice,
+  useStageSlice,
+  useStudio,
+  useStudioShellView,
+} from '../app/hooks.ts';
 import { searchQuickFindCore, type CoreQuickFindItem } from '../app/designerCore.ts';
 import { buildQuickFindCommands, runQuickFindCommand } from './quickFindCommands.ts';
 
@@ -88,27 +96,27 @@ export type QuickFindHostProps = {
  * `pcProjectIndex`, or selection slices while closed.
  */
 export function QuickFindHost(props: QuickFindHostProps) {
-  const open = useDotwork((s) => s.modals.quickFind);
+  const open = useModalsView((v) => v.quickFind);
   if (!open) return null;
   return <QuickFindOpenHost {...props} />;
 }
 
 function QuickFindOpenHost(props: QuickFindHostProps) {
   const studio = useStudio();
-  const initialQuery = useDotwork((s) => s.modals.quickFindInitialQuery);
-  const studioTheme = useDotwork((s) => s.workspace.studioTheme);
-  const aiStandardsState = useDotwork((s) => s.workspace.aiStandards);
-  const openProjectId = useDotwork((s) => s.workspace.openProjectId);
-  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
-  const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const storePcPages = useDotwork((s) => s.session.pcPages);
-  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
-  const storeActivePcPath = useDotwork((s) => s.session.activePcPath);
-  const storePreviewRevision = useDotwork((s) => s.session.previewRevision);
-  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
+  const initialQuery = useModalsView((v) => v.quickFindInitialQuery);
+  const studioTheme = useStudioShellView((v) => v.studioTheme);
+  const aiStandardsState = useAiStandardsView();
+  const openProjectId = useStudioShellView((v) => v.openProjectId);
+  const leftPanelOpen = useStudioShellView((v) => v.leftPanelOpen);
+  const rightPanelOpen = useStudioShellView((v) => v.rightPanelOpen);
+  const selectedEntityId = useSelectionView((v) => v.entityId);
+  const pcTree = useSessionSlice((v) => v.pcTree);
+  const pcInterface = useStageSlice((v) => v.pcInterface);
+  const storePcPages = useSessionSlice((v) => v.pcPages);
+  const storePcProjectIndex = useSessionSlice((v) => v.pcProjectIndex);
+  const storeActivePcPath = useSessionSlice((v) => v.activePcPath);
+  const storePreviewRevision = useSessionSlice((v) => v.previewRevision);
+  const activeSceneIndex = useStageSlice((v) => v.sceneIndex);
 
   const effectivePcPages = props.pcPages ?? storePcPages;
   const effectivePcIndex = props.pcProjectIndex ?? storePcProjectIndex;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   buildExternalStageUrl,
   buildIsolatedSurfaceUrl,
@@ -351,10 +351,6 @@ export function EmbedStudioView(): React.ReactElement {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const studioRef = useRef<DotworkStudioHandle | null>(null);
   const ctxRef = useRef<EmbedSessionContextHandle | null>(null);
-  const [compactViewport, setCompactViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < COMPACT_CANVAS_BREAKPOINT_PX : false,
-  );
-  const [pathInput, setPathInput] = useState('');
 
   const ownedSession = useOwnedDisposable(
     () => {
@@ -387,13 +383,24 @@ export function EmbedStudioView(): React.ReactElement {
   const sessionCtx = ownedSession.ctx;
 
   const ui = useMachineView(sessionCtx, 'ui');
-  const { resolved, error, waitingMessage, loading, sessions, engineOverride } = ui;
+  const {
+    resolved,
+    error,
+    waitingMessage,
+    loading,
+    sessions,
+    engineOverride,
+    compactViewport,
+    pathInput,
+  } = ui;
 
   // Zero-reload responsive chrome: compact tiles show pure canvas; expanding reveals Studio panels.
   useEffect(() => {
     if (params.chrome !== 'auto' || typeof window === 'undefined') return;
     const update = (width: number) => {
-      setCompactViewport(width > 0 && width < COMPACT_CANVAS_BREAKPOINT_PX);
+      sessionCtx.in.viewportCompacted({
+        compact: width > 0 && width < COMPACT_CANVAS_BREAKPOINT_PX,
+      });
     };
     const el = rootRef.current;
     if (el && typeof ResizeObserver !== 'undefined') {
@@ -586,7 +593,7 @@ export function EmbedStudioView(): React.ReactElement {
             type="text"
             className="desk-embed-input"
             value={pathInput}
-            onChange={(e) => setPathInput(e.target.value)}
+            onChange={(e) => sessionCtx.in.pathInputChanged({ value: e.target.value })}
             placeholder="/absolute/path/to/project.dotproj"
             aria-label="Project path"
           />
