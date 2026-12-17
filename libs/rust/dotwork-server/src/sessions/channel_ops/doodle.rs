@@ -44,8 +44,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(
                 sess.principal.policy,
@@ -93,12 +92,13 @@ impl SessionStore {
                 s.doodle.persist_to_dotproj_dir(sp);
             }
             // Clear any in-progress volatile live_stroke on this session atomically.
-            if let Some(entry) = s.roster.session_by_id(session_id) {
+            let epoch = s.epoch;
+            let roster = s.roster.get_mut();
+            if let Some(entry) = roster.session_by_id(session_id) {
                 let mut next = entry.presence.clone().unwrap_or_default();
                 if next.live_stroke.is_some() {
                     next.live_stroke = None;
-                    let epoch = s.epoch;
-                    let _ = s.roster.update_volatile_presence(session_id, next, epoch, now_ms);
+                    let _ = roster.update_volatile_presence(session_id, next, epoch, now_ms);
                 }
             }
             (s.rev, stored)
@@ -125,8 +125,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(
                 sess.principal.policy,
@@ -170,8 +169,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(
                 sess.principal.policy,

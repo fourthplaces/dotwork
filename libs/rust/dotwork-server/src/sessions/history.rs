@@ -153,18 +153,23 @@ impl SessionStore {
         canvas_path: &str,
         beat_ids: Option<Vec<String>>,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let h = s.workspace.history();
-        let ids = beat_ids.unwrap_or_else(|| h.beats().iter().map(|b| b.id.clone()).collect());
+        // Snapshot the Arc-backed history DAG under the read lock, then drop the lock before
+        // running multi-beat HTML compilation and diffing.
+        let (history_snapshot, ids) = {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let h = s.workspace.history();
+            let ids = beat_ids.unwrap_or_else(|| h.beats().iter().map(|b| b.id.clone()).collect());
+            (h.clone(), ids)
+        };
         let blob_base = match self.http_base() {
             Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blobs"),
             None => format!("/api/dotwork/sessions/{session_id}/history/blobs"),
         };
         let mut cache = HtmlCompileCache::new().with_blob_base_url(blob_base);
-        let tape = build_patch_tape(h, &mut cache, canvas_path, &ids)?;
+        let tape = build_patch_tape(&history_snapshot, &mut cache, canvas_path, &ids)?;
         serde_json::to_value(&tape).map_err(|e| format!("Serialize patch tape: {e}"))
     }
 
@@ -187,16 +192,14 @@ impl SessionStore {
         element_id: &str,
         ref_name: Option<&str>,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let beats = filter_beats_for_element_on_ref(
-            s.workspace.history(),
-            file,
-            element_id,
-            ref_name,
-        )?;
+        let history_snapshot = {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.workspace.history().clone()
+        };
+        let beats = filter_beats_for_element_on_ref(&history_snapshot, file, element_id, ref_name)?;
         serde_json::to_value(&beats).map_err(|e| format!("Serialize element beats: {e}"))
     }
 
@@ -217,38 +220,80 @@ impl SessionStore {
         element_id: &str,
         canvas_path: Option<&str>,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let h = s.workspace.history();
         let canvas = canvas_path.unwrap_or(file);
         let canvas_ws = if canvas.starts_with("pc/") {
             canvas.to_string()
         } else {
             format!("pc/{}", canvas.trim_start_matches('/'))
         };
-        let live_view = h.live_view();
-        let target = live_view
-            .read_text(&canvas_ws)
-            .and_then(|src| paperclip::parse_document(&src, canvas).ok())
-            .map(|doc| doc.effective_target().to_string())
-            .unwrap_or_else(|| "html".to_string());
+        // Detach owned views & metadata under a short read lock, then drop the lock before compiling.
+        let (
+            live_owned,
+            live_tree_sha256,
+            base_beat_id,
+            spliced_owned,
+            target,
+            is_streamed_native,
+            project_root,
+            project_fonts,
+        ) = {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let h = s.workspace.history();
+            let live_view = h.live_view();
+            let target = live_view
+                .read_text(&canvas_ws)
+                .and_then(|src| paperclip::parse_document(&src, canvas).ok())
+                .map(|doc| doc.effective_target().to_string())
+                .unwrap_or_else(|| "html".to_string());
 
-        let is_streamed_native = matches!(target.as_str(), "swiftui" | "compose")
-            || live_view
-                .text_map_under("engines/")
-                .iter()
-                .any(|(path, content)| {
-                    path.ends_with("/runner.json")
-                        && serde_json::from_str::<Value>(content)
-                            .ok()
-                            .and_then(|v| v.get("targetId").and_then(Value::as_str).map(|t| t == target))
-                            .unwrap_or(false)
-                });
+            let is_streamed_native = matches!(target.as_str(), "swiftui" | "compose")
+                || live_view
+                    .text_map_under("engines/")
+                    .iter()
+                    .any(|(path, content)| {
+                        path.ends_with("/runner.json")
+                            && serde_json::from_str::<Value>(content)
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("targetId")
+                                        .and_then(Value::as_str)
+                                        .map(|t| t == target)
+                                })
+                                .unwrap_or(false)
+                    });
+
+            let base_beat_id = h.live_beat_id().to_string();
+            let live_tree_sha256 = h.live_tree_sha256().to_string();
+            if is_streamed_native {
+                (
+                    live_view.to_owned_view(),
+                    live_tree_sha256,
+                    base_beat_id,
+                    None,
+                    target,
+                    true,
+                    s.project_root.clone(),
+                    s.project_fonts.clone(),
+                )
+            } else {
+                let spliced = splice_element_time_machine_view(h, beat_id, file, element_id, true)?;
+                (
+                    live_view.to_owned_view(),
+                    live_tree_sha256,
+                    base_beat_id,
+                    Some(spliced.to_owned_view()),
+                    target,
+                    false,
+                    s.project_root.clone(),
+                    s.project_fonts.clone(),
+                )
+            }
+        };
 
         if is_streamed_native {
-            let base_beat_id = h.live_beat_id().to_string();
             return Ok(json!({
                 "mode": "nativeCrop",
                 "targetId": target,
@@ -269,15 +314,22 @@ impl SessionStore {
             }));
         }
 
-        let spliced = splice_element_time_machine_view(h, beat_id, file, element_id, true)?;
+        let spliced_owned = spliced_owned.expect("spliced view populated for non-native preview");
+        let spliced_view = spliced_owned.as_tree_view();
 
         if target != "html" && target != "any" {
             let resolved_rel = canvas
                 .trim_start_matches('/')
                 .trim_start_matches("pc/")
                 .to_string();
-            let compiled =
-                self.compile_history_tree_view(session_id, s, &spliced, beat_id, &resolved_rel)?;
+            let compiled = self.compile_history_tree_view(
+                session_id,
+                project_root.as_deref(),
+                &project_fonts,
+                &spliced_view,
+                beat_id,
+                &resolved_rel,
+            )?;
             return Ok(json!({
                 "mode": "payloadSplice",
                 "targetId": target,
@@ -291,13 +343,14 @@ impl SessionStore {
             }));
         }
 
+        let live_view = live_owned.as_tree_view();
         let blob_base = match self.http_base() {
             Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blobs"),
             None => format!("/api/dotwork/sessions/{session_id}/history/blobs"),
         };
         let mut cache = HtmlCompileCache::new().with_blob_base_url(blob_base);
-        let head_out = cache.compile_tree(&live_view, h.live_tree_sha256(), canvas)?;
-        let next_out = cache.compile_ephemeral(&spliced, canvas)?;
+        let head_out = cache.compile_tree(&live_view, &live_tree_sha256, canvas)?;
+        let next_out = cache.compile_ephemeral(&spliced_view, canvas)?;
         let patches = paperclip_html::diff_html(&head_out, &next_out);
         Ok(json!({
             "mode": "htmlSplice",
@@ -638,28 +691,44 @@ impl SessionStore {
         beat_id: &str,
         pc_path: Option<&str>,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let h = s.workspace.history();
-        let view = h
-            .project_beat(beat_id)
-            .ok_or_else(|| format!("Unknown beat `{beat_id}`."))?;
-        let requested = pc_path
-            .map(|p| p.trim_start_matches('/').trim_start_matches("pc/"))
-            .filter(|p| !p.is_empty());
-        let resolved_rel = if let Some(rel) = requested {
-            let ws_live = format!("pc/{rel}");
-            let traced = h.trace_path_lineage(h.live_beat_id(), beat_id, &ws_live);
-            traced.strip_prefix("pc/").unwrap_or(&traced).to_string()
-        } else {
-            view.list_pc_rel_paths()
-                .into_iter()
-                .next()
-                .ok_or_else(|| format!("Beat `{beat_id}` has no .pc files."))?
+        let (owned_view, resolved_rel, project_root, project_fonts) = {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let h = s.workspace.history();
+            let view = h
+                .project_beat(beat_id)
+                .ok_or_else(|| format!("Unknown beat `{beat_id}`."))?;
+            let requested = pc_path
+                .map(|p| p.trim_start_matches('/').trim_start_matches("pc/"))
+                .filter(|p| !p.is_empty());
+            let resolved_rel = if let Some(rel) = requested {
+                let ws_live = format!("pc/{rel}");
+                let traced = h.trace_path_lineage(h.live_beat_id(), beat_id, &ws_live);
+                traced.strip_prefix("pc/").unwrap_or(&traced).to_string()
+            } else {
+                view.list_pc_rel_paths()
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| format!("Beat `{beat_id}` has no .pc files."))?
+            };
+            (
+                view.to_owned_view(),
+                resolved_rel,
+                s.project_root.clone(),
+                s.project_fonts.clone(),
+            )
         };
-        self.compile_history_tree_view(session_id, s, &view, beat_id, &resolved_rel)
+        let view = owned_view.as_tree_view();
+        self.compile_history_tree_view(
+            session_id,
+            project_root.as_deref(),
+            &project_fonts,
+            &view,
+            beat_id,
+            &resolved_rel,
+        )
     }
 
     /// Background Truth Path for native Element-Scoped Time Machine:
@@ -674,24 +743,41 @@ impl SessionStore {
         element_id: &str,
         pc_path: Option<&str>,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let h = s.workspace.history();
-        let view = splice_element_time_machine_view(h, beat_id, file, element_id, true)?;
-        let resolved_rel = pc_path
-            .map(|p| p.trim_start_matches('/').trim_start_matches("pc/"))
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| file.trim_start_matches('/').trim_start_matches("pc/"))
-            .to_string();
-        self.compile_history_tree_view(session_id, s, &view, beat_id, &resolved_rel)
+        let (owned_view, resolved_rel, project_root, project_fonts) = {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let h = s.workspace.history();
+            let view = splice_element_time_machine_view(h, beat_id, file, element_id, true)?;
+            let resolved_rel = pc_path
+                .map(|p| p.trim_start_matches('/').trim_start_matches("pc/"))
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| file.trim_start_matches('/').trim_start_matches("pc/"))
+                .to_string();
+            (
+                view.to_owned_view(),
+                resolved_rel,
+                s.project_root.clone(),
+                s.project_fonts.clone(),
+            )
+        };
+        let view = owned_view.as_tree_view();
+        self.compile_history_tree_view(
+            session_id,
+            project_root.as_deref(),
+            &project_fonts,
+            &view,
+            beat_id,
+            &resolved_rel,
+        )
     }
 
     fn compile_history_tree_view(
         &self,
         session_id: &str,
-        s: &super::Session,
+        project_root: Option<&std::path::Path>,
+        project_fonts: &[paperclip::FontConfig],
         view: &crate::history_engine::TreeView<'_>,
         beat_id: &str,
         resolved_rel: &str,
@@ -714,11 +800,12 @@ impl SessionStore {
             asset_blob_entries.push((rel, doc.sha256.clone()));
             asset_blob_entries.push((ws_path, doc.sha256.clone()));
         }
-        let resolver = paperclip::HttpUrlAssetResolver::new(asset_base, s.project_root.clone())
-            .with_blob_hashes(blob_base, asset_blob_entries);
+        let resolver =
+            paperclip::HttpUrlAssetResolver::new(asset_base, project_root.map(std::path::Path::to_path_buf))
+                .with_blob_hashes(blob_base, asset_blob_entries);
         let compile_ctx = paperclip::engine::EngineCompileContext {
             asset_resolver: Some(&resolver),
-            extra_fonts: &s.project_fonts,
+            extra_fonts: project_fonts,
             global_styles: &[],
             schema_registry: None,
         };
@@ -785,7 +872,7 @@ impl SessionStore {
             crate::workspace_reactors::enrich_swiftui_mounted_artifacts(
                 &graph,
                 &mut compiled.mounted_artifacts,
-                s.project_root.as_deref(),
+                project_root,
                 Some(&extra_assets),
             );
         }

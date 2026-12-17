@@ -745,8 +745,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             crate::channel::authorize_command(
                 sess.principal.policy,
@@ -783,8 +782,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             crate::channel::authorize_command(
                 sess.principal.policy,
@@ -865,8 +863,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             crate::channel::authorize_command(
                 sess.principal.policy,
@@ -930,8 +927,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(sid)
+                .roster_session(sid)
                 .ok_or_else(|| format!("Unknown channel session \"{sid}\"."))?;
             crate::channel::authorize_command(
                 sess.principal.policy,

@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn collect_doc_source_ids(doc: &paperclip::Document) -> HashSet<String> {
+pub(in crate::sessions) fn collect_doc_source_ids(doc: &paperclip::Document) -> HashSet<String> {
     fn walk_el(el: &paperclip::ElementNode, out: &mut HashSet<String>) {
         if !el.id.is_empty() {
             out.insert(el.id.clone());
@@ -53,7 +53,7 @@ pub(super) fn collect_doc_source_ids(doc: &paperclip::Document) -> HashSet<Strin
 
 /// Detect and deterministically reassign duplicate element names/IDs within a parsed `.pc` document,
 /// returning an `idRemap` table (`old -> new`) for reassigned duplicates (Blueprint §6 & L7).
-pub(super) fn dedupe_element_names(doc: &mut paperclip::Document) -> BTreeMap<String, String> {
+pub(in crate::sessions) fn dedupe_element_names(doc: &mut paperclip::Document) -> BTreeMap<String, String> {
     fn walk_el(
         el: &mut paperclip::ElementNode,
         seen_names: &mut HashSet<String>,
@@ -478,7 +478,7 @@ impl SessionStore {
             }
 
             if !id_remap.is_empty() {
-                s.roster.apply_id_remap(clean, &id_remap);
+                s.roster.get_mut().apply_id_remap(clean, &id_remap);
                 s.reconciler.remap_paths_for_file(clean, &id_remap);
             }
 
@@ -510,8 +510,8 @@ impl SessionStore {
                 retention: Some(RetentionPolicy::Versioned),
             }];
             disk_tx.next_meta = Some(s.capture_meta());
-            s.workspace.commit(disk_tx)?;
-            s.rev = s.rev.saturating_add(1);
+            let commit = s.workspace.commit(disk_tx)?;
+            s.rev = commit.rev;
             let rev = s.rev;
             let epoch = s.epoch;
             s.record_pc_rev_snapshot(clean, rev, normalized_text.clone());

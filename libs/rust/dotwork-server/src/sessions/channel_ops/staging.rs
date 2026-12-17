@@ -198,8 +198,7 @@ impl SessionStore {
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
         let sess = s
-            .roster
-            .session_by_id(session_id)
+            .roster_session(session_id)
             .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
         let is_owner = sess.principal.policy == ChannelPolicy::Owner;
         let proposals: Vec<VariationProposal> = s
@@ -238,8 +237,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
             (sess.principal.id.clone(), sess.principal.policy)
@@ -455,8 +453,7 @@ impl SessionStore {
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
         let sess = s
-            .roster
-            .session_by_id(session_id)
+            .roster_session(session_id)
             .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
         let proposal = s
             .staging
@@ -589,7 +586,7 @@ impl SessionStore {
         }
 
         // 3. Dry-run stale-base & lease check via a cloned reconciler check (read-only).
-        let actor = actor_from_session(sess);
+        let actor = actor_from_session(&sess);
         let mut reconciler_clone = s.reconciler.clone();
         let stale_conflicts = match reconciler_clone.prepare_batch_for_session(
             &actor,
@@ -643,8 +640,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
             let proposal = s
@@ -738,8 +734,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
             (sess.principal.id.clone(), sess.principal.policy)

@@ -19,8 +19,8 @@ impl SessionStore {
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-            let sess = s
-                .roster
+            let roster = s.roster.read();
+            let sess = roster
                 .session_by_id(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             sess.principal.id.clone()
@@ -30,13 +30,14 @@ impl SessionStore {
             .check_and_record(&principal_id, RateBucketKind::VolatilePresence, now_ms)?;
 
         let (rev, stored, scoped_thread_id) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(workspace_id)
+                .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let current_epoch = s.epoch;
             let stored = s
                 .roster
+                .write()
                 .update_volatile_presence(session_id, frame, current_epoch, now_ms)?;
             let tid = match stored.activity.scope.as_ref() {
                 Some(ActivityScope::Thread { thread_id }) => Some(thread_id.clone()),
@@ -78,13 +79,14 @@ impl SessionStore {
             thread_id.trim()
         };
         let (rev, stored, effective_ttl) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(workspace_id)
+                .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let (epoch, rev) = (s.epoch, s.rev);
             let (stored, effective_ttl) =
                 s.roster
+                    .write()
                     .set_typing(session_id, tid, ttl_ms, epoch, rev, now_ms)?;
             (rev, stored, effective_ttl)
         };
@@ -107,13 +109,14 @@ impl SessionStore {
     ) -> Result<(VolatilePresenceFrame, u64), String> {
         let now_ms = now_epoch_ms();
         let (rev, stored, effective_ttl) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(workspace_id)
+                .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let (epoch, rev) = (s.epoch, s.rev);
             let (stored, effective_ttl) =
                 s.roster
+                    .write()
                     .set_cursor_chat(session_id, text, ttl_ms, epoch, rev, now_ms)?;
             (rev, stored, effective_ttl)
         };
@@ -140,12 +143,12 @@ impl SessionStore {
     ) -> Result<(VolatilePresenceFrame, u64), String> {
         let now_ms = now_epoch_ms();
         let (rev, stored, effective_ttl) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(workspace_id)
+                .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let (epoch, rev) = (s.epoch, s.rev);
-            let (stored, effective_ttl) = s.roster.set_spotlight(
+            let (stored, effective_ttl) = s.roster.write().set_spotlight(
                 session_id, x, y, document, label, ttl_ms, epoch, rev, now_ms,
             )?;
             (rev, stored, effective_ttl)
@@ -178,8 +181,8 @@ impl SessionStore {
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-            let sess = s
-                .roster
+            let roster = s.roster.read();
+            let sess = roster
                 .session_by_id(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             sess.principal.id.clone()
@@ -193,16 +196,16 @@ impl SessionStore {
             false
         };
         let (rev, result) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(workspace_id)
+                .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let (epoch, rev) = (s.epoch, s.rev);
             let thread_asker = thread_id
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .and_then(|tid| s.room.latest_human_asker(tid, now_ms, THREAD_ASKER_FRESHNESS_MS));
-            let res = s.roster.set_pointer(
+            let res = s.roster.write().set_pointer(
                 session_id,
                 stops,
                 intent,
@@ -234,13 +237,14 @@ impl SessionStore {
     ) -> Result<VolatilePresenceFrame, String> {
         let now_ms = now_epoch_ms();
         let (rev, stored) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(workspace_id)
+                .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let (epoch, rev) = (s.epoch, s.rev);
             let stored =
                 s.roster
+                    .write()
                     .set_following(session_id, target_session_id, epoch, rev, now_ms)?;
             (rev, stored)
         };
@@ -262,11 +266,11 @@ impl SessionStore {
     ) -> Result<usize, String> {
         let now_ms = now_ms_override.unwrap_or_else(now_epoch_ms);
         let (rev, changed) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(workspace_id)
+                .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-            let changed = s.roster.prune_expired_volatile_signals(now_ms);
+            let changed = s.roster.write().prune_expired_volatile_signals(now_ms);
             (s.rev, changed)
         };
         let count = changed.len();

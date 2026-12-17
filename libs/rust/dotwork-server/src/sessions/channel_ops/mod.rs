@@ -12,6 +12,9 @@ mod reconcile;
 mod room;
 mod staging;
 
+pub(in crate::sessions) use disk::{collect_doc_source_ids, dedupe_element_names};
+pub(in crate::sessions) use reconcile::sanitize_workspace_write_path;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::*;
@@ -242,7 +245,11 @@ fn compute_durable_replay(
     (missed, false)
 }
 
-fn record_studio_pc_hashes(s: &mut Session, hashes: Vec<(String, String)>, removed: &[String]) {
+pub(in crate::sessions) fn record_studio_pc_hashes(
+    s: &mut Session,
+    hashes: Vec<(String, String)>,
+    removed: &[String],
+) {
     for clean in removed {
         s.recent_studio_pc_hashes.remove(clean);
     }
@@ -277,46 +284,50 @@ impl SessionStore {
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-            let evicted = s.roster.prune_expired(now_ms);
+            let evicted = s.roster.get_mut().prune_expired(now_ms);
             let mut revoked_leases = Vec::new();
             for ev in &evicted {
                 revoked_leases.extend(s.reconciler.release_leases_for_session(&ev.session_id));
             }
-            let joined = s.roster.join_or_resume(principal, hello, now_ms);
+            let joined = s.roster.get_mut().join_or_resume(principal, hello, now_ms);
             let files: Vec<String> = s
                 .workspace
                 .text_map_under("pc/")
                 .keys()
                 .map(|k| format!("pc/{k}"))
                 .collect();
-            let durable_seq = s.durable_log.back().map(|e| e.seq).unwrap_or(0);
-            let subscribed_set: HashSet<FeedTopic> = if hello.topics.is_empty() {
-                [FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence]
-                    .into_iter()
-                    .collect()
-            } else {
-                hello.topics.iter().copied().collect()
-            };
-            let client_epoch = hello
-                .cursors
-                .get("epoch")
-                .and_then(|v| v.parse::<u64>().ok());
-            let client_seq = hello
-                .cursors
-                .get("durable")
-                .and_then(|v| v.parse::<u64>().ok());
-            let (missed_events, resync_required) = if let Some(ce) = client_epoch {
-                if ce != s.epoch {
-                    (Vec::new(), true)
+            let (durable_seq, missed_events, resync_required) = {
+                let durable_log = s.durable_log.lock();
+                let durable_seq = durable_log.back().map(|e| e.seq).unwrap_or(0);
+                let subscribed_set: HashSet<FeedTopic> = if hello.topics.is_empty() {
+                    [FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence]
+                        .into_iter()
+                        .collect()
+                } else {
+                    hello.topics.iter().copied().collect()
+                };
+                let client_epoch = hello
+                    .cursors
+                    .get("epoch")
+                    .and_then(|v| v.parse::<u64>().ok());
+                let client_seq = hello
+                    .cursors
+                    .get("durable")
+                    .and_then(|v| v.parse::<u64>().ok());
+                let (missed_events, resync_required) = if let Some(ce) = client_epoch {
+                    if ce != s.epoch {
+                        (Vec::new(), true)
+                    } else if let Some(last_seq) = client_seq {
+                        compute_durable_replay(&durable_log, last_seq, durable_seq, &subscribed_set)
+                    } else {
+                        (Vec::new(), false)
+                    }
                 } else if let Some(last_seq) = client_seq {
-                    compute_durable_replay(&s.durable_log, last_seq, durable_seq, &subscribed_set)
+                    compute_durable_replay(&durable_log, last_seq, durable_seq, &subscribed_set)
                 } else {
                     (Vec::new(), false)
-                }
-            } else if let Some(last_seq) = client_seq {
-                compute_durable_replay(&s.durable_log, last_seq, durable_seq, &subscribed_set)
-            } else {
-                (Vec::new(), false)
+                };
+                (durable_seq, missed_events, resync_required)
             };
             let welcome = WelcomeResponse {
                 protocol_version: CHANNEL_PROTOCOL_VERSION,
@@ -334,7 +345,7 @@ impl SessionStore {
                     rev: s.rev,
                     files,
                 },
-                roster: s.roster.list(),
+                roster: s.roster.read().list(),
                 features: SurfaceFeatures::dotwork_studio(),
                 doodle_strokes: s.doodle.list(None),
                 durable_seq,
@@ -378,12 +389,13 @@ impl SessionStore {
         let now_ms = now_epoch_ms();
         let grace = grace_ms.unwrap_or(DEFAULT_SUSPEND_GRACE_MS);
         let (rev, suspended, roster) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(workspace_id)
+                .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-            let susp = s.roster.suspend_channel(channel_id, grace, now_ms);
-            (s.rev, susp, s.roster.list())
+            let mut roster = s.roster.write();
+            let susp = roster.suspend_channel(channel_id, grace, now_ms);
+            (s.rev, susp, roster.list())
         };
         if let Some(ref sess) = suspended {
             self.emit(
@@ -407,9 +419,9 @@ impl SessionStore {
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-            let evicted = s.roster.evict_session(session_id);
+            let evicted = s.roster.get_mut().evict_session(session_id);
             let released = s.reconciler.release_leases_for_session(session_id);
-            let roster = s.roster.list();
+            let roster = s.roster.read().list();
             (s.rev, evicted.map(|e| (e, released)), roster)
         };
         if let Some((ref sess, ref leases)) = out {
@@ -443,13 +455,14 @@ impl SessionStore {
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-            let evicted = s.roster.prune_expired(now_ms);
+            let evicted = s.roster.get_mut().prune_expired(now_ms);
             let mut pairs = Vec::with_capacity(evicted.len());
             for sess in evicted {
                 let leases = s.reconciler.release_leases_for_session(&sess.session_id);
                 pairs.push((sess, leases));
             }
-            (s.rev, pairs, s.roster.list())
+            let roster = s.roster.read().list();
+            (s.rev, pairs, roster)
         };
         for (sess, leases) in &evicted_pairs {
             self.emit(
@@ -481,12 +494,13 @@ impl SessionStore {
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-            let revoked = s.roster.revoke_delegated_for(on_behalf_of_principal_id);
+            let revoked = s.roster.get_mut().revoke_delegated_for(on_behalf_of_principal_id);
             let mut leases = Vec::new();
             for r in &revoked {
                 leases.extend(s.reconciler.release_leases_for_session(&r.session_id));
             }
-            (s.rev, revoked, leases, s.roster.list())
+            let roster = s.roster.read().list();
+            (s.rev, revoked, leases, roster)
         };
         for r in &revoked {
             self.emit(
@@ -512,7 +526,8 @@ impl SessionStore {
         let s = guard
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
-        Ok(s.roster.list())
+        let roster = s.roster.read().list();
+        Ok(roster)
     }
 
     pub fn workspace_epoch_rev(&self, workspace_id: &str) -> Result<(u64, u64), String> {
@@ -594,18 +609,24 @@ impl SessionStore {
             .get(&key)
             .cloned()
         {
-            let alive = self
-                .sessions
-                .read()
-                .get(workspace_id)
-                .is_some_and(|s| s.roster.session_by_id(&existing).is_some());
-            if alive {
-                if let Some(s) = self.sessions.write().get_mut(workspace_id) {
-                    s.roster.touch(&existing, now_epoch_ms());
-                    if let Some(ref wid) = clean_window_id {
-                        s.roster.set_session_window(&existing, Some(wid), true);
+            let alive = {
+                let guard = self.sessions.read();
+                if let Some(s) = guard.get(workspace_id) {
+                    let mut roster = s.roster.write();
+                    if roster.session_by_id(&existing).is_some() {
+                        roster.touch(&existing, now_epoch_ms());
+                        if let Some(ref wid) = clean_window_id {
+                            roster.set_session_window(&existing, Some(wid), true);
+                        }
+                        true
+                    } else {
+                        false
                     }
+                } else {
+                    false
                 }
+            };
+            if alive {
                 return Ok(existing);
             }
         }

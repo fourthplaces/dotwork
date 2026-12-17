@@ -92,8 +92,9 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         let leases = s.reconciler.active_leases();
+        let roster = s.roster.read();
         Ok(s.room
-            .project_threads_with_roster(status_filter, &leases, Some(&s.roster), now))
+            .project_threads_with_roster(status_filter, &leases, Some(&*roster), now))
     }
 
     /// List immutable append-only Room messages (all threads or one `thread_id`).
@@ -850,7 +851,7 @@ impl SessionStore {
                             ]),
                             lock_paths,
                         );
-                        s.roster.upsert_participant_presence(
+                        s.roster.get_mut().upsert_participant_presence(
                             ParticipantPresence {
                                 id: pid,
                                 connection_id: None,
@@ -896,8 +897,12 @@ impl SessionStore {
                             );
                         }
                     }
-                    s.roster.upsert_participant_presence(presence, now);
-                    let list = s.unified_presence_list(now);
+                    s.roster.get_mut().upsert_participant_presence(presence, now);
+                    let list: Vec<ParticipantPresence> = s
+                        .unified_presence_list(now)
+                        .into_iter()
+                        .map(|p| p.lean_snapshot())
+                        .collect();
                     let rev = s.rev;
                     let snap = s.snapshot_json();
                     drop(guard);

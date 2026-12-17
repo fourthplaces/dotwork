@@ -25,28 +25,32 @@ impl SessionStore {
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         let mut focus = s.focus.clone();
         let mut live_studio_attached = self.live_bridge.has_live_client(session_id);
-        if s.roster.has_any_live_ui_session() {
-            if let Some(sess) = s.roster.resolve_ui_session_for_caller(window_id) {
-                live_studio_attached = self.live_bridge.has_client(session_id, &sess.session_id);
-                if let Some(tab_focus) = s.roster.participant_focus(&sess.session_id, now) {
-                    focus = tab_focus;
-                }
-                if let Some(pres) = sess.presence.as_ref() {
-                    if let Some(ref doc) = pres.active_document {
-                        let norm = Self::normalize_pc_focus_path(doc).unwrap_or_else(|| doc.clone());
-                        focus.active_pc_path = Some(norm);
+        {
+            let roster = s.roster.read();
+            if roster.has_any_live_ui_session() {
+                if let Some(sess) = roster.resolve_ui_session_for_caller(window_id) {
+                    live_studio_attached = self.live_bridge.has_client(session_id, &sess.session_id);
+                    if let Some(tab_focus) = roster.participant_focus(&sess.session_id, now) {
+                        focus = tab_focus;
                     }
-                    if !pres.selection.is_empty() {
-                        focus.selected_entity_ids = pres.selection.clone();
-                        focus.selected_entity_id = pres.selection.first().cloned();
-                        focus.selected_layer_id = pres.selection.first().cloned();
+                    if let Some(pres) = sess.presence.as_ref() {
+                        if let Some(ref doc) = pres.active_document {
+                            let norm =
+                                Self::normalize_pc_focus_path(doc).unwrap_or_else(|| doc.clone());
+                            focus.active_pc_path = Some(norm);
+                        }
+                        if !pres.selection.is_empty() {
+                            focus.selected_entity_ids = pres.selection.clone();
+                            focus.selected_entity_id = pres.selection.first().cloned();
+                            focus.selected_layer_id = pres.selection.first().cloned();
+                        }
                     }
+                } else {
+                    // Fail closed: live UI windows exist, but none belong to `window_id` (e.g. all
+                    // open tabs are bound to other agents or 2+ manual tabs are ambiguous).
+                    live_studio_attached = false;
+                    focus = StudioFocus::default();
                 }
-            } else {
-                // Fail closed: live UI windows exist, but none belong to `window_id` (e.g. all
-                // open tabs are bound to other agents or 2+ manual tabs are ambiguous).
-                live_studio_attached = false;
-                focus = StudioFocus::default();
             }
         }
         Ok(SessionObservation {
@@ -89,11 +93,13 @@ impl SessionStore {
                 json!({ "frame": frame }),
             );
         }
+        let lean_list: Vec<ParticipantPresence> =
+            legacy_list.into_iter().map(|p| p.lean_snapshot()).collect();
         self.emit_ephemeral(
             session_id,
             "presence_changed",
             rev,
-            json!({ "participants": legacy_list }),
+            json!({ "participants": lean_list }),
         );
     }
 
@@ -107,7 +113,9 @@ impl SessionStore {
         preview_png: Option<Vec<u8>>,
     ) -> Result<Vec<ParticipantPresence>, String> {
         let now = now_epoch_ms();
-        let (rev, upserted, roster_snapshot, list) = {
+        let needs_session_write = preview_png.is_some()
+            || (presence.kind == ParticipantKind::Human && presence.focus.is_some());
+        let (rev, upserted, roster_snapshot, list) = if needs_session_write {
             let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
@@ -120,13 +128,29 @@ impl SessionStore {
             if let Some(png) = preview_png {
                 s.set_preview_png_silent(&png);
             }
-            let upserted = s.roster.upsert_participant_presence(presence, now);
+            let roster = s.roster.get_mut();
+            let upserted = roster.upsert_participant_presence(presence, now);
             let roster_snapshot = if upserted.joined {
-                s.roster.list()
+                roster.list()
             } else {
                 Vec::new()
             };
-            (s.rev, upserted, roster_snapshot, s.unified_presence_list(now))
+            let list = roster.to_participant_presences(now);
+            (s.rev, upserted, roster_snapshot, list)
+        } else {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut roster = s.roster.write();
+            let upserted = roster.upsert_participant_presence(presence, now);
+            let roster_snapshot = if upserted.joined {
+                roster.list()
+            } else {
+                Vec::new()
+            };
+            let list = roster.to_participant_presences(now);
+            (s.rev, upserted, roster_snapshot, list)
         };
         self.emit_unified_presence_upsert(session_id, rev, upserted, roster_snapshot, list.clone());
         Ok(list)
@@ -138,13 +162,21 @@ impl SessionStore {
         let changed = {
             let mut guard = self.sessions.write();
             if let Some(s) = guard.get_mut(session_id) {
-                let removed = s.roster.remove_participant(participant_id);
-                let pruned = !s.roster.prune_expired(now).is_empty();
+                let roster = s.roster.get_mut();
+                let removed = roster.remove_participant(participant_id);
+                let pruned = !roster.prune_expired(now).is_empty();
                 if removed || pruned {
-                    if let Some(human_focus) = s.roster.primary_human_focus(now) {
-                        s.focus = human_focus;
+                    let human_focus = roster.primary_human_focus(now);
+                    let list = roster.list();
+                    let unified: Vec<ParticipantPresence> = roster
+                        .to_participant_presences(now)
+                        .into_iter()
+                        .map(|p| p.lean_snapshot())
+                        .collect();
+                    if let Some(hf) = human_focus {
+                        s.focus = hf;
                     }
-                    Some((s.rev, s.roster.list(), s.unified_presence_list(now)))
+                    Some((s.rev, list, unified))
                 } else {
                     None
                 }
@@ -182,15 +214,21 @@ impl SessionStore {
         let changed = {
             let mut guard = self.sessions.write();
             if let Some(s) = guard.get_mut(session_id) {
-                let removed = s
-                    .roster
-                    .remove_participant_connection(participant_id, connection_id);
-                let pruned = !s.roster.prune_expired(now).is_empty();
+                let roster = s.roster.get_mut();
+                let removed = roster.remove_participant_connection(participant_id, connection_id);
+                let pruned = !roster.prune_expired(now).is_empty();
                 if removed || pruned {
-                    if let Some(human_focus) = s.roster.primary_human_focus(now) {
-                        s.focus = human_focus;
+                    let human_focus = roster.primary_human_focus(now);
+                    let list = roster.list();
+                    let unified: Vec<ParticipantPresence> = roster
+                        .to_participant_presences(now)
+                        .into_iter()
+                        .map(|p| p.lean_snapshot())
+                        .collect();
+                    if let Some(hf) = human_focus {
+                        s.focus = hf;
                     }
-                    Some((s.rev, s.roster.list(), s.unified_presence_list(now)))
+                    Some((s.rev, list, unified))
                 } else {
                     None
                 }
@@ -242,9 +280,10 @@ impl SessionStore {
     ) {
         let now = now_epoch_ms();
         let emitted = {
-            let mut guard = self.sessions.write();
-            guard.get_mut(session_id).map(|s| {
-                let upserted = s.roster.patch_participant_activity(
+            let guard = self.sessions.read();
+            guard.get(session_id).map(|s| {
+                let mut roster = s.roster.write();
+                let upserted = roster.patch_participant_activity(
                     agent_id,
                     connection_id,
                     ParticipantKind::Agent,
@@ -254,11 +293,12 @@ impl SessionStore {
                     now,
                 );
                 let roster_snapshot = if upserted.joined {
-                    s.roster.list()
+                    roster.list()
                 } else {
                     Vec::new()
                 };
-                (s.rev, upserted, roster_snapshot, s.unified_presence_list(now))
+                let list = roster.to_participant_presences(now);
+                (s.rev, upserted, roster_snapshot, list)
             })
         };
         if let Some((rev, upserted, roster_snapshot, list)) = emitted {
@@ -550,6 +590,7 @@ impl SessionStore {
                 let guard = self.sessions.read();
                 guard.get(session_id).and_then(|s| {
                     s.roster
+                        .read()
                         .participant_focus(agent_id, now)
                         .and_then(|f| f.active_pc_path)
                 })
@@ -568,6 +609,7 @@ impl SessionStore {
                 let guard = self.sessions.read();
                 guard.get(session_id).and_then(|s| {
                     s.roster
+                        .read()
                         .participant_focus(agent_id, now)
                         .filter(|f| {
                             f.active_pc_path.is_none()
@@ -655,9 +697,10 @@ impl SessionStore {
             guard
                 .get(session_id)
                 .map(|s| {
-                    let has_ui = s.roster.has_any_live_ui_session();
+                    let roster = s.roster.read();
+                    let has_ui = roster.has_any_live_ui_session();
                     let eligible = if has_ui {
-                        s.roster
+                        roster
                             .resolve_ui_session_for_caller(window_id)
                             .map(|sess| sess.session_id.clone())
                     } else {

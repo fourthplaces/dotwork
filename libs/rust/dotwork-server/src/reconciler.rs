@@ -428,12 +428,18 @@ impl ReconcileEntry {
     }
 }
 
+/// Maximum number of `ReconcileEntry` records kept resident in memory per session.
+/// Older entries are evicted monotonically while advancing `retained_floor_rev` so stale
+/// `base_rev < retained_floor_rev` edits fail closed instead of silently skipping conflict checks.
+pub const MAX_RETAINED_RECONCILE_ENTRIES: usize = 256;
+
 /// Unified multiplayer & AI reconciler held by each live session.
 #[derive(Debug, Clone, Default)]
 pub struct SessionReconciler {
     locks: BTreeMap<String, FieldLock>,
     leases: BTreeMap<String, FieldLease>,
     entries: Vec<ReconcileEntry>,
+    retained_floor_rev: u64,
     next_tx_seq: u64,
     next_lease_seq: u64,
 }
@@ -441,6 +447,12 @@ pub struct SessionReconciler {
 impl SessionReconciler {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Highest revision evicted from `entries`. Any non-LWW edit with `base_rev < retained_floor_rev`
+    /// fails closed so bounded retention never hides concurrent writes.
+    pub fn retained_floor_rev(&self) -> u64 {
+        self.retained_floor_rev
     }
 
     pub fn prune_expired_leases(&mut self, now_ms: u64) -> Vec<DeferredBatch> {
@@ -794,6 +806,22 @@ impl SessionReconciler {
         let merged_over_revs = match base_rev.filter(|&r| r > 0 && r < current_rev) {
             Some(base) => {
                 if policy != ConflictPolicy::LastWriteWins {
+                    if self.retained_floor_rev > 0 && base < self.retained_floor_rev {
+                        for p in &paths {
+                            conflicts.push(FieldConflict {
+                                path: p.display(),
+                                detail: ConflictReason::ConcurrentWrite {
+                                    conflicting_rev: self.retained_floor_rev,
+                                    by_actor: "system:reconciler-floor".to_string(),
+                                    conflicting_path: format!(
+                                        "base_rev {base} precedes retained floor rev {}",
+                                        self.retained_floor_rev
+                                    ),
+                                },
+                            });
+                        }
+                        return ReconcileDecision::Blocked { conflicts };
+                    }
                     for entry in self.entries.iter().filter(|e| e.rev > base) {
                         let same_owner = match (session_id, entry.session_id.as_deref()) {
                             (Some(a), Some(b)) => a == b,
@@ -886,7 +914,31 @@ impl SessionReconciler {
             reverts_tx_id,
         };
         self.entries.push(entry.clone());
+        self.enforce_retention_bound();
         entry
+    }
+
+    fn enforce_retention_bound(&mut self) {
+        if self.entries.len() <= MAX_RETAINED_RECONCILE_ENTRIES {
+            return;
+        }
+        let mut drop_count = self.entries.len() - MAX_RETAINED_RECONCILE_ENTRIES;
+        // Avoid splitting an atomic `tx_group_id` right across the eviction frontier.
+        if let Some(boundary_gid) = self
+            .entries
+            .get(drop_count.saturating_sub(1))
+            .and_then(|e| e.tx_group_id.as_deref())
+            .map(str::to_string)
+        {
+            while drop_count < self.entries.len()
+                && self.entries[drop_count].tx_group_id.as_deref() == Some(boundary_gid.as_str())
+            {
+                drop_count += 1;
+            }
+        }
+        for evicted in self.entries.drain(0..drop_count) {
+            self.retained_floor_rev = self.retained_floor_rev.max(evicted.rev);
+        }
     }
 
     /// Find the most recent non-undone forward transaction group authored by `session_id` (or
@@ -1194,5 +1246,65 @@ mod tests {
         assert_eq!(deferred.len(), 1);
         assert_eq!(deferred[0].actor.id, claude.id);
         assert_eq!(deferred[0].ops, vec![wake_op]);
+    }
+
+    #[test]
+    fn reconciler_retention_floor_bounds_memory_and_fails_closed_for_stale_base_rev() {
+        let mut rec = SessionReconciler::new();
+        let alice = Actor::from_origin("human:alice");
+        let bob = Actor::from_origin("agent:bob");
+        let total = (MAX_RETAINED_RECONCILE_ENTRIES + 24) as u64;
+        for rev in 1..=total {
+            let op = StateOp::Design {
+                design_id: "main".into(),
+                op: DesignFieldOp::SetParam {
+                    key: format!("p{rev}"),
+                    value: json!(rev),
+                },
+            };
+            rec.record_committed(rev, rev * 10, alice.clone(), "step", vec![op], vec![], None);
+        }
+        assert!(
+            rec.entries().len() <= MAX_RETAINED_RECONCILE_ENTRIES,
+            "reconciler entries must remain bounded"
+        );
+        assert!(
+            rec.retained_floor_rev() >= 24,
+            "retained_floor_rev must track highest evicted rev (got {})",
+            rec.retained_floor_rev()
+        );
+        let unrelated_op = StateOp::Design {
+            design_id: "main".into(),
+            op: DesignFieldOp::SetParam {
+                key: "brand_new".into(),
+                value: json!(1),
+            },
+        };
+        // Stale base_rev below retained_floor_rev must fail closed under RejectOnConflict
+        assert!(matches!(
+            rec.prepare_batch(
+                &bob,
+                "stale edit",
+                Some(1),
+                total,
+                std::slice::from_ref(&unrelated_op),
+                ConflictPolicy::RejectOnConflict,
+                999_999,
+            ),
+            ReconcileDecision::Blocked { .. }
+        ));
+        // Fresh base_rev at or above retained_floor_rev merges cleanly on disjoint field
+        assert!(matches!(
+            rec.prepare_batch(
+                &bob,
+                "fresh edit",
+                Some(rec.retained_floor_rev()),
+                total,
+                std::slice::from_ref(&unrelated_op),
+                ConflictPolicy::RejectOnConflict,
+                999_999,
+            ),
+            ReconcileDecision::Apply { .. }
+        ));
     }
 }

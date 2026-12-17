@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::sessions::SessionStore;
 
@@ -36,16 +36,69 @@ fn disk_sig(path: &Path) -> Option<DiskSig> {
     })
 }
 
-fn scan_pc_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, PathBuf)> {
-    if !root.is_dir() {
-        return Vec::new();
+#[derive(Clone, Debug)]
+struct CachedDirScan {
+    dir_mtimes: Vec<(PathBuf, Option<u128>)>,
+    pc_files: Vec<(String, PathBuf)>,
+    companion_files: Vec<(String, PathBuf)>,
+    code_files: Vec<(String, PathBuf)>,
+}
+
+fn dir_mtime_nanos(path: &Path) -> Option<u128> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos())
+}
+
+fn dir_cache_is_fresh(cached: &CachedDirScan) -> bool {
+    if cached.dir_mtimes.is_empty() {
+        return false;
     }
-    let mut out = Vec::new();
+    let now_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    // Guard against coarse filesystem mtime granularity on freshly modified directories:
+    // only skip `read_dir` when every directory's mtime is identical AND settled (> 2s old).
+    const SETTLE_WINDOW_NANOS: u128 = 2_000_000_000;
+    cached.dir_mtimes.iter().all(|(dir, prev_mtime)| {
+        let Some(prev) = *prev_mtime else {
+            return false;
+        };
+        if now_nanos.saturating_sub(prev) < SETTLE_WINDOW_NANOS {
+            return false;
+        }
+        dir_mtime_nanos(dir) == Some(prev)
+    })
+}
+
+/// Single-pass walk collecting `.pc` files (up to `max_depth`) and sibling native companion
+/// controllers (`*.swift`, `*.kt`, up to depth 2) together with directory mtimes for idle skipping.
+fn scan_pc_and_companions(
+    root: &Path,
+    max_depth: usize,
+    budget: usize,
+) -> CachedDirScan {
+    let mut out = CachedDirScan {
+        dir_mtimes: Vec::new(),
+        pc_files: Vec::new(),
+        companion_files: Vec::new(),
+        code_files: Vec::new(),
+    };
+    if !root.is_dir() {
+        return out;
+    }
     let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
     while let Some((dir, prefix, level)) = stack.pop() {
-        if out.len() >= budget {
+        if out.pc_files.len() >= budget {
             break;
         }
+        out.dir_mtimes.push((dir.clone(), dir_mtime_nanos(&dir)));
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -73,10 +126,18 @@ fn scan_pc_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, Pat
                 if level < max_depth {
                     stack.push((path, rel, level + 1));
                 }
-            } else if ft.is_file() && path.extension().and_then(OsStr::to_str) == Some("pc") {
-                out.push((rel, path));
-                if out.len() >= budget {
-                    break;
+            } else if ft.is_file() {
+                let ext = path.extension().and_then(OsStr::to_str);
+                if ext == Some("pc") {
+                    out.pc_files.push((rel, path));
+                    if out.pc_files.len() >= budget {
+                        break;
+                    }
+                } else if level <= 2
+                    && out.companion_files.len() < 200
+                    && is_companion_controller_ext(ext)
+                {
+                    out.companion_files.push((rel, path));
                 }
             }
         }
@@ -95,66 +156,22 @@ fn is_companion_controller_ext(ext: Option<&str>) -> bool {
     matches!(ext, Some("swift" | "kt"))
 }
 
-fn scan_companion_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, PathBuf)> {
+fn scan_code_dir(root: &Path, max_depth: usize, budget: usize) -> CachedDirScan {
+    let mut out = CachedDirScan {
+        dir_mtimes: Vec::new(),
+        pc_files: Vec::new(),
+        companion_files: Vec::new(),
+        code_files: Vec::new(),
+    };
     if !root.is_dir() {
-        return Vec::new();
+        return out;
     }
-    let mut out = Vec::new();
     let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
     while let Some((dir, prefix, level)) = stack.pop() {
-        if out.len() >= budget {
+        if out.code_files.len() >= budget {
             break;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name_os = entry.file_name();
-            let name = name_os.to_string_lossy();
-            if name.starts_with('.')
-                || matches!(
-                    name.as_ref(),
-                    "node_modules" | "target" | "dist" | "dist-embed" | "build"
-                )
-            {
-                continue;
-            }
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            let rel = if prefix.is_empty() {
-                name.into_owned()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            if ft.is_dir() {
-                if level < max_depth {
-                    stack.push((path, rel, level + 1));
-                }
-            } else if ft.is_file()
-                && is_companion_controller_ext(path.extension().and_then(OsStr::to_str))
-            {
-                out.push((rel, path));
-                if out.len() >= budget {
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
-
-fn scan_code_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, PathBuf)> {
-    if !root.is_dir() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
-    while let Some((dir, prefix, level)) = stack.pop() {
-        if out.len() >= budget {
-            break;
-        }
+        out.dir_mtimes.push((dir.clone(), dir_mtime_nanos(&dir)));
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -184,8 +201,8 @@ fn scan_code_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, P
                 }
             } else if ft.is_file() && is_watched_code_ext(path.extension().and_then(OsStr::to_str))
             {
-                out.push((rel, path));
-                if out.len() >= budget {
+                out.code_files.push((rel, path));
+                if out.code_files.len() >= budget {
                     break;
                 }
             }
@@ -199,6 +216,7 @@ fn scan_code_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, P
 #[derive(Default)]
 pub(crate) struct SessionPcWatcher {
     sigs: HashMap<(String, String), DiskSig>,
+    dir_scans: HashMap<(String, PathBuf), CachedDirScan>,
     seeded_sessions: HashSet<String>,
     seeded_code_sessions: HashSet<String>,
 }
@@ -209,11 +227,16 @@ impl SessionPcWatcher {
     }
 
     pub(crate) fn poll(&mut self, sessions: &SessionStore) -> usize {
-        let open_sessions: HashSet<String> = sessions
-            .list_sessions()
-            .into_iter()
-            .map(|s| s.session_id)
-            .collect();
+        let open_sessions = sessions.open_session_ids();
+        if open_sessions.is_empty() {
+            if !self.sigs.is_empty() {
+                self.sigs.clear();
+                self.dir_scans.clear();
+                self.seeded_sessions.clear();
+                self.seeded_code_sessions.clear();
+            }
+            return 0;
+        }
         let targets = sessions.watched_pc_targets();
         let mut keep: HashMap<(String, String), DiskSig> = HashMap::new();
         let mut ingested = 0usize;
@@ -222,16 +245,48 @@ impl SessionPcWatcher {
             let is_initial_seed = !self.seeded_sessions.contains(&target.session_id);
             self.seeded_sessions.insert(target.session_id.clone());
 
-            let files: Vec<(String, PathBuf)> = match target.only_rel_paths {
-                Some(rels) => rels
-                    .into_iter()
-                    .map(|rel| {
-                        let full = target.root_dir.join(&rel);
-                        (rel, full)
-                    })
-                    .collect(),
-                None => scan_pc_dir(&target.root_dir, MAX_DEPTH, MAX_ENTRIES),
-            };
+            let scan_key = (target.session_id.clone(), target.root_dir.clone());
+            let (files, companions): (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) =
+                match target.only_rel_paths {
+                    Some(rels) => {
+                        let pc_files = rels
+                            .into_iter()
+                            .map(|rel| {
+                                let full = target.root_dir.join(&rel);
+                                (rel, full)
+                            })
+                            .collect();
+                        let comp = if self
+                            .dir_scans
+                            .get(&scan_key)
+                            .is_some_and(dir_cache_is_fresh)
+                        {
+                            self.dir_scans[&scan_key].companion_files.clone()
+                        } else {
+                            let scanned = scan_pc_and_companions(&target.root_dir, 2, 200);
+                            let comp = scanned.companion_files.clone();
+                            self.dir_scans.insert(scan_key.clone(), scanned);
+                            comp
+                        };
+                        (pc_files, comp)
+                    }
+                    None => {
+                        if self
+                            .dir_scans
+                            .get(&scan_key)
+                            .is_some_and(dir_cache_is_fresh)
+                        {
+                            let c = &self.dir_scans[&scan_key];
+                            (c.pc_files.clone(), c.companion_files.clone())
+                        } else {
+                            let scanned =
+                                scan_pc_and_companions(&target.root_dir, MAX_DEPTH, MAX_ENTRIES);
+                            let pair = (scanned.pc_files.clone(), scanned.companion_files.clone());
+                            self.dir_scans.insert(scan_key.clone(), scanned);
+                            pair
+                        }
+                    }
+                };
 
             for (rel, full) in files {
                 let Some(sig) = disk_sig(&full) else {
@@ -269,7 +324,7 @@ impl SessionPcWatcher {
 
             // Watch sibling native companion controllers (`*.swift`, `*.kt`) next to watched `.pc`
             // files so live surface runners hot-reload seamlessly when controllers change on disk.
-            for (rel, full) in scan_companion_dir(&target.root_dir, 2, 200) {
+            for (rel, full) in companions {
                 let Some(sig) = disk_sig(&full) else {
                     continue;
                 };
@@ -294,7 +349,22 @@ impl SessionPcWatcher {
             let is_initial_seed = !self.seeded_code_sessions.contains(&seed_key);
             self.seeded_code_sessions.insert(seed_key);
 
-            let files = scan_code_dir(&target.root_dir, MAX_DEPTH, MAX_ENTRIES);
+            let scan_key = (
+                format!("{}:code:{}", target.session_id, target.namespace),
+                target.root_dir.clone(),
+            );
+            let files = if self
+                .dir_scans
+                .get(&scan_key)
+                .is_some_and(dir_cache_is_fresh)
+            {
+                self.dir_scans[&scan_key].code_files.clone()
+            } else {
+                let scanned = scan_code_dir(&target.root_dir, MAX_DEPTH, MAX_ENTRIES);
+                let out = scanned.code_files.clone();
+                self.dir_scans.insert(scan_key, scanned);
+                out
+            };
             for (rel, full) in files {
                 let Some(sig) = disk_sig(&full) else {
                     continue;
@@ -338,6 +408,10 @@ impl SessionPcWatcher {
         }
 
         self.sigs = keep;
+        self.dir_scans.retain(|(k, _), _| {
+            let sid = k.split(':').next().unwrap_or(k.as_str());
+            open_sessions.contains(sid)
+        });
         self.seeded_sessions.retain(|sid| open_sessions.contains(sid));
         self.seeded_code_sessions.retain(|k| {
             k.split_once(':')

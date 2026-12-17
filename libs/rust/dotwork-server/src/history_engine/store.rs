@@ -318,6 +318,172 @@ impl<'a> TreeView<'a> {
         }
         paths.into_iter().collect()
     }
+
+    /// Detach this borrowed view into an owned `'static + Send + Sync` [`OwnedTreeView`]
+    /// cloning only `Arc<[u8]>` blob handles referenced by this tree (zero byte copies).
+    pub fn to_owned_view(&self) -> OwnedTreeView {
+        let hashes = self
+            .tree
+            .docs
+            .iter()
+            .filter(|(p, _)| !self.deleted_in_overlay.contains(*p) && !self.overlay_docs.contains_key(*p))
+            .map(|(_, doc)| doc.sha256.as_str());
+        OwnedTreeView {
+            blobs: self.blobs.subset(hashes),
+            tree: self.tree.clone(),
+            overlay_docs: self.overlay_docs.clone(),
+            overlay_blobs: self.overlay_blobs.clone(),
+            deleted_in_overlay: self.deleted_in_overlay.clone(),
+        }
+    }
+}
+
+/// Owned, `'static + Clone + Send + Sync` counterpart to [`TreeView`].
+///
+/// Captures an immutable [`Arc<TreeSnapshot>`] plus a zero-copy `Arc<[u8]>` subset of the
+/// content-addressed [`BlobStore`], allowing callers to release `SessionStore`'s `RwLock`
+/// immediately before heavy compilation, diffing, or bundling.
+#[derive(Clone)]
+pub struct OwnedTreeView {
+    blobs: BlobStore,
+    tree: Arc<TreeSnapshot>,
+    overlay_docs: BTreeMap<String, DocRef>,
+    overlay_blobs: HashMap<String, Arc<[u8]>>,
+    deleted_in_overlay: BTreeSet<String>,
+}
+
+impl OwnedTreeView {
+    /// Borrow this owned snapshot as a [`TreeView`] without tying lifetimes to `SessionStore`.
+    pub fn as_tree_view(&self) -> TreeView<'_> {
+        TreeView {
+            blobs: &self.blobs,
+            tree: self.tree.clone(),
+            overlay_docs: self.overlay_docs.clone(),
+            overlay_blobs: self.overlay_blobs.clone(),
+            deleted_in_overlay: self.deleted_in_overlay.clone(),
+        }
+    }
+
+    pub fn tree_snapshot(&self) -> &TreeSnapshot {
+        &self.tree
+    }
+
+    pub fn meta(&self) -> &ProjectMetaState {
+        &self.tree.meta
+    }
+
+    pub fn effective_doc_ref(&self, norm_path: &str) -> Option<&DocRef> {
+        if self.deleted_in_overlay.contains(norm_path) {
+            return None;
+        }
+        self.overlay_docs
+            .get(norm_path)
+            .or_else(|| self.tree.docs.get(norm_path))
+    }
+
+    pub fn effective_blob(&self, sha256: &str) -> Option<Arc<[u8]>> {
+        self.overlay_blobs
+            .get(sha256)
+            .cloned()
+            .or_else(|| self.blobs.get(sha256))
+    }
+
+    pub fn list_pc_rel_paths(&self) -> Vec<String> {
+        let mut paths = BTreeSet::new();
+        for p in self.tree.docs.keys().chain(self.overlay_docs.keys()) {
+            if !self.deleted_in_overlay.contains(p) {
+                if let Some(rel) = p.strip_prefix("pc/") {
+                    if rel.ends_with(".pc") {
+                        paths.insert(rel.to_string());
+                    }
+                }
+            }
+        }
+        paths.into_iter().collect()
+    }
+}
+
+impl WorkspaceReader for OwnedTreeView {
+    fn read_bytes(&self, path: &str) -> Option<Arc<[u8]>> {
+        let norm = normalize_doc_path(path).ok()?;
+        let doc = self.effective_doc_ref(&norm)?;
+        self.effective_blob(&doc.sha256)
+    }
+
+    fn read_text(&self, path: &str) -> Option<String> {
+        let bytes = self.read_bytes(path)?;
+        String::from_utf8(bytes.to_vec()).ok()
+    }
+
+    fn doc_ref(&self, path: &str) -> Option<&DocRef> {
+        let norm = normalize_doc_path(path).ok()?;
+        self.effective_doc_ref(&norm)
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        normalize_doc_path(path)
+            .ok()
+            .is_some_and(|norm| self.effective_doc_ref(&norm).is_some())
+    }
+
+    fn list_prefix(&self, prefix: &str) -> Vec<(String, DocRef)> {
+        let clean = prefix.trim_start_matches('/');
+        let mut merged: BTreeMap<String, DocRef> = self
+            .tree
+            .docs
+            .iter()
+            .filter(|(k, _)| k.starts_with(clean) && !self.deleted_in_overlay.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (k, v) in &self.overlay_docs {
+            if k.starts_with(clean) {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        merged.into_iter().collect()
+    }
+
+    fn text_map_under(&self, prefix: &str) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let clean = prefix.trim_start_matches('/');
+        for (path, doc) in self.list_prefix(clean) {
+            if let Some(rel) = path.strip_prefix(clean) {
+                if let Some(bytes) = self.effective_blob(&doc.sha256) {
+                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+                        out.insert(rel.to_string(), text);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn bytes_map_under(&self, prefix: &str) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let clean = prefix.trim_start_matches('/');
+        for (path, doc) in self.list_prefix(clean) {
+            if let Some(rel) = path.strip_prefix(clean) {
+                if let Some(bytes) = self.effective_blob(&doc.sha256) {
+                    out.insert(rel.to_string(), bytes.to_vec());
+                }
+            }
+        }
+        out
+    }
+}
+
+impl FileLoader for OwnedTreeView {
+    fn load_source(&self, canonical_path: &str) -> Result<String, String> {
+        let norm = normalize_path(canonical_path);
+        let ws_path = if norm.starts_with("pc/") {
+            norm.clone()
+        } else {
+            format!("pc/{norm}")
+        };
+        self.read_text(&ws_path)
+            .or_else(|| self.read_text(&norm))
+            .ok_or_else(|| format!("missing `.pc` file `{norm}` in owned tree snapshot"))
+    }
 }
 
 impl<'a> WorkspaceReader for TreeView<'a> {
@@ -926,11 +1092,20 @@ impl GraphHistoryStore {
         TreeView::new(&self.blobs, snap)
     }
 
+    pub fn live_owned_view(&self) -> OwnedTreeView {
+        self.live_view().to_owned_view()
+    }
+
     /// O(1) projection to ANY historical beat via its immutable `tree_sha256` keyframe.
     pub fn project_beat(&self, beat_id: &str) -> Option<TreeView<'_>> {
         let beat = self.get_beat(beat_id)?;
         let tree = self.trees.get(&beat.tree_sha256)?.clone();
         Some(TreeView::new(&self.blobs, tree))
+    }
+
+    /// Detach an owned `'static` projection of `beat_id` so callers can drop session locks.
+    pub fn project_beat_owned(&self, beat_id: &str) -> Option<OwnedTreeView> {
+        self.project_beat(beat_id).map(|v| v.to_owned_view())
     }
 
     pub fn get_tree(&self, tree_sha256: &str) -> Option<Arc<TreeSnapshot>> {

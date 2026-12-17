@@ -77,6 +77,7 @@ mod presence;
 mod room_commands;
 mod shotgun;
 mod sources;
+mod tx_commit;
 mod ui_slices;
 
 pub use shotgun::{
@@ -230,6 +231,70 @@ fn read_git_head_for_path(path: Option<&Path>) -> Option<String> {
     None
 }
 
+/// Interior-mutable `Mutex<T>` wrapper whose `Clone` clones the inner `T`, allowing
+/// `Session` to decouple fine-grained append-only logs from `SessionStore`'s global `RwLock`
+/// while preserving `#[derive(Debug, Clone)]` deep-copy semantics.
+#[derive(Debug)]
+pub struct CloneableMutex<T>(parking_lot::Mutex<T>);
+
+impl<T: Default> Default for CloneableMutex<T> {
+    fn default() -> Self {
+        Self(parking_lot::Mutex::new(T::default()))
+    }
+}
+
+impl<T: Clone> Clone for CloneableMutex<T> {
+    fn clone(&self) -> Self {
+        Self(parking_lot::Mutex::new(self.0.lock().clone()))
+    }
+}
+
+impl<T> CloneableMutex<T> {
+    pub fn new(value: T) -> Self {
+        Self(parking_lot::Mutex::new(value))
+    }
+
+    pub fn lock(&self) -> parking_lot::MutexGuard<'_, T> {
+        self.0.lock()
+    }
+}
+
+/// Interior-mutable `RwLock<T>` wrapper whose `Clone` clones the inner `T`, allowing high-frequency
+/// presence/roster updates (`publish_volatile_presence`, typing, cursor chat, pointers, heartbeats)
+/// to run under `SessionStore::sessions.read()` without ever contending on the global write lock.
+#[derive(Debug)]
+pub struct CloneableRwLock<T>(parking_lot::RwLock<T>);
+
+impl<T: Default> Default for CloneableRwLock<T> {
+    fn default() -> Self {
+        Self(parking_lot::RwLock::new(T::default()))
+    }
+}
+
+impl<T: Clone> Clone for CloneableRwLock<T> {
+    fn clone(&self) -> Self {
+        Self(parking_lot::RwLock::new(self.0.read().clone()))
+    }
+}
+
+impl<T> CloneableRwLock<T> {
+    pub fn new(value: T) -> Self {
+        Self(parking_lot::RwLock::new(value))
+    }
+
+    pub fn read(&self) -> parking_lot::RwLockReadGuard<'_, T> {
+        self.0.read()
+    }
+
+    pub fn write(&self) -> parking_lot::RwLockWriteGuard<'_, T> {
+        self.0.write()
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub id: String,
@@ -273,7 +338,7 @@ pub struct Session {
     pub room: RoomState,
     pub doodle: crate::doodle::DoodleBoard,
     pub focus: StudioFocus,
-    pub roster: SessionRoster,
+    pub roster: CloneableRwLock<SessionRoster>,
     pub staging: StagingSet,
     pub reconciler: SessionReconciler,
     /// Bounded history of recent Studio-authored `.pc` SHA-256 digests per relative `.pc` path,
@@ -289,8 +354,9 @@ pub struct Session {
     /// Last observed `.git/HEAD` content for Litmus L7 branch-switch detection.
     pub last_git_head: Option<String>,
     /// Bounded ring buffer of durable `SessionEvent`s emitted on this workspace for zero-drop
-    /// `Hello` cursor replay across brief disconnects.
-    pub durable_log: std::collections::VecDeque<SessionEvent>,
+    /// `Hello` cursor replay across brief disconnects. Decoupled behind its own `Mutex` so
+    /// `SessionStore::emit` only needs `sessions.read()`.
+    pub durable_log: CloneableMutex<std::collections::VecDeque<SessionEvent>>,
     /// Bounded ring buffer (last 20) of dev-only browser/HMR/console/WebGL runtime errors.
     pub runtime_errors: std::collections::VecDeque<RuntimeErrorEntry>,
     /// Baseline disk SHA-256 digests for non-`.pc` host files staged into a Live Design Bar draft
@@ -342,10 +408,15 @@ impl Session {
             .map(|(_, src)| src.as_str())
     }
 
+    /// Look up one participant session by ID from the decoupled `SessionRoster` lock.
+    pub fn roster_session(&self, session_id: &str) -> Option<crate::channel::ParticipantSession> {
+        self.roster.read().session_by_id(session_id).cloned()
+    }
+
     /// Project all active participants (humans, AI agents, MCP subagents, Swarm workers, tools)
     /// directly from the single unified `SessionRoster`.
     pub fn unified_presence_list(&self, now_ms: u64) -> Vec<ParticipantPresence> {
-        self.roster.to_participant_presences(now_ms)
+        self.roster.read().to_participant_presences(now_ms)
     }
 
     /// Return all `target html` canvas entry paths actively viewed by at least one connected
@@ -774,12 +845,14 @@ impl SessionStore {
     pub fn unread_room_inbox_summary(&self, session_id: &str) -> Option<Value> {
         let guard = self.sessions.read();
         let s = guard.get(session_id)?;
+        let roster = s.roster.read();
         let open_threads = s.room.project_threads_with_roster(
             Some(ThreadStatus::Open),
             &s.reconciler.active_leases(),
-            Some(&s.roster),
+            Some(&*roster),
             now_epoch_ms(),
         );
+        drop(roster);
         let mut unread_count = 0usize;
         let mut latest_msg: Option<RoomMessage> = None;
         for th in &open_threads {
@@ -1233,11 +1306,12 @@ impl SessionStore {
             payload,
         };
         {
-            let mut guard = self.sessions.write();
-            if let Some(s) = guard.get_mut(session_id) {
-                s.durable_log.push_back(ev.clone());
-                while s.durable_log.len() > MAX_DURABLE_REPLAY_EVENTS {
-                    s.durable_log.pop_front();
+            let guard = self.sessions.read();
+            if let Some(s) = guard.get(session_id) {
+                let mut log = s.durable_log.lock();
+                log.push_back(ev.clone());
+                while log.len() > MAX_DURABLE_REPLAY_EVENTS {
+                    log.pop_front();
                 }
             }
         }
@@ -1269,6 +1343,12 @@ impl SessionStore {
             rev,
             payload,
         });
+    }
+
+    /// Fast allocation-light set of open session IDs (used by background watchers to avoid
+    /// computing full `SessionSummaryInfo` room-thread scans on idle ticks).
+    pub fn open_session_ids(&self) -> std::collections::HashSet<String> {
+        self.sessions.read().keys().cloned().collect()
     }
 
     pub fn list_sessions(&self) -> Vec<SessionSummaryInfo> {
@@ -1969,7 +2049,7 @@ impl SessionStore {
             conversations,
             room,
             focus: StudioFocus::default(),
-            roster: SessionRoster::new(),
+            roster: CloneableRwLock::new(SessionRoster::new()),
             doodle,
             staging: StagingSet::default(),
             reconciler: SessionReconciler::new(),
@@ -1977,7 +2057,7 @@ impl SessionStore {
             pc_rev_history: BTreeMap::new(),
             last_flushed_disk_pc: BTreeMap::new(),
             last_git_head: None,
-            durable_log: std::collections::VecDeque::new(),
+            durable_log: CloneableMutex::new(std::collections::VecDeque::new()),
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),
             managed_web_stage: None,
@@ -3044,6 +3124,7 @@ impl Session {
             "focus": self.focus.lean_presence(),
             "awareness": self
                 .roster
+                .read()
                 .to_participant_presences(now_epoch_ms())
                 .into_iter()
                 .map(|p| p.lean_snapshot())

@@ -278,6 +278,25 @@ impl BlobStore {
             .or_insert_with(|| Arc::from(bytes.into_boxed_slice()));
     }
 
+    /// Extract a lightweight owned subset containing only `Arc<[u8]>` handles and spilled flags
+    /// for the requested hashes (zero byte copies; inherits `cas_dir` for spilled CAS readbacks).
+    pub fn subset<'a>(&self, hashes: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut blobs = HashMap::new();
+        let mut spilled = std::collections::HashSet::new();
+        for hash in hashes {
+            if let Some(bytes) = self.blobs.get(hash) {
+                blobs.insert(hash.to_string(), bytes.clone());
+            } else if self.spilled.contains(hash) {
+                spilled.insert(hash.to_string());
+            }
+        }
+        Self {
+            blobs,
+            spilled,
+            cas_dir: self.cas_dir.clone(),
+        }
+    }
+
     pub fn put_with_hash(&mut self, sha256: String, bytes: Vec<u8>) {
         if bytes.len() >= BLOB_DISK_SPILL_THRESHOLD && self.write_spilled(&sha256, &bytes) {
             self.spilled.insert(sha256.clone());
@@ -470,6 +489,12 @@ impl WorkspaceDocumentStore {
     /// Direct mutable access to the canonical underlying [`GraphHistoryStore`].
     pub fn history_mut(&mut self) -> &mut crate::history_engine::GraphHistoryStore {
         &mut self.inner
+    }
+
+    /// Snapshot an owned, `'static + Send + Sync` view of the current live workspace tree so
+    /// callers can drop the session read lock before parsing, lowering, or bundling.
+    pub fn live_owned_view(&self) -> crate::history_engine::OwnedTreeView {
+        self.inner.live_owned_view()
     }
 
     pub fn rev(&self) -> u64 {

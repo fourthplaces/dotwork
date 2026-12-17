@@ -70,8 +70,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
                 .clone();
             if kind.is_server_minted_only() {
@@ -135,7 +134,7 @@ impl SessionStore {
                 now_ms,
             );
             let cleared_typing = if inserted && kind == RoomEntryKind::Message {
-                s.roster.clear_typing_for_thread(session_id, tid, now_ms)
+                s.roster.get_mut().clear_typing_for_thread(session_id, tid, now_ms)
             } else {
                 None
             };
@@ -186,8 +185,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
                 .clone();
             authorize_command(
@@ -289,8 +287,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(
                 sess.principal.policy,
@@ -335,8 +332,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(
                 sess.principal.policy,
@@ -381,8 +377,7 @@ impl SessionStore {
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             sess.principal.id.clone()
         };
@@ -422,8 +417,7 @@ impl SessionStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
                 .clone();
             authorize_command(
@@ -460,8 +454,7 @@ impl SessionStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
                 .clone();
             authorize_command(
@@ -513,8 +506,7 @@ impl SessionStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
                 .clone();
             authorize_command(sess.principal.policy, WorkspaceCommandKind::LeaseAcquireDoc)?;
@@ -548,8 +540,7 @@ impl SessionStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let sess = s
-                .roster
-                .session_by_id(session_id)
+                .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(sess.principal.policy, WorkspaceCommandKind::LeaseSteal)?;
             let stolen = s.reconciler.steal_leases_on_path(path);
@@ -580,8 +571,7 @@ impl SessionStore {
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             if let Some(sid) = session_id {
                 let sess = s
-                    .roster
-                    .session_by_id(sid)
+                    .roster_session(sid)
                     .ok_or_else(|| format!("Unknown channel session \"{sid}\"."))?;
                 authorize_command(sess.principal.policy, WorkspaceCommandKind::ThreadCancel)?;
             }

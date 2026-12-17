@@ -1567,4 +1567,138 @@ public component Page {
             .contains_key("nested.pc");
         assert!(has_cached_html, "compile_pc_engine must seed html_cache via typed_payload");
     }
+
+    #[test]
+    fn wave2_owned_view_decoupled_locks_unified_rev_and_slim_ws_events() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Wave 2".to_string()),
+                engine: Some("html".to_string()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let mut rx = store.subscribe();
+        let pc_v1 = "target html\npublic component Hero {\n  render div root { text \"v1\" }\n}\n";
+        let pc_v2 = "target html\npublic component Hero {\n  render div root { text \"v2\" }\n}\n";
+
+        // 1. Unified tx_commit keeps s.rev == workspace.rev() across channel batch + undo + write_pc_file.
+        store.write_pc_file(&sid, "hero.pc", pc_v1, "designer").unwrap();
+        let hello = crate::channel::HelloRequest {
+            protocol_version: crate::channel::CHANNEL_PROTOCOL_VERSION,
+            workspace_id: sid.clone(),
+            resume_token: None,
+            profile: crate::channel::HelloProfile::default(),
+            topics: vec![
+                crate::channel::FeedTopic::Docs,
+                crate::channel::FeedTopic::Threads,
+                crate::channel::FeedTopic::Presence,
+            ],
+            cursors: std::collections::BTreeMap::new(),
+            stateless: false,
+        };
+        let principal = crate::channel::Principal::local_owner("p:wave2-owner");
+        let welcome = store
+            .join_channel(&sid, principal, &hello)
+            .expect("join channel");
+        let ch_sid = welcome.session_id.clone();
+
+        let batch = store
+            .reconcile_channel_batch(
+                &sid,
+                &ch_sid,
+                "Update hero",
+                None,
+                vec![crate::reconciler::StateOp::PcReplace {
+                    path: "hero.pc".into(),
+                    content: pc_v2.into(),
+                }],
+                Some("grp-1".into()),
+                None,
+            )
+            .expect("channel batch");
+        assert!(matches!(batch, crate::sessions::ChannelBatchOutcome::Committed { .. }));
+        {
+            let guard = store.sessions.read();
+            let s = guard.get(&sid).unwrap();
+            assert_eq!(s.rev, s.workspace.rev(), "s.rev must equal workspace.rev() after channel batch");
+        }
+
+        // 2. OwnedTreeView detaches cleanly with zero lock retention and reads coherent .pc content.
+        let owned = {
+            let guard = store.sessions.read();
+            guard.get(&sid).unwrap().workspace.live_owned_view()
+        };
+        // Session read lock is dropped; OwnedTreeView still loads PcGraph cleanly.
+        let graph = paperclip::PcGraph::load("hero.pc", &owned).expect("load from OwnedTreeView");
+        assert!(graph.documents.contains_key("hero.pc"));
+        assert_eq!(owned.read_text("pc/hero.pc").as_deref(), Some(pc_v2));
+
+        // 3. Decoupled durable_log & roster locks allow emit + publish_volatile_presence while
+        //    another caller holds `sessions.read()` (would deadlock if either took sessions.write()).
+        {
+            let _read_guard = store.sessions.read();
+            let frame = crate::channel::VolatilePresenceFrame {
+                active_document: Some("hero.pc".into()),
+                ..Default::default()
+            };
+            store
+                .publish_volatile_presence(&sid, &ch_sid, frame)
+                .expect("publish_volatile_presence must not require sessions.write()");
+            store.emit(&sid, "wave2_probe", 1, json!({ "ok": true }));
+        }
+
+        // 4. Verify tx_committed emits slim summary (no forwardOps/inverseOps).
+        let mut saw_tx_committed = false;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.event_type == "tx_committed" {
+                saw_tx_committed = true;
+                let tx_obj = ev.payload.get("tx").expect("tx payload");
+                assert!(tx_obj.get("forwardOps").is_none(), "tx_committed must emit summary without forwardOps");
+                assert!(tx_obj.get("inverseOps").is_none(), "tx_committed must emit summary without inverseOps");
+            }
+        }
+        assert!(saw_tx_committed, "expected tx_committed event");
+
+        // 5. Verify presence_changed emits lean_snapshot (strips DOM rects).
+        let mut rects = std::collections::BTreeMap::new();
+        rects.insert(
+            "root".to_string(),
+            json!({ "x": 0.0, "y": 0.0, "width": 100.0, "height": 40.0 }),
+        );
+        let focus = crate::observe::StudioFocus {
+            active_pc_path: Some("hero.pc".into()),
+            rects,
+            ..Default::default()
+        };
+        store
+            .update_presence(
+                &sid,
+                crate::observe::ParticipantPresence {
+                    id: "human:w2".into(),
+                    connection_id: None,
+                    kind: crate::observe::ParticipantKind::Human,
+                    name: "W2".into(),
+                    focus: Some(focus),
+                    activity: None,
+                    updated_at_ms: 1,
+                    ttl_ms: Some(60_000),
+                },
+                None,
+            )
+            .expect("update_presence");
+        let mut saw_presence = false;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.event_type == "presence_changed" {
+                saw_presence = true;
+                let s = serde_json::to_string(&ev.payload).unwrap();
+                assert!(
+                    !s.contains("\"rects\""),
+                    "presence_changed broadcast must emit lean_snapshot without rects: {s}"
+                );
+            }
+        }
+        assert!(saw_presence, "expected presence_changed event");
+    }
 }

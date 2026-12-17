@@ -126,308 +126,43 @@ impl SessionStore {
                     ops: validated_ops,
                     merged_over_revs,
                 } => {
-                    // Stage PC document edits per file so errors remain 100% atomic.
-                    let mut staged_pc: BTreeMap<String, paperclip::Document> = BTreeMap::new();
-                    let mut staged_pc_raw: BTreeMap<String, String> = BTreeMap::new();
-                    let mut staged_pc_removed: Vec<String> = Vec::new();
-                    let mut staged_designs = s.designs.clone();
-                    let mut forward_applied: Vec<StateOp> = Vec::with_capacity(validated_ops.len());
-                    let mut inverse_stack: Vec<StateOp> = Vec::with_capacity(validated_ops.len());
+                    let allowed = self.allowed_roots();
+                    let committed = super::tx_commit::commit_validated_state_ops(
+                        s,
+                        session_id,
+                        &self.blobs,
+                        &self.reactors,
+                        &allowed,
+                        &actor,
+                        label,
+                        validated_ops,
+                        now_ms,
+                        super::tx_commit::StateOpCommitOptions {
+                            allow_workspace_ops: false,
+                            strict_design_ops: false,
+                            require_existing_pc_on_remove: false,
+                            validate_pc_replace_syntax: true,
+                            dedupe_element_names: false,
+                            reattach_room_anchors: false,
+                        },
+                    )?;
 
-                    for op in validated_ops {
-                        match op {
-                            StateOp::Pc { path, op: pc_op } => {
-                                let clean = path
-                                    .trim_start_matches('/')
-                                    .trim_start_matches("pc/")
-                                    .to_string();
-                                if clean.is_empty() || clean.contains("..") {
-                                    return Err(format!("Invalid .pc path \"{path}\"."));
-                                }
-                                let doc = match staged_pc.entry(clean.clone()) {
-                                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-                                    std::collections::btree_map::Entry::Vacant(e) => {
-                                        let full = format!("pc/{clean}");
-                                        let src = staged_pc_raw
-                                            .remove(&clean)
-                                            .or_else(|| s.workspace.read_text(&full))
-                                            .ok_or_else(|| {
-                                                format!("Paperclip file \"{full}\" not found in session.")
-                                            })?;
-                                        let parsed = paperclip::parse_document(&src, &clean)
-                                            .map_err(|err| err.to_string())?;
-                                        e.insert(parsed)
-                                    }
-                                };
-                                let inv_pc = paperclip::apply_mutation_with_inverse(doc, &pc_op)
-                                    .ok_or_else(|| {
-                                        format!(
-                                            "Mutation op did not match any node in \"pc/{clean}\": {pc_op:?}"
-                                        )
-                                    })?;
-                                forward_applied.push(StateOp::Pc {
-                                    path: clean.clone(),
-                                    op: pc_op,
-                                });
-                                inverse_stack.push(StateOp::Pc {
-                                    path: clean,
-                                    op: inv_pc,
-                                });
-                            }
-                            StateOp::PcReplace { path, content } => {
-                                let clean = path
-                                    .trim_start_matches('/')
-                                    .trim_start_matches("pc/")
-                                    .to_string();
-                                if clean.is_empty() || clean.contains("..") {
-                                    return Err(format!("Invalid .pc path \"{path}\"."));
-                                }
-                                let _parsed = paperclip::parse_document(&content, &clean)
-                                    .map_err(|err| err.to_string())?;
-                                let full = format!("pc/{clean}");
-                                let prev = staged_pc
-                                    .remove(&clean)
-                                    .map(|d| paperclip::serialize_document(&d))
-                                    .or_else(|| staged_pc_raw.get(&clean).cloned())
-                                    .or_else(|| s.workspace.read_text(&full));
-                                staged_pc_removed.retain(|p| p != &clean);
-                                staged_pc_raw.insert(clean.clone(), content.clone());
-                                forward_applied.push(StateOp::PcReplace {
-                                    path: clean.clone(),
-                                    content,
-                                });
-                                match prev {
-                                    Some(old_text) => inverse_stack.push(StateOp::PcReplace {
-                                        path: clean,
-                                        content: old_text,
-                                    }),
-                                    None => inverse_stack.push(StateOp::PcRemove { path: clean }),
-                                }
-                            }
-                            StateOp::PcRemove { path } => {
-                                let clean = path
-                                    .trim_start_matches('/')
-                                    .trim_start_matches("pc/")
-                                    .to_string();
-                                if clean.is_empty() || clean.contains("..") {
-                                    return Err(format!("Invalid .pc path \"{path}\"."));
-                                }
-                                let full = format!("pc/{clean}");
-                                let prev = staged_pc
-                                    .remove(&clean)
-                                    .map(|d| paperclip::serialize_document(&d))
-                                    .or_else(|| staged_pc_raw.remove(&clean))
-                                    .or_else(|| s.workspace.read_text(&full));
-                                staged_pc_removed.push(clean.clone());
-                                forward_applied.push(StateOp::PcRemove { path: clean.clone() });
-                                if let Some(old_text) = prev {
-                                    inverse_stack.push(StateOp::PcReplace {
-                                        path: clean,
-                                        content: old_text,
-                                    });
-                                }
-                            }
-                            StateOp::Design {
-                                design_id,
-                                op: d_op,
-                            } => {
-                                let target_id = if design_id.trim().is_empty() {
-                                    s.active_design_id.clone()
-                                } else {
-                                    design_id
-                                };
-                                let idx = staged_designs
-                                    .iter()
-                                    .position(|d| d.id == target_id)
-                                    .or((!staged_designs.is_empty()).then_some(0))
-                                    .ok_or_else(|| {
-                                        format!("Design \"{target_id}\" not found in session.")
-                                    })?;
-                                let d = &mut staged_designs[idx];
-                                let real_id = d.id.clone();
-                                let inv_d = apply_design_op_with_inverse(d, &d_op);
-                                forward_applied.push(StateOp::Design {
-                                    design_id: real_id.clone(),
-                                    op: d_op,
-                                });
-                                if let Some(inv) = inv_d {
-                                    inverse_stack.push(StateOp::Design {
-                                        design_id: real_id,
-                                        op: inv,
-                                    });
-                                }
-                            }
-                            StateOp::WorkspaceText { .. }
-                            | StateOp::WorkspaceBlob { .. }
-                            | StateOp::WorkspaceRemove { .. } => {
-                                return Err(
-                                    "WorkspaceText/Blob/Remove ops are supported via channel reconciler batches."
-                                        .to_string(),
-                                );
-                            }
-                        }
-                    }
-
-                    // All ops validated & staged cleanly -> commit atomically!
-                    s.designs = staged_designs;
-                    let mut tx =
-                        WorkspaceTransaction::new(actor.id.clone(), actor.history_by(), label);
-                    tx.style_id = s.last_style_id.clone();
-                    let mut changed_paths = Vec::new();
-                    let mut committed_pc_hashes: Vec<(String, String)> = Vec::new();
-                    let mut written_pc_files: Vec<(String, String)> = Vec::new();
-                    let mut touched_pc_paths: Vec<String> = Vec::new();
-                    for (clean, doc) in &staged_pc {
-                        let full = format!("pc/{clean}");
-                        let target = doc.effective_target().to_string();
-                        let stem = Path::new(clean)
-                            .file_stem()
-                            .and_then(OsStr::to_str)
-                            .unwrap_or("main")
-                            .to_string();
-                        if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == *clean) {
-                            existing.target = target;
-                        } else {
-                            s.pc_entries.push(PcEntrypoint {
-                                id: stem.clone(),
-                                path: clean.clone(),
-                                target,
-                                label: stem,
-                                active: false,
-                            });
-                        }
-                        let serialized = paperclip::serialize_document(doc);
-                        touched_pc_paths.push(clean.clone());
-                        if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {
-                            committed_pc_hashes.push((
-                                clean.clone(),
-                                crate::dotproj::sha256_hex(serialized.as_bytes()),
-                            ));
-                            written_pc_files.push((clean.clone(), serialized.clone()));
-                        }
-                        tx.ops.push(DocOp::PutText {
-                            path: full.clone(),
-                            content: serialized,
-                            media_type: None,
-                            retention: Some(RetentionPolicy::Versioned),
-                        });
-                        changed_paths.push(full);
-                    }
-                    for (clean, raw) in &staged_pc_raw {
-                        let full = format!("pc/{clean}");
-                        if let Ok(parsed) = paperclip::parse_document(raw, clean) {
-                            let target = parsed.effective_target().to_string();
-                            let stem = Path::new(clean)
-                                .file_stem()
-                                .and_then(OsStr::to_str)
-                                .unwrap_or("main")
-                                .to_string();
-                            if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == *clean) {
-                                existing.target = target;
-                            } else {
-                                s.pc_entries.push(PcEntrypoint {
-                                    id: stem.clone(),
-                                    path: clean.clone(),
-                                    target,
-                                    label: stem,
-                                    active: false,
-                                });
-                            }
-                        }
-                        touched_pc_paths.push(clean.clone());
-                        if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {
-                            committed_pc_hashes.push((
-                                clean.clone(),
-                                crate::dotproj::sha256_hex(raw.as_bytes()),
-                            ));
-                            written_pc_files.push((clean.clone(), raw.clone()));
-                        }
-                        tx.ops.push(DocOp::PutText {
-                            path: full.clone(),
-                            content: raw.clone(),
-                            media_type: None,
-                            retention: Some(RetentionPolicy::Versioned),
-                        });
-                        changed_paths.push(full);
-                    }
-                    for clean in &staged_pc_removed {
-                        let full = format!("pc/{clean}");
-                        s.pc_entries.retain(|e| e.path != *clean);
-                        touched_pc_paths.push(clean.clone());
-                        tx.ops.push(DocOp::Delete { path: full.clone() });
-                        changed_paths.push(full);
-                    }
-                    tx.next_meta = Some(s.capture_meta());
-                    let commit = s.workspace.commit(tx)?;
-                    s.rev = commit.rev;
-                    s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
-
-                    // Update pending Studio hash frontier ONLY AFTER `workspace.commit` succeeded,
-                    // then flush committed `.pc` edits back to disk so changes survive restarts.
-                    if actor.id == "tool:fs-watch" || actor.id == "p:filesystem" {
-                        for clean in touched_pc_paths {
-                            s.recent_studio_pc_hashes.remove(&clean);
-                        }
-                    } else {
-                        for clean in &staged_pc_removed {
-                            s.recent_studio_pc_hashes.remove(clean);
-                        }
-                        for (clean, h) in committed_pc_hashes {
-                            let hist = s
-                                .recent_studio_pc_hashes
-                                .entry(clean)
-                                .or_default();
-                            if hist.back() != Some(&h) {
-                                hist.push_back(h);
-                                while hist.len() > 16 {
-                                    hist.pop_front();
-                                }
-                            }
-                        }
-                        let allowed = self.allowed_roots();
-                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, &allowed);
-                    }
-
-                    let report = if changed_paths.is_empty() {
-                        ReactorReport::default()
-                    } else {
-                        s.run_reactors(
-                            &self.reactors,
-                            &changed_paths,
-                            WorkspaceChangeReason::Commit,
-                        )
-                    };
-
-                    // Re-resolve HTML Room comment anchors after any `.pc` commit so deleted
-                    // components/targets explicitly become `orphaned` instead of silently drifting.
-                    let anchors_changed = if !changed_paths.is_empty() {
-                        s.reconcile_room_anchors()
-                    } else {
-                        false
-                    };
-                    if anchors_changed {
-                        if let Some(ref sp) = s.source_path {
-                            let _ = s.room.persist_to_dotproj_dir(sp);
-                        }
-                    }
-
-                    inverse_stack.reverse();
                     if let Some((target_tx_id, flag)) = mark_undone {
                         s.reconciler.mark_undone(&target_tx_id, flag);
                     }
                     let entry = s.reconciler.record_committed(
-                        s.rev,
+                        committed.rev,
                         now_ms,
                         actor.clone(),
                         label,
-                        forward_applied,
-                        inverse_stack,
+                        committed.forward_applied,
+                        committed.inverse_stack,
                         reverts_tx_id,
                     );
-                    let rev = s.rev;
+                    let rev = committed.rev;
                     let snap = s.snapshot_json();
-                    let pc_touched = !staged_pc.is_empty() || !staged_pc_raw.is_empty() || !staged_pc_removed.is_empty();
-                    let write_out = if !pc_touched {
+                    let report = committed.reactor_report;
+                    let write_out = if !committed.pc_touched {
                         None
                     } else {
                         Some(WritePcOutcome {
@@ -443,7 +178,7 @@ impl SessionStore {
                         })
                     };
                     let mut all_events = report.events;
-                    if anchors_changed {
+                    if committed.anchors_changed {
                         all_events.push(crate::workspace_reactors::ReactorEvent {
                             event_type: "room_anchors_updated".to_string(),
                             payload: json!({ "rev": rev }),
@@ -485,7 +220,7 @@ impl SessionStore {
                     "tx_committed",
                     rev,
                     json!({
-                        "tx": tx,
+                        "tx": tx.summary(),
                         "mergedOverRevs": merged_over_revs,
                     }),
                 );
@@ -739,7 +474,7 @@ pub(super) fn finish_reconciled_command(
                     "origin": origin,
                     "rev": outcome.rev,
                     "params": params,
-                    "tx": tx,
+                    "tx": tx.summary(),
                     "mergedOverRevs": merged_over_revs,
                 }),
             );
