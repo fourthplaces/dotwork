@@ -342,14 +342,7 @@ fn execute_react_export(args: &ExportArgs) -> Result<Value, String> {
                 .map(|d| d.effective_target())
                 .unwrap_or("");
             if !matches!(child_target, "dotwork/brushwork" | "dotwork/skin") {
-                let child_graph = paperclip::PcGraph {
-                    entry: source_file.clone(),
-                    documents: graph.documents.clone(),
-                    resolved_imports: graph.resolved_imports.clone(),
-                    resolved_import_targets: graph.resolved_import_targets.clone(),
-                    file_packages: graph.file_packages.clone(),
-                    file_module_ids: graph.file_module_ids.clone(),
-                };
+                let child_graph = graph.with_entry(&source_file);
                 if let Some(bytes) = dotwork_paperclip::compile_portable_gpu_pc_bundle(
                     &child_graph,
                     child_target,
@@ -971,14 +964,7 @@ fn execute_swiftui_export(args: &ExportArgs) -> Result<Value, String> {
                 .and_then(OsStr::to_str)
                 .unwrap_or("asset"),
         );
-        let child_graph = paperclip::PcGraph {
-            entry: file.clone(),
-            documents: graph.documents.clone(),
-            resolved_imports: graph.resolved_imports.clone(),
-            resolved_import_targets: graph.resolved_import_targets.clone(),
-            file_packages: graph.file_packages.clone(),
-            file_module_ids: graph.file_module_ids.clone(),
-        };
+        let child_graph = graph.with_entry(file);
 
         match child_target {
             "custom/lottie" => {

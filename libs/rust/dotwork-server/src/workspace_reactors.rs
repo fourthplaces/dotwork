@@ -145,14 +145,6 @@ impl WorkspaceReactorRegistry {
     }
 }
 
-fn pc_loader_from_workspace(workspace: &WorkspaceDocumentStore) -> paperclip::MemoryFileLoader {
-    let mut mem = paperclip::MemoryFileLoader::default();
-    for (rel, content) in workspace.text_map_under("pc/") {
-        mem = mem.with_file(rel, content);
-    }
-    mem
-}
-
 fn changed_pc_rel_paths(changed_paths: &[String]) -> Vec<String> {
     changed_paths
         .iter()
@@ -195,7 +187,7 @@ impl WorkspaceReactor for PaperclipSyncReactor {
             }
             rels.sort();
         }
-        let mem = pc_loader_from_workspace(ctx.workspace);
+        let mem = ctx.workspace.live_owned_view();
         let engine_files = ctx.workspace.text_map_under("engines/");
         let mut reg = dotwork_paperclip::dotwork_engine_registry();
         for (path, content) in &engine_files {
@@ -580,14 +572,7 @@ pub fn enrich_swiftui_mounted_artifacts(
             .and_then(OsStr::to_str)
             .unwrap_or(comp_name)
             .to_string();
-        let child_graph = paperclip::PcGraph {
-            entry: child_file.clone(),
-            documents: parent_graph.documents.clone(),
-            resolved_imports: parent_graph.resolved_imports.clone(),
-            resolved_import_targets: parent_graph.resolved_import_targets.clone(),
-            file_packages: parent_graph.file_packages.clone(),
-            file_module_ids: parent_graph.file_module_ids.clone(),
-        };
+        let child_graph = parent_graph.with_entry(child_file);
 
         match artifact.target_id.as_str() {
             TARGET_BRUSHWORK => {
@@ -860,7 +845,7 @@ impl WorkspaceReactor for SwiftUiMountReactor {
             return;
         }
 
-        let mem = pc_loader_from_workspace(ctx.workspace);
+        let mem = ctx.workspace.live_owned_view();
         let workspace_pc_files = ctx.workspace.text_map_under("pc/");
         let engine_files = ctx.workspace.text_map_under("engines/");
 
@@ -954,7 +939,7 @@ impl WorkspaceReactor for HtmlReactor {
             }
             rels.sort();
         }
-        let mem = pc_loader_from_workspace(ctx.workspace);
+        let mem = ctx.workspace.live_owned_view();
         let workspace_pc_files = ctx.workspace.text_map_under("pc/");
         let engine_files = ctx.workspace.text_map_under("engines/");
 
@@ -1156,7 +1141,7 @@ impl WorkspaceReactor for BrushworkReactor {
             return;
         }
         let rels = changed_pc_rel_paths(changed_paths);
-        let mem = pc_loader_from_workspace(ctx.workspace);
+        let mem = ctx.workspace.live_owned_view();
 
         // Candidate Books: directly-changed Brushwork files plus every Brushwork entry whose
         // (transitive) import graph contains a changed `.pc` — so editing a shared component
@@ -1273,7 +1258,7 @@ impl WorkspaceReactor for SkinTokenReactor {
             return;
         }
         let rels = changed_pc_rel_paths(changed_paths);
-        let mem = pc_loader_from_workspace(ctx.workspace);
+        let mem = ctx.workspace.live_owned_view();
         let token_rels: Vec<String> = rels
             .into_iter()
             .filter(|rel| {

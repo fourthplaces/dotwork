@@ -446,7 +446,7 @@ public component Card {
     assert_eq!(err.code, "pc.type_in_use");
 
     // 5. SetPropDefaultSubKey patches `border.width` while keeping `border.color` and round-trips undo
-    let mut card_doc = graph.documents["card.pc"].clone();
+    let mut card_doc = (*graph.documents["card.pc"]).clone();
     let inv = apply_mutation_with_inverse(
         &mut card_doc,
         &MutationOp::SetPropDefaultSubKey {
@@ -464,7 +464,7 @@ public component Card {
     assert!(after_src.contains("width: 2px"), "updated width in: {after_src}");
     assert!(after_src.contains("color: #333333"), "preserved sibling color in: {after_src}");
     apply_mutation_with_inverse(&mut card_doc, &inv).expect("undo subkey patch");
-    assert_eq!(card_doc, orig_card);
+    assert_eq!(card_doc, *orig_card);
 }
 
 #[test]

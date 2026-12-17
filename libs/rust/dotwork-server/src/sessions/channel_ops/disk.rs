@@ -371,7 +371,10 @@ impl SessionStore {
                 let mut docs = BTreeMap::new();
                 for (rel, src) in &pc_files {
                     if let Ok(d) = paperclip::parse_document(src, rel) {
-                        docs.insert(paperclip::semantic::normalize_path(rel), d);
+                        docs.insert(
+                            paperclip::semantic::normalize_path(rel),
+                            std::sync::Arc::new(d),
+                        );
                     }
                 }
                 let graph_before = paperclip::PcGraph {

@@ -326,7 +326,7 @@ impl Workspace {
                 .insert((key.clone(), imp.namespace.clone()), resolved.clone());
             queue.push(resolved);
         }
-        graph.documents.insert(key, entry_doc);
+        graph.documents.insert(key, std::sync::Arc::new(entry_doc));
 
         let mut visited = BTreeSet::new();
         while let Some(next_path) = queue.pop() {
@@ -347,7 +347,7 @@ impl Workspace {
                     .insert((norm.clone(), imp.namespace.clone()), resolved.clone());
                 queue.push(resolved);
             }
-            graph.documents.insert(norm, doc);
+            graph.documents.insert(norm, std::sync::Arc::new(doc));
         }
 
         Some(graph)

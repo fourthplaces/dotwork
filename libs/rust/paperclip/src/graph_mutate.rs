@@ -401,11 +401,13 @@ pub fn apply_graph_inverse(graph: &mut PcGraph, inverse: &GraphInverse) -> Graph
     let mut redo_files = BTreeMap::new();
     let redo_entry = graph.entry.clone();
     for (path, prev_opt) in &inverse.prev_files {
-        let current = graph.documents.get(path).cloned();
+        let current = graph.documents.get(path).map(|d| (**d).clone());
         redo_files.insert(path.clone(), current);
         match prev_opt {
             Some(doc) => {
-                graph.documents.insert(path.clone(), doc.clone());
+                graph
+                    .documents
+                    .insert(path.clone(), std::sync::Arc::new(doc.clone()));
             }
             None => {
                 graph.documents.remove(path);
@@ -413,6 +415,7 @@ pub fn apply_graph_inverse(graph: &mut PcGraph, inverse: &GraphInverse) -> Graph
         }
     }
     graph.entry = inverse.prev_entry.clone();
+    graph.invalidate_derived();
     GraphInverse {
         prev_entry: redo_entry,
         prev_files: redo_files,
@@ -457,7 +460,7 @@ pub fn apply_graph_op(
 
     for path in all_paths {
         match (before.documents.get(&path), staged.documents.get(&path)) {
-            (Some(b), Some(s)) if b != s => {
+            (Some(b), Some(s)) if !std::sync::Arc::ptr_eq(b, s) && b != s => {
                 if before.is_read_only_file(&path) {
                     let pkg = before
                         .file_packages
@@ -470,7 +473,7 @@ pub fn apply_graph_op(
                     ));
                 }
                 changed_files.push(path.clone());
-                prev_files.insert(path, Some(b.clone()));
+                prev_files.insert(path, Some((**b).clone()));
             }
             (None, Some(_)) => {
                 added_files.push(path.clone());
@@ -489,7 +492,7 @@ pub fn apply_graph_op(
                     ));
                 }
                 removed_files.push(path.clone());
-                prev_files.insert(path, Some(b.clone()));
+                prev_files.insert(path, Some((**b).clone()));
             }
             _ => {}
         }
@@ -723,7 +726,9 @@ fn apply_graph_op_inner(
             if staged.documents.contains_key(&to) {
                 return Err(err("pc.file_exists", format!("Target file `{to}` already exists")));
             }
-            let mut moved_doc = staged.documents.remove(&from).expect("checked");
+            let mut moved_doc = std::sync::Arc::unwrap_or_clone(
+                staged.documents.remove(&from).expect("checked"),
+            );
             // Recompute outgoing relative imports inside the moved file itself; preserve bare
             // package specifiers (e.g. `@mothership/kit/buttons`) intact!
             for imp in &mut moved_doc.imports {
@@ -752,28 +757,36 @@ fn apply_graph_op_inner(
             // Recompute incoming relative imports in all other files
             let other_paths: Vec<String> = staged.documents.keys().cloned().collect();
             for other in other_paths {
-                let doc = staged.documents.get_mut(&other).expect("exists");
-                for imp in &mut doc.imports {
-                    if is_bare_specifier(&imp.path) {
-                        continue;
-                    }
-                    let resolved = before.resolve_import_path(&other, imp);
-                    if resolved == from {
-                        imp.path = compute_relative_import(&other, &to);
-                        staged
-                            .resolved_imports
-                            .insert((other.clone(), imp.namespace.clone()), to.clone());
-                        impact.sites.push(ImpactSite {
-                            file: other.clone(),
-                            component: None,
-                            node_id: imp.id.clone(),
-                            kind: "import".to_string(),
-                            detail: format!("Updated import `{}` -> `{}`", imp.namespace, imp.path),
-                        });
+                let mut updated_ns = Vec::new();
+                {
+                    let doc = staged.doc_mut(&other).expect("exists");
+                    for imp in &mut doc.imports {
+                        if is_bare_specifier(&imp.path) {
+                            continue;
+                        }
+                        let resolved = before.resolve_import_path(&other, imp);
+                        if resolved == from {
+                            imp.path = compute_relative_import(&other, &to);
+                            updated_ns.push(imp.namespace.clone());
+                            impact.sites.push(ImpactSite {
+                                file: other.clone(),
+                                component: None,
+                                node_id: imp.id.clone(),
+                                kind: "import".to_string(),
+                                detail: format!("Updated import `{}` -> `{}`", imp.namespace, imp.path),
+                            });
+                        }
                     }
                 }
+                for ns in updated_ns {
+                    staged
+                        .resolved_imports
+                        .insert((other.clone(), ns), to.clone());
+                }
             }
-            staged.documents.insert(to.clone(), moved_doc);
+            staged
+                .documents
+                .insert(to.clone(), std::sync::Arc::new(moved_doc));
             if staged.entry == from {
                 staged.entry = to.clone();
             }
@@ -846,7 +859,7 @@ fn apply_graph_op_inner(
                         if other == target {
                             continue;
                         }
-                        if let Some(doc) = staged.documents.get_mut(&other) {
+                        if let Some(doc) = staged.doc_mut(&other) {
                             doc.imports.retain(|imp| before.resolve_import_path(&other, imp) != target);
                         }
                     }
@@ -870,7 +883,7 @@ fn apply_graph_op_inner(
                         if other == target {
                             continue;
                         }
-                        if let Some(doc) = staged.documents.get_mut(&other) {
+                        if let Some(doc) = staged.doc_mut(&other) {
                             doc.imports.retain(|imp| before.resolve_import_path(&other, imp) != target);
                         }
                     }
@@ -898,8 +911,7 @@ fn apply_graph_op_inner(
                 return Err(err("pc.invalid_ident", format!("Invalid import alias `{new_alias}`")));
             }
             let doc = staged
-                .documents
-                .get_mut(&f)
+                .doc_mut(&f)
                 .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
             if old_alias == new_alias {
                 return Ok(());
@@ -930,8 +942,7 @@ fn apply_graph_op_inner(
         GraphMutationOp::PruneUnusedImports { file } => {
             let f = normalize_path(file);
             let doc = staged
-                .documents
-                .get_mut(&f)
+                .doc_mut(&f)
                 .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
             let used = collect_used_import_aliases(doc);
             doc.imports.retain(|imp| {
@@ -987,7 +998,7 @@ fn apply_graph_op_inner(
             };
 
             // 1. Update declaration in defining file
-            if let Some(doc) = staged.documents.get_mut(&f) {
+            if let Some(doc) = staged.doc_mut(&f) {
                 if let Some(comp) = doc.components.iter_mut().find(|c| c.name == *old_name) {
                     comp.name = new_name.clone();
                 }
@@ -995,7 +1006,7 @@ fn apply_graph_op_inner(
             // 2. Rewrite every instance across the entire graph resolving to `(f, old_name)`
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_component_instances_in_doc(
                     before,
                     &cur_file,
@@ -1080,7 +1091,7 @@ fn apply_graph_op_inner(
                     new_name: None,
                 });
             }
-            if let Some(doc) = staged.documents.get_mut(&f) {
+            if let Some(doc) = staged.doc_mut(&f) {
                 if let Some(c) = doc.components.iter_mut().find(|c| c.name == *name) {
                     c.is_public = *is_public;
                 }
@@ -1104,8 +1115,7 @@ fn apply_graph_op_inner(
             }
             let is_public = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let comp = doc
                     .components
@@ -1167,7 +1177,7 @@ fn apply_graph_op_inner(
 
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 visit_instances_of_mut(before, &cur_file, doc, &f, component, &mut |el, owner_comp| {
                     for (k, _) in &mut el.args {
                         if k == &old_qual || (namespace.is_none() && k == old_name) {
@@ -1231,8 +1241,7 @@ fn apply_graph_op_inner(
             }
             let (default_val, is_public) = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let comp = doc
                     .components
@@ -1272,7 +1281,7 @@ fn apply_graph_op_inner(
             if matches!(policy, DeletePolicy::DetachAndInline | DeletePolicy::CascadeDelete) {
                 let all_files: Vec<String> = staged.documents.keys().cloned().collect();
                 for cur_file in all_files {
-                    let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                    let doc = staged.doc_mut(&cur_file).expect("exists");
                     visit_instances_of_mut(before, &cur_file, doc, &f, component, &mut |el, _| {
                         el.args.retain(|(k, _)| k != &qual && !(namespace.is_none() && k == name));
                     });
@@ -1304,8 +1313,7 @@ fn apply_graph_op_inner(
             }
             let prop_names: Vec<String> = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let comp = doc
                     .components
@@ -1333,7 +1341,7 @@ fn apply_graph_op_inner(
             let new_prefix = format!("{new_name}.");
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 visit_instances_of_mut(before, &cur_file, doc, &f, component, &mut |el, owner| {
                     for (k, _) in &mut el.args {
                         if let Some(rest) = k.strip_prefix(&old_prefix) {
@@ -1369,8 +1377,7 @@ fn apply_graph_op_inner(
             }
             let is_public = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let comp = doc
                     .components
@@ -1391,7 +1398,7 @@ fn apply_graph_op_inner(
 
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 visit_instances_of_mut(before, &cur_file, doc, &f, component, &mut |el, owner| {
                     let mut touched = false;
                     // Rename explicit `insert <old_name>` blocks
@@ -1487,8 +1494,7 @@ fn apply_graph_op_inner(
             }
             let is_public = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let comp = doc
                     .components
@@ -1506,7 +1512,7 @@ fn apply_graph_op_inner(
             if *policy == DeletePolicy::CascadeDelete {
                 let all_files: Vec<String> = staged.documents.keys().cloned().collect();
                 for cur_file in all_files {
-                    let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                    let doc = staged.doc_mut(&cur_file).expect("exists");
                     visit_instances_of_mut(before, &cur_file, doc, &f, component, &mut |el, _| {
                         el.children.retain(|c| {
                             let is_matching_insert =
@@ -1544,8 +1550,7 @@ fn apply_graph_op_inner(
             }
             let is_public = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let comp = doc
                     .components
@@ -1568,7 +1573,7 @@ fn apply_graph_op_inner(
             // segments resolving to `(f, component, old_name)` are rewritten!
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_override_paths_in_doc(
                     before,
                     &cur_file,
@@ -1606,8 +1611,7 @@ fn apply_graph_op_inner(
             }
             let (is_group, group_name_opt, is_public) = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let comp = doc
                     .components
@@ -1654,7 +1658,7 @@ fn apply_graph_op_inner(
 
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 visit_instances_of_mut(before, &cur_file, doc, &f, component, &mut |el, owner| {
                     let mut touched = false;
                     for (k, v) in &mut el.args {
@@ -1740,8 +1744,7 @@ fn apply_graph_op_inner(
             }
             let is_public = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let comp = doc
                     .components
@@ -1793,7 +1796,7 @@ fn apply_graph_op_inner(
             if matches!(policy, DeletePolicy::DetachAndInline | DeletePolicy::CascadeDelete) {
                 let all_files: Vec<String> = staged.documents.keys().cloned().collect();
                 for cur_file in all_files {
-                    let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                    let doc = staged.doc_mut(&cur_file).expect("exists");
                     visit_instances_of_mut(before, &cur_file, doc, &f, component, &mut |el, _| {
                         el.args.retain(|(k, v)| {
                             k != name && !matches!(v, Expr::Str(s) | Expr::Keyword(s) if s == name)
@@ -1827,8 +1830,7 @@ fn apply_graph_op_inner(
             }
             {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let variants = get_ns_doc_variants_mut(doc, namespace_path)
                     .ok_or_else(|| err("pc.namespace_not_found", "Namespace path not found"))?;
@@ -1843,7 +1845,7 @@ fn apply_graph_op_inner(
             }
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_doc_variant_refs_in_doc(
                     before,
                     &cur_file,
@@ -1873,8 +1875,7 @@ fn apply_graph_op_inner(
             }
             {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let triggers = get_ns_triggers_mut(doc, namespace_path)
                     .ok_or_else(|| err("pc.namespace_not_found", "Namespace path not found"))?;
@@ -1889,7 +1890,7 @@ fn apply_graph_op_inner(
             }
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_trigger_refs_in_doc(
                     before,
                     &cur_file,
@@ -1919,8 +1920,7 @@ fn apply_graph_op_inner(
             }
             {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let transitions = get_ns_transitions_mut(doc, namespace_path)
                     .ok_or_else(|| err("pc.namespace_not_found", "Namespace path not found"))?;
@@ -1935,7 +1935,7 @@ fn apply_graph_op_inner(
             }
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_transition_refs_in_doc(
                     before,
                     &cur_file,
@@ -1965,8 +1965,7 @@ fn apply_graph_op_inner(
             }
             let is_public = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let tokens = get_ns_tokens_mut(doc, namespace_path)
                     .ok_or_else(|| err("pc.namespace_not_found", "Namespace path not found"))?;
@@ -1982,7 +1981,7 @@ fn apply_graph_op_inner(
             };
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_token_refs_in_doc(
                     before,
                     &cur_file,
@@ -2030,8 +2029,7 @@ fn apply_graph_op_inner(
             }
             {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 if parent_path.is_empty() && doc.imports.iter().any(|i| i.namespace == *new_name) {
                     return Err(err(
@@ -2052,7 +2050,7 @@ fn apply_graph_op_inner(
             }
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_namespace_refs_in_doc(
                     before,
                     &cur_file,
@@ -2082,8 +2080,7 @@ fn apply_graph_op_inner(
             }
             {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let styles = get_ns_styles_mut(doc, namespace_path)
                     .ok_or_else(|| err("pc.namespace_not_found", "Namespace path not found"))?;
@@ -2098,7 +2095,7 @@ fn apply_graph_op_inner(
             }
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_mixin_refs_in_doc(
                     before,
                     &cur_file,
@@ -2138,8 +2135,7 @@ fn apply_graph_op_inner(
             }
             let is_public = {
                 let doc = staged
-                    .documents
-                    .get_mut(&f)
+                    .doc_mut(&f)
                     .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
                 let types = get_ns_types_mut(doc, namespace_path)
                     .ok_or_else(|| err("pc.namespace_not_found", "Namespace path not found"))?;
@@ -2158,7 +2154,7 @@ fn apply_graph_op_inner(
             };
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 rewrite_type_refs_in_doc(
                     before,
                     &cur_file,
@@ -2206,7 +2202,7 @@ fn apply_graph_op_inner(
             let mut ref_sites = Vec::new();
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in &all_files {
-                let mut probe_doc = staged.documents.get(cur_file).expect("exists").clone();
+                let mut probe_doc = (**staged.documents.get(cur_file).expect("exists")).clone();
                 let mut probe_impact = ImpactReport::default();
                 rewrite_type_refs_in_doc(
                     before,
@@ -2231,7 +2227,7 @@ fn apply_graph_op_inner(
             }
             if *policy == DeletePolicy::DetachAndInline {
                 for cur_file in &all_files {
-                    let doc = staged.documents.get_mut(cur_file).expect("exists");
+                    let doc = staged.doc_mut(cur_file).expect("exists");
                     let mut dummy_impact = ImpactReport::default();
                     rewrite_type_refs_in_doc(
                         before,
@@ -2246,7 +2242,7 @@ fn apply_graph_op_inner(
                     );
                 }
             }
-            if let Some(doc) = staged.documents.get_mut(&f) {
+            if let Some(doc) = staged.doc_mut(&f) {
                 if let Some(types) = get_ns_types_mut(doc, namespace_path) {
                     types.retain(|t| t.name != *name);
                 }
@@ -2307,14 +2303,14 @@ fn delete_component_inner(
             let snap = staged.clone();
             let all_files: Vec<String> = staged.documents.keys().cloned().collect();
             for cur_file in all_files {
-                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                let doc = staged.doc_mut(&cur_file).expect("exists");
                 remove_instances_in_doc(&snap, &cur_file, doc, file, name);
             }
         }
         DeletePolicy::LeaveBrokenRef | DeletePolicy::RefuseIfUsed => {}
     }
     let _ = before;
-    if let Some(doc) = staged.documents.get_mut(file) {
+    if let Some(doc) = staged.doc_mut(file) {
         doc.components.retain(|c| c.name != name);
     }
     if is_public {
@@ -2390,11 +2386,15 @@ fn move_component_inner(
 
     // Lift any imported aliases used inside `comp` into `to` and rewrite aliases inside `comp`
     let used_aliases = collect_used_aliases_in_component(&comp);
-    let to_doc = staged.documents.entry(to.clone()).or_insert_with(|| Document {
-        id: format!("doc:{to}"),
-        target: from_target,
-        ..Document::default()
-    });
+    let to_doc = std::sync::Arc::make_mut(
+        staged.documents.entry(to.clone()).or_insert_with(|| {
+            std::sync::Arc::new(Document {
+                id: format!("doc:{to}"),
+                target: from_target,
+                ..Document::default()
+            })
+        }),
+    );
     let mut alias_remaps: Vec<(String, String)> = Vec::new();
     for imp in &from_imports {
         if !used_aliases.contains(&imp.namespace) {
@@ -2422,10 +2422,10 @@ fn move_component_inner(
     }
 
     // Remove from `from`, insert into `to`
-    if let Some(from_doc) = staged.documents.get_mut(&from) {
+    if let Some(from_doc) = staged.doc_mut(&from) {
         from_doc.components.retain(|c| c.name != name);
     }
-    staged.documents.get_mut(&to).expect("inserted").components.push(comp);
+    staged.doc_mut(&to).expect("inserted").components.push(comp);
 
     // Update every caller across ALL files (including `from` and `to`)
     let all_files: Vec<String> = staged.documents.keys().cloned().collect();
@@ -2440,7 +2440,7 @@ fn move_component_inner(
         if !needed_import {
             continue;
         }
-        let doc = staged.documents.get_mut(&cur_file).expect("exists");
+        let doc = staged.doc_mut(&cur_file).expect("exists");
         let new_ns = if cur_file == to {
             None
         } else {
@@ -2502,7 +2502,7 @@ fn detach_component_instances(
         if external_only && cur_file == target_file {
             continue;
         }
-        let doc = staged.documents.get_mut(&cur_file).expect("exists");
+        let doc = staged.doc_mut(&cur_file).expect("exists");
         let mut needed_aliases: BTreeSet<String> = BTreeSet::new();
         let mut detached_any = false;
 
@@ -2899,12 +2899,12 @@ fn delete_token_inner(
     if matches!(policy, DeletePolicy::DetachAndInline | DeletePolicy::CascadeDelete) {
         let all_files: Vec<String> = staged.documents.keys().cloned().collect();
         for cur_file in all_files {
-            let doc = staged.documents.get_mut(&cur_file).expect("exists");
+            let doc = staged.doc_mut(&cur_file).expect("exists");
             inline_token_in_doc(&snap, &cur_file, doc, file, ns_path, name, &resolved_value);
         }
     }
 
-    let doc = staged.documents.get_mut(file).expect("exists");
+    let doc = staged.doc_mut(file).expect("exists");
     let tokens = get_ns_tokens_mut(doc, ns_path).expect("checked");
     tokens.retain(|t| t.name != name);
     Ok(())
@@ -2945,7 +2945,7 @@ fn delete_mixin_inner(
     if matches!(policy, DeletePolicy::DetachAndInline | DeletePolicy::CascadeDelete) {
         let all_files: Vec<String> = staged.documents.keys().cloned().collect();
         for cur_file in all_files {
-            let doc = staged.documents.get_mut(&cur_file).expect("exists");
+            let doc = staged.doc_mut(&cur_file).expect("exists");
             inline_mixin_in_doc(
                 &snap,
                 &cur_file,
@@ -2959,7 +2959,7 @@ fn delete_mixin_inner(
         }
     }
 
-    let doc = staged.documents.get_mut(file).expect("exists");
+    let doc = staged.doc_mut(file).expect("exists");
     let styles = get_ns_styles_mut(doc, ns_path).expect("checked");
     styles.retain(|s| s.name.as_deref() != Some(name));
     Ok(())
@@ -4035,7 +4035,7 @@ fn collect_token_usages(
 ) -> Vec<ImpactSite> {
     let mut sites = Vec::new();
     for (cur_file, doc) in &graph.documents {
-        let mut cloned = doc.clone();
+        let mut cloned = (**doc).clone();
         visit_all_exprs_mut(&mut cloned, &mut |expr| {
             if let Expr::Var(path) | Expr::Reference(path) = expr {
                 if token_ref_matches(graph, cur_file, path, target_file, target_ns, name) {
@@ -4135,7 +4135,7 @@ fn collect_mixin_usages(
 ) -> Vec<ImpactSite> {
     let mut sites = Vec::new();
     for (cur_file, doc) in &graph.documents {
-        let mut cloned = doc.clone();
+        let mut cloned = (**doc).clone();
         visit_all_styles_mut(&mut cloned, &mut |st| {
             if st
                 .extends

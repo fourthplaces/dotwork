@@ -176,7 +176,7 @@ pub fn code_actions(ws: &mut Workspace, doc_path: &str, request_range: Range) ->
             }
             "pc.lint.slot-non-ambient-style" => {
                 if let Some(doc) = graph.documents.get(&norm) {
-                    let mut staged_doc = doc.clone();
+                    let mut staged_doc = (**doc).clone();
                     if let Some((prop_name, parent_tag)) =
                         lift_slot_decl_to_enclosing_element(&mut staged_doc, d.line, d.col)
                     {

@@ -257,6 +257,10 @@ impl<T> CloneableMutex<T> {
     pub fn lock(&self) -> parking_lot::MutexGuard<'_, T> {
         self.0.lock()
     }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut()
+    }
 }
 
 /// Interior-mutable `RwLock<T>` wrapper whose `Clone` clones the inner `T`, allowing high-frequency
@@ -324,7 +328,14 @@ pub struct Session {
     /// Per-entry compiled engine payload cache keyed by `clean_path -> (session_rev, compiled_json)`.
     /// Auto-invalidated whenever `self.rev` bumps and bypassed while streaming buffers are active.
     pub compile_cache: BTreeMap<String, (u64, Arc<Value>)>,
-    pub pc_ast_cache: paperclip::ParsedDocCache,
+    /// Content-hashed parsed AST cache decoupled behind its own `Mutex` so read-only endpoints
+    /// (`compile_pc_engine_arc`, `pc_inspect_node`, `pc_layer_tree`, `pc_interface`, `pc_outline`)
+    /// only acquire `sessions.read()` instead of blocking the entire `SessionStore`.
+    pub pc_ast_cache: CloneableMutex<paperclip::ParsedDocCache>,
+    /// Per-entry cached `validate_graph` diagnostics keyed by `clean_path -> (session_rev, diagnostics)`.
+    /// Eliminates redundant full-graph validation when clicking layers in Studio Inspector.
+    pub diagnostics_cache:
+        CloneableMutex<BTreeMap<String, (u64, Arc<Vec<paperclip::Diagnostic>>)>>,
     /// Incremental dependency index mapping compiled cross-target child artifacts to their
     /// transitive `.pc` file closures and parent canvases.
     pub mount_index: crate::engine_policy::MountDependencyIndex,
@@ -2042,7 +2053,8 @@ impl SessionStore {
             html_cache: BTreeMap::new(),
             live_html_cache: None,
             compile_cache: BTreeMap::new(),
-            pc_ast_cache: paperclip::ParsedDocCache::new(),
+            pc_ast_cache: CloneableMutex::new(paperclip::ParsedDocCache::new()),
+            diagnostics_cache: CloneableMutex::new(BTreeMap::new()),
             mount_index: crate::engine_policy::MountDependencyIndex::default(),
             streaming_pc_buffers: BTreeMap::new(),
             last_streaming_overlay_emit_ms: BTreeMap::new(),
@@ -2806,7 +2818,7 @@ impl Session {
             let mut ctx = ReactorContext {
                 workspace: &mut self.workspace,
                 html_cache: &mut self.html_cache,
-                pc_ast_cache: &mut self.pc_ast_cache,
+                pc_ast_cache: self.pc_ast_cache.get_mut(),
                 pc_entries: &mut self.pc_entries,
                 mount_index: &mut self.mount_index,
                 project_root: self.project_root.as_deref(),
@@ -2874,19 +2886,16 @@ impl Session {
 
         if !self.streaming_pc_buffers.is_empty() {
             let overlays = self.compose_streaming_overlays();
-            let mut mem = paperclip::MemoryFileLoader::default();
-            for (rel, content) in self.workspace.text_map_under("pc/") {
-                mem = mem.with_file(rel, content);
-            }
+            let live_view = self.workspace.history().live_view();
             let live_cache = self
                 .live_html_cache
                 .as_mut()
                 .expect("live_html_cache present");
             let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
-                &mem,
+                &live_view,
                 &canvases,
                 live_cache,
-                &mut self.pc_ast_cache,
+                self.pc_ast_cache.get_mut(),
                 &overlays,
             );
             report.html_output = batch.html_output;

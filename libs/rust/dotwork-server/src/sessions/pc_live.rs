@@ -184,14 +184,14 @@ impl SessionStore {
                     let pc_files = s.workspace.text_map_under("pc/");
                     let mut docs = BTreeMap::new();
                     let norm_clean = paperclip::semantic::normalize_path(clean);
-                    docs.insert(norm_clean.clone(), old_doc);
+                    docs.insert(norm_clean.clone(), std::sync::Arc::new(old_doc));
                     for (rel, src) in &pc_files {
                         let norm_rel = paperclip::semantic::normalize_path(rel);
                         if norm_rel == norm_clean {
                             continue;
                         }
                         if let Ok(d) = paperclip::parse_document(src, rel) {
-                            docs.insert(norm_rel, d);
+                            docs.insert(norm_rel, std::sync::Arc::new(d));
                         }
                     }
                     let graph_before = paperclip::PcGraph {
@@ -634,7 +634,10 @@ impl SessionStore {
             for (rel, src) in &pc_files {
                 let doc = paperclip::parse_document(src, rel)
                     .map_err(|e| format!("Failed to parse `{rel}`: {e}"))?;
-                docs.insert(paperclip::semantic::normalize_path(rel), doc);
+                docs.insert(
+                    paperclip::semantic::normalize_path(rel),
+                    std::sync::Arc::new(doc),
+                );
             }
             let entry = s
                 .pc_entries
@@ -1343,8 +1346,9 @@ public component {comp_name} {{\n\
         pc_path: &str,
     ) -> Result<Arc<Value>, String> {
         let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
-        // Phase 1 (short write lock): check `(clean, rev)` cache, load cached AST graph, and
-        // snapshot compile inputs, then release the global lock BEFORE running lint/lowering.
+        // Phase 1 (short READ lock): check `(clean, rev)` cache, load cached AST graph via
+        // `s.pc_ast_cache.lock()`, and snapshot compile inputs — NEVER acquires `sessions.write()`
+        // on cache hits or during AST loading.
         let (
             graph,
             engine_files,
@@ -1354,10 +1358,11 @@ public component {comp_name} {{\n\
             global_styles,
             snap_rev,
             has_streaming,
+            cached_diags,
         ) = {
-            let mut sessions = self.sessions.write();
+            let sessions = self.sessions.read();
             let s = sessions
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
             let has_streaming = !s.streaming_pc_buffers.is_empty();
             if !has_streaming {
@@ -1373,7 +1378,19 @@ public component {comp_name} {{\n\
                 return Err(format!("Paperclip file \"{clean}\" not found."));
             }
             let loader = SessionPcLoader::for_session(s, &pc_files, self.allowed_roots());
-            let graph = paperclip::PcGraph::load_cached(clean, &loader, &mut s.pc_ast_cache)?;
+            let graph = {
+                let mut ast_cache = s.pc_ast_cache.lock();
+                paperclip::PcGraph::load_cached(clean, &loader, &mut ast_cache)?
+            };
+            let cached_diags = if !has_streaming {
+                s.diagnostics_cache
+                    .lock()
+                    .get(clean)
+                    .filter(|(r, _)| *r == s.rev)
+                    .map(|(_, d)| Arc::clone(d))
+            } else {
+                None
+            };
             let live_view = s.workspace.history().live_view();
             let mut asset_blob_entries: Vec<(String, String)> = Vec::new();
             for (ws_path, doc) in live_view.list_prefix("assets/") {
@@ -1391,6 +1408,7 @@ public component {comp_name} {{\n\
                 raw_global_styles,
                 s.rev,
                 has_streaming,
+                cached_diags,
             )
         };
 
@@ -1411,7 +1429,24 @@ public component {comp_name} {{\n\
             })
             .collect();
         let reg = session_engine_registry(&engine_files);
-        let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
+        let diagnostics_arc = match cached_diags {
+            Some(d) => d,
+            None => {
+                let computed = Arc::new(paperclip::validate_graph(&graph, &reg.schema_registry()));
+                if !has_streaming {
+                    let sessions = self.sessions.read();
+                    if let Some(s) = sessions.get(session_id) {
+                        if s.rev == snap_rev {
+                            s.diagnostics_cache
+                                .lock()
+                                .insert(clean.to_string(), (snap_rev, Arc::clone(&computed)));
+                        }
+                    }
+                }
+                computed
+            }
+        };
+        let diagnostics = diagnostics_arc.as_ref();
         let asset_base = match self.http_base() {
             Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/assets"),
             None => format!("/api/dotwork/sessions/{session_id}/assets"),
@@ -1702,14 +1737,15 @@ public component {comp_name} {{\n\
         opts: &paperclip::OutlineOptions,
     ) -> Result<paperclip::AstOutline, String> {
         let graph = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.workspace.text_map_under("pc/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
-            paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?
+            let mut ast_cache = s.pc_ast_cache.lock();
+            paperclip::PcGraph::load_cached(&entry, &loader, &mut ast_cache)?
         };
         paperclip::outline_graph(&graph, opts)
     }
@@ -1724,15 +1760,16 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::GraphInterface, String> {
         let (graph, workspace_docs, mountable_targets) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.effective_pc_files();
             let engine_files = s.workspace.text_map_under("engines/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
-            let mut graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let mut ast_cache = s.pc_ast_cache.lock();
+            let mut graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut ast_cache)?;
             let entry_target = graph
                 .entry_doc()
                 .map(|d| d.effective_target().to_string())
@@ -1768,7 +1805,7 @@ public component {comp_name} {{\n\
                 if !rel_path.ends_with(".pc") {
                     continue;
                 }
-                if let Ok(doc) = s.pc_ast_cache.parse_cached(rel_path, src, &loader) {
+                if let Ok(doc) = ast_cache.parse_cached(rel_path, src, &loader) {
                     workspace_docs.insert(rel_path.clone(), doc.clone());
                 } else if let Ok((doc, _)) = paperclip::parse_document_streaming(src, rel_path) {
                     workspace_docs.insert(rel_path.clone(), doc);
@@ -1785,7 +1822,7 @@ public component {comp_name} {{\n\
                             continue;
                         }
                         if let Ok(src) = std::fs::read_to_string(&abs_pc) {
-                            if let Ok(doc) = s.pc_ast_cache.parse_cached(&key, &src, &loader) {
+                            if let Ok(doc) = ast_cache.parse_cached(&key, &src, &loader) {
                                 workspace_docs.insert(key, doc.clone());
                             }
                         }
@@ -1812,17 +1849,19 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcSemanticIndex, String> {
         let (entry, parsed_docs) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)
                 .unwrap_or_else(|_| files.keys().next().cloned().unwrap_or_default());
+            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
+            let mut ast_cache = s.pc_ast_cache.lock();
             let mut docs = BTreeMap::new();
             for (path, src) in files {
-                if let Ok(doc) = paperclip::parse_document(&src, &path) {
-                    docs.insert(path, (doc, Some(src)));
+                if let Ok(doc) = ast_cache.parse_cached(&path, &src, &loader) {
+                    docs.insert(path, (doc.clone(), Some(src)));
                 } else if let Ok((doc, _)) = paperclip::parse_document_streaming(&src, &path) {
                     docs.insert(path, (doc, Some(src)));
                 }
@@ -1843,14 +1882,15 @@ public component {comp_name} {{\n\
         package: Option<&str>,
     ) -> Result<Value, String> {
         let (entry, graph, rev, engine_files) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
-            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let mut ast_cache = s.pc_ast_cache.lock();
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut ast_cache)?;
             let engine_files = s.workspace.text_map_under("engines/");
             (entry, graph, s.rev, engine_files)
         };
@@ -2106,9 +2146,9 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcLayerTree, String> {
         let (entry, rev, graph_opt) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let rev = s.rev;
             let files = s.effective_pc_files();
@@ -2125,7 +2165,8 @@ public component {comp_name} {{\n\
                 });
             };
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
-            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache).ok();
+            let mut ast_cache = s.pc_ast_cache.lock();
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut ast_cache).ok();
             (entry, rev, graph)
         };
         match graph_opt {
@@ -2537,7 +2578,7 @@ public component {comp_name} {{\n\
             paperclip::PcGraph::load_cached_with_overlays(
                 clean,
                 &mem,
-                &mut s.pc_ast_cache,
+                s.pc_ast_cache.get_mut(),
                 &overlays,
             )
             .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
@@ -2556,7 +2597,7 @@ public component {comp_name} {{\n\
         {
             candidate_html_entries.push(clean.to_string());
         }
-        let mut html_entries = s.pc_ast_cache.affected_entries_with_overlays(
+        let mut html_entries = s.pc_ast_cache.get_mut().affected_entries_with_overlays(
             &[clean.to_string()],
             &candidate_html_entries,
             &mem,
@@ -2581,7 +2622,7 @@ public component {comp_name} {{\n\
             &mem,
             &html_entries,
             live_cache,
-            &mut s.pc_ast_cache,
+            s.pc_ast_cache.get_mut(),
             &overlays,
         );
         let workspace_pc_files = s.workspace.text_map_under("pc/");
@@ -2590,7 +2631,7 @@ public component {comp_name} {{\n\
                 &mem,
                 &html_entries,
                 &[clean.to_string()],
-                &mut s.pc_ast_cache,
+                s.pc_ast_cache.get_mut(),
                 &overlays,
                 &engine_files,
                 &workspace_pc_files,
@@ -2692,28 +2733,59 @@ public component {comp_name} {{\n\
         active_variants: &[String],
         environment: paperclip::EnvironmentContext,
     ) -> Result<paperclip::InspectedNode, String> {
-        let (rev, graph, engine_files) = {
-            let mut guard = self.sessions.write();
+        let (entry, rev, has_streaming, graph, engine_files, cached_diags) = {
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let rev = s.rev;
+            let has_streaming = !s.streaming_pc_buffers.is_empty();
             let files = s.effective_pc_files();
             let engine_files = s.workspace.text_map_under("engines/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
-            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
-            (rev, graph, engine_files)
+            let graph = {
+                let mut ast_cache = s.pc_ast_cache.lock();
+                paperclip::PcGraph::load_cached(&entry, &loader, &mut ast_cache)?
+            };
+            let cached_diags = if !has_streaming {
+                s.diagnostics_cache
+                    .lock()
+                    .get(&entry)
+                    .filter(|(r, _)| *r == rev)
+                    .map(|(_, d)| Arc::clone(d))
+            } else {
+                None
+            };
+            (entry, rev, has_streaming, graph, engine_files, cached_diags)
         };
         let reg = session_engine_registry(&engine_files);
         let schemas = reg.schema_registry();
         let style_models = reg.style_model_registry();
+        let diags = match cached_diags {
+            Some(d) => d,
+            None => {
+                let computed = Arc::new(paperclip::validate_graph(&graph, &schemas));
+                if !has_streaming {
+                    let guard = self.sessions.read();
+                    if let Some(s) = guard.get(session_id) {
+                        if s.rev == rev {
+                            s.diagnostics_cache
+                                .lock()
+                                .insert(entry.clone(), (rev, Arc::clone(&computed)));
+                        }
+                    }
+                }
+                computed
+            }
+        };
         let variant_set: std::collections::BTreeSet<String> =
             active_variants.iter().cloned().collect();
         let opts = paperclip::InspectOptions {
             registry: Some(&schemas),
             style_models: Some(&style_models),
             environment,
+            precomputed_diagnostics: Some(diags.as_slice()),
         };
         let mut inspected =
             paperclip::inspect_node_with_options(&graph, virt_id, &variant_set, &opts)?;
@@ -2733,9 +2805,9 @@ public component {comp_name} {{\n\
         active_variants: &[String],
     ) -> Result<(u64, String, usize, paperclip::InspectedStyleMixin), String> {
         let (rev, graph, all_files) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let rev = s.rev;
             let files = s.effective_pc_files();
@@ -2745,8 +2817,9 @@ public component {comp_name} {{\n\
                 resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?
             };
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
+            let mut ast_cache = s.pc_ast_cache.lock();
             let graph =
-                paperclip::PcGraph::load_cached(&target_entry, &loader, &mut s.pc_ast_cache)?;
+                paperclip::PcGraph::load_cached(&target_entry, &loader, &mut ast_cache)?;
             (rev, graph, files)
         };
         let variant_set: std::collections::BTreeSet<String> =
@@ -2783,14 +2856,17 @@ public component {comp_name} {{\n\
         author: &str,
     ) -> Result<(u64, WritePcOutcome, BTreeMap<String, String>), String> {
         let (entry, old_tree, fallback_children) = {
-            let mut guard = self.sessions.write();
+            let guard = self.sessions.read();
             let s = guard
-                .get_mut(session_id)
+                .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
-            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let graph = {
+                let mut ast_cache = s.pc_ast_cache.lock();
+                paperclip::PcGraph::load_cached(&entry, &loader, &mut ast_cache)?
+            };
             let old_tree = paperclip::project_layer_tree(&graph);
             let doc = graph.entry_doc()?;
 

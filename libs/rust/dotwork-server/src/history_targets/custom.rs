@@ -78,7 +78,7 @@ impl CustomEngineTargetAdapter {
             scene_acc.push(':');
             if let Some(comp_name) = isolated_component {
                 if p == &norm {
-                    let mut filtered = doc.clone();
+                    let mut filtered = (**doc).clone();
                     filtered.components.retain(|c| c.name == comp_name);
                     filtered.frames.clear();
                     scene_acc.push_str(&paperclip::serialize::serialize_document(&filtered));

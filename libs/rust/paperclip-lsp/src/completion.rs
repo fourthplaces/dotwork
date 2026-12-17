@@ -219,7 +219,7 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
     let graph = ws.load_graph_tolerant_at(&norm, Some(offset));
     let doc = graph
         .as_ref()
-        .and_then(|g| g.documents.get(&norm).cloned())
+        .and_then(|g| g.documents.get(&norm).map(|d| (**d).clone()))
         .or_else(|| ws.parse_tolerant_at(&norm, &open.text, Some(offset)));
 
     // 3. Inside `var(...)` -> token completions

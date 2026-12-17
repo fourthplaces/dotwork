@@ -747,7 +747,8 @@ pub fn apply_refactor_after_raw_edit(
     let norm = normalize_path(edited_file);
     let saved_new_doc = graph_after_raw_edit.documents.get(&norm).cloned();
     let mut temp = graph_after_raw_edit.clone();
-    temp.documents.insert(norm.clone(), old_doc.clone());
+    temp.documents.insert(norm.clone(), std::sync::Arc::new(old_doc.clone()));
+    temp.invalidate_derived();
     let outcome = apply_graph_op(&mut temp, op)?;
     // Apply only the updated OTHER files onto `graph_after_raw_edit`, keeping the user's saved `edited_file`
     for (k, v) in temp.documents {

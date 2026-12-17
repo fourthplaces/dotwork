@@ -872,13 +872,13 @@ pub fn will_rename_files_edit(
     let anchor = pc_renames[0].0.clone();
     let files = ws.discover_workspace_pc_files(&anchor);
     let mut sources: BTreeMap<String, String> = BTreeMap::new();
-    let mut docs: BTreeMap<String, Document> = BTreeMap::new();
+    let mut docs: BTreeMap<String, std::sync::Arc<Document>> = BTreeMap::new();
     for file in files {
         let Ok(src) = ws.read_source(&file) else {
             continue;
         };
         if let Ok(doc) = parse_document(&src, &file) {
-            docs.insert(file.clone(), doc);
+            docs.insert(file.clone(), std::sync::Arc::new(doc));
             sources.insert(file, src);
         }
     }
@@ -952,7 +952,7 @@ pub fn apply_graph_op_workspace_edit(
     let mut abs_to_rel: BTreeMap<String, String> = BTreeMap::new();
     let mut rel_to_abs_map: BTreeMap<String, String> = BTreeMap::new();
     let mut sources: BTreeMap<String, String> = BTreeMap::new();
-    let mut docs: BTreeMap<String, Document> = BTreeMap::new();
+    let mut docs: BTreeMap<String, std::sync::Arc<Document>> = BTreeMap::new();
 
     for abs in files {
         let Ok(src) = ws.read_source(&abs) else {
@@ -963,7 +963,7 @@ pub fn apply_graph_op_workspace_edit(
         if let Ok(doc) = parse_document(&src, &rel) {
             abs_to_rel.insert(abs.clone(), rel.clone());
             rel_to_abs_map.insert(rel.clone(), abs.clone());
-            docs.insert(rel, doc);
+            docs.insert(rel, std::sync::Arc::new(doc));
             sources.insert(abs, src);
         }
     }
@@ -985,7 +985,7 @@ pub fn apply_graph_op_workspace_edit(
             if let Some(rel) = abs.strip_prefix(&prefix) {
                 let rel_clean = normalize_path(rel.trim_start_matches('/'));
                 if let Ok(doc) = parse_document(src, &rel_clean) {
-                    rel_docs.insert(rel_clean.clone(), doc);
+                    rel_docs.insert(rel_clean.clone(), std::sync::Arc::new(doc));
                     map.insert(rel_clean, abs.clone());
                 }
             }

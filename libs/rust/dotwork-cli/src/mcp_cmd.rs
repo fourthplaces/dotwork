@@ -1340,7 +1340,7 @@ fn execute_coding_tool_offline(
             for (rel, src) in &files {
                 if !graph.documents.contains_key(rel) {
                     if let Ok(doc) = paperclip::parse_document(src, rel) {
-                        graph.documents.insert(rel.clone(), doc);
+                        graph.documents.insert(rel.clone(), std::sync::Arc::new(doc));
                     }
                 }
             }

@@ -9,10 +9,12 @@
 //! - [`BundleTarget::PortableGpuEngine`]: Zero-DOM ES2020 IIFE (`var __dotworkGpuEngine = ...`)
 //!   suitable for both WebGPU/WebGL2 hosts and Apple `JavaScriptCore` driving Metal.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use base64::Engine as _;
+use sha2::{Digest, Sha256};
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{
     Declaration, ExportDefaultDeclarationKind, ImportDeclarationSpecifier, ModuleExportName,
@@ -554,7 +556,68 @@ fn collect_binding_names(pat: &oxc::ast::ast::BindingPattern<'_>, out: &mut Vec<
     }
 }
 
+const MAX_BUNDLE_CACHE_ENTRIES: usize = 128;
+
+#[derive(Default)]
+struct BundleLruCache {
+    order: VecDeque<[u8; 32]>,
+    entries: HashMap<[u8; 32], BundleOutput>,
+}
+
+impl BundleLruCache {
+    fn get(&mut self, key: &[u8; 32]) -> Option<BundleOutput> {
+        let val = self.entries.get(key)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(*key);
+        }
+        Some(val)
+    }
+
+    fn insert(&mut self, key: [u8; 32], value: BundleOutput) {
+        if let Some(pos) = self.order.iter().position(|k| k == &key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+        self.entries.insert(key, value);
+        while self.order.len() > MAX_BUNDLE_CACHE_ENTRIES {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+}
+
+fn bundle_cache() -> &'static Mutex<BundleLruCache> {
+    static CACHE: OnceLock<Mutex<BundleLruCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BundleLruCache::default()))
+}
+
+fn compute_bundle_cache_key(
+    code_files: &BTreeMap<String, String>,
+    clean_entry: &str,
+    target: BundleTarget,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    let target_tag: u8 = match target {
+        BundleTarget::WebEsm => 1,
+        BundleTarget::PortableBehavior => 2,
+        BundleTarget::PortableGpuEngine => 3,
+    };
+    hasher.update([target_tag]);
+    hasher.update((clean_entry.len() as u64).to_le_bytes());
+    hasher.update(clean_entry.as_bytes());
+    for (k, v) in code_files {
+        hasher.update((k.len() as u64).to_le_bytes());
+        hasher.update(k.as_bytes());
+        hasher.update((v.len() as u64).to_le_bytes());
+        hasher.update(v.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
 /// Bundle `entry_rel` from an in-memory `code/` or `engines/` file map using in-process `oxc`.
+/// Results are memoized in a bounded content-addressed SHA-256 LRU cache.
 pub fn bundle_code_entry(
     code_files: &BTreeMap<String, String>,
     entry_rel: &str,
@@ -592,6 +655,29 @@ pub fn bundle_code_entry(
             }],
         };
     }
+
+    let cache_key = compute_bundle_cache_key(code_files, &clean_entry, target);
+    if let Ok(mut guard) = bundle_cache().lock() {
+        if let Some(hit) = guard.get(&cache_key) {
+            return hit;
+        }
+    }
+
+    let result = bundle_code_entry_uncached(code_files, &clean_entry, target);
+    if result.ok {
+        if let Ok(mut guard) = bundle_cache().lock() {
+            guard.insert(cache_key, result.clone());
+        }
+    }
+    result
+}
+
+fn bundle_code_entry_uncached(
+    code_files: &BTreeMap<String, String>,
+    clean_entry: &str,
+    target: BundleTarget,
+) -> BundleOutput {
+    let clean_entry = clean_entry.to_string();
 
     // BFS/DFS compile all reachable local modules
     let mut visited: BTreeSet<String> = BTreeSet::new();

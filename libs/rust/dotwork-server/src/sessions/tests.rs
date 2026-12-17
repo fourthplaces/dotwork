@@ -1701,4 +1701,80 @@ public component Page {
         }
         assert!(saw_presence, "expected presence_changed event");
     }
+
+    #[test]
+    fn wave3_read_lock_compile_hit_inspect_cached_diagnostics_and_arc_graph_sharing() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Wave 3".to_string()),
+                engine: Some("html".to_string()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let tokens_pc = "target html\npublic token accent #2563eb\n";
+        let page_pc = "target html\nimport \"./tokens.pc\" as t\npublic component Page {\n  render div root {\n    style { color: var(t.accent) }\n    span title { text \"Hello\" }\n  }\n}\n";
+        store.write_pc_file(&sid, "tokens.pc", tokens_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+        // Warm compile cache and diagnostics cache
+        let c1 = store.compile_pc_engine_arc(&sid, "page.pc").expect("compile");
+        let tree = store.pc_layer_tree(&sid, Some("page.pc")).expect("layer tree");
+        let title_virt = tree.nodes[0].children[0].virt_id.clone();
+
+        // While holding `sessions.read()` on this thread, cache-hit compile, pc_layer_tree,
+        // pc_inspect_node, pc_interface, and pc_outline must ALL succeed without deadlocking
+        // (proving none of them acquire `sessions.write()`).
+        {
+            let _read_guard = store.sessions.read();
+            let c2 = store
+                .compile_pc_engine_arc(&sid, "page.pc")
+                .expect("cache-hit compile under read lock");
+            assert!(std::sync::Arc::ptr_eq(&c1, &c2), "compile_cache hit must return shared Arc");
+
+            let insp = store
+                .pc_inspect_node(&sid, Some("page.pc"), &title_virt, &[])
+                .expect("pc_inspect_node under read lock");
+            assert_eq!(insp.virt_id, title_virt);
+
+            let _tree2 = store
+                .pc_layer_tree(&sid, Some("page.pc"))
+                .expect("pc_layer_tree under read lock");
+            let _iface = store
+                .pc_interface(&sid, Some("page.pc"))
+                .expect("pc_interface under read lock");
+            let _outline = store
+                .pc_outline(&sid, Some("page.pc"), &paperclip::OutlineOptions::default())
+                .expect("pc_outline under read lock");
+        }
+
+        // Verify diagnostics_cache was populated at current rev
+        {
+            let guard = store.sessions.read();
+            let s = guard.get(&sid).unwrap();
+            let diags = s.diagnostics_cache.lock();
+            assert!(
+                diags.get("page.pc").is_some_and(|(r, _)| *r == s.rev),
+                "diagnostics_cache must hold entry for current rev"
+            );
+        }
+
+        // Verify Arc<Document> sharing across PcGraph::with_entry + token index invalidation on doc_mut
+        let mut cache = paperclip::ParsedDocCache::new();
+        let loader = paperclip::MemoryFileLoader::default()
+            .with_file("tokens.pc", tokens_pc)
+            .with_file("page.pc", page_pc);
+        let g1 = paperclip::PcGraph::load_cached("page.pc", &loader, &mut cache).unwrap();
+        let g2 = paperclip::PcGraph::load_cached("page.pc", &loader, &mut cache).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&g1.documents["tokens.pc"], &g2.documents["tokens.pc"]),
+            "ParsedDocCache hits must share Arc<Document> without deep-cloning ASTs"
+        );
+        let g3 = g1.with_entry("tokens.pc");
+        assert!(std::sync::Arc::ptr_eq(
+            &g1.documents["tokens.pc"],
+            &g3.documents["tokens.pc"]
+        ));
+    }
 }

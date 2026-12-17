@@ -160,6 +160,9 @@ pub struct InspectOptions<'a> {
     pub registry: Option<&'a TargetSchemaRegistry>,
     pub style_models: Option<&'a StyleModelRegistry>,
     pub environment: EnvironmentContext,
+    /// Optional precomputed graph diagnostics (`validate_graph(graph, registry)`) so repeated
+    /// inspections on the same graph revision never re-run full graph validation.
+    pub precomputed_diagnostics: Option<&'a [Diagnostic]>,
 }
 
 #[derive(Clone)]
@@ -167,6 +170,7 @@ struct ScopeCtx<'a> {
     file: &'a str,
     registry: Option<&'a TargetSchemaRegistry>,
     style_models: Option<&'a StyleModelRegistry>,
+    precomputed_diagnostics: Option<&'a [Diagnostic]>,
     environment: EnvironmentContext,
     enclosing_component: Option<String>,
     instance_stack: Vec<String>,
@@ -290,6 +294,7 @@ pub fn inspect_node_with_options(
     let doc = graph.entry_doc()?;
     let registry = opts.registry;
     let style_models = opts.style_models;
+    let precomputed_diagnostics = opts.precomputed_diagnostics;
 
     // Support top-level `frame:N` shorthand matching `tree.rs` & `paperclip-html` ordering
     let target_virt_id: String = if let Some(idx_str) = virt_id.strip_prefix("frame:") {
@@ -326,6 +331,28 @@ pub fn inspect_node_with_options(
             .as_ref()
             .map(|r| r.id.clone())
             .unwrap_or_else(|| comp.id.clone());
+        let is_direct_comp_hit =
+            target_virt_id == comp_virt || target_virt_id == comp.id || target_virt_id == comp.name;
+        if !is_direct_comp_hit {
+            let Some(ref root) = comp.render else {
+                continue;
+            };
+            if !cycles.enter(&graph.entry, &comp.name) {
+                continue;
+            }
+            let has_target = structural_element_contains(
+                graph,
+                &graph.entry,
+                root,
+                &[],
+                &target_virt_id,
+                &mut cycles,
+            );
+            cycles.exit();
+            if !has_target {
+                continue;
+            }
+        }
         let bindings = build_prop_bindings(comp, &BTreeMap::new());
         let mut comp_variants = global_active_variants.clone();
         let mut comp_env = opts.environment.clone();
@@ -348,6 +375,7 @@ pub fn inspect_node_with_options(
             file: &graph.entry,
             registry,
             style_models,
+            precomputed_diagnostics,
             environment: comp_env.clone(),
             enclosing_component: Some(comp.name.clone()),
             instance_stack: Vec::new(),
@@ -452,6 +480,16 @@ pub fn inspect_node_with_options(
     }
 
     for frame in &doc.frames {
+        if !structural_element_contains(
+            graph,
+            &graph.entry,
+            frame,
+            &[],
+            &target_virt_id,
+            &mut cycles,
+        ) {
+            continue;
+        }
         let mut frame_variants = global_active_variants.clone();
         let mut frame_env = opts.environment.clone();
         if frame_env.viewport_size.is_none() {
@@ -466,6 +504,7 @@ pub fn inspect_node_with_options(
             file: &graph.entry,
             registry,
             style_models,
+            precomputed_diagnostics,
             environment: frame_env,
             enclosing_component: None,
             instance_stack: Vec::new(),
@@ -623,16 +662,7 @@ fn format_mode_label(name: &str) -> String {
 }
 
 fn collect_available_modes(graph: &PcGraph, file: &str) -> Vec<AvailableModeOption> {
-    let mut token_backed: BTreeSet<(String, String)> = BTreeSet::new();
-    for (owner_file, tv) in graph.collect_all_token_variants() {
-        for combo in &tv.variant_combos {
-            for vpath in combo {
-                if let Some(last) = vpath.segments.last() {
-                    token_backed.insert((owner_file.clone(), last.clone()));
-                }
-            }
-        }
-    }
+    let token_backed = graph.cached_token_backed_variants();
     let mut out = Vec::new();
     for (ref_path, owner_file, dv) in graph.collect_visible_doc_variants(file) {
         if !dv.triggers.is_empty() {
@@ -654,6 +684,120 @@ fn collect_available_modes(graph: &PcGraph, file: &str) -> Vec<AvailableModeOpti
     out
 }
 
+/// Zero-allocation check matching `make_virt_id(source_id, instance_stack) == target`.
+fn virt_id_matches(source_id: &str, instance_stack: &[String], target: &str) -> bool {
+    let mut rest = target;
+    for seg in instance_stack {
+        let Some(after) = rest.strip_prefix(seg.as_str()) else {
+            return false;
+        };
+        let Some(after_dot) = after.strip_prefix('.') else {
+            return false;
+        };
+        rest = after_dot;
+    }
+    rest == source_id
+}
+
+/// Zero-allocation check matching whether `target` lies strictly inside an instance's shadow
+/// namespace (`"{make_virt_id(inst_id, instance_stack)}."`).
+fn virt_id_has_inst_prefix(inst_id: &str, instance_stack: &[String], target: &str) -> bool {
+    let mut rest = target;
+    for seg in instance_stack {
+        let Some(after) = rest.strip_prefix(seg.as_str()) else {
+            return false;
+        };
+        let Some(after_dot) = after.strip_prefix('.') else {
+            return false;
+        };
+        rest = after_dot;
+    }
+    rest.strip_prefix(inst_id)
+        .is_some_and(|after| after.starts_with('.'))
+}
+
+/// Pure structural pre-check (zero style evaluation, zero provenance/inheritance cloning)
+/// answering whether `target_virt_id` can exist anywhere under `el`.
+fn structural_element_contains(
+    graph: &PcGraph,
+    file: &str,
+    el: &ElementNode,
+    instance_stack: &[String],
+    target_virt_id: &str,
+    cycles: &mut CycleStack,
+) -> bool {
+    if virt_id_matches(&el.id, instance_stack, target_virt_id) {
+        return true;
+    }
+    if let Some((target_file, target_comp)) = resolve_instance_component(graph, file, el) {
+        if virt_id_has_inst_prefix(&el.id, instance_stack, target_virt_id) {
+            let mut inner_stack = Vec::with_capacity(instance_stack.len() + 1);
+            inner_stack.extend(instance_stack.iter().cloned());
+            inner_stack.push(el.id.clone());
+            let declared = collect_declared_slots(target_comp);
+            for d in &declared {
+                if virt_id_matches(d.id, &inner_stack, target_virt_id) {
+                    return true;
+                }
+            }
+            if let Some(ref def_root) = target_comp.render {
+                if cycles.enter(&target_file, &target_comp.name) {
+                    let hit = def_root.children.iter().any(|ch| {
+                        structural_child_contains(
+                            graph,
+                            &target_file,
+                            ch,
+                            &inner_stack,
+                            target_virt_id,
+                            cycles,
+                        )
+                    });
+                    cycles.exit();
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+        }
+        // Caller-supplied slot fills and unmatched inserts live in the caller's `instance_stack`.
+        return el.children.iter().any(|ch| {
+            structural_child_contains(graph, file, ch, instance_stack, target_virt_id, cycles)
+        });
+    }
+    el.children.iter().any(|ch| {
+        structural_child_contains(graph, file, ch, instance_stack, target_virt_id, cycles)
+    })
+}
+
+fn structural_child_contains(
+    graph: &PcGraph,
+    file: &str,
+    child: &ChildNode,
+    instance_stack: &[String],
+    target_virt_id: &str,
+    cycles: &mut CycleStack,
+) -> bool {
+    match child {
+        ChildNode::Element(ce) => {
+            structural_element_contains(graph, file, ce, instance_stack, target_virt_id, cycles)
+        }
+        ChildNode::Text { id, .. } => virt_id_matches(id, instance_stack, target_virt_id),
+        ChildNode::Slot { id, children, .. } | ChildNode::Insert { id, children, .. } => {
+            virt_id_matches(id, instance_stack, target_virt_id)
+                || children.iter().any(|sub| {
+                    structural_child_contains(
+                        graph,
+                        file,
+                        sub,
+                        instance_stack,
+                        target_virt_id,
+                        cycles,
+                    )
+                })
+        }
+    }
+}
+
 fn search_element(
     graph: &PcGraph,
     el: &ElementNode,
@@ -661,6 +805,18 @@ fn search_element(
     target_virt_id: &str,
     cycles: &mut CycleStack,
 ) -> Option<InspectedNode> {
+    // Fast O(1)-prefix-pruned structural guard: skip non-matching subtrees without running any
+    // style provenance, prop binding, or ancestor inheritance work.
+    if !structural_element_contains(
+        graph,
+        ctx.file,
+        el,
+        &ctx.instance_stack,
+        target_virt_id,
+        cycles,
+    ) {
+        return None;
+    }
     let el_virt = make_virt_id(&el.id, &ctx.instance_stack);
 
     // Propagate typed `mode: t.block` / `mode: [t.dark, t.block]` into active variants for this
@@ -765,6 +921,7 @@ fn search_element(
             file: &target_file,
             registry: ctx.registry,
             style_models: ctx.style_models,
+            precomputed_diagnostics: ctx.precomputed_diagnostics,
             environment: ctx.environment.clone(),
             enclosing_component: Some(target_comp.name.clone()),
             instance_stack: partition.inner_instance_stack.clone(),
@@ -1204,7 +1361,13 @@ fn search_child(
                     active_variants: ctx.active_variants.iter().cloned().collect(),
                     resolved_tokens,
                     warnings: Vec::new(),
-                    diagnostics: collect_node_diagnostics(graph, ctx.file, &lines, ctx.registry),
+                    diagnostics: collect_node_diagnostics(
+                        graph,
+                        ctx.file,
+                        &lines,
+                        ctx.registry,
+                        ctx.precomputed_diagnostics,
+                    ),
                     target: target_id,
                     environment: Some(ctx.effective_environment()),
                     property_stacks,
@@ -1278,7 +1441,13 @@ fn search_child(
                     active_variants: ctx.active_variants.iter().cloned().collect(),
                     resolved_tokens: BTreeMap::new(),
                     warnings: Vec::new(),
-                    diagnostics: collect_node_diagnostics(graph, ctx.file, &lines, ctx.registry),
+                    diagnostics: collect_node_diagnostics(
+                        graph,
+                        ctx.file,
+                        &lines,
+                        ctx.registry,
+                        ctx.precomputed_diagnostics,
+                    ),
                     target: target_id,
                     environment: Some(ctx.effective_environment()),
                     property_stacks: BTreeMap::new(),
@@ -1759,7 +1928,13 @@ fn eval_instance_node(
     let style_extends = collect_active_style_extends(&instance.styles, &caller_ctx.active_variants);
     let node_lines = collect_element_lines(&instance.span, &instance.styles);
     let diagnostics =
-        collect_node_diagnostics(graph, caller_ctx.file, &node_lines, caller_ctx.registry);
+        collect_node_diagnostics(
+            graph,
+            caller_ctx.file,
+            &node_lines,
+            caller_ctx.registry,
+            caller_ctx.precomputed_diagnostics,
+        );
     let target_id = graph
         .documents
         .get(target_file)
@@ -1919,7 +2094,13 @@ fn eval_single_element(
 
     let style_extends = collect_active_style_extends(&el.styles, &ctx.active_variants);
     let node_lines = collect_element_lines(&el.span, &el.styles);
-    let diagnostics = collect_node_diagnostics(graph, ctx.file, &node_lines, ctx.registry);
+    let diagnostics = collect_node_diagnostics(
+        graph,
+        ctx.file,
+        &node_lines,
+        ctx.registry,
+        ctx.precomputed_diagnostics,
+    );
     let target_id = graph
         .documents
         .get(ctx.file)
@@ -2087,7 +2268,13 @@ fn eval_text_node(
 
     let style_extends = collect_active_style_extends(tstyles, &ctx.active_variants);
     let node_lines = collect_element_lines(span, tstyles);
-    let diagnostics = collect_node_diagnostics(graph, ctx.file, &node_lines, ctx.registry);
+    let diagnostics = collect_node_diagnostics(
+        graph,
+        ctx.file,
+        &node_lines,
+        ctx.registry,
+        ctx.precomputed_diagnostics,
+    );
     let target_id = graph
         .documents
         .get(ctx.file)
@@ -3893,22 +4080,33 @@ fn collect_node_diagnostics(
     file: &str,
     lines: &BTreeSet<usize>,
     registry: Option<&TargetSchemaRegistry>,
+    precomputed: Option<&[Diagnostic]>,
 ) -> Vec<Diagnostic> {
     if lines.is_empty() {
         return Vec::new();
     }
-    let fallback;
-    let reg = match registry {
-        Some(r) => r,
-        None => {
-            fallback = build_permissive_registry(graph);
-            &fallback
-        }
-    };
-    validate_graph(graph, reg)
-        .into_iter()
-        .filter(|d| d.file == file && lines.contains(&d.line))
-        .collect()
+    if let Some(diags) = precomputed {
+        return diags
+            .iter()
+            .filter(|d| d.file == file && lines.contains(&d.line))
+            .cloned()
+            .collect();
+    }
+    match registry {
+        Some(reg) => validate_graph(graph, reg)
+            .into_iter()
+            .filter(|d| d.file == file && lines.contains(&d.line))
+            .collect(),
+        None => graph
+            .cached_permissive_diagnostics(|g| {
+                let fallback = build_permissive_registry(g);
+                validate_graph(g, &fallback)
+            })
+            .iter()
+            .filter(|d| d.file == file && lines.contains(&d.line))
+            .cloned()
+            .collect(),
+    }
 }
 
 /// Materialize a declared slot's fallback children for Copy-on-Write insertion (`OverrideSlot`)
@@ -4645,7 +4843,7 @@ public component Page {
         .expect("materialize succeeds");
 
         // Apply MutationOp::OverrideSlot and verify serialized output + zero validation errors + algebraic undo!
-        let mut mutated = page_doc.clone();
+        let mut mutated = (*page_doc).clone();
         let inverse = apply_mutation_with_inverse(
             &mut mutated,
             &MutationOp::OverrideSlot {

@@ -756,7 +756,7 @@ fn compute_ops_blast_radius(
                 if let Some(rel_raw) = path.strip_prefix("pc/") {
                     let rel = normalize_path(rel_raw);
                     if let Ok(doc) = paperclip::parse_document(content, &rel) {
-                        cand_graph.documents.insert(rel, doc);
+                        cand_graph.documents.insert(rel, std::sync::Arc::new(doc));
                     }
                 }
             }

@@ -667,7 +667,8 @@ fn infer_graph_interface_inner(
         let mut docs = graph.documents.clone();
         for (path, doc) in extra {
             let norm = crate::semantic::normalize_path(path);
-            docs.entry(norm).or_insert_with(|| doc.clone());
+            docs.entry(norm)
+                .or_insert_with(|| std::sync::Arc::new(doc.clone()));
         }
         PcGraph {
             entry: graph.entry.clone(),
@@ -676,6 +677,7 @@ fn infer_graph_interface_inner(
             resolved_import_targets: graph.resolved_import_targets.clone(),
             file_packages: graph.file_packages.clone(),
             file_module_ids: graph.file_module_ids.clone(),
+            derived: Default::default(),
         }
     });
     let active_graph = merged_holder.as_ref().unwrap_or(graph);

@@ -381,6 +381,7 @@ public component OverviewPage {
         registry: None,
         style_models: Some(&models),
         environment: EnvironmentContext::default(),
+        ..Default::default()
     };
 
     // Build canonical drilled-in `virt_id` for `OverviewPage -> topHero -> primary -> status`!
@@ -498,6 +499,7 @@ public component Page {
         registry: None,
         style_models: Some(&models),
         environment: EnvironmentContext::default(),
+        ..Default::default()
     };
     let bar_id = comp_el_id(&graph, "Page", "bar");
     let cta_id = comp_el_id(&graph, "Toolbar", "cta");
@@ -557,6 +559,7 @@ public component ThemeDemo {
         registry: None,
         style_models: Some(&models),
         environment: EnvironmentContext::default(),
+        ..Default::default()
     };
     let tree = project_layer_tree(&graph);
     let mut ids = Vec::new();
@@ -817,6 +820,7 @@ public component Root {{
             registry: None,
             style_models: Some(&models),
             environment: env,
+            ..Default::default()
         };
 
         let tree = project_layer_tree(&graph);

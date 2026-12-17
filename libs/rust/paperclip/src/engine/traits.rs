@@ -415,14 +415,7 @@ impl EngineRegistry {
             if !visited.insert(format!("{child_file}::{comp_name}")) {
                 continue;
             }
-            let child_graph = PcGraph {
-                entry: child_file.clone(),
-                documents: graph.documents.clone(),
-                resolved_imports: graph.resolved_imports.clone(),
-                resolved_import_targets: graph.resolved_import_targets.clone(),
-                file_packages: graph.file_packages.clone(),
-                file_module_ids: graph.file_module_ids.clone(),
-            };
+            let child_graph = graph.with_entry(&child_file);
             let content_hash = hash_artifact_docs(&child_graph, &child_file);
             let artifact_key = ArtifactKey {
                 source_file: child_file.clone(),

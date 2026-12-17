@@ -253,8 +253,7 @@ fn graft_detach(
     // Ensure any preserved cross-file imports exist on `head_file`
     {
         let dest_doc = next_graph
-            .documents
-            .get_mut(head_file)
+            .doc_mut(head_file)
             .ok_or_else(|| format!("HEAD missing file `{head_file}`"))?;
         for (target_file, alias) in &needed_imports {
             ensure_import_alias(dest_doc, head_file, target_file, alias);
@@ -401,8 +400,7 @@ fn graft_fork(
 
     {
         let dest_doc = next_graph
-            .documents
-            .get_mut(head_file)
+            .doc_mut(head_file)
             .ok_or_else(|| format!("HEAD missing file `{head_file}`"))?;
         for (target_file, alias) in &needed_imports {
             ensure_import_alias(dest_doc, head_file, target_file, alias);
@@ -509,7 +507,7 @@ fn graft_upstream(
                     .get(&tok_file)
                     .and_then(|d| d.tokens.iter().find(|t| t.name == tok_name))
                 {
-                    if let Some(head_tok_doc) = next_graph.documents.get_mut(&tok_file) {
+                    if let Some(head_tok_doc) = next_graph.doc_mut(&tok_file) {
                         let changed = match head_tok_doc
                             .tokens
                             .iter_mut()
@@ -554,7 +552,7 @@ fn graft_upstream(
         updated_comp.render = Some(reconciled);
     }
 
-    if let Some(dest_doc) = next_graph.documents.get_mut(&target_comp_file) {
+    if let Some(dest_doc) = next_graph.doc_mut(&target_comp_file) {
         for (imp_file, alias) in &needed_imports {
             ensure_import_alias(dest_doc, &target_comp_file, imp_file, alias);
         }

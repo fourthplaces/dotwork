@@ -39,7 +39,7 @@ pub fn document_symbols(ws: &mut Workspace, doc_path: &str) -> Vec<DocumentSymbo
     };
     let graph = ws.load_graph_tolerant(&norm);
     let doc = match graph.as_ref().and_then(|g| g.documents.get(&norm)) {
-        Some(d) => d.clone(),
+        Some(d) => (**d).clone(),
         None => match ws.parse_tolerant(&norm, &open.text) {
             Some(d) => d,
             None => return Vec::new(),

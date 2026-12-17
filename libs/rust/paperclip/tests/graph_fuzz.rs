@@ -11,7 +11,10 @@ fn build_graph(files: &[(&str, &str)], entry: &str) -> PcGraph {
     for (path, src) in files {
         let doc = parse_document(src, path)
             .unwrap_or_else(|e| panic!("failed to parse fixture `{path}`: {e}\n{src}"));
-        documents.insert(paperclip::semantic::normalize_path(path), doc);
+        documents.insert(
+            paperclip::semantic::normalize_path(path),
+            std::sync::Arc::new(doc),
+        );
     }
     PcGraph {
         entry: paperclip::semantic::normalize_path(entry),
@@ -536,7 +539,10 @@ public component Page {
 
     // Apply all suggested refactors AFTER `ui.pc` has already been saved with raw text!
     let mut graph_after_save = graph_before.clone();
-    graph_after_save.documents.insert("ui.pc".into(), new_doc);
+    graph_after_save
+        .documents
+        .insert("ui.pc".into(), std::sync::Arc::new(new_doc));
+    graph_after_save.invalidate_derived();
     for sug in &suggestions {
         // Apply component rename & token rename cleanly onto other files
         if matches!(

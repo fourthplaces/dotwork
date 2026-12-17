@@ -226,12 +226,12 @@ pub fn diff_graphs(head: &PcGraph, cand: &PcGraph) -> GraphDiffReport {
         let h_syms = head
             .documents
             .get(file)
-            .map(extract_doc_symbols)
+            .map(|d| extract_doc_symbols(d))
             .unwrap_or_default();
         let c_syms = cand
             .documents
             .get(file)
-            .map(extract_doc_symbols)
+            .map(|d| extract_doc_symbols(d))
             .unwrap_or_default();
 
         // 1. Components (modified, added, removed)

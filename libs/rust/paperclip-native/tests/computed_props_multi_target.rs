@@ -70,6 +70,7 @@ public component SettingsScreen {
             device_class: Some("iphone".into()),
             ..Default::default()
         },
+        ..Default::default()
     };
     let title_light = ids
         .iter()
@@ -109,6 +110,7 @@ public component SettingsScreen {
             device_class: Some("iphone".into()),
             ..Default::default()
         },
+        ..Default::default()
     };
     let title_dark = inspect_node_with_options(&graph, &title_light.virt_id, &BTreeSet::new(), &iphone_dark_ax1)
         .expect("title dark");
@@ -135,6 +137,7 @@ public component SettingsScreen {
             device_class: Some("macos".into()),
             ..Default::default()
         },
+        ..Default::default()
     };
     let title_mac =
         inspect_node_with_options(&graph, &title_light.virt_id, &BTreeSet::new(), &mac_opts)
@@ -233,6 +236,7 @@ public component Screen {
         registry: None,
         style_models: Some(&models),
         environment: EnvironmentContext::default(),
+        ..Default::default()
     };
     let tree = project_layer_tree(&graph);
     let mut ids = Vec::new();
@@ -294,6 +298,7 @@ public component AndroidScreen {
             device_class: Some("android-phone".into()),
             ..Default::default()
         },
+        ..Default::default()
     };
     let tree = project_layer_tree(&graph);
     let mut ids = Vec::new();
@@ -349,6 +354,7 @@ public component AndroidScreen {
             device_class: Some("android-phone".into()),
             ..Default::default()
         },
+        ..Default::default()
     };
     let action_dark =
         inspect_node_with_options(&graph, &action.virt_id, &BTreeSet::new(), &dark_opts)

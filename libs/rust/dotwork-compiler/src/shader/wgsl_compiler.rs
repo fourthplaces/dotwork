@@ -38,13 +38,15 @@
 //! as `hash_11`. In a complete module a lib this build can't link (`std::`) is recorded, not linked,
 //! and naga reports any function the source then lacks.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use naga::back::{glsl, msl, spv};
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 use naga::{Module, ResourceBinding, ShaderStage};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::shader::error::{error_chain, Diagnostic, ShaderError};
 use crate::shader::ident::normalized_member;
@@ -565,9 +567,120 @@ fn place(diagnostic: &mut Diagnostic, segments: &[SourceSegment], line: u32, col
     diagnostic.column = Some(column);
 }
 
+const MAX_WGSL_CACHE_ENTRIES: usize = 64;
+
+#[derive(Default)]
+struct WgslLruCache {
+    order: VecDeque<[u8; 32]>,
+    entries: HashMap<[u8; 32], CompiledShader>,
+}
+
+impl WgslLruCache {
+    fn get(&mut self, key: &[u8; 32]) -> Option<CompiledShader> {
+        let val = self.entries.get(key)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(*key);
+        }
+        Some(val)
+    }
+
+    fn insert(&mut self, key: [u8; 32], value: CompiledShader) {
+        if let Some(pos) = self.order.iter().position(|k| k == &key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+        self.entries.insert(key, value);
+        while self.order.len() > MAX_WGSL_CACHE_ENTRIES {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+}
+
+fn wgsl_cache() -> &'static Mutex<WgslLruCache> {
+    static CACHE: OnceLock<Mutex<WgslLruCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(WgslLruCache::default()))
+}
+
+fn compute_wgsl_cache_key(
+    mode: WgslMode,
+    assembled: &AssembledWgsl,
+    libs: &[LibLink],
+    host: Option<&HostLayout>,
+    targets: TargetSet,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(mode.word().as_bytes());
+    hasher.update([
+        targets.wgsl as u8,
+        targets.metal_msl as u8,
+        targets.glsl_es300 as u8,
+        targets.spirv as u8,
+    ]);
+    hasher.update((assembled.source.len() as u64).to_le_bytes());
+    hasher.update(assembled.source.as_bytes());
+    for seg in &assembled.segments {
+        hasher.update((seg.label.len() as u64).to_le_bytes());
+        hasher.update(seg.label.as_bytes());
+        hasher.update(seg.first_line.to_le_bytes());
+        hasher.update(seg.line_count.to_le_bytes());
+        hasher.update([seg.generated as u8]);
+    }
+    for lib in libs {
+        hasher.update((lib.listed.len() as u64).to_le_bytes());
+        hasher.update(lib.listed.as_bytes());
+        hasher.update(lib.status.word().as_bytes());
+        if let Some(ref p) = lib.path {
+            let s = p.to_string_lossy();
+            hasher.update((s.len() as u64).to_le_bytes());
+            hasher.update(s.as_bytes());
+        }
+        if let Some(ref r) = lib.reason {
+            hasher.update((r.len() as u64).to_le_bytes());
+            hasher.update(r.as_bytes());
+        }
+    }
+    if let Some(h) = host {
+        let host_dbg = format!("{h:?}");
+        hasher.update([1u8]);
+        hasher.update((host_dbg.len() as u64).to_le_bytes());
+        hasher.update(host_dbg.as_bytes());
+    } else {
+        hasher.update([0u8]);
+    }
+    hasher.finalize().into()
+}
+
 /// Compiles WGSL to the three host targets. See the module docs for kernels, complete modules and libs.
+/// Successful compilations are memoized in a bounded content-addressed SHA-256 LRU cache.
 pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError> {
     let (mode, assembled, libs) = assemble_wgsl(input)?;
+    let targets = input.targets;
+    if targets.is_empty() {
+        return Err(ShaderError::Input("No targets to write.".to_string()));
+    }
+    let cache_key = compute_wgsl_cache_key(mode, &assembled, &libs, input.host, targets);
+    if let Ok(mut guard) = wgsl_cache().lock() {
+        if let Some(hit) = guard.get(&cache_key) {
+            return Ok(hit);
+        }
+    }
+    let compiled = compile_wgsl_assembled(mode, assembled, libs, input.host, targets)?;
+    if let Ok(mut guard) = wgsl_cache().lock() {
+        guard.insert(cache_key, compiled.clone());
+    }
+    Ok(compiled)
+}
+
+fn compile_wgsl_assembled(
+    mode: WgslMode,
+    assembled: AssembledWgsl,
+    libs: Vec<LibLink>,
+    host: Option<&HostLayout>,
+    targets: TargetSet,
+) -> Result<CompiledShader, ShaderError> {
     let (module, info) = parse_and_validate(&assembled.source, &assembled.segments)?;
     let reflection = Reflection::from_module(&module);
 
@@ -576,7 +689,7 @@ pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError
     let vertex_entry = pick_entry(&module, ShaderStage::Vertex, "vs_main")?;
 
     let mut notes = Vec::new();
-    let frame = match input.host {
+    let frame = match host {
         Some(host) => {
             let report = check_host_contract(&reflection, host, &fragment_entry);
             if !report.problems.is_empty() {
@@ -587,7 +700,7 @@ pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError
         }
         None => reflection.frame_layout(),
     };
-    let bindings = pass_bindings(input.host, &reflection);
+    let bindings = pass_bindings(host, &reflection);
     for link in &libs {
         match link.status {
             LibStatus::AlreadyInSource => {
@@ -602,10 +715,6 @@ pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError
         }
     }
 
-    let targets = input.targets;
-    if targets.is_empty() {
-        return Err(ShaderError::Input("No targets to write.".to_string()));
-    }
     let (metal_msl, metal_entry_points) = if targets.metal_msl {
         let (text, names) = write_msl(&module, &info, &bindings)?;
         (Some(text), names)
@@ -615,7 +724,7 @@ pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError
     let glsl_es300 = if targets.glsl_es300 {
         let (text, glsl_names) = write_glsl_fragment(&module, &info, &fragment_entry, &bindings)?;
         let text = enforce_highp(text)?;
-        if input.host.is_some() {
+        if host.is_some() {
             let problems = check_glsl_names(&text, &glsl_names, &bindings, &reflection, &fragment_entry);
             if !problems.is_empty() {
                 return Err(ShaderError::HostContract(problems));
@@ -648,7 +757,7 @@ pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError
         entry_points: module.entry_points.iter().map(|entry| entry.name.clone()).collect(),
         metal_entry_points,
         reflection,
-        layout: input.host.cloned(),
+        layout: host.cloned(),
         frame,
         bindings,
         libs,

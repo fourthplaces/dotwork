@@ -1,8 +1,9 @@
 //! Multi-file `.pc` dependency graph (`PcGraph`), import resolution, recursive `var(...)`
 //! token resolution, and explicit zero-cascade `style extends` flattening.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -89,7 +90,7 @@ pub struct ParsedDocCache {
 struct CachedDocEntry {
     fingerprint: (u64, usize),
     module_id: String,
-    doc: Document,
+    doc: Arc<Document>,
     imports: Vec<String>,
 }
 
@@ -119,8 +120,8 @@ impl ParsedDocCache {
         self.entries.clear();
     }
 
-    /// Return the parsed [`Document`] for `canonical_path`, reusing the cached AST when the
-    /// source fingerprint `(fnv1a_64, byte_len)` matches.
+    /// Return the parsed [`Document`] for `canonical_path`, reusing the cached `Arc<Document>` AST
+    /// when the source fingerprint `(fnv1a_64, byte_len)` matches.
     pub fn parse_cached(
         &mut self,
         canonical_path: &str,
@@ -136,10 +137,10 @@ impl ParsedDocCache {
             .is_some_and(|e| e.fingerprint == fp && e.module_id == module_id)
         {
             self.parse_hits += 1;
-            return Ok(&self.entries.get(&key).expect("checked").doc);
+            return Ok(self.entries.get(&key).expect("checked").doc.as_ref());
         }
         self.parse_misses += 1;
-        let doc = parse_document(source, &module_id).map_err(|e| format!("{key}: {e}"))?;
+        let doc = Arc::new(parse_document(source, &module_id).map_err(|e| format!("{key}: {e}"))?);
         let imports: Vec<String> = doc
             .imports
             .iter()
@@ -154,7 +155,19 @@ impl ParsedDocCache {
                 imports,
             },
         );
-        Ok(&self.entries.get(&key).expect("inserted").doc)
+        Ok(self.entries.get(&key).expect("inserted").doc.as_ref())
+    }
+
+    /// Zero-clone `Arc<Document>` variant of [`Self::parse_cached`].
+    pub fn parse_cached_arc(
+        &mut self,
+        canonical_path: &str,
+        source: &str,
+        loader: &dyn FileLoader,
+    ) -> Result<Arc<Document>, String> {
+        let key = normalize_path(canonical_path);
+        let _ = self.parse_cached(&key, source, loader)?;
+        Ok(self.entries.get(&key).expect("cached").doc.clone())
     }
 
     /// Return the subset of `candidate_entries` that are either directly in `changed_files` or
@@ -242,11 +255,113 @@ impl ParsedDocCache {
     }
 }
 
+#[derive(Debug, Clone)]
+struct TokenLoc {
+    ns_indices: Vec<usize>,
+    tok_idx: usize,
+}
+
+#[derive(Debug, Default)]
+struct FileTokenIndex {
+    all: HashMap<String, TokenLoc>,
+    public: HashMap<String, TokenLoc>,
+}
+
+#[derive(Debug, Default)]
+struct TokenGraphIndex {
+    per_file: HashMap<String, FileTokenIndex>,
+    non_pkg_declarer_counts: HashMap<String, usize>,
+}
+
+fn index_ns_tokens(
+    ns: &NamespaceDecl,
+    ns_path: &mut Vec<usize>,
+    seg_prefix: &str,
+    parent_public: bool,
+    out: &mut FileTokenIndex,
+) {
+    let ns_public = parent_public && ns.is_public;
+    for (ti, tok) in ns.tokens.iter().enumerate() {
+        let key = format!("{seg_prefix}\0{}", tok.name);
+        out.all.entry(key.clone()).or_insert_with(|| TokenLoc {
+            ns_indices: ns_path.clone(),
+            tok_idx: ti,
+        });
+        if ns_public && tok.is_public {
+            out.public.entry(key).or_insert_with(|| TokenLoc {
+                ns_indices: ns_path.clone(),
+                tok_idx: ti,
+            });
+        }
+    }
+    for (ci, child) in ns.namespaces.iter().enumerate() {
+        ns_path.push(ci);
+        let next_prefix = format!("{seg_prefix}\0{}", child.name);
+        index_ns_tokens(child, ns_path, &next_prefix, ns_public, out);
+        ns_path.pop();
+    }
+}
+
+fn index_doc_tokens(doc: &Document) -> FileTokenIndex {
+    let mut out = FileTokenIndex::default();
+    for (ti, tok) in doc.tokens.iter().enumerate() {
+        out.all.entry(tok.name.clone()).or_insert(TokenLoc {
+            ns_indices: Vec::new(),
+            tok_idx: ti,
+        });
+        if tok.is_public {
+            out.public.entry(tok.name.clone()).or_insert(TokenLoc {
+                ns_indices: Vec::new(),
+                tok_idx: ti,
+            });
+        }
+    }
+    let mut ns_path = Vec::new();
+    for (ni, ns) in doc.namespaces.iter().enumerate() {
+        ns_path.push(ni);
+        index_ns_tokens(ns, &mut ns_path, &ns.name, true, &mut out);
+        ns_path.pop();
+    }
+    out
+}
+
+fn resolve_token_loc<'a>(doc: &'a Document, loc: &TokenLoc) -> Option<&'a TokenDecl> {
+    if loc.ns_indices.is_empty() {
+        return doc.tokens.get(loc.tok_idx);
+    }
+    let mut ns = doc.namespaces.get(loc.ns_indices[0])?;
+    for &idx in &loc.ns_indices[1..] {
+        ns = ns.namespaces.get(idx)?;
+    }
+    ns.tokens.get(loc.tok_idx)
+}
+
+fn token_index_key(segs: &[String]) -> String {
+    segs.join("\0")
+}
+
+/// Lazy, immutable derived lookup indexes attached to a [`PcGraph`].
+///
+/// Built on first demand via `OnceLock` and reset automatically on `Clone` or `doc_mut()` so
+/// graphs stay cheap to construct while repeated token, mode, and inspection queries run in O(1).
+#[derive(Debug, Default)]
+pub struct GraphDerivedCache {
+    token_index: OnceLock<TokenGraphIndex>,
+    token_backed_variants: OnceLock<BTreeSet<(String, String)>>,
+    permissive_diagnostics: OnceLock<Arc<Vec<crate::schema::Diagnostic>>>,
+}
+
+impl Clone for GraphDerivedCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 /// Multi-file parsed `.pc` dependency graph.
 #[derive(Debug, Clone, Default)]
 pub struct PcGraph {
     pub entry: String,
-    pub documents: BTreeMap<String, Document>,
+    pub documents: BTreeMap<String, Arc<Document>>,
     /// Loader-resolved import map: `(from_file_norm, import_namespace) -> target_file_norm`.
     /// Populated by `load_recursive_cached` so custom `FileLoader::resolve_import` implementations
     /// are honored by `resolve_import_doc` instead of falling back solely to relative paths.
@@ -257,9 +372,81 @@ pub struct PcGraph {
     pub file_packages: BTreeMap<String, crate::resolver::PackageMeta>,
     /// Logical machine-independent `ModuleId` per loaded canonical file path.
     pub file_module_ids: BTreeMap<String, String>,
+    #[doc(hidden)]
+    pub derived: GraphDerivedCache,
 }
 
 impl PcGraph {
+    /// Clone this graph pointing at a different `entry` path without deep-cloning any ASTs
+    /// (shares `Arc<Document>` pointers across all loaded files).
+    pub fn with_entry(&self, entry: impl Into<String>) -> Self {
+        Self {
+            entry: normalize_path(&entry.into()),
+            documents: self.documents.clone(),
+            resolved_imports: self.resolved_imports.clone(),
+            resolved_import_targets: self.resolved_import_targets.clone(),
+            file_packages: self.file_packages.clone(),
+            file_module_ids: self.file_module_ids.clone(),
+            derived: GraphDerivedCache::default(),
+        }
+    }
+
+    /// Copy-on-write mutable access to a single document inside this graph, automatically
+    /// invalidating lazy derived indexes so cached lookups can never go stale.
+    pub fn doc_mut(&mut self, path: &str) -> Option<&mut Document> {
+        self.derived = GraphDerivedCache::default();
+        self.documents.get_mut(path).map(Arc::make_mut)
+    }
+
+    /// Reset lazy derived caches after direct mutations to `self.documents`.
+    pub fn invalidate_derived(&mut self) {
+        self.derived = GraphDerivedCache::default();
+    }
+
+    fn token_index(&self) -> &TokenGraphIndex {
+        self.derived.token_index.get_or_init(|| {
+            let mut per_file = HashMap::with_capacity(self.documents.len());
+            let mut non_pkg_declarer_counts: HashMap<String, usize> = HashMap::new();
+            for (file, doc) in &self.documents {
+                let idx = index_doc_tokens(doc);
+                if !self.file_packages.contains_key(file) {
+                    for key in idx.all.keys() {
+                        *non_pkg_declarer_counts.entry(key.clone()).or_insert(0) += 1;
+                    }
+                }
+                per_file.insert(file.clone(), idx);
+            }
+            TokenGraphIndex {
+                per_file,
+                non_pkg_declarer_counts,
+            }
+        })
+    }
+
+    pub(crate) fn cached_token_backed_variants(&self) -> &BTreeSet<(String, String)> {
+        self.derived.token_backed_variants.get_or_init(|| {
+            let mut token_backed = BTreeSet::new();
+            for (owner_file, tv) in self.collect_all_token_variants() {
+                for combo in &tv.variant_combos {
+                    for vpath in combo {
+                        if let Some(last) = vpath.segments.last() {
+                            token_backed.insert((owner_file.clone(), last.clone()));
+                        }
+                    }
+                }
+            }
+            token_backed
+        })
+    }
+
+    pub(crate) fn cached_permissive_diagnostics(
+        &self,
+        build_fn: impl FnOnce(&PcGraph) -> Vec<crate::schema::Diagnostic>,
+    ) -> &Arc<Vec<crate::schema::Diagnostic>> {
+        self.derived
+            .permissive_diagnostics
+            .get_or_init(|| Arc::new(build_fn(self)))
+    }
     pub fn load_fs(entry: &Path) -> Result<Self, String> {
         let canonical = entry
             .canonicalize()
@@ -297,6 +484,7 @@ impl PcGraph {
             resolved_import_targets: BTreeMap::new(),
             file_packages: BTreeMap::new(),
             file_module_ids: BTreeMap::new(),
+            derived: GraphDerivedCache::default(),
         };
         let mut visiting = BTreeSet::new();
         graph.load_recursive_cached(&entry_norm, loader, cache, overlays, &mut visiting)?;
@@ -334,6 +522,7 @@ impl PcGraph {
             resolved_import_targets: BTreeMap::new(),
             file_packages: BTreeMap::new(),
             file_module_ids: BTreeMap::new(),
+            derived: GraphDerivedCache::default(),
         };
         let mut errors = Vec::new();
         for entry in entries {
@@ -382,6 +571,7 @@ impl PcGraph {
             resolved_import_targets: BTreeMap::new(),
             file_packages: BTreeMap::new(),
             file_module_ids: BTreeMap::new(),
+            derived: GraphDerivedCache::default(),
         };
         let mut stack = vec![root];
         while let Some(cur) = stack.pop() {
@@ -434,10 +624,10 @@ impl PcGraph {
         }
         visiting.insert(key.clone());
         let doc = if let Some(ov) = overlays.get(&key) {
-            ov.clone()
+            Arc::new(ov.clone())
         } else {
             let source = loader.load_source(&key)?;
-            cache.parse_cached(&key, &source, loader)?.clone()
+            cache.parse_cached_arc(&key, &source, loader)?
         };
         self.file_module_ids
             .insert(key.clone(), loader.module_id(&key));
@@ -518,6 +708,7 @@ impl PcGraph {
     pub fn entry_doc(&self) -> Result<&Document, String> {
         self.documents
             .get(&self.entry)
+            .map(Arc::as_ref)
             .ok_or_else(|| format!("entry document `{}` not loaded", self.entry))
     }
 
@@ -528,13 +719,13 @@ impl PcGraph {
             .get(&(from_norm.clone(), namespace.to_string()))
         {
             if let Some(d) = self.documents.get(resolved) {
-                return Some((resolved.clone(), d));
+                return Some((resolved.clone(), d.as_ref()));
             }
         }
         let doc = self.documents.get(from_file).or_else(|| self.documents.get(&from_norm))?;
         let imp = doc.imports.iter().find(|i| i.namespace == namespace)?;
         let resolved = normalize_path(&resolve_relative_path(from_file, &imp.path));
-        self.documents.get(&resolved).map(|d| (resolved, d))
+        self.documents.get(&resolved).map(|d| (resolved, d.as_ref()))
     }
 
     /// Resolve a token `RefPath` (`ink`, `cyan.ink`, `midnight.ink`, `midnight.cyan.ink`).
@@ -622,10 +813,17 @@ impl PcGraph {
         if segs.is_empty() {
             return None;
         }
+        let idx = self.token_index();
         // Try imported file first when len >= 2
         if segs.len() >= 2 {
             if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
-                if let Some(tok) = find_token_in_doc(target_doc, &segs[1..], true) {
+                let key = token_index_key(&segs[1..]);
+                let tok = idx
+                    .per_file
+                    .get(&target_file)
+                    .and_then(|fi| fi.public.get(&key))
+                    .and_then(|loc| resolve_token_loc(target_doc, loc));
+                if let Some(tok) = tok {
                     let ns_prefix = &segs[1..segs.len() - 1];
                     let canonical =
                         self.canonical_token_css_var(&target_file, ns_prefix, &tok.name);
@@ -635,11 +833,16 @@ impl PcGraph {
         }
         // Otherwise look up in local file (top-level or local namespace)
         let doc = self.documents.get(from_file)?;
-        find_token_in_doc(doc, segs, false).map(|t| {
-            let ns_prefix = &segs[..segs.len() - 1];
-            let canonical = self.canonical_token_css_var(from_file, ns_prefix, &t.name);
-            (from_file.to_string(), canonical, t)
-        })
+        let key = token_index_key(segs);
+        let tok = idx
+            .per_file
+            .get(from_file)
+            .and_then(|fi| fi.all.get(&key))
+            .and_then(|loc| resolve_token_loc(doc, loc))
+            .or_else(|| find_token_in_doc(doc, segs, false))?;
+        let ns_prefix = &segs[..segs.len() - 1];
+        let canonical = self.canonical_token_css_var(from_file, ns_prefix, &tok.name);
+        Some((from_file.to_string(), canonical, tok))
     }
 
     /// Canonical CSS variable name (without leading `--`) for a token declared in `owner_file`.
@@ -664,22 +867,17 @@ impl PcGraph {
         {
             return base;
         }
-        let mut full_segs: Vec<String> = ns_prefix.to_vec();
-        full_segs.push(tok_name.to_string());
-        let mut declarer_count = 0usize;
-        for (doc_file, doc) in &self.documents {
-            // Only count same-scope non-package siblings for local stem disambiguation;
-            // cross-package prefix differences are isolated by `effective_token_prefix`.
-            if self.file_packages.contains_key(doc_file) {
-                continue;
-            }
-            if find_token_in_doc(doc, &full_segs, false).is_some() {
-                declarer_count += 1;
-                if declarer_count > 1 {
-                    break;
-                }
-            }
-        }
+        let key = if ns_prefix.is_empty() {
+            tok_name.to_string()
+        } else {
+            format!("{}\0{tok_name}", ns_prefix.join("\0"))
+        };
+        let declarer_count = self
+            .token_index()
+            .non_pkg_declarer_counts
+            .get(&key)
+            .copied()
+            .unwrap_or(0);
         if declarer_count <= 1 {
             base
         } else {

@@ -66,6 +66,7 @@ public component FormCard {
             text_scale: TextScale::Default,
             ..Default::default()
         },
+        ..Default::default()
     };
     let tree = project_layer_tree(&graph);
     let mut ids = Vec::new();

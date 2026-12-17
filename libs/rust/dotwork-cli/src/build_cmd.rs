@@ -1386,14 +1386,7 @@ fn emit_swiftui_mounted_resources(
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("asset");
-        let child_graph = PcGraph {
-            entry: file.clone(),
-            documents: graph.documents.clone(),
-            resolved_imports: graph.resolved_imports.clone(),
-            resolved_import_targets: graph.resolved_import_targets.clone(),
-            file_packages: graph.file_packages.clone(),
-            file_module_ids: graph.file_module_ids.clone(),
-        };
+        let child_graph = graph.with_entry(file);
 
         match child_target {
             "custom/lottie" => {
