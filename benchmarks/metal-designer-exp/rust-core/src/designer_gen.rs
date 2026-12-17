@@ -65,6 +65,12 @@ pub struct TreeView {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TreeWindow {
+    pub total: u64,
+    pub rows: Vec<LayerRow>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct InspectorView {
     pub rows: Vec<InspectorRow>,
 }
@@ -223,6 +229,8 @@ pub trait DesignerPure {
     fn view_draft(&self, state: &DesignerState, data: &DesignerData) -> DraftView;
     /// View `tree`
     fn view_tree(&self, state: &DesignerState, data: &DesignerData) -> TreeView;
+    /// View `treeWindow`
+    fn view_tree_window(&self, state: &DesignerState, data: &DesignerData, offset: u64, limit: u64) -> TreeWindow;
     /// View `inspector`
     fn view_inspector(&self, state: &DesignerState, data: &DesignerData) -> InspectorView;
 }
@@ -251,8 +259,9 @@ impl DesignerMachine {
     pub const VIEW_UI_BIT: u64 = 1u64 << 0;
     pub const VIEW_DRAFT_BIT: u64 = 1u64 << 1;
     pub const VIEW_TREE_BIT: u64 = 1u64 << 2;
-    pub const VIEW_INSPECTOR_BIT: u64 = 1u64 << 3;
-    pub const ALL_VIEWS_MASK: u64 = 15u64;
+    pub const VIEW_TREE_WINDOW_BIT: u64 = 1u64 << 3;
+    pub const VIEW_INSPECTOR_BIT: u64 = 1u64 << 4;
+    pub const ALL_VIEWS_MASK: u64 = 31u64;
 
     #[must_use]
     pub fn new() -> (Self, Vec<DesignerEffectCmd>) {
@@ -587,6 +596,10 @@ impl DesignerMachine {
 
     pub fn view_tree(&self, pure: &impl DesignerPure) -> TreeView {
         pure.view_tree(&self.state, &self.data)
+    }
+
+    pub fn view_tree_window(&self, pure: &impl DesignerPure, offset: u64, limit: u64) -> TreeWindow {
+        pure.view_tree_window(&self.state, &self.data, offset, limit)
     }
 
     pub fn view_inspector(&self, pure: &impl DesignerPure) -> InspectorView {

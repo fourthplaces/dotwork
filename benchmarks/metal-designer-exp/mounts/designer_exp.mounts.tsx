@@ -20,18 +20,16 @@ export function AddStyleFormScreen({ views, send, canAccept, Components }: {
   const Root = Components["AddStyleForm"];
   const props: Record<string, any> = {
     "data-rail-mount": "designer_exp.AddStyleForm",
-    propNameIn: draft.newPropName,
-    propValIn: draft.newPropValue,
-    onPropNameInInput: (value?: any) => send("addStylePropInput", { value }),
-    onPropValInInput: (value?: any) => send("addStyleValInput", { value }),
-    onAddFormSubmit: () => send("addStyleSubmitted"),
-    onConfirmAddBtnPress: () => send("addStyleSubmitted"),
-    onCancelAddBtnPress: () => send("addStyleCancelled"),
-    addFormDisabled: !canAccept("addStyleSubmitted"),
-    cancelAddBtnDisabled: !canAccept("addStyleCancelled"),
-    confirmAddBtnDisabled: !canAccept("addStyleSubmitted"),
-    propNameInDisabled: !canAccept("addStylePropInput"),
-    propValInDisabled: !canAccept("addStyleValInput"),
+    propName: draft.newPropName,
+    propVal: draft.newPropValue,
+    onPropNameChanged: (value?: any) => send("addStylePropInput", { value }),
+    onPropValChanged: (value?: any) => send("addStyleValInput", { value }),
+    onSubmitted: () => send("addStyleSubmitted"),
+    onCancelled: () => send("addStyleCancelled"),
+    cancelledDisabled: !canAccept("addStyleCancelled"),
+    propNameChangedDisabled: !canAccept("addStylePropInput"),
+    propValChangedDisabled: !canAccept("addStyleValInput"),
+    submittedDisabled: !canAccept("addStyleSubmitted"),
   };
   return React.createElement(Root, props);
 }
@@ -49,35 +47,37 @@ export function DesignerWorkbenchScreen({ views, send, canAccept, Components }: 
     phase: ui.phase,
     statusText: ui.statusText,
     selectedLabel: ui.selectedLabel,
-    filterIn: draft.filterQuery,
-    renameIn: draft.renameDraft,
+    filterQuery: draft.filterQuery,
+    renameDraft: draft.renameDraft,
     layerTree: (tree.rows ?? []).map((row: any) => {
       switch (row.kind) {
-        case "folder": return React.createElement(Components["FolderRow"], { key: row.id, label: row?.label, depthPx: row?.depthPx, countLabel: row?.countLabel, expanded: row?.expanded, selected: row?.selected, hovered: row?.hovered, onToggleBtnPress: () => send("toggleFolder", { id: row?.id }), onSelectBtnPress: () => send("selectNode", { id: row?.id }), onDeleteBtnPress: () => send("deleteNode", { id: row?.id }) });
-        case "node": return React.createElement(Components["NodeRow"], { key: row.id, label: row?.label, tagLabel: row?.tagLabel, depthPx: row?.depthPx, docUrl: _safeUrl(row?.docUrl), selected: row?.selected, hovered: row?.hovered, onSelectBtnPress: () => send("selectNode", { id: row?.id }), onDeleteBtnPress: () => send("deleteNode", { id: row?.id }) });
-        case "component": return React.createElement(Components["ComponentRow"], { key: row.id, label: row?.label, depthPx: row?.depthPx, selected: row?.selected, hovered: row?.hovered, onSelectBtnPress: () => send("selectNode", { id: row?.id }), onDeleteBtnPress: () => send("deleteNode", { id: row?.id }) });
+        case "folder": return React.createElement(Components["FolderRow"], { key: row.id, label: row?.label, depthPx: row?.depthPx, countLabel: row?.countLabel, expanded: row?.expanded, selected: row?.selected, hovered: row?.hovered, onToggled: () => send("toggleFolder", { id: row?.id }), onSelected: () => send("selectNode", { id: row?.id }), onDeleted: () => send("deleteNode", { id: row?.id }) });
+        case "node": return React.createElement(Components["NodeRow"], { key: row.id, label: row?.label, tagLabel: row?.tagLabel, depthPx: row?.depthPx, docUrl: _safeUrl(row?.docUrl), selected: row?.selected, hovered: row?.hovered, onSelected: () => send("selectNode", { id: row?.id }), onDeleted: () => send("deleteNode", { id: row?.id }) });
+        case "component": return React.createElement(Components["ComponentRow"], { key: row.id, label: row?.label, depthPx: row?.depthPx, selected: row?.selected, hovered: row?.hovered, onSelected: () => send("selectNode", { id: row?.id }), onDeleted: () => send("deleteNode", { id: row?.id }) });
         default: return null;
       }
     }),
     inspectorRows: (inspector.rows ?? []).map((row: any) => {
       switch (row.kind) {
         case "section": return React.createElement(Components["SectionHeader"], { key: row.id, title: row?.title });
-        case "decl": return React.createElement(Components["StyleDeclRow"], { key: row.id, propName: row?.propName, valueText: row?.valueText, onValInCommit: (value?: any) => send("styleValueCommitted", { id: row?.id, value }), onRemoveStyleBtnPress: () => send("removeStyle", { id: row?.id }) });
+        case "decl": return React.createElement(Components["StyleDeclRow"], { key: row.id, propName: row?.propName, valueText: row?.valueText, onValueCommitted: (value?: any) => send("styleValueCommitted", { id: row?.id, value }), onRemoved: () => send("removeStyle", { id: row?.id }) });
         case "provenance": return React.createElement(Components["ProvenanceRow"], { key: row.id, sourceText: row?.sourceText, docUrl: _safeUrl(row?.docUrl) });
         default: return null;
       }
     }),
     addStyleSlot: ui.addingStyle ? React.createElement(AddStyleFormScreen, { views, send, canAccept, Components }) : undefined,
-    onFilterInInput: (value?: any) => send("filterChanged", { value }),
-    onRenameInInput: (value?: any) => send("renameInput", { value }),
-    onRenameInCommit: (value?: any) => send("renameCommitted", { value }),
-    onRenameInCancel: () => send("renameCancelled"),
-    onSortBtnPress: () => send("sortToggled"),
-    onOpenAddStyleBtnPress: () => send("openAddStyle"),
-    filterInDisabled: !canAccept("filterChanged"),
-    openAddStyleBtnDisabled: !canAccept("openAddStyle"),
-    renameInDisabled: !(canAccept("renameInput") || canAccept("renameCommitted") || canAccept("renameCancelled")),
-    sortBtnDisabled: !canAccept("sortToggled"),
+    onFilterChanged: (value?: any) => send("filterChanged", { value }),
+    onRenameInput: (value?: any) => send("renameInput", { value }),
+    onRenameCommitted: (value?: any) => send("renameCommitted", { value }),
+    onRenameCancelled: () => send("renameCancelled"),
+    onSortRequested: () => send("sortToggled"),
+    onAddStyleOpened: () => send("openAddStyle"),
+    addStyleOpenedDisabled: !canAccept("openAddStyle"),
+    filterChangedDisabled: !canAccept("filterChanged"),
+    renameCancelledDisabled: !canAccept("renameCancelled"),
+    renameCommittedDisabled: !canAccept("renameCommitted"),
+    renameInputDisabled: !canAccept("renameInput"),
+    sortRequestedDisabled: !canAccept("sortToggled"),
   };
   return React.createElement(Root, props);
 }

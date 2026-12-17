@@ -9,25 +9,24 @@ rail designer_exp (version: v1, host: "mothership/v1", mode: closed) {
     statusText    <- ui.statusText
     selectedLabel <- ui.selectedLabel
 
-    filterIn <- draft.filterQuery
-    on filterIn.input -> filterChanged
+    filterQuery <- draft.filterQuery
+    on filterChanged -> filterChanged
 
-    renameIn <- draft.renameDraft
-    on renameIn.input  -> renameInput
-    on renameIn.commit -> renameCommitted
-    on renameIn.cancel -> renameCancelled
+    renameDraft <- draft.renameDraft
+    on renameInput     -> renameInput
+    on renameCommitted -> renameCommitted
+    on renameCancelled -> renameCancelled
 
-    on sortBtn.press         -> sortToggled
-    on openAddStyleBtn.press -> openAddStyle
+    on sortRequested  -> sortToggled
+    on addStyleOpened -> openAddStyle
 
     when ui.addingStyle mount AddStyleForm at addStyleSlot {
-      propNameIn <- draft.newPropName
-      on propNameIn.input -> addStylePropInput
-      propValIn  <- draft.newPropValue
-      on propValIn.input  -> addStyleValInput
-      on addForm.submit       -> addStyleSubmitted
-      on confirmAddBtn.press  -> addStyleSubmitted
-      on cancelAddBtn.press   -> addStyleCancelled
+      propName <- draft.newPropName
+      on propNameChanged -> addStylePropInput
+      propVal  <- draft.newPropValue
+      on propValChanged  -> addStyleValInput
+      on submitted -> addStyleSubmitted
+      on cancelled -> addStyleCancelled
     }
 
     each layerTree <- tree.rows (key: id) match kind {
@@ -38,9 +37,9 @@ rail designer_exp (version: v1, host: "mothership/v1", mode: closed) {
         expanded   <- row.expanded
         selected   <- row.selected
         hovered    <- row.hovered
-        on toggleBtn.press -> toggleFolder(row.id)
-        on selectBtn.press -> selectNode(row.id)
-        on deleteBtn.press -> deleteNode(row.id)
+        on toggled  -> toggleFolder(row.id)
+        on selected -> selectNode(row.id)
+        on deleted  -> deleteNode(row.id)
       }
       node => NodeRow {
         label    <- row.label
@@ -49,16 +48,16 @@ rail designer_exp (version: v1, host: "mothership/v1", mode: closed) {
         docUrl   <- row.docUrl
         selected <- row.selected
         hovered  <- row.hovered
-        on selectBtn.press -> selectNode(row.id)
-        on deleteBtn.press -> deleteNode(row.id)
+        on selected -> selectNode(row.id)
+        on deleted  -> deleteNode(row.id)
       }
       component => ComponentRow {
         label    <- row.label
         depthPx  <- row.depthPx
         selected <- row.selected
         hovered  <- row.hovered
-        on selectBtn.press -> selectNode(row.id)
-        on deleteBtn.press -> deleteNode(row.id)
+        on selected -> selectNode(row.id)
+        on deleted  -> deleteNode(row.id)
       }
     }
 
@@ -69,8 +68,8 @@ rail designer_exp (version: v1, host: "mothership/v1", mode: closed) {
       decl => StyleDeclRow {
         propName  <- row.propName
         valueText <- row.valueText
-        on valIn.commit         -> styleValueCommitted(row.id)
-        on removeStyleBtn.press -> removeStyle(row.id)
+        on valueCommitted -> styleValueCommitted(row.id)
+        on removed        -> removeStyle(row.id)
       }
       provenance => ProvenanceRow {
         sourceText <- row.sourceText

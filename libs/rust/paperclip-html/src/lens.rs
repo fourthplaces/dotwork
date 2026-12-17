@@ -1569,6 +1569,7 @@ fn reconcile_element(
             extends: orig.extends,
             args: next_args,
             styles: next_styles,
+            signals: orig.signals,
             overrides: orig.overrides,
             children: next_children,
             doc: orig.doc, // Preserves `@frame(...)` and doc comments!
@@ -1592,6 +1593,7 @@ fn reconcile_element(
             extends: None,
             args: next_args,
             styles: next_styles,
+            signals: Vec::new(),
             overrides: Vec::new(),
             children: next_children,
             doc: None,

@@ -4461,6 +4461,7 @@ fn materialize_element(
             .iter()
             .map(|st| materialize_style_block(graph, caller_file, def_file, st, bindings))
             .collect(),
+        signals: el.signals.clone(),
         overrides: el
             .overrides
             .iter()

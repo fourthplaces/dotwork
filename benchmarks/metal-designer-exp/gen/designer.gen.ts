@@ -52,6 +52,11 @@ export interface TreeView {
   readonly rows: ReadonlyArray<LayerRow>;
 }
 
+export interface TreeWindow {
+  readonly total: number;
+  readonly rows: ReadonlyArray<LayerRow>;
+}
+
 export interface InspectorView {
   readonly rows: ReadonlyArray<InspectorRow>;
 }
@@ -154,6 +159,7 @@ export interface DesignerViews {
   readonly ui: () => UiView;
   readonly draft: () => DraftView;
   readonly tree: () => TreeView;
+  readonly treeWindow: (params: { readonly offset: number; readonly limit: number }) => TreeWindow;
   readonly inspector: () => InspectorView;
 }
 
@@ -252,6 +258,7 @@ export const DesignerSpec: RuntimeSpec = {
     { name: 'ui', isPub: true, reads: [{ kind: 'local', machine: 'flow', state: null }] },
     { name: 'draft', isPub: true, reads: [{ kind: 'local', machine: 'flow', state: null }] },
     { name: 'tree', isPub: true, reads: [{ kind: 'local', machine: 'flow', state: null }] },
+    { name: 'treeWindow', isPub: true, reads: [{ kind: 'local', machine: 'flow', state: null }] },
     { name: 'inspector', isPub: true, reads: [{ kind: 'local', machine: 'flow', state: null }] },
   ],
   schemas: {
@@ -319,6 +326,7 @@ export interface DesignerPureContract {
     readonly ui: (state: DesignerFlowState, data: DesignerFlowData) => UiView;
     readonly draft: (state: DesignerFlowState, data: DesignerFlowData) => DraftView;
     readonly tree: (state: DesignerFlowState, data: DesignerFlowData) => TreeView;
+    readonly treeWindow: (state: DesignerFlowState, data: DesignerFlowData, params: { readonly offset: number; readonly limit: number }) => TreeWindow;
     readonly inspector: (state: DesignerFlowState, data: DesignerFlowData) => InspectorView;
   };
 }
@@ -376,6 +384,7 @@ export function createDesignerContext(opts: {
     ui: () => rt.evalView('ui') as UiView,
     draft: () => rt.evalView('draft') as DraftView,
     tree: () => rt.evalView('tree') as TreeView,
+    treeWindow: (params) => rt.evalView('treeWindow', params) as TreeWindow,
     inspector: () => rt.evalView('inspector') as InspectorView,
   });
   return {

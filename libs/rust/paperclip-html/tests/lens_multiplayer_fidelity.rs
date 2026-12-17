@@ -155,6 +155,7 @@ fn m1_stale_lens_three_way_merge_preserves_concurrent_studio_node_and_style_edit
                 extends: None,
                 args: vec![],
                 styles: vec![],
+                signals: vec![],
                 overrides: vec![],
                 children: vec![ChildNode::Text {
                     id: "studio_badge_txt".into(),

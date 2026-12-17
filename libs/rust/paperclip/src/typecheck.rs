@@ -589,6 +589,79 @@ pub fn validate_component_types(
     let mut top_level_prop_names = BTreeSet::new();
     let mut prop_types: BTreeMap<String, (String, TypeExpr, bool)> = BTreeMap::new();
 
+    // Validate declared component signals (unique names + valid param types) & element `on <ev> -> <sig>` forwards
+    let mut declared_signals = BTreeSet::new();
+    for sig in &comp.signals {
+        if !declared_signals.insert(sig.name.clone()) {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: sig.span.line,
+                col: sig.span.col,
+                code: "pc.duplicate_component_member".to_string(),
+                message: format!(
+                    "Duplicate signal `{}` on component `{}`.",
+                    sig.name, comp.name
+                ),
+                hint: Some("Each signal on a component must have a unique name.".to_string()),
+                fix: None,
+            });
+        }
+        for param in &sig.params {
+            if let Some(ref ty) = param.type_expr {
+                validate_type_expr(graph, file, ty, param.span, false, used_imports, diags);
+            }
+        }
+    }
+    if let Some(ref root) = comp.render {
+        fn check_signal_forwards(
+            el: &ElementNode,
+            comp_name: &str,
+            file: &str,
+            declared: &BTreeSet<String>,
+            diags: &mut Vec<Diagnostic>,
+        ) {
+            for fwd in &el.signals {
+                if !declared.contains(&fwd.target) {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: DiagnosticAltitude::Component,
+                        file: file.to_string(),
+                        line: fwd.span.line,
+                        col: fwd.span.col,
+                        code: "pc.unknown_signal".to_string(),
+                        message: format!(
+                            "Signal forward `on {} -> {}` references undeclared signal `{}` on component `{}`.",
+                            fwd.event, fwd.target, fwd.target, comp_name
+                        ),
+                        hint: Some(format!(
+                            "Declare `signal {}` at the top of component `{}`.",
+                            fwd.target, comp_name
+                        )),
+                        fix: None,
+                    });
+                }
+            }
+            for child in &el.children {
+                match child {
+                    ChildNode::Element(sub) => {
+                        check_signal_forwards(sub, comp_name, file, declared, diags);
+                    }
+                    ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                        for sub in children {
+                            if let ChildNode::Element(e) = sub {
+                                check_signal_forwards(e, comp_name, file, declared, diags);
+                            }
+                        }
+                    }
+                    ChildNode::Text { .. } => {}
+                }
+            }
+        }
+        check_signal_forwards(root, &comp.name, file, &declared_signals, diags);
+    }
+
     for (ns, prop) in comp.all_props() {
         let qkey = (ns.map(str::to_string), prop.name.clone());
         if !seen_qualified_props.insert(qkey) {

@@ -1194,6 +1194,39 @@ pub struct OverrideNode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SignalParam {
+    pub name: String,
+    pub param_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_expr: Option<TypeExpr>,
+    #[serde(default)]
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignalDecl {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<SignalParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    #[serde(default)]
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignalForward {
+    pub event: String,
+    pub target: String,
+    #[serde(default)]
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ElementNode {
     #[serde(default)]
     pub id: String,
@@ -1208,6 +1241,8 @@ pub struct ElementNode {
     pub args: Vec<(String, Expr)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub styles: Vec<StyleBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<SignalForward>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<OverrideNode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1268,6 +1303,8 @@ pub struct ComponentDecl {
     pub scripts: Vec<ScriptDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<PropDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<SignalDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub namespaces: Vec<PropNamespaceDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -6,18 +6,16 @@ public struct AddStyleFormScreen<Store: RailMachineStore>: View {
 
   public var body: some View {
     AddStyleFormView(
-      propNameIn: store.draft.newPropName,
-      propValIn: store.draft.newPropValue,
-      onPropNameInInput: { value in store.send(.addStylePropInput(value: value)) },
-      onPropValInInput: { value in store.send(.addStyleValInput(value: value)) },
-      onAddFormSubmit: { store.send(.addStyleSubmitted) },
-      onConfirmAddBtnPress: { store.send(.addStyleSubmitted) },
-      onCancelAddBtnPress: { store.send(.addStyleCancelled) },
-      addFormDisabled: !store.canAccept(.addStyleSubmitted),
-      cancelAddBtnDisabled: !store.canAccept(.addStyleCancelled),
-      confirmAddBtnDisabled: !store.canAccept(.addStyleSubmitted),
-      propNameInDisabled: !store.canAccept(.addStylePropInput),
-      propValInDisabled: !store.canAccept(.addStyleValInput)
+      propName: store.draft.newPropName,
+      propVal: store.draft.newPropValue,
+      onPropNameChanged: { value in store.send(.addStylePropInput(value: value)) },
+      onPropValChanged: { value in store.send(.addStyleValInput(value: value)) },
+      onSubmitted: { store.send(.addStyleSubmitted) },
+      onCancelled: { store.send(.addStyleCancelled) },
+      cancelledDisabled: !store.canAccept(.addStyleCancelled),
+      propNameChangedDisabled: !store.canAccept(.addStylePropInput),
+      propValChangedDisabled: !store.canAccept(.addStyleValInput),
+      submittedDisabled: !store.canAccept(.addStyleSubmitted)
     )
   }
 }
@@ -30,14 +28,14 @@ public struct DesignerWorkbenchScreen<Store: RailMachineStore>: View {
       phase: store.ui.phase,
       statusText: store.ui.statusText,
       selectedLabel: store.ui.selectedLabel,
-      filterIn: store.draft.filterQuery,
-      renameIn: store.draft.renameDraft,
+      filterQuery: store.draft.filterQuery,
+      renameDraft: store.draft.renameDraft,
       layerTree: {
         ForEach(store.tree.rows, id: \.id) { row in
           switch row.kind {
-        case "folder": FolderRowView(row: row, onToggleBtnPress: { store.send(.toggleFolder(id: row.id)) }, onSelectBtnPress: { store.send(.selectNode(id: row.id)) }, onDeleteBtnPress: { store.send(.deleteNode(id: row.id)) })
-        case "node": NodeRowView(row: row, onSelectBtnPress: { store.send(.selectNode(id: row.id)) }, onDeleteBtnPress: { store.send(.deleteNode(id: row.id)) })
-        case "component": ComponentRowView(row: row, onSelectBtnPress: { store.send(.selectNode(id: row.id)) }, onDeleteBtnPress: { store.send(.deleteNode(id: row.id)) })
+        case "folder": FolderRowView(row: row, onToggled: { store.send(.toggleFolder(id: row.id)) }, onSelected: { store.send(.selectNode(id: row.id)) }, onDeleted: { store.send(.deleteNode(id: row.id)) })
+        case "node": NodeRowView(row: row, onSelected: { store.send(.selectNode(id: row.id)) }, onDeleted: { store.send(.deleteNode(id: row.id)) })
+        case "component": ComponentRowView(row: row, onSelected: { store.send(.selectNode(id: row.id)) }, onDeleted: { store.send(.deleteNode(id: row.id)) })
         default: EmptyView()
           }
         }
@@ -46,23 +44,25 @@ public struct DesignerWorkbenchScreen<Store: RailMachineStore>: View {
         ForEach(store.inspector.rows, id: \.id) { row in
           switch row.kind {
         case "section": SectionHeaderView(row: row)
-        case "decl": StyleDeclRowView(row: row, onValInCommit: { value in store.send(.styleValueCommitted(id: row.id, value: value)) }, onRemoveStyleBtnPress: { store.send(.removeStyle(id: row.id)) })
+        case "decl": StyleDeclRowView(row: row, onValueCommitted: { value in store.send(.styleValueCommitted(id: row.id, value: value)) }, onRemoved: { store.send(.removeStyle(id: row.id)) })
         case "provenance": ProvenanceRowView(row: row)
         default: EmptyView()
           }
         }
       },
       addStyleSlot: { if store.ui.addingStyle { AddStyleFormScreen(store: store) } },
-      onFilterInInput: { value in store.send(.filterChanged(value: value)) },
-      onRenameInInput: { value in store.send(.renameInput(value: value)) },
-      onRenameInCommit: { value in store.send(.renameCommitted(value: value)) },
-      onRenameInCancel: { store.send(.renameCancelled) },
-      onSortBtnPress: { store.send(.sortToggled) },
-      onOpenAddStyleBtnPress: { store.send(.openAddStyle) },
-      filterInDisabled: !store.canAccept(.filterChanged),
-      openAddStyleBtnDisabled: !store.canAccept(.openAddStyle),
-      renameInDisabled: !(store.canAccept(.renameInput) || store.canAccept(.renameCommitted) || store.canAccept(.renameCancelled)),
-      sortBtnDisabled: !store.canAccept(.sortToggled)
+      onFilterChanged: { value in store.send(.filterChanged(value: value)) },
+      onRenameInput: { value in store.send(.renameInput(value: value)) },
+      onRenameCommitted: { value in store.send(.renameCommitted(value: value)) },
+      onRenameCancelled: { store.send(.renameCancelled) },
+      onSortRequested: { store.send(.sortToggled) },
+      onAddStyleOpened: { store.send(.openAddStyle) },
+      addStyleOpenedDisabled: !store.canAccept(.openAddStyle),
+      filterChangedDisabled: !store.canAccept(.filterChanged),
+      renameCancelledDisabled: !store.canAccept(.renameCancelled),
+      renameCommittedDisabled: !store.canAccept(.renameCommitted),
+      renameInputDisabled: !store.canAccept(.renameInput),
+      sortRequestedDisabled: !store.canAccept(.sortToggled)
     )
   }
 }

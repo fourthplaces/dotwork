@@ -67,7 +67,8 @@ pub use ast::{
     validate_global_style_target, validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
     ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment, DocVariantDecl, Document,
     ElementNode, Expr, FontDecl, ImportDecl, LintAllowDirective, NamespaceDecl, OverrideNode,
-    PcFileKind, PrimitiveType, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl, Span, StyleBlock,
+    PcFileKind, PrimitiveType, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl, SignalDecl,
+    SignalForward, SignalParam, Span, StyleBlock,
     TokenDecl, TokenVariantBlock, TokenVariantOverride, TransitionDecl, TriggerAtom, TriggerDecl,
     TypeDecl, TypeExpr, TypeField, TypeLiteral, UniversalQuery, VariantDecl, VariantKind,
 };

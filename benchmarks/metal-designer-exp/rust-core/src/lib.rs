@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use designer_gen::{
     DesignerData, DesignerEvent, DesignerMachine, DesignerPure, DesignerState, DraftView,
-    InspectorView, TreeView, UiView,
+    InspectorView, TreeView, TreeWindow, UiView,
 };
 use paperclip::ast::{ChildNode, Document, ElementNode};
 use serde::Serialize;
@@ -239,6 +239,15 @@ impl DesignerPure for DesignerPureImpl {
     }
     fn view_tree(&self, _state: &DesignerState, _data: &DesignerData) -> TreeView {
         TreeView { rows: Vec::new() }
+    }
+    fn view_tree_window(
+        &self,
+        _state: &DesignerState,
+        _data: &DesignerData,
+        _offset: u64,
+        _limit: u64,
+    ) -> TreeWindow {
+        TreeWindow { total: 0, rows: Vec::new() }
     }
     fn view_inspector(&self, _state: &DesignerState, _data: &DesignerData) -> InspectorView {
         InspectorView { rows: Vec::new() }
@@ -820,6 +829,11 @@ mod tests {
         assert_eq!(m.state_epoch(), 2);
         assert!(m.can_accept("addStyleSubmitted"));
         assert!(!m.can_accept("openAddStyle"));
+
+        // Parameterized view `treeWindow(offset, limit)` compiles and runs on the generated machine!
+        let win = m.view_tree_window(&pure, 0, 25);
+        assert_eq!(win.total, 0);
+        assert!(win.rows.is_empty());
     }
 
     #[test]

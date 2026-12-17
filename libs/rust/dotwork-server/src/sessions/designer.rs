@@ -789,6 +789,7 @@ impl SessionStore {
                                         ("size".to_string(), paperclip::Expr::Number(size)),
                                     ],
                                     styles: Vec::new(),
+                                    signals: Vec::new(),
                                     overrides: Vec::new(),
                                     children: Vec::new(),
                                     doc: None,

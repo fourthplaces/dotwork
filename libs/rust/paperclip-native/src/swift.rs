@@ -721,6 +721,7 @@ impl<'a> SwiftCtx<'a> {
             implements: None,
             scripts: Vec::new(),
             props: Vec::new(),
+            signals: Vec::new(),
             namespaces: Vec::new(),
             variants: Vec::new(),
             transitions: Vec::new(),
@@ -1457,6 +1458,34 @@ impl<'a> SwiftCtx<'a> {
             };
             init_params.push(format!("{pname}: {full_ty}{default_str}"));
             init_assigns.push(format!("        self.{pname} = {pname}"));
+        }
+
+        // Typed component signals -> optional SwiftUI closures + disabled flags
+        for sig in &comp.signals {
+            let cb_name = format!("on{}", sanitize_swift_type_name(&sig.name));
+            let param_tys: Vec<String> = sig
+                .params
+                .iter()
+                .map(|p| {
+                    p.type_expr
+                        .as_ref()
+                        .map(|te| self.swift_type_for_expr(te))
+                        .unwrap_or_else(|| match p.param_type.as_str() {
+                            "number" | "f64" => "Double".to_string(),
+                            "i64" | "u64" | "int" => "Int".to_string(),
+                            "bool" | "boolean" => "Bool".to_string(),
+                            _ => "String".to_string(),
+                        })
+                })
+                .collect();
+            let fn_ty = format!("(({}) -> Void)?", param_tys.join(", "));
+            out.push_str(&format!("    {vis}var {cb_name}: {fn_ty}\n"));
+            init_params.push(format!("{cb_name}: {fn_ty} = nil"));
+            init_assigns.push(format!("        self.{cb_name} = {cb_name}"));
+            let dis_name = format!("{}Disabled", escape_swift_ident(&sig.name));
+            out.push_str(&format!("    {vis}var {dis_name}: Bool\n"));
+            init_params.push(format!("{dis_name}: Bool = false"));
+            init_assigns.push(format!("        self.{dis_name} = {dis_name}"));
         }
 
         // Manual (non-derived, non-blend-only) boolean variants become Bool props; exclusive

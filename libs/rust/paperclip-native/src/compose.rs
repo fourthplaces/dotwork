@@ -790,6 +790,7 @@ impl<'a> ComposeCtx<'a> {
             implements: None,
             scripts: Vec::new(),
             props: Vec::new(),
+            signals: Vec::new(),
             namespaces: Vec::new(),
             variants: Vec::new(),
             transitions: Vec::new(),
@@ -1246,6 +1247,31 @@ impl<'a> ComposeCtx<'a> {
                 .unwrap_or_default();
             params.push(format!("    {}: {full_ty}{def_s}", p.name));
             param_meta.push((p.name.clone(), full_ty, def_val));
+        }
+
+        for sig in &comp.signals {
+            let cb_name = format!("on{}", pascal_case(&sig.name));
+            let param_tys: Vec<String> = sig
+                .params
+                .iter()
+                .map(|p| {
+                    p.type_expr
+                        .as_ref()
+                        .map(|te| self.kotlin_type(te))
+                        .unwrap_or_else(|| match p.param_type.as_str() {
+                            "number" | "f64" => "Double".to_string(),
+                            "i64" | "u64" | "int" => "Int".to_string(),
+                            "bool" | "boolean" => "Boolean".to_string(),
+                            _ => "String".to_string(),
+                        })
+                })
+                .collect();
+            let fn_ty = format!("(({}) -> Unit)?", param_tys.join(", "));
+            params.push(format!("    {cb_name}: {fn_ty} = null"));
+            param_meta.push((cb_name, fn_ty, Some("null".to_string())));
+            let dis_name = format!("{}Disabled", sig.name);
+            params.push(format!("    {dis_name}: Boolean = false"));
+            param_meta.push((dis_name, "Boolean".to_string(), Some("false".to_string())));
         }
 
         for v in &comp.variants {

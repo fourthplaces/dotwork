@@ -848,6 +848,7 @@ public component Stage {
                             extends: None,
                             args: Vec::new(),
                             styles: Vec::new(),
+                            signals: Vec::new(),
                             overrides: Vec::new(),
                             children: Vec::new(),
                             doc: None,

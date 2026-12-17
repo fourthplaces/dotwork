@@ -2656,6 +2656,7 @@ fn detach_in_element(
             doc: None,
             scripts: Vec::new(),
             props: Vec::new(),
+            signals: Vec::new(),
             namespaces: Vec::new(),
             variants: Vec::new(),
             transitions: Vec::new(),

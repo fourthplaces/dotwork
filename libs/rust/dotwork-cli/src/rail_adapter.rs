@@ -29,7 +29,19 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
         slots: &mut BTreeSet<String>,
         inputs: &mut BTreeSet<String>,
         nodes: &mut BTreeMap<String, String>,
+        signal_events: &mut BTreeMap<String, String>,
+        forwarded_nodes: &mut BTreeSet<String>,
     ) {
+        if !el.signals.is_empty() {
+            for fwd in &el.signals {
+                signal_events
+                    .entry(fwd.target.clone())
+                    .or_insert_with(|| fwd.event.clone());
+            }
+            if let Some(name) = &el.name {
+                forwarded_nodes.insert(name.clone());
+            }
+        }
         if let Some(name) = &el.name {
             let tag_lower = el.tag.to_ascii_lowercase();
             nodes.insert(name.clone(), el.tag.clone());
@@ -42,19 +54,21 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
         }
         for child in &el.children {
             match child {
-                ChildNode::Element(sub) => walk_element(sub, slots, inputs, nodes),
+                ChildNode::Element(sub) => {
+                    walk_element(sub, slots, inputs, nodes, signal_events, forwarded_nodes)
+                }
                 ChildNode::Slot { name, children, .. } => {
                     slots.insert(name.clone());
                     for sub in children {
                         if let ChildNode::Element(e) = sub {
-                            walk_element(e, slots, inputs, nodes);
+                            walk_element(e, slots, inputs, nodes, signal_events, forwarded_nodes);
                         }
                     }
                 }
                 ChildNode::Insert { children, .. } => {
                     for sub in children {
                         if let ChildNode::Element(e) = sub {
-                            walk_element(e, slots, inputs, nodes);
+                            walk_element(e, slots, inputs, nodes, signal_events, forwarded_nodes);
                         }
                     }
                 }
@@ -117,14 +131,24 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
             let mut slots = BTreeSet::new();
             let mut inputs = BTreeSet::new();
             let mut nodes = BTreeMap::new();
+            let mut signal_events = BTreeMap::new();
+            let mut forwarded_nodes = BTreeSet::new();
             if let Some(root) = &comp.render {
-                walk_element(root, &mut slots, &mut inputs, &mut nodes);
+                walk_element(
+                    root,
+                    &mut slots,
+                    &mut inputs,
+                    &mut nodes,
+                    &mut signal_events,
+                    &mut forwarded_nodes,
+                );
             }
             for s in &slots {
                 ports.entry(s.clone()).or_insert_with(|| json!({ "kind": "slot" }));
             }
             for (n, tag) in &nodes {
                 let tl = tag.to_ascii_lowercase();
+                let is_encapsulated = forwarded_nodes.contains(n);
                 let port_def = if matches!(tl.as_str(), "input" | "textarea" | "select")
                     || tl.contains("input")
                     || tl.contains("select")
@@ -132,13 +156,13 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
                     json!({
                         "kind": "input",
                         "signals": ["input", "change", "commit", "cancel", "blur", "focus"],
-                        "required": true
+                        "required": !is_encapsulated
                     })
                 } else if tl == "button" || tl.contains("button") {
                     json!({
                         "kind": "control",
                         "signals": ["press", "click"],
-                        "required": true
+                        "required": !is_encapsulated
                     })
                 } else if tl == "a" {
                     json!({
@@ -168,12 +192,46 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
                 ports.insert(n.clone(), port_def);
             }
 
+            let mut signals_map = serde_json::Map::new();
+            for sig in &comp.signals {
+                let mut params_obj = serde_json::Map::new();
+                for p in &sig.params {
+                    let ty_str = p
+                        .type_expr
+                        .as_ref()
+                        .map(|t| t.format_inline())
+                        .unwrap_or_else(|| "any".to_string());
+                    params_obj.insert(p.name.clone(), json!(ty_str));
+                }
+                let ev = signal_events
+                    .get(&sig.name)
+                    .cloned()
+                    .unwrap_or_else(|| "press".to_string());
+                signals_map.insert(
+                    sig.name.clone(),
+                    json!({
+                        "event": ev,
+                        "params": params_obj,
+                    }),
+                );
+                ports.insert(
+                    sig.name.clone(),
+                    json!({
+                        "kind": "signal",
+                        "event": ev,
+                        "params": params_obj,
+                        "required": true,
+                    }),
+                );
+            }
+
             components.insert(
                 comp.name.clone(),
                 json!({
                     "public": comp.is_public,
                     "source": path_str,
                     "ports": ports,
+                    "signals": signals_map,
                     "props": props,
                     "variants": variants,
                     "slots": slots.into_iter().collect::<Vec<_>>(),
@@ -531,18 +589,50 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
         return exit::COMMAND_ERROR;
     }
 
+    // Lower `.pc` once upfront when provided so Direct-DOM, React, and SwiftUI share
+    // the exact same canonical signal contract index (`CompSignalIndex`).
+    let lowered_opt = if let Some(ref pc_file_str) = pc_path {
+        let pc_file = Path::new(pc_file_str);
+        let graph = match paperclip::PcGraph::load_fs(pc_file) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!(
+                    "dotwork rail-mounts: failed to load '{}': {e}",
+                    pc_file.display()
+                );
+                return exit::COMMAND_ERROR;
+            }
+        };
+        match paperclip_html::lower_html_css(&graph) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!(
+                    "dotwork rail-mounts: failed to lower '{}': {e}",
+                    pc_file.display()
+                );
+                return exit::COMMAND_ERROR;
+            }
+        }
+    } else {
+        None
+    };
+    let comp_sigs = lowered_opt
+        .as_ref()
+        .map(build_comp_signal_index)
+        .unwrap_or_default();
+
     if target == "all" || target == "web" {
-        if let Err(code) = emit_react_mounts_file(rail_name, &mounts, &out_dir) {
+        if let Err(code) = emit_react_mounts_file(rail_name, &mounts, &comp_sigs, &out_dir) {
             return code;
         }
     }
     if target == "all" || target == "swiftui" {
-        if let Err(code) = emit_swiftui_mounts_file(rail_name, &mounts, &out_dir) {
+        if let Err(code) = emit_swiftui_mounts_file(rail_name, &mounts, &comp_sigs, &out_dir) {
             return code;
         }
     }
     if target == "dom" || target == "metal" || (target == "all" && pc_path.is_some()) {
-        let Some(pc_file) = pc_path else {
+        let (Some(pc_file), Some(lowered)) = (pc_path.as_deref(), lowered_opt.as_ref()) else {
             eprintln!("dotwork rail-mounts --target {target}: requires `--pc <app.pc>`");
             return exit::USAGE;
         };
@@ -550,7 +640,9 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             rail_name,
             &taints,
             &mounts,
-            Path::new(&pc_file),
+            Path::new(pc_file),
+            lowered,
+            &comp_sigs,
             &runtime_spec,
             external_css,
             &out_dir,
@@ -777,34 +869,103 @@ fn collect_subtree_view_names(m: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
+#[derive(Debug, Clone)]
+struct SignalTargetMeta {
+    event: String,
+    source_id: String,
+    params: Vec<String>,
+    value_prop: Option<String>,
+}
+
+type CompSignalIndex = BTreeMap<String, BTreeMap<String, SignalTargetMeta>>;
+
+fn collect_source_value_props(node: &paperclip_html::HtmlNode, out: &mut BTreeMap<String, String>) {
+    match node {
+        paperclip_html::HtmlNode::Element {
+            source_id,
+            attr_props,
+            children,
+            ..
+        } => {
+            if let Some(vp) = attr_props.get("value") {
+                out.insert(source_id.clone(), vp.clone());
+            }
+            for ch in children {
+                collect_source_value_props(ch, out);
+            }
+        }
+        paperclip_html::HtmlNode::MountedTarget { children, .. } => {
+            for ch in children {
+                collect_source_value_props(ch, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn build_comp_signal_index(lowered: &paperclip_html::HtmlCssOutput) -> CompSignalIndex {
+    let mut index: CompSignalIndex = BTreeMap::new();
+    for comp in &lowered.components {
+        let mut value_props: BTreeMap<String, String> = BTreeMap::new();
+        collect_source_value_props(&comp.root, &mut value_props);
+
+        let mut decl_params: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for s in &comp.signals {
+            decl_params.insert(
+                s.name.clone(),
+                s.params.iter().map(|p| p.name.clone()).collect(),
+            );
+        }
+
+        let mut sig_map: BTreeMap<String, SignalTargetMeta> = BTreeMap::new();
+        for (source_id, fwds) in &comp.signal_forwards {
+            let vp = value_props.get(source_id).cloned();
+            for fwd in fwds {
+                let params = decl_params.get(&fwd.target).cloned().unwrap_or_default();
+                sig_map.entry(fwd.target.clone()).or_insert_with(|| SignalTargetMeta {
+                    event: fwd.event.clone(),
+                    source_id: source_id.clone(),
+                    params,
+                    value_prop: vp.clone(),
+                });
+            }
+        }
+        for s in &comp.signals {
+            sig_map.entry(s.name.clone()).or_insert_with(|| SignalTargetMeta {
+                event: "press".to_string(),
+                source_id: format!("sig:{}", s.name),
+                params: s.params.iter().map(|p| p.name.clone()).collect(),
+                value_prop: None,
+            });
+        }
+        index.insert(comp.name.clone(), sig_map);
+    }
+    index
+}
+
+fn is_encapsulated_signal(s: &Value) -> bool {
+    s.get("encapsulated").and_then(Value::as_bool).unwrap_or(false)
+        || s.get("port").is_none()
+        || s.get("port").and_then(Value::as_str).is_none()
+}
+
 /// Emit compiled Layer 1 (`<stem>.pc.dom.mjs` + `<stem>.pc.css`) AND compiled fused Layer 2
 /// (`<rail_name>.metal.mjs`) — ZERO `MOUNTS` JSON interpretation, ZERO `path.split(".")`,
 /// ZERO `querySelector`, direct per-view `subscribeView`, `stateEpoch`-gated `canAccept`,
 /// top-down flush scheduling, LIS keyed lists, and compile-time taint sink enforcement!
+#[allow(clippy::too_many_arguments)]
 fn emit_compiled_metal_mounts(
     rail_name: &str,
     taints: &BTreeSet<String>,
     mounts: &[Value],
     pc_file: &Path,
+    lowered: &paperclip_html::HtmlCssOutput,
+    comp_sigs: &CompSignalIndex,
     runtime_spec: &str,
     external_css: bool,
     out_dir: &Path,
 ) -> Result<(), u8> {
-    let graph = paperclip::PcGraph::load_fs(pc_file).map_err(|e| {
-        eprintln!(
-            "dotwork rail-mounts --target dom: failed to load '{}': {e}",
-            pc_file.display()
-        );
-        exit::COMMAND_ERROR
-    })?;
-    let lowered = paperclip_html::lower_html_css(&graph).map_err(|e| {
-        eprintln!(
-            "dotwork rail-mounts --target dom: failed to lower '{}': {e}",
-            pc_file.display()
-        );
-        exit::COMMAND_ERROR
-    })?;
-    let mut css = paperclip_html::render_output_css(&lowered);
+    let mut css = paperclip_html::render_output_css(lowered);
 
     // Automatically add `contain: layout style` on `each` row component roots (safe layout/style
     // isolation that never clips shadows/popovers while cutting Blink/WebKit reflow 5-10x!).
@@ -821,7 +982,7 @@ fn emit_compiled_metal_mounts(
     // Collect zero-alloc prototype setter maps using the EXACT same module context as `emit_dom_js`
     let mut comp_setters: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for comp in &lowered.components {
-        comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(&lowered, comp));
+        comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(lowered, comp));
     }
 
     let pc_stem = pc_file
@@ -838,7 +999,7 @@ fn emit_compiled_metal_mounts(
         emit_types: false,
         import_ext: ".pc.dom.mjs".to_string(),
     };
-    let dom_js = paperclip_html::emit_dom_js(&lowered, &dom_opts);
+    let dom_js = paperclip_html::emit_dom_js(lowered, &dom_opts);
     std::fs::write(out_dir.join(&dom_filename), dom_js).map_err(|e| {
         eprintln!("dotwork rail-mounts: failed writing {dom_filename}: {e}");
         exit::COMMAND_ERROR
@@ -935,7 +1096,8 @@ fn emit_compiled_metal_mounts(
     let mut fn_counter = 0usize;
     let mut root_fns = Vec::new();
     for m in mounts {
-        let fn_name = emit_compiled_mount_fn(m, taints, &comp_setters, &mut fn_counter, &mut mjs);
+        let fn_name =
+            emit_compiled_mount_fn(m, taints, &comp_setters, comp_sigs, &mut fn_counter, &mut mjs);
         let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
         root_fns.push((comp.to_string(), fn_name));
     }
@@ -997,6 +1159,7 @@ fn emit_compiled_mount_fn(
     m: &Value,
     taints: &BTreeSet<String>,
     comp_setters: &BTreeMap<String, BTreeMap<String, String>>,
+    comp_sigs: &CompSignalIndex,
     fn_counter: &mut usize,
     out: &mut String,
 ) -> String {
@@ -1018,8 +1181,14 @@ fn emit_compiled_mount_fn(
             for c in cases {
                 let tag = c.get("tag").and_then(Value::as_str).map(String::from);
                 if let Some(cm) = c.get("mount") {
-                    let child_fn =
-                        emit_compiled_mount_fn(cm, taints, comp_setters, fn_counter, out);
+                    let child_fn = emit_compiled_mount_fn(
+                        cm,
+                        taints,
+                        comp_setters,
+                        comp_sigs,
+                        fn_counter,
+                        out,
+                    );
                     case_list.push((tag, child_fn));
                 }
             }
@@ -1048,19 +1217,56 @@ fn emit_compiled_mount_fn(
         .map(js_str)
         .unwrap_or_else(|| "null".to_string());
 
-    // Classify ports that are input-bound (have input/change/commit/cancel signals)
-    let mut input_signals_by_port: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
-    let mut control_signals: Vec<&Value> = Vec::new();
+    // Classify signals for both encapsulated 1-segment (`on filterChanged -> ...`) and
+    // legacy 2-segment (`on filterIn.input -> ...`) forms. Signals forwarding from the
+    // SAME underlying DOM element (`source_id`) share ONE `bindInput` + ONE logical-OR `disabled`!
+    struct InputGroup<'a> {
+        node_key: String,
+        value_prop: Option<String>,
+        entries: Vec<(String, &'a Value)>,
+    }
+    let own_sig_map = comp_sigs.get(comp);
+    let mut input_groups: BTreeMap<String, InputGroup<'_>> = BTreeMap::new();
+    let mut control_signals: Vec<(String, String, &Value)> = Vec::new();
     for s in &signals {
-        let port = s.get("port").and_then(Value::as_str).unwrap_or("");
-        let sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
-        if matches!(sig, "input" | "change" | "commit" | "cancel") {
-            input_signals_by_port
-                .entry(port.to_string())
-                .or_default()
-                .push(s);
+        let raw_sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
+        let (group_key, node_key, prim_ev, value_prop) = if is_encapsulated_signal(s) {
+            if let Some(meta) = own_sig_map.and_then(|m| m.get(raw_sig)) {
+                (
+                    format!("src:{}", meta.source_id),
+                    raw_sig.to_string(),
+                    meta.event.clone(),
+                    meta.value_prop.clone(),
+                )
+            } else {
+                (
+                    format!("sig:{raw_sig}"),
+                    raw_sig.to_string(),
+                    "click".to_string(),
+                    None,
+                )
+            }
         } else {
-            control_signals.push(s);
+            let port = s.get("port").and_then(Value::as_str).unwrap_or("");
+            (
+                format!("port:{port}"),
+                port.to_string(),
+                raw_sig.to_string(),
+                Some(port.to_string()),
+            )
+        };
+        if matches!(prim_ev.as_str(), "input" | "change" | "commit" | "cancel") {
+            let grp = input_groups.entry(group_key).or_insert_with(|| InputGroup {
+                node_key,
+                value_prop: value_prop.clone(),
+                entries: Vec::new(),
+            });
+            if grp.value_prop.is_none() && value_prop.is_some() {
+                grp.value_prop = value_prop;
+            }
+            grp.entries.push((prim_ev, s));
+        } else {
+            control_signals.push((node_key, prim_ev, s));
         }
     }
 
@@ -1096,16 +1302,18 @@ fn emit_compiled_mount_fn(
         out.push_str("  let _dirtyViews = -1;\n");
     }
 
-    // Wire IME-safe `bindInput` controls
+    // Wire IME-safe `bindInput` controls (grouped by underlying element `source_id` or port)
     let mut bound_input_vars: BTreeMap<String, String> = BTreeMap::new();
-    for (ii, (port, sigs)) in input_signals_by_port.iter().enumerate() {
+    for (ii, grp) in input_groups.values().enumerate() {
         let var = format!("_inp_{ii}");
-        bound_input_vars.insert(port.clone(), var.clone());
+        bound_input_vars.insert(grp.node_key.clone(), var.clone());
+        if let Some(ref vp) = grp.value_prop {
+            bound_input_vars.insert(vp.clone(), var.clone());
+        }
         let mut opts_parts = Vec::new();
-        for s in sigs {
-            let sig = s.get("signal").and_then(Value::as_str).unwrap_or("input");
+        for (prim_ev, s) in &grp.entries {
             let send = s.get("send").and_then(Value::as_str).unwrap_or("");
-            match sig {
+            match prim_ev.as_str() {
                 "input" => opts_parts.push(format!("onInput: (val) => _dispatch(ctx, {}, val)", js_str(send))),
                 "change" => opts_parts.push(format!("onChange: (val) => _dispatch(ctx, {}, val)", js_str(send))),
                 "commit" => opts_parts.push(format!("onCommit: (val) => _dispatch(ctx, {}, val)", js_str(send))),
@@ -1116,17 +1324,15 @@ fn emit_compiled_mount_fn(
         opts_parts.push("flushSync: scheduler.flushSync".to_string());
         out.push_str(&format!(
             "  const {var} = _h.nodes[{}] ? bindInput(_h.nodes[{}], {{ {} }}) : null;\n",
-            js_str(port),
-            js_str(port),
+            js_str(&grp.node_key),
+            js_str(&grp.node_key),
             opts_parts.join(", ")
         ));
         out.push_str(&format!("  if ({var}) _cleanups.push(() => {var}.destroy());\n"));
     }
 
     // Wire control signals (`press`/`click`/`submit`/`dismiss`)
-    for (si, s) in control_signals.iter().enumerate() {
-        let port = s.get("port").and_then(Value::as_str).unwrap_or("");
-        let sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
+    for (si, (node_key, prim_ev, s)) in control_signals.iter().enumerate() {
         let send = s.get("send").and_then(Value::as_str).unwrap_or("");
         let args: Vec<&str> = s
             .get("args")
@@ -1149,13 +1355,13 @@ fn emit_compiled_mount_fn(
             format!("_dispatch(ctx, {}, {{ {} }})", js_str(send), fields.join(", "))
         };
 
-        if sig == "dismiss" {
+        if prim_ev == "dismiss" {
             out.push_str(&format!(
                 "  _cleanups.push(pushTopLayer(_h.nodes[{}] ?? _h.root, {{ onDismiss: () => {{ {dispatch_call}; scheduler.flushSync(); }} }}));\n",
-                js_str(port)
+                js_str(node_key)
             ));
         } else {
-            let dom_ev = match sig {
+            let dom_ev = match prim_ev.as_str() {
                 "press" | "click" => "click",
                 "submit" => "submit",
                 other => other,
@@ -1168,8 +1374,8 @@ fn emit_compiled_mount_fn(
                  \x20   _el.addEventListener({}, _fn_{si});\n\
                  \x20   _cleanups.push(() => _el.removeEventListener({}, _fn_{si}));\n\
                  \x20 }}\n",
-                js_str(port),
-                js_str(port),
+                js_str(node_key),
+                js_str(node_key),
                 js_str(dom_ev),
                 js_str(dom_ev)
             ));
@@ -1228,6 +1434,8 @@ fn emit_compiled_mount_fn(
         // `delegates`: 1 delegated listener per event type across all arms (filtered by arm tag!)
         let mut by_ev: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for arm in &arms {
+            let arm_target = arm.get("target").and_then(Value::as_str).unwrap_or("");
+            let arm_sig_map = comp_sigs.get(arm_target);
             let arm_tag_part = arm
                 .get("tag")
                 .and_then(Value::as_str)
@@ -1235,10 +1443,19 @@ fn emit_compiled_mount_fn(
                 .unwrap_or_default();
             if let Some(asigs) = arm.get("signals").and_then(Value::as_array) {
                 for s in asigs {
-                    let sp = s.get("port").and_then(Value::as_str).unwrap_or("");
-                    let sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
+                    let raw_sig = s.get("signal").and_then(Value::as_str).unwrap_or("click");
+                    let (delegate_port, prim_ev) = if is_encapsulated_signal(s) {
+                        let ev = arm_sig_map
+                            .and_then(|m| m.get(raw_sig))
+                            .map(|meta| meta.event.as_str())
+                            .unwrap_or("click");
+                        (raw_sig, ev)
+                    } else {
+                        let sp = s.get("port").and_then(Value::as_str).unwrap_or("");
+                        (sp, raw_sig)
+                    };
                     let send = s.get("send").and_then(Value::as_str).unwrap_or("");
-                    let dom_ev = match sig {
+                    let dom_ev = match prim_ev {
                         "press" | "click" => "click",
                         "commit" => "change",
                         other => other,
@@ -1248,7 +1465,7 @@ fn emit_compiled_mount_fn(
                         .and_then(Value::as_array)
                         .map(|a| a.iter().filter_map(Value::as_str).collect())
                         .unwrap_or_default();
-                    let payload = if args.is_empty() && sig != "commit" && sig != "input" && sig != "change" {
+                    let payload = if args.is_empty() && !matches!(prim_ev, "commit" | "input" | "change") {
                         String::new()
                     } else {
                         let mut fields: Vec<String> = args
@@ -1258,14 +1475,14 @@ fn emit_compiled_mount_fn(
                                 format!("{}: {}", js_str(field), direct_item_expr(a))
                             })
                             .collect();
-                        if matches!(sig, "commit" | "input" | "change") {
+                        if matches!(prim_ev, "commit" | "input" | "change") {
                             fields.push("\"value\": ev?.target?.value ?? \"\"".to_string());
                         }
                         format!(", {{ {} }}", fields.join(", "))
                     };
                     by_ev.entry(dom_ev.to_string()).or_default().push(format!(
                         "{{ {arm_tag_part}port: {}, handler: (row, ev) => {{ _dispatch(ctx, {}{payload}); scheduler.flushSync(); }} }}",
-                        js_str(sp),
+                        js_str(delegate_port),
                         js_str(send)
                     ));
                 }
@@ -1491,31 +1708,45 @@ fn emit_compiled_mount_fn(
         out.push_str(&line);
     }
 
-    // 5. `stateEpoch`-gated `canAccept` auto-disable checks (grouped per port via logical OR!)
-    let mut auto_disable_by_port: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // 5. `stateEpoch`-gated `canAccept` auto-disable checks (grouped per DOM element via logical OR!)
+    let mut auto_disable_by_group: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     for s in &signals {
         if !s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true) {
             continue;
         }
-        let Some(p) = s.get("port").and_then(Value::as_str) else {
-            continue;
-        };
         let Some(send) = s.get("send").and_then(Value::as_str) else {
             continue;
         };
-        let entry = auto_disable_by_port.entry(p.to_string()).or_default();
-        if !entry.iter().any(|x| x == send) {
-            entry.push(send.to_string());
+        let (group_key, node_key) = if is_encapsulated_signal(s) {
+            let Some(sig_name) = s.get("signal").and_then(Value::as_str) else {
+                continue;
+            };
+            let gk = own_sig_map
+                .and_then(|m| m.get(sig_name))
+                .map(|meta| format!("src:{}", meta.source_id))
+                .unwrap_or_else(|| format!("sig:{sig_name}"));
+            (gk, sig_name.to_string())
+        } else {
+            let Some(p) = s.get("port").and_then(Value::as_str) else {
+                continue;
+            };
+            (format!("port:{p}"), p.to_string())
+        };
+        let entry = auto_disable_by_group
+            .entry(group_key)
+            .or_insert_with(|| (node_key, Vec::new()));
+        if !entry.1.iter().any(|x| x == send) {
+            entry.1.push(send.to_string());
         }
     }
-    if !auto_disable_by_port.is_empty() {
+    if !auto_disable_by_group.is_empty() {
         out.push_str(
             "      if (ctx && typeof ctx.canAccept === \"function\") {\n\
              \x20       const _ep = typeof ctx.getStateEpoch === \"function\" ? ctx.getStateEpoch() : -2;\n\
              \x20       if (_ep !== _lastEpoch || _ep === -2) {\n\
              \x20         _lastEpoch = _ep;\n",
         );
-        for (port, sends) in auto_disable_by_port {
+        for (node_key, sends) in auto_disable_by_group.into_values() {
             let cond = if sends.len() == 1 {
                 format!("!ctx.canAccept({})", js_str(&sends[0]))
             } else {
@@ -1527,8 +1758,8 @@ fn emit_compiled_mount_fn(
             };
             out.push_str(&format!(
                 "          if (_h.nodes[{}]) _h.nodes[{}].disabled = {cond};\n",
-                js_str(&port),
-                js_str(&port)
+                js_str(&node_key),
+                js_str(&node_key)
             ));
         }
         out.push_str("        }\n      }\n");
@@ -1673,7 +1904,9 @@ fn emit_arm_update_body(
     }
 }
 
-fn emit_react_arm_props(arm: &Value, key_field: &str) -> String {
+fn emit_react_arm_props(arm: &Value, key_field: &str, comp_sigs: &CompSignalIndex) -> String {
+    let target = arm.get("target").and_then(Value::as_str).unwrap_or("");
+    let sig_map = comp_sigs.get(target);
     let mut parts = vec![format!("key: row.{key_field}")];
     if let Some(bs) = arm.get("bindings").and_then(Value::as_array) {
         for b in bs {
@@ -1692,34 +1925,46 @@ fn emit_react_arm_props(arm: &Value, key_field: &str) -> String {
     }
     if let Some(sigs) = arm.get("signals").and_then(Value::as_array) {
         for s in sigs {
-            if let (Some(port), Some(sig), Some(send)) = (
-                s.get("port").and_then(Value::as_str),
-                s.get("signal").and_then(Value::as_str),
-                s.get("send").and_then(Value::as_str),
-            ) {
-                let args: Vec<&str> = s
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-                let takes_val = matches!(sig, "input" | "change" | "commit");
-                let mut fields: Vec<String> = args
-                    .iter()
-                    .map(|a| {
-                        let f = a.rsplit('.').next().unwrap_or(a);
-                        format!("{f}: {}", direct_item_expr(a))
-                    })
-                    .collect();
-                if takes_val {
-                    fields.push("value".to_string());
-                }
-                let handler = if fields.is_empty() {
-                    format!("() => send(\"{send}\")")
-                } else if takes_val {
-                    format!("(value?: any) => send(\"{send}\", {{ {} }})", fields.join(", "))
-                } else {
-                    format!("() => send(\"{send}\", {{ {} }})", fields.join(", "))
-                };
+            let Some(sig) = s.get("signal").and_then(Value::as_str) else { continue };
+            let Some(send) = s.get("send").and_then(Value::as_str) else { continue };
+            let args: Vec<&str> = s
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let encap = is_encapsulated_signal(s);
+            let meta = if encap { sig_map.and_then(|m| m.get(sig)) } else { None };
+            let sig_params: Vec<String> = if let Some(m) = meta {
+                m.params.clone()
+            } else if matches!(sig, "input" | "change" | "commit") {
+                vec!["value".to_string()]
+            } else {
+                Vec::new()
+            };
+            let mut fields: Vec<String> = args
+                .iter()
+                .map(|a| {
+                    let f = a.rsplit('.').next().unwrap_or(a);
+                    format!("{f}: {}", direct_item_expr(a))
+                })
+                .collect();
+            for p in &sig_params {
+                fields.push(p.clone());
+            }
+            let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: any")).collect();
+            let handler = if fields.is_empty() {
+                format!("({}) => send(\"{send}\")", fn_params.join(", "))
+            } else {
+                format!(
+                    "({}) => send(\"{send}\", {{ {} }})",
+                    fn_params.join(", "),
+                    fields.join(", ")
+                )
+            };
+            if encap {
+                parts.push(format!("on{}: {handler}", cap_first(sig)));
+            } else {
+                let port = s.get("port").and_then(Value::as_str).unwrap_or("");
                 parts.push(format!("on{}{}: {handler}", cap_first(port), cap_first(sig)));
             }
         }
@@ -1727,7 +1972,12 @@ fn emit_react_arm_props(arm: &Value, key_field: &str) -> String {
     parts.join(", ")
 }
 
-fn emit_react_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> Result<(), u8> {
+fn emit_react_mounts_file(
+    rail_name: &str,
+    mounts: &[Value],
+    comp_sigs: &CompSignalIndex,
+    out_dir: &Path,
+) -> Result<(), u8> {
     let mut out = String::new();
     out.push_str("// Auto-generated by `dotwork rail-mounts --target web` from topology.v1.json.\n");
     out.push_str("import React from \"react\";\n\n");
@@ -1742,7 +1992,7 @@ fn emit_react_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> 
          }\n\n",
     );
     for m in mounts {
-        emit_react_mount_screen(rail_name, m, &mut out);
+        emit_react_mount_screen(rail_name, m, comp_sigs, &mut out);
     }
     let dest = out_dir.join(format!("{rail_name}.mounts.tsx"));
     std::fs::write(&dest, out).map_err(|e| {
@@ -1751,19 +2001,25 @@ fn emit_react_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> 
     })
 }
 
-fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
+fn emit_react_mount_screen(
+    rail_name: &str,
+    m: &Value,
+    comp_sigs: &CompSignalIndex,
+    out: &mut String,
+) {
     if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
         for sub in subs {
             if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
                 for c in cases {
                     if let Some(cm) = c.get("mount") {
-                        emit_react_mount_screen(rail_name, cm, out);
+                        emit_react_mount_screen(rail_name, cm, comp_sigs, out);
                     }
                 }
             }
         }
     }
     let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    let own_sig_map = comp_sigs.get(comp);
     let screen = format!("{comp}Screen");
     let mut all_views = BTreeSet::new();
     collect_subtree_view_names(m, &mut all_views);
@@ -1811,7 +2067,7 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
                     for arm in arms {
                         let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
                         let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
-                        let arm_props = emit_react_arm_props(arm, k);
+                        let arm_props = emit_react_arm_props(arm, k, comp_sigs);
                         out.push_str(&format!(
                             "        case {}: return React.createElement(Components[{}], {{ {arm_props} }});\n",
                             js_str(tag),
@@ -1821,7 +2077,7 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
                     out.push_str("        default: return null;\n      }\n    }),\n");
                 } else if let Some(arm) = arms.first() {
                     let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
-                    let arm_props = emit_react_arm_props(arm, k);
+                    let arm_props = emit_react_arm_props(arm, k, comp_sigs);
                     out.push_str(&format!(
                         "    {port}: ({from} ?? []).map((row: any) => React.createElement(Components[\"{target}\"], {{ {arm_props} }})),\n"
                     ));
@@ -1872,92 +2128,119 @@ fn emit_react_mount_screen(rail_name: &str, m: &Value, out: &mut String) {
         }
     }
     if let Some(sigs) = m.get("signals").and_then(Value::as_array) {
-        let mut disabled_by_port: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for s in sigs {
-            if let (Some(port), Some(sig), Some(send)) = (
-                s.get("port").and_then(Value::as_str),
-                s.get("signal").and_then(Value::as_str),
-                s.get("send").and_then(Value::as_str),
-            ) {
-                let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
-                let takes_val = matches!(sig, "input" | "change" | "commit");
-                if takes_val {
-                    out.push_str(&format!(
-                        "    on{}{}: (value?: any) => send(\"{send}\", {{ value }}),\n",
-                        cap_first(port),
-                        cap_first(sig)
-                    ));
-                } else {
-                    out.push_str(&format!(
-                        "    on{}{}: () => send(\"{send}\"),\n",
-                        cap_first(port),
-                        cap_first(sig)
-                    ));
-                }
+            let Some(sig) = s.get("signal").and_then(Value::as_str) else { continue };
+            let Some(send) = s.get("send").and_then(Value::as_str) else { continue };
+            let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
+            let encap = is_encapsulated_signal(s);
+            let meta = if encap { own_sig_map.and_then(|m| m.get(sig)) } else { None };
+            let sig_params: Vec<String> = if let Some(meta) = meta {
+                meta.params.clone()
+            } else if matches!(sig, "input" | "change" | "commit") {
+                vec!["value".to_string()]
+            } else {
+                Vec::new()
+            };
+            let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: any")).collect();
+            let handler = if sig_params.is_empty() {
+                format!("() => send(\"{send}\")")
+            } else {
+                format!(
+                    "({}) => send(\"{send}\", {{ {} }})",
+                    fn_params.join(", "),
+                    sig_params.join(", ")
+                )
+            };
+            if encap {
+                out.push_str(&format!("    on{}: {handler},\n", cap_first(sig)));
                 if auto_disable {
-                    let entry = disabled_by_port.entry(port.to_string()).or_default();
+                    let entry = disabled_by_prop.entry(sig.to_string()).or_default();
+                    if !entry.iter().any(|x| x == send) {
+                        entry.push(send.to_string());
+                    }
+                }
+            } else {
+                let port = s.get("port").and_then(Value::as_str).unwrap_or("");
+                out.push_str(&format!(
+                    "    on{}{}: {handler},\n",
+                    cap_first(port),
+                    cap_first(sig)
+                ));
+                if auto_disable {
+                    let entry = disabled_by_prop.entry(port.to_string()).or_default();
                     if !entry.iter().any(|x| x == send) {
                         entry.push(send.to_string());
                     }
                 }
             }
         }
-        for (port, sends) in disabled_by_port {
+        for (prop_base, sends) in disabled_by_prop {
             let cond = if sends.len() == 1 {
                 format!("!canAccept(\"{}\")", sends[0])
             } else {
                 let ors: Vec<String> = sends.iter().map(|s| format!("canAccept(\"{s}\")")).collect();
                 format!("!({})", ors.join(" || "))
             };
-            out.push_str(&format!("    {port}Disabled: {cond},\n"));
+            out.push_str(&format!("    {prop_base}Disabled: {cond},\n"));
         }
     }
     out.push_str("  };\n  return React.createElement(Root, props);\n}\n\n");
 }
 
-fn emit_swiftui_arm_call(arm: &Value) -> String {
+fn emit_swiftui_arm_call(arm: &Value, comp_sigs: &CompSignalIndex) -> String {
     let target = arm.get("target").and_then(Value::as_str).unwrap_or("Row");
+    let sig_map = comp_sigs.get(target);
     let mut args = vec!["row: row".to_string()];
     if let Some(sigs) = arm.get("signals").and_then(Value::as_array) {
         for s in sigs {
-            if let (Some(port), Some(sig), Some(send)) = (
-                s.get("port").and_then(Value::as_str),
-                s.get("signal").and_then(Value::as_str),
-                s.get("send").and_then(Value::as_str),
-            ) {
-                let raw_args: Vec<&str> = s
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-                let takes_val = matches!(sig, "input" | "change" | "commit");
-                let mut payload_parts: Vec<String> = raw_args
-                    .iter()
-                    .map(|a| {
-                        let field = a.rsplit('.').next().unwrap_or(a);
-                        let expr = if let Some(rest) =
-                            a.strip_prefix("row.").or_else(|| a.strip_prefix("item."))
-                        {
-                            format!("row.{rest}")
-                        } else {
-                            format!("store.{a}")
-                        };
-                        format!("{field}: {expr}")
-                    })
-                    .collect();
-                if takes_val {
-                    payload_parts.push("value: value".to_string());
-                }
-                let call = if payload_parts.is_empty() {
-                    format!("store.send(.{send})")
-                } else {
-                    format!("store.send(.{send}({}))", payload_parts.join(", "))
-                };
-                let closure = if takes_val {
-                    format!("{{ value in {call} }}")
-                } else {
-                    format!("{{ {call} }}")
-                };
+            let Some(sig) = s.get("signal").and_then(Value::as_str) else { continue };
+            let Some(send) = s.get("send").and_then(Value::as_str) else { continue };
+            let raw_args: Vec<&str> = s
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let encap = is_encapsulated_signal(s);
+            let meta = if encap { sig_map.and_then(|m| m.get(sig)) } else { None };
+            let sig_params: Vec<String> = if let Some(meta) = meta {
+                meta.params.clone()
+            } else if matches!(sig, "input" | "change" | "commit") {
+                vec!["value".to_string()]
+            } else {
+                Vec::new()
+            };
+            let mut payload_parts: Vec<String> = raw_args
+                .iter()
+                .map(|a| {
+                    let field = a.rsplit('.').next().unwrap_or(a);
+                    let expr = if let Some(rest) =
+                        a.strip_prefix("row.").or_else(|| a.strip_prefix("item."))
+                    {
+                        format!("row.{rest}")
+                    } else {
+                        format!("store.{a}")
+                    };
+                    format!("{field}: {expr}")
+                })
+                .collect();
+            for p in &sig_params {
+                payload_parts.push(format!("{p}: {p}"));
+            }
+            let call = if payload_parts.is_empty() {
+                format!("store.send(.{send})")
+            } else {
+                format!("store.send(.{send}({}))", payload_parts.join(", "))
+            };
+            let closure = if sig_params.is_empty() {
+                format!("{{ {call} }}")
+            } else {
+                format!("{{ {} in {call} }}", sig_params.join(", "))
+            };
+            if encap {
+                args.push(format!("on{}: {closure}", cap_first(sig)));
+            } else {
+                let port = s.get("port").and_then(Value::as_str).unwrap_or("");
                 args.push(format!("on{}{}: {closure}", cap_first(port), cap_first(sig)));
             }
         }
@@ -1965,12 +2248,17 @@ fn emit_swiftui_arm_call(arm: &Value) -> String {
     format!("{target}View({})", args.join(", "))
 }
 
-fn emit_swiftui_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -> Result<(), u8> {
+fn emit_swiftui_mounts_file(
+    rail_name: &str,
+    mounts: &[Value],
+    comp_sigs: &CompSignalIndex,
+    out_dir: &Path,
+) -> Result<(), u8> {
     let mut out = String::new();
     out.push_str("// Auto-generated by `dotwork rail-mounts --target swiftui` from topology.v1.json.\n");
     out.push_str("import SwiftUI\n\n");
     for m in mounts {
-        emit_swiftui_mount_screen(m, &mut out);
+        emit_swiftui_mount_screen(m, comp_sigs, &mut out);
     }
     let dest = out_dir.join(format!("{rail_name}.mounts.swift"));
     std::fs::write(&dest, out).map_err(|e| {
@@ -1979,19 +2267,20 @@ fn emit_swiftui_mounts_file(rail_name: &str, mounts: &[Value], out_dir: &Path) -
     })
 }
 
-fn emit_swiftui_mount_screen(m: &Value, out: &mut String) {
+fn emit_swiftui_mount_screen(m: &Value, comp_sigs: &CompSignalIndex, out: &mut String) {
     if let Some(subs) = m.get("submounts").and_then(Value::as_array) {
         for sub in subs {
             if let Some(cases) = sub.get("cases").and_then(Value::as_array) {
                 for c in cases {
                     if let Some(cm) = c.get("mount") {
-                        emit_swiftui_mount_screen(cm, out);
+                        emit_swiftui_mount_screen(cm, comp_sigs, out);
                     }
                 }
             }
         }
     }
     let comp = m.get("component").and_then(Value::as_str).unwrap_or("App");
+    let own_sig_map = comp_sigs.get(comp);
     let screen = format!("{comp}Screen");
     let view_name = format!("{comp}View");
     out.push_str(&format!(
@@ -2020,14 +2309,14 @@ fn emit_swiftui_mount_screen(m: &Value, out: &mut String) {
                     let mut cases_s = String::new();
                     for arm in arms {
                         let tag = arm.get("tag").and_then(Value::as_str).unwrap_or("");
-                        let arm_call = emit_swiftui_arm_call(arm);
+                        let arm_call = emit_swiftui_arm_call(arm, comp_sigs);
                         cases_s.push_str(&format!("        case \"{tag}\": {arm_call}\n"));
                     }
                     arg_lines.push(format!(
                         "      {port}: {{\n        ForEach(store.{from}, id: \\.{k}) {{ row in\n          switch row.{mf} {{\n{cases_s}        default: EmptyView()\n          }}\n        }}\n      }}"
                     ));
                 } else if let Some(arm) = arms.first() {
-                    let arm_call = emit_swiftui_arm_call(arm);
+                    let arm_call = emit_swiftui_arm_call(arm, comp_sigs);
                     arg_lines.push(format!(
                         "      {port}: {{ ForEach(store.{from}, id: \\.{k}) {{ row in {arm_call} }} }}"
                     ));
@@ -2075,34 +2364,54 @@ fn emit_swiftui_mount_screen(m: &Value, out: &mut String) {
         }
     }
     if let Some(sigs) = m.get("signals").and_then(Value::as_array) {
-        let mut disabled_by_port: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for s in sigs {
-            if let (Some(port), Some(sig), Some(send)) = (
-                s.get("port").and_then(Value::as_str),
-                s.get("signal").and_then(Value::as_str),
-                s.get("send").and_then(Value::as_str),
-            ) {
-                let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
-                let takes_val = matches!(sig, "input" | "change" | "commit");
-                let closure = if takes_val {
-                    format!("{{ value in store.send(.{send}(value: value)) }}")
-                } else {
-                    format!("{{ store.send(.{send}) }}")
-                };
+            let Some(sig) = s.get("signal").and_then(Value::as_str) else { continue };
+            let Some(send) = s.get("send").and_then(Value::as_str) else { continue };
+            let auto_disable = s.get("auto_disable").and_then(Value::as_bool).unwrap_or(true);
+            let encap = is_encapsulated_signal(s);
+            let meta = if encap { own_sig_map.and_then(|m| m.get(sig)) } else { None };
+            let sig_params: Vec<String> = if let Some(meta) = meta {
+                meta.params.clone()
+            } else if matches!(sig, "input" | "change" | "commit") {
+                vec!["value".to_string()]
+            } else {
+                Vec::new()
+            };
+            let closure = if sig_params.is_empty() {
+                format!("{{ store.send(.{send}) }}")
+            } else {
+                let p_args: Vec<String> = sig_params.iter().map(|p| format!("{p}: {p}")).collect();
+                format!(
+                    "{{ {} in store.send(.{send}({})) }}",
+                    sig_params.join(", "),
+                    p_args.join(", ")
+                )
+            };
+            if encap {
+                arg_lines.push(format!("      on{}: {closure}", cap_first(sig)));
+                if auto_disable {
+                    let entry = disabled_by_prop.entry(sig.to_string()).or_default();
+                    if !entry.iter().any(|x| x == send) {
+                        entry.push(send.to_string());
+                    }
+                }
+            } else {
+                let port = s.get("port").and_then(Value::as_str).unwrap_or("");
                 arg_lines.push(format!(
                     "      on{}{}: {closure}",
                     cap_first(port),
                     cap_first(sig)
                 ));
                 if auto_disable {
-                    let entry = disabled_by_port.entry(port.to_string()).or_default();
+                    let entry = disabled_by_prop.entry(port.to_string()).or_default();
                     if !entry.iter().any(|x| x == send) {
                         entry.push(send.to_string());
                     }
                 }
             }
         }
-        for (port, sends) in disabled_by_port {
+        for (prop_base, sends) in disabled_by_prop {
             let cond = if sends.len() == 1 {
                 format!("!store.canAccept(.{})", sends[0])
             } else {
@@ -2112,7 +2421,7 @@ fn emit_swiftui_mount_screen(m: &Value, out: &mut String) {
                     .collect();
                 format!("!({})", ors.join(" || "))
             };
-            arg_lines.push(format!("      {port}Disabled: {cond}"));
+            arg_lines.push(format!("      {prop_base}Disabled: {cond}"));
         }
     }
     out.push_str(&arg_lines.join(",\n"));

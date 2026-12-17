@@ -78,6 +78,7 @@ pub fn dom_direct_setters(
     let mut ctx = CompileCtx {
         local_components: &local_components,
         imported_namespaces: &imported_namespaces,
+        signal_forwards: &comp.signal_forwards,
         tpl: CompiledTemplate::default(),
     };
     ctx.compile_root(comp);
@@ -343,6 +344,14 @@ struct MountedTargetBinding {
     host_prop_bindings: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone)]
+struct SignalTargetBinding {
+    signal_name: String,
+    event: String,
+    path: Vec<usize>,
+    child_idx: Option<usize>,
+}
+
 #[derive(Default)]
 struct CompiledTemplate {
     html: String,
@@ -352,6 +361,7 @@ struct CompiledTemplate {
     dyn_attrs: Vec<DynAttrBinding>,
     slots: Vec<SlotAnchorBinding>,
     named_nodes: Vec<NamedNodeBinding>,
+    signal_targets: Vec<SignalTargetBinding>,
     child_comps: Vec<ChildCompBinding>,
     mounted_targets: Vec<MountedTargetBinding>,
     primary_control_path: Option<Vec<usize>>,
@@ -361,6 +371,7 @@ struct CompiledTemplate {
 struct CompileCtx<'a> {
     local_components: &'a BTreeSet<String>,
     imported_namespaces: &'a BTreeSet<String>,
+    signal_forwards: &'a BTreeMap<String, Vec<paperclip::SignalForward>>,
     tpl: CompiledTemplate,
 }
 
@@ -405,6 +416,7 @@ impl<'a> CompileCtx<'a> {
     ) {
         match node {
             HtmlNode::Element {
+                source_id,
                 tag,
                 class_name,
                 name,
@@ -424,6 +436,16 @@ impl<'a> CompileCtx<'a> {
                                 Some(ns) => format!("_pc_{ns}.create{}", call.component_name),
                                 None => format!("create{}", call.component_name),
                             };
+                            if let Some(fwds) = self.signal_forwards.get(source_id) {
+                                for fwd in fwds {
+                                    self.tpl.signal_targets.push(SignalTargetBinding {
+                                        signal_name: fwd.target.clone(),
+                                        event: fwd.event.clone(),
+                                        path: path.to_vec(),
+                                        child_idx: Some(idx),
+                                    });
+                                }
+                            }
                             self.tpl.child_comps.push(ChildCompBinding {
                                 anchor_path: path.to_vec(),
                                 callee,
@@ -435,6 +457,23 @@ impl<'a> CompileCtx<'a> {
                             });
                             return;
                         }
+                    }
+                }
+
+                if let Some(fwds) = self.signal_forwards.get(source_id) {
+                    let target_path = if !is_interactive_tag(tag) && react_instance.is_some() {
+                        find_single_interactive_descendant(children, path)
+                            .unwrap_or_else(|| path.to_vec())
+                    } else {
+                        path.to_vec()
+                    };
+                    for fwd in fwds {
+                        self.tpl.signal_targets.push(SignalTargetBinding {
+                            signal_name: fwd.target.clone(),
+                            event: fwd.event.clone(),
+                            path: target_path.clone(),
+                            child_idx: None,
+                        });
                     }
                 }
 
@@ -890,6 +929,7 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
         let mut ctx = CompileCtx {
             local_components: &local_components,
             imported_namespaces: &imported_namespaces,
+            signal_forwards: &comp.signal_forwards,
             tpl: CompiledTemplate::default(),
         };
         ctx.compile_root(comp);
@@ -903,7 +943,7 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
             need_empty_sentinel = true;
         }
         let has_named_child = t.child_comps.iter().any(|c| c.instance_name.is_some());
-        if t.named_nodes.is_empty() && !has_named_child {
+        if t.named_nodes.is_empty() && !has_named_child && t.signal_targets.is_empty() {
             need_empty_sentinel = true;
         }
         if !t.mounted_targets.is_empty() {
@@ -1175,6 +1215,11 @@ fn emit_component_class(
     for nn in &tpl.named_nodes {
         trie.insert(&nn.path);
     }
+    for st in &tpl.signal_targets {
+        if st.child_idx.is_none() {
+            trie.insert(&st.path);
+        }
+    }
     for cc in &tpl.child_comps {
         trie.insert(&cc.anchor_path);
     }
@@ -1328,22 +1373,42 @@ fn emit_component_class(
         }
     }
 
-    // Expose named nodes map (reuse frozen `_EMPTY` when component has no named nodes!)
+    // Expose named nodes + public signal target elements (so `.rail` can wire `on <signal>` with ZERO internal node names!)
     let has_named_child = tpl.child_comps.iter().any(|c| c.instance_name.is_some());
-    if tpl.named_nodes.is_empty() && !has_named_child {
+    let has_signal_targets = !tpl.signal_targets.is_empty();
+    if tpl.named_nodes.is_empty() && !has_named_child && !has_signal_targets {
         out.push_str("    this.nodes = _EMPTY;\n");
     } else {
         out.push_str("    this.nodes = {\n");
+        let mut emitted_node_keys = BTreeSet::new();
         for nn in &tpl.named_nodes {
-            let nv = &var_map[&nn.path];
-            out.push_str(&format!("      {}: {nv},\n", js_str(&nn.name)));
+            if emitted_node_keys.insert(nn.name.clone()) {
+                let nv = &var_map[&nn.path];
+                out.push_str(&format!("      {}: {nv},\n", js_str(&nn.name)));
+            }
         }
         for (ci, cc) in tpl.child_comps.iter().enumerate() {
             if let Some(inst) = &cc.instance_name {
-                out.push_str(&format!(
-                    "      {}: this._c{ci}.primaryControl ?? this._c{ci}.root,\n",
-                    js_str(inst)
-                ));
+                if emitted_node_keys.insert(inst.clone()) {
+                    out.push_str(&format!(
+                        "      {}: this._c{ci}.primaryControl ?? this._c{ci}.root,\n",
+                        js_str(inst)
+                    ));
+                }
+            }
+        }
+        for st in &tpl.signal_targets {
+            if emitted_node_keys.insert(st.signal_name.clone()) {
+                if let Some(ci) = st.child_idx {
+                    out.push_str(&format!(
+                        "      {}: this._c{ci}.nodes?.[{}] ?? this._c{ci}.primaryControl ?? this._c{ci}.root,\n",
+                        js_str(&st.signal_name),
+                        js_str(&st.event)
+                    ));
+                } else {
+                    let sv = &var_map[&st.path];
+                    out.push_str(&format!("      {}: {sv},\n", js_str(&st.signal_name)));
+                }
             }
         }
         out.push_str("    };\n");

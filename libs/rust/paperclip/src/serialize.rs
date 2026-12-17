@@ -215,6 +215,28 @@ pub fn serialize_document(doc: &Document) -> String {
             out.push('\n');
         }
 
+        for sig in &comp.signals {
+            write_doc(&mut out, sig.doc.as_ref(), 1);
+            indent(&mut out, 1);
+            if sig.params.is_empty() {
+                out.push_str(&format!("signal {}\n", sig.name));
+            } else {
+                let ps: Vec<String> = sig
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let ty = p
+                            .type_expr
+                            .as_ref()
+                            .map(TypeExpr::format_inline)
+                            .unwrap_or_else(|| p.param_type.clone());
+                        format!("{}: {ty}", p.name)
+                    })
+                    .collect();
+                out.push_str(&format!("signal {}({})\n", sig.name, ps.join(", ")));
+            }
+        }
+
         for tr in &comp.transitions {
             indent(&mut out, 1);
             let arrow = if tr.bidirectional { "<->" } else { "->" };
@@ -289,7 +311,10 @@ pub fn serialize_document(doc: &Document) -> String {
         }
 
         if let Some(ref render) = comp.render {
-            if !comp.variants.is_empty() || !comp.transitions.is_empty() || !comp.blends.is_empty()
+            if !comp.variants.is_empty()
+                || !comp.signals.is_empty()
+                || !comp.transitions.is_empty()
+                || !comp.blends.is_empty()
             {
                 out.push('\n');
             }
@@ -733,12 +758,20 @@ fn write_element_inline(out: &mut String, el: &ElementNode, allows: &AllowMap<'_
         );
         out.push(')');
     }
-    if el.styles.is_empty() && el.overrides.is_empty() && el.children.is_empty() {
+    if el.styles.is_empty()
+        && el.signals.is_empty()
+        && el.overrides.is_empty()
+        && el.children.is_empty()
+    {
         return;
     }
     out.push_str(" {\n");
     for style in &el.styles {
         write_style(out, style, allows, level + 1);
+    }
+    for sig in &el.signals {
+        indent(out, level + 1);
+        out.push_str(&format!("on {} -> {}\n", sig.event, sig.target));
     }
     for ov in &el.overrides {
         write_allows(out, allows, &ov.id, level + 1);

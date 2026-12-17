@@ -1794,6 +1794,7 @@ impl<'a> Parser<'a> {
                 doc,
                 scripts: Vec::new(),
                 props: Vec::new(),
+                signals: Vec::new(),
                 namespaces: Vec::new(),
                 variants: Vec::new(),
                 transitions: Vec::new(),
@@ -1819,6 +1820,8 @@ impl<'a> Parser<'a> {
                     comp.namespaces.push(self.parse_prop_namespace(m_start)?);
                 } else if self.eat_keyword("prop") {
                     comp.props.push(self.parse_prop(member_doc, m_start)?);
+                } else if self.eat_keyword("signal") {
+                    comp.signals.push(self.parse_signal(member_doc, m_start)?);
                 } else if self.eat_keyword("variant") {
                     comp.variants.push(self.parse_variant(m_start)?);
                 } else if self.eat_keyword("transition") {
@@ -1829,7 +1832,7 @@ impl<'a> Parser<'a> {
                     comp.render = Some(self.parse_element(member_doc)?);
                 } else {
                     return Err(self.err(
-                        "expected `script`, `namespace`, `prop`, `variant`, `transition`, `blend`, or `render` inside component",
+                        "expected `script`, `namespace`, `prop`, `signal`, `variant`, `transition`, `blend`, or `render` inside component",
                     ));
                 }
             }
@@ -1839,6 +1842,92 @@ impl<'a> Parser<'a> {
         })();
         self.id_scope.pop();
         res
+    }
+
+    fn parse_signal(
+        &mut self,
+        doc: Option<DocComment>,
+        start: Span,
+    ) -> Result<SignalDecl, ParseError> {
+        let name = self.parse_ident()?;
+        let mut params = Vec::new();
+        self.skip_horizontal_ws();
+        if self.peek() == Some('(') {
+            self.advance();
+            loop {
+                self.skip_ws_and_comments();
+                if self.peek() == Some(')') {
+                    self.advance();
+                    break;
+                }
+                let p_start = self.span_here();
+                let pname = self.parse_ident()?;
+                self.expect_char(':')?;
+                let te = self.parse_type_expr(0)?;
+                let param_type = te.format_inline();
+                params.push(SignalParam {
+                    name: pname,
+                    param_type,
+                    type_expr: Some(te),
+                    span: self.span_from(p_start),
+                });
+                self.skip_ws_and_comments();
+                if self.peek() == Some(',') {
+                    self.advance();
+                    continue;
+                }
+                if self.peek() == Some(')') {
+                    self.advance();
+                    break;
+                }
+                return Err(self.err("expected `,` or `)` in `signal` parameter list"));
+            }
+        }
+        if self.peek() == Some(';') {
+            self.advance();
+        }
+        Ok(SignalDecl {
+            id: self.alloc_id(&format!("signal:{name}")),
+            name,
+            params,
+            doc,
+            span: self.span_from(start),
+        })
+    }
+
+    /// True when the upcoming tokens inside an element body form `on <event> -> <signal>`.
+    fn peek_is_signal_forward(&self) -> bool {
+        if !self.peek_keyword("on") {
+            return false;
+        }
+        let rest = self.src[self.pos + 2..].trim_start_matches([' ', '\t']);
+        let mut chars = rest.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !is_ident_start(first) {
+            return false;
+        }
+        let after_ident = rest.trim_start_matches(is_ident_continue);
+        after_ident.trim_start_matches([' ', '\t']).starts_with("->")
+    }
+
+    fn parse_signal_forward(&mut self, start: Span) -> Result<SignalForward, ParseError> {
+        let event = self.parse_ident()?;
+        self.skip_ws_and_comments();
+        if !self.peek_str("->") {
+            return Err(self.err("expected `->` in signal forwarding directive `on <event> -> <signal>`"));
+        }
+        self.advance_n(2);
+        let target = self.parse_ident()?;
+        if self.peek() == Some(';') {
+            self.advance();
+        }
+        Ok(SignalForward {
+            event,
+            target,
+            span: self.span_from(start),
+        })
     }
 
     fn parse_script(&mut self, start: Span) -> Result<ScriptDecl, ParseError> {
@@ -2119,7 +2208,7 @@ impl<'a> Parser<'a> {
         let at = self.parse_single_expr()?;
         self.skip_ws_and_comments();
         if !self.peek_str("->") {
-            return Err(self.err(&format!("expected `->` in {context}")));
+            return Err(self.err(format!("expected `->` in {context}")));
         }
         self.advance_n(2);
         self.skip_ws_and_comments();
@@ -2350,6 +2439,7 @@ impl<'a> Parser<'a> {
         self.id_scope.push(el_id.clone());
 
         let mut styles = Vec::new();
+        let mut signals = Vec::new();
         let mut overrides = Vec::new();
         let mut children = Vec::new();
 
@@ -2376,6 +2466,8 @@ impl<'a> Parser<'a> {
                 let c_start = self.span_here();
                 let step = if self.eat_keyword("style") {
                     self.parse_style_block(false, c_start).map(|s| styles.push(s))
+                } else if self.peek_is_signal_forward() && self.eat_keyword("on") {
+                    self.parse_signal_forward(c_start).map(|s| signals.push(s))
                 } else if self.eat_keyword("override") {
                     self.parse_override(c_start).map(|o| overrides.push(o))
                 } else if self.eat_keyword("slot") {
@@ -2393,6 +2485,7 @@ impl<'a> Parser<'a> {
                             extends: None,
                             args: vec![("id".to_string(), Expr::Str(target))],
                             styles: Vec::new(),
+                            signals: Vec::new(),
                             overrides: Vec::new(),
                             children: Vec::new(),
                             doc: None,
@@ -2425,6 +2518,7 @@ impl<'a> Parser<'a> {
             extends,
             args,
             styles,
+            signals,
             overrides,
             children,
             doc,
@@ -3213,5 +3307,82 @@ public component Panel {
         assert_eq!(find_named(r1, "title"), find_named(r2, "title"));
         assert_eq!(find_named(r1, "body"), find_named(r2, "body"));
         assert_eq!(find_named(r1, "applyBtn"), find_named(r2, "applyBtn"));
+    }
+
+    #[test]
+    fn parses_formats_and_validates_component_signals_and_forwarding() {
+        let src = r#"
+target html
+
+public component SearchField {
+  prop value: string = ""
+  signal changed(value: string)
+  signal committed(value: string)
+  signal cleared
+
+  render div {
+    input (type: "text", value: value) {
+      on input -> changed
+      on commit -> committed
+    }
+    button (type: "button") {
+      on press -> cleared
+      text "×"
+    }
+  }
+}
+"#;
+        let doc = parse_document(src, "search.pc").expect("parse signal component");
+        let comp = &doc.components[0];
+        assert_eq!(comp.signals.len(), 3);
+        assert_eq!(comp.signals[0].name, "changed");
+        assert_eq!(comp.signals[0].params.len(), 1);
+        assert_eq!(comp.signals[0].params[0].name, "value");
+        assert_eq!(comp.signals[0].params[0].param_type, "string");
+        assert_eq!(comp.signals[2].name, "cleared");
+        assert!(comp.signals[2].params.is_empty());
+
+        let root = comp.render.as_ref().unwrap();
+        let ChildNode::Element(inp) = &root.children[0] else {
+            panic!("expected input element");
+        };
+        assert_eq!(inp.signals.len(), 2);
+        assert_eq!(inp.signals[0].event, "input");
+        assert_eq!(inp.signals[0].target, "changed");
+        assert_eq!(inp.signals[1].event, "commit");
+        assert_eq!(inp.signals[1].target, "committed");
+
+        // Round-trip via serializer preserves signals & forwarding losslessly
+        let formatted = crate::serialize::serialize_document(&doc);
+        assert!(formatted.contains("signal changed(value: string)"), "{formatted}");
+        assert!(formatted.contains("signal cleared"), "{formatted}");
+        assert!(formatted.contains("on input -> changed"), "{formatted}");
+        assert!(formatted.contains("on press -> cleared"), "{formatted}");
+        let reparsed = parse_document(&formatted, "search.pc").expect("reparse formatted");
+        assert_eq!(reparsed.components[0].signals.len(), 3);
+
+        // Typechecker rejects forwarding to an undeclared signal!
+        let bad = r#"
+target html
+public component Broken {
+  render button (type: "button") {
+    on press -> nonexistent
+    text "Boom"
+  }
+}
+"#;
+        let mut loader = crate::semantic::MemoryFileLoader::default();
+        loader.files.insert("bad.pc".to_string(), bad.to_string());
+        let graph = crate::semantic::PcGraph::load("bad.pc", &loader).expect("load");
+        let mut reg = crate::schema::TargetSchemaRegistry::default();
+        reg.register(crate::schema::TargetSchema {
+            id: "html".to_string(),
+            ..Default::default()
+        });
+        let diags = crate::schema::validate_graph(&graph, &reg);
+        assert!(
+            diags.iter().any(|d| d.code == "pc.unknown_signal"),
+            "expected pc.unknown_signal diagnostic, got: {diags:?}"
+        );
     }
 }

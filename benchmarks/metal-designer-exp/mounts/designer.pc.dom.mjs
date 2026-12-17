@@ -81,6 +81,9 @@ class _H_FolderRow {
       "selectBtn": _n1,
       "countBadge": _n3,
       "deleteBtn": _n5,
+      "toggled": _n0,
+      "selected": _n1,
+      "deleted": _n5,
     };
     this._vb0 = false;
     this._vb1 = false;
@@ -165,6 +168,8 @@ class _H_NodeRow {
       "selectBtn": _n2,
       "docLink": _n4,
       "deleteBtn": _n5,
+      "selected": _n2,
+      "deleted": _n5,
     };
     this._vb0 = false;
     this._vb1 = false;
@@ -238,6 +243,8 @@ class _H_ComponentRow {
       "compRoot": root,
       "selectBtn": _n0,
       "deleteBtn": _n2,
+      "selected": _n0,
+      "deleted": _n2,
     };
     this._vb0 = false;
     this._vb1 = false;
@@ -351,6 +358,8 @@ class _H_StyleDeclRow {
       "propLbl": _n0,
       "valIn": _n2,
       "removeStyleBtn": _n3,
+      "valueCommitted": _n2,
+      "removed": _n3,
     };
     this._sc = "";
     this.hasExitAnimation = false;
@@ -443,7 +452,7 @@ export function createProvenanceRow(initial, existingRoot) {
   return new _H_ProvenanceRow(initial, existingRoot);
 }
 
-const _t_AddStyleForm = tpl("<form class=\"_pc_AddStyleForm_form_2b7c4851_0\"><input class=\"_pc_AddStyleForm_input_b28c64f5_0\" autofocus placeholder=\"property\" type=\"text\"><input class=\"_pc_AddStyleForm_input_dfa1f23f_0\" placeholder=\"value\" type=\"text\"><div class=\"_pc_AddStyleForm_div_7105f896_0\"><button class=\"_pc_AddStyleForm_button_8943fb71_0\" type=\"submit\">Add</button><button class=\"_pc_AddStyleForm_button_4df11cab_0\" type=\"button\">Cancel</button></div></form>", false);
+const _t_AddStyleForm = tpl("<form class=\"_pc_AddStyleForm_form_2b7c4851_0\"><input class=\"_pc_AddStyleForm_input_b28c64f5_0\" autofocus placeholder=\"property\" type=\"text\" value=\"\"><input class=\"_pc_AddStyleForm_input_dfa1f23f_0\" placeholder=\"value\" type=\"text\" value=\"\"><div class=\"_pc_AddStyleForm_div_7105f896_0\"><button class=\"_pc_AddStyleForm_button_8943fb71_0\" type=\"submit\">Add</button><button class=\"_pc_AddStyleForm_button_4df11cab_0\" type=\"button\">Cancel</button></div></form>", false);
 class _H_AddStyleForm {
   constructor(initial, existingRoot) {
     const root = existingRoot ?? _t_AddStyleForm();
@@ -453,6 +462,10 @@ class _H_AddStyleForm {
     const _n2 = _n1.nextSibling;
     const _n3 = _n2.firstChild;
     const _n4 = _n3.nextSibling;
+    this._a0 = _n0;
+    this._da0 = "";
+    this._a1 = _n1;
+    this._da1 = "";
     this.slots = _EMPTY;
     this.nodes = {
       "addForm": root,
@@ -461,6 +474,10 @@ class _H_AddStyleForm {
       "formActions": _n2,
       "confirmAddBtn": _n3,
       "cancelAddBtn": _n4,
+      "submitted": root,
+      "propNameChanged": _n0,
+      "propValChanged": _n1,
+      "cancelled": _n4,
     };
     this._sc = "";
     this.hasExitAnimation = false;
@@ -475,12 +492,20 @@ class _H_AddStyleForm {
     if (value === undefined) this.root.style.removeProperty(cssVar);
     else this.root.style.setProperty(cssVar, String(value));
   }
+  set_propName(v) {
+    const _va0 = v == null ? "" : String(v); if (_va0 !== this._da0) { this._da0 = _va0; if (this._a0.value !== _va0) this._a0.value = _va0; }
+  }
+  set_propVal(v) {
+    const _va1 = v == null ? "" : String(v); if (_va1 !== this._da1) { this._da1 = _va1; if (this._a1.value !== _va1) this._a1.value = _va1; }
+  }
   update(next) {
     if (!next) return;
     let _cd = false;
     const _sc = next.$$scopeClassName;
     if (_sc !== undefined && _sc !== this._sc) { this._sc = _sc || ""; _cd = true; }
     if (_cd) this._cls();
+    if (next.propName !== undefined) { const _s = next.propName === null ? "" : String(next.propName); if (_s !== this._da0) { this._da0 = _s; if (this._a0.value !== _s) this._a0.value = _s; } }
+    if (next.propVal !== undefined) { const _s = next.propVal === null ? "" : String(next.propVal); if (_s !== this._da1) { this._da1 = _s; if (this._a1.value !== _s) this._a1.value = _s; } }
   }
   destroy() {
     this.root.remove();
@@ -490,7 +515,7 @@ export function createAddStyleForm(initial, existingRoot) {
   return new _H_AddStyleForm(initial, existingRoot);
 }
 
-const _t_DesignerWorkbench = tpl("<div class=\"_pc_DesignerWorkbench_div_603500aa_0 v-idle\"><div class=\"_pc_DesignerWorkbench_div_c3c0e79a_0\"><div class=\"_pc_DesignerWorkbench_div_004b2b91_0\"><input class=\"_pc_DesignerWorkbench_input_cc2d1730_0\" placeholder=\"Filter layers...\" type=\"text\"><button class=\"_pc_DesignerWorkbench_button_9097dc67_0\" type=\"button\">Sort</button></div><div class=\"_pc_DesignerWorkbench_div_4bb090c3_0\"><!--s:layerTree--><span class=\"_pc_DesignerWorkbench_span_c1282b65_0\">No matching layers</span><!--/s:layerTree--></div><span class=\"_pc_DesignerWorkbench_span_8104599e_0\">Ready</span></div><div class=\"_pc_DesignerWorkbench_div_fe928847_0\"><div class=\"_pc_DesignerWorkbench_div_181ab056_0\"><span class=\"_pc_DesignerWorkbench_span_267d68d5_0\">None</span><input class=\"_pc_DesignerWorkbench_input_7a6f365e_0\" placeholder=\"Rename node...\" type=\"text\"><button class=\"_pc_DesignerWorkbench_button_ab8d3fbd_0\" type=\"button\">+ Style</button></div><div class=\"_pc_DesignerWorkbench_ShaderBox_df29aa4d_0\" data-pc-target=\"dotwork/skin\" data-pc-component=\"ShaderBox\"></div><div class=\"_pc_DesignerWorkbench_div_9dbcdac8_0\"><!--s:addStyleSlot--><span class=\"_pc_DesignerWorkbench_span_5c85a289_0\">Press + Style to add a declaration</span><!--/s:addStyleSlot--></div><div class=\"_pc_DesignerWorkbench_div_e5ad1027_0\"><!--s:inspectorRows--><span class=\"_pc_DesignerWorkbench_span_ecc21470_0\">Select a node to inspect</span><!--/s:inspectorRows--></div></div></div>", false);
+const _t_DesignerWorkbench = tpl("<div class=\"_pc_DesignerWorkbench_div_603500aa_0 v-idle\"><div class=\"_pc_DesignerWorkbench_div_c3c0e79a_0\"><div class=\"_pc_DesignerWorkbench_div_004b2b91_0\"><input class=\"_pc_DesignerWorkbench_input_cc2d1730_0\" placeholder=\"Filter layers...\" type=\"text\" value=\"\"><button class=\"_pc_DesignerWorkbench_button_9097dc67_0\" type=\"button\">Sort</button></div><div class=\"_pc_DesignerWorkbench_div_4bb090c3_0\"><!--s:layerTree--><span class=\"_pc_DesignerWorkbench_span_c1282b65_0\">No matching layers</span><!--/s:layerTree--></div><span class=\"_pc_DesignerWorkbench_span_8104599e_0\">Ready</span></div><div class=\"_pc_DesignerWorkbench_div_fe928847_0\"><div class=\"_pc_DesignerWorkbench_div_181ab056_0\"><span class=\"_pc_DesignerWorkbench_span_267d68d5_0\">None</span><input class=\"_pc_DesignerWorkbench_input_7a6f365e_0\" placeholder=\"Rename node...\" type=\"text\" value=\"\"><button class=\"_pc_DesignerWorkbench_button_ab8d3fbd_0\" type=\"button\">+ Style</button></div><div class=\"_pc_DesignerWorkbench_ShaderBox_df29aa4d_0\" data-pc-target=\"dotwork/skin\" data-pc-component=\"ShaderBox\"></div><div class=\"_pc_DesignerWorkbench_div_9dbcdac8_0\"><!--s:addStyleSlot--><span class=\"_pc_DesignerWorkbench_span_5c85a289_0\">Press + Style to add a declaration</span><!--/s:addStyleSlot--></div><div class=\"_pc_DesignerWorkbench_div_e5ad1027_0\"><!--s:inspectorRows--><span class=\"_pc_DesignerWorkbench_span_ecc21470_0\">Select a node to inspect</span><!--/s:inspectorRows--></div></div></div>", false);
 class _H_DesignerWorkbench {
   constructor(initial, existingRoot) {
     const root = existingRoot ?? _t_DesignerWorkbench();
@@ -524,6 +549,10 @@ class _H_DesignerWorkbench {
     this._dt0 = "Ready";
     this._t1 = _n13;
     this._dt1 = "None";
+    this._a0 = _n2;
+    this._da0 = "";
+    this._a1 = _n14;
+    this._da1 = "";
     this.slots = {
       "layerTree": createSlot(_n5, _n7, true, true),
       "addStyleSlot": createSlot(_n18, _n20, true, true),
@@ -553,6 +582,12 @@ class _H_DesignerWorkbench {
       "addStyleFallback": _n19,
       "inspectorList": _n21,
       "emptyInspector": _n23,
+      "filterChanged": _n2,
+      "sortRequested": _n3,
+      "renameInput": _n14,
+      "renameCommitted": _n14,
+      "renameCancelled": _n14,
+      "addStyleOpened": _n15,
     };
     this._ve0 = "idle";
     this._sc = "";
@@ -574,6 +609,9 @@ class _H_DesignerWorkbench {
   set_addStyleSlot(v) {
     if (v !== this._sl1) { this._sl1 = v; this.slots["addStyleSlot"].set(v); }
   }
+  set_filterQuery(v) {
+    const _va0 = v == null ? "" : String(v); if (_va0 !== this._da0) { this._da0 = _va0; if (this._a0.value !== _va0) this._a0.value = _va0; }
+  }
   set_inspectorRows(v) {
     if (v !== this._sl2) { this._sl2 = v; this.slots["inspectorRows"].set(v); }
   }
@@ -582,6 +620,9 @@ class _H_DesignerWorkbench {
   }
   set_phase(v) {
     const _e = v ?? "idle"; if (_e !== this._ve0) { this._ve0 = _e; this._cls(); }
+  }
+  set_renameDraft(v) {
+    const _va1 = v == null ? "" : String(v); if (_va1 !== this._da1) { this._da1 = _va1; if (this._a1.value !== _va1) this._a1.value = _va1; }
   }
   set_selectedLabel(v) {
     const _s1 = v == null ? "None" : String(v); if (_s1 !== this._dt1) { this._dt1 = _s1; this._t1.data = _s1; }
@@ -598,6 +639,8 @@ class _H_DesignerWorkbench {
     if (_cd) this._cls();
     if (next.statusText !== undefined) { const _s = next.statusText === null ? "Ready" : String(next.statusText); if (_s !== this._dt0) { this._dt0 = _s; this._t0.data = _s; } }
     if (next.selectedLabel !== undefined) { const _s = next.selectedLabel === null ? "None" : String(next.selectedLabel); if (_s !== this._dt1) { this._dt1 = _s; this._t1.data = _s; } }
+    if (next.filterQuery !== undefined) { const _s = next.filterQuery === null ? "" : String(next.filterQuery); if (_s !== this._da0) { this._da0 = _s; if (this._a0.value !== _s) this._a0.value = _s; } }
+    if (next.renameDraft !== undefined) { const _s = next.renameDraft === null ? "" : String(next.renameDraft); if (_s !== this._da1) { this._da1 = _s; if (this._a1.value !== _s) this._a1.value = _s; } }
     if (next.layerTree !== undefined || Object.prototype.hasOwnProperty.call(next, "layerTree")) { const _v = next.layerTree; if (_v !== this._sl0) { this._sl0 = _v; this.slots["layerTree"].set(_v); } }
     if (next.addStyleSlot !== undefined || Object.prototype.hasOwnProperty.call(next, "addStyleSlot")) { const _v = next.addStyleSlot; if (_v !== this._sl1) { this._sl1 = _v; this.slots["addStyleSlot"].set(_v); } }
     if (next.inspectorRows !== undefined || Object.prototype.hasOwnProperty.call(next, "inspectorRows")) { const _v = next.inspectorRows; if (_v !== this._sl2) { this._sl2 = _v; this.slots["inspectorRows"].set(_v); } }

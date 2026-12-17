@@ -295,6 +295,10 @@ pub struct LoweredComponent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<(Option<String>, PropDecl, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<paperclip::SignalDecl>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub signal_forwards: BTreeMap<String, Vec<paperclip::SignalForward>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<VariantDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<LoweredScript>,
@@ -742,10 +746,38 @@ pub fn lower_html_css_with_options(
         ctx.component_dynamic_vars
             .insert((graph.entry.clone(), comp.name.clone()), ctx_dynamic_vars);
 
+        let mut signal_forwards: BTreeMap<String, Vec<paperclip::SignalForward>> = BTreeMap::new();
+        if let Some(ref render_el) = comp.render {
+            fn collect_forwards(
+                el: &ElementNode,
+                out: &mut BTreeMap<String, Vec<paperclip::SignalForward>>,
+            ) {
+                if !el.signals.is_empty() {
+                    out.insert(el.id.clone(), el.signals.clone());
+                }
+                for ch in &el.children {
+                    match ch {
+                        ChildNode::Element(sub) => collect_forwards(sub, out),
+                        ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                            for sub in children {
+                                if let ChildNode::Element(e) = sub {
+                                    collect_forwards(e, out);
+                                }
+                            }
+                        }
+                        ChildNode::Text { .. } => {}
+                    }
+                }
+            }
+            collect_forwards(render_el, &mut signal_forwards);
+        }
+
         components.push(LoweredComponent {
             name: comp.name.clone(),
             is_public: comp.is_public,
             props: typed_props,
+            signals: comp.signals.clone(),
+            signal_forwards,
             variants: comp.variants.clone(),
             scripts,
             dynamic_css_vars: comp_dynamic_vars,
@@ -785,6 +817,7 @@ pub fn lower_html_css_with_options(
         doc: None,
         scripts: Vec::new(),
         props: Vec::new(),
+        signals: Vec::new(),
         namespaces: Vec::new(),
         variants: Vec::new(),
         transitions: Vec::new(),
@@ -4431,6 +4464,7 @@ impl<'a> CssLowerCtx<'a> {
             implements: None,
             scripts: Vec::new(),
             props: Vec::new(),
+            signals: Vec::new(),
             namespaces: Vec::new(),
             variants: Vec::new(),
             transitions: Vec::new(),
@@ -7034,6 +7068,7 @@ struct ComponentReactMeta {
     slots: BTreeSet<String>,
     named_nodes: BTreeMap<String, NamedTargetKind>,
     source_id_to_prop: BTreeMap<String, String>,
+    signal_forwards: BTreeMap<String, Vec<paperclip::SignalForward>>,
 }
 
 /// Deduplicated table mapping `(module_src, export_name, is_default)` to collision-free local JS
@@ -7856,6 +7891,37 @@ fn write_base_props_type(
             out.push_str(&format!("  {slot_name}?: React.ReactNode;\n"));
         }
     }
+    for sig in &comp.signals {
+        let mut chars = sig.name.chars();
+        let pascal = match chars.next() {
+            None => String::new(),
+            Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        };
+        let cb_name = format!("on{pascal}");
+        if emitted_keys.insert(cb_name.clone()) {
+            let params_s: Vec<String> = sig
+                .params
+                .iter()
+                .map(|p| {
+                    let ts_ty = p
+                        .type_expr
+                        .as_ref()
+                        .map(type_expr_to_react_ts)
+                        .unwrap_or_else(|| match p.param_type.as_str() {
+                            "number" | "i64" | "f64" | "u64" => "number".to_string(),
+                            "bool" | "boolean" => "boolean".to_string(),
+                            _ => "string".to_string(),
+                        });
+                    format!("{}: {ts_ty}", p.name)
+                })
+                .collect();
+            out.push_str(&format!("  {cb_name}?: ({}) => void;\n", params_s.join(", ")));
+        }
+        let dis_name = format!("{}Disabled", sig.name);
+        if emitted_keys.insert(dis_name.clone()) {
+            out.push_str(&format!("  {dis_name}?: boolean;\n"));
+        }
+    }
     for (node_name, kind) in &meta.named_nodes {
         if emitted_keys.insert(node_name.clone()) {
             match kind {
@@ -8303,6 +8369,7 @@ pub fn emit_react_tsx_with_options(
                 &mut m,
             );
             prune_shadowed_named_nodes(comp, &mut m);
+            m.signal_forwards = comp.signal_forwards.clone();
             m
         })
         .collect();
@@ -9272,7 +9339,7 @@ fn write_jsx_node(
             for k in attr_props.keys() {
                 all_attr_keys.insert(k.as_str());
             }
-            for k in all_attr_keys {
+            for &k in &all_attr_keys {
                 if let Some(pname) = attr_props.get(k) {
                     if let Some(v) = attrs.get(k) {
                         let def_json =
@@ -9288,6 +9355,67 @@ fn write_jsx_node(
                         k
                     };
                     out.push_str(&format!(" {jsx_k}=\"{}\"", escape_html(v)));
+                }
+            }
+            if let Some(fwds) = meta.signal_forwards.get(source_id) {
+                let mut click_sigs: Vec<String> = Vec::new();
+                let mut change_sigs: Vec<String> = Vec::new();
+                let mut submit_sigs: Vec<String> = Vec::new();
+                let mut commit_sigs: Vec<String> = Vec::new();
+                let mut cancel_sigs: Vec<String> = Vec::new();
+                let mut dis_props: Vec<String> = Vec::new();
+                for f in fwds {
+                    let mut chars = f.target.chars();
+                    let pascal = match chars.next() {
+                        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+                        None => f.target.clone(),
+                    };
+                    let dis = format!("props.{}Disabled", f.target);
+                    if !dis_props.contains(&dis) {
+                        dis_props.push(dis);
+                    }
+                    match f.event.as_str() {
+                        "press" | "click" => click_sigs.push(pascal),
+                        "input" | "change" => change_sigs.push(pascal),
+                        "submit" => submit_sigs.push(pascal),
+                        "commit" => commit_sigs.push(pascal),
+                        "cancel" => cancel_sigs.push(pascal),
+                        _ => {}
+                    }
+                }
+                if !click_sigs.is_empty() {
+                    let calls: Vec<String> = click_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
+                    out.push_str(&format!(" onClick={{() => {{ {}; }}}}", calls.join("; ")));
+                }
+                if !change_sigs.is_empty() {
+                    let calls: Vec<String> = change_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();
+                    out.push_str(&format!(" onChange={{(e) => {{ {}; }}}}", calls.join("; ")));
+                }
+                if !submit_sigs.is_empty() {
+                    let calls: Vec<String> = submit_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
+                    out.push_str(&format!(" onSubmit={{(e) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
+                }
+                if !commit_sigs.is_empty() || !cancel_sigs.is_empty() {
+                    let mut branches = Vec::new();
+                    if !commit_sigs.is_empty() {
+                        let calls: Vec<String> = commit_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();
+                        branches.push(format!("if (e.key === \"Enter\") {{ {}; }}", calls.join("; ")));
+                    }
+                    if !cancel_sigs.is_empty() {
+                        let calls: Vec<String> = cancel_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
+                        branches.push(format!("if (e.key === \"Escape\") {{ {}; }}", calls.join("; ")));
+                    }
+                    out.push_str(&format!(" onKeyDown={{(e) => {{ {} }}}}", branches.join(" ")));
+                    if !commit_sigs.is_empty() {
+                        let calls: Vec<String> = commit_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();
+                        out.push_str(&format!(" onBlur={{(e) => {{ {}; }}}}", calls.join("; ")));
+                    }
+                }
+                if !dis_props.is_empty()
+                    && !all_attr_keys.contains("disabled")
+                    && matches!(tag.as_str(), "button" | "input" | "select" | "textarea")
+                {
+                    out.push_str(&format!(" disabled={{Boolean({})}}", dis_props.join(" || ")));
                 }
             }
             if is_root {

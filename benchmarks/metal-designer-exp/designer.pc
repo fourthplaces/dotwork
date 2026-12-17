@@ -31,6 +31,9 @@ public component FolderRow {
   variant expanded
   variant selected
   variant hovered
+  signal toggled
+  signal selected
+  signal deleted
 
   render div folderRoot {
     style {
@@ -46,10 +49,12 @@ public component FolderRow {
     style variant hovered { background: bgRowHover }
     style variant selected { background: bgRowSelected }
     button toggleBtn (type: "button") {
+      on press -> toggled
       style { background: transparent; color: inkMuted; border: none; cursor: pointer }
       text "▸"
     }
     button selectBtn (type: "button") {
+      on press -> selected
       style { flex: 1; textAlign: left; background: transparent; color: inkPrimary; border: none; cursor: pointer }
       text label
     }
@@ -58,6 +63,7 @@ public component FolderRow {
       text countLabel
     }
     button deleteBtn (type: "button") {
+      on press -> deleted
       style { background: transparent; color: danger; border: none; cursor: pointer }
       text "×"
     }
@@ -71,6 +77,8 @@ public component NodeRow {
   prop docUrl: string = "https://dotwork.dev/docs"
   variant selected
   variant hovered
+  signal selected
+  signal deleted
 
   render div nodeRoot {
     style {
@@ -90,6 +98,7 @@ public component NodeRow {
       text tagLabel
     }
     button selectBtn (type: "button") {
+      on press -> selected
       style { flex: 1; textAlign: left; background: transparent; color: inkPrimary; border: none; cursor: pointer }
       text label
     }
@@ -98,6 +107,7 @@ public component NodeRow {
       text "ref"
     }
     button deleteBtn (type: "button") {
+      on press -> deleted
       style { background: transparent; color: danger; border: none; cursor: pointer }
       text "×"
     }
@@ -109,6 +119,8 @@ public component ComponentRow {
   prop depthPx: string = "0px"
   variant selected
   variant hovered
+  signal selected
+  signal deleted
 
   render div compRoot {
     style {
@@ -124,10 +136,12 @@ public component ComponentRow {
     style variant hovered { background: bgRowHover }
     style variant selected { background: bgRowSelected }
     button selectBtn (type: "button") {
+      on press -> selected
       style { flex: 1; textAlign: left; background: transparent; color: accent; border: none; cursor: pointer }
       text label
     }
     button deleteBtn (type: "button") {
+      on press -> deleted
       style { background: transparent; color: danger; border: none; cursor: pointer }
       text "×"
     }
@@ -151,6 +165,8 @@ public component SectionHeader {
 public component StyleDeclRow {
   prop propName: string = "display"
   prop valueText: string = "flex"
+  signal valueCommitted(value: string)
+  signal removed
 
   render div declRoot {
     style {
@@ -166,9 +182,11 @@ public component StyleDeclRow {
       text propName
     }
     input valIn (type: "text", value: valueText) {
+      on commit -> valueCommitted
       style { flex: 1; background: bgSurface; color: inkPrimary; border: 1px solid borderSubtle; borderRadius: radiusSm; padding: space1 }
     }
     button removeStyleBtn (type: "button") {
+      on press -> removed
       style { background: transparent; color: danger; border: none; cursor: pointer }
       text "×"
     }
@@ -199,8 +217,13 @@ public component ProvenanceRow {
 public component AddStyleForm {
   prop propName: string = ""
   prop propVal: string = ""
+  signal propNameChanged(value: string)
+  signal propValChanged(value: string)
+  signal submitted
+  signal cancelled
 
   render form addForm {
+    on submit -> submitted
     style {
       display: flex
       flexDirection: column
@@ -210,19 +233,23 @@ public component AddStyleForm {
       border: 1px solid borderSubtle
       borderRadius: radiusSm
     }
-    input propNameIn (type: "text", placeholder: "property", autofocus: "true") {
+    input propNameIn (type: "text", placeholder: "property", autofocus: "true", value: propName) {
+      on input -> propNameChanged
       style { background: bgPanel; color: inkPrimary; border: 1px solid borderSubtle; padding: space1; borderRadius: radiusSm }
     }
-    input propValIn (type: "text", placeholder: "value") {
+    input propValIn (type: "text", placeholder: "value", value: propVal) {
+      on input -> propValChanged
       style { background: bgPanel; color: inkPrimary; border: 1px solid borderSubtle; padding: space1; borderRadius: radiusSm }
     }
     div formActions {
       style { display: flex; gap: space2 }
       button confirmAddBtn (type: "submit") {
+        on press -> submitted
         style { background: accent; color: inkPrimary; border: none; padding: space1 space2; borderRadius: radiusSm }
         text "Add"
       }
       button cancelAddBtn (type: "button") {
+        on press -> cancelled
         style { background: bgRowHover; color: inkPrimary; border: none; padding: space1 space2; borderRadius: radiusSm }
         text "Cancel"
       }
@@ -233,8 +260,16 @@ public component AddStyleForm {
 public component DesignerWorkbench {
   prop statusText: string = "Ready"
   prop selectedLabel: string = "None"
+  prop filterQuery: string = ""
+  prop renameDraft: string = ""
   prop shaderIntensity = 0.65
   variant phase = idle | renaming | addingStyle
+  signal filterChanged(value: string)
+  signal renameInput(value: string)
+  signal renameCommitted(value: string)
+  signal renameCancelled
+  signal sortRequested
+  signal addStyleOpened
 
   render div workbenchRoot {
     style {
@@ -258,10 +293,12 @@ public component DesignerWorkbench {
       }
       div treeToolbar {
         style { display: flex; gap: space2; alignItems: center }
-        input filterIn (type: "text", placeholder: "Filter layers...") {
+        input filterIn (type: "text", placeholder: "Filter layers...", value: filterQuery) {
+          on input -> filterChanged
           style { flex: 1; background: bgSurface; color: inkPrimary; border: 1px solid borderSubtle; padding: space1 space2; borderRadius: radiusSm }
         }
         button sortBtn (type: "button") {
+          on press -> sortRequested
           style { background: bgRowHover; color: inkPrimary; border: none; padding: space1 space2; borderRadius: radiusSm }
           text "Sort"
         }
@@ -297,10 +334,14 @@ public component DesignerWorkbench {
           style { color: inkPrimary; fontSize: 13px }
           text selectedLabel
         }
-        input renameIn (type: "text", placeholder: "Rename node...") {
+        input renameIn (type: "text", placeholder: "Rename node...", value: renameDraft) {
+          on input -> renameInput
+          on commit -> renameCommitted
+          on cancel -> renameCancelled
           style { background: bgSurface; color: inkPrimary; border: 1px solid borderSubtle; padding: space1; borderRadius: radiusSm }
         }
         button openAddStyleBtn (type: "button") {
+          on press -> addStyleOpened
           style { background: accent; color: inkPrimary; border: none; padding: space1 space2; borderRadius: radiusSm }
           text "+ Style"
         }

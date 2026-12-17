@@ -209,6 +209,13 @@ export function mountArmB(rootEl: HTMLElement, snapshot: DocNode[], virtualized 
       tree: (_state, data) => ({
         rows: projectTree(data.filterQuery, data.sortDesc, data.selectedId, data.hoveredId),
       }),
+      treeWindow: (_state, data, params) => {
+        const all = projectTree(data.filterQuery, data.sortDesc, data.selectedId, data.hoveredId);
+        return {
+          total: all.length,
+          rows: all.slice(params.offset, params.offset + params.limit),
+        };
+      },
       inspector: (_state, data) => {
         const sel = byId.get(data.selectedId);
         if (!sel) return { rows: [] };

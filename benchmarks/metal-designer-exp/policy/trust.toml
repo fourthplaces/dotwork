@@ -1,4 +1,4 @@
-# Auto-generated from designer_exp.rail (fnv1a64:580e094b87fe5cf3) by Air Rail v0.2.0 (`rail build`)
+# Auto-generated from designer_exp.rail (fnv1a64:1c2251a95f1b74c3) by Air Rail v0.2.0 (`rail build`)
 version = 1
 workflow = "designer_exp"
 max_budget_micro_usd = 1000000

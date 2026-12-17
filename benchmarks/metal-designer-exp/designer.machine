@@ -43,6 +43,11 @@ context designer (layer: domain) {
     rows: LayerRow[],
   }
 
+  struct TreeWindow {
+    total: u64,
+    rows: LayerRow[],
+  }
+
   struct InspectorView {
     rows: InspectorRow[],
   }
@@ -110,5 +115,6 @@ context designer (layer: domain) {
   pub view ui: UiView reads flow
   pub view draft: DraftView reads flow
   pub view tree: TreeView reads flow
+  pub view treeWindow(offset: u64, limit: u64): TreeWindow reads flow
   pub view inspector: InspectorView reads flow
 }

@@ -24,15 +24,21 @@
         },
         "cancelAddBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
         },
+        "cancelled": {
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
+        },
         "confirmAddBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
@@ -50,9 +56,17 @@
         "propName": {
           "kind": "prop"
         },
+        "propNameChanged": {
+          "event": "input",
+          "kind": "signal",
+          "params": {
+            "value": "string"
+          },
+          "required": true
+        },
         "propNameIn": {
           "kind": "input",
-          "required": true,
+          "required": false,
           "signals": [
             "input",
             "change",
@@ -65,9 +79,17 @@
         "propVal": {
           "kind": "prop"
         },
+        "propValChanged": {
+          "event": "input",
+          "kind": "signal",
+          "params": {
+            "value": "string"
+          },
+          "required": true
+        },
         "propValIn": {
           "kind": "input",
-          "required": true,
+          "required": false,
           "signals": [
             "input",
             "change",
@@ -76,6 +98,12 @@
             "blur",
             "focus"
           ]
+        },
+        "submitted": {
+          "event": "submit",
+          "kind": "signal",
+          "params": {},
+          "required": true
         }
       },
       "props": [
@@ -83,8 +111,30 @@
         "propVal"
       ],
       "public": true,
+      "signals": {
+        "cancelled": {
+          "event": "press",
+          "params": {}
+        },
+        "propNameChanged": {
+          "event": "input",
+          "params": {
+            "value": "string"
+          }
+        },
+        "propValChanged": {
+          "event": "input",
+          "params": {
+            "value": "string"
+          }
+        },
+        "submitted": {
+          "event": "submit",
+          "params": {}
+        }
+      },
       "slots": [],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {}
     },
     "ComponentRow": {
@@ -106,11 +156,17 @@
         },
         "deleteBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
+        },
+        "deleted": {
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
         },
         "depthPx": {
           "kind": "prop"
@@ -127,18 +183,17 @@
         },
         "selectBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
         },
         "selected": {
-          "kind": "variant",
-          "states": [
-            "false",
-            "true"
-          ]
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
         }
       },
       "props": [
@@ -146,8 +201,18 @@
         "depthPx"
       ],
       "public": true,
+      "signals": {
+        "deleted": {
+          "event": "press",
+          "params": {}
+        },
+        "selected": {
+          "event": "press",
+          "params": {}
+        }
+      },
       "slots": [],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {
         "hovered": [
           "false",
@@ -203,6 +268,12 @@
             "dismiss"
           ]
         },
+        "addStyleOpened": {
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
+        },
         "addStyleSlot": {
           "kind": "slot"
         },
@@ -224,9 +295,17 @@
             "dismiss"
           ]
         },
+        "filterChanged": {
+          "event": "input",
+          "kind": "signal",
+          "params": {
+            "value": "string"
+          },
+          "required": true
+        },
         "filterIn": {
           "kind": "input",
-          "required": true,
+          "required": false,
           "signals": [
             "input",
             "change",
@@ -235,6 +314,9 @@
             "blur",
             "focus"
           ]
+        },
+        "filterQuery": {
+          "kind": "prop"
         },
         "inspectorHeader": {
           "kind": "node",
@@ -271,7 +353,7 @@
         },
         "openAddStyleBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
@@ -294,9 +376,26 @@
             "dismiss"
           ]
         },
+        "renameCancelled": {
+          "event": "cancel",
+          "kind": "signal",
+          "params": {},
+          "required": true
+        },
+        "renameCommitted": {
+          "event": "commit",
+          "kind": "signal",
+          "params": {
+            "value": "string"
+          },
+          "required": true
+        },
+        "renameDraft": {
+          "kind": "prop"
+        },
         "renameIn": {
           "kind": "input",
-          "required": true,
+          "required": false,
           "signals": [
             "input",
             "change",
@@ -305,6 +404,14 @@
             "blur",
             "focus"
           ]
+        },
+        "renameInput": {
+          "event": "input",
+          "kind": "signal",
+          "params": {
+            "value": "string"
+          },
+          "required": true
         },
         "rightPane": {
           "kind": "node",
@@ -332,11 +439,17 @@
         },
         "sortBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
+        },
+        "sortRequested": {
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
         },
         "statusBar": {
           "kind": "node",
@@ -381,15 +494,49 @@
       "props": [
         "statusText",
         "selectedLabel",
+        "filterQuery",
+        "renameDraft",
         "shaderIntensity"
       ],
       "public": true,
+      "signals": {
+        "addStyleOpened": {
+          "event": "press",
+          "params": {}
+        },
+        "filterChanged": {
+          "event": "input",
+          "params": {
+            "value": "string"
+          }
+        },
+        "renameCancelled": {
+          "event": "cancel",
+          "params": {}
+        },
+        "renameCommitted": {
+          "event": "commit",
+          "params": {
+            "value": "string"
+          }
+        },
+        "renameInput": {
+          "event": "input",
+          "params": {
+            "value": "string"
+          }
+        },
+        "sortRequested": {
+          "event": "press",
+          "params": {}
+        }
+      },
       "slots": [
         "addStyleSlot",
         "inspectorRows",
         "layerTree"
       ],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {
         "phase": [
           "idle",
@@ -422,11 +569,17 @@
         },
         "deleteBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
+        },
+        "deleted": {
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
         },
         "depthPx": {
           "kind": "prop"
@@ -459,26 +612,31 @@
         },
         "selectBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
         },
         "selected": {
-          "kind": "variant",
-          "states": [
-            "false",
-            "true"
-          ]
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
         },
         "toggleBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
+        },
+        "toggled": {
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
         }
       },
       "props": [
@@ -487,8 +645,22 @@
         "countLabel"
       ],
       "public": true,
+      "signals": {
+        "deleted": {
+          "event": "press",
+          "params": {}
+        },
+        "selected": {
+          "event": "press",
+          "params": {}
+        },
+        "toggled": {
+          "event": "press",
+          "params": {}
+        }
+      },
       "slots": [],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {
         "expanded": [
           "false",
@@ -537,8 +709,9 @@
         "stroke"
       ],
       "public": true,
+      "signals": {},
       "slots": [],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {}
     },
     "NodeRow": {
@@ -553,11 +726,17 @@
       "ports": {
         "deleteBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
+        },
+        "deleted": {
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
         },
         "depthPx": {
           "kind": "prop"
@@ -594,18 +773,17 @@
         },
         "selectBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
         },
         "selected": {
-          "kind": "variant",
-          "states": [
-            "false",
-            "true"
-          ]
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
         },
         "tagLabel": {
           "kind": "prop"
@@ -627,8 +805,18 @@
         "docUrl"
       ],
       "public": true,
+      "signals": {
+        "deleted": {
+          "event": "press",
+          "params": {}
+        },
+        "selected": {
+          "event": "press",
+          "params": {}
+        }
+      },
       "slots": [],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {
         "hovered": [
           "false",
@@ -686,8 +874,9 @@
         "docUrl"
       ],
       "public": true,
+      "signals": {},
       "slots": [],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {}
     },
     "SectionHeader": {
@@ -713,8 +902,9 @@
         "title"
       ],
       "public": true,
+      "signals": {},
       "slots": [],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {}
     },
     "StyleDeclRow": {
@@ -751,15 +941,21 @@
         },
         "removeStyleBtn": {
           "kind": "control",
-          "required": true,
+          "required": false,
           "signals": [
             "press",
             "click"
           ]
         },
+        "removed": {
+          "event": "press",
+          "kind": "signal",
+          "params": {},
+          "required": true
+        },
         "valIn": {
           "kind": "input",
-          "required": true,
+          "required": false,
           "signals": [
             "input",
             "change",
@@ -768,6 +964,14 @@
             "blur",
             "focus"
           ]
+        },
+        "valueCommitted": {
+          "event": "commit",
+          "kind": "signal",
+          "params": {
+            "value": "string"
+          },
+          "required": true
         },
         "valueText": {
           "kind": "prop"
@@ -778,12 +982,24 @@
         "valueText"
       ],
       "public": true,
+      "signals": {
+        "removed": {
+          "event": "press",
+          "params": {}
+        },
+        "valueCommitted": {
+          "event": "commit",
+          "params": {
+            "value": "string"
+          }
+        }
+      },
       "slots": [],
-      "source": "/Users/craig/Developer/fourthplaces/dotwork/benchmarks/metal-designer-exp/designer.pc",
+      "source": "designer.pc",
       "variants": {}
     }
   },
   "producer": "dotwork",
   "schema": "ui.manifest.v1",
-  "source_digest": "fnv1a64:fa4b6e4b317df443"
+  "source_digest": "fnv1a64:170b087dd743fc64"
 }

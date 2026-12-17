@@ -45,27 +45,21 @@ function _mount_AddStyleForm_1(ctxMap, parentCtx, scheduler, depth, opts) {
   const _h = createAddStyleForm();
   const _cleanups = [];
   let _lastEpoch = -1;
-  const _inp_0 = _h.nodes["propNameIn"] ? bindInput(_h.nodes["propNameIn"], { onInput: (val) => _dispatch(ctx, "addStylePropInput", val), flushSync: scheduler.flushSync }) : null;
+  const _inp_0 = _h.nodes["propNameChanged"] ? bindInput(_h.nodes["propNameChanged"], { onInput: (val) => _dispatch(ctx, "addStylePropInput", val), flushSync: scheduler.flushSync }) : null;
   if (_inp_0) _cleanups.push(() => _inp_0.destroy());
-  const _inp_1 = _h.nodes["propValIn"] ? bindInput(_h.nodes["propValIn"], { onInput: (val) => _dispatch(ctx, "addStyleValInput", val), flushSync: scheduler.flushSync }) : null;
+  const _inp_1 = _h.nodes["propValChanged"] ? bindInput(_h.nodes["propValChanged"], { onInput: (val) => _dispatch(ctx, "addStyleValInput", val), flushSync: scheduler.flushSync }) : null;
   if (_inp_1) _cleanups.push(() => _inp_1.destroy());
-  if (_h.nodes["addForm"]) {
-    const _el = _h.nodes["addForm"];
+  if (_h.nodes["submitted"]) {
+    const _el = _h.nodes["submitted"];
     const _fn_0 = (ev) => { ev.preventDefault(); _dispatch(ctx, "addStyleSubmitted"); scheduler.flushSync(); };
     _el.addEventListener("submit", _fn_0);
     _cleanups.push(() => _el.removeEventListener("submit", _fn_0));
   }
-  if (_h.nodes["confirmAddBtn"]) {
-    const _el = _h.nodes["confirmAddBtn"];
-    const _fn_1 = (ev) => { _dispatch(ctx, "addStyleSubmitted"); scheduler.flushSync(); };
+  if (_h.nodes["cancelled"]) {
+    const _el = _h.nodes["cancelled"];
+    const _fn_1 = (ev) => { _dispatch(ctx, "addStyleCancelled"); scheduler.flushSync(); };
     _el.addEventListener("click", _fn_1);
     _cleanups.push(() => _el.removeEventListener("click", _fn_1));
-  }
-  if (_h.nodes["cancelAddBtn"]) {
-    const _el = _h.nodes["cancelAddBtn"];
-    const _fn_2 = (ev) => { _dispatch(ctx, "addStyleCancelled"); scheduler.flushSync(); };
-    _el.addEventListener("click", _fn_2);
-    _cleanups.push(() => _el.removeEventListener("click", _fn_2));
   }
   const _task = {
     depth,
@@ -79,11 +73,10 @@ function _mount_AddStyleForm_1(ctxMap, parentCtx, scheduler, depth, opts) {
         const _ep = typeof ctx.getStateEpoch === "function" ? ctx.getStateEpoch() : -2;
         if (_ep !== _lastEpoch || _ep === -2) {
           _lastEpoch = _ep;
-          if (_h.nodes["addForm"]) _h.nodes["addForm"].disabled = !ctx.canAccept("addStyleSubmitted");
-          if (_h.nodes["cancelAddBtn"]) _h.nodes["cancelAddBtn"].disabled = !ctx.canAccept("addStyleCancelled");
-          if (_h.nodes["confirmAddBtn"]) _h.nodes["confirmAddBtn"].disabled = !ctx.canAccept("addStyleSubmitted");
-          if (_h.nodes["propNameIn"]) _h.nodes["propNameIn"].disabled = !ctx.canAccept("addStylePropInput");
-          if (_h.nodes["propValIn"]) _h.nodes["propValIn"].disabled = !ctx.canAccept("addStyleValInput");
+          if (_h.nodes["submitted"]) _h.nodes["submitted"].disabled = !ctx.canAccept("addStyleSubmitted");
+          if (_h.nodes["cancelled"]) _h.nodes["cancelled"].disabled = !ctx.canAccept("addStyleCancelled");
+          if (_h.nodes["propNameChanged"]) _h.nodes["propNameChanged"].disabled = !ctx.canAccept("addStylePropInput");
+          if (_h.nodes["propValChanged"]) _h.nodes["propValChanged"].disabled = !ctx.canAccept("addStyleValInput");
         }
       }
     },
@@ -111,18 +104,18 @@ function _mount_DesignerWorkbench_0(ctxMap, parentCtx, scheduler, depth, opts) {
   const _cleanups = [];
   let _lastEpoch = -1;
   let _dirtyViews = -1;
-  const _inp_0 = _h.nodes["filterIn"] ? bindInput(_h.nodes["filterIn"], { onInput: (val) => _dispatch(ctx, "filterChanged", val), flushSync: scheduler.flushSync }) : null;
+  const _inp_0 = _h.nodes["renameInput"] ? bindInput(_h.nodes["renameInput"], { onInput: (val) => _dispatch(ctx, "renameInput", val), onCommit: (val) => _dispatch(ctx, "renameCommitted", val), onCancel: () => _dispatch(ctx, "renameCancelled"), flushSync: scheduler.flushSync }) : null;
   if (_inp_0) _cleanups.push(() => _inp_0.destroy());
-  const _inp_1 = _h.nodes["renameIn"] ? bindInput(_h.nodes["renameIn"], { onInput: (val) => _dispatch(ctx, "renameInput", val), onCommit: (val) => _dispatch(ctx, "renameCommitted", val), onCancel: () => _dispatch(ctx, "renameCancelled"), flushSync: scheduler.flushSync }) : null;
+  const _inp_1 = _h.nodes["filterChanged"] ? bindInput(_h.nodes["filterChanged"], { onInput: (val) => _dispatch(ctx, "filterChanged", val), flushSync: scheduler.flushSync }) : null;
   if (_inp_1) _cleanups.push(() => _inp_1.destroy());
-  if (_h.nodes["sortBtn"]) {
-    const _el = _h.nodes["sortBtn"];
+  if (_h.nodes["sortRequested"]) {
+    const _el = _h.nodes["sortRequested"];
     const _fn_0 = (ev) => { _dispatch(ctx, "sortToggled"); scheduler.flushSync(); };
     _el.addEventListener("click", _fn_0);
     _cleanups.push(() => _el.removeEventListener("click", _fn_0));
   }
-  if (_h.nodes["openAddStyleBtn"]) {
-    const _el = _h.nodes["openAddStyleBtn"];
+  if (_h.nodes["addStyleOpened"]) {
+    const _el = _h.nodes["addStyleOpened"];
     const _fn_1 = (ev) => { _dispatch(ctx, "openAddStyle"); scheduler.flushSync(); };
     _el.addEventListener("click", _fn_1);
     _cleanups.push(() => _el.removeEventListener("click", _fn_1));
@@ -169,7 +162,7 @@ function _mount_DesignerWorkbench_0(ctxMap, parentCtx, scheduler, depth, opts) {
       }
     },
     delegates: {
-      "click": [{ tag: "folder", port: "toggleBtn", handler: (row, ev) => { _dispatch(ctx, "toggleFolder", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "folder", port: "selectBtn", handler: (row, ev) => { _dispatch(ctx, "selectNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "folder", port: "deleteBtn", handler: (row, ev) => { _dispatch(ctx, "deleteNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "node", port: "selectBtn", handler: (row, ev) => { _dispatch(ctx, "selectNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "node", port: "deleteBtn", handler: (row, ev) => { _dispatch(ctx, "deleteNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "component", port: "selectBtn", handler: (row, ev) => { _dispatch(ctx, "selectNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "component", port: "deleteBtn", handler: (row, ev) => { _dispatch(ctx, "deleteNode", { "id": row?.id }); scheduler.flushSync(); } }],
+      "click": [{ tag: "folder", port: "toggled", handler: (row, ev) => { _dispatch(ctx, "toggleFolder", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "folder", port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "folder", port: "deleted", handler: (row, ev) => { _dispatch(ctx, "deleteNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "node", port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "node", port: "deleted", handler: (row, ev) => { _dispatch(ctx, "deleteNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "component", port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectNode", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "component", port: "deleted", handler: (row, ev) => { _dispatch(ctx, "deleteNode", { "id": row?.id }); scheduler.flushSync(); } }],
     },
   };
   const _list_0 = _h.slots["layerTree"] ? (_vcfg_0 ? reconcileVirtual(_h.slots["layerTree"], { ..._lopts_0, scrollContainer: _vcfg_0.scrollContainer ?? _h.nodes[_vcfg_0.scrollPort] ?? _h.slots["layerTree"].parent, itemHeight: _vcfg_0.itemHeight, overscan: _vcfg_0.overscan, window: _vcfg_0.window }) : reconcileKeyed(_h.slots["layerTree"], _lopts_0)) : null;
@@ -205,8 +198,8 @@ function _mount_DesignerWorkbench_0(ctxMap, parentCtx, scheduler, depth, opts) {
       }
     },
     delegates: {
-      "change": [{ tag: "decl", port: "valIn", handler: (row, ev) => { _dispatch(ctx, "styleValueCommitted", { "id": row?.id, "value": ev?.target?.value ?? "" }); scheduler.flushSync(); } }],
-      "click": [{ tag: "decl", port: "removeStyleBtn", handler: (row, ev) => { _dispatch(ctx, "removeStyle", { "id": row?.id }); scheduler.flushSync(); } }],
+      "change": [{ tag: "decl", port: "valueCommitted", handler: (row, ev) => { _dispatch(ctx, "styleValueCommitted", { "id": row?.id, "value": ev?.target?.value ?? "" }); scheduler.flushSync(); } }],
+      "click": [{ tag: "decl", port: "removed", handler: (row, ev) => { _dispatch(ctx, "removeStyle", { "id": row?.id }); scheduler.flushSync(); } }],
     },
   };
   const _list_1 = _h.slots["inspectorRows"] ? (_vcfg_1 ? reconcileVirtual(_h.slots["inspectorRows"], { ..._lopts_1, scrollContainer: _vcfg_1.scrollContainer ?? _h.nodes[_vcfg_1.scrollPort] ?? _h.slots["inspectorRows"].parent, itemHeight: _vcfg_1.itemHeight, overscan: _vcfg_1.overscan, window: _vcfg_1.window }) : reconcileKeyed(_h.slots["inspectorRows"], _lopts_1)) : null;
@@ -254,16 +247,16 @@ function _mount_DesignerWorkbench_0(ctxMap, parentCtx, scheduler, depth, opts) {
       if (_dv & 8) _h.set_selectedLabel(_v_ui?.selectedLabel);
       if (_dv & 4) if (_list_0) _list_0.reconcile(_vcfg_0?.window ? undefined : (_v_tree?.rows ?? []));
       if (_dv & 2) if (_list_1) _list_1.reconcile(_vcfg_1?.window ? undefined : (_v_inspector?.rows ?? []));
-      if (_dv & 1) if (_inp_0) _inp_0.syncValue(String(_v_draft?.filterQuery ?? ""));
-      if (_dv & 1) if (_inp_1) _inp_1.syncValue(String(_v_draft?.renameDraft ?? ""));
+      if (_dv & 1) if (_inp_1) _inp_1.syncValue(String(_v_draft?.filterQuery ?? ""));
+      if (_dv & 1) if (_inp_0) _inp_0.syncValue(String(_v_draft?.renameDraft ?? ""));
       if (ctx && typeof ctx.canAccept === "function") {
         const _ep = typeof ctx.getStateEpoch === "function" ? ctx.getStateEpoch() : -2;
         if (_ep !== _lastEpoch || _ep === -2) {
           _lastEpoch = _ep;
-          if (_h.nodes["filterIn"]) _h.nodes["filterIn"].disabled = !ctx.canAccept("filterChanged");
-          if (_h.nodes["openAddStyleBtn"]) _h.nodes["openAddStyleBtn"].disabled = !ctx.canAccept("openAddStyle");
-          if (_h.nodes["renameIn"]) _h.nodes["renameIn"].disabled = !(ctx.canAccept("renameInput") || ctx.canAccept("renameCommitted") || ctx.canAccept("renameCancelled"));
-          if (_h.nodes["sortBtn"]) _h.nodes["sortBtn"].disabled = !ctx.canAccept("sortToggled");
+          if (_h.nodes["renameInput"]) _h.nodes["renameInput"].disabled = !(ctx.canAccept("renameInput") || ctx.canAccept("renameCommitted") || ctx.canAccept("renameCancelled"));
+          if (_h.nodes["sortRequested"]) _h.nodes["sortRequested"].disabled = !ctx.canAccept("sortToggled");
+          if (_h.nodes["addStyleOpened"]) _h.nodes["addStyleOpened"].disabled = !ctx.canAccept("openAddStyle");
+          if (_h.nodes["filterChanged"]) _h.nodes["filterChanged"].disabled = !ctx.canAccept("filterChanged");
         }
       }
     },
