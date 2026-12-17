@@ -123,6 +123,14 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
   let activeSurfaceId: SurfaceId = 'surface-1';
   let disposed = false;
   let playing = true;
+  let viewportMode: 'design' | 'preview' = 'design';
+  let viewportZoom = 1;
+  const syncSurfacePixelRendering = () => {
+    const rendering = viewportMode === 'design' && viewportZoom >= 1.5 ? 'pixelated' : '';
+    for (const surf of surfaces.values()) {
+      surf.canvas.style.imageRendering = rendering;
+    }
+  };
   let calm = false;
   let rafId: number | null = null;
   let lastTs = 0;
@@ -430,9 +438,11 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
       surfaces.delete(surfaceId);
     }
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect?.();
-    const width = Math.max(64, Math.round(rect?.width || canvas.width || 320));
-    const height = Math.max(64, Math.round(rect?.height || canvas.height || 180));
+    const localW = canvas.clientWidth || canvas.offsetWidth || 0;
+    const localH = canvas.clientHeight || canvas.offsetHeight || 0;
+    const rect = localW > 0 && localH > 0 ? null : canvas.getBoundingClientRect?.();
+    const width = Math.max(64, Math.round((localW > 0 ? localW : rect?.width) || canvas.width || 320));
+    const height = Math.max(64, Math.round((localH > 0 ? localH : rect?.height) || canvas.height || 180));
     const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
     const surf: AttachedSurface = {
       surfaceId,
@@ -448,6 +458,7 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
       dpr,
     };
     surfaces.set(surfaceId, surf);
+    syncSurfacePixelRendering();
     activeSurfaceId = surfaceId;
     if (!initStarted) {
       void ensureInitialized();
@@ -572,6 +583,18 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
           surf.dpr = Math.min(2, command.dpr || 1);
         }
         renderOnce(0);
+        break;
+      }
+      case 'setMode': {
+        viewportMode = command.mode;
+        syncSurfacePixelRendering();
+        break;
+      }
+      case 'setViewport': {
+        if (typeof command.zoom === 'number' && Number.isFinite(command.zoom) && command.zoom > 0) {
+          viewportZoom = command.zoom;
+          syncSurfacePixelRendering();
+        }
         break;
       }
       case 'setPlaying': {

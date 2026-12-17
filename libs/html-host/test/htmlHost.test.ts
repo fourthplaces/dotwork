@@ -1717,3 +1717,102 @@ test('HtmlPatchSurface packs wide unframed components by measured width (never o
     (globalThis as Record<string, unknown>).ResizeObserver = prevRO;
   }
 });
+
+test('HtmlStageHost handles setViewport pixel-zoom inside Shadow DOM and never emits rectsUpdated on visibility transitions', async () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div');
+  const listenersByEl = new WeakMap<MockElement, Array<(ev: { skipped: boolean }) => void>>();
+  const origCreateElement = doc.createElement.bind(doc);
+  doc.createElement = (tag: string) => {
+    const el = origCreateElement(tag);
+    (el as unknown as { addEventListener?: (type: string, fn: (ev: { skipped: boolean }) => void) => void }).addEventListener = (
+      type,
+      fn,
+    ) => {
+      if (type === 'contentvisibilityautostatechange') {
+        const list = listenersByEl.get(el) ?? [];
+        list.push(fn);
+        listenersByEl.set(el, list);
+      }
+    };
+    return el;
+  };
+
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'FrameA',
+        isPublic: true,
+        variants: [],
+        frame: { x: 0, y: 0, width: 320, height: 640 },
+        rootClass: 'a_0',
+        root: { kind: 'element', sourceId: 'a-root', tag: 'div', className: 'a_0', children: [] },
+      },
+      {
+        name: 'FrameB',
+        isPublic: true,
+        variants: [],
+        frame: { x: 4000, y: 0, width: 360, height: 720 },
+        rootClass: 'b_0',
+        root: { kind: 'element', sourceId: 'b-root', tag: 'div', className: 'b_0', children: [] },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  const host = createHtmlStageHost(
+    { registry: new RenderEngineRegistry(), initialPayload: payload },
+    { useShadowDom: false },
+  );
+
+  let rectEmits = 0;
+  host.subscribe((fact) => {
+    if (fact.kind === 'rectsUpdated') rectEmits += 1;
+  });
+
+  host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+
+  await new Promise((r) => setTimeout(r, 25));
+  const baselineEmits = rectEmits;
+
+  // Verify `setViewport` owns pixel-zoom attribute inside the target root (works across Shadow DOM too)
+  const surfaceRoot =
+    container.childNodes.find(
+      (n): n is MockElement =>
+        n instanceof MockElement && n.getAttribute('data-pc-render-mode') !== null,
+    ) ?? null;
+  assert.ok(surfaceRoot, 'surface root should be mounted');
+  assert.equal(surfaceRoot.getAttribute('data-pc-pixel-zoom'), null);
+
+  host.send({ kind: 'setViewport', zoom: 2 });
+  assert.equal(surfaceRoot.getAttribute('data-pc-pixel-zoom'), 'true');
+
+  host.send({ kind: 'setViewport', zoom: 1 });
+  assert.equal(surfaceRoot.getAttribute('data-pc-pixel-zoom'), null);
+
+  // Preview mode suppresses pixel-zoom even when zoom >= 1.5
+  host.send({ kind: 'setViewport', zoom: 3 });
+  assert.equal(surfaceRoot.getAttribute('data-pc-pixel-zoom'), 'true');
+  host.send({ kind: 'setMode', mode: 'preview' });
+  assert.equal(surfaceRoot.getAttribute('data-pc-pixel-zoom'), null);
+  host.send({ kind: 'setMode', mode: 'design' });
+  assert.equal(surfaceRoot.getAttribute('data-pc-pixel-zoom'), 'true');
+
+  // Verify camera-driven content-visibility transitions do NOT trigger a rectsUpdated storm!
+  const frameWrappers = surfaceRoot.childNodes.filter(
+    (n): n is MockElement =>
+      n instanceof MockElement && n.getAttribute('data-pc-frame-index') !== null,
+  );
+  assert.equal(frameWrappers.length, 2);
+  for (const fn of listenersByEl.get(frameWrappers[1]!) ?? []) {
+    fn({ skipped: true });
+    fn({ skipped: false });
+  }
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(rectEmits, baselineEmits, 'visibility transition must not emit rectsUpdated mid-zoom');
+
+  host.dispose();
+});

@@ -47,3 +47,21 @@ export function normalizeWheel(event: WheelEvent): NormalizedWheel {
 
   return { pixelX: pX, pixelY: pY };
 }
+
+const WHEEL_ZOOM_SOFT_CAP = 22;
+const WHEEL_ZOOM_SENSITIVITY = 0.01;
+
+/**
+ * Convert a normalized wheel zoom delta into a smooth multiplicative `zoomFactor`.
+ * Fine continuous trackpad pinch deltas (`|pixelY| <= 10`) stay virtually 1:1 with
+ * `exp(-pixelY * 0.01)`, while discrete 100–120px mouse-wheel detents compress smoothly
+ * to ~1.22x–1.25x per notch instead of saturating to 2.23x.
+ */
+export function wheelDeltaToZoomFactor(pixelY: number, deltaMode = 0): number {
+  if (!Number.isFinite(pixelY) || pixelY === 0) return 1;
+  const compressed =
+    deltaMode !== 0
+      ? Math.sign(pixelY) * WHEEL_ZOOM_SOFT_CAP * Math.tanh(Math.abs(pixelY) / 36)
+      : WHEEL_ZOOM_SOFT_CAP * Math.tanh(pixelY / WHEEL_ZOOM_SOFT_CAP);
+  return Math.exp(-compressed * WHEEL_ZOOM_SENSITIVITY);
+}

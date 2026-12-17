@@ -158,8 +158,6 @@ const IDENTITY_TRANSFORM: Transform = { x: 0, y: 0, z: 1 };
  */
 function StageCameraViewport(props: {
   previewMode: boolean;
-  leftPanelOpen: boolean;
-  rightPanelOpen: boolean;
   previewViewport: 'fill' | '16:9' | 'desktop' | 'mobile';
   smoothCamera: boolean;
   pixelGrid?: StagePixelGridSpec | null;
@@ -167,9 +165,9 @@ function StageCameraViewport(props: {
   onDoubleTapZoomFit?: () => void;
   onBackgroundClick?: () => void;
   renderLayer: ReactNode;
+  boardLayer?: ReactNode;
   chromeLayer?: ReactNode;
   transformRef: MutableRefObject<Transform>;
-  renderBoard?: (transform: Transform) => ReactNode;
   renderTools?: (transform: Transform) => ReactNode;
 }) {
   const transform = useCanvasView((v) => v.transform);
@@ -178,8 +176,6 @@ function StageCameraViewport(props: {
   return (
     <StageShell
       transform={effectiveTransform}
-      leftPanelOpen={props.leftPanelOpen}
-      rightPanelOpen={props.rightPanelOpen}
       previewMode={props.previewMode}
       previewViewport={props.previewViewport}
       smoothCamera={props.smoothCamera}
@@ -188,7 +184,7 @@ function StageCameraViewport(props: {
       onDoubleTapZoomFit={props.onDoubleTapZoomFit}
       onBackgroundClick={props.onBackgroundClick}
       renderLayer={props.renderLayer}
-      boardLayer={props.renderBoard?.(effectiveTransform)}
+      boardLayer={props.boardLayer}
       toolsLayer={props.renderTools?.(transform) ?? null}
       chromeLayer={props.chromeLayer}
     />
@@ -242,8 +238,6 @@ export function Stage(props: {
   const pipelineState = usePipelineView();
   const filmstripFrames = useSessionSlice((v) => v.filmstripFrames);
   const filmstripLoading = useSessionSlice((v) => v.filmstripLoading);
-  const leftPanelOpen = useStudioShellView((v) => v.leftPanelOpen);
-  const rightPanelOpen = useStudioShellView((v) => v.rightPanelOpen);
   const previewMode = useStudioShellView((v) => v.previewMode);
   const previewViewport = useStudioShellView((v) => v.previewViewport);
   const activeDragSource = useStudioShellView((v) => v.activeDragSource);
@@ -422,6 +416,10 @@ export function Stage(props: {
     stageSize.height,
   ]);
   const transformRef = useRef<Transform>(IDENTITY_TRANSFORM);
+  const getBoardZoom = useCallback(
+    () => (previewMode ? 1 : transformRef.current.z || 1),
+    [previewMode],
+  );
   const placingComment = useCanvasView((v) => v.placingComment);
   const selected = useSelectedBox();
   const extraSelected = useExtraSelectedBoxes();
@@ -1030,8 +1028,6 @@ export function Stage(props: {
   return (
     <StageCameraViewport
       transformRef={transformRef}
-      leftPanelOpen={previewMode ? false : leftPanelOpen}
-      rightPanelOpen={previewMode ? false : rightPanelOpen}
       previewMode={previewMode}
       previewViewport={previewViewport}
       smoothCamera={followingPeer && !previewMode}
@@ -1055,13 +1051,12 @@ export function Stage(props: {
           }}
         />
       }
-      renderBoard={
-        canvases.length > 0
-          ? (effectiveTransform) => (
-              <CanvasBoardLayer
-                canvases={canvases}
-                activeCanvasId={activeCanvasId ?? ''}
-                zoom={effectiveTransform.z}
+      boardLayer={
+        canvases.length > 0 ? (
+          <CanvasBoardLayer
+            canvases={canvases}
+            activeCanvasId={activeCanvasId ?? ''}
+            getZoom={getBoardZoom}
                 onSelectCanvas={
                   previewMode
                     ? () => {}
@@ -1123,9 +1118,8 @@ export function Stage(props: {
                         openCanvasMenu({ x, y, ref });
                       }
                 }
-              />
-            )
-          : undefined
+          />
+        ) : undefined
       }
       renderTools={
         previewMode ||

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Box, SelectionGesturePhase, Transform } from '@dotwork/stage-protocol';
 import { computeBoxSnapDelta } from './stageGeometry.ts';
@@ -65,7 +65,7 @@ const EDGES = ['n', 's', 'e', 'w'] as const;
 type CornerDir = (typeof CORNERS)[number];
 type HandleDir = CornerDir | (typeof EDGES)[number];
 
-export function Selectable({
+export const Selectable = memo(function Selectable({
   label,
   box,
   transform,
@@ -590,4 +590,4 @@ export function Selectable({
       ) : null}
     </div>
   );
-}
+});

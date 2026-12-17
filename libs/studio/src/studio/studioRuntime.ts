@@ -137,6 +137,7 @@ import {
   type PcProjectIndex,
   type RoomMessage,
   type RoomThread,
+  type StudioSessionSnapshot,
   type ThreadAnchor,
 } from '../session/types.ts';
 
@@ -212,6 +213,8 @@ export interface StudioRuntimeOptions
   readonly listener?: (state: DotworkState) => void;
   /** Enable automatic host/HTTP boot probes (AI standards, capabilities, session streams). Default: true when host deps provided. */
   readonly autoStartHostEffects?: boolean;
+  /** Optional bootstrap session snapshot already fetched by the embedding host (skips duplicate `GET /sessions/:id`). */
+  readonly initialSessionSnapshot?: StudioSessionSnapshot | null;
 }
 
 export interface StudioActions {
@@ -420,11 +423,13 @@ export interface StudioActions {
   readonly activateCanvasLayer: (canvasId: string, layerId: string) => void;
   readonly insertPcComponent: (componentName: string) => void;
   readonly requestTimelineEdit: (command: TimelineEditCommand) => void;
+  readonly syncSurfaceSize: () => void;
 }
 
 export interface StudioRuntime {
   readonly getState: () => DotworkState;
   readonly subscribe: (listener: (state: DotworkState) => void) => () => void;
+  readonly startHostEffects: () => void;
   readonly dispose: () => void;
   readonly telemetry: StageTelemetryBus;
   readonly group: MachineGroup;
@@ -1374,21 +1379,26 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     });
   }
 
+  function computePcInterfaceRev(rev: number, historyLen: number, historyCursor: number): number {
+    return rev * 100000 + historyLen * 100 + Math.max(0, historyCursor);
+  }
+
   function syncPaperclipInspection(state: DotworkState, before: DotworkState): void {
     if (!opts.sessionClient) return;
     const keys = stage.views.syncKeys();
     const entry = state.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null;
-    const rev = state.session.pcTree?.revision ?? 0;
+    const rev = state.session.pcTree?.revision ?? opts.initialSessionSnapshot?.rev ?? 0;
     if (
       state.session.activePcPath !== before.session.activePcPath ||
       state.session.pcTree?.revision !== before.session.pcTree?.revision ||
       state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor ||
       state.stage.sessionHistory.length !== before.stage.sessionHistory.length
     ) {
-      const effectiveRev =
-        rev * 100000 +
-        state.stage.sessionHistory.length * 100 +
-        Math.max(0, state.stage.sessionHistoryCursor);
+      const effectiveRev = computePcInterfaceRev(
+        rev,
+        state.stage.sessionHistory.length,
+        state.stage.sessionHistoryCursor,
+      );
       if (!keys.hasFetched || entry !== keys.lastEntry || (effectiveRev !== 0 && effectiveRev !== keys.lastRev)) {
         stage.in.pcInterfaceRequested({ entry, rev: effectiveRev });
       }
@@ -3075,36 +3085,82 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
       if (disposed) return;
       stageBridgeRef?.commands.applyTimelineEdit(command);
     },
+    syncSurfaceSize() {
+      if (disposed) return;
+      stageBridgeRef?.commands.syncSurfaceSize();
+    },
   };
 
   // ── Start host effects on boot (100% controlled by `.machine` contexts) ──────────────
 
+  // @wall-allow-block: scheduler
+  let hostEffectsStarted = false;
+
+  const startHostEffects = () => {
+    if (disposed || hostEffectsStarted) return;
+    hostEffectsStarted = true;
+    const initialSnap = opts.initialSessionSnapshot ?? null;
+    const initialSyncEv =
+      initialSnap && opts.sessionClient
+        ? buildStageSessionSyncEvent(initialSnap, opts.sessionClient.endpoint)
+        : null;
+    group.batch(() => {
+      if (initialSyncEv) {
+        stage.in.sessionSynced({
+          history: initialSyncEv.history,
+          cursor: initialSyncEv.cursor,
+          canUndo: initialSyncEv.canUndo,
+          canRedo: initialSyncEv.canRedo,
+          sources: initialSyncEv.sources,
+        });
+      }
+      if (shellHostBundle.hasStandardsFetch) {
+        studioShell.in.aiStandardsRefreshRequested();
+      }
+      if (sessionHostBundle.hasClient || sessionHostBundle.hasChannel) {
+        const st = assembleState();
+        session.in.started({
+          hasClient: sessionHostBundle.hasClient,
+          hasChannel: sessionHostBundle.hasChannel,
+          initialPcPath:
+            st.session.activePcPath ??
+            initialSnap?.activePcPath ??
+            opts.getFallbackPcPath?.() ??
+            null,
+          enableInitialPresence: Boolean(opts.buildFocusContext),
+        });
+        notes.in.started({ hasClient: Boolean(opts.sessionClient) });
+        opts.registerPresenceSync?.((forcePreview = false) => {
+          if (!opts.buildFocusContext) return;
+          session.in.presenceSyncScheduled({ forcePreview, delayMs: forcePreview ? 0 : 160 });
+        });
+      }
+      if (opts.sessionClient || opts.checkCapabilities) {
+        const st = assembleState();
+        const rawRev =
+          typeof initialSnap?.rev === 'number' && initialSnap.rev > 0
+            ? initialSnap.rev
+            : (st.session.pcTree?.revision ?? 0);
+        stage.in.booted({
+          hasSessionClient: Boolean(opts.sessionClient),
+          hasInitialSnapshot: Boolean(initialSnap),
+          initialEntry:
+            st.session.activePcPath ??
+            initialSnap?.activePcPath ??
+            opts.getFallbackPcPath?.() ??
+            null,
+          initialRev: computePcInterfaceRev(
+            rawRev,
+            initialSyncEv ? initialSyncEv.history.length : st.stage.sessionHistory.length,
+            initialSyncEv ? initialSyncEv.cursor : st.stage.sessionHistoryCursor,
+          ),
+        });
+      }
+    });
+  };
+
   if (autoStart) {
-    if (shellHostBundle.hasStandardsFetch) {
-      studioShell.in.aiStandardsRefreshRequested();
-    }
-    if (sessionHostBundle.hasClient || sessionHostBundle.hasChannel) {
-      const st = assembleState();
-      session.in.started({
-        hasClient: sessionHostBundle.hasClient,
-        hasChannel: sessionHostBundle.hasChannel,
-        initialPcPath: st.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null,
-        enableInitialPresence: Boolean(opts.buildFocusContext),
-      });
-      notes.in.started({ hasClient: Boolean(opts.sessionClient) });
-      opts.registerPresenceSync?.((forcePreview = false) => {
-        if (!opts.buildFocusContext) return;
-        session.in.presenceSyncScheduled({ forcePreview, delayMs: forcePreview ? 0 : 160 });
-      });
-    }
-    if (opts.sessionClient || opts.checkCapabilities) {
-      const st = assembleState();
-      stage.in.booted({
-        hasSessionClient: Boolean(opts.sessionClient),
-        initialEntry: st.session.activePcPath ?? opts.getFallbackPcPath?.() ?? null,
-        initialRev: st.session.pcTree?.revision ?? 0,
-      });
-    }
+    startHostEffects();
   }
 
   return {
@@ -3115,6 +3171,7 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         listeners.delete(listener);
       };
     },
+    startHostEffects,
     dispose() {
       if (disposed) return;
       disposed = true;

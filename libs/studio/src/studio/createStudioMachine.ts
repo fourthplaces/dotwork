@@ -51,6 +51,8 @@ export interface CreateStudioMachineOptions {
   project: StudioProject;
   layout: 'full' | 'slim' | 'canvas';
   initialSnapshot: PersistedBoardSnapshot | null;
+  initialSessionSnapshot?: StudioSessionSnapshot | null;
+  autoStartHostEffects?: boolean;
   sessionClient: DotworkSessionClient | null;
   endpoint?: string;
   fetchImpl?: typeof fetch;
@@ -115,6 +117,8 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
     project,
     layout,
     initialSnapshot,
+    initialSessionSnapshot = null,
+    autoStartHostEffects = true,
     sessionClient,
     endpoint,
     fetchImpl,
@@ -146,8 +150,10 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       initialBoardSnapshot: initialSnapshot
         ? { projectId: project.id, snapshot: initialSnapshot }
         : null,
-      initialPcPath: project.pcPath ?? null,
+      initialPcPath: project.pcPath ?? initialSessionSnapshot?.activePcPath ?? null,
     },
+    autoStartHostEffects,
+    initialSessionSnapshot,
     sessionClient,
       fetchImpl,
       standardsEndpoint: endpoint ? `${endpoint.replace(/\/+$/, '')}/standards` : undefined,
@@ -270,6 +276,14 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
         return () => refs.hostWaitersRef.current.delete(cb);
       },
       getDpr: () => (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1),
+      getSurfaceSize: () => {
+        const el = refs.surfaceRef.current;
+        if (!el) return null;
+        const target = (el.closest?.('.dw-render-layer') as HTMLElement | null) ?? el;
+        const width = target.clientWidth || target.offsetWidth || 0;
+        const height = target.clientHeight || target.offsetHeight || 0;
+        return width > 0 && height > 0 ? { width, height } : null;
+      },
       ids: () => crypto.randomUUID(),
       // Disable legacy standalone store & pipeline polling in embedded Studio mode
       storeEnabled: false,

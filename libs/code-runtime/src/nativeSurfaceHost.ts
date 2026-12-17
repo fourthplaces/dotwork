@@ -295,7 +295,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
   let containerEl: HTMLElement | null = null;
   let shellHostEl: HTMLElement | null = null;
-  let shellAttrObserver: MutationObserver | null = null;
+  let viewportInsets: { left: number; right: number; top: number; bottom: number } | null = null;
+  let viewportZoom = 1;
+  let viewportMode: 'design' | 'preview' = 'design';
   let barEl: HTMLElement | null = null;
   let barMountedExternally = false;
   let canvasEl: HTMLCanvasElement | null = null;
@@ -651,12 +653,25 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   };
 
   const getStageSideInsets = (): { left: number; right: number } => {
-    const leftOpen = shellHostEl?.getAttribute('data-left-open') === 'true';
-    const rightOpen = shellHostEl?.getAttribute('data-right-open') === 'true';
-    return {
-      left: leftOpen ? 276 : 36,
-      right: rightOpen ? 316 : 36,
-    };
+    if (viewportInsets) {
+      return { left: viewportInsets.left, right: viewportInsets.right };
+    }
+    return { left: 36, right: 36 };
+  };
+
+  const syncNativePixelRendering = () => {
+    const isDesign = viewportMode === 'design';
+    const singleScale = Math.max(1, device.scale || 2);
+    const singlePixelated = isDesign && viewportZoom >= 1.5 * singleScale;
+    const singleRendering = singlePixelated ? 'pixelated' : '';
+    if (canvasEl) canvasEl.style.imageRendering = singleRendering;
+    if (imgEl) imgEl.style.imageRendering = singleRendering;
+
+    const framePitch = framesScale > 0 ? framesScale / 3 : 1 / 3;
+    const frameRendering = isDesign && viewportZoom * framePitch >= 1.5 ? 'pixelated' : '';
+    for (const entry of framesCardEntries.values()) {
+      entry.img.style.imageRendering = frameRendering;
+    }
   };
 
   const syncExternalBarPosition = () => {
@@ -1876,8 +1891,6 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     activeAbort = null;
     resizeObserver?.disconnect();
     resizeObserver = null;
-    shellAttrObserver?.disconnect();
-    shellAttrObserver = null;
     shellHostEl = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener('blur', onWindowBlur);
@@ -2567,21 +2580,13 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         resizeObserver = new ResizeObserver(() => {
           if (viewMode === 'frames') {
             computeAndApplyFramesGeometry();
+            syncNativePixelRendering();
           } else {
             syncExternalBarPosition();
             syncProjectedRects();
           }
         });
         resizeObserver.observe(stageWrap);
-      }
-      if (shellHost && typeof MutationObserver !== 'undefined') {
-        shellAttrObserver = new MutationObserver(() => {
-          syncExternalBarPosition();
-        });
-        shellAttrObserver.observe(shellHost, {
-          attributes: true,
-          attributeFilter: ['data-left-open', 'data-right-open', 'data-preview'],
-        });
       }
       if (typeof window !== 'undefined') {
         window.addEventListener('blur', onWindowBlur);
@@ -2779,6 +2784,38 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           } else {
             void requestNativeRender();
           }
+          break;
+        }
+        case 'setMode': {
+          viewportMode = command.mode;
+          syncNativePixelRendering();
+          break;
+        }
+        case 'setViewport': {
+          let insetsChanged = false;
+          if (command.insets) {
+            const next = command.insets;
+            if (
+              !viewportInsets ||
+              viewportInsets.left !== next.left ||
+              viewportInsets.right !== next.right ||
+              viewportInsets.top !== next.top ||
+              viewportInsets.bottom !== next.bottom
+            ) {
+              viewportInsets = { ...next };
+              insetsChanged = true;
+            }
+          }
+          if (typeof command.zoom === 'number' && Number.isFinite(command.zoom) && command.zoom > 0) {
+            viewportZoom = command.zoom;
+          }
+          if (insetsChanged) {
+            syncExternalBarPosition();
+            if (viewMode === 'frames') {
+              computeAndApplyFramesGeometry();
+            }
+          }
+          syncNativePixelRendering();
           break;
         }
         case 'setControl': {

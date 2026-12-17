@@ -1230,6 +1230,7 @@ dependencies = [
  "dotwork-paperclip",
  "dotwork-player-ffi",
  "dotwork-runtime",
+ "flate2",
  "futures-util",
  "image",
  "live-view",

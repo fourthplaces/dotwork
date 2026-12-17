@@ -331,9 +331,11 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
           return;
         }
 
-        const rect = container.getBoundingClientRect?.();
-        const width = Math.max(120, Math.round(rect?.width || 320));
-        const height = Math.max(120, Math.round(rect?.height || 180));
+        const localW = container.clientWidth || container.offsetWidth || 0;
+        const localH = container.clientHeight || container.offsetHeight || 0;
+        const rect = localW > 0 && localH > 0 ? null : container.getBoundingClientRect?.();
+        const width = Math.max(120, Math.round((localW > 0 ? localW : rect?.width) || 320));
+        const height = Math.max(120, Math.round((localH > 0 ? localH : rect?.height) || 180));
         skinWidth = width;
         skinHeight = height;
         const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;

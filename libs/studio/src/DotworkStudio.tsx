@@ -121,6 +121,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       project,
       bookLoader,
       initialSnapshot = null,
+      initialSessionSnapshot = null,
       endpoint,
       capabilitiesEndpoint,
       layout = 'full',
@@ -561,6 +562,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         project,
         layout,
         initialSnapshot,
+        initialSessionSnapshot,
+        autoStartHostEffects: false,
         sessionClient,
         endpoint,
         fetchImpl,
@@ -635,6 +638,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         return;
       }
       const current = projectRef.current;
+      machine.startHostEffects();
       machine.actions.appOpened({
         projectId: current.id,
         projects: [current],
@@ -1112,6 +1116,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
 
         const measureTarget = el.closest('.dw-stage-shell') ?? el;
+        const renderLayerTarget = el.closest('.dw-render-layer') as HTMLElement | null;
         const viewportTarget = el.closest('.dw-studio-viewport') ?? measureTarget;
         const measure = () => {
           const r = measureTarget.getBoundingClientRect();
@@ -1122,9 +1127,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               viewportWidth: vp.width > 0 ? vp.width : r.width,
             });
           }
+          machine.actions.syncSurfaceSize();
         };
         resizeObsRef.current = new ResizeObserver(measure);
         resizeObsRef.current.observe(measureTarget);
+        if (renderLayerTarget && renderLayerTarget !== measureTarget) {
+          resizeObsRef.current.observe(renderLayerTarget);
+        }
         if (viewportTarget !== measureTarget) {
           resizeObsRef.current.observe(viewportTarget);
         }

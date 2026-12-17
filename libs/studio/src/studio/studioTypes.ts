@@ -35,6 +35,8 @@ export interface DotworkStudioProps {
   bookLoader?: (project: StudioProject) => Promise<BookDocument>;
   /** Optional persisted render-board snapshot to hydrate tuned dials/roles/scenes. */
   initialSnapshot?: PersistedBoardSnapshot | null;
+  /** Optional already-fetched session snapshot from `POST /api/dotwork/sessions` (skips duplicate boot `GET`). */
+  initialSessionSnapshot?: StudioSessionSnapshot | null;
   /** Optional active session ID on `dotwork-server`. */
   sessionId?: string;
   /** Optional host-provided per-session HTTP endpoint on `dotwork-server`. */

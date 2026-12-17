@@ -677,9 +677,9 @@
   color: var(--dw-ink);
 }
 
-/* Paperclip Two-Layer Stage — full-bleed edge-to-edge canvas behind hovering glass sidebars */
+/* Paperclip Two-Layer Stage — full-bleed edge-to-edge canvas behind hovering HUD chrome */
 .dw-stage-shell {
-  position: fixed;
+  position: absolute;
   inset: 0;
   background: var(--dw-bg);
   overflow: hidden;
@@ -692,33 +692,12 @@
   z-index: var(--z-canvas);
   pointer-events: none;
   contain: layout style;
+  will-change: transform;
 }
 
 .dw-board-stage {
   contain: layout style;
-}
-
-/* Promote to a GPU compositor layer ONLY during active pan/zoom gestures so settled zoom
-   levels (> 100%) re-rasterize HiDPI PNGs and DOM text at native screen resolution. */
-.dw-stage-shell[data-camera-moving='true'] .dw-render-layer,
-.dw-stage-shell[data-camera-moving='true'] .dw-board-stage {
   will-change: transform;
-}
-
-/* Pause expensive GPU backdrop-filter readback passes over floating HUD chrome ONLY during
-   active pan/zoom motion so 100+ artboards composite smoothly at 60–120fps. */
-.dw-stage-shell[data-camera-moving='true'] .dw-stage-chrome,
-.dw-stage-shell[data-camera-moving='true'] .dw-stage-chrome *,
-.dw-stage-shell[data-camera-moving='true'] .dw-tools-layer .dw-pin-bubble {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-
-/* Crisp nearest-neighbor raster pixels at pixel-level zoom so individual pixels stay sharp */
-.dw-stage-shell[data-pixel-zoom='true'] .dw-render-layer img,
-.dw-stage-shell[data-pixel-zoom='true'] .dw-render-layer canvas,
-.dw-stage-shell[data-pixel-zoom='true'] .dw-board-stage canvas {
-  image-rendering: pixelated;
 }
 
 .dw-pixel-grid {
@@ -1770,9 +1749,6 @@
 }
 
 /* T12 — Responsive & Mobile-Ready Embedded Studio (touch canvas + bottom-sheet Inspector + safe areas) */
-.dw-stage-shell {
-  touch-action: none;
-}
 
 @media (max-width: 768px) {
   .dw-presence-bar {
@@ -2008,8 +1984,7 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: rgba(12, 14, 18, 0.84);
-  backdrop-filter: blur(8px);
+  background: rgba(12, 14, 18, 0.9);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2235,10 +2210,8 @@
   height: 42px;
   padding: 0 6px 0 12px;
   border-radius: 12px;
-  background: var(--dw-glass);
+  background: var(--dw-panel-strong, var(--dw-glass));
   border: 1px solid var(--dw-border-strong);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
   color: var(--dw-ink);
   font-size: 12px;
@@ -2409,10 +2382,8 @@
   box-sizing: border-box;
   padding: 8px 8px 6px 10px;
   border-radius: 12px;
-  background: var(--dw-glass);
+  background: var(--dw-panel-strong, var(--dw-glass));
   border: 1px solid var(--dw-border-strong);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32);
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
@@ -2432,10 +2403,8 @@
   box-sizing: border-box;
   padding: 9px 10px 10px;
   border-radius: 14px;
-  background: var(--dw-glass);
+  background: var(--dw-panel-strong, var(--dw-glass));
   border: 1px solid var(--dw-border-strong);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32);
   pointer-events: auto;
   transition: width 160ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 120ms ease, box-shadow 120ms ease;
@@ -2551,10 +2520,8 @@
   max-width: calc(100% - 16px);
   box-sizing: border-box;
   border-radius: 999px;
-  background: var(--dw-bg-pill, var(--dw-glass));
+  background: var(--dw-bg-pill, var(--dw-panel-strong));
   border: 1px solid var(--dw-border);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
   box-shadow: 0 8px 22px var(--dw-shadow-panel, rgba(0, 0, 0, 0.42));
   pointer-events: auto;
   transition: border-color 120ms ease, box-shadow 120ms ease, border-radius 140ms ease;
@@ -3463,9 +3430,8 @@
   gap: 8px;
   padding: 10px 14px 12px;
   border-radius: 16px;
-  background: var(--dw-glass, rgba(18, 18, 24, 0.92));
+  background: var(--dw-panel-strong, rgba(18, 18, 24, 0.96));
   border: 1px solid var(--dw-borderStrong, rgba(255, 255, 255, 0.14));
-  backdrop-filter: blur(18px);
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(251, 191, 36, 0.12);
   color: var(--dw-ink, #f3f2ed);
 }

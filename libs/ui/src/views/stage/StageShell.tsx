@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { Point, Transform } from '@dotwork/stage-protocol';
-import { normalizeWheel } from './normalizeWheel.ts';
+import { normalizeWheel, wheelDeltaToZoomFactor } from './normalizeWheel.ts';
 
 export type StageWheelPayload = {
   delta: Point;
@@ -31,8 +31,6 @@ type WebKitGestureEvent = Event & {
 
 function StageShellInner(props: {
   transform: Transform;
-  leftPanelOpen?: boolean;
-  rightPanelOpen?: boolean;
   previewMode?: boolean;
   previewViewport?: 'fill' | '16:9' | 'desktop' | 'mobile';
   smoothCamera?: boolean;
@@ -85,18 +83,6 @@ function StageShellInner(props: {
     let pendingPan: StageWheelPayload | null = null;
     let pendingZoom: StageWheelPayload | null = null;
     let flushRaf: number | null = null;
-    let movingTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const markCameraMoving = () => {
-      if (el.getAttribute('data-camera-moving') !== 'true') {
-        el.setAttribute('data-camera-moving', 'true');
-      }
-      if (movingTimer !== null) clearTimeout(movingTimer);
-      movingTimer = setTimeout(() => {
-        movingTimer = null;
-        el.removeAttribute('data-camera-moving');
-      }, 140);
-    };
 
     const flushCameraQueue = () => {
       flushRaf = null;
@@ -111,7 +97,6 @@ function StageShellInner(props: {
     };
 
     const enqueueCameraPayload = (payload: StageWheelPayload) => {
-      markCameraMoving();
       const isZoom =
         (typeof payload.zoomFactor === 'number' && Number.isFinite(payload.zoomFactor)) ||
         payload.metaKey ||
@@ -284,11 +269,24 @@ function StageShellInner(props: {
       const rect = readRect();
       lastPointerClient = { x: ev.clientX, y: ev.clientY };
       hasPointer = true;
+      const mousePosition = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+      if (ev.metaKey || ev.ctrlKey) {
+        const zoomFactor = wheelDeltaToZoomFactor(pixelY, ev.deltaMode);
+        if (!Number.isFinite(zoomFactor) || Math.abs(zoomFactor - 1) < 1e-5) return;
+        enqueueCameraPayload({
+          delta: { x: 0, y: 0 },
+          mousePosition,
+          metaKey: ev.metaKey,
+          ctrlKey: ev.ctrlKey,
+          zoomFactor,
+        });
+        return;
+      }
       enqueueCameraPayload({
         delta: { x: pixelX, y: pixelY },
-        mousePosition: { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
-        metaKey: ev.metaKey,
-        ctrlKey: ev.ctrlKey,
+        mousePosition,
+        metaKey: false,
+        ctrlKey: false,
       });
     };
 
@@ -340,6 +338,12 @@ function StageShellInner(props: {
       }
     };
 
+    const handleWindowBlur = () => {
+      gestureActive = false;
+      lastGestureScale = 1;
+    };
+
+    window.addEventListener('blur', handleWindowBlur, { passive: true });
     el.addEventListener('pointerdown', handlePointerDown, { passive: true });
     el.addEventListener('pointermove', handlePointerMove, { passive: true });
     el.addEventListener('pointerup', handlePointerUp, { passive: true });
@@ -351,15 +355,11 @@ function StageShellInner(props: {
     return () => {
       resizeObs?.disconnect();
       window.removeEventListener('resize', invalidateRect);
+      window.removeEventListener('blur', handleWindowBlur);
       if (flushRaf !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(flushRaf);
         flushRaf = null;
       }
-      if (movingTimer !== null) {
-        clearTimeout(movingTimer);
-        movingTimer = null;
-      }
-      el.removeAttribute('data-camera-moving');
       el.removeEventListener('pointerdown', handlePointerDown);
       el.removeEventListener('pointermove', handlePointerMove);
       el.removeEventListener('pointerup', handlePointerUp);
@@ -372,14 +372,12 @@ function StageShellInner(props: {
   }, []);
 
   const { x, y, z } = props.transform;
-  const layerTransform = `translate(${x}px, ${y}px) scale(${z})`;
+  // Permanent 3D GPU compositor transform (matches Paperclip; zero layer promotion/teardown hitches).
+  const layerTransform = `translate3d(${x}px, ${y}px, 0) scale(${z})`;
   const gridSpec = props.pixelGrid ?? DEFAULT_PIXEL_GRID;
   const pixelCellW = gridSpec.unitX * z;
   const pixelCellH = gridSpec.unitY * z;
   const pixelCellMin = Math.min(pixelCellW, pixelCellH);
-  // Switch raster surfaces to crisp nearest-neighbor (`image-rendering: pixelated`) once zoomed
-  // past 1.5x native pixel resolution so upscaled pixels render as crisp squares rather than blur.
-  const isPixelZoom = !props.previewMode && pixelCellMin >= 1.5;
   // Fade in the 1px screen-space pixel grid once each pixel is >= 8 screen px wide (Figma-style).
   const showPixelGrid = !props.previewMode && pixelCellMin >= 8;
   const pixelGridOpacity = showPixelGrid ? Math.min(1, (pixelCellMin - 8) / 8) : 0;
@@ -389,12 +387,9 @@ function StageShellInner(props: {
       ref={shellRef}
       className="dw-stage-shell"
       data-testid="stage-shell"
-      data-left-open={props.leftPanelOpen === false ? 'false' : 'true'}
-      data-right-open={props.rightPanelOpen === false ? 'false' : 'true'}
       data-preview={props.previewMode ? 'true' : 'false'}
       data-preview-viewport={props.previewViewport ?? 'fill'}
       data-smooth-camera={props.smoothCamera ? 'true' : 'false'}
-      data-pixel-zoom={isPixelZoom ? 'true' : 'false'}
       data-pixel-grid={showPixelGrid ? 'true' : 'false'}
       onClick={(ev) => {
         const target = ev.target as HTMLElement | null;

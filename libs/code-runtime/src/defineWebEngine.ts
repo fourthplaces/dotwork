@@ -818,6 +818,12 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
       let scrubTimeSeconds: number | null = null;
       let playing = true;
       let mode: WebEngineMode = 'design';
+      let viewportZoom = 1;
+      const syncCanvasPixelRendering = () => {
+        const rendering = mode === 'design' && viewportZoom >= 1.5 ? 'pixelated' : '';
+        if (canvas) canvas.style.imageRendering = rendering;
+        if (overlayCanvas) overlayCanvas.style.imageRendering = rendering;
+      };
       let revision = 0;
       let cssWidth = 640;
       let cssHeight = 400;
@@ -1651,6 +1657,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               ownedOverlayCanvas = true;
             }
             mountTargetCanvas(el, initW, initH, true);
+            syncCanvasPixelRendering();
             return;
           }
 
@@ -1659,11 +1666,16 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           el.style.width = '100%';
           el.style.height = '100%';
           el.style.display = 'block';
-          const rect = container.getBoundingClientRect?.();
+          const localW = container.clientWidth || container.offsetWidth || 0;
+          const localH = container.clientHeight || container.offsetHeight || 0;
+          const rect = localW > 0 && localH > 0 ? null : container.getBoundingClientRect?.();
+          const initW = localW > 0 ? localW : rect?.width;
+          const initH = localH > 0 ? localH : rect?.height;
           container.appendChild(el);
           ownedCanvas = true;
           attachVisibilityObserver(container);
-          mountTargetCanvas(el, rect?.width, rect?.height);
+          mountTargetCanvas(el, initW, initH);
+          syncCanvasPixelRendering();
         },
         toggleCanvasLayer: spec.onToggleLayer
           ? (_canvasId: string, layerId: string) => {
@@ -1764,6 +1776,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
                 if (!shouldAnimateNow()) stopRaf();
               }
               uiBridge?.setMode(mode, true);
+              syncCanvasPixelRendering();
               spec.onModeChange?.(mode, scene, state);
             }
             renderOneFrame(
@@ -1837,6 +1850,11 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             uiBridge?.markDirty(true);
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
+          } else if (command.kind === 'setViewport') {
+            if (typeof command.zoom === 'number' && Number.isFinite(command.zoom) && command.zoom > 0) {
+              viewportZoom = command.zoom;
+              syncCanvasPixelRendering();
+            }
           } else if (command.kind === 'setPlaying') {
             const nextPlaying = Boolean(command.playing);
             const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;

@@ -743,6 +743,16 @@ export function bindStudioKeymap(
         return;
       }
       default:
+        // Never allow Cmd/Ctrl + =/+/-/0 to trigger browser-level page zoom inside Studio
+        // (even in Preview Mode or when a modal is open, which corrupts DPR and HUD scale).
+        if (
+          !typing &&
+          (e.metaKey || e.ctrlKey) &&
+          !e.altKey &&
+          (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '_' || e.key === '0')
+        ) {
+          e.preventDefault();
+        }
         return;
     }
   };

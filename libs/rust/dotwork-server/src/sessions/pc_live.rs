@@ -1314,17 +1314,72 @@ public component {comp_name} {{\n\
     /// For `target html`, also seeds `html_cache` so subsequent edits stream minimal [`HtmlPatch`]es!
     pub fn compile_pc_engine(&self, session_id: &str, pc_path: &str) -> Result<Value, String> {
         let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
-        let mut sessions = self.sessions.write();
-        let s = sessions
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
-        let pc_files = s.effective_pc_files();
-        let engine_files = s.workspace.text_map_under("engines/");
-        if !pc_files.contains_key(clean) {
-            return Err(format!("Paperclip file \"{clean}\" not found."));
-        }
-        let loader = SessionPcLoader::for_session(s, &pc_files, self.allowed_roots());
-        let graph = paperclip::PcGraph::load_cached(clean, &loader, &mut s.pc_ast_cache)?;
+        // Phase 1 (short write lock): check `(clean, rev)` cache, load cached AST graph, and
+        // snapshot compile inputs, then release the global lock BEFORE running lint/lowering.
+        let (
+            graph,
+            engine_files,
+            asset_blob_entries,
+            project_root,
+            project_fonts,
+            global_styles,
+            snap_rev,
+            has_streaming,
+        ) = {
+            let mut sessions = self.sessions.write();
+            let s = sessions
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+            let has_streaming = !s.streaming_pc_buffers.is_empty();
+            if !has_streaming {
+                if let Some((cached_rev, cached_val)) = s.compile_cache.get(clean) {
+                    if *cached_rev == s.rev {
+                        return Ok(cached_val.clone());
+                    }
+                }
+            }
+            let pc_files = s.effective_pc_files();
+            let engine_files = s.workspace.text_map_under("engines/");
+            if !pc_files.contains_key(clean) {
+                return Err(format!("Paperclip file \"{clean}\" not found."));
+            }
+            let loader = SessionPcLoader::for_session(s, &pc_files, self.allowed_roots());
+            let graph = paperclip::PcGraph::load_cached(clean, &loader, &mut s.pc_ast_cache)?;
+            let live_view = s.workspace.history().live_view();
+            let mut asset_blob_entries: Vec<(String, String)> = Vec::new();
+            for (ws_path, doc) in live_view.list_prefix("assets/") {
+                let rel = ws_path.strip_prefix("assets/").unwrap_or(&ws_path).to_string();
+                asset_blob_entries.push((rel, doc.sha256.clone()));
+                asset_blob_entries.push((ws_path, doc.sha256.clone()));
+            }
+            let global_styles: Vec<String> = s
+                .project_global_styles
+                .iter()
+                .map(|entry| {
+                    if paperclip::is_external_or_data_url(entry) {
+                        entry.clone()
+                    } else if let Some(ref root) = s.project_root {
+                        let p = root.join(entry);
+                        std::fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
+                    } else {
+                        entry.clone()
+                    }
+                })
+                .collect();
+            (
+                graph,
+                engine_files,
+                asset_blob_entries,
+                s.project_root.clone(),
+                s.project_fonts.clone(),
+                global_styles,
+                s.rev,
+                has_streaming,
+            )
+        };
+
+        // Phase 2 (UNLOCKED): run validation, HTML/engine lowering, and optional portable GPU
+        // compilation without blocking concurrent session reads, WS traffic, or LiveViews.
         let reg = session_engine_registry(&engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
         let asset_base = match self.http_base() {
@@ -1335,155 +1390,150 @@ public component {comp_name} {{\n\
             Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blobs"),
             None => format!("/api/dotwork/sessions/{session_id}/history/blobs"),
         };
-        let live_view = s.workspace.history().live_view();
-        let mut asset_blob_entries: Vec<(String, String)> = Vec::new();
-        for (ws_path, doc) in live_view.list_prefix("assets/") {
-            let rel = ws_path.strip_prefix("assets/").unwrap_or(&ws_path).to_string();
-            asset_blob_entries.push((rel, doc.sha256.clone()));
-            asset_blob_entries.push((ws_path, doc.sha256.clone()));
-        }
-        let resolver = paperclip::HttpUrlAssetResolver::new(asset_base, s.project_root.clone())
+        let resolver = paperclip::HttpUrlAssetResolver::new(asset_base, project_root)
             .with_blob_hashes(blob_base, asset_blob_entries);
-        let global_styles: Vec<String> = s
-            .project_global_styles
-            .iter()
-            .map(|entry| {
-                if paperclip::is_external_or_data_url(entry) {
-                    entry.clone()
-                } else if let Some(ref root) = s.project_root {
-                    let p = root.join(entry);
-                    std::fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
-                } else {
-                    entry.clone()
-                }
-            })
-            .collect();
         let compile_ctx = paperclip::engine::EngineCompileContext {
             asset_resolver: Some(&resolver),
-            extra_fonts: &s.project_fonts,
+            extra_fonts: &project_fonts,
             global_styles: &global_styles,
             schema_registry: None,
         };
         let mut compiled = reg.compile_with_mounts(&graph, &compile_ctx)?;
-        super::history::attach_view_companions_and_assets(
-            &mut compiled.payload,
-            &compiled.target_id,
-            &live_view,
-        );
-        // Hydrate session dot-paintings (`assets/book.json` + `assets/paintings/*.json`),
-        // multiplane `backplates`, `layeredManifest`, and calibrated `look` / `changes` defaults
-        // into Brushwork payloads, resolving workspace `assets/...` URLs to immutable blob routes!
-        {
-            let session_assets = crate::brushwork_assets::Hydration::load(&s.workspace);
-            let asset_sha_map: BTreeMap<String, String> = live_view
-                .list_prefix("assets/")
-                .into_iter()
-                .map(|(ws_path, doc)| (ws_path, doc.sha256))
-                .collect();
-            let resolve_asset_url = |raw_url: &str| -> Option<String> {
-                let trimmed = raw_url.trim();
-                if trimmed.is_empty()
-                    || trimmed.starts_with("http://")
-                    || trimmed.starts_with("https://")
-                    || trimmed.starts_with("data:")
-                    || trimmed.starts_with("/api/")
-                {
-                    return None;
-                }
-                let ws_path = trimmed.trim_start_matches("./").trim_start_matches('/');
-                let candidate = if ws_path.starts_with("assets/") {
-                    ws_path.to_string()
-                } else {
-                    format!("assets/{ws_path}")
-                };
-                let sha256 = asset_sha_map.get(&candidate)?;
-                let fname = candidate.rsplit('/').next().unwrap_or("layer.png");
-                Some(format!(
-                    "/api/dotwork/sessions/{session_id}/history/blobs/{sha256}?name={fname}"
-                ))
-            };
-            let hydrate_payload = |payload: &mut Value| {
-                session_assets.apply(payload);
-                if let Some(obj) = payload.as_object_mut() {
-                    // Live-only: resolve workspace `assets/...` URLs on native Paperclip Backplate(...) and layeredManifest!
-                    if let Some(bps) = obj.get_mut("backplates").and_then(Value::as_array_mut) {
-                        for bp in bps.iter_mut() {
-                            if let Some(url) = bp
-                                .get("imageUrl")
-                                .and_then(Value::as_str)
-                                .and_then(&resolve_asset_url)
-                            {
-                                bp["imageUrl"] = Value::String(url);
-                            }
-                        }
-                    }
-                    if let Some(layers) = obj
-                        .get_mut("layeredManifest")
-                        .and_then(|m| m.get_mut("layers"))
-                        .and_then(Value::as_array_mut)
-                    {
-                        for layer in layers.iter_mut() {
-                            if let Some(url) = layer
-                                .get("url")
-                                .and_then(Value::as_str)
-                                .and_then(&resolve_asset_url)
-                            {
-                                layer["url"] = Value::String(url);
-                            }
-                        }
-                    }
-                }
-            };
-            if compiled.target_id == "dotwork/brushwork" {
-                hydrate_payload(&mut compiled.payload);
-            }
-            for art in compiled.mounted_artifacts.values_mut() {
-                if art.target_id == "dotwork/brushwork" {
-                    hydrate_payload(&mut art.payload);
-                }
-            }
-        }
-        if compiled.target_id == "swiftui" && !compiled.mounted_artifacts.is_empty() {
-            let mut extra_assets = s.workspace.bytes_map_under("assets/");
-            for (rel, bytes) in s.workspace.bytes_map_under("engines/") {
-                extra_assets.insert(format!("engines/{rel}"), bytes);
-            }
-            crate::workspace_reactors::enrich_swiftui_mounted_artifacts(
-                &graph,
-                &mut compiled.mounted_artifacts,
-                s.project_root.as_deref(),
-                Some(&extra_assets),
-            );
-        }
-        crate::engine_policy::stamp_mount_read_only(
-            &mut compiled.mounted_artifacts,
-            &pc_files,
-            s.project_root.as_deref(),
-        );
-        if compiled.capabilities.supports_child_mounts {
-            if let Ok(html_out) =
-                serde_json::from_value::<paperclip_html::HtmlCssOutput>(compiled.payload.clone())
-            {
-                s.html_cache.insert(clean.to_string(), html_out);
-            }
-        }
         let portable_gpu = if compiled.target_id == "dotwork/brushwork" {
             dotwork_compiler::shader::compile_brushwork_portable_gpu().ok()
         } else {
             None
         };
-        s.mount_index.record_canvas_compile(clean, &compiled, &graph);
-        let mut out = json!({
-            "targetId": compiled.target_id,
-            "capabilities": compiled.capabilities,
-            "nodes": compiled.nodes,
-            "payload": compiled.payload,
-            "mountedArtifacts": compiled.mounted_artifacts,
-            "diagnostics": diagnostics,
-        });
-        if let Some(pg) = portable_gpu {
-            out["portableGpu"] = pg;
-        }
+        let html_out_for_cache = if compiled.capabilities.supports_child_mounts {
+            serde_json::from_value::<paperclip_html::HtmlCssOutput>(compiled.payload.clone()).ok()
+        } else {
+            None
+        };
+
+        // Phase 3 (short write lock): apply session companion/asset hydration and commit caches.
+        let out = {
+            let mut sessions = self.sessions.write();
+            let s = sessions
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+            let pc_files = s.effective_pc_files();
+            let live_view = s.workspace.history().live_view();
+            super::history::attach_view_companions_and_assets(
+                &mut compiled.payload,
+                &compiled.target_id,
+                &live_view,
+            );
+            // Hydrate session dot-paintings (`assets/book.json` + `assets/paintings/*.json`),
+            // multiplane `backplates`, `layeredManifest`, and calibrated `look` / `changes` defaults
+            // into Brushwork payloads, resolving workspace `assets/...` URLs to immutable blob routes!
+            {
+                let session_assets = crate::brushwork_assets::Hydration::load(&s.workspace);
+                let asset_sha_map: BTreeMap<String, String> = live_view
+                    .list_prefix("assets/")
+                    .into_iter()
+                    .map(|(ws_path, doc)| (ws_path, doc.sha256))
+                    .collect();
+                let resolve_asset_url = |raw_url: &str| -> Option<String> {
+                    let trimmed = raw_url.trim();
+                    if trimmed.is_empty()
+                        || trimmed.starts_with("http://")
+                        || trimmed.starts_with("https://")
+                        || trimmed.starts_with("data:")
+                        || trimmed.starts_with("/api/")
+                    {
+                        return None;
+                    }
+                    let ws_path = trimmed.trim_start_matches("./").trim_start_matches('/');
+                    let candidate = if ws_path.starts_with("assets/") {
+                        ws_path.to_string()
+                    } else {
+                        format!("assets/{ws_path}")
+                    };
+                    let sha256 = asset_sha_map.get(&candidate)?;
+                    let fname = candidate.rsplit('/').next().unwrap_or("layer.png");
+                    Some(format!(
+                        "/api/dotwork/sessions/{session_id}/history/blobs/{sha256}?name={fname}"
+                    ))
+                };
+                let hydrate_payload = |payload: &mut Value| {
+                    session_assets.apply(payload);
+                    if let Some(obj) = payload.as_object_mut() {
+                        // Live-only: resolve workspace `assets/...` URLs on native Paperclip Backplate(...) and layeredManifest!
+                        if let Some(bps) = obj.get_mut("backplates").and_then(Value::as_array_mut) {
+                            for bp in bps.iter_mut() {
+                                if let Some(url) = bp
+                                    .get("imageUrl")
+                                    .and_then(Value::as_str)
+                                    .and_then(&resolve_asset_url)
+                                {
+                                    bp["imageUrl"] = Value::String(url);
+                                }
+                            }
+                        }
+                        if let Some(layers) = obj
+                            .get_mut("layeredManifest")
+                            .and_then(|m| m.get_mut("layers"))
+                            .and_then(Value::as_array_mut)
+                        {
+                            for layer in layers.iter_mut() {
+                                if let Some(url) = layer
+                                    .get("url")
+                                    .and_then(Value::as_str)
+                                    .and_then(&resolve_asset_url)
+                                {
+                                    layer["url"] = Value::String(url);
+                                }
+                            }
+                        }
+                    }
+                };
+                if compiled.target_id == "dotwork/brushwork" {
+                    hydrate_payload(&mut compiled.payload);
+                }
+                for art in compiled.mounted_artifacts.values_mut() {
+                    if art.target_id == "dotwork/brushwork" {
+                        hydrate_payload(&mut art.payload);
+                    }
+                }
+            }
+            if compiled.target_id == "swiftui" && !compiled.mounted_artifacts.is_empty() {
+                let mut extra_assets = s.workspace.bytes_map_under("assets/");
+                for (rel, bytes) in s.workspace.bytes_map_under("engines/") {
+                    extra_assets.insert(format!("engines/{rel}"), bytes);
+                }
+                crate::workspace_reactors::enrich_swiftui_mounted_artifacts(
+                    &graph,
+                    &mut compiled.mounted_artifacts,
+                    s.project_root.as_deref(),
+                    Some(&extra_assets),
+                );
+            }
+            crate::engine_policy::stamp_mount_read_only(
+                &mut compiled.mounted_artifacts,
+                &pc_files,
+                s.project_root.as_deref(),
+            );
+            let mut out = json!({
+                "targetId": compiled.target_id,
+                "capabilities": compiled.capabilities,
+                "nodes": compiled.nodes,
+                "payload": compiled.payload,
+                "mountedArtifacts": compiled.mounted_artifacts,
+                "diagnostics": diagnostics,
+            });
+            if let Some(pg) = portable_gpu {
+                out["portableGpu"] = pg;
+            }
+            if !has_streaming && s.streaming_pc_buffers.is_empty() && s.rev == snap_rev {
+                if let Some(html_out) = html_out_for_cache {
+                    s.html_cache.insert(clean.to_string(), html_out);
+                }
+                s.mount_index.record_canvas_compile(clean, &compiled, &graph);
+                s.compile_cache
+                    .insert(clean.to_string(), (snap_rev, out.clone()));
+            }
+            out
+        };
         Ok(out)
     }
 
@@ -3017,7 +3067,47 @@ public component {comp_name} {{\n\
             "schemas": schemas.list(),
         }))
     }
+}
 
+pub(super) fn custom_engines_summary(engine_files: &BTreeMap<String, String>) -> Vec<Value> {
+    // Group custom engines by folder (`<name>/schema.json`, `<name>/engine.ts`)
+    let mut custom = Vec::new();
+    let mut folders: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+    for path in engine_files.keys() {
+        if let Some((folder, file)) = path.split_once('/') {
+            let entry = folders.entry(folder.to_string()).or_insert((None, None));
+            if file == "schema.json" {
+                entry.0 = Some(path.clone());
+            } else if file == "engine.ts" || file == "engine.tsx" || file == "engine.js" {
+                entry.1 = Some(path.clone());
+            }
+        }
+    }
+    for (folder, (schema_path, entry_path)) in folders {
+        let parsed_schema = schema_path
+            .as_ref()
+            .and_then(|p| engine_files.get(p))
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        let target_id = parsed_schema
+            .as_ref()
+            .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| format!("custom/{folder}"));
+        let label = parsed_schema
+            .as_ref()
+            .and_then(|v| v.get("label").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| folder.clone());
+        custom.push(json!({
+            "folder": folder,
+            "targetId": target_id,
+            "label": label,
+            "schemaPath": schema_path,
+            "entryPath": entry_path,
+        }));
+    }
+    custom
+}
+
+impl SessionStore {
     pub fn list_engine_files(&self, session_id: &str) -> Result<Value, String> {
         let engine_files = {
             let guard = self.sessions.read();
@@ -3027,40 +3117,7 @@ public component {comp_name} {{\n\
             s.workspace.text_map_under("engines/")
         };
         let reg = session_engine_registry(&engine_files);
-        // Group custom engines by folder (`<name>/schema.json`, `<name>/engine.ts`)
-        let mut custom = Vec::new();
-        let mut folders: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
-        for path in engine_files.keys() {
-            if let Some((folder, file)) = path.split_once('/') {
-                let entry = folders.entry(folder.to_string()).or_insert((None, None));
-                if file == "schema.json" {
-                    entry.0 = Some(path.clone());
-                } else if file == "engine.ts" || file == "engine.tsx" || file == "engine.js" {
-                    entry.1 = Some(path.clone());
-                }
-            }
-        }
-        for (folder, (schema_path, entry_path)) in folders {
-            let target_id = schema_path
-                .as_ref()
-                .and_then(|p| engine_files.get(p))
-                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_else(|| format!("custom/{folder}"));
-            let label = schema_path
-                .as_ref()
-                .and_then(|p| engine_files.get(p))
-                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .and_then(|v| v.get("label").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_else(|| folder.clone());
-            custom.push(json!({
-                "folder": folder,
-                "targetId": target_id,
-                "label": label,
-                "schemaPath": schema_path,
-                "entryPath": entry_path,
-            }));
-        }
+        let custom = custom_engines_summary(&engine_files);
         Ok(json!({
             "files": engine_files,
             "customEngines": custom,

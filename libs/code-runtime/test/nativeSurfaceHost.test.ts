@@ -1613,8 +1613,6 @@ test('Studio shell suppresses native toolbar chrome and keeps @frame boxes stabl
   });
   const shellHost = new MockEl('div');
   shellHost.setAttribute('class', 'dw-stage-shell');
-  shellHost.setAttribute('data-left-open', 'true');
-  shellHost.setAttribute('data-right-open', 'true');
 
   const container = new MockEl('div') as MockEl & {
     clientWidth: number;
@@ -1643,6 +1641,45 @@ test('Studio shell suppresses native toolbar chrome and keeps @frame boxes stabl
     homeBox.width <= 400 && homeBox.x >= 0 && homeBox.x + homeBox.width <= 1200,
     `frame bounds must stay inside untransformed 1200x820 space, got ${JSON.stringify(homeBox)}`,
   );
+
+  // `setViewport` updates safe insets (refitting Frames layout) and owns native pixel-zoom
+  // directly without relying on MutationObserver or stage CSS selectors!
+  const beforeInsetsX = homeBox.x;
+  host.send({
+    kind: 'setViewport',
+    insets: { left: 268, right: 0, top: 64, bottom: 72 },
+    zoom: 6,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+
+  const afterInsetsRects = rectsFacts[rectsFacts.length - 1];
+  assert.ok(afterInsetsRects?.['r0'], 'rectsUpdated should re-emit when panel insets change');
+  assert.notEqual(
+    afterInsetsRects['r0']!.x,
+    beforeInsetsX,
+    'Frames layout should recenter when setViewport insets change',
+  );
+
+  // At zoom=6, frame image should have crisp `imageRendering = 'pixelated'`; at zoom=1 it clears.
+  const findTag = (el: MockEl, tag: string): MockEl | null => {
+    if (el.tagName === tag) return el;
+    for (const ch of el.children) {
+      const hit = findTag(ch, tag);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const framesStage = container.findByAttr('data-dotwork-native-frames', 'true');
+  assert.ok(framesStage, 'frames stage should exist');
+  const img = findTag(framesStage, 'IMG');
+  assert.ok(img, 'native frame image should exist');
+  assert.equal(img.style.imageRendering, 'pixelated');
+  host.send({ kind: 'setMode', mode: 'preview' });
+  assert.equal(img.style.imageRendering, '');
+  host.send({ kind: 'setMode', mode: 'design' });
+  assert.equal(img.style.imageRendering, 'pixelated');
+  host.send({ kind: 'setViewport', zoom: 1 });
+  assert.equal(img.style.imageRendering, '');
 
   host.dispose();
 });

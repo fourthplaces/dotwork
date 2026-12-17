@@ -164,7 +164,8 @@ const DRAG_INFLATION_BASE_CSS =
   '[data-pc-workshop-mode="dim"] > [data-pc-frame-index]:not([data-pc-workshop-target="true"]) { ' +
   'opacity: 0.22 !important; transition: opacity 160ms ease; } ' +
   '[data-pc-workshop-mode="isolate"] > [data-pc-frame-index]:not([data-pc-workshop-target="true"]) { ' +
-  'opacity: 0 !important; pointer-events: none !important; transition: opacity 140ms ease; }';
+  'opacity: 0 !important; pointer-events: none !important; transition: opacity 140ms ease; } ' +
+  '[data-pc-pixel-zoom="true"] img, [data-pc-pixel-zoom="true"] canvas { image-rendering: pixelated; }';
 
 export interface SlotAnchorInfo {
   virtId: string;
@@ -818,11 +819,29 @@ export class HtmlPatchSurface {
     }
   }
 
+  private currentZoom = 1;
+
+  /** Update target-owned pixel-zoom crispness inside Shadow DOM and forward zoom to mounted child targets. */
+  setZoom(zoom: number): void {
+    const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    this.currentZoom = safeZoom;
+    const pixelZoom = this.renderMode === 'canvas' && safeZoom >= 1.5;
+    if (pixelZoom) {
+      if (this.rootEl.getAttribute('data-pc-pixel-zoom') !== 'true') {
+        this.rootEl.setAttribute('data-pc-pixel-zoom', 'true');
+      }
+    } else if (this.rootEl.getAttribute('data-pc-pixel-zoom') !== null) {
+      this.rootEl.removeAttribute('data-pc-pixel-zoom');
+    }
+    this.mountManager.setZoom(safeZoom);
+  }
+
   /** Switch between Edit (`'canvas'`) and Play (`'preview'` / `'export'`) modes in-place. */
   setRenderMode(mode: RenderMode): void {
     if (this.renderMode === mode) return;
     this.renderMode = mode;
     this.rootEl.setAttribute('data-pc-render-mode', mode);
+    this.setZoom(this.currentZoom);
     this.relayoutFrames();
     this.mountManager.setMode(mode === 'preview' ? 'preview' : 'design');
     for (const bm of this.backingMounts) {
@@ -1070,6 +1089,16 @@ export class HtmlPatchSurface {
       typeof this.rootEl.getBoundingClientRect === 'function'
         ? this.rootEl.getBoundingClientRect()
         : { left: 0, top: 0, width: 960, height: 680 };
+    const rootOffW =
+      typeof this.rootEl.offsetWidth === 'number' && this.rootEl.offsetWidth > 0
+        ? this.rootEl.offsetWidth
+        : 0;
+    const rootOffH =
+      typeof this.rootEl.offsetHeight === 'number' && this.rootEl.offsetHeight > 0
+        ? this.rootEl.offsetHeight
+        : 0;
+    const capScaleX = rootOffW > 0 && rootRect.width > 0 ? rootRect.width / rootOffW : 1;
+    const capScaleY = rootOffH > 0 && rootRect.height > 0 ? rootRect.height / rootOffH : capScaleX;
 
     let minLeft = Number.POSITIVE_INFINITY;
     let minTop = Number.POSITIVE_INFINITY;
@@ -1088,10 +1117,10 @@ export class HtmlPatchSurface {
         maxBottom = Math.max(maxBottom, styleTop + offH);
       } else if (typeof frameEl.getBoundingClientRect === 'function') {
         const r = frameEl.getBoundingClientRect();
-        minLeft = Math.min(minLeft, r.left - rootRect.left);
-        minTop = Math.min(minTop, r.top - rootRect.top);
-        maxRight = Math.max(maxRight, r.right - rootRect.left);
-        maxBottom = Math.max(maxBottom, r.bottom - rootRect.top);
+        minLeft = Math.min(minLeft, (r.left - rootRect.left) / capScaleX);
+        minTop = Math.min(minTop, (r.top - rootRect.top) / capScaleY);
+        maxRight = Math.max(maxRight, (r.right - rootRect.left) / capScaleX);
+        maxBottom = Math.max(maxBottom, (r.bottom - rootRect.top) / capScaleY);
       }
     }
     if (!Number.isFinite(minLeft)) minLeft = 0;

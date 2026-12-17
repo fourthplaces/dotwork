@@ -28,7 +28,7 @@ import {
   selectProjectedBook,
   selectRenderStyle,
 } from '../../app/selectors.ts';
-import type { DotworkState } from '../../app/state.ts';
+import { DEFAULT_SIDEBAR_WIDTH, type DotworkState } from '../../app/state.ts';
 import {
   defaultStageTelemetryBus,
   type StageTelemetryBus,
@@ -42,6 +42,7 @@ export type StageHostBridgeOptions = {
   getStageHost?: () => StageHost | null;
   onStageHostReady?: (cb: (host: StageHost) => void) => () => void;
   getDpr?: () => number;
+  getSurfaceSize?: () => { width: number; height: number } | null;
   sessionClient?: DotworkSessionClient | null;
   getFallbackPcPath?: () => string | null;
   checkCapabilities?: () => Promise<{ coreMLAvailable: boolean }>;
@@ -365,6 +366,7 @@ export interface StageHostCommands {
   readonly resetInspectorControl: (targetId: string | null, controlId: string) => void;
   readonly insertPcComponent: (componentName: string) => void;
   readonly applyTimelineEdit: (command: TimelineEditCommand) => void;
+  readonly syncSurfaceSize: () => void;
 }
 
 export interface StageHostBridge {
@@ -409,6 +411,8 @@ export function createStageHostBridge(args: {
   let lastScopedVariantTarget: string | null = null;
   let lastScopedVariantKey = '';
   let lastInspectedNodeKey: string | undefined = undefined;
+  let lastViewportKey = '';
+  let lastSurfaceResizeKey = '';
   // @wall-allow-block: scheduler
   let timelineRafId = 0;
   let timelineLastTs = 0;
@@ -604,6 +608,8 @@ export function createStageHostBridge(args: {
     lastScopedVariantKey = '';
     lastScopedVariantTarget = null;
     lastInspectedNodeKey = undefined;
+    lastViewportKey = '';
+    lastSurfaceResizeKey = '';
     if (hadHost) {
       hostGeneration = prevGen + 1;
       sinks.onHostDetached(prevGen);
@@ -658,15 +664,60 @@ export function createStageHostBridge(args: {
     }
   }
 
+  function resolveSurfaceSize(state: DotworkState): { width: number; height: number } {
+    const measured = opts.getSurfaceSize?.();
+    if (measured && measured.width > 0 && measured.height > 0) {
+      return { width: Math.round(measured.width), height: Math.round(measured.height) };
+    }
+    return { width: state.canvas.size.width, height: state.canvas.size.height };
+  }
+
+  function syncSurfaceSizeToHost(host: StageHost, state: DotworkState) {
+    const { width, height } = resolveSurfaceSize(state);
+    if (width <= 0 || height <= 0) return;
+    const dpr = opts.getDpr ? opts.getDpr() : 1;
+    const key = `${width}|${height}|${dpr}`;
+    if (key === lastSurfaceResizeKey) return;
+    lastSurfaceResizeKey = key;
+    host.send({ kind: 'resize', width, height, dpr });
+  }
+
+  function syncViewportToHost(host: StageHost, state: DotworkState) {
+    const z = state.workspace.previewMode ? 1 : state.canvas.transform.z || 1;
+    // Quantize zoom so pan & <=125% zoom emit zero host commands while >125% crosses every
+    // target's pixel-zoom pitch cleanly (1.5x, 3x, 4.5x, ...).
+    const qZoom = z < 1.25 ? 1 : Math.min(32, Math.round(z * 4) / 4);
+    const wide = state.canvas.size.width > 720;
+    const left =
+      !state.workspace.previewMode && state.workspace.leftPanelOpen && wide
+        ? (state.workspace.leftPanelWidth || DEFAULT_SIDEBAR_WIDTH) + 20
+        : 36;
+    const right =
+      !state.workspace.previewMode && state.workspace.rightPanelOpen && wide
+        ? (state.workspace.rightPanelWidth || DEFAULT_SIDEBAR_WIDTH) + 36
+        : 36;
+    const top = state.canvas.size.height > 360 ? 64 : 24;
+    const bottom = 28;
+    const key = `${left}|${right}|${top}|${bottom}|${qZoom}`;
+    if (key === lastViewportKey) return;
+    lastViewportKey = key;
+    host.send({
+      kind: 'setViewport',
+      insets: { left, right, top, bottom },
+      zoom: qZoom,
+    });
+  }
+
   function attachHost(host: StageHost) {
     if (activeHost === host) return;
     detachHost();
     activeHost = host;
     hostGeneration += 1;
     const attachedGen = hostGeneration;
-    boundProjectId = getState().workspace.openProjectId;
+    const initialState = getState();
+    boundProjectId = initialState.workspace.openProjectId;
     sinks.onHostAttached(Boolean(host.authoring), attachedGen);
-    const activeModes = getState().stage.activeDocVariants;
+    const activeModes = initialState.stage.activeDocVariants;
     if (activeModes.length > 0) {
       const val = activeModes.join(' ');
       if (host.authoring?.setControl) host.authoring.setControl('docVariants', val);
@@ -793,16 +844,22 @@ export function createStageHostBridge(args: {
     });
 
     const state = getState();
+    const mountSize = resolveSurfaceSize(state);
+    const mountDpr = opts.getDpr ? opts.getDpr() : 1;
+    if (mountSize.width > 0 && mountSize.height > 0) {
+      lastSurfaceResizeKey = `${mountSize.width}|${mountSize.height}|${mountDpr}`;
+    }
     host.send({
       kind: 'mount',
-      width: state.canvas.size.width,
-      height: state.canvas.size.height,
-      dpr: opts.getDpr ? opts.getDpr() : 1,
+      width: mountSize.width,
+      height: mountSize.height,
+      dpr: mountDpr,
     });
     host.send({
       kind: 'setMode',
       mode: state.workspace.previewMode ? 'preview' : 'design',
     });
+    syncViewportToHost(host, state);
     syncProjectionToHost(state);
     syncHighlightToHost(host, state);
     syncScopedVariantsToHost(host, state);
@@ -1107,6 +1164,10 @@ export function createStageHostBridge(args: {
     applyTimelineEdit(command) {
       void reconcileHost()?.applyTimelineEdit?.(command);
     },
+    syncSurfaceSize() {
+      const host = reconcileHost();
+      if (host) syncSurfaceSizeToHost(host, getState());
+    },
   };
 
   return {
@@ -1118,14 +1179,11 @@ export function createStageHostBridge(args: {
       if (
         host &&
         (state.canvas.size.width !== before.canvas.size.width ||
-          state.canvas.size.height !== before.canvas.size.height)
+          state.canvas.size.height !== before.canvas.size.height ||
+          state.workspace.previewMode !== before.workspace.previewMode ||
+          state.workspace.previewViewport !== before.workspace.previewViewport)
       ) {
-        host.send({
-          kind: 'resize',
-          width: state.canvas.size.width,
-          height: state.canvas.size.height,
-          dpr: opts.getDpr ? opts.getDpr() : 1,
-        });
+        syncSurfaceSizeToHost(host, state);
       }
 
       if (host && state.workspace.previewMode !== before.workspace.previewMode) {
@@ -1133,6 +1191,20 @@ export function createStageHostBridge(args: {
           kind: 'setMode',
           mode: state.workspace.previewMode ? 'preview' : 'design',
         });
+      }
+
+      if (
+        host &&
+        (state.canvas.transform.z !== before.canvas.transform.z ||
+          state.workspace.previewMode !== before.workspace.previewMode ||
+          state.workspace.leftPanelOpen !== before.workspace.leftPanelOpen ||
+          state.workspace.rightPanelOpen !== before.workspace.rightPanelOpen ||
+          state.workspace.leftPanelWidth !== before.workspace.leftPanelWidth ||
+          state.workspace.rightPanelWidth !== before.workspace.rightPanelWidth ||
+          state.canvas.size.width !== before.canvas.size.width ||
+          state.canvas.size.height !== before.canvas.size.height)
+      ) {
+        syncViewportToHost(host, state);
       }
 
       if (host && state.stage.playing !== before.stage.playing) {

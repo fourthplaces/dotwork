@@ -1,4 +1,4 @@
-import { memo, useRef } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import type { Box, Point, Size, Transform } from '@dotwork/stage-protocol';
 
 export type CanvasMinimapFrame = {
@@ -28,38 +28,68 @@ export const CanvasMinimap = memo(function CanvasMinimap(props: CanvasMinimapPro
   const draggingRef = useRef(false);
   const { frames, transform, stageSize } = props;
 
-  if (frames.length === 0 || stageSize.width <= 0 || stageSize.height <= 0) {
-    return null;
-  }
-
   const variant = props.variant ?? 'panel';
   const mapW = Math.max(120, Math.round(props.width ?? (variant === 'panel' ? 280 : 184)));
   const mapH = Math.max(72, Math.round(props.height ?? (variant === 'panel' ? 116 : 104)));
   const pad = variant === 'panel' ? 12 : 10;
 
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  for (const f of frames) {
-    if (f.box.width <= 0 || f.box.height <= 0) continue;
-    minX = Math.min(minX, f.box.x);
-    minY = Math.min(minY, f.box.y);
-    maxX = Math.max(maxX, f.box.x + f.box.width);
-    maxY = Math.max(maxY, f.box.y + f.box.height);
-  }
-  if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) {
+  const layout = useMemo(() => {
+    if (frames.length === 0) return null;
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const f of frames) {
+      if (f.box.width <= 0 || f.box.height <= 0) continue;
+      minX = Math.min(minX, f.box.x);
+      minY = Math.min(minY, f.box.y);
+      maxX = Math.max(maxX, f.box.x + f.box.width);
+      maxY = Math.max(maxY, f.box.y + f.box.height);
+    }
+    if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) {
+      return null;
+    }
+
+    const contentW = Math.max(1, maxX - minX);
+    const contentH = Math.max(1, maxY - minY);
+    const innerW = mapW - pad * 2;
+    const innerH = mapH - pad * 2;
+    const scale = Math.min(innerW / contentW, innerH / contentH);
+    const offX = pad + (innerW - contentW * scale) / 2;
+    const offY = pad + (innerH - contentH * scale) / 2;
+
+    const frameRects = frames.map((f) => {
+      if (f.box.width <= 0 || f.box.height <= 0) return null;
+      const x = offX + (f.box.x - minX) * scale;
+      const y = offY + (f.box.y - minY) * scale;
+      const w = Math.max(3, f.box.width * scale);
+      const h = Math.max(3, f.box.height * scale);
+      return (
+        <rect
+          key={f.id}
+          className={
+            f.selected
+              ? 'dw-canvas-minimap-frame dw-canvas-minimap-frame--selected'
+              : 'dw-canvas-minimap-frame'
+          }
+          x={x}
+          y={y}
+          width={w}
+          height={h}
+          rx={2}
+          ry={2}
+        />
+      );
+    });
+
+    return { minX, minY, scale, offX, offY, frameRects };
+  }, [frames, mapW, mapH, pad]);
+
+  if (!layout || stageSize.width <= 0 || stageSize.height <= 0) {
     return null;
   }
 
-  const contentW = Math.max(1, maxX - minX);
-  const contentH = Math.max(1, maxY - minY);
-  const innerW = mapW - pad * 2;
-  const innerH = mapH - pad * 2;
-  const scale = Math.min(innerW / contentW, innerH / contentH);
-  const offX = pad + (innerW - contentW * scale) / 2;
-  const offY = pad + (innerH - contentH * scale) / 2;
-
+  const { minX, minY, scale, offX, offY, frameRects } = layout;
   const toMapX = (wx: number) => offX + (wx - minX) * scale;
   const toMapY = (wy: number) => offY + (wy - minY) * scale;
   const toWorldX = (mx: number) => minX + (mx - offX) / scale;
@@ -151,29 +181,7 @@ export const CanvasMinimap = memo(function CanvasMinimap(props: CanvasMinimapPro
         viewBox={`0 0 ${mapW} ${mapH}`}
         aria-hidden="true"
       >
-        {frames.map((f) => {
-          if (f.box.width <= 0 || f.box.height <= 0) return null;
-          const x = toMapX(f.box.x);
-          const y = toMapY(f.box.y);
-          const w = Math.max(3, f.box.width * scale);
-          const h = Math.max(3, f.box.height * scale);
-          return (
-            <rect
-              key={f.id}
-              className={
-                f.selected
-                  ? 'dw-canvas-minimap-frame dw-canvas-minimap-frame--selected'
-                  : 'dw-canvas-minimap-frame'
-              }
-              x={x}
-              y={y}
-              width={w}
-              height={h}
-              rx={2}
-              ry={2}
-            />
-          );
-        })}
+        {frameRects}
         <rect
           className="dw-canvas-minimap-viewport"
           data-testid="canvas-minimap-viewport"

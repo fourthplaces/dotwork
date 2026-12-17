@@ -230,4 +230,144 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
 
     machine.dispose();
   });
+
+  it('stageHostBridge owns single-writer surface resize across Preview Mobile <-> Design and quantized setViewport', () => {
+    const fakeHost = createFakeStageHost();
+    let surfaceBox = { width: 1440, height: 900 };
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      getStageHost: () => fakeHost,
+      getSurfaceSize: () => surfaceBox,
+      getDpr: () => 2,
+      loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
+    });
+
+    machine.actions.appOpened({ projectId: 'yang-yin', projects: [PROJ] });
+    machine.actions.resizeCanvas({ size: { width: 1440, height: 900 }, viewportWidth: 1440 });
+
+    const resizeCmds = () =>
+      fakeHost.commands.filter(
+        (c): c is { kind: 'resize'; width: number; height: number; dpr: number } =>
+          c.kind === 'resize',
+      );
+    const viewportCmds = () =>
+      fakeHost.commands.filter((c) => c.kind === 'setViewport');
+
+    // Enter Preview Mobile: `.dw-render-layer` shrinks to 390x844 while stage stays 1440x900
+    machine.actions.togglePreview(true);
+    surfaceBox = { width: 390, height: 844 };
+    machine.contexts.studioShell.in.previewViewportChanged({ viewport: 'mobile' });
+    machine.actions.syncSurfaceSize(); // duplicate call must be deduplicated
+    assert.deepEqual(resizeCmds().at(-1), { kind: 'resize', width: 390, height: 844, dpr: 2 });
+    const countAfterMobile = resizeCmds().length;
+    machine.actions.syncSurfaceSize();
+    assert.equal(resizeCmds().length, countAfterMobile);
+
+    // Exit Preview back to Design: `.dw-render-layer` expands back to 1440x900 and MUST restore resize
+    surfaceBox = { width: 1440, height: 900 };
+    machine.actions.togglePreview(false);
+    machine.actions.syncSurfaceSize();
+    assert.deepEqual(resizeCmds().at(-1), { kind: 'resize', width: 1440, height: 900, dpr: 2 });
+
+    // Panning at 100% zoom emits ZERO setViewport commands; zooming past 125% emits quantized zoom
+    const vpBeforePan = viewportCmds().length;
+    machine.actions.panCanvas({ delta: { x: 40, y: -25 }, mousePosition: { x: 720, y: 450 } });
+    machine.actions.panCanvas({ delta: { x: -12, y: 18 }, mousePosition: { x: 720, y: 450 } });
+    assert.equal(viewportCmds().length, vpBeforePan);
+
+    machine.actions.panCanvas({
+      delta: { x: 0, y: 0 },
+      zoomFactor: 2,
+      mousePosition: { x: 720, y: 450 },
+    });
+    const lastVp = viewportCmds().at(-1);
+    assert.equal(lastVp?.kind, 'setViewport');
+    assert.equal((lastVp as { zoom?: number }).zoom, 2);
+
+    machine.dispose();
+  });
+
+  it('deferred startHostEffects + initialSessionSnapshot skips duplicate GET snapshot and redundant pcInterface fetches', async () => {
+    let getSnapshotCalls = 0;
+    let getPcInterfaceCalls = 0;
+    const pcTreeSink: {
+      fn: ((tree: import('../src/session/types.ts').PcLayerTree) => void) | null;
+    } = { fn: null };
+    const fakeSessionClient = {
+      endpoint: 'http://127.0.0.1:8659/api/dotwork/sessions/sess-1',
+      getSnapshot: async () => {
+        getSnapshotCalls += 1;
+        throw new Error('should not re-fetch snapshot when initialSessionSnapshot is provided');
+      },
+      getPcInterface: async (entry?: string) => {
+        getPcInterfaceCalls += 1;
+        return { entry: entry ?? 'pigment.pc', target: 'html', tokens: [], components: [] };
+      },
+      subscribeStaging: () => () => {},
+      subscribePcTree: (
+        _entry: string | null,
+        onUpdate: (tree: import('../src/session/types.ts').PcLayerTree) => void,
+      ) => {
+        pcTreeSink.fn = onUpdate;
+        return () => {};
+      },
+      subscribeRoomThreads: () => () => {},
+      subscribeRoomMessages: () => () => {},
+      listPcFiles: async () => ({ entries: [], index: null }),
+    } as unknown as import('../src/session/client.ts').DotworkSessionClient;
+
+    const bootstrapSnapshot: import('../src/session/types.ts').StudioSessionSnapshot = {
+      sessionId: 'sess-1',
+      title: 'Mothership Zen',
+      engine: 'html',
+      activePcPath: 'pigment.pc',
+      rev: 12,
+      activeDesignId: '',
+      canUndo: true,
+      canRedo: false,
+      historyCursor: 1,
+      history: [
+        { id: 'b0', rev: 1, atMs: 500, author: 'system', by: 'user', label: 'Initial' },
+        { id: 'b1', rev: 12, atMs: 1000, author: 'designer', by: 'user', label: 'Initial edit' },
+      ],
+      sources: [],
+      designs: [],
+      activeDesign: null,
+    };
+
+    const machine = createStudioRuntime({
+      autoStartHostEffects: false,
+      sessionClient: fakeSessionClient,
+      initialSessionSnapshot: bootstrapSnapshot,
+    });
+
+    // Constructing the runtime with `autoStartHostEffects: false` fires ZERO network requests
+    // (StrictMode-safe during React render).
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(getSnapshotCalls, 0);
+    assert.equal(getPcInterfaceCalls, 0);
+
+    // Calling `startHostEffects()` (even twice) hydrates session history from `bootstrapSnapshot`
+    // with 0 `getSnapshot` calls and fetches `getPcInterface` exactly once at `rev: 12`.
+    machine.startHostEffects();
+    machine.startHostEffects();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(getSnapshotCalls, 0);
+    assert.equal(getPcInterfaceCalls, 1);
+    assert.equal(machine.getState().stage.sessionCanUndo, true);
+    assert.equal(machine.getState().stage.sessionHistory.length, 1);
+
+    // Arriving LiveView pc-tree at the same `rev: 12` must NOT trigger a second `getPcInterface` call.
+    pcTreeSink.fn?.({
+      entry: 'pigment.pc',
+      target: 'html',
+      revision: 12,
+      nodes: [],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(getPcInterfaceCalls, 1);
+
+    machine.dispose();
+  });
 });

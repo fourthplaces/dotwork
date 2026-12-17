@@ -165,6 +165,16 @@ export function createMainStageHost(
   let gpuBackplates: PainterBackplate[] = [];
   const decodeBackplateUrl = createBackplateDecoder(48);
   let playing = true;
+  let viewportMode: 'design' | 'preview' = 'design';
+  let viewportZoom = 1;
+  const syncSurfacePixelRendering = () => {
+    const rendering = viewportMode === 'design' && viewportZoom >= 1.5 ? 'pixelated' : '';
+    for (const s of surfaces.values()) {
+      if (s.canvas) s.canvas.style.imageRendering = rendering;
+      const nativeCanvas = getSlotNativeRenderer(s.id)?.getCanvas();
+      if (nativeCanvas) nativeCanvas.style.imageRendering = rendering;
+    }
+  };
   let calm = false;
   let driverValues: Record<string, number> = { scroll: 0 };
   let runtimeDrivers: DriverBindingMap = {};
@@ -632,6 +642,7 @@ export function createMainStageHost(
           const container = boardContainers.get(slotId);
           if (container) {
             created.reparentTo(container);
+            syncSurfacePixelRendering();
           }
           if (
             created.loadBook(book, liveSlot.sceneIndex) &&
@@ -2800,6 +2811,7 @@ export function createMainStageHost(
       const slotNative = getSlotNativeRenderer(surfaceId);
       if (container && activeEngineMode === 'rust-wasm-gpu' && slotNative?.isReady()) {
         slotNative.reparentTo(container);
+        syncSurfacePixelRendering();
         setJsCanvasVisible(false, slot);
         if (slot) paintSurface(slot);
       }
@@ -2820,6 +2832,7 @@ export function createMainStageHost(
       if (slot.canvas === el) return;
       detachSurfacePainter(slot);
       slot.canvas = el;
+      syncSurfacePixelRendering();
       if (activeEngineMode === 'rust-wasm-gpu') {
         setJsCanvasVisible(false, slot);
         return;
@@ -2878,6 +2891,18 @@ export function createMainStageHost(
       case 'setActiveSurface':
         authoring.selectCanvas?.(cmd.surfaceId);
         return;
+      case 'setMode': {
+        viewportMode = cmd.mode;
+        syncSurfacePixelRendering();
+        return;
+      }
+      case 'setViewport': {
+        if (typeof cmd.zoom === 'number' && Number.isFinite(cmd.zoom) && cmd.zoom > 0) {
+          viewportZoom = cmd.zoom;
+          syncSurfacePixelRendering();
+        }
+        return;
+      }
       case 'setDocument': {
         clearLivePreviewState();
         savedVariants = [];

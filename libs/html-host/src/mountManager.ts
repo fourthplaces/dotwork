@@ -155,6 +155,7 @@ export class HtmlMountManager {
   private activeDocVariants: string[] = [];
   private activeScopeVirtId: string | null = null;
   private renderMode: 'design' | 'preview' = 'design';
+  private currentZoom = 1;
   private globalPlaying = true;
 
   constructor(opts: {
@@ -270,6 +271,14 @@ export class HtmlMountManager {
     this.resampleAllTokens();
   }
 
+  setZoom(zoom: number): void {
+    const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    this.currentZoom = safeZoom;
+    for (const mount of this.mountsByVirtId.values()) {
+      mount.host?.send({ kind: 'setViewport', zoom: safeZoom });
+    }
+  }
+
   resampleAllTokens(): void {
     for (const mount of this.mountsByVirtId.values()) {
       this.pushResolvedBindings(mount);
@@ -332,11 +341,12 @@ export class HtmlMountManager {
       }
       const pluginCaps = artifact?.capabilities ?? this.registry.get(spec.target)?.capabilities;
       const intrinsicAspect = pluginCaps?.composition?.intrinsicAspect;
-      const rect = mountEl.getBoundingClientRect();
+      const localH = mountEl.offsetHeight || mountEl.clientHeight || 0;
+      const measuredH = localH > 0 ? localH : mountEl.getBoundingClientRect().height;
       const cs = mountEl.ownerDocument?.defaultView?.getComputedStyle?.(mountEl);
       const hasExplicitHeight = Boolean(
         mountEl.style.height ||
-          (rect.height >= 4 && cs && cs.height && cs.height !== 'auto' && cs.height !== '0px'),
+          (measuredH >= 4 && cs && cs.height && cs.height !== 'auto' && cs.height !== '0px'),
       );
       if (intrinsicAspect && Number.isFinite(intrinsicAspect) && intrinsicAspect > 0) {
         if (!mountEl.style.aspectRatio && !hasExplicitHeight) {
@@ -492,6 +502,9 @@ export class HtmlMountManager {
 
     if (this.renderMode === 'preview') {
       childHost?.send({ kind: 'setMode', mode: 'preview' });
+    }
+    if (this.currentZoom !== 1) {
+      childHost?.send({ kind: 'setViewport', zoom: this.currentZoom });
     }
 
     // Record initial params already delivered via `ctx.mount.params` so we don't redundantly re-push unchanged values.

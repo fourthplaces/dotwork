@@ -1380,4 +1380,91 @@ public component StatusBadge {
         .await;
         assert!(bad_ts.is_err(), "invalid custom engineTs must be rejected");
     }
+
+    #[test]
+    fn snapshot_json_is_lean_and_compile_cache_tracks_rev() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Lean Snapshot Perf Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        // Write a sizable `.pc` file twice so reconciler records a full-file `PcReplace` tx.
+        let big_comment = "x".repeat(40_000);
+        let pc_v1 = format!(
+            "target html\n// {big_comment}\npublic component Card {{\n  render div root {{\n    text \"v1\"\n  }}\n}}\n"
+        );
+        let pc_v2 = format!(
+            "target html\n// {big_comment}\npublic component Card {{\n  render div root {{\n    text \"v2\"\n  }}\n}}\n"
+        );
+        store
+            .write_pc_file(&sid, "card.pc", &pc_v1, "designer")
+            .expect("write v1");
+        store
+            .write_pc_file(&sid, "card.pc", &pc_v2, "designer")
+            .expect("write v2");
+
+        // Publish a heavy StudioFocus with hundreds of rects + layers into presence.
+        let mut rects = std::collections::BTreeMap::new();
+        for i in 0..200 {
+            rects.insert(
+                format!("node-{i}"),
+                json!({ "x": i, "y": i, "width": 100, "height": 40 }),
+            );
+        }
+        let mut focus = crate::observe::StudioFocus::default();
+        focus.active_pc_path = Some("card.pc".to_string());
+        focus.selected_layer_name = Some("Card".to_string());
+        focus.rects = rects;
+        focus.layers = vec![json!({ "id": "l1", "name": "Card" })];
+        store
+            .update_presence(
+                &sid,
+                crate::observe::ParticipantPresence {
+                    id: "human:designer".to_string(),
+                    connection_id: Some("tab-1".to_string()),
+                    kind: crate::observe::ParticipantKind::Human,
+                    name: "Designer".to_string(),
+                    focus: Some(focus),
+                    activity: None,
+                    updated_at_ms: crate::observe::now_epoch_ms(),
+                    ttl_ms: None,
+                },
+                None,
+            )
+            .expect("update presence");
+
+        let (_, snap) = store.snapshot(&sid).expect("snapshot");
+        let snap_str = serde_json::to_string(&snap).expect("serialize snap");
+        // Snapshot must NOT embed 40 KB PcReplace file bodies or 200 focus rects!
+        assert!(
+            snap_str.len() < 12_000,
+            "snapshot_json should stay lean (<12 KB), got {} bytes",
+            snap_str.len()
+        );
+        assert_eq!(snap["focus"]["selectedLayerName"], json!("Card"));
+        assert!(snap["focus"].get("rects").is_none());
+        assert_eq!(snap["awareness"][0]["focus"]["selectedLayerName"], json!("Card"));
+        assert!(snap["awareness"][0]["focus"].get("rects").is_none());
+        assert_eq!(snap["customEngines"], json!([]));
+        for tx in snap["reconciler"]["recentTx"].as_array().into_iter().flatten() {
+            assert!(tx.get("forwardOps").is_none(), "recentTx must omit forwardOps");
+            assert!(tx.get("inverseOps").is_none(), "recentTx must omit inverseOps");
+        }
+
+        // Verify compile_pc_engine caches by (entry, rev) and invalidates cleanly on edit.
+        let c1 = store.compile_pc_engine(&sid, "card.pc").expect("compile v2 #1");
+        let c2 = store.compile_pc_engine(&sid, "card.pc").expect("compile v2 #2 (cached)");
+        assert_eq!(c1, c2);
+
+        let pc_v3 = "target html\npublic component Card {\n  render div root {\n    text \"v3\"\n  }\n}\n";
+        store
+            .write_pc_file(&sid, "card.pc", pc_v3, "designer")
+            .expect("write v3");
+        let c3 = store.compile_pc_engine(&sid, "card.pc").expect("compile v3");
+        assert!(serde_json::to_string(&c3).unwrap().contains("v3"));
+    }
 }

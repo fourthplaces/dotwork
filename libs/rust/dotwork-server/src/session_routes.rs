@@ -439,10 +439,80 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/studio/", get(studio_index))
         .route("/studio/{*path}", get(studio_asset))
         .with_state(store.clone())
+        .layer(axum::middleware::from_fn(gzip_response_middleware))
         .layer(axum::middleware::from_fn(move |req, next| {
             let st = store.clone();
             surface_host_isolation_middleware(req, next, st)
         }))
+}
+
+async fn gzip_response_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let accepts_gzip = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|part| part.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("gzip"))
+        });
+    let is_upgrade = req.headers().contains_key(header::UPGRADE);
+    let resp = next.run(req).await;
+    if !accepts_gzip || is_upgrade || resp.status() != StatusCode::OK {
+        return resp;
+    }
+    if resp.headers().contains_key(header::CONTENT_ENCODING) {
+        return resp;
+    }
+    let is_compressible = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            let mime = ct.split(';').next().unwrap_or("").trim();
+            mime.eq_ignore_ascii_case("application/json")
+                || mime.eq_ignore_ascii_case("text/javascript")
+                || mime.eq_ignore_ascii_case("application/javascript")
+                || mime.eq_ignore_ascii_case("text/css")
+                || mime.eq_ignore_ascii_case("text/html")
+        });
+    if !is_compressible {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024 * 1024).await else {
+        return Response::from_parts(parts, axum::body::Body::empty());
+    };
+    if bytes.len() < 1024 {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    let compressed = {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write as _;
+        let mut enc = GzEncoder::new(Vec::with_capacity(bytes.len() / 4), Compression::fast());
+        if enc.write_all(&bytes).is_ok() {
+            enc.finish().ok()
+        } else {
+            None
+        }
+    };
+    match compressed {
+        Some(gz) if gz.len() < bytes.len() => {
+            parts
+                .headers
+                .insert(header::CONTENT_ENCODING, header::HeaderValue::from_static("gzip"));
+            parts
+                .headers
+                .append(header::VARY, header::HeaderValue::from_static("accept-encoding"));
+            if let Ok(len_val) = header::HeaderValue::from_str(&gz.len().to_string()) {
+                parts.headers.insert(header::CONTENT_LENGTH, len_val);
+            }
+            Response::from_parts(parts, axum::body::Body::from(gz))
+        }
+        _ => Response::from_parts(parts, axum::body::Body::from(bytes)),
+    }
 }
 
 fn extract_host_name(raw: &str) -> String {
@@ -3130,13 +3200,19 @@ async fn get_pc_interface(
     Path(id): Path<String>,
     Query(q): Query<PcInterfaceQuery>,
 ) -> Response {
-    match store.pc_interface(&id, q.entry.as_deref()) {
-        Ok(interface) => ok_json(json!({
+    let store_bg = store.clone();
+    let id_bg = id.clone();
+    let entry_bg = q.entry.clone();
+    let res = tokio::task::spawn_blocking(move || store_bg.pc_interface(&id_bg, entry_bg.as_deref()))
+        .await;
+    match res {
+        Ok(Ok(interface)) => ok_json(json!({
             "ok": true,
             "sessionId": id,
             "interface": interface,
         })),
-        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -3434,14 +3510,19 @@ async fn compile_pc_file(
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
 ) -> Response {
-    match store.compile_pc_engine(&id, &path) {
-        Ok(compiled) => ok_json(json!({
+    let store_bg = store.clone();
+    let id_bg = id.clone();
+    let path_bg = path.clone();
+    let res = tokio::task::spawn_blocking(move || store_bg.compile_pc_engine(&id_bg, &path_bg)).await;
+    match res {
+        Ok(Ok(compiled)) => ok_json(json!({
             "ok": true,
             "sessionId": id,
             "path": path,
             "compiled": compiled,
         })),
-        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 

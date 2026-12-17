@@ -21,7 +21,6 @@ style stageControlBar {
   padding: { top: 0, right: theme.space4, bottom: 0, left: theme.space4 }
   radius: theme.radiusPill
   background: theme.bgPill
-  backdropFilter: blur(24px)
   border: { width: 1px, style: solid, color: theme.border }
   shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
 }

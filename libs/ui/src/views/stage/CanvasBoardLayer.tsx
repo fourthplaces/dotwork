@@ -1,11 +1,13 @@
-import { useCallback, useRef } from 'react';
+import { memo, useCallback, useRef } from 'react';
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import type { BoardCanvasItem } from '@dotwork/stage-protocol';
 
 export type CanvasBoardLayerProps = {
   canvases: BoardCanvasItem[];
   activeCanvasId: string;
-  zoom: number;
+  /** Prefer `getZoom` so panning/zooming never re-renders board cards. */
+  getZoom?: () => number;
+  zoom?: number;
   onSelectCanvas: (canvasId: string) => void;
   onMoveCanvas: (canvasId: string, x: number, y: number) => void;
   onSurfaceElement: (surfaceId: string, el: HTMLElement | null) => void;
@@ -27,10 +29,11 @@ type DragSession = {
   originY: number;
 };
 
-export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
+export const CanvasBoardLayer = memo(function CanvasBoardLayer(props: CanvasBoardLayerProps) {
   const {
     canvases,
     activeCanvasId,
+    getZoom,
     zoom,
     onSelectCanvas,
     onMoveCanvas,
@@ -85,7 +88,7 @@ export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== ev.pointerId) return;
     ev.stopPropagation();
-    const scale = Math.max(0.15, zoom || 1);
+    const scale = Math.max(0.05, (getZoom ? getZoom() : zoom) || 1);
     const nextX = drag.originX + (ev.clientX - drag.startClientX) / scale;
     const nextY = drag.originY + (ev.clientY - drag.startClientY) / scale;
     onMoveCanvas(drag.canvasId, Math.round(nextX), Math.round(nextY));
@@ -186,4 +189,4 @@ export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
       })}
     </div>
   );
-}
+});

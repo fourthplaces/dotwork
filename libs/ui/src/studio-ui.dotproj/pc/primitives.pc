@@ -210,14 +210,12 @@ public component Panel {
       zIndex: 24
       radius: 12px
       background: theme.panelGlass
-      backdropFilter: "blur(24px) saturate(1.35)"
     }
     style variant drawer {
       position: fixed
       zIndex: 20
       radius: 12px
       background: theme.panelGlass
-      backdropFilter: "blur(20px)"
     }
 
     slot children

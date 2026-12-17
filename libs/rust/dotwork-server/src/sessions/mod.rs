@@ -256,6 +256,9 @@ pub struct Session {
     /// Ephemeral HTML lowering cache active ONLY while live streaming buffers exist.
     /// Dropped cleanly on `abort`, idle TTL expiry, or final `commit` so `html_cache` stays pure.
     pub live_html_cache: Option<BTreeMap<String, paperclip_html::HtmlCssOutput>>,
+    /// Per-entry compiled engine payload cache keyed by `clean_path -> (session_rev, compiled_json)`.
+    /// Auto-invalidated whenever `self.rev` bumps and bypassed while streaming buffers are active.
+    pub compile_cache: BTreeMap<String, (u64, Value)>,
     pub pc_ast_cache: paperclip::ParsedDocCache,
     /// Incremental dependency index mapping compiled cross-target child artifacts to their
     /// transitive `.pc` file closures and parent canvases.
@@ -1956,6 +1959,7 @@ impl SessionStore {
             workspace,
             html_cache: BTreeMap::new(),
             live_html_cache: None,
+            compile_cache: BTreeMap::new(),
             pc_ast_cache: paperclip::ParsedDocCache::new(),
             mount_index: crate::engine_policy::MountDependencyIndex::default(),
             streaming_pc_buffers: BTreeMap::new(),
@@ -2938,6 +2942,11 @@ impl Session {
             .into_iter()
             .filter_map(|(p, _)| p.strip_prefix("engines/").map(str::to_string))
             .collect();
+        let custom_engines: Vec<Value> = if engine_paths.is_empty() {
+            Vec::new()
+        } else {
+            pc_live::custom_engines_summary(&self.workspace.text_map_under("engines/"))
+        };
 
         let active_target_id: Option<String> = self
             .pc_entries
@@ -3017,19 +3026,32 @@ impl Session {
             "canRedo": self.workspace.can_redo(),
             "historyCursor": self.workspace.history_cursor(),
             "history": self.workspace.history_summaries(),
-            "focus": self.focus,
-            "awareness": self.roster.to_participant_presences(now_epoch_ms()),
+            "focus": self.focus.lean_presence(),
+            "awareness": self
+                .roster
+                .to_participant_presences(now_epoch_ms())
+                .into_iter()
+                .map(|p| p.lean_snapshot())
+                .collect::<Vec<_>>(),
             "staging": self.staging,
             "reconciler": {
                 "locks": self.reconciler.active_locks(),
                 "leases": self.reconciler.active_leases(),
-                "recentTx": self.reconciler.entries().iter().rev().take(20).cloned().collect::<Vec<_>>(),
+                "recentTx": self
+                    .reconciler
+                    .entries()
+                    .iter()
+                    .rev()
+                    .take(20)
+                    .map(crate::reconciler::ReconcileEntry::summary)
+                    .collect::<Vec<_>>(),
             },
             "sources": self.sources,
             "pcEntries": self.pc_entries,
             "pcPaths": pc_paths,
             "codePaths": code_paths,
             "enginePaths": engine_paths,
+            "customEngines": custom_engines,
             "docCount": self.workspace.list_all().len(),
             "conversations": conversation_summary,
             "styleSuggestions": style_suggestions,

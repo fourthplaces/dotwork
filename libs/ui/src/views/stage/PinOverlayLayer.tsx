@@ -124,9 +124,9 @@ const DraftPinBubble = memo(function DraftPinBubble(props: {
       className="dw-pin-bubble"
       style={{
         position: 'absolute',
-        left: `${dx}px`,
-        top: `${dy}px`,
-        transform: `translate(${flipX ? 'calc(-100% - 10px)' : '10px'}, ${flipY ? 'calc(-100% - 10px)' : '10px'})`,
+        left: 0,
+        top: 0,
+        transform: `translate3d(${dx}px, ${dy}px, 0) translate(${flipX ? 'calc(-100% - 10px)' : '10px'}, ${flipY ? 'calc(-100% - 10px)' : '10px'})`,
         pointerEvents: 'auto',
         zIndex: 44,
       }}
@@ -317,9 +317,9 @@ function PinOverlayLayerInner(props: PinOverlayLayerProps) {
               orphaned={Boolean(pin.orphaned)}
               style={{
                 position: 'absolute',
-                left: `${px}px`,
-                top: `${py}px`,
-                transform: 'translate(-50%, -50%)',
+                left: 0,
+                top: 0,
+                transform: `translate3d(${px}px, ${py}px, 0) translate(-50%, -50%)`,
                 pointerEvents: 'auto',
                 zIndex: pin.active ? 26 : isWorking ? 22 : 18,
               }}
@@ -340,9 +340,9 @@ function PinOverlayLayerInner(props: PinOverlayLayerProps) {
               <CanvasPinActivityPill
                 style={{
                   position: 'absolute',
-                  left: `${px + 18}px`,
-                  top: `${py}px`,
-                  transform: 'translateY(-50%)',
+                  left: 0,
+                  top: 0,
+                  transform: `translate3d(${px + 18}px, ${py}px, 0) translateY(-50%)`,
                   zIndex: 23,
                 }}
                 root={{
@@ -369,18 +369,19 @@ function PinOverlayLayerInner(props: PinOverlayLayerProps) {
                     ? py - estimatedHeight - 14
                     : maxTop
                   : Math.max(12, preferredTop);
+              const leftPos =
+                px + 14 + 316 > props.stageSize.width - 12
+                  ? Math.max(12, px - 330)
+                  : Math.max(12, px + 14);
               return (
               <CanvasPinComposer
                 responded={hasReplies || isWorking}
                 className="dw-pin-popover"
                 style={{
                   position: 'absolute',
-                  left: `${
-                    px + 14 + 316 > props.stageSize.width - 12
-                      ? Math.max(12, px - 330)
-                      : Math.max(12, px + 14)
-                  }px`,
-                  top: `${topPos}px`,
+                  left: 0,
+                  top: 0,
+                  transform: `translate3d(${leftPos}px, ${topPos}px, 0)`,
                   width: 316,
                   maxHeight: `${popMaxHeight}px`,
                   overflowY: 'auto',

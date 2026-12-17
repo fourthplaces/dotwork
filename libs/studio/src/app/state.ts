@@ -1,7 +1,12 @@
 // Canonical Dotwork Studio state: composed from each domain's owned slice.
 // Each top-level key is written ONLY by its owning domain's reducer.
 
-import { initialWorkspaceState, type WorkspaceState } from '../domains/workspace/state.ts';
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  initialWorkspaceState,
+  type WorkspaceState,
+} from '../domains/workspace/state.ts';
+export { DEFAULT_SIDEBAR_WIDTH };
 import { initialStageState, type StageState } from '../domains/stage/state.ts';
 import { initialCanvasState, type CanvasState } from '../domains/canvas/state.ts';
 import { initialSelectionState, type SelectionState } from '../domains/selection/state.ts';

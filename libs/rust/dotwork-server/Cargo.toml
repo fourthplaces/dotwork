@@ -38,6 +38,7 @@ live-view = { git = "https://github.com/fourthplaces/shared.git", rev = "bafa699
 collab-guard = { git = "https://github.com/fourthplaces/shared.git", rev = "b25ec5cc667e005e69faa37dde660ead914c5fec", features = ["revocation"] }
 surface-stream = { git = "https://github.com/fourthplaces/shared.git", rev = "2b3e9780eda99b78310e6b20385c649924156c58" }
 zip = { version = "2.6", default-features = false, features = ["deflate"] }
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tempfile = "3"
 

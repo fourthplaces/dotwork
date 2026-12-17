@@ -350,8 +350,12 @@ export function createSurfaceUiBridge(options: SurfaceUiBridgeOptions): SurfaceU
   const measureLayout = () => {
     const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
     const hostRect = hostEl.getBoundingClientRect?.();
-    const width = Math.max(0, hostRect?.width ?? hostEl.clientWidth ?? 0);
-    const height = Math.max(0, hostRect?.height ?? hostEl.clientHeight ?? 0);
+    // Always store untransformed logical CSS dimensions in `cachedBox` so `childRects`
+    // (which divide out ancestor zoom scale) and `ui.box` stay in the exact same space.
+    const localW = hostEl.offsetWidth || hostEl.clientWidth || 0;
+    const localH = hostEl.offsetHeight || hostEl.clientHeight || 0;
+    const width = Math.max(0, localW > 0 ? localW : (hostRect?.width ?? 0));
+    const height = Math.max(0, localH > 0 ? localH : (hostRect?.height ?? 0));
     cachedBox = { width, height, bleed, dpr };
 
     const activeEl = hostEl.ownerDocument?.activeElement ?? null;

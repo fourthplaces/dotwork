@@ -155,6 +155,7 @@ export function createHtmlStageHost(
   let lastSelectionRev: number | undefined = undefined;
   const selectedTimelineByComponent = new Map<string, string>();
   let currentRenderMode: RenderMode = options?.renderMode ?? 'canvas';
+  let currentZoom = 1;
   let timelineTimeSeconds = 0;
   let disposed = false;
   let pendingRectsRaf: number | null = null;
@@ -496,11 +497,9 @@ export function createHtmlStageHost(
         forcedVariants = { ...next };
         emitPlaytest();
       },
-      onFrameVisibilityChanged: () => {
-        scheduleEmitRectsAll();
-      },
     });
     surfaces.set(surfaceId, surface);
+    surface.setZoom(currentZoom);
     if (activeMountScopeVirtId) {
       surface.setActiveMountScope(activeMountScopeVirtId);
     }
@@ -800,6 +799,15 @@ export function createHtmlStageHost(
           emitPlaytest();
         }
         emitComputedForIds(selectedNodeIds, command.selectionRev, true);
+        break;
+      }
+      case 'setViewport': {
+        if (typeof command.zoom === 'number' && Number.isFinite(command.zoom) && command.zoom > 0) {
+          currentZoom = command.zoom;
+          for (const s of surfaces.values()) {
+            s.setZoom(currentZoom);
+          }
+        }
         break;
       }
       case 'setControl': {

@@ -110,6 +110,42 @@ pub struct StudioFocus {
     pub live_ui: Vec<paperclip::LiveUiNode>,
 }
 
+impl StudioFocus {
+    /// Lightweight projection for session snapshots and presence rosters: preserves active
+    /// document, selection, cursor, viewport, playback, and perf telemetry while omitting
+    /// megabyte-scale spatial maps (`rects`, `layers`, `controls`, `live_ui`) that agents
+    /// fetch on demand via `GET /brief` or `dotwork_context`.
+    pub fn lean_presence(&self) -> Self {
+        Self {
+            active_canvas_id: self.active_canvas_id.clone(),
+            active_canvas_title: self.active_canvas_title.clone(),
+            active_pc_path: self.active_pc_path.clone(),
+            selected_layer_id: self.selected_layer_id.clone(),
+            selected_layer_name: self.selected_layer_name.clone(),
+            selected_layer_meta: None,
+            selected_entity_id: self.selected_entity_id.clone(),
+            selected_entity_ids: self.selected_entity_ids.clone(),
+            selected_nodes: Vec::new(),
+            focused_entity_id: self.focused_entity_id.clone(),
+            active_tab: self.active_tab.clone(),
+            active_state_label: self.active_state_label.clone(),
+            playback: self.playback.clone(),
+            pin: self.pin.clone(),
+            cursor: self.cursor,
+            gesture_path: Vec::new(),
+            locked_params: self.locked_params.clone(),
+            layers: Vec::new(),
+            controls: Vec::new(),
+            viewport: self.viewport.clone(),
+            rects: BTreeMap::new(),
+            perf: self.perf.clone(),
+            runtime_errors: self.runtime_errors.clone(),
+            recent_edits: Vec::new(),
+            live_ui: Vec::new(),
+        }
+    }
+}
+
 /// Role of a live participant in a Dotwork session's ephemeral Awareness plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +203,22 @@ pub struct ParticipantPresence {
     /// Optional idle TTL in milliseconds (used for stateless HTTP/MCP callers; WS clients clear on close).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
+}
+
+impl ParticipantPresence {
+    /// Lightweight presence copy for session snapshots (strips bulky spatial maps from `focus`).
+    pub fn lean_snapshot(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            connection_id: self.connection_id.clone(),
+            kind: self.kind,
+            name: self.name.clone(),
+            focus: self.focus.as_ref().map(StudioFocus::lean_presence),
+            activity: self.activity.clone(),
+            updated_at_ms: self.updated_at_ms,
+            ttl_ms: self.ttl_ms,
+        }
+    }
 }
 
 pub fn now_epoch_ms() -> u64 {

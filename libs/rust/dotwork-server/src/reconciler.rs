@@ -388,6 +388,46 @@ pub struct ReconcileEntry {
     pub reverts_tx_id: Option<String>,
 }
 
+/// Compact metadata summary of a [`ReconcileEntry`] for session snapshots.
+/// Omits full `forward_ops` / `inverse_ops` (which can hold megabytes of `PcReplace` file bodies).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileEntrySummary {
+    pub id: String,
+    pub rev: u64,
+    pub at_ms: u64,
+    pub actor: Actor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_group_id: Option<String>,
+    pub label: String,
+    pub op_count: usize,
+    pub touched_paths: Vec<FieldPath>,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverts_tx_id: Option<String>,
+}
+
+impl ReconcileEntry {
+    pub fn summary(&self) -> ReconcileEntrySummary {
+        ReconcileEntrySummary {
+            id: self.id.clone(),
+            rev: self.rev,
+            at_ms: self.at_ms,
+            actor: self.actor.clone(),
+            session_id: self.session_id.clone(),
+            tx_group_id: self.tx_group_id.clone(),
+            label: self.label.clone(),
+            op_count: self.forward_ops.len(),
+            touched_paths: self.touched_paths.clone(),
+            undone: self.undone,
+            reverts_tx_id: self.reverts_tx_id.clone(),
+        }
+    }
+}
+
 /// Unified multiplayer & AI reconciler held by each live session.
 #[derive(Debug, Clone, Default)]
 pub struct SessionReconciler {

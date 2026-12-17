@@ -182,26 +182,35 @@ function createBrowserEmbedHostPort(
 
     async loadPlugins({ server, sessionId, endpoint, snapshot, surface }, signal) {
       const customPlugins: RenderEnginePlugin[] = [];
+      const inlineCustom = (
+        snapshot as StudioSessionSnapshot & {
+          customEngines?: Array<{ targetId?: string; entryPath?: string | null }>;
+        }
+      ).customEngines;
       try {
-        const engRes = await fetch(`${endpoint}/engines`, { signal });
-        if (engRes.ok) {
-          const engBody = (await engRes.json()) as {
-            ok?: boolean;
-            engines?: { customEngines?: Array<{ targetId?: string; entryPath?: string | null }> };
-          };
-          const customList = engBody?.engines?.customEngines ?? [];
-          for (const item of customList) {
-            if (signal.aborted) return [];
-            if (!isSafeRelativeEnginePath(item.entryPath)) continue;
-            const entryPath = item.entryPath!;
-            try {
-              const esmUrl = `${endpoint}/engines-esm/${encodeURI(entryPath)}`;
-              const plugin = await loadCustomEnginePlugin(esmUrl);
-              customPlugins.push(plugin);
-            } catch (err) {
-              if (typeof console !== 'undefined' && console.warn) {
-                console.warn('[EmbedStudioView] custom engine load failed:', item.entryPath, err);
-              }
+        let customList: Array<{ targetId?: string; entryPath?: string | null }> | null =
+          Array.isArray(inlineCustom) ? inlineCustom : null;
+        if (customList === null) {
+          const engRes = await fetch(`${endpoint}/engines`, { signal });
+          if (engRes.ok) {
+            const engBody = (await engRes.json()) as {
+              ok?: boolean;
+              engines?: { customEngines?: Array<{ targetId?: string; entryPath?: string | null }> };
+            };
+            customList = engBody?.engines?.customEngines ?? [];
+          }
+        }
+        for (const item of customList ?? []) {
+          if (signal.aborted) return [];
+          if (!isSafeRelativeEnginePath(item.entryPath)) continue;
+          const entryPath = item.entryPath!;
+          try {
+            const esmUrl = `${endpoint}/engines-esm/${encodeURI(entryPath)}`;
+            const plugin = await loadCustomEnginePlugin(esmUrl);
+            customPlugins.push(plugin);
+          } catch (err) {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[EmbedStudioView] custom engine load failed:', item.entryPath, err);
             }
           }
         }
@@ -527,6 +536,7 @@ export function EmbedStudioView(): React.ReactElement {
           ref={studioRef}
           key={resolved.sessionId}
           project={studioConfig.project}
+          initialSessionSnapshot={resolved.snapshot}
           sessionId={resolved.sessionId}
           endpoint={resolved.endpoint}
           windowId={windowIdentity.windowId}

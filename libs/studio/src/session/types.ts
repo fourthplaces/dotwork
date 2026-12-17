@@ -390,6 +390,14 @@ export interface StudioSessionSnapshot {
   title: string;
   engine?: string | null;
   renderModuleId?: string | null;
+  activePcPath?: string | null;
+  customEngines?: Array<{
+    folder?: string;
+    targetId?: string;
+    label?: string;
+    schemaPath?: string | null;
+    entryPath?: string | null;
+  }>;
   rev: number;
   activeDesignId: string;
   canUndo: boolean;

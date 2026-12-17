@@ -1054,7 +1054,7 @@ export const stagePure = defineStagePure<{ readonly stageKernel: StageKernel }>(
   snapshotBoot: {
     idle: {
       booted(_st, ev, next) {
-        return ev.hasSessionClient ? next.loading() : next.done();
+        return ev.hasSessionClient && !ev.hasInitialSnapshot ? next.loading() : next.done();
       },
     },
     properties: {

@@ -352,10 +352,19 @@ export type PlaytestStateSnapshot = {
 
 export type BundleDestination = 'download' | 'embed';
 
+/** Safe unobstructed viewport insets (px) around floating Studio HUD chrome. */
+export type StageViewportInsets = {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+};
+
 /** Strictly production-pure playback, cue, driver, and output-capture commands. */
 export type RendererCommand =
   | { kind: 'mount'; width: number; height: number; dpr: number }
   | { kind: 'resize'; width: number; height: number; dpr: number }
+  | { kind: 'setViewport'; insets?: StageViewportInsets; zoom?: number }
   | { kind: 'mountSurface'; surfaceId: SurfaceId; viewport: SurfaceViewport }
   | { kind: 'resizeSurface'; surfaceId: SurfaceId; viewport: SurfaceViewport }
   | { kind: 'unmountSurface'; surfaceId: SurfaceId }

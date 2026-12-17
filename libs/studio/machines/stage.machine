@@ -126,7 +126,12 @@ context stage (layer: domain, allow: [catalog], kernels: [stageKernel], reaches:
     pendingHoldTransforms: Map<string, PendingHoldTransform>,
   }
 
-  in booted(hasSessionClient: bool, initialEntry: string?, initialRev: u64)
+  in booted(
+    hasSessionClient: bool,
+    hasInitialSnapshot: bool,
+    initialEntry: string?,
+    initialRev: u64,
+  )
   in renderBoardSeeded(projectId: string, snapshot: PersistedBoardSnapshot)
   in storeHydrated(
     overridesByProject: Map<string, ProjectOverrides>,

@@ -459,6 +459,11 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
       let dpr = 1;
       let playing = true;
       let mode: 'design' | 'preview' = 'design';
+      let viewportZoom = 1;
+      const syncCanvasPixelRendering = () => {
+        if (!canvas) return;
+        canvas.style.imageRendering = mode === 'design' && viewportZoom >= 1.5 ? 'pixelated' : '';
+      };
       let revision = 0;
       let rafId: number | null = null;
       let disposed = false;
@@ -633,6 +638,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
           ctx2d = nextCanvas.getContext('2d');
         }
         emit({ kind: 'ready', scenes: [], sceneIndex: 0 } as unknown as import('@dotwork/stage-protocol').RendererFact);
+        syncCanvasPixelRendering();
         renderFrame(descriptor.fixedStepSecs);
         commitGpuBounds(false);
         scheduleTick();
@@ -691,8 +697,20 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
             }
             case 'setMode': {
               mode = cmd.mode;
+              syncCanvasPixelRendering();
               renderFrame(0);
               commitGpuBounds(false);
+              return;
+            }
+            case 'setViewport': {
+              if (
+                typeof cmd.zoom === 'number' &&
+                Number.isFinite(cmd.zoom) &&
+                cmd.zoom > 0
+              ) {
+                viewportZoom = cmd.zoom;
+                syncCanvasPixelRendering();
+              }
               return;
             }
             case 'setPlaying': {
