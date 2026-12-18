@@ -297,7 +297,7 @@ function mapPropType(pr) {
       extraTag: null,
     };
   }
-  if (rawType === 'string' || rawType === 'string | null') {
+  if (rawType === 'string' || rawType === 'string | null' || rawType === 'Key' || rawType === 'Key | null') {
     return {
       pcType: 'string',
       pcDefault: hasDefault && typeof pr.default === 'string' ? formatStringLiteral(pr.default) : null,
