@@ -1,0 +1,3 @@
+rail triggersPlayback (version: v1, host: "dotwork/v1", mode: closed) {
+  mount TriggersPlaybackView to triggersPlayback.flow {}
+}

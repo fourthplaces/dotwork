@@ -1,0 +1,27 @@
+mount MultiSelectionView to multiSelection.flow {
+  countText      <- ui.countText
+  askAiLabel     <- ui.askAiLabel
+  duplicateLabel <- ui.duplicateLabel
+  deleteLabel    <- ui.deleteLabel
+  hintText       <- ui.hintText
+
+  showAskAi      <- ui.showAskAi
+  showBatchRow   <- ui.showBatchRow
+  showDuplicate  <- ui.showDuplicate
+  showDelete     <- ui.showDelete
+
+  on clearClicked     -> clearClicked
+  on askAiClicked     -> askAiClicked
+  on duplicateClicked -> duplicateClicked
+  on deleteClicked    -> deleteClicked
+
+  each chipsSlot <- ui.chips (key: id) as MsChip {
+    label      <- row.label
+    badge      <- row.badge
+    hasBadge   <- row.hasBadge
+    soloTitle  <- row.soloTitle
+    removeAria <- row.removeAria
+    on soloClicked   -> soloClicked(id: row.id)
+    on removeClicked -> removeClicked(id: row.id)
+  }
+}

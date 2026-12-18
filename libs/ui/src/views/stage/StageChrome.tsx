@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import type {
   CanvasToolSpec,
   ControlBarLensSpec,
@@ -29,7 +29,36 @@ import {
   StageToolBtn,
   StageToolSep,
 } from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
-import { ColorPickerControl } from '../panels/ColorPickerControl.tsx';
+import { MetalMount } from '../../primitives/MetalMount.tsx';
+import {
+  mountColorPickerStandalone,
+  type ColorPickerStandaloneCtx,
+  type ColorPickerWidgetOptions,
+} from '../../widgets/colorPicker.ts';
+
+function DoodleColorPickerMetal(props: { options: ColorPickerWidgetOptions }) {
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const listenersRef = useRef(new Set<() => void>());
+  const ctxRef = useRef<ColorPickerStandaloneCtx | null>(null);
+  if (!ctxRef.current) {
+    ctxRef.current = {
+      getOptions: () => propsRef.current.options,
+      subscribe: (fn) => {
+        listenersRef.current.add(fn);
+        return () => listenersRef.current.delete(fn);
+      },
+    };
+  }
+  const sync = useCallback(() => {
+    for (const fn of listenersRef.current) fn();
+  }, []);
+  const mountFn = useCallback(
+    (rootEl: Element, ctx: ColorPickerStandaloneCtx) => mountColorPickerStandalone(rootEl, ctx),
+    [],
+  );
+  return <MetalMount ctx={ctxRef.current} mount={mountFn} onSync={sync} />;
+}
 
 export type HistoryStepItem = {
   id: string;
@@ -833,39 +862,29 @@ function StageChromeInner(props: StageChromeProps) {
                               />
                             );
                           })}
-                          <ColorPickerControl
-                            targetId={null}
-                            placement="top"
-                            control={{
-                              kind: 'color',
-                              id: 'doodle-ink',
-                              label: 'Doodle ink',
-                              value: props.doodleColor || '#6ee7b7',
-                              allowGradient: false,
-                              tokenSwatches:
-                                props.doodleTokenSwatches && props.doodleTokenSwatches.length > 0
-                                  ? props.doodleTokenSwatches
-                                  : undefined,
-                              swatches: ['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6', '#f8fafc'],
+                          <DoodleColorPickerMetal
+                            options={{
+                              targetId: null,
+                              placement: 'above',
+                              triggerClassName: 'dw-ink-dot dw-ink-dot--rainbow',
+                              triggerTitle: 'Custom doodle color',
+                              triggerTestId: 'doodle-custom-color-trigger',
+                              control: {
+                                kind: 'color',
+                                id: 'doodle-ink',
+                                label: 'Doodle ink',
+                                value: props.doodleColor || '#6ee7b7',
+                                allowGradient: false,
+                                tokenSwatches:
+                                  props.doodleTokenSwatches && props.doodleTokenSwatches.length > 0
+                                    ? props.doodleTokenSwatches
+                                    : undefined,
+                                swatches: ['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6', '#f8fafc'],
+                              },
+                              onChange: (_targetId, _controlId, nextColor) => {
+                                props.onDoodleColorChange?.(nextColor);
+                              },
                             }}
-                            onChange={(_targetId, _controlId, nextColor) => {
-                              props.onDoodleColorChange?.(nextColor);
-                            }}
-                            renderTrigger={({ open, toggle }) => (
-                              <button
-                                type="button"
-                                className={`dw-ink-dot dw-ink-dot--rainbow${open ? ' dw-ink-dot--selected' : ''}`}
-                                title="Custom doodle color"
-                                aria-label="Custom doodle color"
-                                aria-expanded={open}
-                                aria-haspopup="dialog"
-                                data-testid="doodle-custom-color-trigger"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggle(e.currentTarget);
-                                }}
-                              />
-                            )}
                           />
                         </div>
                       ) : null}

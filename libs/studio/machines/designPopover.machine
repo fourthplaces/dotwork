@@ -1,0 +1,157 @@
+context designPopover (layer: ui) {
+  struct DpRollModeRowView {
+    id: string,
+    label: string,
+    titleText: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct DpCandRowView {
+    id: string,
+    badge: string,
+    takeLabel: string,
+    titleText: string,
+    previewTestId: string,
+    pickTestId: string,
+    applyTestId: string,
+    saveTestId: string,
+    active: bool,
+    picking: bool,
+    hasPatches: bool,
+    canSave: bool,
+  }
+
+  struct DpPickParamRowView {
+    id: string,
+    label: string,
+    valueText: string,
+    testId: string,
+    checkMark: string,
+    checked: bool,
+  }
+
+  struct DesignPopoverUiView {
+    kindAttr: string,
+    ariaLabel: string,
+    title: string,
+    pickTitle: string,
+    pickApplyLabel: string,
+    morphPctText: string,
+    morphValueStr: string,
+    isTransition: bool,
+    isExplore: bool,
+    supportsRoll: bool,
+    hasCandidates: bool,
+    showEmptyHint: bool,
+    showPickBox: bool,
+    pickApplyDisabled: bool,
+    hasMorphPair: bool,
+    hasPreviewing: bool,
+    supportsSave: bool,
+    transitionSections: InspectorSection[],
+    rollModes: DpRollModeRowView[],
+    candidates: DpCandRowView[],
+    pickParams: DpPickParamRowView[],
+  }
+
+  in synced(
+    kind: "explore" | "transition",
+    playtest: PlaytestStateSnapshot?,
+    rollMode: RollMode,
+    morphAlpha: f64,
+    transitionSections: InspectorSection[],
+    transitionTitle: string?
+  )
+
+  in closeClicked
+  in rollModeClicked(id: string)
+  in rollClicked
+  in sweepClicked
+  in candPreviewClicked(id: string)
+  in candPickClicked(id: string)
+  in candApplyClicked(id: string)
+  in candSaveClicked(id: string)
+  in pickAllClicked
+  in pickNoneClicked
+  in pickParamToggled(id: string)
+  in pickApplyClicked
+  in morphInput(value: string)
+  in exitPreviewClicked
+  in saveCurrentClicked
+
+  pub fact dpCloseRequested
+  pub fact dpRollModeRequested(emitRollMode: RollMode)
+  pub fact dpRollRequested
+  pub fact dpSweepRequested(emitSweepCount: u64, emitSweepExplore: bool)
+  pub fact dpPreviewCandidateRequested(emitCandidateId: string?)
+  pub fact dpApplyCandidateRequested(emitApplyId: string, emitSubset: string[]?)
+  pub fact dpPromoteCandidateRequested(emitPromoteId: string)
+  pub fact dpMorphCandidatesRequested(emitFromId: string, emitToId: string, emitMorphT: f64)
+  pub fact dpSaveCurrentVariantRequested
+
+  machine flow {
+    data {
+      kind: "explore" | "transition" = "explore"
+      playtest: PlaytestStateSnapshot? = null
+      rollMode: RollMode? = null
+      morphAlpha: f64 = 0.0
+      transitionSections: InspectorSection[] = []
+      transitionTitle: string? = null
+      pickingId: string? = null
+      selectedParamIds: string[] = []
+      emitRollMode: RollMode? = null
+      emitSweepCount: u64 = 4
+      emitSweepExplore: bool = true
+      emitCandidateId: string? = null
+      emitApplyId: string = ""
+      emitSubset: string[]? = null
+      emitPromoteId: string = ""
+      emitFromId: string = ""
+      emitToId: string = ""
+      emitMorphT: f64 = 0.0
+    }
+
+    states initial active {
+      active {
+        on synced
+        on closeClicked -> stay emit pub dpCloseRequested
+        on rollModeClicked -> stay emit pub dpRollModeRequested(emitRollMode)
+        on rollClicked -> stay emit pub dpRollRequested
+        on sweepClicked -> stay emit pub dpSweepRequested(emitSweepCount, emitSweepExplore)
+        on candPreviewClicked -> stay emit pub dpPreviewCandidateRequested(emitCandidateId)
+        on candPickClicked -> picking emit pub dpPreviewCandidateRequested(emitCandidateId) | stay
+        on candApplyClicked -> stay emit pub dpApplyCandidateRequested(emitApplyId, emitSubset)
+        on candSaveClicked -> stay emit pub dpPromoteCandidateRequested(emitPromoteId)
+        on pickAllClicked
+        on pickNoneClicked
+        on pickParamToggled
+        on pickApplyClicked -> stay
+        on morphInput -> stay emit pub dpMorphCandidatesRequested(emitFromId, emitToId, emitMorphT)
+        on exitPreviewClicked -> stay emit pub dpPreviewCandidateRequested(emitCandidateId)
+        on saveCurrentClicked -> stay emit pub dpSaveCurrentVariantRequested
+      }
+
+      picking {
+        on synced -> picking | active
+        on closeClicked -> active emit pub dpCloseRequested
+        on rollModeClicked -> picking emit pub dpRollModeRequested(emitRollMode)
+        on rollClicked -> picking emit pub dpRollRequested
+        on sweepClicked -> active emit pub dpSweepRequested(emitSweepCount, emitSweepExplore)
+        on candPreviewClicked -> picking emit pub dpPreviewCandidateRequested(emitCandidateId)
+        on candPickClicked -> active | picking emit pub dpPreviewCandidateRequested(emitCandidateId)
+        on candApplyClicked -> active emit pub dpApplyCandidateRequested(emitApplyId, emitSubset)
+        on candSaveClicked -> active emit pub dpPromoteCandidateRequested(emitPromoteId)
+        on pickAllClicked
+        on pickNoneClicked
+        on pickParamToggled
+        on pickApplyClicked -> active emit pub dpApplyCandidateRequested(emitApplyId, emitSubset) | stay
+        on morphInput -> picking emit pub dpMorphCandidatesRequested(emitFromId, emitToId, emitMorphT)
+        on exitPreviewClicked -> active emit pub dpPreviewCandidateRequested(emitCandidateId)
+        on saveCurrentClicked -> picking emit pub dpSaveCurrentVariantRequested
+      }
+    }
+  }
+
+  view ui: DesignPopoverUiView reads flow
+}

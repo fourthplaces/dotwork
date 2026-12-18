@@ -34,6 +34,23 @@ export { mountHistoryReelBarView } from './mounts/historyReelBar/index.ts';
 export { mountImpactGalleryView } from './mounts/impactGallery/index.ts';
 export { mountThreadViewRoot } from './mounts/threadView/index.ts';
 export { mountLeftSidebarView } from './mounts/leftSidebar/index.ts';
+export { mountMultiSelectionView } from './mounts/multiSelection/index.ts';
+export { mountTransitionSectionView } from './mounts/transitionSection/index.ts';
+export { mountTriggersPlaybackView } from './mounts/triggersPlayback/index.ts';
+export { mountDesignPopoverView } from './mounts/designPopover/index.ts';
+export { mountStatesSectionView } from './mounts/statesSection/index.ts';
+export {
+  createColorPickerWidget,
+  mountColorPickerStandalone,
+  type ColorPickerStandaloneCtx,
+  type ColorPickerWidgetOptions,
+} from './widgets/colorPicker.ts';
+export {
+  createInspectorEngineExtern,
+  mountInspectorEngineStandalone,
+  type InspectorEngineData,
+  type InspectorEngineStandaloneCtx,
+} from './widgets/inspectorEngine.ts';
 export {
   createDoodleCanvasExtern,
   type DoodleCanvasController,
@@ -159,18 +176,21 @@ export {
   type ChatAgentStepItem,
   type QueuedMessageItem,
 } from './views/panels/RightDesignerPanel.tsx';
-export { InspectorView, type InspectorViewProps } from './views/panels/InspectorView.tsx';
 export {
-  MultiSelectionPanel,
+  type EntityStateOption,
+  type EntityStatesScope,
+  type EntityStatesScopeData,
+  type InspectorViewCallbacks,
+  type InspectorViewProps,
   type MultiSelectionItem,
-  type MultiSelectionPanelProps,
-} from './views/panels/MultiSelectionPanel.tsx';
-export {
-  ColorPickerControl,
-  type ColorPickerControlProps,
+  type PlaybackCueItem,
+  type PlaybackDriverItem,
+  type PreviewEnvData,
+  type PreviewEnvOption,
+  type PreviewEnvProps,
   type SaveColorTokenRequest,
   type SaveColorTokenResult,
-} from './views/panels/ColorPickerControl.tsx';
+} from './models.ts';
 export {
   PcPropertiesPanel,
   type PcPropertiesPanelMode,
@@ -191,26 +211,6 @@ export {
   type PcStyleMixinInspectorProps,
 } from './views/panels/PcStyleMixinInspector.tsx';
 export {
-  StatesSection,
-  StatesSection as VariantsSection,
-  type StatesSectionProps,
-  type StatesSectionProps as VariantsSectionProps,
-  type EntityStatesScope,
-  type EntityStateOption,
-  type PreviewEnvOption,
-  type PreviewEnvProps,
-} from './views/panels/StatesSection.tsx';
-export {
-  TransitionSection,
-  type TransitionSectionProps,
-} from './views/panels/TransitionSection.tsx';
-export {
-  TriggersPlaybackSection,
-  type PlaybackCueItem,
-  type PlaybackDriverItem,
-  type TriggersPlaybackSectionProps,
-} from './views/panels/TriggersPlaybackSection.tsx';
-export {
   type HomeProjectCard,
   type HomeWorkspaceCard,
   type HomeWorkspaceKind,
@@ -218,7 +218,6 @@ export {
   type RefinementItem,
   type ShortcutDisplayItem,
 } from './models.ts';
-export { DesignPopover, type DesignPopoverProps } from './views/panels/DesignPopover.tsx';
 export {
   PinOverlayLayer,
   type PinOverlayLayerProps,

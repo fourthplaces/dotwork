@@ -1,16 +1,11 @@
 import { useCallback, useMemo } from 'react';
 import {
   CanvasMinimap,
-  DesignPopover,
   IconButton,
   IconPanelRight,
-  MultiSelectionPanel,
   PcPropertiesPanel,
   PcStyleMixinInspector,
   RightDesignerPanel,
-  StatesSection,
-  TransitionSection,
-  TriggersPlaybackSection,
   type CanvasMinimapFrame,
   type EntityStatesScope,
   type LiveChatOptionsProps,
@@ -26,6 +21,13 @@ import {
   type ThreadViewActivePeer,
   type ThreadViewEntry,
 } from '@dotwork/ui';
+import {
+  DesignPopoverHost,
+  MultiSelectionHost,
+  StatesSectionHost,
+  TransitionSectionHost,
+  TriggersPlaybackHost,
+} from './RightSectionsHosts.tsx';
 import type {
   InspectorControlValue,
   Point,
@@ -1356,7 +1358,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
     : null;
 
   const statesSection = (
-    <StatesSection
+    <StatesSectionHost
       isEntityScope={isEntityScope && !selectedComponentInterface}
       scopeLabel={selectedComponentInterface?.name ?? null}
       previewEnv={previewEnv}
@@ -1524,7 +1526,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
 
   const transitionSection =
     transitionSections.length > 0 ? (
-      <TransitionSection
+      <TransitionSectionHost
         title={transitionTitle}
         summary={transitionSummary}
         sections={transitionSections}
@@ -1534,7 +1536,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
 
   const dialsFooter =
     playtest && hasPlaybackSection ? (
-      <TriggersPlaybackSection
+      <TriggersPlaybackHost
         stateSections={stateSections}
         drivers={playbackDrivers}
         cues={playbackCues}
@@ -1549,7 +1551,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
   const activePopoverNode =
     designPopover &&
     (designPopover === 'explore' || transitionSections.length > 0) ? (
-      <DesignPopover
+      <DesignPopoverHost
         kind={designPopover}
         playtest={playtest}
         rollMode={rollMode}
@@ -2203,7 +2205,7 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       : [];
   const batchDeleteCount = batchSummary.targets.length || nonPcDeletableIds.length;
   const multiSelectionCard = isMultiSelect ? (
-    <MultiSelectionPanel
+    <MultiSelectionHost
       items={multiSelectedItems}
       hideChat={props.hideChat}
       duplicateCount={props.onPcLayerMutate ? batchSummary.targets.length : 0}

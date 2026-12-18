@@ -1,5 +1,9 @@
 // Pure, zero-CSS, zero-React UI domain models (safe for Node.js tests, Tinkertank kernels, and SSR).
-import type { LayerNode } from '@dotwork/stage-protocol';
+import type {
+  InspectorControlValue,
+  InspectorSection,
+  LayerNode,
+} from '@dotwork/stage-protocol';
 import type { SearchBucketId } from './views/modals/quickFindIndex.ts';
 
 export {
@@ -535,3 +539,99 @@ export type LeftSidebarSectionData = {
   canSpawn: boolean;
   items: readonly LeftSidebarSectionItem[];
 };
+
+export type SaveColorTokenRequest = {
+  name: string;
+  value: string;
+  targetId: string | null;
+  controlId: string;
+};
+
+export type SaveColorTokenResult = {
+  name: string;
+  ref: string;
+  file?: string;
+};
+
+export interface MultiSelectionItem {
+  id: string;
+  label: string;
+  badge?: string | null;
+}
+
+export type PlaybackDriverItem = {
+  id: string;
+  label: string;
+  value: number;
+};
+
+export type PlaybackCueItem = {
+  id: string;
+  label: string;
+};
+
+export type EntityStateOption = {
+  value: string;
+  label: string;
+};
+
+export type EntityStatesScope = {
+  title?: string;
+  scopeLabel: string;
+  activeValue: string;
+  options: EntityStateOption[];
+  onSelect: (value: string) => void;
+};
+
+export type EntityStatesScopeData = {
+  title?: string;
+  scopeLabel: string;
+  activeValue: string;
+  options: readonly EntityStateOption[];
+};
+
+export type PreviewEnvOption = {
+  id: string;
+  label: string;
+};
+
+export type PreviewEnvProps = {
+  activeDocVariants: string[];
+  hasDarkVariant?: boolean;
+  pageVariants?: PreviewEnvOption[];
+  accentVariants?: PreviewEnvOption[];
+  previewViewportWidth?: number | null;
+  onToggleDocVariant: (name: string, exclusivePeers?: string[]) => void;
+  onSelectViewportWidth?: (widthPx: number | null) => void;
+};
+
+export type PreviewEnvData = {
+  activeDocVariants: readonly string[];
+  hasDarkVariant?: boolean;
+  pageVariants?: readonly PreviewEnvOption[];
+  accentVariants?: readonly PreviewEnvOption[];
+  previewViewportWidth?: number | null;
+  canSelectViewportWidth?: boolean;
+};
+
+export type InspectorViewCallbacks = {
+  onChange: (
+    targetId: string | null,
+    controlId: string,
+    value: InspectorControlValue,
+    coalesceKey?: string,
+  ) => void;
+  onReset?: (targetId: string | null, controlId: string) => void;
+  onToggleLock?: (targetId: string | null, controlId: string, locked: boolean) => void;
+  onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
+  onSaveColorToken?: (
+    req: SaveColorTokenRequest,
+  ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
+  colorTokenTargetLabel?: string | null;
+  onActivateVariant?: (variantNames: string[]) => void;
+  onJumpToSource?: (file: string, component?: string | null) => void;
+};
+
+export type InspectorViewProps = {
+  sections: InspectorSection[];
+} & InspectorViewCallbacks;

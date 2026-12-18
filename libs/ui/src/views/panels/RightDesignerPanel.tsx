@@ -17,8 +17,15 @@ import {
   IconExpand,
   IconPlus,
 } from '../../primitives/Icons.tsx';
-import { InspectorView } from './InspectorView.tsx';
-import type { SaveColorTokenRequest, SaveColorTokenResult } from './ColorPickerControl.tsx';
+import {
+  mountInspectorEngineStandalone,
+  type InspectorEngineStandaloneCtx,
+} from '../../widgets/inspectorEngine.ts';
+import type {
+  InspectorViewCallbacks,
+  SaveColorTokenRequest,
+  SaveColorTokenResult,
+} from '../../models.ts';
 import { InspectorEmptyState } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 import {
   KitIconButton,
@@ -54,6 +61,35 @@ import type {
   ThreadViewBlobRef,
   ThreadViewBlock,
 } from '../../models.ts';
+
+function InspectorEngineMetal(props: {
+  sections: readonly InspectorSection[];
+  callbacks: InspectorViewCallbacks;
+}) {
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const listenersRef = useRef(new Set<() => void>());
+  const ctxRef = useRef<InspectorEngineStandaloneCtx | null>(null);
+  if (!ctxRef.current) {
+    ctxRef.current = {
+      getSections: () => propsRef.current.sections,
+      getCallbacks: () => propsRef.current.callbacks,
+      subscribe: (fn) => {
+        listenersRef.current.add(fn);
+        return () => listenersRef.current.delete(fn);
+      },
+    };
+  }
+  const sync = useCallback(() => {
+    for (const fn of listenersRef.current) fn();
+  }, []);
+  const mountFn = useCallback(
+    (rootEl: Element, ctx: InspectorEngineStandaloneCtx) =>
+      mountInspectorEngineStandalone(rootEl, ctx),
+    [],
+  );
+  return <MetalMount ctx={ctxRef.current} mount={mountFn} onSync={sync} />;
+}
 
 export type ChatAttachmentItem = {
   id: string;
@@ -992,16 +1028,18 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
             ) : null}
             <div className="dw-design-scroll">
               {props.inspectorSections.length > 0 ? (
-                <InspectorView
+                <InspectorEngineMetal
                   sections={props.inspectorSections}
-                  onChange={props.onInspectorChange}
-                  onReset={props.onInspectorReset}
-                  onToggleLock={props.onInspectorLockToggle}
-                  onActivateVariant={props.onActivateVariant}
-                  onJumpToSource={props.onJumpToSource}
-                  onControlDragStateChange={props.onControlDragStateChange}
-                  onSaveColorToken={props.onSaveColorToken}
-                  colorTokenTargetLabel={props.colorTokenTargetLabel}
+                  callbacks={{
+                    onChange: props.onInspectorChange,
+                    onReset: props.onInspectorReset,
+                    onToggleLock: props.onInspectorLockToggle,
+                    onActivateVariant: props.onActivateVariant,
+                    onJumpToSource: props.onJumpToSource,
+                    onControlDragStateChange: props.onControlDragStateChange,
+                    onSaveColorToken: props.onSaveColorToken,
+                    colorTokenTargetLabel: props.colorTokenTargetLabel,
+                  }}
                 />
               ) : !props.dialsFooter ? (
                 <InspectorEmptyState root={{ 'data-testid': 'design-tab-empty' }}>
@@ -1037,16 +1075,18 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
             <div className="dw-design-scroll">
               {props.transitionSection}
               {propertiesSections.length > 0 ? (
-                <InspectorView
+                <InspectorEngineMetal
                   sections={propertiesSections}
-                  onChange={props.onInspectorChange}
-                  onReset={props.onInspectorReset}
-                  onToggleLock={props.onInspectorLockToggle}
-                  onActivateVariant={props.onActivateVariant}
-                  onJumpToSource={props.onJumpToSource}
-                  onControlDragStateChange={props.onControlDragStateChange}
-                  onSaveColorToken={props.onSaveColorToken}
-                  colorTokenTargetLabel={props.colorTokenTargetLabel}
+                  callbacks={{
+                    onChange: props.onInspectorChange,
+                    onReset: props.onInspectorReset,
+                    onToggleLock: props.onInspectorLockToggle,
+                    onActivateVariant: props.onActivateVariant,
+                    onJumpToSource: props.onJumpToSource,
+                    onControlDragStateChange: props.onControlDragStateChange,
+                    onSaveColorToken: props.onSaveColorToken,
+                    colorTokenTargetLabel: props.colorTokenTargetLabel,
+                  }}
                 />
               ) : null}
               {props.propertiesFooter}

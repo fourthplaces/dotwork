@@ -1,0 +1,278 @@
+context statesSection (layer: ui) {
+  struct SsEntityOptionRow {
+    id: string,
+    label: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct SsActivePillRow {
+    id: string,
+    label: string,
+  }
+
+  struct SsGroupOptRow {
+    id: string,
+    groupName: string,
+    label: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct SsGroupRowView {
+    id: string,
+    groupName: string,
+    testId: string,
+    options: SsGroupOptRow[],
+  }
+
+  struct SsVariantRowView {
+    id: string,
+    label: string,
+    titleText: string,
+    rowTestId: string,
+    flagTestId: string,
+    renameTestId: string,
+    triggerTestId: string,
+    triggerDetailTestId: string,
+    stackTestId: string,
+    spawnTestId: string,
+    removeTestId: string,
+    renameDraft: string,
+    triggerTitle: string,
+    triggerSummary: string,
+    stackTitle: string,
+    stackGlyph: string,
+    checkMark: string,
+    active: bool,
+    modified: bool,
+    isRenaming: bool,
+    hasTriggers: bool,
+    showingTrigger: bool,
+    showStackBtn: bool,
+    showSoloCheck: bool,
+    canSpawn: bool,
+    canRemove: bool,
+  }
+
+  struct SsComboRowView {
+    id: string,
+    label: string,
+    countText: string,
+    pillTestId: string,
+    removeTestId: string,
+    active: bool,
+    canRemove: bool,
+  }
+
+  struct SsEnvOptRow {
+    id: string,
+    value: string,
+    label: string,
+  }
+
+  struct StatesSectionUiView {
+    entityTitle: string,
+    entityScopeLabel: string,
+    entityCurrentLabel: string,
+    instanceCompName: string,
+    instanceCompBtnLabel: string,
+    instanceCompMeta: string,
+    scopeTitleAttr: string,
+    triggerTitleAttr: string,
+    comboOverrideSuffix: string,
+    comboBadgeText: string,
+    variantQuery: string,
+    addDraftName: string,
+    activePageId: string,
+    activeAccentId: string,
+
+    showEntityOnlyInstance: bool,
+    showEntityForms: bool,
+    entityHasInstanceBtn: bool,
+    entityUsePills: bool,
+    entityUseDropdown: bool,
+    entityMenuOpen: bool,
+
+    showInstanceCard: bool,
+    showVariantBar: bool,
+    isBaseActive: bool,
+    isNotBase: bool,
+    isComboActive: bool,
+    hasComboOverrideCount: bool,
+    variantMenuOpen: bool,
+    showResetBtn: bool,
+    showVariantFilter: bool,
+    hasVariantGroups: bool,
+    hasVariantCombos: bool,
+    supportsSave: bool,
+    addingVariant: bool,
+    notAddingVariant: bool,
+    supportsExplore: bool,
+    exploreActive: bool,
+
+    showPreviewEnv: bool,
+    envHasDark: bool,
+    envIsLight: bool,
+    envIsDark: bool,
+    envHasPages: bool,
+    envHasAccents: bool,
+
+    entityOptions: SsEntityOptionRow[],
+    activePills: SsActivePillRow[],
+    variantGroups: SsGroupRowView[],
+    variantRows: SsVariantRowView[],
+    variantCombos: SsComboRowView[],
+    pageOptions: SsEnvOptRow[],
+    accentOptions: SsEnvOptRow[],
+  }
+
+  in synced(
+    isEntityScope: bool,
+    scopeLabel: string?,
+    instanceCompName: string?,
+    instanceCompFile: string?,
+    instanceCompPropCount: u64,
+    instanceCompVariantCount: u64,
+    entityStates: EntityStatesScopeData?,
+    previewEnv: PreviewEnvData?,
+    variants: VariantItem[],
+    variantCombos: VariantComboItem[],
+    supportsExplore: bool,
+    supportsSave: bool,
+    supportsMultiSurface: bool,
+    canRenameVariant: bool,
+    canResetVariants: bool,
+    canRemoveCombo: bool,
+    activePopover: DesignPopoverId?
+  )
+
+  in goToComponentClicked
+  in entityMenuToggled
+  in entityOptionClicked(id: string)
+  in closeMenusClicked
+  in variantMenuToggled
+  in resetVariantsClicked
+  in variantQueryChanged(value: string)
+  in baseRowClicked
+  in groupOptionClicked(id: string, groupName: string)
+  in variantRowClicked(id: string)
+  in variantRowDblClicked(id: string)
+  in variantRenameChanged(value: string)
+  in variantRenameCommitted(id: string)
+  in variantRenameCancelled
+  in variantTriggerClicked(id: string)
+  in variantStackClicked(id: string)
+  in variantSpawnClicked(id: string)
+  in variantRemoveClicked(id: string)
+  in comboSelectClicked(id: string)
+  in comboRemoveClicked(id: string)
+  in toggleAddingClicked
+  in addDraftChanged(value: string)
+  in addVariantSubmitted
+  in addVariantCancelled
+  in exploreToggled
+  in lightModeClicked
+  in darkModeClicked
+  in pageEnvChanged(value: string)
+  in accentEnvChanged(value: string)
+
+  pub fact ssGoToComponentRequested
+  pub fact ssEntityStateSelected(emitEntityValue: string)
+  pub fact ssExplorePopoverToggled
+  pub fact ssVariantRowActionRequested(
+    emitRowActionKind: "combo" | "toggle" | "reset",
+    emitVariantId: string,
+    emitVariantActive: bool,
+    emitComboIds: string[]
+  )
+  pub fact ssVariantToggled(emitVariantId: string, emitVariantActive: bool, emitVariantGroup: string?)
+  pub fact ssVariantComboSelected(emitComboIds: string[])
+  pub fact ssVariantComboRemoved(emitComboId: string)
+  pub fact ssVariantsResetRequested
+  pub fact ssVariantSaved(emitSaveLabel: string?)
+  pub fact ssVariantRenamed(emitRenameId: string, emitRenameLabel: string)
+  pub fact ssVariantRemoved(emitVariantId: string)
+  pub fact ssVariantOpenedAsCanvas(emitVariantId: string)
+  pub fact ssDocVariantToggled(emitDocVariant: string, emitExclusivePeers: string[]?)
+
+  machine flow {
+    data {
+      isEntityScope: bool = false
+      scopeLabel: string? = null
+      instanceCompName: string? = null
+      instanceCompFile: string? = null
+      instanceCompPropCount: u64 = 0
+      instanceCompVariantCount: u64 = 0
+      entityStates: EntityStatesScopeData? = null
+      previewEnv: PreviewEnvData? = null
+      variants: VariantItem[] = []
+      variantCombos: VariantComboItem[] = []
+      supportsExplore: bool = false
+      supportsSave: bool = false
+      supportsMultiSurface: bool = false
+      canRenameVariant: bool = false
+      canResetVariants: bool = false
+      canRemoveCombo: bool = false
+      activePopover: DesignPopoverId? = null
+
+      menuOpen: bool = false
+      adding: bool = false
+      draftName: string = ""
+      renamingId: string? = null
+      renameDraft: string = ""
+      variantQuery: string = ""
+      inspectTriggerId: string? = null
+
+      emitEntityValue: string = ""
+      emitRowActionKind: "combo" | "toggle" | "reset" = "toggle"
+      emitVariantId: string = ""
+      emitVariantActive: bool = false
+      emitVariantGroup: string? = null
+      emitComboIds: string[] = []
+      emitComboId: string = ""
+      emitSaveLabel: string? = null
+      emitRenameId: string = ""
+      emitRenameLabel: string = ""
+      emitDocVariant: string = ""
+      emitExclusivePeers: string[]? = null
+    }
+
+    states initial active {
+      active {
+        on synced
+        on goToComponentClicked -> stay emit pub ssGoToComponentRequested
+        on entityMenuToggled
+        on entityOptionClicked -> stay emit pub ssEntityStateSelected(emitEntityValue)
+        on closeMenusClicked
+        on variantMenuToggled
+        on resetVariantsClicked -> stay emit pub ssVariantsResetRequested
+        on variantQueryChanged
+        on baseRowClicked -> stay emit pub ssVariantsResetRequested
+        on groupOptionClicked -> stay emit pub ssVariantToggled(emitVariantId, emitVariantActive, emitVariantGroup)
+        on variantRowClicked -> stay emit pub ssVariantRowActionRequested(emitRowActionKind, emitVariantId, emitVariantActive, emitComboIds)
+        on variantRowDblClicked
+        on variantRenameChanged
+        on variantRenameCommitted -> stay emit pub ssVariantRenamed(emitRenameId, emitRenameLabel)
+        on variantRenameCancelled
+        on variantTriggerClicked
+        on variantStackClicked -> stay emit pub ssVariantToggled(emitVariantId, emitVariantActive, emitVariantGroup)
+        on variantSpawnClicked -> stay emit pub ssVariantOpenedAsCanvas(emitVariantId)
+        on variantRemoveClicked -> stay emit pub ssVariantRemoved(emitVariantId)
+        on comboSelectClicked -> stay emit pub ssVariantComboSelected(emitComboIds)
+        on comboRemoveClicked -> stay emit pub ssVariantComboRemoved(emitComboId)
+        on toggleAddingClicked
+        on addDraftChanged
+        on addVariantSubmitted -> stay emit pub ssVariantSaved(emitSaveLabel)
+        on addVariantCancelled
+        on exploreToggled -> stay emit pub ssExplorePopoverToggled
+        on lightModeClicked -> stay emit pub ssDocVariantToggled(emitDocVariant, emitExclusivePeers)
+        on darkModeClicked -> stay emit pub ssDocVariantToggled(emitDocVariant, emitExclusivePeers)
+        on pageEnvChanged -> stay emit pub ssDocVariantToggled(emitDocVariant, emitExclusivePeers)
+        on accentEnvChanged -> stay emit pub ssDocVariantToggled(emitDocVariant, emitExclusivePeers)
+      }
+    }
+  }
+
+  view ui: StatesSectionUiView reads flow
+}

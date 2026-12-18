@@ -27,6 +27,16 @@ import { createThreadViewContext } from '../src/machines/contexts/threadView.gen
 import { threadViewPure } from '../src/machines/contexts/threadView.pure.ts';
 import { createLeftSidebarContext } from '../src/machines/contexts/leftSidebar.gen.ts';
 import { leftSidebarPure } from '../src/machines/contexts/leftSidebar.pure.ts';
+import { createMultiSelectionContext } from '../src/machines/contexts/multiSelection.gen.ts';
+import { multiSelectionPure } from '../src/machines/contexts/multiSelection.pure.ts';
+import { createTransitionSectionContext } from '../src/machines/contexts/transitionSection.gen.ts';
+import { transitionSectionPure } from '../src/machines/contexts/transitionSection.pure.ts';
+import { createTriggersPlaybackContext } from '../src/machines/contexts/triggersPlayback.gen.ts';
+import { triggersPlaybackPure } from '../src/machines/contexts/triggersPlayback.pure.ts';
+import { createDesignPopoverContext } from '../src/machines/contexts/designPopover.gen.ts';
+import { designPopoverPure } from '../src/machines/contexts/designPopover.pure.ts';
+import { createStatesSectionContext } from '../src/machines/contexts/statesSection.gen.ts';
+import { statesSectionPure } from '../src/machines/contexts/statesSection.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
 test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
@@ -811,6 +821,133 @@ test('Wave 2B stage-bar machines (previewHud, workshopBar, pipelineUi, history, 
   assert.equal(emitted.at(-1)?.payload.emitA, 'GlowOrb');
   ls.in.filesTabClicked();
   assert.equal(ls.views.ui().filesTabActive, true);
+
+  group.dispose();
+});
+
+test('Wave 4A right-section machines (multiSelection, transitionSection, triggersPlayback, designPopover, statesSection) enforce transitions and views', () => {
+  const group = createMachineGroup();
+  const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
+  group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
+
+  // 1. multiSelection
+  const ms = createMultiSelectionContext({ pure: multiSelectionPure, group, enforceProperties: true });
+  ms.in.synced({
+    items: [
+      { id: 'n1', label: 'Hero', badge: 'div' },
+      { id: 'n2', label: 'CTA', badge: null },
+    ],
+    hideChat: false,
+    duplicateCount: 2,
+    deleteCount: 2,
+    skippedCount: 0,
+    canDuplicate: true,
+    canDelete: true,
+  });
+  assert.equal(ms.views.ui().countText, '2 items selected');
+  assert.equal(ms.views.ui().chips.length, 2);
+  ms.in.soloClicked({ id: 'n1' });
+  assert.equal(emitted.at(-1)?.fact, 'multiSelection/msSoloRequested');
+  assert.equal(emitted.at(-1)?.payload.emitId, 'n1');
+
+  // 2. transitionSection
+  const ts = createTransitionSectionContext({ pure: transitionSectionPure, group, enforceProperties: true });
+  ts.in.synced({
+    title: 'Transition',
+    summary: 'Inherit · 400ms',
+    sections: [{ id: 's1', title: 'Timing', scope: 'scene', controls: [] }],
+    defaultOpen: false,
+  });
+  assert.equal(ts.views.ui().visible, true);
+  assert.equal(ts.views.ui().open, false);
+  assert.equal(ts.views.ui().inherited, true);
+  ts.in.toggleClicked();
+  assert.equal(ts.views.ui().open, true);
+
+  // 3. triggersPlayback
+  const tp = createTriggersPlaybackContext({ pure: triggersPlaybackPure, group, enforceProperties: true });
+  tp.in.synced({
+    stateSections: [],
+    drivers: [{ id: 'scroll', label: 'Scroll', value: 0.42 }],
+    cues: [{ id: 'pulse', label: 'Pulse' }],
+    crossingFlash: true,
+    flashedCueId: 'pulse',
+    defaultOpen: true,
+  });
+  assert.equal(tp.views.ui().countText, '2');
+  assert.equal(tp.views.ui().drivers[0]?.pctText, '42%');
+  tp.in.driverChanged({ id: 'scroll', value: '0.75' });
+  assert.equal(emitted.at(-1)?.fact, 'triggersPlayback/tpDriverChanged');
+  assert.equal(emitted.at(-1)?.payload.emitDriverValue, 0.75);
+
+  // 4. designPopover picking flow
+  const dp = createDesignPopoverContext({ pure: designPopoverPure, group, enforceProperties: true });
+  dp.in.synced({
+    kind: 'explore',
+    playtest: {
+      variants: [
+        {
+          id: 'c1',
+          label: 'Take A',
+          lifecycle: 'ephemeral',
+          patches: [
+            { paramId: 'blur', label: 'Blur', valueText: '12px' },
+            { paramId: 'glow', label: 'Glow', valueText: '0.8' },
+          ],
+        },
+        { id: 'c2', label: 'Take B', lifecycle: 'ephemeral' },
+      ],
+      supportsRoll: true,
+      supportsSaveVariant: true,
+    } as never,
+    rollMode: 'explore15',
+    morphAlpha: 0.5,
+    transitionSections: [],
+    transitionTitle: null,
+  });
+  assert.equal(dp.views.ui().candidates.length, 2);
+  assert.equal(dp.views.ui().hasMorphPair, true);
+  dp.in.candPickClicked({ id: 'c1' });
+  assert.equal(dp.views.ui().showPickBox, true);
+  dp.in.pickParamToggled({ id: 'blur' });
+  dp.in.pickApplyClicked();
+  assert.equal(emitted.at(-1)?.fact, 'designPopover/dpApplyCandidateRequested');
+  assert.deepEqual(emitted.at(-1)?.payload.emitSubset, ['glow']);
+
+  // 5. statesSection variants + preview env
+  const ss = createStatesSectionContext({ pure: statesSectionPure, group, enforceProperties: true });
+  ss.in.synced({
+    isEntityScope: false,
+    scopeLabel: 'Button',
+    instanceCompName: 'PrimaryButton',
+    instanceCompFile: 'pc/kit.pc',
+    instanceCompPropCount: 2,
+    instanceCompVariantCount: 1,
+    entityStates: null,
+    previewEnv: {
+      activeDocVariants: ['dark'],
+      hasDarkVariant: true,
+      pageVariants: [{ id: 'pageLight', label: 'Light' }],
+      accentVariants: [{ id: 'accentBlue', label: 'Blue' }],
+    },
+    variants: [
+      { id: 'hover', label: 'Hover', kind: 'flag', active: false, lifecycle: 'saved' },
+      { id: 'pressed', label: 'Pressed', kind: 'flag', active: true, lifecycle: 'saved' },
+    ] as never,
+    variantCombos: [],
+    supportsExplore: true,
+    supportsSave: true,
+    supportsMultiSurface: false,
+    canRenameVariant: true,
+    canResetVariants: true,
+    canRemoveCombo: false,
+    activePopover: null,
+  });
+  assert.equal(ss.views.ui().showVariantBar, true);
+  assert.equal(ss.views.ui().envIsDark, true);
+  ss.in.lightModeClicked();
+  assert.equal(emitted.at(-1)?.fact, 'statesSection/ssDocVariantToggled');
+  assert.equal(emitted.at(-1)?.payload.emitDocVariant, 'dark');
 
   group.dispose();
 });

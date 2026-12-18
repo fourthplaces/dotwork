@@ -129,4 +129,11 @@ types studioTypes {
   value type LeftAvailableComponent from "@dotwork/ui"
   value type LeftComponentDefinition from "@dotwork/ui"
   value type LeftSidebarSectionData from "@dotwork/ui"
+  value type MultiSelectionItem from "@dotwork/ui"
+  value type PlaybackDriverItem from "@dotwork/ui"
+  value type PlaybackCueItem from "@dotwork/ui"
+  value type EntityStatesScopeData from "@dotwork/ui"
+  value type PreviewEnvData from "@dotwork/ui"
+  value type VariantItem from "@dotwork/stage-protocol"
+  value type VariantComboItem from "@dotwork/stage-protocol"
 }
