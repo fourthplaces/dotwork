@@ -141,6 +141,9 @@ pub struct ExternalReactBinding {
     /// Optional render-prop slot parameter lists (`slotRenderParams: { footer: ["close"] }`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slot_render_params: BTreeMap<String, Vec<String>>,
+    /// Declared disabled prop name on the external React component (`"isDisabled"` or `"disabled"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_prop: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,6 +175,9 @@ pub struct ReactComponentCall {
     /// Prop values resolved to imported JS symbols (e.g. `icon(react: "@fourthplaces/prism-ui#AddIcon")` -> `icon={AddIcon}`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub external_symbol_args: BTreeMap<String, (String, String)>,
+    /// Signal forwards declared directly on this component call (`on press -> save`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signal_forwards: Vec<paperclip::SignalForward>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1952,6 +1958,13 @@ fn extract_external_react_binding(
         let export_name = name
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| comp.name.clone());
+        let disabled_prop = if comp.all_props().iter().any(|(_, p)| p.name == "isDisabled") {
+            Some("isDisabled".to_string())
+        } else if comp.all_props().iter().any(|(_, p)| p.name == "disabled") {
+            Some("disabled".to_string())
+        } else {
+            None
+        };
         return Some(ExternalReactBinding {
             src: strip_ts_ext(&src).to_string(),
             export_name,
@@ -1962,6 +1975,7 @@ fn extract_external_react_binding(
             traps_focus,
             reveal_rule,
             slot_render_params,
+            disabled_prop,
         });
     }
     None
@@ -2973,6 +2987,7 @@ impl<'a> CssLowerCtx<'a> {
                             part_overrides,
                             external_script: None,
                             external_symbol_args: BTreeMap::new(),
+                            signal_forwards: el.signals.clone(),
                         });
                     }
                     }
@@ -3154,6 +3169,7 @@ impl<'a> CssLowerCtx<'a> {
                             part_overrides: BTreeMap::new(),
                             external_script: Some(ext_binding),
                             external_symbol_args,
+                            signal_forwards: el.signals.clone(),
                         })
                     },
                     children: placeholder_children,
@@ -7239,6 +7255,7 @@ struct ComponentReactMeta {
     source_id_to_prop: BTreeMap<String, String>,
     signal_forwards: BTreeMap<String, Vec<paperclip::SignalForward>>,
     signal_names: Vec<String>,
+    signal_params: BTreeMap<String, Vec<String>>,
 }
 
 /// Deduplicated table mapping `(module_src, export_name, is_default)` to collision-free local JS
@@ -8541,25 +8558,30 @@ pub fn emit_react_tsx_with_options(
             prune_shadowed_named_nodes(comp, &mut m);
             m.signal_forwards = comp.signal_forwards.clone();
             m.signal_names = comp.signals.iter().map(|s| s.name.clone()).collect();
+            for sig in &comp.signals {
+                let param_tys: Vec<String> = sig
+                    .params
+                    .iter()
+                    .map(|p| {
+                        p.type_expr
+                            .as_ref()
+                            .map(type_expr_to_react_ts)
+                            .unwrap_or_else(|| match p.param_type.as_str() {
+                                "number" | "i64" | "f64" | "u64" => "number".to_string(),
+                                "bool" | "boolean" => "boolean".to_string(),
+                                _ => "string".to_string(),
+                            })
+                    })
+                    .collect();
+                m.signal_params.insert(sig.name.clone(), param_tys);
+            }
             m
         })
         .collect();
 
-    if !output.components.is_empty() {
-        out.push_str(
-            "function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {\n\
-               if (!obj) return {};\n\
-               const next: Record<string, unknown> = {};\n\
-               for (const key of Object.keys(obj)) {\n\
-                 if (!keys.includes(key)) next[key] = obj[key];\n\
-               }\n\
-               return next;\n\
-             }\n\n",
-        );
-    }
-
+    let mut comps_out = String::new();
     for (comp, meta) in output.components.iter().zip(metas.iter()) {
-        let own_prop_keys = write_base_props_type(&mut out, comp, meta);
+        let own_prop_keys = write_base_props_type(&mut comps_out, comp, meta);
         let root_el_ty = component_root_tag(comp)
             .map(html_element_type_for_tag)
             .unwrap_or("HTMLElement");
@@ -8567,10 +8589,16 @@ pub fn emit_react_tsx_with_options(
         let react_script = react_script_for_component(comp);
         let export_kw = if comp.is_public { "export " } else { "" };
 
-        out.push_str(&format!(
-            "const _{} = React.forwardRef<{root_el_ty}, Base{}Props>(function _{}(props, ref) {{\n",
-            comp.name, comp.name, comp.name
-        ));
+        let root_uses_ref_and_classes = !matches!(
+            &comp.root,
+            HtmlNode::Element {
+                react_instance: Some(_),
+                ..
+            }
+        );
+        let ref_param = if root_uses_ref_and_classes { "ref" } else { "_ref" };
+        let mut comp_body = String::new();
+        let out_prev = &mut comp_body;
 
         // Polymorphic tag locals for named elements
         let mut emitted_tag_locals = BTreeSet::new();
@@ -8578,7 +8606,7 @@ pub fn emit_react_tsx_with_options(
             if let NamedTargetKind::HtmlTag(tag) = kind {
                 if emitted_tag_locals.insert(node_name.clone()) {
                     let var_ident = format!("_{}Tag", sanitize_ident(node_name));
-                    out.push_str(&format!(
+                    out_prev.push_str(&format!(
                         "  const {var_ident} = (props.{node_name}?.as ?? \"{tag}\") as React.ElementType;\n"
                     ));
                 }
@@ -8619,54 +8647,56 @@ pub fn emit_react_tsx_with_options(
                 non_null_local_props.insert(pname.clone());
                 let def_lit = expr_to_ts_literal(def_expr);
                 if let Some(ty_str) = ts_ann {
-                    out.push_str(&format!(
+                    out_prev.push_str(&format!(
                         "  const _p_{pname}: {ty_str} = props.{pname} ?? {def_lit};\n"
                     ));
                 } else {
-                    out.push_str(&format!("  const _p_{pname} = props.{pname} ?? {def_lit};\n"));
+                    out_prev.push_str(&format!("  const _p_{pname} = props.{pname} ?? {def_lit};\n"));
                 }
             } else {
                 if pdecl.is_some_and(|p| !p.optional && p.type_expr.is_some()) {
                     non_null_local_props.insert(pname.clone());
                 }
-                out.push_str(&format!("  const _p_{pname} = props.{pname};\n"));
+                out_prev.push_str(&format!("  const _p_{pname} = props.{pname};\n"));
             }
         }
         for (vname, triggers) in &comp.derived_variants {
             let cond = trigger_combos_to_ts_expr(triggers, &non_null_local_props);
-            out.push_str(&format!("  const _v_{} = {cond};\n", sanitize_ident(vname)));
+            out_prev.push_str(&format!("  const _v_{} = {cond};\n", sanitize_ident(vname)));
         }
 
-        out.push_str(&format!("  const rootClasses = [\"{}\"", comp.root_class));
-        for v in &comp.variants {
-            match &v.kind {
-                VariantKind::Boolean { name, .. } => {
-                    if comp.blend_driven_variants.contains(name) {
-                        continue;
+        if root_uses_ref_and_classes {
+            out_prev.push_str(&format!("  const rootClasses = [\"{}\"", comp.root_class));
+            for v in &comp.variants {
+                match &v.kind {
+                    VariantKind::Boolean { name, .. } => {
+                        if comp.blend_driven_variants.contains(name) {
+                            continue;
+                        }
+                        if comp.derived_variants.contains_key(name) {
+                            let s = sanitize_ident(name);
+                            out_prev.push_str(&format!(", _v_{s} ? \"v-{s}\" : \"\""));
+                        } else {
+                            out_prev.push_str(&format!(
+                                ", props.{name} ? \"v-{}\" : \"\"",
+                                sanitize_ident(name)
+                            ));
+                        }
                     }
-                    if comp.derived_variants.contains_key(name) {
-                        let s = sanitize_ident(name);
-                        out.push_str(&format!(", _v_{s} ? \"v-{s}\" : \"\""));
-                    } else {
-                        out.push_str(&format!(
-                            ", props.{name} ? \"v-{}\" : \"\"",
-                            sanitize_ident(name)
-                        ));
+                    VariantKind::Exclusive { group, initial, .. } => {
+                        out_prev.push_str(&format!(", `v-${{props.{group} ?? \"{initial}\"}}`"));
                     }
-                }
-                VariantKind::Exclusive { group, initial, .. } => {
-                    out.push_str(&format!(", `v-${{props.{group} ?? \"{initial}\"}}`"));
                 }
             }
+            out_prev.push_str(", props.$$scopeClassName, props.pcStyle ? pcStyle(props.pcStyle) : \"\"");
+            if let Some(rn) = root_named {
+                out_prev.push_str(&format!(", props.{rn}?.className"));
+            }
+            out_prev.push_str(", props.className].filter(Boolean).join(\" \");\n");
         }
-        out.push_str(", props.$$scopeClassName, props.pcStyle ? pcStyle(props.pcStyle) : \"\"");
-        if let Some(rn) = root_named {
-            out.push_str(&format!(", props.{rn}?.className"));
-        }
-        out.push_str(", props.className].filter(Boolean).join(\" \");\n");
 
         if !comp.dynamic_css_vars.is_empty() {
-            out.push_str("  const rootStyle = {\n");
+            out_prev.push_str("  const rootStyle = {\n");
             for (prop_path, css_var) in &comp.dynamic_css_vars {
                 let fmt = comp.dynamic_var_formats.get(prop_path).map(String::as_str);
                 if let Some((head, tail)) = prop_path.split_once('.') {
@@ -8681,30 +8711,30 @@ pub fn emit_react_tsx_with_options(
                             } else {
                                 guard_ts
                             };
-                        out.push_str(&format!(
+                        out_prev.push_str(&format!(
                             "    ...({wrapped_guard} && {access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                         ));
                     } else if non_null_local_props.contains(head) {
-                        out.push_str(&format!(
+                        out_prev.push_str(&format!(
                             "    ...({access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                         ));
                     } else {
-                        out.push_str(&format!(
+                        out_prev.push_str(&format!(
                             "    ...(_p_{head} !== undefined && {access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                         ));
                     }
                 } else {
                     let access = format!("props.{prop_path}");
                     let val_expr = wrap_css_var_fmt(&access, fmt);
-                    out.push_str(&format!(
+                    out_prev.push_str(&format!(
                         "    ...({access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                     ));
                 }
             }
             if let Some(rn) = root_named {
-                out.push_str(&format!("    ...props.{rn}?.style,\n"));
+                out_prev.push_str(&format!("    ...props.{rn}?.style,\n"));
             }
-            out.push_str("    ...props.style,\n  } as React.CSSProperties;\n");
+            out_prev.push_str("    ...props.style,\n  } as React.CSSProperties;\n");
         }
 
         let required_props: BTreeSet<String> = comp
@@ -8714,9 +8744,9 @@ pub fn emit_react_tsx_with_options(
             .map(|(_, p, _)| p.name.clone())
             .collect();
 
-        out.push_str("  return (\n");
+        out_prev.push_str("  return (\n");
         write_jsx_node(
-            &mut out,
+            out_prev,
             &comp.root,
             2,
             true,
@@ -8728,7 +8758,17 @@ pub fn emit_react_tsx_with_options(
             opts,
             &ext_imports,
         );
-        out.push_str("  );\n});\n\n");
+        let props_param = if comp_body.contains("props.") || comp_body.contains("props ") || comp_body.contains("(props)") {
+            "props"
+        } else {
+            "_props"
+        };
+        comps_out.push_str(&format!(
+            "const _{} = React.forwardRef<{root_el_ty}, Base{}Props>(function _{}({props_param}, {ref_param}) {{\n",
+            comp.name, comp.name, comp.name
+        ));
+        comps_out.push_str(&comp_body);
+        comps_out.push_str("  );\n});\n\n");
 
         if let Some(script) = react_script {
             let import_path = strip_ts_ext(&script.src);
@@ -8743,20 +8783,20 @@ pub fn emit_react_tsx_with_options(
                 let key = serde_json::to_string(fn_name).unwrap_or_else(|_| "\"default\"".to_string());
                 format!("{alias}[{key}]")
             };
-            out.push_str(&format!(
+            comps_out.push_str(&format!(
                 "{export_kw}const {} = React.memo({member_access}(_{}));\n",
                 comp.name, comp.name
             ));
-            out.push_str(&format!(
+            comps_out.push_str(&format!(
                 "export type {}Props = React.ComponentProps<typeof {}>;\n\n",
                 comp.name, comp.name
             ));
         } else {
-            out.push_str(&format!(
+            comps_out.push_str(&format!(
                 "export type {}Props = Base{}Props;\n",
                 comp.name, comp.name
             ));
-            out.push_str(&format!(
+            comps_out.push_str(&format!(
                 "{export_kw}const {} = React.memo(_{});\n",
                 comp.name, comp.name
             ));
@@ -8784,14 +8824,28 @@ pub fn emit_react_tsx_with_options(
                     groups.into_iter().collect();
                 let groups_json =
                     serde_json::to_string(&groups_map).unwrap_or_else(|_| "{}".to_string());
-                out.push_str(&format!(
+                comps_out.push_str(&format!(
                     "Object.assign({}, {{ __dwVariants: {{ flags: {flags_json}, groups: {groups_json} }} }});\n",
                     comp.name
                 ));
             }
         }
-        out.push('\n');
+        comps_out.push('\n');
     }
+
+    if comps_out.contains("_omit(") {
+        out.push_str(
+            "function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {\n\
+               if (!obj) return {};\n\
+               const next: Record<string, unknown> = {};\n\
+               for (const key of Object.keys(obj)) {\n\
+                 if (!keys.includes(key)) next[key] = obj[key];\n\
+               }\n\
+               return next;\n\
+             }\n\n",
+        );
+    }
+    out.push_str(&comps_out);
 
     out
 }
@@ -9107,6 +9161,140 @@ fn collect_descendant_source_ids(nodes: &[HtmlNode], out: &mut BTreeSet<String>)
     }
 }
 
+fn pascal_signal_ident(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// Emit `on<Event>={...}` callbacks and auto-disabled props for signal forwards (`on press -> save`)
+/// declared on external `script(target: "react")` components (e.g. Prism UI) and internal Paperclip
+/// child components.
+fn emit_component_signal_forward_props(
+    out: &mut String,
+    fwds: &[paperclip::SignalForward],
+    meta: &ComponentReactMeta,
+    explicit_arg_keys: &BTreeSet<&str>,
+    external_disabled_prop: Option<&str>,
+    forward_child_disabled: bool,
+) {
+    let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+    let mut all_dis_props: Vec<String> = Vec::new();
+    for f in fwds {
+        let dis = format!("props.{}Disabled", f.target);
+        if !all_dis_props.contains(&dis) {
+            all_dis_props.push(dis);
+        }
+        if let Some((_, targets)) = grouped.iter_mut().find(|(ev, _)| ev == &f.event) {
+            if !targets.contains(&f.target) {
+                targets.push(f.target.clone());
+            }
+        } else {
+            grouped.push((f.event.clone(), vec![f.target.clone()]));
+        }
+    }
+
+    for (event, targets) in &grouped {
+        let ev_pascal = pascal_signal_ident(event);
+        let cb_prop = format!("on{ev_pascal}");
+        if !explicit_arg_keys.contains(cb_prop.as_str()) {
+            let max_arity = targets
+                .iter()
+                .map(|t| meta.signal_params.get(t).map_or(0, Vec::len))
+                .max()
+                .unwrap_or(0);
+            if max_arity == 0 {
+                let calls: Vec<String> = targets
+                    .iter()
+                    .map(|t| format!("props.on{}?.()", pascal_signal_ident(t)))
+                    .collect();
+                out.push_str(&format!(" {cb_prop}={{() => {{ {}; }}}}", calls.join("; ")));
+            } else {
+                let param_names: Vec<String> = (0..max_arity).map(|i| format!("_a{i}")).collect();
+                let mut stmts: Vec<String> = Vec::new();
+                for t in targets {
+                    let t_pascal = pascal_signal_ident(t);
+                    let tys = meta.signal_params.get(t).map(Vec::as_slice).unwrap_or(&[]);
+                    if tys.is_empty() {
+                        stmts.push(format!("props.on{t_pascal}?.()"));
+                    } else {
+                        let mut args: Vec<String> = Vec::new();
+                        let mut guards: Vec<String> = Vec::new();
+                        for (idx, ty) in tys.iter().enumerate() {
+                            let arg_name = format!("_a{idx}");
+                            match ty.as_str() {
+                                "string" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("String({arg_name})"));
+                                }
+                                "number" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("Number({arg_name})"));
+                                }
+                                "boolean" => {
+                                    args.push(format!("Boolean({arg_name})"));
+                                }
+                                "string[]" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("Array.from({arg_name}, String)"));
+                                }
+                                "number[]" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("Array.from({arg_name}, Number)"));
+                                }
+                                "boolean[]" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("Array.from({arg_name}, Boolean)"));
+                                }
+                                _ => {
+                                    args.push(arg_name);
+                                }
+                            }
+                        }
+                        let call_expr = format!("props.on{t_pascal}?.({})", args.join(", "));
+                        if guards.is_empty() {
+                            stmts.push(call_expr);
+                        } else {
+                            stmts.push(format!("if ({}) {call_expr}", guards.join(" && ")));
+                        }
+                    }
+                }
+                out.push_str(&format!(
+                    " {cb_prop}={{({}) => {{ {}; }}}}",
+                    param_names.join(", "),
+                    stmts.join("; ")
+                ));
+            }
+        }
+        if forward_child_disabled {
+            let dis_prop_name = format!("{event}Disabled");
+            if !explicit_arg_keys.contains(dis_prop_name.as_str()) {
+                let ev_dis: Vec<String> = targets
+                    .iter()
+                    .map(|t| format!("props.{t}Disabled"))
+                    .collect();
+                out.push_str(&format!(
+                    " {dis_prop_name}={{Boolean({})}}",
+                    ev_dis.join(" && ")
+                ));
+            }
+        }
+    }
+
+    if !forward_child_disabled {
+        if let Some(dis_attr) = external_disabled_prop {
+            if !explicit_arg_keys.contains(dis_attr) && !all_dis_props.is_empty() {
+                out.push_str(&format!(
+                    " {dis_attr}={{Boolean({})}}",
+                    all_dis_props.join(" && ")
+                ));
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_jsx_node(
     out: &mut String,
@@ -9213,7 +9401,7 @@ fn write_jsx_node(
                     for k in call.external_symbol_args.keys() {
                         all_arg_keys.insert(k.as_str());
                     }
-                    for k in all_arg_keys {
+                    for &k in &all_arg_keys {
                         if let Some((sym_pkg, sym_name)) = call.external_symbol_args.get(k) {
                             let local_sym = ext_imports.local_ident(sym_pkg, sym_name, false);
                             out.push_str(&format!(" {k}={{{local_sym}}}"));
@@ -9240,6 +9428,16 @@ fn write_jsx_node(
                     }
                     for (vname, is_on) in &call.bool_variants {
                         out.push_str(&format!(" {vname}={{{is_on}}}"));
+                    }
+                    if !call.signal_forwards.is_empty() {
+                        emit_component_signal_forward_props(
+                            out,
+                            &call.signal_forwards,
+                            meta,
+                            &all_arg_keys,
+                            ext.disabled_prop.as_deref(),
+                            false,
+                        );
                     }
                     let exposed_inst_name = meta
                         .source_id_to_prop
@@ -9362,7 +9560,7 @@ fn write_jsx_node(
                 for k in call.prop_args.keys() {
                     all_arg_keys.insert(k.as_str());
                 }
-                for k in all_arg_keys {
+                for &k in &all_arg_keys {
                     if let Some(pname) = call.prop_args.get(k) {
                         if let Some(expr) = call.static_expr_args.get(k) {
                             let def_ts = expr_to_ts_literal(expr);
@@ -9386,6 +9584,16 @@ fn write_jsx_node(
                 }
                 for (vname, is_on) in &call.bool_variants {
                     out.push_str(&format!(" {vname}={{{is_on}}}"));
+                }
+                if !call.signal_forwards.is_empty() {
+                    emit_component_signal_forward_props(
+                        out,
+                        &call.signal_forwards,
+                        meta,
+                        &all_arg_keys,
+                        None,
+                        true,
+                    );
                 }
                 let exposed_inst_name = meta
                     .source_id_to_prop
