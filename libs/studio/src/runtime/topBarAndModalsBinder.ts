@@ -69,7 +69,6 @@ import {
 } from '../machines/contexts/workshopBar.gen.ts';
 import { workshopBarPure } from '../machines/contexts/workshopBar.pure.ts';
 import { studioQuickFindKernel } from '../machines/kernels.ts';
-import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
 import { buildStagePlaytestPills, type DerivedPlaytestPill } from '../session/focusAndPatch.ts';
 import { buildInsertComponentOp } from '../session/pcInspector.ts';
 import {
@@ -133,7 +132,6 @@ function formatTokenJsonValue(val: unknown): string {
 export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): StudioBinder {
   const { studio, scheduler } = env;
   let activeMode: 'none' | 'normal' | 'history' = 'none';
-  let group: MachineGroup | null = null;
   let topCtx: StageTopBarContextHandle | null = null;
   let wbCtx: WorkshopBarContextHandle | null = null;
   let histCtx: HistoryTopBannerContextHandle | null = null;
@@ -151,24 +149,23 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
     mounted = null;
     unsubBus?.();
     unsubBus = null;
+    topCtx?.dispose();
     topCtx = null;
+    wbCtx?.dispose();
     wbCtx = null;
+    histCtx?.dispose();
     histCtx = null;
-    group?.dispose();
-    group = null;
     hostEl.replaceChildren();
   };
 
   const mountNormal = () => {
     teardown();
-    const g = createMachineGroup();
-    const tc = createStageTopBarContext({ pure: stageTopBarPure, group: g });
-    const wc = createWorkshopBarContext({ pure: workshopBarPure, group: g });
-    group = g;
+    const tc = createStageTopBarContext({ pure: stageTopBarPure, group: studio.group });
+    const wc = createWorkshopBarContext({ pure: workshopBarPure, group: studio.group });
     topCtx = tc;
     wbCtx = wc;
 
-    unsubBus = g.bus.subscribe((fact, payload) => {
+    unsubBus = studio.bus.subscribe((fact, payload) => {
       const st = studio.getState();
       switch (fact) {
         case 'stageTopBar/stbPopoverClosed':
@@ -331,12 +328,10 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
 
   const mountHistory = () => {
     teardown();
-    const g = createMachineGroup();
-    const hc = createHistoryTopBannerContext({ pure: historyTopBannerPure, group: g });
-    group = g;
+    const hc = createHistoryTopBannerContext({ pure: historyTopBannerPure, group: studio.group });
     histCtx = hc;
 
-    unsubBus = g.bus.subscribe((fact, payload) => {
+    unsubBus = studio.bus.subscribe((fact, payload) => {
       if (fact === 'historyTopBanner/htbRefSelected') {
         const refName = String(payload.emitRef ?? '');
         if (refName) void env.historyReel.actions.selectTakeRef(refName);
@@ -657,7 +652,6 @@ export function createQuickFindBinder(hostEl: HTMLElement, env: StudioMountEnv):
   const { studio, scheduler } = env;
   let open = false;
   let lastInitialQuery = '';
-  let group: MachineGroup | null = null;
   let ctx: QuickFindContextHandle | null = null;
   let mounted: { destroy(): void } | null = null;
   let unsubBus: (() => void) | null = null;
@@ -742,9 +736,8 @@ export function createQuickFindBinder(hostEl: HTMLElement, env: StudioMountEnv):
     activeKey = '';
     activeProvider = null;
     clearLease();
+    ctx?.dispose();
     ctx = null;
-    group?.dispose();
-    group = null;
     hostEl.replaceChildren();
   };
 
@@ -975,16 +968,14 @@ export function createQuickFindBinder(hostEl: HTMLElement, env: StudioMountEnv):
 
   const mountOpen = () => {
     teardown();
-    const g = createMachineGroup();
     const c = createQuickFindContext({
       pure: createQuickFindPure(studioQuickFindKernel),
       kernels: { quickFindKernel: studioQuickFindKernel },
-      group: g,
+      group: studio.group,
     });
-    group = g;
     ctx = c;
 
-    unsubBus = g.bus.subscribe((fact, payload) => {
+    unsubBus = studio.bus.subscribe((fact, payload) => {
       const close = () => studio.contexts.studioShell.in.quickFindClosed();
       if (fact === 'quickFind/qfClosed') {
         close();
@@ -1128,7 +1119,6 @@ export function createQuickFindBinder(hostEl: HTMLElement, env: StudioMountEnv):
 export function createModalsBinder(hostEl: HTMLElement, env: StudioMountEnv): StudioBinder {
   const { studio, scheduler } = env;
   let open = false;
-  let group: MachineGroup | null = null;
   let ctx: StudioModalsContextHandle | null = null;
   let mounted: { destroy(): void } | null = null;
   let unsubBus: (() => void) | null = null;
@@ -1140,19 +1130,16 @@ export function createModalsBinder(hostEl: HTMLElement, env: StudioMountEnv): St
     unsubBus?.();
     unsubBus = null;
     doodleCtrl = null;
+    ctx?.dispose();
     ctx = null;
-    group?.dispose();
-    group = null;
     hostEl.replaceChildren();
   };
 
   const mountOpen = () => {
     teardown();
-    const g = createMachineGroup();
-    const c = createStudioModalsContext({ pure: studioModalsPure, group: g });
-    group = g;
+    const c = createStudioModalsContext({ pure: studioModalsPure, group: studio.group });
     ctx = c;
-    unsubBus = g.bus.subscribe((fact, payload) => {
+    unsubBus = studio.bus.subscribe((fact, payload) => {
       if (fact === 'studioModals/smModalClosed') {
         const modal = payload.emitModal as 'doodle' | 'newProject' | 'shortcuts';
         studio.contexts.studioShell.in.modalClosed({ modal });
@@ -1213,7 +1200,6 @@ export function createModalsBinder(hostEl: HTMLElement, env: StudioMountEnv): St
 export function createHomeLibraryBinder(hostEl: HTMLElement, env: StudioMountEnv): StudioBinder {
   const { studio, scheduler } = env;
   let open = false;
-  let group: MachineGroup | null = null;
   let ctx: HomeLibraryContextHandle | null = null;
   let mounted: { destroy(): void } | null = null;
   let unsubBus: (() => void) | null = null;
@@ -1223,9 +1209,8 @@ export function createHomeLibraryBinder(hostEl: HTMLElement, env: StudioMountEnv
     mounted = null;
     unsubBus?.();
     unsubBus = null;
+    ctx?.dispose();
     ctx = null;
-    group?.dispose();
-    group = null;
     hostEl.replaceChildren();
   };
 
@@ -1240,11 +1225,9 @@ export function createHomeLibraryBinder(hostEl: HTMLElement, env: StudioMountEnv
       return;
     }
     if (!open) {
-      const g = createMachineGroup();
-      const c = createHomeLibraryContext({ pure: homeLibraryPure, group: g });
-      group = g;
+      const c = createHomeLibraryContext({ pure: homeLibraryPure, group: studio.group });
       ctx = c;
-      unsubBus = g.bus.subscribe((fact, payload) => {
+      unsubBus = studio.bus.subscribe((fact, payload) => {
         if (fact === 'homeLibrary/hlProjectOpened') {
           studio.actions.openProject(String(payload.emitId ?? ''));
         } else if (fact === 'homeLibrary/hlNewProjectRequested') {
@@ -1315,13 +1298,11 @@ export function createSessionOverlaysBinder(
   overlaysEl.appendChild(dropOverlayEl);
 
   // AttentionOverlay mount
-  let aoGroup: MachineGroup | null = null;
   let aoCtx: AttentionOverlayContextHandle | null = null;
   let aoMount: { destroy(): void } | null = null;
   let unsubAoBus: (() => void) | null = null;
 
   // ImpactGallery mount
-  let igGroup: MachineGroup | null = null;
   let igCtx: ImpactGalleryContextHandle | null = null;
   let igMount: { destroy(): void } | null = null;
   let unsubIgBus: (() => void) | null = null;
@@ -1331,9 +1312,8 @@ export function createSessionOverlaysBinder(
     aoMount = null;
     unsubAoBus?.();
     unsubAoBus = null;
+    aoCtx?.dispose();
     aoCtx = null;
-    aoGroup?.dispose();
-    aoGroup = null;
     beaconHostEl.replaceChildren();
   };
 
@@ -1342,9 +1322,8 @@ export function createSessionOverlaysBinder(
     igMount = null;
     unsubIgBus?.();
     unsubIgBus = null;
+    igCtx?.dispose();
     igCtx = null;
-    igGroup?.dispose();
-    igGroup = null;
     impactHostEl.replaceChildren();
   };
 
@@ -1431,11 +1410,9 @@ export function createSessionOverlaysBinder(
         if (aoMount) teardownAo();
       } else {
         if (!aoMount) {
-          const g = createMachineGroup();
-          const c = createAttentionOverlayContext({ pure: attentionOverlayPure, group: g });
-          aoGroup = g;
+          const c = createAttentionOverlayContext({ pure: attentionOverlayPure, group: studio.group });
           aoCtx = c;
-          unsubAoBus = g.bus.subscribe((fact) => {
+          unsubAoBus = studio.bus.subscribe((fact) => {
             if (fact === 'attentionOverlay/aoCenterRequested') env.attention.centerBeacon();
             else if (fact === 'attentionOverlay/aoCycleInstanceRequested') env.attention.cycleInstance(1);
             else if (fact === 'attentionOverlay/aoDismissRequested') env.attention.dismissBeacon();
@@ -1454,11 +1431,9 @@ export function createSessionOverlaysBinder(
       if (igMount) teardownIg();
     } else {
       if (!igMount) {
-        const g = createMachineGroup();
-        const c = createImpactGalleryContext({ pure: impactGalleryPure, group: g });
-        igGroup = g;
+        const c = createImpactGalleryContext({ pure: impactGalleryPure, group: studio.group });
         igCtx = c;
-        unsubIgBus = g.bus.subscribe((fact, payload) => {
+        unsubIgBus = studio.bus.subscribe((fact, payload) => {
           if (fact === 'impactGallery/igStrategyChanged') {
             const strat = payload.emitStrategy as ImpactGraftStrategy | null;
             if (strat) void env.historyReel.actions.setPrepareStrategy(strat);

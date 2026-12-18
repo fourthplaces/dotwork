@@ -576,6 +576,8 @@ test('wall 25 enforces zero-React pc-dom purity and zero-sidecar MountedTarget b
     'libs/ui/src/surfaces/BadTools.ts': "import React from 'react';\nexport const x = (bus: unknown) => telemetryBus;\n",
     'libs/ui/src/widgets/BadPicker.ts': "import { stage } from '../../../studio/src/machines/contexts/stage.gen.ts';\nexport const y = stage;\n",
     'libs/ui/src/dom/badHelper.ts': "import { createRoot } from 'react-dom/client';\nexport const r = createRoot;\n",
+    'libs/studio/src/runtime/badIsland.ts': "import { createMachineGroup } from '../machines/runtime.ts';\nexport const g = createMachineGroup();\n",
+    'designers/dotwork-web/app/src/badReact.ts': "import React from 'react';\nexport const r = React;\n",
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /wall 25 .*libs\/pc-dom\/src\/bad\.ts.*react/, bad.output);
@@ -584,6 +586,8 @@ test('wall 25 enforces zero-React pc-dom purity and zero-sidecar MountedTarget b
   assert.match(bad.output, /wall 25 .*libs\/ui\/src\/surfaces\/BadTools\.ts.*telemetryBus/, bad.output);
   assert.match(bad.output, /wall 25 .*libs\/ui\/src\/widgets\/BadPicker\.ts.*stage\.gen\.ts/, bad.output);
   assert.match(bad.output, /wall 25 .*libs\/ui\/src\/dom\/badHelper\.ts.*react-dom\/client/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/studio\/src\/runtime\/badIsland\.ts.*createMachineGroup/, bad.output);
+  assert.match(bad.output, /wall 25 .*designers\/dotwork-web\/app\/src\/badReact\.ts.*react/, bad.output);
 
   const good = check({
     'libs/pc-dom/src/ok.ts': 'export const ok = () => document.createElement("div");\n',

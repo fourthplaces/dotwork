@@ -630,22 +630,24 @@ export function mountDotworkStudio(
 
   const syncAllBinders = () => {
     if (disposed) return;
-    const st = machine.getState();
-    const shell = machine.contexts.studioShell.views.ui();
-    const showHome = shell.screen === 'home' && !true; // DotworkStudio runs with hideHome=true
-    homeHostEl.style.display = showHome ? '' : 'none';
-    (ws.root as HTMLElement).style.display = showHome ? 'none' : '';
-    ws.update({ previewMode: st.workspace.previewMode });
+    machine.group.batch(() => {
+      const st = machine.getState();
+      const shell = machine.contexts.studioShell.views.ui();
+      const showHome = shell.screen === 'home' && !true; // DotworkStudio runs with hideHome=true
+      homeHostEl.style.display = showHome ? '' : 'none';
+      (ws.root as HTMLElement).style.display = showHome ? 'none' : '';
+      ws.update({ previewMode: st.workspace.previewMode });
 
-    homeLibraryBinder?.sync();
-    stageBinder?.sync();
-    topBarBinder?.sync();
-    bottomDockBinder?.sync();
-    leftPanelBinder?.sync();
-    rightPanelBinder?.sync();
-    overlaysBinder?.sync();
-    quickFindBinder?.sync();
-    modalsBinder?.sync();
+      homeLibraryBinder?.sync();
+      stageBinder?.sync();
+      topBarBinder?.sync();
+      bottomDockBinder?.sync();
+      leftPanelBinder?.sync();
+      rightPanelBinder?.sync();
+      overlaysBinder?.sync();
+      quickFindBinder?.sync();
+      modalsBinder?.sync();
+    });
   };
 
   const rootSyncTask = {

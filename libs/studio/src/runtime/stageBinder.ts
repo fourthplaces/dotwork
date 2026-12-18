@@ -84,7 +84,6 @@ import {
 import { stageChromePure } from '../machines/contexts/stageChrome.pure.ts';
 import { createThreadViewContext } from '../machines/contexts/threadView.gen.ts';
 import { threadViewPure } from '../machines/contexts/threadView.pure.ts';
-import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
 import { evaluatedValueToPcExpr, extractColorTokenSwatches } from '../session/pcExpr.ts';
 import { planCanvasToolInsert } from '../session/pcInsert.ts';
 import {
@@ -162,15 +161,15 @@ function resolveActiveCanvasToolContext(opts: {
 
 function createStageChromeController(
   hostEl: HTMLElement,
+  studio: StudioMountEnv['studio'],
   scheduler: StudioMountEnv['scheduler'],
 ) {
-  const group = createMachineGroup();
-  const ctx = createStageChromeContext({ pure: stageChromePure, group });
+  const ctx = createStageChromeContext({ pure: stageChromePure, group: studio.group });
   let latest: (StageChromeData & StageChromeCallbacks) | null = null;
 
-  const unsub = group.bus.subscribe((fact, payload) => {
+  const unsub = studio.bus.subscribe((fact, payload) => {
     const p = latest;
-    if (!p) return;
+    if (!p || p.renderOnly === 'loader') return;
     const d = (payload ?? {}) as Record<string, unknown>;
     switch (fact) {
       case 'stageChrome/scLensSelected':
@@ -311,7 +310,7 @@ function createStageChromeController(
     dispose() {
       mounted.destroy();
       unsub();
-      group.dispose();
+      ctx.dispose();
     },
   };
 }
@@ -351,14 +350,12 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
   let latestViewportData: StageViewportData | null = null;
 
   // Preview HUD Metal controller
-  let phGroup: MachineGroup | null = null;
   let phCtx: PreviewHudContextHandle | null = null;
   let phMount: { destroy(): void } | null = null;
   let unsubPhBus: (() => void) | null = null;
   let latestPreviewCanvases: PreviewCanvasOption[] = [];
 
   // Pipeline UI Metal controller
-  let puGroup: MachineGroup | null = null;
   let puCtx: PipelineUiContextHandle | null = null;
   let puMount: { destroy(): void } | null = null;
   let unsubPuBus: (() => void) | null = null;
@@ -372,8 +369,7 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
   let lastMenuKey = '';
 
   const mountPinThread = (slotEl: Element, initialPin: StagePinItem) => {
-    const g = createMachineGroup();
-    const ctx = createThreadViewContext({ pure: threadViewPure, group: g });
+    const ctx = createThreadViewContext({ pure: threadViewPure, group: studio.group });
     let currentPin = initialPin;
     const syncPin = (pin: StagePinItem) => {
       const tools = latestViewportData?.tools;
@@ -397,10 +393,11 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
     };
     syncPin(initialPin);
 
-    const unsub = g.bus.subscribe((fact, payload) => {
+    const unsub = studio.bus.subscribe((fact, payload) => {
       const tools = latestViewportData?.tools;
       if (!tools) return;
       const d = (payload ?? {}) as Record<string, unknown>;
+      if (d.variant !== 'popover' || d.threadId !== currentPin.id) return;
       if (fact === 'threadView/tvReplySubmitted') {
         const text = String(d.emitText ?? '').trim();
         if (text) {
@@ -448,7 +445,7 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
       destroy() {
         mounted.destroy();
         unsub();
-        g.dispose();
+        ctx.dispose();
       },
     };
   };
@@ -473,9 +470,8 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
     phMount = null;
     unsubPhBus?.();
     unsubPhBus = null;
+    phCtx?.dispose();
     phCtx = null;
-    phGroup?.dispose();
-    phGroup = null;
     previewHudHost.replaceChildren();
   };
 
@@ -484,9 +480,8 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
     puMount = null;
     unsubPuBus?.();
     unsubPuBus = null;
+    puCtx?.dispose();
     puCtx = null;
-    puGroup?.dispose();
-    puGroup = null;
     pipelineHost.replaceChildren();
   };
 
@@ -1801,11 +1796,9 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
               )
               .map((v, idx) => ({ id: v.id, label: v.label, sceneIndex: idx }));
       if (!phMount) {
-        const g = createMachineGroup();
-        const c = createPreviewHudContext({ pure: previewHudPure, group: g });
-        phGroup = g;
+        const c = createPreviewHudContext({ pure: previewHudPure, group: studio.group });
         phCtx = c;
-        unsubPhBus = g.bus.subscribe((fact, payload) => {
+        unsubPhBus = studio.bus.subscribe((fact, payload) => {
           if (fact === 'previewHud/phCanvasSelected') {
             studio.actions.tapScene(Number(payload.emitSceneIndex ?? 0));
           } else if (fact === 'previewHud/phViewportChanged') {
@@ -1898,11 +1891,9 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
         teardownPipeline();
       } else {
         if (!puMount) {
-          const g = createMachineGroup();
-          const c = createPipelineUiContext({ pure: pipelineUiPure, group: g });
-          puGroup = g;
+          const c = createPipelineUiContext({ pure: pipelineUiPure, group: studio.group });
           puCtx = c;
-          unsubPuBus = g.bus.subscribe((fact, payload) => {
+          unsubPuBus = studio.bus.subscribe((fact, payload) => {
             const curSt = studio.getState();
             const curProj = selectActiveProject(curSt);
             const curBranch = selectActiveBranch(curSt);
@@ -2006,7 +1997,7 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
       if (!progressText && !progressDetail) {
         teardownLoader();
       } else {
-        if (!loaderCtrl) loaderCtrl = createStageChromeController(loaderHost, scheduler);
+        if (!loaderCtrl) loaderCtrl = createStageChromeController(loaderHost, studio, scheduler);
         loaderCtrl.sync({
           renderOnly: 'loader',
           playing: st.stage.playing,
@@ -2076,7 +2067,6 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
   let barHost: HTMLDivElement | null = null;
   let toolbarCtrl: ReturnType<typeof createStageChromeController> | null = null;
 
-  let hrbGroup: MachineGroup | null = null;
   let hrbCtx: HistoryReelBarContextHandle | null = null;
   let hrbMount: { destroy(): void } | null = null;
   let unsubHrbBus: (() => void) | null = null;
@@ -2088,9 +2078,8 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
     hrbMount = null;
     unsubHrbBus?.();
     unsubHrbBus = null;
+    hrbCtx?.dispose();
     hrbCtx = null;
-    hrbGroup?.dispose();
-    hrbGroup = null;
     trayHost = null;
     barHost = null;
     hostEl.replaceChildren();
@@ -2253,11 +2242,9 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
     if (historyActive) {
       if (mode !== 'history') {
         teardown();
-        const g = createMachineGroup();
-        const c = createHistoryReelBarContext({ pure: historyReelBarPure, group: g });
-        hrbGroup = g;
+        const c = createHistoryReelBarContext({ pure: historyReelBarPure, group: studio.group });
         hrbCtx = c;
-        unsubHrbBus = g.bus.subscribe((fact, payload) => {
+        unsubHrbBus = studio.bus.subscribe((fact, payload) => {
           if (fact === 'historyReelBar/hrbSeeked') {
             env.historyReel.actions.seekToIndex(Number(payload.emitIndex ?? 0));
           } else if (fact === 'historyReelBar/hrbPlayToggled') {
@@ -2317,7 +2304,7 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
       trayHost = document.createElement('div');
       barHost = document.createElement('div');
       hostEl.append(trayHost, barHost);
-      toolbarCtrl = createStageChromeController(barHost, scheduler);
+      toolbarCtrl = createStageChromeController(barHost, studio, scheduler);
       mode = 'toolbar';
     }
 

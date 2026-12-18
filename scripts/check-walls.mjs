@@ -886,6 +886,22 @@ for (const f of all) {
       }
     }
   }
+  // Wall 25e (Single Authoritative StudioMachineGroup):
+  // UI binders and Studio mount shells MUST NOT spawn disconnected `createMachineGroup()` islands —
+  // every UI context joins `studio.group` for atomic batching, shared bus, and unified clock/trace.
+  if (
+    f.rel.startsWith('libs/studio/src/runtime/') ||
+    f.rel === 'libs/studio/src/mountStudioApp.ts' ||
+    f.rel.startsWith('libs/ui/src/')
+  ) {
+    if (/\bcreateMachineGroup\b/.test(f.code)) {
+      fail(
+        25,
+        f,
+        'spawns disconnected createMachineGroup() island (must share studio.group — ONE MachineGroup per Studio)',
+      );
+    }
+  }
   // Wall 17: portable studio entry, containers, app core, and session client stay portable
   // (no hardcoded /api/ paths, localStorage, or window.history; legacy web-host engines live under domains/*/engine.ts).
   if (f.rel.startsWith('libs/studio/src/') && !f.rel.startsWith('libs/studio/src/domains/')) {

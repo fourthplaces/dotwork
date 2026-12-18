@@ -113,7 +113,6 @@ import {
   type TriggersPlaybackContextHandle,
 } from '../machines/contexts/triggersPlayback.gen.ts';
 import { triggersPlaybackPure } from '../machines/contexts/triggersPlayback.pure.ts';
-import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveEditableBatchPcTargets } from '../session/pcActions.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
@@ -403,7 +402,6 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
   let mode: 'hidden' | 'collapsed' | 'open' = 'hidden';
   let slotRev = 0;
 
-  let group: MachineGroup | null = null;
   let rp: RightPanelContextHandle | null = null;
   let states: StatesSectionContextHandle | null = null;
   let multi: MultiSelectionContextHandle | null = null;
@@ -457,15 +455,20 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
     minimapListeners.clear();
     unsubBus?.();
     unsubBus = null;
+    rp?.dispose();
     rp = null;
+    states?.dispose();
     states = null;
+    multi?.dispose();
     multi = null;
+    trans?.dispose();
     trans = null;
+    trig?.dispose();
     trig = null;
+    pop?.dispose();
     pop = null;
+    thread?.dispose();
     thread = null;
-    group?.dispose();
-    group = null;
     hostEl.replaceChildren();
   };
 
@@ -600,7 +603,7 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
 
   const mountOpen = () => {
     teardownAll();
-    const g = createMachineGroup();
+    const g = studio.group;
     const rpCtx = createRightPanelContext({ pure: rightPanelPure, group: g });
     const statesCtx = createStatesSectionContext({ pure: statesSectionPure, group: g });
     const multiCtx = createMultiSelectionContext({ pure: multiSelectionPure, group: g });
@@ -608,7 +611,6 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
     const trigCtx = createTriggersPlaybackContext({ pure: triggersPlaybackPure, group: g });
     const popCtx = createDesignPopoverContext({ pure: designPopoverPure, group: g });
     const threadCtx = createThreadViewContext({ pure: threadViewPure, group: g });
-    group = g;
     rp = rpCtx;
     states = statesCtx;
     multi = multiCtx;
@@ -617,7 +619,7 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
     pop = popCtx;
     thread = threadCtx;
 
-    unsubBus = g.bus.subscribe((fact, payload) => {
+    unsubBus = studio.bus.subscribe((fact, payload) => {
       const p = snap;
       const d = (payload ?? {}) as Record<string, unknown>;
       switch (fact) {
@@ -805,8 +807,9 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
           p.popoverConfig?.onSaveCurrentVariant();
           break;
 
-        // Pinned ThreadView
+        // Pinned ThreadView (filter by panel variant so canvas pin popovers never cross-talk)
         case 'threadView/tvReplySubmitted': {
+          if (d.variant !== 'panel') break;
           const text = String(d.emitText ?? '').trim();
           if (text) {
             p.pinnedThread?.onTypingChange?.(false);
@@ -815,15 +818,19 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
           break;
         }
         case 'threadView/tvTypingChanged':
+          if (d.variant !== 'panel') break;
           p.pinnedThread?.onTypingChange?.(Boolean(d.emitTyping));
           break;
         case 'threadView/tvResolveToggled':
+          if (d.variant !== 'panel') break;
           p.pinnedThread?.onToggleResolve();
           break;
         case 'threadView/tvCancelRequested':
+          if (d.variant !== 'panel') break;
           p.pinnedThread?.onCancelActive?.();
           break;
         case 'threadView/tvRevertRequested': {
+          if (d.variant !== 'panel') break;
           const txId = String(d.emitTxId ?? '');
           if (txId) p.pinnedThread?.onRevertTx?.(txId, (d.emitTxGroupId as string | null) ?? null);
           break;

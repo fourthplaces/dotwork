@@ -93,13 +93,13 @@ context threadView (layer: ui) {
   in quickReplyClicked(prompt: string)
   in resolveToggled
 
-  pub fact tvReplySubmitted(emitText: string)
-  pub fact tvTypingChanged(emitTyping: bool)
-  pub fact tvCancelRequested
-  pub fact tvRevertRequested(emitTxId: string, emitTxGroupId: string?)
-  pub fact tvQuickReplySelected(emitPrompt: string)
-  pub fact tvResolveToggled
-  pub fact tvCloseRequested
+  pub fact tvReplySubmitted(variant: "popover" | "panel", threadId: string, emitText: string)
+  pub fact tvTypingChanged(variant: "popover" | "panel", threadId: string, emitTyping: bool)
+  pub fact tvCancelRequested(variant: "popover" | "panel", threadId: string)
+  pub fact tvRevertRequested(variant: "popover" | "panel", threadId: string, emitTxId: string, emitTxGroupId: string?)
+  pub fact tvQuickReplySelected(variant: "popover" | "panel", threadId: string, emitPrompt: string)
+  pub fact tvResolveToggled(variant: "popover" | "panel", threadId: string)
+  pub fact tvCloseRequested(variant: "popover" | "panel", threadId: string)
 
   machine flow {
     data {
@@ -131,15 +131,15 @@ context threadView (layer: ui) {
       ready {
         on synced
         on stepsToggled
-        on cancelClicked -> stay emit pub tvCancelRequested
-        on draftChanged -> stay emit pub tvTypingChanged(emitTyping)
-        on replySubmitted -> stay emit pub tvReplySubmitted(emitText)
-        on sendClicked -> stay emit pub tvReplySubmitted(emitText)
-        on composerBlurred -> stay emit pub tvTypingChanged(emitTyping)
-        on closeRequested -> stay emit pub tvCloseRequested
-        on undoClicked -> stay emit pub tvRevertRequested(emitTxId, emitTxGroupId)
-        on quickReplyClicked -> stay emit pub tvQuickReplySelected(emitPrompt)
-        on resolveToggled -> stay emit pub tvResolveToggled
+        on cancelClicked -> stay emit pub tvCancelRequested(variant, threadId)
+        on draftChanged -> stay emit pub tvTypingChanged(variant, threadId, emitTyping)
+        on replySubmitted -> stay emit pub tvReplySubmitted(variant, threadId, emitText)
+        on sendClicked -> stay emit pub tvReplySubmitted(variant, threadId, emitText)
+        on composerBlurred -> stay emit pub tvTypingChanged(variant, threadId, emitTyping)
+        on closeRequested -> stay emit pub tvCloseRequested(variant, threadId)
+        on undoClicked -> stay emit pub tvRevertRequested(variant, threadId, emitTxId, emitTxGroupId)
+        on quickReplyClicked -> stay emit pub tvQuickReplySelected(variant, threadId, emitPrompt)
+        on resolveToggled -> stay emit pub tvResolveToggled(variant, threadId)
       }
     }
   }

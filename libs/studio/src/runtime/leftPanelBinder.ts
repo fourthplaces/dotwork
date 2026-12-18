@@ -18,7 +18,6 @@ import {
   selectEntityRows,
   selectFocusedEntity,
 } from '../app/selectors.ts';
-import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
 import {
   createFilesNavContext,
   type FilesNavContextHandle,
@@ -50,12 +49,10 @@ import {
 export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv): StudioBinder {
   const { studio, scheduler } = env;
   let mode: 'hidden' | 'collapsed' | 'open' = 'hidden';
-  let leftGroup: MachineGroup | null = null;
   let leftCtx: LeftSidebarContextHandle | null = null;
   let leftMount: { destroy(): void } | null = null;
   let unsubLeftBus: (() => void) | null = null;
 
-  let filesNavGroup: MachineGroup | null = null;
   let filesNavCtx: FilesNavContextHandle | null = null;
   let unsubFilesBus: (() => void) | null = null;
   let filesNavAlive = true;
@@ -93,25 +90,21 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
     leftMount = null;
     unsubFilesBus?.();
     unsubFilesBus = null;
+    filesNavCtx?.dispose();
     filesNavCtx = null;
-    filesNavGroup?.dispose();
-    filesNavGroup = null;
     unsubLeftBus?.();
     unsubLeftBus = null;
+    leftCtx?.dispose();
     leftCtx = null;
-    leftGroup?.dispose();
-    leftGroup = null;
     hostEl.replaceChildren();
   };
 
   const mountOpen = () => {
     teardownOpen();
-    const group = createMachineGroup();
-    const ctx = createLeftSidebarContext({ pure: leftSidebarPure, group });
-    leftGroup = group;
+    const ctx = createLeftSidebarContext({ pure: leftSidebarPure, group: studio.group });
     leftCtx = ctx;
 
-    unsubLeftBus = group.bus.subscribe((fact, payload) => {
+    unsubLeftBus = studio.bus.subscribe((fact, payload) => {
       if (fact === 'leftSidebar/lsHoverChanged') {
         studio.contexts.selection.in.entityHovered({
           entityId: (payload.emitHoverId as string | null) ?? null,
@@ -259,13 +252,11 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
             studio.contexts.studioShell.in.panelResized({ side: 'left', width: nextWidth }),
         })),
         '@dotwork/ui/FilesNavSlot': createNestedMountExtern((slotEl) => {
-          const fg = createMachineGroup();
-          const fc = createFilesNavContext({ pure: filesNavPure, group: fg });
-          filesNavGroup = fg;
+          const fc = createFilesNavContext({ pure: filesNavPure, group: studio.group });
           filesNavCtx = fc;
           filesNavAlive = true;
           syncFilesNav();
-          unsubFilesBus = fg.bus.subscribe((fact, payload) => {
+          unsubFilesBus = studio.bus.subscribe((fact, payload) => {
             if (fact === 'filesNav/fnFileSelected') {
               const path = String(payload.emitPath ?? '');
               if (path) env.onSelectPcPage?.(path);
@@ -383,8 +374,7 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
               unsubFilesBus?.();
               unsubFilesBus = null;
               if (filesNavCtx === fc) filesNavCtx = null;
-              if (filesNavGroup === fg) filesNavGroup = null;
-              fg.dispose();
+              fc.dispose();
             },
           };
         }),
