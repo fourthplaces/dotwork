@@ -5,6 +5,7 @@ import {
   createLayerTreeInteractionsExtern,
   createNestedMountExtern,
   createPanelResizeGripExtern,
+  createRevealIconButton,
   mountFilesNavPanel,
   mountLeftSidebarView,
   type LeftFileDeletePolicy,
@@ -40,11 +41,7 @@ import {
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
-import {
-  createRevealIconButton,
-  type StudioBinder,
-  type StudioMountEnv,
-} from './studioBindingsTypes.ts';
+import type { StudioBinder, StudioMountEnv } from './studioBindingsTypes.ts';
 
 export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv): StudioBinder {
   const { studio, scheduler } = env;

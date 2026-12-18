@@ -22,7 +22,10 @@ import {
   mountStageChromeView,
   mountStageViewportStandalone,
   mountThreadViewRoot,
+  renderStageContextMenu,
+  renderStageDockTrays,
   type CanvasBoardLayerData,
+  type StageContextMenuEntry,
   type HistoryReelBeatItem,
   type HistoryReelPlaybackSpeed,
   type PipelineLayerCardItem,
@@ -592,62 +595,14 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
         inspectedOverrideDecls.length > 0,
     );
 
-    const frag = document.createDocumentFragment();
-    const scrim = document.createElement('div');
-    scrim.style.cssText = 'position:fixed;inset:0;z-index:59;pointer-events:auto;';
-    const dismissScrim = (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      closeMenu();
-    };
-    scrim.addEventListener('pointerdown', dismissScrim);
-    scrim.addEventListener('mousedown', dismissScrim);
-    scrim.addEventListener('click', dismissScrim);
-    scrim.addEventListener('contextmenu', dismissScrim);
-    frag.appendChild(scrim);
-
-    const menu = document.createElement('div');
-    menu.className = 'dw-popover-surface';
-    menu.setAttribute('role', 'menu');
-    menu.setAttribute('tabindex', '-1');
-    menu.setAttribute('data-testid', 'canvas-context-menu');
-    menu.style.cssText = `position:fixed;left:${canvasMenu.x}px;top:${canvasMenu.y}px;width:max-content;min-width:240px;max-width:340px;z-index:60;pointer-events:auto;outline:none;background:var(--dw-panel,#16181f);border:1px solid var(--dw-border,rgba(255,255,255,0.1));border-radius:10px;padding:4px;box-shadow:0 16px 40px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:2px;`;
-    menu.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closeMenu();
-      }
-    });
-    for (const evName of ['pointerdown', 'pointerup', 'mousedown', 'click', 'dblclick']) {
-      menu.addEventListener(evName, (e) => e.stopPropagation());
-    }
-
+    const items: StageContextMenuEntry[] = [];
     const addRow = (
       label: string,
       testId: string,
       onClick: () => void,
       opts?: { shortcut?: string; danger?: boolean },
     ) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.setAttribute('role', 'menuitem');
-      btn.setAttribute('data-testid', testId);
-      btn.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:6px 10px;border:none;border-radius:6px;background:transparent;color:${opts?.danger ? 'var(--dw-danger,#f87171)' : 'var(--dw-ink,#f3f4f6)'};font-size:12px;cursor:pointer;text-align:left;`;
-      const lbl = document.createElement('span');
-      lbl.textContent = label;
-      btn.appendChild(lbl);
-      if (opts?.shortcut) {
-        const meta = document.createElement('span');
-        meta.textContent = opts.shortcut;
-        meta.style.cssText = 'font-size:10px;opacity:0.65;font-family:var(--dw-font-mono,monospace);';
-        btn.appendChild(meta);
-      }
-      btn.addEventListener('click', () => {
-        onClick();
-        closeMenu();
-      });
-      menu.appendChild(btn);
+      items.push({ kind: 'item', label, testId, onClick, shortcut: opts?.shortcut, danger: opts?.danger });
     };
 
     if (targetBox) {
@@ -764,9 +719,7 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
       });
     }
     if (menuNode && !menuNode.isFallbackPreview && menuNode.sourceId && env.onPcLayerMutate) {
-      const div = document.createElement('div');
-      div.style.cssText = 'height:1px;background:var(--dw-border,rgba(255,255,255,0.08));margin:3px 0;';
-      menu.appendChild(div);
+      items.push({ kind: 'divider' });
       addRow(
         'Delete',
         'canvas-ctx-delete',
@@ -781,9 +734,12 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
       );
     }
 
-    frag.appendChild(menu);
-    menuOverlayHost.replaceChildren(frag);
-    menu.focus({ preventScroll: true });
+    renderStageContextMenu(menuOverlayHost, {
+      x: canvasMenu.x,
+      y: canvasMenu.y,
+      items,
+      onClose: closeMenu,
+    });
   };
 
   const sync = () => {
@@ -2089,144 +2045,57 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
     if (!trayHost) return;
     const st = studio.getState();
     const synthesisProgress = st.session.synthesisProgress;
-    const visibleProposals = st.session.staging.proposals.filter((p) => !p.private);
-    if (!synthesisProgress && visibleProposals.length === 0) {
-      if (trayHost.childNodes.length > 0) trayHost.replaceChildren();
-      return;
-    }
-    const stack = document.createElement('div');
-    stack.className = 'dw-dock-tray-stack';
-
-    if (synthesisProgress) {
-      const tray = document.createElement('div');
-      tray.className = 'dw-dock-tray dw-dock-tray--progress';
-      tray.setAttribute('data-testid', 'live-pipeline-progress');
-      tray.setAttribute('role', 'status');
-      tray.setAttribute('aria-live', 'polite');
-
-      const head = document.createElement('div');
-      head.className = 'dw-dock-progress-head';
-      const title = document.createElement('span');
-      title.className = 'dw-dock-progress-title';
-      title.textContent =
-        synthesisProgress.label +
-        (synthesisProgress.totalSteps > 1
-          ? ` (${Math.min(synthesisProgress.stepIndex + 1, synthesisProgress.totalSteps)}/${synthesisProgress.totalSteps})`
-          : '');
-      const meta = document.createElement('span');
-      meta.className = 'dw-dock-progress-meta';
-      const tid = document.createElement('span');
-      tid.textContent = synthesisProgress.targetId;
-      const dismissBtn = document.createElement('button');
-      dismissBtn.type = 'button';
-      dismissBtn.className = 'dw-staging-dismiss';
-      dismissBtn.setAttribute('aria-label', 'Dismiss pipeline progress');
-      dismissBtn.textContent = '✕';
-      dismissBtn.addEventListener('click', () => studio.actions.setSynthesisProgress(null));
-      meta.append(tid, dismissBtn);
-      head.append(title, meta);
-      tray.appendChild(head);
-
-      if (synthesisProgress.detail) {
-        const det = document.createElement('div');
-        det.className = 'dw-dock-progress-detail';
-        det.textContent = synthesisProgress.detail;
-        tray.appendChild(det);
-      }
-
-      const track = document.createElement('div');
-      track.className = 'dw-dock-progress-track';
-      const fill = document.createElement('div');
-      fill.className = 'dw-dock-progress-fill';
-      fill.style.width = `${Math.round(Math.max(0, Math.min(1, synthesisProgress.fraction)) * 100)}%`;
-      fill.style.background = synthesisProgress.fraction >= 1 ? '#6ee7b7' : '#7dd3fc';
-      track.appendChild(fill);
-      tray.appendChild(track);
-      stack.appendChild(tray);
-    }
-
-    if (visibleProposals.length > 0) {
-      const staging = st.session.staging;
-      const client = env.getSessionClient();
-      const tray = document.createElement('div');
-      tray.className = 'dw-dock-tray dw-staging-tray';
-      tray.setAttribute('role', 'region');
-      tray.setAttribute('aria-label', 'AI proposed variations');
-
-      const lbl = document.createElement('span');
-      lbl.className = 'dw-staging-label';
-      lbl.textContent = 'AI Variations';
-      tray.appendChild(lbl);
-
-      const chips = document.createElement('div');
-      chips.className = 'dw-staging-chips';
-      visibleProposals.forEach((prop, idx) => {
+    const staging = st.session.staging;
+    const visibleProposals = staging.proposals.filter((p) => !p.private);
+    const client = env.getSessionClient();
+    renderStageDockTrays(trayHost, {
+      progress: synthesisProgress
+        ? {
+            label: synthesisProgress.label,
+            stepIndex: synthesisProgress.stepIndex,
+            totalSteps: synthesisProgress.totalSteps,
+            targetId: synthesisProgress.targetId,
+            detail: synthesisProgress.detail,
+            fraction: synthesisProgress.fraction,
+            onDismiss: () => studio.actions.setSynthesisProgress(null),
+          }
+        : null,
+      proposals: visibleProposals.map((prop) => {
         const isActive = staging.previewingId === prop.id;
-        const wrap = document.createElement('span');
-        wrap.style.cssText = 'display:inline-flex;align-items:center;gap:2px;';
-
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `dw-staging-chip${isActive ? ' dw-staging-chip--active' : ''}`;
-        btn.title = prop.rationale || prop.label;
-        btn.textContent = `${idx + 1}. ${prop.label}`;
-        btn.addEventListener('mouseenter', () => {
-          void client?.previewVariation(prop.id).catch(() => {});
-        });
-        btn.addEventListener('click', () => {
-          void client?.previewVariation(isActive ? null : prop.id).catch(() => {});
-        });
-
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'dw-staging-dismiss';
-        delBtn.title = `Dismiss "${prop.label}" (logged to taste feed)`;
-        delBtn.setAttribute('aria-label', `Dismiss ${prop.label}`);
-        delBtn.textContent = '×';
-        delBtn.addEventListener('click', () => {
-          env.onRecordRecentEdit({ kind: 'dismiss', target: prop.label });
-          const remaining = staging.proposals.filter((p) => p.id !== prop.id);
-          const nextPreview = staging.previewingId === prop.id ? null : staging.previewingId;
-          if (remaining.length === 0) void client?.discardVariations().catch(() => {});
-          else if (staging.previewingId === prop.id) void client?.previewVariation(null).catch(() => {});
-          studio.contexts.session.in.stagingUpdated({
-            staging: { proposals: remaining, previewingId: nextPreview },
-          });
-        });
-
-        wrap.append(btn, delBtn);
-        chips.appendChild(wrap);
-      });
-      tray.appendChild(chips);
-
-      if (staging.previewingId) {
-        const keepBtn = document.createElement('button');
-        keepBtn.type = 'button';
-        keepBtn.className = 'dw-staging-apply';
-        keepBtn.textContent = 'Keep';
-        keepBtn.addEventListener('click', () => {
-          const id = staging.previewingId;
-          const keptProp = staging.proposals.find((p) => p.id === id);
-          if (keptProp) env.onRecordRecentEdit({ kind: 'keep', target: keptProp.label });
-          if (id) void client?.applyVariation(id).catch(() => {});
-        });
-        tray.appendChild(keepBtn);
-      }
-
-      const dismissAll = document.createElement('button');
-      dismissAll.type = 'button';
-      dismissAll.className = 'dw-staging-dismiss';
-      dismissAll.title = 'Dismiss proposed variations';
-      dismissAll.setAttribute('aria-label', 'Dismiss proposed variations');
-      dismissAll.textContent = '×';
-      dismissAll.addEventListener('click', () => {
+        return {
+          id: prop.id,
+          label: prop.label,
+          rationale: prop.rationale,
+          active: isActive,
+          onHover: () => {
+            void client?.previewVariation(prop.id).catch(() => {});
+          },
+          onClick: () => {
+            void client?.previewVariation(isActive ? null : prop.id).catch(() => {});
+          },
+          onDismiss: () => {
+            env.onRecordRecentEdit({ kind: 'dismiss', target: prop.label });
+            const remaining = staging.proposals.filter((p) => p.id !== prop.id);
+            const nextPreview = staging.previewingId === prop.id ? null : staging.previewingId;
+            if (remaining.length === 0) void client?.discardVariations().catch(() => {});
+            else if (staging.previewingId === prop.id) void client?.previewVariation(null).catch(() => {});
+            studio.contexts.session.in.stagingUpdated({
+              staging: { proposals: remaining, previewingId: nextPreview },
+            });
+          },
+        };
+      }),
+      showKeep: Boolean(staging.previewingId),
+      onKeep: () => {
+        const id = staging.previewingId;
+        const keptProp = staging.proposals.find((p) => p.id === id);
+        if (keptProp) env.onRecordRecentEdit({ kind: 'keep', target: keptProp.label });
+        if (id) void client?.applyVariation(id).catch(() => {});
+      },
+      onDismissAll: () => {
         void client?.discardVariations().catch(() => {});
-      });
-      tray.appendChild(dismissAll);
-      stack.appendChild(tray);
-    }
-
-    trayHost.replaceChildren(stack);
+      },
+    });
   };
 
   const sync = () => {

@@ -577,6 +577,7 @@ test('wall 25 enforces zero-React pc-dom purity and zero-sidecar MountedTarget b
     'libs/ui/src/widgets/BadPicker.ts': "import { stage } from '../../../studio/src/machines/contexts/stage.gen.ts';\nexport const y = stage;\n",
     'libs/ui/src/dom/badHelper.ts': "import { createRoot } from 'react-dom/client';\nexport const r = createRoot;\n",
     'libs/studio/src/runtime/badIsland.ts': "import { createMachineGroup } from '../machines/runtime.ts';\nexport const g = createMachineGroup();\n",
+    'libs/studio/src/runtime/badUiDom.ts': "export const b = () => document.createElement('button');\n",
     'designers/dotwork-web/app/src/badReact.ts': "import React from 'react';\nexport const r = React;\n",
   });
   assert.equal(bad.status, 1, bad.output);
@@ -587,6 +588,7 @@ test('wall 25 enforces zero-React pc-dom purity and zero-sidecar MountedTarget b
   assert.match(bad.output, /wall 25 .*libs\/ui\/src\/widgets\/BadPicker\.ts.*stage\.gen\.ts/, bad.output);
   assert.match(bad.output, /wall 25 .*libs\/ui\/src\/dom\/badHelper\.ts.*react-dom\/client/, bad.output);
   assert.match(bad.output, /wall 25 .*libs\/studio\/src\/runtime\/badIsland\.ts.*createMachineGroup/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/studio\/src\/runtime\/badUiDom\.ts.*raw UI DOM/, bad.output);
   assert.match(bad.output, /wall 25 .*designers\/dotwork-web\/app\/src\/badReact\.ts.*react/, bad.output);
 
   const good = check({

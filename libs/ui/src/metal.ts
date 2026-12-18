@@ -75,8 +75,20 @@ export {
   createLayerTreeInteractionsExtern,
   createNestedMountExtern,
   createPanelResizeGripExtern,
+  createRevealIconButton,
   type LayerTreeInteractionsHandlers,
 } from './widgets/panelChrome.ts';
+export {
+  renderStageContextMenu,
+  renderStageDockTrays,
+  type StageContextMenuDivider,
+  type StageContextMenuEntry,
+  type StageContextMenuItem,
+  type StageContextMenuSpec,
+  type StageDockProgressSpec,
+  type StageDockProposalItem,
+  type StageDockTraysSpec,
+} from './widgets/stageOverlays.ts';
 export {
   createThreadFileAttachExtern,
   createThreadRichBodyExtern,

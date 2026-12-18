@@ -902,6 +902,24 @@ for (const f of all) {
       );
     }
   }
+  // Wall 25f (Zero Raw UI DOM Authoring in @dotwork/studio Runtime):
+  // Studio runtime binders may only create plain layout slot <div> containers; all buttons, spans,
+  // inputs, images, and SVGs must live in `@dotwork/ui` (.pc + .pcm or Wall-25b pure widgets).
+  if (
+    f.rel.startsWith('libs/studio/src/runtime/') ||
+    f.rel === 'libs/studio/src/mountStudioApp.ts'
+  ) {
+    const rawUiDomHit = f.code.match(
+      /\bcreateElementNS\b|\bcreateElement\(\s*['"](?:button|span|input|textarea|select|img|svg|a|label|ul|ol|li|p|h[1-6])['"]\s*\)/,
+    );
+    if (rawUiDomHit) {
+      fail(
+        25,
+        f,
+        `authors raw UI DOM (${rawUiDomHit[0]}) inside @dotwork/studio runtime (move UI markup into @dotwork/ui)`,
+      );
+    }
+  }
   // Wall 17: portable studio entry, containers, app core, and session client stay portable
   // (no hardcoded /api/ paths, localStorage, or window.history; legacy web-host engines live under domains/*/engine.ts).
   if (f.rel.startsWith('libs/studio/src/') && !f.rel.startsWith('libs/studio/src/domains/')) {
