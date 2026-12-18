@@ -372,12 +372,27 @@ pub struct ResolvedWhenMount {
 }
 
 #[derive(Debug, Clone)]
+pub struct ResolvedMatchMountArm {
+    pub variant: String,
+    pub mount: ResolvedMount,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedMatchMount {
+    pub discriminant: String,
+    pub slot: String,
+    pub arms: Vec<ResolvedMatchMountArm>,
+}
+
+#[derive(Debug, Clone)]
 pub enum ResolvedEachBody {
     Inline {
         component: Option<String>,
         props: Vec<ResolvedPropBind>,
         signals: Vec<ResolvedSignalBind>,
+        sub_mounts: Vec<ResolvedMount>,
         when_mounts: Vec<ResolvedWhenMount>,
+        match_mounts: Vec<ResolvedMatchMount>,
         nested_each: Vec<ResolvedEach>,
         extern_slots: Vec<ResolvedExternSlot>,
     },
@@ -393,7 +408,9 @@ pub struct ResolvedMatchArm {
     pub component: String,
     pub props: Vec<ResolvedPropBind>,
     pub signals: Vec<ResolvedSignalBind>,
+    pub sub_mounts: Vec<ResolvedMount>,
     pub when_mounts: Vec<ResolvedWhenMount>,
+    pub match_mounts: Vec<ResolvedMatchMount>,
     pub nested_each: Vec<ResolvedEach>,
     pub extern_slots: Vec<ResolvedExternSlot>,
 }
@@ -422,7 +439,9 @@ pub struct ResolvedMount {
     pub at_slot: Option<String>,
     pub props: Vec<ResolvedPropBind>,
     pub signals: Vec<ResolvedSignalBind>,
+    pub sub_mounts: Vec<ResolvedMount>,
     pub when_mounts: Vec<ResolvedWhenMount>,
+    pub match_mounts: Vec<ResolvedMatchMount>,
     pub each_blocks: Vec<ResolvedEach>,
     pub extern_slots: Vec<ResolvedExternSlot>,
     /// Every mounted component instance in this subtree (root + nested `when` / `each` / `match`).
@@ -1245,7 +1264,9 @@ fn resolve_mount(
         at_slot: m.at_slot.clone(),
         props: resolved.props,
         signals: resolved.signals,
+        sub_mounts: resolved.sub_mounts,
         when_mounts: resolved.when_mounts,
+        match_mounts: resolved.match_mounts,
         each_blocks: resolved.each_blocks,
         extern_slots: resolved.extern_slots,
         mounted_instances,
@@ -1258,7 +1279,9 @@ fn resolve_mount(
 struct ResolvedItems {
     props: Vec<ResolvedPropBind>,
     signals: Vec<ResolvedSignalBind>,
+    sub_mounts: Vec<ResolvedMount>,
     when_mounts: Vec<ResolvedWhenMount>,
+    match_mounts: Vec<ResolvedMatchMount>,
     each_blocks: Vec<ResolvedEach>,
     extern_slots: Vec<ResolvedExternSlot>,
 }
@@ -1280,7 +1303,9 @@ fn resolve_items(
 ) -> ResolvedItems {
     let mut props = Vec::new();
     let mut signals = Vec::new();
+    let mut sub_mounts = Vec::new();
     let mut when_mounts = Vec::new();
+    let mut match_mounts = Vec::new();
     let mut each_blocks = Vec::new();
     let mut extern_slots = Vec::new();
 
@@ -1883,6 +1908,55 @@ fn resolve_items(
                     });
                 }
             }
+            MountItem::SubMount { mount, span } => {
+                let slot_name = mount.at_slot.as_deref().unwrap_or(&mount.component);
+                validate_slot_port(comp_info, component, slot_name, *span, diags);
+                if !bound_slots.insert(slot_name.to_string()) {
+                    diags.push(ResolveDiagnostic {
+                        code: "PCM-PORT-COLLISION",
+                        message: format!(
+                            "slot '{slot_name}' bound more than once on '{component}'"
+                        ),
+                        span: *span,
+                    });
+                } else {
+                    reserve_generated_key(
+                        &mut generated_keys,
+                        slot_name,
+                        "slot",
+                        component,
+                        *span,
+                        diags,
+                    );
+                }
+                edges.push(ResolvedEdge {
+                    instance: instance_path.to_string(),
+                    from: format!("{primary_ctx}.slot:{slot_name}"),
+                    to: format!("{component}.{slot_name}"),
+                    kind: "slot".into(),
+                    transforms: Vec::new(),
+                    extern_adapter: None,
+                    wildcard: false,
+                    wildcard_pattern: None,
+                    privileged: false,
+                    sink: None,
+                });
+                let child_instance =
+                    format!("{instance_path}.mount[{slot_name}].{}", mount.component);
+                let sub = resolve_mount(
+                    mount,
+                    primary_ctx,
+                    eff_machines,
+                    row_scope,
+                    &child_instance,
+                    index,
+                    diags,
+                );
+                mounted_instances.extend(sub.mounted_instances.clone());
+                edges.extend(sub.edges.clone());
+                expanded_wildcards.extend(sub.expanded_wildcards.clone());
+                sub_mounts.push(sub);
+            }
             MountItem::WhenMount { cond, mount, span } => {
                 let clean_cond = cond.trim_start_matches('!');
                 let cond_src = resolve_source_path(
@@ -1948,6 +2022,111 @@ fn resolve_items(
                 when_mounts.push(ResolvedWhenMount {
                     cond: resolved_cond,
                     mount: sub,
+                });
+            }
+            MountItem::MatchMount {
+                discriminant,
+                slot,
+                arms,
+                span,
+            } => {
+                validate_slot_port(comp_info, component, slot, *span, diags);
+                if !bound_slots.insert(slot.clone()) {
+                    diags.push(ResolveDiagnostic {
+                        code: "PCM-PORT-COLLISION",
+                        message: format!("slot '{slot}' bound more than once on '{component}'"),
+                        span: *span,
+                    });
+                } else {
+                    reserve_generated_key(
+                        &mut generated_keys,
+                        slot,
+                        "slot",
+                        component,
+                        *span,
+                        diags,
+                    );
+                }
+                let disc_src = resolve_source_path(
+                    discriminant,
+                    primary_ctx,
+                    &mounted_ctxs,
+                    row_scope,
+                    index,
+                    *span,
+                    diags,
+                );
+                let valid_variants = disc_src.field_type.as_deref().and_then(|ft| {
+                    resolve_enum_variants(
+                        disc_src.owner_ctx.as_deref(),
+                        &mounted_ctxs,
+                        index,
+                        ft,
+                    )
+                });
+                edges.push(ResolvedEdge {
+                    instance: instance_path.to_string(),
+                    from: disc_src.canonical_path,
+                    to: format!("{component}.{slot}"),
+                    kind: "slot".into(),
+                    transforms: Vec::new(),
+                    extern_adapter: None,
+                    wildcard: false,
+                    wildcard_pattern: None,
+                    privileged: false,
+                    sink: None,
+                });
+                let mut seen_variants = BTreeSet::new();
+                let mut rarms = Vec::new();
+                for arm in arms {
+                    if !seen_variants.insert(arm.variant.clone()) {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-DUPLICATE-VARIANT",
+                            message: format!(
+                                "duplicate match variant '{}' in `match {discriminant} at {slot}`",
+                                arm.variant
+                            ),
+                            span: arm.span,
+                        });
+                        continue;
+                    }
+                    if let Some(ref vv) = valid_variants {
+                        if !vv.iter().any(|v| v == &arm.variant) {
+                            diags.push(ResolveDiagnostic {
+                                code: "PCM-UNKNOWN-VARIANT",
+                                message: format!(
+                                    "match variant '{}' is not a valid variant for `{discriminant}` (available: {:?})",
+                                    arm.variant, vv
+                                ),
+                                span: arm.span,
+                            });
+                        }
+                    }
+                    let arm_inst = format!(
+                        "{instance_path}.match[{slot}][{}].{}",
+                        arm.variant, arm.mount.component
+                    );
+                    let sub = resolve_mount(
+                        &arm.mount,
+                        primary_ctx,
+                        eff_machines,
+                        row_scope,
+                        &arm_inst,
+                        index,
+                        diags,
+                    );
+                    mounted_instances.extend(sub.mounted_instances.clone());
+                    edges.extend(sub.edges.clone());
+                    expanded_wildcards.extend(sub.expanded_wildcards.clone());
+                    rarms.push(ResolvedMatchMountArm {
+                        variant: arm.variant.clone(),
+                        mount: sub,
+                    });
+                }
+                match_mounts.push(ResolvedMatchMount {
+                    discriminant: disc_src.runtime_path,
+                    slot: slot.clone(),
+                    arms: rarms,
                 });
             }
             MountItem::EachBlock {
@@ -2105,7 +2284,9 @@ fn resolve_items(
                             component: row_comp_opt.clone(),
                             props: r.props,
                             signals: r.signals,
+                            sub_mounts: r.sub_mounts,
                             when_mounts: r.when_mounts,
+                            match_mounts: r.match_mounts,
                             nested_each: r.each_blocks,
                             extern_slots: r.extern_slots,
                         }
@@ -2185,7 +2366,9 @@ fn resolve_items(
                                 component: arm.component.clone(),
                                 props: r.props,
                                 signals: r.signals,
+                                sub_mounts: r.sub_mounts,
                                 when_mounts: r.when_mounts,
+                                match_mounts: r.match_mounts,
                                 nested_each: r.each_blocks,
                                 extern_slots: r.extern_slots,
                             });
@@ -2268,7 +2451,9 @@ fn resolve_items(
     ResolvedItems {
         props,
         signals,
+        sub_mounts,
         when_mounts,
+        match_mounts,
         each_blocks,
         extern_slots,
     }

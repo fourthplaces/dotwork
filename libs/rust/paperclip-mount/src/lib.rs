@@ -24,7 +24,10 @@ pub mod sha256;
 
 use serde_json::Value;
 
-pub use ast::{EachBody, MatchArm, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue, Span};
+pub use ast::{
+    EachBody, MatchArm, MatchMountArm, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue,
+    Span,
+};
 pub use codegen::{emit_dom_mounts, emit_react_mounts, TargetKind};
 pub use evidence::{
     render_binding_evidence_json, BindingEvidenceV1, ProvenanceBlock, ProvenanceInput,

@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    EachBody, MatchArm, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue, Span,
+    EachBody, MatchArm, MatchMountArm, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue,
+    Span,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,6 +446,12 @@ impl Parser {
         let mut machines = Vec::new();
         let mut at_slot = None;
 
+        if self.is_kw("at") {
+            self.bump();
+            let (slot, _) = self.expect_ident("slot name")?;
+            at_slot = Some(slot);
+        }
+
         if self.is_kw("to") {
             self.bump();
             let (first, _) = self.parse_dotted_path()?;
@@ -463,15 +470,25 @@ impl Parser {
             });
         }
 
-        if self.is_kw("at") {
+        if at_slot.is_none() && self.is_kw("at") {
             self.bump();
             let (slot, _) = self.expect_ident("slot name")?;
             at_slot = Some(slot);
         }
 
-        self.expect_tok(TokKind::LBrace, "'{'")?;
-        let items = self.parse_mount_items()?;
-        self.expect_tok(TokKind::RBrace, "'}'")?;
+        let items = if self.peek().kind == TokKind::LBrace {
+            self.bump();
+            let items = self.parse_mount_items()?;
+            self.expect_tok(TokKind::RBrace, "'}'")?;
+            items
+        } else if require_target {
+            return Err(ParseError {
+                message: format!("top-level mount '{component}' must have a '{{ ... }}' body"),
+                span: self.peek().span,
+            });
+        } else {
+            Vec::new()
+        };
 
         Ok(MountDecl {
             component,
@@ -491,6 +508,10 @@ impl Parser {
                 items.push(MountItem::WildcardBind { prefix, span });
             } else if self.is_kw("on") {
                 items.push(self.parse_signal_item()?);
+            } else if self.is_kw("mount") {
+                let span = self.peek().span;
+                let mount = self.parse_mount(false)?;
+                items.push(MountItem::SubMount { mount, span });
             } else if self.is_kw("when") {
                 let span = self.bump().span;
                 let negated = if self.peek().kind == TokKind::Bang {
@@ -507,6 +528,8 @@ impl Parser {
                 };
                 let mount = self.parse_mount(false)?;
                 items.push(MountItem::WhenMount { cond, mount, span });
+            } else if self.is_kw("match") {
+                items.push(self.parse_match_mount()?);
             } else if self.is_kw("each") {
                 items.push(self.parse_each_item()?);
             } else if self.is_kw("slot") && self.peek_next_is_extern() {
@@ -538,6 +561,72 @@ impl Parser {
             }
         }
         Ok(items)
+    }
+
+    fn parse_match_mount(&mut self) -> Result<MountItem, ParseError> {
+        let span = self.expect_kw("match")?;
+        let (discriminant, _) = self.parse_dotted_path()?;
+        self.expect_kw("at")?;
+        let (slot, _) = self.expect_ident("slot name")?;
+        self.expect_tok(TokKind::LBrace, "'{'")?;
+        let mut arms = Vec::new();
+        let mut seen_variants = BTreeSet::new();
+        while self.peek().kind != TokKind::RBrace && self.peek().kind != TokKind::Eof {
+            let (variant, vspan) = self.expect_ident("match variant name")?;
+            if !seen_variants.insert(variant.clone()) {
+                return Err(ParseError {
+                    message: format!(
+                        "duplicate match variant '{variant}' in `match {discriminant} at {slot}`"
+                    ),
+                    span: vspan,
+                });
+            }
+            self.expect_tok(TokKind::FatArrow, "'=>'")?;
+            let mount = if self.is_kw("mount") {
+                self.parse_mount(false)?
+            } else {
+                let (component, cspan) = self.expect_ident("component name")?;
+                let mut machines = Vec::new();
+                if self.is_kw("to") {
+                    self.bump();
+                    let (first, _) = self.parse_dotted_path()?;
+                    machines.push(first);
+                    while self.peek().kind == TokKind::Comma {
+                        self.bump();
+                        let (next, _) = self.parse_dotted_path()?;
+                        machines.push(next);
+                    }
+                }
+                self.expect_tok(TokKind::LBrace, "'{'")?;
+                let items = self.parse_mount_items()?;
+                self.expect_tok(TokKind::RBrace, "'}'")?;
+                MountDecl {
+                    component,
+                    machines,
+                    at_slot: None,
+                    items,
+                    span: cspan,
+                }
+            };
+            arms.push(MatchMountArm {
+                variant,
+                mount,
+                span: vspan,
+            });
+        }
+        self.expect_tok(TokKind::RBrace, "'}'")?;
+        if arms.is_empty() {
+            return Err(ParseError {
+                message: format!("empty `match {discriminant} at {slot}` body"),
+                span,
+            });
+        }
+        Ok(MountItem::MatchMount {
+            discriminant,
+            slot,
+            arms,
+            span,
+        })
     }
 
     fn peek_next_is_extern(&self) -> bool {
@@ -749,7 +838,7 @@ impl Parser {
             }
             EachBody::Match { discriminant, arms }
         } else {
-            let component = if self.peek().kind == TokKind::FatArrow {
+            let component = if self.peek().kind == TokKind::FatArrow || self.is_kw("as") {
                 self.bump();
                 let (c, _) = self.expect_ident("item component")?;
                 Some(c)

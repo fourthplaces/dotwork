@@ -263,6 +263,10 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         dragStateChanged(_st, ev, data) {
           data.dragging = ev.dragging;
         },
+        dragEnded(_st, _ev, next, data) {
+          data.dragging = false;
+          return next.closing();
+        },
         movedNext(_st, _ev, data) {
           const { flat, activeIdx } = resolveActiveItem(data);
           if (flat.length === 0) return;
@@ -400,6 +404,10 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         dragStateChanged(_st, ev, data) {
           data.dragging = ev.dragging;
         },
+        dragEnded(_st, _ev, next, data) {
+          data.dragging = false;
+          return next.closing();
+        },
         askAiToggled(_st, _ev, next) {
           return next.search();
         },
@@ -419,6 +427,9 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
       closing: {
         synced(_st, ev, data) {
           applySynced(ev, data);
+        },
+        dragEnded(_st, _ev, data) {
+          data.dragging = false;
         },
         closed() {},
       },

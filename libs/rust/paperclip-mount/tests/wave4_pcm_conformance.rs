@@ -1364,3 +1364,339 @@ mount AddStyleForm to designer.flow {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn standalone_match_unconditional_mount_tinkertank_enums_and_pcdom_scheduler_reconcile() {
+    let ui_manifest = json!({
+        "schema": "ui.manifest.v1",
+        "components": {
+            "WorkbenchShell": {
+                "ports": {
+                    "headerSlot": { "kind": "slot" },
+                    "previewSlot": { "kind": "slot" },
+                    "rowsSlot": { "kind": "slot" },
+                    "closed": { "kind": "signal" }
+                }
+            },
+            "HeaderBar": {
+                "ports": {
+                    "title": { "kind": "prop" }
+                }
+            },
+            "CompPreview": {
+                "ports": {
+                    "name": { "kind": "prop" },
+                    "used": { "kind": "signal" }
+                }
+            },
+            "EmptyPreview": {
+                "ports": {
+                    "hint": { "kind": "prop" }
+                }
+            },
+            "FolderRow": {
+                "ports": {
+                    "name": { "kind": "prop" },
+                    "toggled": { "kind": "signal" }
+                }
+            },
+            "FileRow": {
+                "ports": {
+                    "name": { "kind": "prop" },
+                    "selected": { "kind": "signal" }
+                }
+            }
+        }
+    });
+
+    let machine_manifest = json!({
+        "schema": "machine.manifest.v1",
+        "context": "wb",
+        "machines": { "flow": { "states": ["ready"] } },
+        "types": {
+            "PreviewKind": { "kind": "enum", "variants": ["component", "empty"] },
+            "RowKind": { "kind": "enum", "variants": ["folder", "file"] },
+            "RowItem": {
+                "kind": "struct",
+                "fields": { "id": "string", "kind": "RowKind", "name": "string" }
+            }
+        },
+        "views": {
+            "ui": { "fields": { "title": "string" } },
+            "preview": { "fields": { "kind": "PreviewKind", "name": "string", "hint": "string" } },
+            "list": { "fields": { "rows": "RowItem[]" } }
+        },
+        "in_facts": [
+            { "name": "closed", "fields": {} },
+            { "name": "useActive", "fields": {} },
+            { "name": "toggleFolder", "fields": { "id": "string" } },
+            { "name": "selectFile", "fields": { "id": "string" } }
+        ]
+    });
+
+    let pcm = r#"
+mount WorkbenchShell to wb.flow {
+  on closed -> closed
+  mount HeaderBar at headerSlot {
+    title <- ui.title
+  }
+  match preview.kind at previewSlot {
+    component => mount CompPreview {
+      name <- preview.name
+      on used -> useActive
+    }
+    empty => EmptyPreview {
+      hint <- preview.hint
+    }
+  }
+  each rowsSlot <- list.rows (key: id) match kind {
+    folder => FolderRow {
+      name <- row.name
+      on toggled -> toggleFolder(id: row.id)
+    }
+    file => FileRow {
+      name <- row.name
+      on selected -> selectFile(id: row.id)
+    }
+  }
+}
+"#;
+
+    let ui_src = ManifestSource::new(
+        "ui.manifest.json",
+        serde_json::to_vec(&ui_manifest).unwrap(),
+    );
+    let mach_src = ManifestSource::new(
+        "machine.manifest.json",
+        serde_json::to_vec(&machine_manifest).unwrap(),
+    );
+
+    // 1. Unknown match variant must fail resolution cleanly with `PCM-UNKNOWN-VARIANT`
+    let bad_match_pcm = r#"
+mount WorkbenchShell to wb.flow {
+  match preview.kind at previewSlot {
+    bogus => EmptyPreview { hint <- preview.hint }
+  }
+}
+"#;
+    let bad_err = compile_pcm_verified(
+        bad_match_pcm,
+        "BadMatch.pcm",
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+    )
+    .expect_err("unknown match variant must fail resolution");
+    assert!(bad_err.to_string().contains("PCM-UNKNOWN-VARIANT"), "{bad_err}");
+
+    // 2. Compile both React & Direct-DOM and verify `mounted_instances` covers nested mount + both match arms!
+    let dom_out = compile_pcm_verified(
+        pcm,
+        "WorkbenchShell.pcm",
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+    )
+    .expect("dom compile");
+    let react_out = compile_pcm_verified(
+        pcm,
+        "WorkbenchShell.pcm",
+        &[ui_src],
+        &[mach_src],
+        TargetKind::React,
+    )
+    .expect("react compile");
+
+    let ev = &dom_out.evidences[0];
+    let inst_comps: Vec<&str> = ev
+        .mounted_instances
+        .iter()
+        .map(|i| i.component.as_str())
+        .collect();
+    assert!(inst_comps.contains(&"HeaderBar"), "{inst_comps:?}");
+    assert!(inst_comps.contains(&"CompPreview"), "{inst_comps:?}");
+    assert!(inst_comps.contains(&"EmptyPreview"), "{inst_comps:?}");
+    assert!(inst_comps.contains(&"FolderRow"), "{inst_comps:?}");
+    assert!(inst_comps.contains(&"FileRow"), "{inst_comps:?}");
+
+    // 3. Execute BOTH React & Direct-DOM with Tinkertank `{ kind: "..." }` enum objects,
+    //    `subscribeView`, `scheduler`, and minimal-move DOM anchor slots!
+    let dir = std::env::temp_dir().join(format!("pcm_match_enum_pcdom_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dom_path = dir.join("WorkbenchShell.mount.dom.ts");
+    let react_path = dir.join("WorkbenchShell.mount.tsx");
+    std::fs::write(&dom_path, &dom_out.code).unwrap();
+    std::fs::write(&react_path, &react_out.code).unwrap();
+
+    let runner = dir.join("run.mjs");
+    std::fs::write(
+        &runner,
+        r##"
+import assert from "node:assert/strict";
+import { mountWorkbenchShellDom } from "./WorkbenchShell.mount.dom.ts";
+
+class FakeDomNode {
+  constructor(tag, id) {
+    this.tag = tag;
+    this.id = id;
+    this.parentNode = null;
+    this.nextSibling = null;
+    this.childNodes = [];
+    this.attrs = {};
+  }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  insertBefore(node, ref) {
+    if (node.parentNode) node.parentNode._remove(node);
+    const idx = ref ? this.childNodes.indexOf(ref) : -1;
+    if (idx === -1) this.childNodes.push(node);
+    else this.childNodes.splice(idx, 0, node);
+    node.parentNode = this;
+    this._relink();
+    return node;
+  }
+  _remove(node) {
+    const idx = this.childNodes.indexOf(node);
+    if (idx >= 0) this.childNodes.splice(idx, 1);
+    node.parentNode = null;
+    node.nextSibling = null;
+    this._relink();
+  }
+  _relink() {
+    for (let i = 0; i < this.childNodes.length; i++) {
+      this.childNodes[i].nextSibling = this.childNodes[i + 1] ?? null;
+    }
+  }
+}
+
+let seq = 0;
+function makeAnchoredHandle(comp, slotNames = []) {
+  const root = new FakeDomNode(comp, ++seq);
+  const slots = {};
+  const slotSetCounts = {};
+  for (const s of slotNames) {
+    const container = new FakeDomNode("slot:" + s, ++seq);
+    const start = new FakeDomNode("comment:start", ++seq);
+    const end = new FakeDomNode("comment:end", ++seq);
+    container.insertBefore(start, null);
+    container.insertBefore(end, null);
+    slotSetCounts[s] = 0;
+    let insertMoves = 0;
+    const origInsert = container.insertBefore.bind(container);
+    container.insertBefore = (n, r) => { insertMoves += 1; return origInsert(n, r); };
+    slots[s] = {
+      start,
+      end,
+      parent: container,
+      get insertMoves() { return insertMoves; },
+      set(val) {
+        slotSetCounts[s] += 1;
+        this.clearRaw();
+        if (Array.isArray(val)) for (const v of val) container.insertBefore(v, end);
+        else if (val) container.insertBefore(val, end);
+      },
+      clearRaw() {
+        for (const c of [...container.childNodes]) {
+          if (c !== start && c !== end) container._remove(c);
+        }
+      },
+      clear() { this.clearRaw(); }
+    };
+  }
+  const h = {
+    root,
+    slots,
+    slotSetCounts,
+    lastPatch: null,
+    destroyed: false,
+    update(p) { this.lastPatch = p; },
+    destroy() {
+      this.destroyed = true;
+      if (this.root.parentNode) this.root.parentNode._remove(this.root);
+    },
+    onSignal() { return () => {}; }
+  };
+  return h;
+}
+
+const created = [];
+const rootHandle = makeAnchoredHandle("WorkbenchShell", ["headerSlot", "previewSlot", "rowsSlot"]);
+const viewSubs = new Map();
+const scheduled = [];
+const scheduler = {
+  schedule(task) { scheduled.push(task); },
+  flushSync() { while (scheduled.length) scheduled.shift().flush(); }
+};
+let views = {
+  ui: { title: "Studio" },
+  preview: { kind: { kind: "component" }, name: "Button", hint: "Empty" },
+  list: {
+    rows: [
+      { id: "d1", kind: { kind: "folder" }, name: "kit" },
+      { id: "f1", kind: { kind: "file" }, name: "btn.pc" }
+    ]
+  }
+};
+const unsub = mountWorkbenchShellDom(rootHandle, {
+  getViews: () => views,
+  send: () => {},
+  canAccept: () => true,
+  subscribe: () => () => {},
+  subscribeView: (v, cb) => {
+    if (!viewSubs.has(v)) viewSubs.set(v, new Set());
+    viewSubs.get(v).add(cb);
+    return () => viewSubs.get(v).delete(cb);
+  },
+  scheduler,
+  components: {
+    HeaderBar: () => { const h = makeAnchoredHandle("HeaderBar"); created.push(h); return h; },
+    CompPreview: () => { const h = makeAnchoredHandle("CompPreview"); created.push(h); return h; },
+    EmptyPreview: () => { const h = makeAnchoredHandle("EmptyPreview"); created.push(h); return h; },
+    FolderRow: () => { const h = makeAnchoredHandle("FolderRow"); created.push(h); return h; },
+    FileRow: () => { const h = makeAnchoredHandle("FileRow"); created.push(h); return h; }
+  }
+});
+
+// Verify per-view subscriptions registered for ui, preview, list!
+assert.deepEqual([...viewSubs.keys()].sort(), ["list", "preview", "ui"]);
+assert.equal(rootHandle.slotSetCounts.headerSlot, 1);
+assert.equal(rootHandle.slotSetCounts.previewSlot, 1);
+const initialMoves = rootHandle.slots.rowsSlot.insertMoves;
+assert.equal(initialMoves, 2);
+
+// Update title ONLY -> headerSlot MUST NOT re-call set(), rowsSlot MUST perform 0 DOM moves!
+views = { ...views, ui: { title: "Studio v2" } };
+for (const cb of viewSubs.get("ui")) cb();
+scheduler.flushSync();
+assert.equal(rootHandle.slotSetCounts.headerSlot, 1, "unconditional mount must not re-set DOM slot on prop update");
+assert.equal(rootHandle.slots.rowsSlot.insertMoves, initialMoves, "unchanged keyed rows must do 0 DOM moves");
+
+// Switch Tinkertank enum object `{ kind: "component" } -> { kind: "empty" }` -> destroys CompPreview, mounts EmptyPreview!
+const compPrev = created.find((h) => h.root.tag === "CompPreview");
+assert.equal(compPrev.destroyed, false);
+views = { ...views, preview: { kind: { kind: "empty" }, name: "", hint: "Nothing selected" } };
+for (const cb of viewSubs.get("preview")) cb();
+scheduler.flushSync();
+assert.equal(compPrev.destroyed, true, "match arm switch must destroy previous child handle");
+assert.equal(rootHandle.slotSetCounts.previewSlot, 2);
+
+unsub();
+assert.equal(rootHandle.destroyed, true);
+assert.ok(created.every((h) => h.destroyed), "teardown must recursively destroy all mounted children");
+console.log("MATCH + MOUNT + TINKERTANK ENUM + SCHEDULER + ZERO-MOVE RECONCILE OK!");
+"##,
+    )
+    .unwrap();
+
+    let out = Command::new("node")
+        .arg("--experimental-strip-types")
+        .arg(&runner)
+        .current_dir(&dir)
+        .output()
+        .expect("run node");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "node failed:\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("ZERO-MOVE RECONCILE OK!"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

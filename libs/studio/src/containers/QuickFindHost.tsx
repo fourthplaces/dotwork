@@ -466,9 +466,8 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
         });
       },
       onEnd: () => {
-        ctxRef.current?.in.dragStateChanged({ dragging: false });
         handlersRef.current.onComponentDragEnd?.();
-        handlersRef.current.onClose();
+        ctxRef.current?.in.dragEnded();
       },
     }),
     [],

@@ -20,8 +20,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::resolve::{
-    ResolvedEach, ResolvedEachBody, ResolvedExternSlot, ResolvedMount, ResolvedPayloadField,
-    ResolvedPayloadValue, ResolvedPropBind, ResolvedSignalBind, ResolvedWhenMount,
+    ResolvedEach, ResolvedEachBody, ResolvedExternSlot, ResolvedMatchMount, ResolvedMount,
+    ResolvedPayloadField, ResolvedPayloadValue, ResolvedPropBind, ResolvedSignalBind,
+    ResolvedWhenMount,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +191,12 @@ function _checkedKey(item: Readonly<Record<string, unknown>>, keyField: string, 
   }\n\
   seen.add(k);\n\
   return k;\n\
+}\n\n\
+function _discriminant(raw: unknown): string {\n\
+  if (raw !== null && typeof raw === \"object\" && \"kind\" in raw) {\n\
+    return String((raw as Readonly<Record<string, unknown>>).kind ?? \"\");\n\
+  }\n\
+  return String(raw ?? \"\");\n\
 }\n\n",
     );
 }
@@ -241,6 +248,7 @@ void _applyTransforms;\n\
 void _safeUrl;\n\
 void _asCollection;\n\
 void _checkedKey;\n\
+void _discriminant;\n\
 void _renderComp;\n\n",
     );
 
@@ -263,7 +271,9 @@ fn emit_react_mount_fn(out: &mut String, m: &ResolvedMount) {
     let props_obj = emit_react_props_object(
         &m.props,
         &m.signals,
+        &m.sub_mounts,
         &m.when_mounts,
+        &m.match_mounts,
         &m.each_blocks,
         &m.extern_slots,
         None,
@@ -282,7 +292,9 @@ fn emit_react_mount_fn(out: &mut String, m: &ResolvedMount) {
 fn emit_react_props_object(
     props: &[ResolvedPropBind],
     signals: &[ResolvedSignalBind],
+    sub_mounts: &[ResolvedMount],
     when_mounts: &[ResolvedWhenMount],
+    match_mounts: &[ResolvedMatchMount],
     each_blocks: &[ResolvedEach],
     extern_slots: &[ResolvedExternSlot],
     scope_var: Option<&str>,
@@ -349,6 +361,26 @@ fn emit_react_props_object(
         }
     }
 
+    for sm in sub_mounts {
+        let slot = sm.at_slot.as_deref().unwrap_or(&sm.component);
+        let sub_props = emit_react_props_object(
+            &sm.props,
+            &sm.signals,
+            &sm.sub_mounts,
+            &sm.when_mounts,
+            &sm.match_mounts,
+            &sm.each_blocks,
+            &sm.extern_slots,
+            scope_var,
+            &inner,
+            depth,
+        );
+        lines.push(format!(
+            "{inner}{slot}: _renderComp(components, {}, {sub_props}),",
+            js_str(&sm.component)
+        ));
+    }
+
     for wm in when_mounts {
         let slot = wm.mount.at_slot.as_deref().unwrap_or(&wm.mount.component);
         let cond_expr = if let Some(neg) = wm.cond.strip_prefix('!') {
@@ -359,7 +391,9 @@ fn emit_react_props_object(
         let sub_props = emit_react_props_object(
             &wm.mount.props,
             &wm.mount.signals,
+            &wm.mount.sub_mounts,
             &wm.mount.when_mounts,
+            &wm.mount.match_mounts,
             &wm.mount.each_blocks,
             &wm.mount.extern_slots,
             scope_var,
@@ -369,6 +403,42 @@ fn emit_react_props_object(
         lines.push(format!(
             "{inner}{slot}: ({cond_expr}) ? _renderComp(components, {}, {sub_props}) : null,",
             js_str(&wm.mount.component)
+        ));
+    }
+
+    for mm in match_mounts {
+        let disc_expr = view_path_expr(&mm.discriminant, scope_var);
+        let mut branches = Vec::new();
+        for arm in &mm.arms {
+            let arm_props = emit_react_props_object(
+                &arm.mount.props,
+                &arm.mount.signals,
+                &arm.mount.sub_mounts,
+                &arm.mount.when_mounts,
+                &arm.mount.match_mounts,
+                &arm.mount.each_blocks,
+                &arm.mount.extern_slots,
+                scope_var,
+                &inner,
+                depth,
+            );
+            branches.push(format!(
+                "{inner}    case {}: return _renderComp(components, {}, {arm_props});",
+                js_str(&arm.variant),
+                js_str(&arm.mount.component),
+            ));
+        }
+        lines.push(format!(
+            "{inner}{}: (() => {{\n\
+{inner}  const _disc = _discriminant({disc_expr});\n\
+{inner}  switch (_disc) {{\n\
+{}\n\
+{inner}    default: throw new Error(`pcm: unknown match variant \"${{_disc}}\" for slot {}`);\n\
+{inner}  }}\n\
+{inner}}})(),",
+            mm.slot,
+            branches.join("\n"),
+            mm.slot
         ));
     }
 
@@ -418,7 +488,9 @@ fn emit_react_each_expr(
             component,
             props,
             signals,
+            sub_mounts,
             when_mounts,
+            match_mounts,
             nested_each,
             extern_slots,
         } => {
@@ -426,7 +498,9 @@ fn emit_react_each_expr(
             let child_props = emit_react_props_object(
                 props,
                 signals,
+                sub_mounts,
                 when_mounts,
+                match_mounts,
                 nested_each,
                 extern_slots,
                 Some(&item_var),
@@ -445,7 +519,9 @@ fn emit_react_each_expr(
                 let arm_props = emit_react_props_object(
                     &arm.props,
                     &arm.signals,
+                    &arm.sub_mounts,
                     &arm.when_mounts,
+                    &arm.match_mounts,
                     &arm.nested_each,
                     &arm.extern_slots,
                     Some(&item_var),
@@ -460,7 +536,7 @@ fn emit_react_each_expr(
             }
             format!(
                 "(() => {{ const _col = _asCollection({col_expr}, {}); const {seen_var} = new Set<string>(); return _col.map(({item_var}) => {{\n\
-{inner}const _disc = String({item_var}[{}] ?? \"\");\n\
+{inner}const _disc = _discriminant({item_var}[{}]);\n\
 {inner}switch (_disc) {{\n\
 {}\n\
 {inner}  default: throw new Error(`pcm: unknown match variant \"${{_disc}}\" for slot {}`);\n\
@@ -476,9 +552,124 @@ fn emit_react_each_expr(
 }
 
 fn mounts_have_dom_children(mounts: &[ResolvedMount]) -> bool {
-    mounts
-        .iter()
-        .any(|m| !m.when_mounts.is_empty() || !m.each_blocks.is_empty())
+    mounts.iter().any(|m| {
+        !m.sub_mounts.is_empty()
+            || !m.when_mounts.is_empty()
+            || !m.match_mounts.is_empty()
+            || !m.each_blocks.is_empty()
+    })
+}
+
+fn collect_mount_views(m: &ResolvedMount, out: &mut BTreeSet<String>) {
+    let is_multi = m.machines.len() > 1;
+    let record_path = |p: &str, out: &mut BTreeSet<String>| {
+        let clean = p.trim_start_matches('!');
+        if clean.starts_with("row.") || clean.starts_with("item.") {
+            return;
+        }
+        let mut segs = clean.split('.');
+        if is_multi {
+            if let (Some(ctx), Some(view)) = (segs.next(), segs.next()) {
+                out.insert(format!("{ctx}.{view}"));
+            }
+        } else if let Some(view) = segs.next() {
+            if !view.is_empty() {
+                out.insert(view.to_string());
+            }
+        }
+    };
+    #[allow(clippy::too_many_arguments)]
+    fn walk_items(
+        props: &[ResolvedPropBind],
+        signals: &[ResolvedSignalBind],
+        sub_mounts: &[ResolvedMount],
+        when_mounts: &[ResolvedWhenMount],
+        match_mounts: &[ResolvedMatchMount],
+        each_blocks: &[ResolvedEach],
+        extern_slots: &[ResolvedExternSlot],
+        record: &dyn Fn(&str, &mut BTreeSet<String>),
+        out: &mut BTreeSet<String>,
+    ) {
+        for p in props {
+            record(&p.from, out);
+        }
+        for s in signals {
+            for f in &s.payload_fields {
+                if let ResolvedPayloadValue::Path(ref p) = f.value {
+                    record(p, out);
+                }
+            }
+        }
+        for sm in sub_mounts {
+            collect_mount_views(sm, out);
+        }
+        for wm in when_mounts {
+            record(&wm.cond, out);
+            collect_mount_views(&wm.mount, out);
+        }
+        for mm in match_mounts {
+            record(&mm.discriminant, out);
+            for arm in &mm.arms {
+                collect_mount_views(&arm.mount, out);
+            }
+        }
+        for each in each_blocks {
+            record(&each.from, out);
+            match &each.body {
+                ResolvedEachBody::Inline {
+                    props,
+                    signals,
+                    sub_mounts,
+                    when_mounts,
+                    match_mounts,
+                    nested_each,
+                    extern_slots,
+                    ..
+                } => walk_items(
+                    props,
+                    signals,
+                    sub_mounts,
+                    when_mounts,
+                    match_mounts,
+                    nested_each,
+                    extern_slots,
+                    record,
+                    out,
+                ),
+                ResolvedEachBody::Match { arms, .. } => {
+                    for arm in arms {
+                        walk_items(
+                            &arm.props,
+                            &arm.signals,
+                            &arm.sub_mounts,
+                            &arm.when_mounts,
+                            &arm.match_mounts,
+                            &arm.nested_each,
+                            &arm.extern_slots,
+                            record,
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+        for ex in extern_slots {
+            if let Some(ref f) = ex.from {
+                record(f, out);
+            }
+        }
+    }
+    walk_items(
+        &m.props,
+        &m.signals,
+        &m.sub_mounts,
+        &m.when_mounts,
+        &m.match_mounts,
+        &m.each_blocks,
+        &m.extern_slots,
+        &record_path,
+        out,
+    );
 }
 
 // ── Direct-DOM TS Codegen (Real `@dotwork/pc-dom` Reconciler) ───────────────
@@ -487,13 +678,18 @@ pub fn emit_dom_mounts(mounts: &[ResolvedMount]) -> String {
     let mut out = String::new();
     out.push_str("// Auto-generated by `paperclip-mount` (.pcm) — Direct-DOM target.\n");
     out.push_str(
-        "// Structurally compatible with `@dotwork/pc-dom` `PcDomHandle` & `SlotHandle`.\n\n",
+        "// Structurally compatible with `@dotwork/pc-dom` `PcDomHandle`, `SlotHandle`, and `FlushScheduler`.\n\n",
     );
     emit_shared_helpers(&mut out);
     out.push_str(
         "export interface PcmDomSlot {\n\
+  readonly start?: unknown;\n\
+  readonly end?: unknown;\n\
+  readonly parent?: unknown;\n\
+  readonly soleChild?: boolean;\n\
   set(value: unknown): void;\n\
   clear(): void;\n\
+  clearRaw?(): void;\n\
 }\n\n\
 export interface PcmDomHandle {\n\
   readonly root: unknown;\n\
@@ -508,6 +704,15 @@ export interface PcmDomExternHandle {\n\
   update(data: unknown): void;\n\
   destroy(): void;\n\
 }\n\n\
+export interface PcmDomFlushTask {\n\
+  readonly depth: number;\n\
+  alive: boolean;\n\
+  flush(): void;\n\
+}\n\n\
+export interface PcmDomScheduler {\n\
+  schedule(task: PcmDomFlushTask): void;\n\
+  flushSync(): void;\n\
+}\n\n\
 export type PcmDomComponentFactory = () => PcmDomHandle;\n\
 export type PcmDomExternFactory = (data: unknown) => PcmDomExternHandle;\n\n\
 export interface PcmDomRuntime {\n\
@@ -515,6 +720,8 @@ export interface PcmDomRuntime {\n\
   send(fact: string, payload?: Readonly<Record<string, unknown>>): void;\n\
   canAccept(fact: string): boolean;\n\
   subscribe(listener: () => void): () => void;\n\
+  subscribeView?(view: string, listener: () => void): () => void;\n\
+  readonly scheduler?: PcmDomScheduler;\n\
   readonly components?: Readonly<Record<string, PcmDomComponentFactory>>;\n\
   readonly externs?: Readonly<Record<string, PcmDomExternFactory>>;\n\
   readonly transforms?: PcmTransformRegistry;\n\
@@ -531,7 +738,21 @@ export interface PcmDomRuntime {\n\
         );
     }
     out.push_str(
-        "function _readPayloadField(payload: unknown, key: string): unknown {\n\
+        "interface _DomNodeLike {\n\
+  readonly parentNode?: unknown;\n\
+  readonly nextSibling?: unknown;\n\
+  getAttribute?(name: string): string | null;\n\
+  hasAttribute?(name: string): boolean;\n\
+  querySelector?(sel: string): unknown;\n\
+  focus?(): void;\n\
+  select?(): void;\n\
+  scrollIntoView?(opts?: Readonly<Record<string, unknown>>): void;\n\
+  readonly isConnected?: boolean;\n\
+}\n\n\
+interface _DomParentLike {\n\
+  insertBefore(node: unknown, ref: unknown): unknown;\n\
+}\n\n\
+function _readPayloadField(payload: unknown, key: string): unknown {\n\
   if (payload !== null && typeof payload === \"object\") {\n\
     return (payload as Readonly<Record<string, unknown>>)[key];\n\
   }\n\
@@ -551,9 +772,36 @@ function _createDomExtern(rt: PcmDomRuntime, adapter: string, data: unknown): Pc
   }\n\
   return factory(data);\n\
 }\n\n\
-function _commitSlot(handle: PcmDomHandle, slot: string, value: unknown, patch: Record<string, unknown>): void {\n\
+function _focusAutofocus(root: unknown): boolean {\n\
+  const n = root as _DomNodeLike | null | undefined;\n\
+  if (!n) return false;\n\
+  const target = (n.hasAttribute?.(\"autofocus\") ? n : n.querySelector?.(\"[autofocus]\")) as _DomNodeLike | null | undefined;\n\
+  if (target && typeof target.focus === \"function\") {\n\
+    target.focus();\n\
+    if (typeof target.select === \"function\") target.select();\n\
+    return true;\n\
+  }\n\
+  return false;\n\
+}\n\n\
+function _scrollNearest(root: unknown): void {\n\
+  const n = root as _DomNodeLike | null | undefined;\n\
+  if (!n || typeof n.scrollIntoView !== \"function\") return;\n\
+  if (n.isConnected === false) {\n\
+    queueMicrotask(() => {\n\
+      if (n.isConnected) n.scrollIntoView?.({ block: \"nearest\", inline: \"nearest\" });\n\
+    });\n\
+    return;\n\
+  }\n\
+  n.scrollIntoView({ block: \"nearest\", inline: \"nearest\" });\n\
+}\n\n\
+function _isSelected(root: unknown): boolean {\n\
+  const n = root as _DomNodeLike | null | undefined;\n\
+  return n?.getAttribute?.(\"aria-selected\") === \"true\";\n\
+}\n\n\
+function _commitSlot(handle: PcmDomHandle, slot: string, value: unknown, patch: Record<string, unknown>, changed = true): void {\n\
   const sh = handle.slots?.[slot];\n\
   if (sh) {\n\
+    if (!changed) return;\n\
     if (value === null || value === undefined || (Array.isArray(value) && value.length === 0)) {\n\
       sh.clear();\n\
     } else {\n\
@@ -562,6 +810,40 @@ function _commitSlot(handle: PcmDomHandle, slot: string, value: unknown, patch: 
   } else {\n\
     patch[slot] = value;\n\
   }\n\
+}\n\n\
+function _commitSlotList(\n\
+  handle: PcmDomHandle,\n\
+  slot: string,\n\
+  roots: readonly unknown[],\n\
+  patch: Record<string, unknown>,\n\
+  wasMounted: boolean,\n\
+): boolean {\n\
+  const sh = handle.slots?.[slot];\n\
+  if (!sh) {\n\
+    patch[slot] = roots;\n\
+    return roots.length > 0;\n\
+  }\n\
+  if (roots.length === 0) {\n\
+    sh.clear();\n\
+    return false;\n\
+  }\n\
+  const parent = sh.parent as _DomParentLike | null | undefined;\n\
+  if (parent && typeof parent.insertBefore === \"function\" && sh.end && typeof sh.clearRaw === \"function\") {\n\
+    if (!wasMounted) {\n\
+      sh.clearRaw();\n\
+    }\n\
+    let anchor: unknown = sh.end;\n\
+    for (let i = roots.length - 1; i >= 0; i -= 1) {\n\
+      const node = roots[i] as _DomNodeLike;\n\
+      if (node.parentNode !== parent || node.nextSibling !== anchor) {\n\
+        parent.insertBefore(node, anchor);\n\
+      }\n\
+      anchor = node;\n\
+    }\n\
+    return true;\n\
+  }\n\
+  sh.set(roots);\n\
+  return true;\n\
 }\n\n\
 function _clearSlot(handle: PcmDomHandle, slot: string): void {\n\
   const sh = handle.slots?.[slot];\n\
@@ -572,10 +854,15 @@ void _applyTransforms;\n\
 void _safeUrl;\n\
 void _asCollection;\n\
 void _checkedKey;\n\
+void _discriminant;\n\
 void _readPayloadField;\n\
 void _createDomComp;\n\
 void _createDomExtern;\n\
+void _focusAutofocus;\n\
+void _scrollNearest;\n\
+void _isSelected;\n\
 void _commitSlot;\n\
+void _commitSlotList;\n\
 void _clearSlot;\n\n",
     );
 
@@ -592,13 +879,35 @@ fn emit_dom_binder_fn(
     fn_name: &str,
     props: &[ResolvedPropBind],
     signals: &[ResolvedSignalBind],
+    sub_mounts: &[ResolvedMount],
     when_mounts: &[ResolvedWhenMount],
+    match_mounts: &[ResolvedMatchMount],
     each_blocks: &[ResolvedEach],
     extern_slots: &[ResolvedExternSlot],
     is_row_scoped: bool,
     next_id: &mut usize,
 ) {
     // Emit nested child binder functions first (post-order) so every helper is declared cleanly.
+    let mut sub_binder_names: Vec<String> = Vec::new();
+    for sm in sub_mounts {
+        *next_id += 1;
+        let child_fn = format!("_bind_{}_{}", sm.component, *next_id);
+        emit_dom_binder_fn(
+            out,
+            &child_fn,
+            &sm.props,
+            &sm.signals,
+            &sm.sub_mounts,
+            &sm.when_mounts,
+            &sm.match_mounts,
+            &sm.each_blocks,
+            &sm.extern_slots,
+            is_row_scoped,
+            next_id,
+        );
+        sub_binder_names.push(child_fn);
+    }
+
     let mut when_binder_names: Vec<String> = Vec::new();
     for wm in when_mounts {
         *next_id += 1;
@@ -608,13 +917,39 @@ fn emit_dom_binder_fn(
             &child_fn,
             &wm.mount.props,
             &wm.mount.signals,
+            &wm.mount.sub_mounts,
             &wm.mount.when_mounts,
+            &wm.mount.match_mounts,
             &wm.mount.each_blocks,
             &wm.mount.extern_slots,
             is_row_scoped,
             next_id,
         );
         when_binder_names.push(child_fn);
+    }
+
+    let mut match_binder_names: Vec<Vec<(String, String, String)>> = Vec::new();
+    for mm in match_mounts {
+        let mut arm_fns = Vec::new();
+        for arm in &mm.arms {
+            *next_id += 1;
+            let child_fn = format!("_bind_{}_{}", arm.mount.component, *next_id);
+            emit_dom_binder_fn(
+                out,
+                &child_fn,
+                &arm.mount.props,
+                &arm.mount.signals,
+                &arm.mount.sub_mounts,
+                &arm.mount.when_mounts,
+                &arm.mount.match_mounts,
+                &arm.mount.each_blocks,
+                &arm.mount.extern_slots,
+                is_row_scoped,
+                next_id,
+            );
+            arm_fns.push((arm.variant.clone(), arm.mount.component.clone(), child_fn));
+        }
+        match_binder_names.push(arm_fns);
     }
 
     let mut each_child_binders: Vec<Vec<(String, String, String)>> = Vec::new();
@@ -625,7 +960,9 @@ fn emit_dom_binder_fn(
                 component,
                 props: rprops,
                 signals: rsignals,
+                sub_mounts: rsubs,
                 when_mounts: rwhens,
+                match_mounts: rmatches,
                 nested_each: rnested,
                 extern_slots: rexterns,
             } => {
@@ -633,7 +970,8 @@ fn emit_dom_binder_fn(
                 *next_id += 1;
                 let child_fn = format!("_bind_{}_{}", comp, *next_id);
                 emit_dom_binder_fn(
-                    out, &child_fn, rprops, rsignals, rwhens, rnested, rexterns, true, next_id,
+                    out, &child_fn, rprops, rsignals, rsubs, rwhens, rmatches, rnested, rexterns,
+                    true, next_id,
                 );
                 arm_fns.push(("*".to_string(), comp, child_fn));
             }
@@ -646,7 +984,9 @@ fn emit_dom_binder_fn(
                         &child_fn,
                         &arm.props,
                         &arm.signals,
+                        &arm.sub_mounts,
                         &arm.when_mounts,
+                        &arm.match_mounts,
                         &arm.nested_each,
                         &arm.extern_slots,
                         true,
@@ -685,7 +1025,22 @@ fn emit_dom_binder_fn(
         out.push_str("  let _curItem: Readonly<Record<string, unknown>> = {};\n  void _curItem;\n");
     }
 
-    // Slot controllers for `when`, `each`, and `extern`
+    // Slot controllers for `mount`, `when`, `match`, `each`, and `extern`
+    for (si, sm) in sub_mounts.iter().enumerate() {
+        let slot = sm.at_slot.as_deref().unwrap_or(&sm.component);
+        out.push_str(&format!(
+            "  let _sub_{si}: _PcmChildInstance | null = null;\n\
+  cleanups.push(() => {{\n\
+    if (_sub_{si}) {{\n\
+      _sub_{si}.dispose();\n\
+      _sub_{si} = null;\n\
+    }}\n\
+    _clearSlot(handle, {});\n\
+  }});\n",
+            js_str(slot)
+        ));
+    }
+
     for (wi, wm) in when_mounts.iter().enumerate() {
         let slot = wm.mount.at_slot.as_deref().unwrap_or(&wm.mount.component);
         out.push_str(&format!(
@@ -701,14 +1056,30 @@ fn emit_dom_binder_fn(
         ));
     }
 
+    for (mi, mm) in match_mounts.iter().enumerate() {
+        out.push_str(&format!(
+            "  let _match_{mi}: _PcmChildInstance | null = null;\n\
+  cleanups.push(() => {{\n\
+    if (_match_{mi}) {{\n\
+      _match_{mi}.dispose();\n\
+      _match_{mi} = null;\n\
+    }}\n\
+    _clearSlot(handle, {});\n\
+  }});\n",
+            js_str(&mm.slot)
+        ));
+    }
+
     for (ei, each) in each_blocks.iter().enumerate() {
         out.push_str(&format!(
             "  const _list_{ei} = new Map<string, _PcmChildInstance>();\n\
+  let _list_{ei}_mounted = false;\n\
   cleanups.push(() => {{\n\
     for (const entry of _list_{ei}.values()) {{\n\
       entry.dispose();\n\
     }}\n\
     _list_{ei}.clear();\n\
+    _list_{ei}_mounted = false;\n\
     _clearSlot(handle, {});\n\
   }});\n",
             js_str(&each.slot)
@@ -827,7 +1198,42 @@ fn emit_dom_binder_fn(
         ));
     }
 
-    // Reconcile `when` child mounts
+    // Reconcile unconditional nested `mount` slots
+    for (si, sm) in sub_mounts.iter().enumerate() {
+        let slot = sm.at_slot.as_deref().unwrap_or(&sm.component);
+        let child_fn = &sub_binder_names[si];
+        let sync_args = if is_row_scoped {
+            "views, _curItem"
+        } else {
+            "views"
+        };
+        out.push_str(&format!(
+            "    {{\n\
+      let _mountedNow = false;\n\
+      if (!_sub_{si}) {{\n\
+        const _ch = _createDomComp(rt, {});\n\
+        const _bound = {child_fn}(_ch, rt, true);\n\
+        try {{\n\
+          _bound.sync({sync_args});\n\
+        }} catch (_err) {{\n\
+          _bound.dispose();\n\
+          throw _err;\n\
+        }}\n\
+        _sub_{si} = {{ variant: {}, handle: _ch, sync: _bound.sync, dispose: _bound.dispose }};\n\
+        _mountedNow = true;\n\
+      }} else {{\n\
+        _sub_{si}.sync({sync_args});\n\
+      }}\n\
+      _commitSlot(handle, {}, _sub_{si}.handle.root, patch, _mountedNow);\n\
+      if (_mountedNow) _focusAutofocus(_sub_{si}.handle.root);\n\
+    }}\n",
+            js_str(&sm.component),
+            js_str(&sm.component),
+            js_str(slot),
+        ));
+    }
+
+    // Reconcile `when` child mounts (only commits slot on actual mount/unmount so focus & transitions survive!)
     for (wi, wm) in when_mounts.iter().enumerate() {
         let slot = wm.mount.at_slot.as_deref().unwrap_or(&wm.mount.component);
         let cond_expr = if let Some(neg) = wm.cond.strip_prefix('!') {
@@ -843,6 +1249,7 @@ fn emit_dom_binder_fn(
         };
         out.push_str(&format!(
             "    if ({cond_expr}) {{\n\
+      let _mountedNow = false;\n\
       if (!_when_{wi}) {{\n\
         const _ch = _createDomComp(rt, {});\n\
         const _bound = {child_fn}(_ch, rt, true);\n\
@@ -853,16 +1260,18 @@ fn emit_dom_binder_fn(
           throw _err;\n\
         }}\n\
         _when_{wi} = {{ variant: {}, handle: _ch, sync: _bound.sync, dispose: _bound.dispose }};\n\
+        _mountedNow = true;\n\
       }} else {{\n\
         _when_{wi}.sync({sync_args});\n\
       }}\n\
-      _commitSlot(handle, {}, _when_{wi}.handle.root, patch);\n\
+      _commitSlot(handle, {}, _when_{wi}.handle.root, patch, _mountedNow);\n\
+      if (_mountedNow) _focusAutofocus(_when_{wi}.handle.root);\n\
     }} else if (_when_{wi}) {{\n\
       _when_{wi}.dispose();\n\
       _when_{wi} = null;\n\
-      _commitSlot(handle, {}, null, patch);\n\
+      _commitSlot(handle, {}, null, patch, true);\n\
     }} else {{\n\
-      _commitSlot(handle, {}, null, patch);\n\
+      _commitSlot(handle, {}, null, patch, false);\n\
     }}\n",
             js_str(&wm.mount.component),
             js_str(&wm.mount.component),
@@ -872,7 +1281,61 @@ fn emit_dom_binder_fn(
         ));
     }
 
-    // Reconcile `each` keyed child lists
+    // Reconcile `match` child mounts
+    for (mi, mm) in match_mounts.iter().enumerate() {
+        let disc_expr = view_path_expr(&mm.discriminant, scope_var);
+        let arm_fns = &match_binder_names[mi];
+        let sync_args = if is_row_scoped {
+            "views, _curItem"
+        } else {
+            "views"
+        };
+        out.push_str(&format!(
+            "    {{\n\
+      const _disc = _discriminant({disc_expr});\n\
+      let _mountedNow = false;\n\
+      if (_match_{mi} && _match_{mi}.variant !== _disc) {{\n\
+        _match_{mi}.dispose();\n\
+        _match_{mi} = null;\n\
+      }}\n\
+      if (!_match_{mi}) {{\n\
+        switch (_disc) {{\n"
+        ));
+        for (variant, comp_name, child_fn) in arm_fns {
+            out.push_str(&format!(
+                "          case {}: {{\n\
+            const _ch = _createDomComp(rt, {});\n\
+            const _bound = {child_fn}(_ch, rt, true);\n\
+            try {{\n\
+              _bound.sync({sync_args});\n\
+            }} catch (_err) {{\n\
+              _bound.dispose();\n\
+              throw _err;\n\
+            }}\n\
+            _match_{mi} = {{ variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose }};\n\
+            _mountedNow = true;\n\
+            break;\n\
+          }}\n",
+                js_str(variant),
+                js_str(comp_name),
+            ));
+        }
+        out.push_str(&format!(
+            "          default:\n\
+            throw new Error(`pcm: unknown match variant \"${{_disc}}\" for slot {}`);\n\
+        }}\n\
+      }} else {{\n\
+        _match_{mi}.sync({sync_args});\n\
+      }}\n\
+      _commitSlot(handle, {}, _match_{mi}.handle.root, patch, _mountedNow);\n\
+      if (_mountedNow) _focusAutofocus(_match_{mi}.handle.root);\n\
+    }}\n",
+            mm.slot,
+            js_str(&mm.slot),
+        ));
+    }
+
+    // Reconcile `each` keyed child lists (minimal DOM moves + autofocus + scrollIntoViewNearest!)
     for (ei, each) in each_blocks.iter().enumerate() {
         let col_expr = view_path_expr(&each.from, scope_var);
         let arm_fns = &each_child_binders[ei];
@@ -881,6 +1344,8 @@ fn emit_dom_binder_fn(
       const _col = _asCollection({col_expr}, {});\n\
       const _seen = new Set<string>();\n\
       const _roots: unknown[] = [];\n\
+      const _newRoots: unknown[] = [];\n\
+      let _scrollRoot: unknown = null;\n\
       for (let _i = 0; _i < _col.length; _i += 1) {{\n\
         const _row = _col[_i];\n\
         const _key = _checkedKey(_row, {}, {}, _seen);\n",
@@ -904,8 +1369,12 @@ fn emit_dom_binder_fn(
           }}\n\
           _entry = {{ variant: {}, handle: _ch, sync: _bound.sync, dispose: _bound.dispose }};\n\
           _list_{ei}.set(_key, _entry);\n\
+          _newRoots.push(_ch.root);\n\
+          if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;\n\
         }} else {{\n\
+          const _wasSel = _isSelected(_entry.handle.root);\n\
           _entry.sync(views, _row);\n\
+          if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;\n\
         }}\n\
         _roots.push(_entry.handle.root);\n",
                     js_str(comp_name),
@@ -914,7 +1383,7 @@ fn emit_dom_binder_fn(
             }
             ResolvedEachBody::Match { discriminant, .. } => {
                 out.push_str(&format!(
-                    "        const _disc = String(_row[{}] ?? \"\");\n\
+                    "        const _disc = _discriminant(_row[{}]);\n\
         let _entry = _list_{ei}.get(_key);\n\
         if (_entry && _entry.variant !== _disc) {{\n\
           _entry.dispose();\n\
@@ -938,6 +1407,8 @@ fn emit_dom_binder_fn(
               }}\n\
               _entry = {{ variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose }};\n\
               _list_{ei}.set(_key, _entry);\n\
+              _newRoots.push(_ch.root);\n\
+              if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;\n\
               break;\n\
             }}\n",
                         js_str(variant),
@@ -949,7 +1420,9 @@ fn emit_dom_binder_fn(
               throw new Error(`pcm: unknown match variant \"${{_disc}}\" for slot {}`);\n\
           }}\n\
         }} else {{\n\
+          const _wasSel = _isSelected(_entry.handle.root);\n\
           _entry.sync(views, _row);\n\
+          if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;\n\
         }}\n\
         _roots.push(_entry.handle.root);\n",
                     each.slot
@@ -964,7 +1437,11 @@ fn emit_dom_binder_fn(
           _list_{ei}.delete(_oldKey);\n\
         }}\n\
       }}\n\
-      _commitSlot(handle, {}, _roots, patch);\n\
+      _list_{ei}_mounted = _commitSlotList(handle, {}, _roots, patch, _list_{ei}_mounted);\n\
+      for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {{\n\
+        if (_focusAutofocus(_newRoots[_ni])) break;\n\
+      }}\n\
+      if (_scrollRoot) _scrollNearest(_scrollRoot);\n\
     }}\n",
             js_str(&each.slot)
         ));
@@ -979,14 +1456,16 @@ fn emit_dom_binder_fn(
         out.push_str(&format!(
             "    {{\n\
       const _extData = {data_expr};\n\
+      let _mountedNow = false;\n\
       if (!_ext_{xi}) {{\n\
         _ext_{xi} = _createDomExtern(rt, {}, _extData);\n\
         _ext_{xi}_prev = _extData;\n\
+        _mountedNow = true;\n\
       }} else if (!Object.is(_extData, _ext_{xi}_prev)) {{\n\
         _ext_{xi}_prev = _extData;\n\
         _ext_{xi}.update(_extData);\n\
       }}\n\
-      _commitSlot(handle, {}, _ext_{xi}.root, patch);\n\
+      _commitSlot(handle, {}, _ext_{xi}.root, patch, _mountedNow);\n\
     }}\n",
             js_str(&ex.adapter),
             js_str(&ex.slot)
@@ -1004,12 +1483,17 @@ fn emit_dom_binder_fn(
 fn emit_dom_mount_fn(out: &mut String, m: &ResolvedMount, next_id: &mut usize) {
     *next_id += 1;
     let root_binder = format!("_bind_{}_{}", m.component, *next_id);
+    let mut views_used = BTreeSet::new();
+    collect_mount_views(m, &mut views_used);
+    let views_js: Vec<String> = views_used.iter().map(|v| js_str(v)).collect();
     emit_dom_binder_fn(
         out,
         &root_binder,
         &m.props,
         &m.signals,
+        &m.sub_mounts,
         &m.when_mounts,
+        &m.match_mounts,
         &m.each_blocks,
         &m.extern_slots,
         false,
@@ -1018,18 +1502,39 @@ fn emit_dom_mount_fn(out: &mut String, m: &ResolvedMount, next_id: &mut usize) {
     out.push_str(&format!(
         "export function mount{}Dom(handle: PcmDomHandle, rt: PcmDomRuntime): () => void {{\n\
   let root: ReturnType<typeof {root_binder}> | null = null;\n\
-  let unsubStore: (() => void) | null = null;\n\
+  const unsubs: Array<() => void> = [];\n\
+  const flushTask: PcmDomFlushTask = {{\n\
+    depth: 0,\n\
+    alive: true,\n\
+    flush() {{\n\
+      if (root && flushTask.alive) root.sync(rt.getViews());\n\
+    }},\n\
+  }};\n\
+  const scheduleSync = (): void => {{\n\
+    if (!flushTask.alive) return;\n\
+    if (rt.scheduler) {{\n\
+      rt.scheduler.schedule(flushTask);\n\
+    }} else {{\n\
+      flushTask.flush();\n\
+    }}\n\
+  }};\n\
   try {{\n\
     root = {root_binder}(handle, rt, true);\n\
     root.sync(rt.getViews());\n\
-    const activeRoot = root;\n\
-    unsubStore = rt.subscribe(() => {{\n\
-      activeRoot.sync(rt.getViews());\n\
-    }});\n\
-  }} catch (_err) {{\n\
-    if (unsubStore) {{\n\
-      try {{ unsubStore(); }} catch {{ /* ignore */ }}\n\
+    const _viewNames: readonly string[] = [{}];\n\
+    if (typeof rt.subscribeView === \"function\" && _viewNames.length > 0) {{\n\
+      for (let i = 0; i < _viewNames.length; i += 1) {{\n\
+        unsubs.push(rt.subscribeView(_viewNames[i], scheduleSync));\n\
+      }}\n\
+    }} else {{\n\
+      unsubs.push(rt.subscribe(scheduleSync));\n\
     }}\n\
+  }} catch (_err) {{\n\
+    flushTask.alive = false;\n\
+    for (let i = unsubs.length - 1; i >= 0; i -= 1) {{\n\
+      try {{ unsubs[i](); }} catch {{ /* ignore */ }}\n\
+    }}\n\
+    unsubs.length = 0;\n\
     if (root) {{\n\
       root.dispose();\n\
     }}\n\
@@ -1037,14 +1542,15 @@ fn emit_dom_mount_fn(out: &mut String, m: &ResolvedMount, next_id: &mut usize) {
   }}\n\
   const activeRoot = root;\n\
   return () => {{\n\
-    if (unsubStore) {{\n\
-      const fn = unsubStore;\n\
-      unsubStore = null;\n\
-      fn();\n\
+    flushTask.alive = false;\n\
+    for (let i = unsubs.length - 1; i >= 0; i -= 1) {{\n\
+      try {{ unsubs[i](); }} catch {{ /* ignore */ }}\n\
     }}\n\
+    unsubs.length = 0;\n\
     activeRoot.dispose();\n\
   }};\n\
 }}\n\n",
-        m.component
+        m.component,
+        views_js.join(", ")
     ));
 }

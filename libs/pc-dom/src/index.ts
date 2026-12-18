@@ -1750,3 +1750,286 @@ export function scrollIntoViewNearest(el: Element | null | undefined): void {
   }
   (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
 }
+
+// ── Generic `.pcm` (`paperclip-mount`) <-> Tinkertank Direct-DOM Bridge ──────
+
+export interface PcmMachineCtxLike {
+  readonly views?: object;
+  readonly in?: object;
+  dispatch?(fact: string, payload?: unknown): void;
+  send?(fact: string, payload?: unknown): void;
+  canAccept?(fact: never): boolean;
+  subscribeView?(view: never, listener: () => void): () => void;
+  subscribe?(listener: () => void): () => void;
+}
+
+export interface PcmDomExternHandleLike {
+  readonly root: unknown;
+  update(data: unknown): void;
+  destroy(): void;
+}
+
+export interface PcmDomRuntimeLike {
+  getViews(): Readonly<Record<string, unknown>>;
+  send(fact: string, payload?: Readonly<Record<string, unknown>>): void;
+  canAccept(fact: string): boolean;
+  subscribe(listener: () => void): () => void;
+  subscribeView?(view: string, listener: () => void): () => void;
+  readonly scheduler?: FlushScheduler;
+  readonly components?: Readonly<Record<string, () => PcDomHandle>>;
+  readonly externs?: Readonly<Record<string, (data: unknown) => PcmDomExternHandleLike>>;
+  readonly transforms?: Readonly<Record<string, (value: unknown) => unknown>>;
+}
+
+export interface PcmPanelMountOptions {
+  readonly scheduler?: FlushScheduler;
+  readonly externs?: Readonly<Record<string, (data: unknown) => PcmDomExternHandleLike>>;
+  readonly transforms?: Readonly<Record<string, (value: unknown) => unknown>>;
+  readonly injectCss?: boolean;
+  readonly cssText?: string;
+  readonly cssId?: string;
+}
+
+function isSingleMachineCtx(v: unknown): v is PcmMachineCtxLike {
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  return (
+    (typeof o.views === "object" && o.views !== null) ||
+    typeof o.dispatch === "function" ||
+    typeof o.send === "function" ||
+    typeof o.subscribeView === "function"
+  );
+}
+
+/**
+ * Adapts a Tinkertank `.machine` context (or multi-context map) + `.pc.dom.ts` component factories
+ * into a high-performance `PcmDomRuntime` backed by per-view caching, `subscribeView`, and
+ * `@dotwork/pc-dom`'s top-down `FlushScheduler`.
+ */
+export function createPcmDomRuntime(
+  ctxOrMap: PcmMachineCtxLike | Readonly<Record<string, PcmMachineCtxLike>>,
+  components: Readonly<Record<string, () => PcDomHandle>>,
+  opts?: PcmPanelMountOptions,
+): PcmDomRuntimeLike {
+  const single = isSingleMachineCtx(ctxOrMap);
+  const singleCtx = single ? ctxOrMap : null;
+  const ctxMap = single ? null : (ctxOrMap as Readonly<Record<string, PcmMachineCtxLike>>);
+  const scheduler = opts?.scheduler ?? createScheduler();
+
+  // Per-view snapshot cache so untouched views are not re-evaluated on unrelated dirty notifications.
+  const viewCache: Record<string, unknown> = {};
+  const dirtySet = new Set<string>();
+  let allDirty = true;
+
+  const evalSingleView = (ctx: PcmMachineCtxLike, viewName: string): unknown => {
+    const viewsRec = ctx.views as Readonly<Record<string, () => unknown>> | undefined;
+    const fn = viewsRec?.[viewName];
+    return typeof fn === "function" ? fn() : undefined;
+  };
+
+  const getViews = (): Readonly<Record<string, unknown>> => {
+    if (singleCtx) {
+      const viewsObj = singleCtx.views ?? {};
+      if (allDirty) {
+        for (const k of Object.keys(viewsObj)) {
+          viewCache[k] = evalSingleView(singleCtx, k);
+        }
+        allDirty = false;
+        dirtySet.clear();
+      } else if (dirtySet.size > 0) {
+        for (const k of dirtySet) {
+          viewCache[k] = evalSingleView(singleCtx, k);
+        }
+        dirtySet.clear();
+      }
+      return viewCache;
+    }
+    if (ctxMap) {
+      if (allDirty) {
+        for (const [ctxName, ctx] of Object.entries(ctxMap)) {
+          const bag: Record<string, unknown> = {};
+          for (const k of Object.keys(ctx.views ?? {})) {
+            bag[k] = evalSingleView(ctx, k);
+          }
+          viewCache[ctxName] = bag;
+        }
+        allDirty = false;
+        dirtySet.clear();
+      } else if (dirtySet.size > 0) {
+        for (const full of dirtySet) {
+          const dot = full.indexOf(".");
+          if (dot > 0) {
+            const ctxName = full.slice(0, dot);
+            const viewName = full.slice(dot + 1);
+            const ctx = ctxMap[ctxName];
+            if (ctx) {
+              const bag = (viewCache[ctxName] as Record<string, unknown> | undefined) ?? {};
+              bag[viewName] = evalSingleView(ctx, viewName);
+              viewCache[ctxName] = bag;
+            }
+          }
+        }
+        dirtySet.clear();
+      }
+    }
+    return viewCache;
+  };
+
+  const resolveCtxAndFact = (fact: string): { ctx: PcmMachineCtxLike | null; name: string } => {
+    if (singleCtx) {
+      const dot = fact.indexOf(".");
+      return { ctx: singleCtx, name: dot > 0 ? fact.slice(dot + 1) : fact };
+    }
+    const dot = fact.indexOf(".");
+    if (dot > 0 && ctxMap) {
+      const ctxName = fact.slice(0, dot);
+      return { ctx: ctxMap[ctxName] ?? null, name: fact.slice(dot + 1) };
+    }
+    return { ctx: null, name: fact };
+  };
+
+  const send = (fact: string, payload?: Readonly<Record<string, unknown>>): void => {
+    const { ctx, name } = resolveCtxAndFact(fact);
+    if (!ctx) return;
+    const inRec = ctx.in as Readonly<Record<string, (p?: unknown) => void>> | undefined;
+    const inputFn = inRec?.[name];
+    if (typeof inputFn === "function") {
+      inputFn(payload);
+    } else if (typeof ctx.dispatch === "function") {
+      ctx.dispatch(name, payload);
+    } else if (typeof ctx.send === "function") {
+      ctx.send(name, payload);
+    }
+  };
+
+  const canAccept = (fact: string): boolean => {
+    const { ctx, name } = resolveCtxAndFact(fact);
+    if (!ctx || typeof ctx.canAccept !== "function") return true;
+    return (ctx.canAccept as (f: string) => boolean)(name);
+  };
+
+  const subscribeView = (viewKey: string, listener: () => void): (() => void) => {
+    if (singleCtx) {
+      const onDirty = () => {
+        dirtySet.add(viewKey);
+        listener();
+      };
+      if (typeof singleCtx.subscribeView === "function") {
+        return (singleCtx.subscribeView as (v: string, l: () => void) => () => void)(viewKey, onDirty);
+      }
+      if (typeof singleCtx.subscribe === "function") {
+        return singleCtx.subscribe(() => {
+          allDirty = true;
+          listener();
+        });
+      }
+      return () => {};
+    }
+    const dot = viewKey.indexOf(".");
+    if (dot > 0 && ctxMap) {
+      const ctxName = viewKey.slice(0, dot);
+      const viewName = viewKey.slice(dot + 1);
+      const ctx = ctxMap[ctxName];
+      if (!ctx) return () => {};
+      const onDirty = () => {
+        dirtySet.add(viewKey);
+        listener();
+      };
+      if (typeof ctx.subscribeView === "function") {
+        return (ctx.subscribeView as (v: string, l: () => void) => () => void)(viewName, onDirty);
+      }
+      if (typeof ctx.subscribe === "function") {
+        return ctx.subscribe(() => {
+          allDirty = true;
+          listener();
+        });
+      }
+    }
+    return () => {};
+  };
+
+  const subscribe = (listener: () => void): (() => void) => {
+    const onAny = () => {
+      allDirty = true;
+      listener();
+    };
+    if (singleCtx) {
+      return typeof singleCtx.subscribe === "function" ? singleCtx.subscribe(onAny) : () => {};
+    }
+    const unsubs: Array<() => void> = [];
+    if (ctxMap) {
+      for (const ctx of Object.values(ctxMap)) {
+        if (typeof ctx.subscribe === "function") unsubs.push(ctx.subscribe(onAny));
+      }
+    }
+    return () => {
+      for (const u of unsubs) u();
+    };
+  };
+
+  return {
+    getViews,
+    send,
+    canAccept,
+    subscribe,
+    subscribeView,
+    scheduler,
+    components,
+    externs: opts?.externs,
+    transforms: opts?.transforms,
+  };
+}
+
+/**
+ * Mounts any `paperclip-mount` (`.pcm`) Direct-DOM panel cleanly onto a container element
+ * with deduplicated CSS injection, shared scheduler, autofocus, and deterministic teardown.
+ */
+export function mountPcmPanel(
+  rootEl: Element,
+  mountDomFn: (handle: PcDomHandle, rt: PcmDomRuntimeLike) => () => void,
+  rootFactory: () => PcDomHandle,
+  ctxOrMap: PcmMachineCtxLike | Readonly<Record<string, PcmMachineCtxLike>>,
+  components: Readonly<Record<string, () => PcDomHandle>>,
+  opts?: PcmPanelMountOptions,
+): {
+  readonly root: Element;
+  readonly nodes: Record<string, Element>;
+  readonly flushSync: () => void;
+  destroy(): void;
+} {
+  if (opts?.cssText && opts.injectCss !== false) {
+    const doc = rootEl.ownerDocument ?? document;
+    const rootNode = typeof rootEl.getRootNode === "function" ? rootEl.getRootNode() : doc;
+    const target = (rootNode as ShadowRoot).host ? (rootNode as ShadowRoot) : doc.head;
+    if (target) {
+      const id = opts.cssId ?? "pc-dom-css-pcm";
+      let exists = false;
+      for (let c = target.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 1 && (c as Element).getAttribute("data-pc-dom") === id) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) {
+        const st = doc.createElement("style");
+        st.setAttribute("data-pc-dom", id);
+        st.textContent = opts.cssText;
+        target.appendChild(st);
+      }
+    }
+  }
+  const scheduler = opts?.scheduler ?? createScheduler();
+  const rt = createPcmDomRuntime(ctxOrMap, components, { ...opts, scheduler });
+  const handle = rootFactory();
+  const dispose = mountDomFn(handle, rt);
+  rootEl.appendChild(handle.root);
+  focusAutofocus(handle.root);
+  return {
+    root: handle.root,
+    nodes: handle.nodes,
+    flushSync: scheduler.flushSync,
+    destroy() {
+      dispose();
+    },
+  };
+}

@@ -415,11 +415,18 @@ export const filesNavPure = defineFilesNavPure({
             affectedFiles: ev.affectedFiles,
           });
         }
+        const commitReqId = (data.nextRefactorReqId += 1);
+        data.emitReqId = commitReqId;
         data.emitRefactorKind = 'rename';
         data.emitPath = st.fromFile;
         data.emitTargetPath = st.toFile;
         data.emitDeletePolicy = 'refuseIfUsed';
-        return next.browsing();
+        return next.committing({
+          reqId: commitReqId,
+          kind: 'rename',
+          fromFile: st.fromFile,
+          toFile: st.toFile,
+        });
       },
     },
 
@@ -500,11 +507,18 @@ export const filesNavPure = defineFilesNavPure({
             affectedFiles: ev.affectedFiles,
           });
         }
+        const commitReqId = (data.nextRefactorReqId += 1);
+        data.emitReqId = commitReqId;
         data.emitRefactorKind = 'delete';
         data.emitPath = st.fromFile;
         data.emitTargetPath = '';
         data.emitDeletePolicy = 'refuseIfUsed';
-        return next.browsing();
+        return next.committing({
+          reqId: commitReqId,
+          kind: 'delete',
+          fromFile: st.fromFile,
+          toFile: '',
+        });
       },
     },
 
@@ -530,11 +544,18 @@ export const filesNavPure = defineFilesNavPure({
             error: 'File is no longer available to rename.',
           });
         }
+        const commitReqId = (data.nextRefactorReqId += 1);
+        data.emitReqId = commitReqId;
         data.emitRefactorKind = 'rename';
         data.emitPath = st.fromFile;
         data.emitTargetPath = st.toFile;
         data.emitDeletePolicy = 'refuseIfUsed';
-        return next.browsing();
+        return next.committing({
+          reqId: commitReqId,
+          kind: 'rename',
+          fromFile: st.fromFile,
+          toFile: st.toFile,
+        });
       },
       cancelRefactor(_st, _ev, next) {
         return next.browsing();
@@ -562,11 +583,18 @@ export const filesNavPure = defineFilesNavPure({
             error: 'Cannot delete the last remaining file in the workspace.',
           });
         }
+        const commitReqId = (data.nextRefactorReqId += 1);
+        data.emitReqId = commitReqId;
         data.emitRefactorKind = 'delete';
         data.emitPath = st.fromFile;
         data.emitTargetPath = '';
         data.emitDeletePolicy = 'detachAndInline';
-        return next.browsing();
+        return next.committing({
+          reqId: commitReqId,
+          kind: 'delete',
+          fromFile: st.fromFile,
+          toFile: '',
+        });
       },
       confirmRefactorCascade(st, _ev, next, data) {
         if (!canDeletePath(data, st.fromFile)) {
@@ -575,10 +603,39 @@ export const filesNavPure = defineFilesNavPure({
             error: 'Cannot delete the last remaining file in the workspace.',
           });
         }
+        const commitReqId = (data.nextRefactorReqId += 1);
+        data.emitReqId = commitReqId;
         data.emitRefactorKind = 'delete';
         data.emitPath = st.fromFile;
         data.emitTargetPath = '';
         data.emitDeletePolicy = 'cascadeDelete';
+        return next.committing({
+          reqId: commitReqId,
+          kind: 'delete',
+          fromFile: st.fromFile,
+          toFile: '',
+        });
+      },
+      cancelRefactor(_st, _ev, next) {
+        return next.browsing();
+      },
+    },
+
+    committing: {
+      synced(_st, ev, data) {
+        applySynced(ev, data);
+      },
+      refactorCommitResolved(st, ev, next, data) {
+        if (ev.reqId !== st.reqId) return next.stay();
+        const errMsg = ev.error?.trim() ?? '';
+        if (!ev.ok || errMsg.length > 0) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: errMsg || 'Refactor failed.',
+          });
+        }
+        data.emitPath =
+          st.kind === 'rename' && data.activePath === st.fromFile && st.toFile ? st.toFile : '';
         return next.browsing();
       },
       cancelRefactor(_st, _ev, next) {

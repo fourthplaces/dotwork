@@ -23,8 +23,8 @@ export {
   type MetalMountedHandle,
   type MetalRuntimeHandle,
 } from './primitives/MetalMount.tsx';
-export { mountQuickFindModalView } from './mounts/quickFind/quick_find.metal.mjs';
-export { mountFilesNavPanel } from './mounts/filesNav/files_nav.metal.mjs';
+export { mountQuickFindModalView } from './mounts/quickFind/index.ts';
+export { mountFilesNavPanel } from './mounts/filesNav/index.ts';
 
 export {
   StageShell,

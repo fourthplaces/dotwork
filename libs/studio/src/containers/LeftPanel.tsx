@@ -378,7 +378,6 @@ function LeftPanelOpen(props: LeftPanelProps) {
     const group = filesNavGroupRef.current;
     if (!group) return;
     let alive = true;
-    let refactorReqSeq = 0;
     const unsub = group.bus.subscribe((fact, payload) => {
       const h = filesNavHandlersRef.current;
       if (fact === 'filesNav/fnFileSelected') {
@@ -459,26 +458,39 @@ function LeftPanelOpen(props: LeftPanelProps) {
           }
         })();
       } else if (fact === 'filesNav/fnRefactorConfirmed' && h.onPcRefactor) {
+        const reqId = Number(payload.emitReqId ?? 0);
         const kind = payload.emitRefactorKind as 'rename' | 'delete';
         const fromFile = String(payload.emitPath ?? '');
         const toFile = String(payload.emitTargetPath ?? '');
         const policy = (payload.emitDeletePolicy as LeftFileDeletePolicy) ?? 'detachAndInline';
-        const seq = ++refactorReqSeq;
+        if (!reqId) return;
         void (async () => {
-          if (kind === 'rename' && fromFile && toFile) {
-            const res = await h.onPcRefactor!({ op: 'renameFile', fromFile, toFile });
-            if (alive && seq === refactorReqSeq && res?.ok && filesNavHandlersRef.current.activePath === fromFile) {
-              filesNavHandlersRef.current.onSelectPcPage?.(toFile);
-            }
-          } else if (kind === 'delete' && fromFile) {
-            await h.onPcRefactor!({ op: 'deleteFile', file: fromFile, policy });
+          try {
+            const res =
+              kind === 'rename' && fromFile && toFile
+                ? await h.onPcRefactor!({ op: 'renameFile', fromFile, toFile })
+                : kind === 'delete' && fromFile
+                  ? await h.onPcRefactor!({ op: 'deleteFile', file: fromFile, policy })
+                  : null;
+            if (!alive) return;
+            ctx.in.refactorCommitResolved({
+              reqId,
+              ok: Boolean(res?.ok),
+              error: res?.error ?? (res ? null : 'Refactor returned no result.'),
+            });
+          } catch (err) {
+            if (!alive) return;
+            ctx.in.refactorCommitResolved({
+              reqId,
+              ok: false,
+              error: err instanceof Error ? err.message : 'Refactor failed.',
+            });
           }
         })();
       }
     });
     return () => {
       alive = false;
-      refactorReqSeq += 1;
       unsub();
     };
   }, []);

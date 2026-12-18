@@ -2075,10 +2075,18 @@ fn emit_component_class(
                     let dom_ev = match st.event.as_str() {
                         "press" | "click" => "click",
                         "dblclick" | "doublePress" => "dblclick",
+                        "hover" | "pointerEnter" | "mouseEnter" => "pointerenter",
+                        "hoverEnd" | "pointerLeave" | "mouseLeave" => "pointerleave",
                         "submit" => "submit",
                         other => other,
                     };
-                    let prevent = if dom_ev == "submit" { "ev.preventDefault(); " } else { "" };
+                    let prevent = if dom_ev == "submit" {
+                        "ev.preventDefault(); "
+                    } else if !st.path.is_empty() && matches!(dom_ev, "click" | "dblclick") {
+                        "ev.stopPropagation(); "
+                    } else {
+                        ""
+                    };
                     let ev_arg = if emit_types { "ev: Event" } else { "ev" };
                     out.push_str(&format!(
                         "    if (name === {sname} && !this._sigWired.has({wkey}) && this._se{si}) {{\n\

@@ -398,13 +398,22 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
   assert.equal(emitted.filter((e) => e.fact === 'filesNav/fnRefactorConfirmed').length, 0);
 
   ctx.in.confirmRefactorPrimary();
-  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
+  assert.equal(ctx.getSnapshot().flow.state, 'committing');
   const confEv = emitted.find((e) => e.fact === 'filesNav/fnRefactorConfirmed');
   assert.equal(confEv?.payload.emitRefactorKind, 'rename');
   assert.equal(confEv?.payload.emitTargetPath, 'kit/cta-button.pc');
+  const commitReqId = Number(confEv?.payload.emitReqId ?? 0);
+  assert.ok(commitReqId > 0);
   emitted.length = 0;
 
-  // 7. Unreferenced delete (ok: true, impactCount: 0, entries > 1) auto-authorizes via `fnRefactorConfirmed`
+  // Stale commit reqId ignored; matching commit ok returns to browsing
+  ctx.in.refactorCommitResolved({ reqId: commitReqId + 999, ok: true, error: null });
+  assert.equal(ctx.getSnapshot().flow.state, 'committing');
+  ctx.in.refactorCommitResolved({ reqId: commitReqId, ok: true, error: null });
+  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
+  emitted.length = 0;
+
+  // 7. Unreferenced delete (ok: true, impactCount: 0, entries > 1) auto-authorizes into `committing` -> `fnRefactorConfirmed`
   ctx.in.requestDelete({ id: 'pc/tokens.pc' });
   const okDelReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
   emitted.length = 0;
@@ -415,11 +424,18 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
     affectedFiles: 0,
     error: null,
   });
-  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
+  assert.equal(ctx.getSnapshot().flow.state, 'committing');
   const delConfEv = emitted.find((e) => e.fact === 'filesNav/fnRefactorConfirmed');
   assert.equal(delConfEv?.payload.emitRefactorKind, 'delete');
   assert.equal(delConfEv?.payload.emitPath, 'pc/tokens.pc');
   assert.equal(delConfEv?.payload.emitDeletePolicy, 'refuseIfUsed');
+  const delCommitReqId = Number(delConfEv?.payload.emitReqId ?? 0);
+  // Failed commit routes cleanly into `refactorBlocked` (never silently dropped!)
+  ctx.in.refactorCommitResolved({ reqId: delCommitReqId, ok: false, error: 'Disk full' });
+  assert.equal(ctx.getSnapshot().flow.state, 'refactorBlocked');
+  assert.equal(ctx.views.ui().refactorSummary, 'Disk full');
+  ctx.in.cancelRefactor();
+  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
 
   // 8. P1.6 — First ArrowDown moves immediately from result 0 -> result 1; selecting clears query; empty search copy
   ctx.in.queryChanged({ value: 'Primary' });

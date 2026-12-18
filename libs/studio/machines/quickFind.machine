@@ -178,6 +178,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
   in openInspectorPressed
   in selectTokenItem(id: string)
   in dragStateChanged(dragging: bool)
+  in dragEnded
   in previewImageReady(key: string, dataUrl: string)
   in closed
 
@@ -222,6 +223,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
         on closed -> stay emit pub qfClosed
         on settingsShortcutPressed -> closing emit pub qfClosed | stay
         on dragStateChanged
+        on dragEnded -> closing emit pub qfClosed
         on movedNext
         on movedPrev
         on hoveredItem
@@ -253,6 +255,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
         on closed -> stay emit pub qfClosed
         on settingsShortcutPressed -> search
         on dragStateChanged
+        on dragEnded -> closing emit pub qfClosed
         on askAiToggled -> search
         on itemActivated -> stay emit pub qfAiPromptSubmitted(emitPrompt)
         on itemUsed -> stay emit pub qfAiPromptSubmitted(emitPrompt)
@@ -261,6 +264,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
 
       closing {
         on synced
+        on dragEnded
         on closed
       }
     }
