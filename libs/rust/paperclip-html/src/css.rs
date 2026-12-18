@@ -8579,21 +8579,9 @@ pub fn emit_react_tsx_with_options(
         })
         .collect();
 
-    if !output.components.is_empty() {
-        out.push_str(
-            "function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {\n\
-               if (!obj) return {};\n\
-               const next: Record<string, unknown> = {};\n\
-               for (const key of Object.keys(obj)) {\n\
-                 if (!keys.includes(key)) next[key] = obj[key];\n\
-               }\n\
-               return next;\n\
-             }\n\n",
-        );
-    }
-
+    let mut comps_out = String::new();
     for (comp, meta) in output.components.iter().zip(metas.iter()) {
-        let own_prop_keys = write_base_props_type(&mut out, comp, meta);
+        let own_prop_keys = write_base_props_type(&mut comps_out, comp, meta);
         let root_el_ty = component_root_tag(comp)
             .map(html_element_type_for_tag)
             .unwrap_or("HTMLElement");
@@ -8601,10 +8589,16 @@ pub fn emit_react_tsx_with_options(
         let react_script = react_script_for_component(comp);
         let export_kw = if comp.is_public { "export " } else { "" };
 
-        out.push_str(&format!(
-            "const _{} = React.forwardRef<{root_el_ty}, Base{}Props>(function _{}(props, ref) {{\n",
-            comp.name, comp.name, comp.name
-        ));
+        let root_uses_ref_and_classes = !matches!(
+            &comp.root,
+            HtmlNode::Element {
+                react_instance: Some(_),
+                ..
+            }
+        );
+        let ref_param = if root_uses_ref_and_classes { "ref" } else { "_ref" };
+        let mut comp_body = String::new();
+        let out_prev = &mut comp_body;
 
         // Polymorphic tag locals for named elements
         let mut emitted_tag_locals = BTreeSet::new();
@@ -8612,7 +8606,7 @@ pub fn emit_react_tsx_with_options(
             if let NamedTargetKind::HtmlTag(tag) = kind {
                 if emitted_tag_locals.insert(node_name.clone()) {
                     let var_ident = format!("_{}Tag", sanitize_ident(node_name));
-                    out.push_str(&format!(
+                    out_prev.push_str(&format!(
                         "  const {var_ident} = (props.{node_name}?.as ?? \"{tag}\") as React.ElementType;\n"
                     ));
                 }
@@ -8653,54 +8647,56 @@ pub fn emit_react_tsx_with_options(
                 non_null_local_props.insert(pname.clone());
                 let def_lit = expr_to_ts_literal(def_expr);
                 if let Some(ty_str) = ts_ann {
-                    out.push_str(&format!(
+                    out_prev.push_str(&format!(
                         "  const _p_{pname}: {ty_str} = props.{pname} ?? {def_lit};\n"
                     ));
                 } else {
-                    out.push_str(&format!("  const _p_{pname} = props.{pname} ?? {def_lit};\n"));
+                    out_prev.push_str(&format!("  const _p_{pname} = props.{pname} ?? {def_lit};\n"));
                 }
             } else {
                 if pdecl.is_some_and(|p| !p.optional && p.type_expr.is_some()) {
                     non_null_local_props.insert(pname.clone());
                 }
-                out.push_str(&format!("  const _p_{pname} = props.{pname};\n"));
+                out_prev.push_str(&format!("  const _p_{pname} = props.{pname};\n"));
             }
         }
         for (vname, triggers) in &comp.derived_variants {
             let cond = trigger_combos_to_ts_expr(triggers, &non_null_local_props);
-            out.push_str(&format!("  const _v_{} = {cond};\n", sanitize_ident(vname)));
+            out_prev.push_str(&format!("  const _v_{} = {cond};\n", sanitize_ident(vname)));
         }
 
-        out.push_str(&format!("  const rootClasses = [\"{}\"", comp.root_class));
-        for v in &comp.variants {
-            match &v.kind {
-                VariantKind::Boolean { name, .. } => {
-                    if comp.blend_driven_variants.contains(name) {
-                        continue;
+        if root_uses_ref_and_classes {
+            out_prev.push_str(&format!("  const rootClasses = [\"{}\"", comp.root_class));
+            for v in &comp.variants {
+                match &v.kind {
+                    VariantKind::Boolean { name, .. } => {
+                        if comp.blend_driven_variants.contains(name) {
+                            continue;
+                        }
+                        if comp.derived_variants.contains_key(name) {
+                            let s = sanitize_ident(name);
+                            out_prev.push_str(&format!(", _v_{s} ? \"v-{s}\" : \"\""));
+                        } else {
+                            out_prev.push_str(&format!(
+                                ", props.{name} ? \"v-{}\" : \"\"",
+                                sanitize_ident(name)
+                            ));
+                        }
                     }
-                    if comp.derived_variants.contains_key(name) {
-                        let s = sanitize_ident(name);
-                        out.push_str(&format!(", _v_{s} ? \"v-{s}\" : \"\""));
-                    } else {
-                        out.push_str(&format!(
-                            ", props.{name} ? \"v-{}\" : \"\"",
-                            sanitize_ident(name)
-                        ));
+                    VariantKind::Exclusive { group, initial, .. } => {
+                        out_prev.push_str(&format!(", `v-${{props.{group} ?? \"{initial}\"}}`"));
                     }
-                }
-                VariantKind::Exclusive { group, initial, .. } => {
-                    out.push_str(&format!(", `v-${{props.{group} ?? \"{initial}\"}}`"));
                 }
             }
+            out_prev.push_str(", props.$$scopeClassName, props.pcStyle ? pcStyle(props.pcStyle) : \"\"");
+            if let Some(rn) = root_named {
+                out_prev.push_str(&format!(", props.{rn}?.className"));
+            }
+            out_prev.push_str(", props.className].filter(Boolean).join(\" \");\n");
         }
-        out.push_str(", props.$$scopeClassName, props.pcStyle ? pcStyle(props.pcStyle) : \"\"");
-        if let Some(rn) = root_named {
-            out.push_str(&format!(", props.{rn}?.className"));
-        }
-        out.push_str(", props.className].filter(Boolean).join(\" \");\n");
 
         if !comp.dynamic_css_vars.is_empty() {
-            out.push_str("  const rootStyle = {\n");
+            out_prev.push_str("  const rootStyle = {\n");
             for (prop_path, css_var) in &comp.dynamic_css_vars {
                 let fmt = comp.dynamic_var_formats.get(prop_path).map(String::as_str);
                 if let Some((head, tail)) = prop_path.split_once('.') {
@@ -8715,30 +8711,30 @@ pub fn emit_react_tsx_with_options(
                             } else {
                                 guard_ts
                             };
-                        out.push_str(&format!(
+                        out_prev.push_str(&format!(
                             "    ...({wrapped_guard} && {access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                         ));
                     } else if non_null_local_props.contains(head) {
-                        out.push_str(&format!(
+                        out_prev.push_str(&format!(
                             "    ...({access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                         ));
                     } else {
-                        out.push_str(&format!(
+                        out_prev.push_str(&format!(
                             "    ...(_p_{head} !== undefined && {access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                         ));
                     }
                 } else {
                     let access = format!("props.{prop_path}");
                     let val_expr = wrap_css_var_fmt(&access, fmt);
-                    out.push_str(&format!(
+                    out_prev.push_str(&format!(
                         "    ...({access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                     ));
                 }
             }
             if let Some(rn) = root_named {
-                out.push_str(&format!("    ...props.{rn}?.style,\n"));
+                out_prev.push_str(&format!("    ...props.{rn}?.style,\n"));
             }
-            out.push_str("    ...props.style,\n  } as React.CSSProperties;\n");
+            out_prev.push_str("    ...props.style,\n  } as React.CSSProperties;\n");
         }
 
         let required_props: BTreeSet<String> = comp
@@ -8748,9 +8744,9 @@ pub fn emit_react_tsx_with_options(
             .map(|(_, p, _)| p.name.clone())
             .collect();
 
-        out.push_str("  return (\n");
+        out_prev.push_str("  return (\n");
         write_jsx_node(
-            &mut out,
+            out_prev,
             &comp.root,
             2,
             true,
@@ -8762,7 +8758,17 @@ pub fn emit_react_tsx_with_options(
             opts,
             &ext_imports,
         );
-        out.push_str("  );\n});\n\n");
+        let props_param = if comp_body.contains("props.") || comp_body.contains("props ") || comp_body.contains("(props)") {
+            "props"
+        } else {
+            "_props"
+        };
+        comps_out.push_str(&format!(
+            "const _{} = React.forwardRef<{root_el_ty}, Base{}Props>(function _{}({props_param}, {ref_param}) {{\n",
+            comp.name, comp.name, comp.name
+        ));
+        comps_out.push_str(&comp_body);
+        comps_out.push_str("  );\n});\n\n");
 
         if let Some(script) = react_script {
             let import_path = strip_ts_ext(&script.src);
@@ -8777,20 +8783,20 @@ pub fn emit_react_tsx_with_options(
                 let key = serde_json::to_string(fn_name).unwrap_or_else(|_| "\"default\"".to_string());
                 format!("{alias}[{key}]")
             };
-            out.push_str(&format!(
+            comps_out.push_str(&format!(
                 "{export_kw}const {} = React.memo({member_access}(_{}));\n",
                 comp.name, comp.name
             ));
-            out.push_str(&format!(
+            comps_out.push_str(&format!(
                 "export type {}Props = React.ComponentProps<typeof {}>;\n\n",
                 comp.name, comp.name
             ));
         } else {
-            out.push_str(&format!(
+            comps_out.push_str(&format!(
                 "export type {}Props = Base{}Props;\n",
                 comp.name, comp.name
             ));
-            out.push_str(&format!(
+            comps_out.push_str(&format!(
                 "{export_kw}const {} = React.memo(_{});\n",
                 comp.name, comp.name
             ));
@@ -8818,14 +8824,28 @@ pub fn emit_react_tsx_with_options(
                     groups.into_iter().collect();
                 let groups_json =
                     serde_json::to_string(&groups_map).unwrap_or_else(|_| "{}".to_string());
-                out.push_str(&format!(
+                comps_out.push_str(&format!(
                     "Object.assign({}, {{ __dwVariants: {{ flags: {flags_json}, groups: {groups_json} }} }});\n",
                     comp.name
                 ));
             }
         }
-        out.push('\n');
+        comps_out.push('\n');
     }
+
+    if comps_out.contains("_omit(") {
+        out.push_str(
+            "function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {\n\
+               if (!obj) return {};\n\
+               const next: Record<string, unknown> = {};\n\
+               for (const key of Object.keys(obj)) {\n\
+                 if (!keys.includes(key)) next[key] = obj[key];\n\
+               }\n\
+               return next;\n\
+             }\n\n",
+        );
+    }
+    out.push_str(&comps_out);
 
     out
 }

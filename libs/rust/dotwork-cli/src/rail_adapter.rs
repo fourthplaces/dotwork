@@ -1525,7 +1525,8 @@ fn emit_compiled_dom_mounts(
          function _dispatch(ctx, fact, payload) {\n\
          \x20 if (!ctx) return;\n\
          \x20 const p = payload && typeof payload === \"object\" ? payload : (payload !== undefined ? { value: payload } : {});\n\
-         \x20 if (ctx.in && typeof ctx.in[fact] === \"function\") { ctx.in[fact](p); return; }\n\
+         \x20 const inObj = ctx.in as Readonly<Record<string, unknown>> | undefined;\n\
+         \x20 if (inObj && typeof inObj[fact] === \"function\") { (inObj[fact] as (payload: Record<string, unknown>) => void)(p); return; }\n\
          \x20 if (typeof ctx.dispatch === \"function\") { ctx.dispatch(fact, p); return; }\n\
          \x20 if (typeof ctx.send === \"function\") { ctx.send(fact, p); }\n\
          }\n\n",
@@ -2339,17 +2340,16 @@ fn emit_react_mounts_file(
     out.push_str("import React from \"react\";\n\n");
     out.push_str(
         "export interface RailMachineContext {\n\
-         \x20 readonly in?: Readonly<Record<string, (payload?: Record<string, unknown>) => void>>;\n\
-         \x20 readonly views?: Readonly<Record<string, () => unknown>>;\n\
+         \x20 readonly in?: object;\n\
+         \x20 readonly views?: object;\n\
          \x20 readonly dispatch?: (event: string, payload?: unknown) => void;\n\
          \x20 readonly send?: (event: string, payload?: unknown) => void;\n\
          \x20 readonly evalView?: (name: string) => unknown;\n\
          \x20 readonly getView?: (name: string) => unknown;\n\
          \x20 readonly view?: (name: string) => unknown;\n\
-         \x20 readonly subscribeView?: (name: string, listener: () => void) => () => void;\n\
+         \x20 readonly subscribeView?: (name: never, listener: () => void) => () => void;\n\
          \x20 readonly subscribe?: (listener: () => void) => () => void;\n\
          \x20 readonly canAccept?: (event: string) => boolean;\n\
-         \x20 readonly [key: string]: unknown;\n\
          }\n\n\
          export type RailContextMap = Readonly<Record<string, RailMachineContext | undefined>>;\n\
          export type RailContextInput = RailMachineContext | RailContextMap | null | undefined;\n\
@@ -2424,15 +2424,16 @@ fn emit_react_mounts_file(
         out.push_str(
             "function _readView(ctx: RailMachineContext | null, name: string): unknown {\n\
              \x20 if (!ctx) return undefined;\n\
-             \x20 if (ctx.views && typeof ctx.views[name] === \"function\") return ctx.views[name]();\n\
+             \x20 const viewsObj = ctx.views as Readonly<Record<string, unknown>> | undefined;\n\
+             \x20 if (viewsObj && typeof viewsObj[name] === \"function\") return (viewsObj[name] as () => unknown)();\n\
              \x20 if (typeof ctx.evalView === \"function\") return ctx.evalView(name);\n\
              \x20 if (typeof ctx.getView === \"function\") return ctx.getView(name);\n\
              \x20 if (typeof ctx.view === \"function\") return ctx.view(name);\n\
-             \x20 return ctx[name];\n\
+             \x20 return (ctx as unknown as Readonly<Record<string, unknown>>)[name];\n\
              }\n\n\
              function _subView(ctx: RailMachineContext | null, name: string, cb: () => void): () => void {\n\
              \x20 if (!ctx) return () => {};\n\
-             \x20 if (typeof ctx.subscribeView === \"function\") return ctx.subscribeView(name, cb);\n\
+             \x20 if (typeof ctx.subscribeView === \"function\") return (ctx.subscribeView as (n: string, l: () => void) => () => void)(name, cb);\n\
              \x20 if (typeof ctx.subscribe === \"function\") return ctx.subscribe(cb);\n\
              \x20 return () => {};\n\
              }\n\n",
@@ -2447,7 +2448,8 @@ fn emit_react_mounts_file(
          \x20     : payload !== undefined\n\
          \x20       ? { value: payload }\n\
          \x20       : {};\n\
-         \x20 if (ctx.in && typeof ctx.in[fact] === \"function\") { ctx.in[fact](p); return; }\n\
+         \x20 const inObj = ctx.in as Readonly<Record<string, unknown>> | undefined;\n\
+         \x20 if (inObj && typeof inObj[fact] === \"function\") { (inObj[fact] as (payload: Record<string, unknown>) => void)(p); return; }\n\
          \x20 if (typeof ctx.dispatch === \"function\") { ctx.dispatch(fact, p); return; }\n\
          \x20 if (typeof ctx.send === \"function\") { ctx.send(fact, p); }\n\
          }\n\n",
