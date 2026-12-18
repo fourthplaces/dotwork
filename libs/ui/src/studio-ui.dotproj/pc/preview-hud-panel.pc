@@ -121,6 +121,7 @@ public component PreviewHudView {
         inset: 0
         zIndex: 59
         background: transparent
+        pointerEvents: auto
       }
       on click -> backdropClicked
     }
@@ -145,6 +146,7 @@ public component PreviewHudView {
         color: theme.inkPrimary
         font: { size: theme.textXs }
         transition: opacity 240ms ease
+        pointerEvents: auto
       }
       style variant dimmed {
         opacity: 0.34

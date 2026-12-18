@@ -2087,6 +2087,10 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     },
     escapePressed() {
       if (disposed) return;
+      if (studioShell.views.ui().topBarPopover !== "none") {
+        studioShell.in.topBarPopoverClosed();
+        return;
+      }
       const prev = assembleState();
       const decision: EscapeDecision = decideEscapeCore(buildEscapeContext(prev));
       group.batch(() => {

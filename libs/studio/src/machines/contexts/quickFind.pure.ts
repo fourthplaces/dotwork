@@ -383,8 +383,13 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           return next.stay();
         },
         previewImageReady(_st, ev, data) {
-          data.previewImageKey = ev.dataUrl ? ev.key : '';
-          data.previewImageUrl = ev.dataUrl;
+          const url = typeof ev.dataUrl === 'string' ? ev.dataUrl.trim() : '';
+          const safeRaster =
+            /^data:image\/(png|jpe?g|webp|gif|avif);base64,/i.test(url) ||
+            /^https?:\/\//i.test(url) ||
+            url.startsWith('/');
+          data.previewImageKey = safeRaster ? ev.key : '';
+          data.previewImageUrl = safeRaster ? url : '';
         },
       },
       askAi: {
