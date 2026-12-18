@@ -1360,56 +1360,6 @@ fn collect_mount_components(m: &MountPlan, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_direct_view_names(m: &MountPlan) -> BTreeSet<String> {
-    let mut views = BTreeSet::new();
-    let mut add_path = |p: &str| {
-        if !p.starts_with("row.") && !p.starts_with("item.") {
-            if let Some(v) = p.split('.').next() {
-                if !v.is_empty() {
-                    views.insert(v.to_string());
-                }
-            }
-        }
-    };
-    for b in &m.bindings {
-        add_path(&b.from);
-    }
-    for s in &m.signals {
-        for a in &s.args {
-            if let Some(p) = a.path_ref() {
-                add_path(p);
-            }
-        }
-    }
-    for e in &m.each {
-        add_path(&e.from);
-        for arm in &e.arms {
-            for b in &arm.bindings {
-                add_path(&b.from);
-            }
-        }
-    }
-    for sub in &m.submounts {
-        if let Some(ref f) = sub.from {
-            add_path(f);
-        }
-    }
-    views
-}
-
-fn collect_subtree_view_names(m: &MountPlan, out: &mut BTreeSet<String>) {
-    for vn in collect_direct_view_names(m) {
-        out.insert(vn);
-    }
-    for sub in &m.submounts {
-        for c in &sub.cases {
-            if c.mount.effective_machines().is_empty() {
-                collect_subtree_view_names(&c.mount, out);
-            }
-        }
-    }
-}
-
 // ── Backend 1: Compiled Fused Direct-DOM (`--target dom|metal`) ──────────────
 
 #[allow(clippy::too_many_arguments)]
@@ -2239,22 +2189,31 @@ fn emit_arm_update_body(
 
 // ── Backend 2: Typed React (`--target react|web`) ────────────────────────────
 
+fn react_path_args(path: &str) -> String {
+    path.split('.')
+        .filter(|seg| !seg.is_empty())
+        .map(js_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn react_view_expr(path: &str) -> String {
-    let mut parts = path.split('.');
-    let Some(first) = parts.next() else {
-        return "undefined".to_string();
-    };
-    let mut expr = first.to_string();
-    for seg in parts {
-        expr.push_str("?.");
-        expr.push_str(seg);
+    let args = react_path_args(path);
+    if args.is_empty() {
+        "undefined".to_string()
+    } else {
+        format!("_get(views, {args})")
     }
-    expr
 }
 
 fn react_item_expr(path: &str) -> String {
     if let Some(rest) = path.strip_prefix("row.").or_else(|| path.strip_prefix("item.")) {
-        format!("row?.{rest}")
+        let args = react_path_args(rest);
+        if args.is_empty() {
+            "row".to_string()
+        } else {
+            format!("_get(row, {args})")
+        }
     } else {
         react_view_expr(path)
     }
@@ -2262,7 +2221,8 @@ fn react_item_expr(path: &str) -> String {
 
 fn emit_react_arm_props(arm: &EachArmPlan, key_field: &str, comp_sigs: &CompSignalIndex) -> String {
     let sig_map = comp_sigs.get(&arm.target);
-    let mut parts = vec![format!("key: row.{key_field}")];
+    let key_args = react_path_args(key_field);
+    let mut parts = vec![format!("key: String(_get(row, {key_args}) ?? \"\")")];
     for b in &arm.bindings {
         let expr = react_item_expr(&b.from);
         if is_url_like_port(&b.port) {
@@ -2284,7 +2244,7 @@ fn emit_react_arm_props(arm: &EachArmPlan, key_field: &str, comp_sigs: &CompSign
         for p in &sig_params {
             fields.push(p.clone());
         }
-        let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: any")).collect();
+        let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: unknown")).collect();
         let handler = if fields.is_empty() {
             format!("({}) => send(\"{}\")", fn_params.join(", "), s.send)
         } else {
@@ -2300,32 +2260,143 @@ fn emit_react_arm_props(arm: &EachArmPlan, key_field: &str, comp_sigs: &CompSign
     parts.join(", ")
 }
 
+#[derive(Default)]
+struct ReactHelperUsage {
+    uses_safe_url: bool,
+    uses_list: bool,
+    uses_get: bool,
+}
+
+fn collect_react_helper_usage(m: &MountPlan, usage: &mut ReactHelperUsage) {
+    for b in &m.bindings {
+        usage.uses_get = true;
+        if is_url_like_port(&b.port) {
+            usage.uses_safe_url = true;
+        }
+    }
+    for e in &m.each {
+        usage.uses_list = true;
+        usage.uses_get = true;
+        for arm in &e.arms {
+            for b in &arm.bindings {
+                if is_url_like_port(&b.port) {
+                    usage.uses_safe_url = true;
+                }
+            }
+        }
+    }
+    for s in &m.signals {
+        if !s.args.is_empty() {
+            usage.uses_get = true;
+        }
+    }
+    for sub in &m.submounts {
+        if sub.from.is_some() {
+            usage.uses_get = true;
+        }
+        for c in &sub.cases {
+            collect_react_helper_usage(&c.mount, usage);
+        }
+    }
+}
+
 fn emit_react_mounts_file(
     rail_name: &str,
     mounts: &[MountPlan],
     comp_sigs: &CompSignalIndex,
     out_dir: &Path,
 ) -> Result<(), u8> {
+    let mut usage = ReactHelperUsage::default();
+    for m in mounts {
+        collect_react_helper_usage(m, &mut usage);
+    }
+
     let mut out = String::new();
     out.push_str("// Auto-generated by `dotwork rail-mounts --target react` from topology.v1.json.\n");
     out.push_str("import React from \"react\";\n\n");
     out.push_str(
-        "function _safeUrl(raw: unknown): string {\n\
-         \x20 if (raw == null) return \"about:blank\";\n\
-         \x20 const s = String(raw).replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim();\n\
-         \x20 if (!s) return \"about:blank\";\n\
-         \x20 if (/^(https?:|mailto:|tel:|\\/|#|\\.\\.?\\/)/i.test(s)) return s;\n\
-         \x20 const c = s.indexOf(\":\"), sl = s.indexOf(\"/\");\n\
-         \x20 return (c === -1 || (sl !== -1 && sl < c)) ? s : \"about:blank\";\n\
+        "export interface RailMachineContext {\n\
+         \x20 readonly in?: Readonly<Record<string, (payload?: Record<string, unknown>) => void>>;\n\
+         \x20 readonly views?: Readonly<Record<string, () => unknown>>;\n\
+         \x20 readonly dispatch?: (event: string, payload?: unknown) => void;\n\
+         \x20 readonly send?: (event: string, payload?: unknown) => void;\n\
+         \x20 readonly evalView?: (name: string) => unknown;\n\
+         \x20 readonly getView?: (name: string) => unknown;\n\
+         \x20 readonly view?: (name: string) => unknown;\n\
+         \x20 readonly subscribeView?: (name: string, listener: () => void) => () => void;\n\
+         \x20 readonly subscribe?: (listener: () => void) => () => void;\n\
+         \x20 readonly canAccept?: (event: string) => boolean;\n\
+         \x20 readonly [key: string]: unknown;\n\
          }\n\n\
-         function _resolveCtx(ctxMap: any, machinePath: string | null, fallback: any): any {\n\
+         export type RailContextMap = Readonly<Record<string, RailMachineContext | undefined>>;\n\
+         export type RailContextInput = RailMachineContext | RailContextMap | null | undefined;\n\
+         export type RailComponent = React.ComponentType<never>;\n\
+         export type RailComponentRegistry = Readonly<Record<string, RailComponent>>;\n\
+         export type RailViews = Readonly<Record<string, unknown>>;\n\n",
+    );
+    if usage.uses_get {
+        out.push_str(
+            "function _get(root: unknown, ...keys: readonly string[]): unknown {\n\
+             \x20 let cur: unknown = root;\n\
+             \x20 for (const k of keys) {\n\
+             \x20   if (cur == null || typeof cur !== \"object\") return undefined;\n\
+             \x20   cur = (cur as Record<string, unknown>)[k];\n\
+             \x20 }\n\
+             \x20 return cur;\n\
+             }\n\n",
+        );
+    }
+    if usage.uses_list {
+        out.push_str(
+            "function _list(val: unknown): readonly unknown[] {\n\
+             \x20 return Array.isArray(val) ? val : [];\n\
+             }\n\n",
+        );
+    }
+    if usage.uses_safe_url {
+        out.push_str(
+            "function _safeUrl(raw: unknown): string {\n\
+             \x20 if (raw == null) return \"about:blank\";\n\
+             \x20 const s = String(raw).replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim();\n\
+             \x20 if (!s) return \"about:blank\";\n\
+             \x20 if (/^(https?:|mailto:|tel:|\\/|#|\\.\\.?\\/)/i.test(s)) return s;\n\
+             \x20 const c = s.indexOf(\":\"), sl = s.indexOf(\"/\");\n\
+             \x20 return (c === -1 || (sl !== -1 && sl < c)) ? s : \"about:blank\";\n\
+             }\n\n",
+        );
+    }
+    out.push_str(
+        "function _render(\n\
+         \x20 comp: RailComponent | undefined,\n\
+         \x20 props: Record<string, unknown>,\n\
+         ): React.ReactElement | null {\n\
+         \x20 if (!comp) return null;\n\
+         \x20 return React.createElement(comp as React.ComponentType<Record<string, unknown>>, props);\n\
+         }\n\n\
+         function _isMachineContext(v: RailContextInput): v is RailMachineContext {\n\
+         \x20 if (!v || typeof v !== \"object\") return false;\n\
+         \x20 const c = v as RailMachineContext;\n\
+         \x20 return (\n\
+         \x20   \"in\" in c ||\n\
+         \x20   typeof c.dispatch === \"function\" ||\n\
+         \x20   typeof c.send === \"function\" ||\n\
+         \x20   typeof c.subscribe === \"function\" ||\n\
+         \x20   typeof c.subscribeView === \"function\"\n\
+         \x20 );\n\
+         }\n\n\
+         function _resolveCtx(\n\
+         \x20 ctxInput: RailContextInput,\n\
+         \x20 machinePath: string | null,\n\
+         \x20 fallback: RailMachineContext | null,\n\
+         ): RailMachineContext | null {\n\
+         \x20 if (!ctxInput) return fallback;\n\
+         \x20 if (_isMachineContext(ctxInput)) return ctxInput;\n\
          \x20 if (!machinePath) return fallback;\n\
-         \x20 if (!ctxMap) return fallback;\n\
-         \x20 if (ctxMap.in || typeof ctxMap.dispatch === \"function\" || typeof ctxMap.send === \"function\") return ctxMap;\n\
          \x20 const ctxName = machinePath.split(\".\")[0];\n\
-         \x20 return ctxMap[machinePath] ?? ctxMap[ctxName] ?? fallback;\n\
+         \x20 const map = ctxInput as RailContextMap;\n\
+         \x20 return map[machinePath] ?? (ctxName ? map[ctxName] : undefined) ?? fallback;\n\
          }\n\n\
-         function _readView(ctx: any, name: string): any {\n\
+         function _readView(ctx: RailMachineContext | null, name: string): unknown {\n\
          \x20 if (!ctx) return undefined;\n\
          \x20 if (ctx.views && typeof ctx.views[name] === \"function\") return ctx.views[name]();\n\
          \x20 if (typeof ctx.evalView === \"function\") return ctx.evalView(name);\n\
@@ -2333,15 +2404,20 @@ fn emit_react_mounts_file(
          \x20 if (typeof ctx.view === \"function\") return ctx.view(name);\n\
          \x20 return ctx[name];\n\
          }\n\n\
-         function _subView(ctx: any, name: string, cb: () => void): () => void {\n\
+         function _subView(ctx: RailMachineContext | null, name: string, cb: () => void): () => void {\n\
          \x20 if (!ctx) return () => {};\n\
          \x20 if (typeof ctx.subscribeView === \"function\") return ctx.subscribeView(name, cb);\n\
          \x20 if (typeof ctx.subscribe === \"function\") return ctx.subscribe(cb);\n\
          \x20 return () => {};\n\
          }\n\n\
-         function _dispatch(ctx: any, fact: string, payload?: any): void {\n\
+         function _dispatch(ctx: RailMachineContext | null, fact: string, payload?: unknown): void {\n\
          \x20 if (!ctx) return;\n\
-         \x20 const p = payload && typeof payload === \"object\" ? payload : (payload !== undefined ? { value: payload } : {});\n\
+         \x20 const p: Record<string, unknown> =\n\
+         \x20   payload && typeof payload === \"object\"\n\
+         \x20     ? (payload as Record<string, unknown>)\n\
+         \x20     : payload !== undefined\n\
+         \x20       ? { value: payload }\n\
+         \x20       : {};\n\
          \x20 if (ctx.in && typeof ctx.in[fact] === \"function\") { ctx.in[fact](p); return; }\n\
          \x20 if (typeof ctx.dispatch === \"function\") { ctx.dispatch(fact, p); return; }\n\
          \x20 if (typeof ctx.send === \"function\") { ctx.send(fact, p); }\n\
@@ -2376,26 +2452,52 @@ fn emit_react_mount_screen(
     let comp = m.component.as_str();
     let own_sig_map = comp_sigs.get(comp);
     let screen = format!("{comp}Screen");
-    let mut all_views = BTreeSet::new();
-    collect_subtree_view_names(m, &mut all_views);
-    if all_views.is_empty() {
-        all_views.insert("ui".to_string());
-    }
-    let view_type_fields: Vec<String> = all_views.iter().map(|v| format!("{v}?: any")).collect();
-    let direct_views = collect_direct_view_names(m);
     let has_submounts = !m.submounts.is_empty();
-    let ctx_param = if has_submounts { ", ctx" } else { "" };
-    let ctx_type_line = if has_submounts { "\n  ctx?: any;" } else { "" };
-    out.push_str(&format!(
-        "export function {screen}({{ views, send, canAccept, Components{ctx_param} }}: {{\n  views: {{ {} }};\n  send: (event: string, payload?: any) => void;\n  canAccept: (event: string) => boolean;\n  Components: Record<string, React.ComponentType<any>>;{ctx_type_line}\n}}) {{\n",
-        view_type_fields.join("; ")
-    ));
-    if !direct_views.is_empty() {
-        let names: Vec<&str> = direct_views.iter().map(String::as_str).collect();
-        out.push_str(&format!("  const {{ {} }} = views;\n", names.join(", ")));
+    let passes_views_to_child = m.submounts.iter().any(|sub| {
+        sub.cases
+            .iter()
+            .any(|c| c.mount.effective_machines().is_empty())
+    });
+    let uses_views = !m.bindings.is_empty()
+        || !m.each.is_empty()
+        || m.signals.iter().any(|s| !s.args.is_empty())
+        || m.submounts.iter().any(|sub| sub.from.is_some())
+        || passes_views_to_child;
+    let uses_send = !m.signals.is_empty()
+        || m.each.iter().any(|e| e.arms.iter().any(|a| !a.signals.is_empty()))
+        || passes_views_to_child;
+    let uses_can_accept = m.signals.iter().any(|s| s.auto_disable) || passes_views_to_child;
+    let uses_ctx = m.submounts.iter().any(|sub| {
+        sub.cases
+            .iter()
+            .any(|c| !c.mount.effective_machines().is_empty() || !c.mount.submounts.is_empty())
+    });
+
+    let mut destructured: Vec<&str> = Vec::new();
+    if uses_views {
+        destructured.push("views");
     }
+    if uses_send {
+        destructured.push("send");
+    }
+    if uses_can_accept {
+        destructured.push("canAccept");
+    }
+    destructured.push("Components");
+    if uses_ctx {
+        destructured.push("ctx");
+    }
+    let ctx_type_line = if has_submounts {
+        "\n  ctx?: RailContextInput;"
+    } else {
+        ""
+    };
     out.push_str(&format!(
-        "  const Root = Components[\"{comp}\"];\n  const props: Record<string, any> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
+        "export function {screen}({{ {} }}: {{\n  views: RailViews;\n  send: (event: string, payload?: unknown) => void;\n  canAccept: (event: string) => boolean;\n  Components: RailComponentRegistry;{ctx_type_line}\n}}): React.ReactElement | null {{\n",
+        destructured.join(", ")
+    ));
+    out.push_str(&format!(
+        "  const Root = Components[\"{comp}\"];\n  const props: Record<string, unknown> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
     ));
     for b in &m.bindings {
         let safe_from = react_view_expr(&b.from);
@@ -2409,15 +2511,16 @@ fn emit_react_mount_screen(
     for e in &m.each {
         let list_expr = react_view_expr(&e.from);
         if let Some(ref mf) = e.match_field {
+            let mf_args = react_path_args(mf);
             out.push_str(&format!(
-                "    {}: ({list_expr} ?? []).map((row: any) => {{\n      switch (row.{mf}) {{\n",
+                "    {}: _list({list_expr}).map((row) => {{\n      switch (_get(row, {mf_args})) {{\n",
                 e.port
             ));
             for arm in &e.arms {
                 let tag = arm.tag.as_deref().unwrap_or("");
                 let arm_props = emit_react_arm_props(arm, &e.key, comp_sigs);
                 out.push_str(&format!(
-                    "        case {}: return React.createElement(Components[{}], {{ {arm_props} }});\n",
+                    "        case {}: return _render(Components[{}], {{ {arm_props} }});\n",
                     js_str(tag),
                     js_str(&arm.target)
                 ));
@@ -2426,7 +2529,7 @@ fn emit_react_mount_screen(
         } else if let Some(arm) = e.arms.first() {
             let arm_props = emit_react_arm_props(arm, &e.key, comp_sigs);
             out.push_str(&format!(
-                "    {}: ({list_expr} ?? []).map((row: any) => React.createElement(Components[\"{}\"], {{ {arm_props} }})),\n",
+                "    {}: _list({list_expr}).map((row) => _render(Components[\"{}\"], {{ {arm_props} }})),\n",
                 e.port, arm.target
             ));
         }
@@ -2451,7 +2554,7 @@ fn emit_react_mount_screen(
             "when" => {
                 if let Some(c) = sub.cases.first() {
                     let el = render_child_el(&c.mount);
-                    out.push_str(&format!("    {port}: {cond_expr} ? {el} : undefined,\n"));
+                    out.push_str(&format!("    {port}: Boolean({cond_expr}) ? {el} : undefined,\n"));
                 }
             }
             "match" => {
@@ -2477,7 +2580,7 @@ fn emit_react_mount_screen(
             .and_then(|mm| mm.get(&s.signal))
             .map(|meta| meta.params.clone())
             .unwrap_or_default();
-        let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: any")).collect();
+        let fn_params: Vec<String> = sig_params.iter().map(|p| format!("{p}?: unknown")).collect();
         let mut fields: Vec<String> = s
             .args
             .iter()
@@ -2513,7 +2616,7 @@ fn emit_react_mount_screen(
         };
         out.push_str(&format!("    {prop_base}Disabled: {cond},\n"));
     }
-    out.push_str("  };\n  return React.createElement(Root, props);\n}\n\n");
+    out.push_str("  };\n  return _render(Root, props);\n}\n\n");
 
     // Emit thin Tinkertank-connected `<Comp>Mount({ ctx, Components })` via `React.useSyncExternalStore`
     // matching `--target dom`'s exact `ctxOrMap` contract for a 1-flag React <-> Direct-DOM switch!
@@ -2522,10 +2625,10 @@ fn emit_react_mount_screen(
         collect_subtree_view_keys(m, parent_scope, &mut sub_keys);
         let eff_machines = m.effective_machines();
         out.push_str(&format!(
-            "export function {comp}Mount({{ ctx, Components }}: {{\n  ctx: any;\n  Components: Record<string, React.ComponentType<any>>;\n}}) {{\n"
+            "export function {comp}Mount({{ ctx, Components }}: {{\n  ctx: RailContextInput;\n  Components: RailComponentRegistry;\n}}): React.ReactElement | null {{\n"
         ));
         out.push_str("  const verRef = React.useRef(0);\n");
-        out.push_str("  const snapRef = React.useRef<{ ctx: any; ver: number; views: any }>({ ctx: null, ver: -1, views: null });\n");
+        out.push_str("  const snapRef = React.useRef<{ ctx: RailContextInput; ver: number; views: RailViews }>({ ctx: null, ver: -1, views: {} });\n");
         if scope.is_multi() {
             for (cname, mp) in &scope.multi {
                 let cv = ctx_var_ident(Some(cname));
@@ -2562,7 +2665,7 @@ fn emit_react_mount_screen(
                     by_ctx.entry(c.clone()).or_default().push(vn.clone());
                 }
             }
-            out.push_str("  const getSnapshot = () => {\n    if (snapRef.current.ctx !== ctx || snapRef.current.ver !== verRef.current || snapRef.current.views === null) {\n      snapRef.current = {\n        ctx,\n        ver: verRef.current,\n        views: {\n");
+            out.push_str("  const getSnapshot = (): RailViews => {\n    if (snapRef.current.ctx !== ctx || snapRef.current.ver !== verRef.current) {\n      snapRef.current = {\n        ctx,\n        ver: verRef.current,\n        views: {\n");
             for (cname, vns) in &by_ctx {
                 let cv = ctx_var_ident(Some(cname));
                 let entries: Vec<String> = vns
@@ -2574,17 +2677,17 @@ fn emit_react_mount_screen(
             out.push_str("        },\n      };\n    }\n    return snapRef.current.views;\n  };\n");
             out.push_str("  const views = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);\n");
             out.push_str(
-                "  const send = React.useCallback((event: string, payload?: any) => {\n\
+                "  const send = React.useCallback((event: string, payload?: unknown) => {\n\
                  \x20   const dot = event.indexOf(\".\");\n\
                  \x20   if (dot > 0) {\n\
                  \x20     _dispatch(_resolveCtx(ctx, event.slice(0, dot), null), event.slice(dot + 1), payload);\n\
                  \x20   } else {\n\
-                 \x20     _dispatch(ctx, event, payload);\n\
+                 \x20     _dispatch(_resolveCtx(ctx, null, null), event, payload);\n\
                  \x20   }\n\
                  \x20 }, [ctx]);\n\
                  \x20 const canAccept = React.useCallback((event: string) => {\n\
                  \x20   const dot = event.indexOf(\".\");\n\
-                 \x20   const target = dot > 0 ? _resolveCtx(ctx, event.slice(0, dot), null) : ctx;\n\
+                 \x20   const target = dot > 0 ? _resolveCtx(ctx, event.slice(0, dot), null) : _resolveCtx(ctx, null, null);\n\
                  \x20   const fact = dot > 0 ? event.slice(dot + 1) : event;\n\
                  \x20   return target && typeof target.canAccept === \"function\" ? Boolean(target.canAccept(fact)) : true;\n\
                  \x20 }, [ctx]);\n",
@@ -2595,7 +2698,7 @@ fn emit_react_mount_screen(
                 .map(|mp| js_str(mp))
                 .unwrap_or_else(|| "null".to_string());
             out.push_str(&format!(
-                "  const _c = _resolveCtx(ctx, {machine_lit}, ctx);\n"
+                "  const _c = _resolveCtx(ctx, {machine_lit}, null);\n"
             ));
             out.push_str("  const subscribe = React.useCallback((onStoreChange: () => void) => {\n    const bump = () => { verRef.current += 1; onStoreChange(); };\n    const unsubs = [\n");
             if sub_keys.is_empty() {
@@ -2606,14 +2709,14 @@ fn emit_react_mount_screen(
                 }
             }
             out.push_str("    ];\n    return () => { for (const u of unsubs) u(); };\n  }, [_c]);\n");
-            out.push_str("  const getSnapshot = () => {\n    if (snapRef.current.ctx !== _c || snapRef.current.ver !== verRef.current || snapRef.current.views === null) {\n      snapRef.current = {\n        ctx: _c,\n        ver: verRef.current,\n        views: {\n");
+            out.push_str("  const getSnapshot = (): RailViews => {\n    if (snapRef.current.ctx !== _c || snapRef.current.ver !== verRef.current) {\n      snapRef.current = {\n        ctx: _c,\n        ver: verRef.current,\n        views: {\n");
             for (_, vn) in &sub_keys {
                 out.push_str(&format!("          {vn}: _readView(_c, {}),\n", js_str(vn)));
             }
             out.push_str("        },\n      };\n    }\n    return snapRef.current.views;\n  };\n");
             out.push_str("  const views = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);\n");
             out.push_str(
-                "  const send = React.useCallback((event: string, payload?: any) => {\n\
+                "  const send = React.useCallback((event: string, payload?: unknown) => {\n\
                  \x20   _dispatch(_c, event, payload);\n\
                  \x20 }, [_c]);\n\
                  \x20 const canAccept = React.useCallback((event: string) => {\n\
@@ -2971,4 +3074,98 @@ fn emit_swiftui_mount_screen(
     }
     out.push_str(&arg_lines.join(",\n"));
     out.push_str("\n    )\n  }\n}\n\n");
+}
+
+#[cfg(test)]
+mod react_mount_tests {
+    use super::*;
+
+    #[test]
+    fn react_mounts_emit_zero_any_and_support_multi_machine_scopes() {
+        let dir = std::env::temp_dir().join(format!(
+            "dotwork-react-mounts-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let plan_json = r#"{
+          "schema": "topology.v1",
+          "name": "settings",
+          "mounts": [
+            {
+              "component": "SettingsShell",
+              "machines": ["auth.flow", "keys.flow"],
+              "bindings": [
+                { "port": "title", "from": "auth.ui.title" },
+                { "port": "docsHref", "from": "keys.ui.docsUrl" }
+              ],
+              "signals": [
+                { "signal": "createKey", "send": "keys.create", "args": [], "autoDisable": true },
+                { "signal": "accessChanged", "send": "keys.setAccess", "args": [], "autoDisable": false }
+              ],
+              "each": [
+                {
+                  "port": "rows",
+                  "from": "keys.ui.items",
+                  "key": "id",
+                  "arms": [
+                    {
+                      "target": "KeyRow",
+                      "bindings": [{ "port": "label", "from": "row.name" }],
+                      "signals": [{ "signal": "revoke", "send": "keys.revoke", "args": [{ "name": "id", "kind": "path", "value": "row.id" }] }]
+                    }
+                  ]
+                }
+              ],
+              "submounts": []
+            }
+          ]
+        }"#;
+        let plan: TopologyPlan = serde_json::from_str(plan_json).expect("parse topology plan");
+        let mut comp_sigs: CompSignalIndex = BTreeMap::new();
+        let mut shell_sigs = BTreeMap::new();
+        shell_sigs.insert(
+            "accessChanged".to_string(),
+            SignalTargetMeta {
+                source_id: String::new(),
+                event: "selectionChange".to_string(),
+                params: vec!["key".to_string()],
+                is_dom_control: false,
+            },
+        );
+        comp_sigs.insert("SettingsShell".to_string(), shell_sigs);
+
+        emit_react_mounts_file(&plan.name, &plan.mounts, &comp_sigs, &dir)
+            .expect("emit react mounts");
+        let tsx = std::fs::read_to_string(dir.join("settings.mounts.tsx"))
+            .expect("read generated settings.mounts.tsx");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            !tsx.contains(": any") && !tsx.contains("<any>") && !tsx.contains("as any"),
+            "generated React mounts must contain zero `any` types:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("_get(views, \"auth\", \"ui\", \"title\")"),
+            "multi-machine view binding must read nested ctx/view path:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("_safeUrl(_get(views, \"keys\", \"ui\", \"docsUrl\"))"),
+            "URL-like port must wrap with _safeUrl:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("onAccessChanged: (key?: unknown) => send(\"keys.setAccess\", { key })"),
+            "signal param must be typed as unknown, never any:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("createKeyDisabled: !canAccept(\"keys.create\")"),
+            "auto-disable must wire through canAccept:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("auth: { ui: _readView(_ctx_auth, \"ui\") }")
+                && tsx.contains("keys: { ui: _readView(_ctx_keys, \"ui\") }"),
+            "multi-machine snapshot must preserve per-context view namespaces:\n{tsx}"
+        );
+    }
 }

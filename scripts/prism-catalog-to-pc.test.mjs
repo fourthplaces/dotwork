@@ -14,7 +14,10 @@ test('generatePrismPc emits declaration-only .pc with React Aria attr provenance
         props: [
           { name: 'variant', role: 'config', type: 'string', options: ['primary', 'secondary'], default: 'secondary' },
           { name: 'icon', role: 'config', kind: 'icon', type: 'IconComponent' },
-          { name: 'onPress', role: 'action', type: '() => void' },
+          { name: 'onPress', role: 'action', type: '(e: PressEvent) => void', doc: 'Triggered on press.' },
+          { name: 'onChange', role: 'action', type: '(value: string) => void' },
+          { name: 'onSelectionChange', role: 'action', type: '(key: Key | null) => void' },
+          { name: 'onExpandedChange', role: 'action', type: '(keys: Set<Key>) => void' },
           { name: 'aria-label', role: 'content', type: 'string' },
         ],
         slots: [{ name: 'label', kind: 'text', isRequired: true, doc: 'Visible label.' }],
@@ -65,8 +68,13 @@ test('generatePrismPc emits declaration-only .pc with React Aria attr provenance
   assert.match(source, /@control\("icon"\)/);
   assert.match(source, /prop icon\?: asset/);
   assert.match(source, /prop label: string/);
+  assert.match(source, /signal press\n/);
+  assert.match(source, /signal change\(value: string\)\n/);
+  assert.match(source, /signal selectionChange\(key: string\)\n/);
+  assert.doesNotMatch(source, /signal expandedChange/);
   assert.doesNotMatch(source, /prop onPress/);
   assert.doesNotMatch(source, /aria-label/);
+  assert.equal(stats.emittedSignals, 3);
 
   assert.match(
     source,

@@ -570,6 +570,102 @@ public component ModalScreen {
 }
 
 #[test]
+fn external_react_and_internal_components_forward_signals_and_auto_disable() {
+    let decls = r#"
+target html
+
+public component Button {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Button", styleMode: "wrapper")
+  prop label: string
+  prop isDisabled?: bool
+  signal press
+}
+
+public component TextField {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "TextField", styleMode: "wrapper")
+  prop label: string
+  prop value?: string
+  prop isDisabled?: bool
+  signal change(value: string)
+  signal commit(value: string)
+}
+
+public component Select {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Select", styleMode: "wrapper")
+  prop label: string
+  prop isDisabled?: bool
+  signal selectionChange(key: string)
+}
+"#;
+    let screen = r#"
+target html
+import "./decls.pc" as prism
+
+public component ActionBar {
+  signal saveClicked
+  render prism.Button(label: "Save") {
+    on press -> saveClicked
+  }
+}
+
+public component SettingsForm {
+  prop name: string = ""
+  signal nameChanged(value: string)
+  signal accessChanged(key: string)
+  signal submitted
+
+  render div root {
+    prism.TextField(label: "Name", value: name) {
+      on change -> nameChanged
+    }
+    prism.Select(label: "Access") {
+      on selectionChange -> accessChanged
+    }
+    ActionBar {
+      on saveClicked -> submitted
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("decls.pc", decls)
+        .with_file("screen.pc", screen);
+    let graph = PcGraph::load("screen.pc", &loader).expect("load graph");
+    let reg = html_registry();
+    let diags = validate_graph(&graph, &reg);
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected 0 diagnostics errors, got: {errors:#?}");
+
+    let bundle = lower_html_css(&graph).expect("compile");
+    let tsx = emit_react_tsx_with_options(&bundle, "./screen.pc.css", &ReactCodegenOptions::default());
+
+    assert!(
+        tsx.contains("onPress={() => { props.onSaveClicked?.(); }}"),
+        "external Prism Button must emit zero-arg onPress forwarding:\n{tsx}"
+    );
+    assert!(
+        tsx.contains("isDisabled={Boolean(props.saveClickedDisabled)}"),
+        "external Prism Button with declared isDisabled must auto-wire signal disabled prop:\n{tsx}"
+    );
+    assert!(
+        tsx.contains("onChange={(_a0) => { if (_a0 != null) props.onNameChanged?.(String(_a0)); }}"),
+        "external Prism TextField must coerce/forward typed onChange signal:\n{tsx}"
+    );
+    assert!(
+        tsx.contains("onSelectionChange={(_a0) => { if (_a0 != null) props.onAccessChanged?.(String(_a0)); }}"),
+        "external Prism Select must safely coerce Key | null -> string onSelectionChange:\n{tsx}"
+    );
+    assert!(
+        tsx.contains("onSaveClicked={() => { props.onSubmitted?.(); }}")
+            && tsx.contains("saveClickedDisabled={Boolean(props.submittedDisabled)}"),
+        "internal Paperclip child component must forward both callback and disabled signal prop:\n{tsx}"
+    );
+}
+
+#[test]
 fn validate_external_pc_catalog_from_env_if_provided() {
     let Ok(paths_raw) = std::env::var("DOTWORK_VALIDATE_EXTERNAL_PC") else {
         return;

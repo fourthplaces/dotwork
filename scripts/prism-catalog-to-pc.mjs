@@ -11,15 +11,18 @@
  *   - Maps `slots` with `kind: "text"` -> typed `string` props (with `@inline` on primary text)
  *   - Maps `slots` with `kind: "parts" | "any"` -> `prop <name>?: slot` (with `@accepts` & `@reveal`)
  *   - Maps scalar/enum/icon/array design props into Paperclip's Portable TypeScript-Lite Core
- *     (zero `any`); omits host-only `webOnly` / `action` / `logic` / `render` / hyphenated `aria-*`
- *     props since callers get full native `Partial<React.ComponentProps<typeof Comp>>` via named
- *     instance prop bags.
+ *     (zero `any`); maps `role: "action"` `on<Event>` callbacks with portable parameter types
+ *     into typed Paperclip `signal` ports (dropping synthetic DOM/React Aria event objects like
+ *     `PressEvent` to zero-arg signals); omits host-only `webOnly` / `logic` / `render` /
+ *     hyphenated `aria-*` props since callers get full native `Partial<React.ComponentProps<typeof Comp>>`
+ *     via named instance prop bags.
  *
  * Usage:
  *   node scripts/prism-catalog-to-pc.mjs <path/to/catalog.json> --out <path/to/prism.pc>
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const REACT_ARIA_COLLECTION_ITEMS = new Set([
   'SelectItem',
@@ -86,6 +89,112 @@ const OVERLAY_REVEAL_MAP = {
 };
 
 const DESIGN_ROLES = new Set(['content', 'config', 'state', 'data']);
+
+const SYNTHETIC_UI_EVENT_TYPES = new Set([
+  'PressEvent',
+  'MouseEvent',
+  'PointerEvent',
+  'KeyboardEvent',
+  'FocusEvent',
+  'SyntheticEvent',
+  'Event',
+  'DragEvent',
+  'ClipboardEvent',
+  'FormEvent',
+  'ChangeEvent',
+  'WheelEvent',
+  'TouchEvent',
+  'React.MouseEvent',
+  'React.PointerEvent',
+  'React.KeyboardEvent',
+  'React.FocusEvent',
+  'React.SyntheticEvent',
+  'React.FormEvent',
+]);
+
+function mapSignalParamType(rawParamType) {
+  const cleaned = String(rawParamType ?? '')
+    .trim()
+    .replace(/\s*\|\s*(null|undefined)\b/g, '')
+    .replace(/\b(null|undefined)\s*\|\s*/g, '')
+    .trim();
+  if (cleaned === 'string' || cleaned === 'Key') return 'string';
+  if (cleaned === 'number') return 'number';
+  if (cleaned === 'boolean') return 'bool';
+  if (cleaned === 'string[]' || cleaned === 'Key[]') return 'string[]';
+  if (cleaned === 'number[]') return 'number[]';
+  if (cleaned === 'boolean[]') return 'bool[]';
+  return null;
+}
+
+/**
+ * Split a top-level comma-separated TypeScript parameter list without breaking nested generics/unions.
+ */
+function splitTopLevelParams(paramListStr) {
+  const out = [];
+  let cur = '';
+  let depth = 0;
+  for (let i = 0; i < paramListStr.length; i++) {
+    const ch = paramListStr[i];
+    if (ch === '<' || ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === '>' || ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/**
+ * Map a Prism catalog `role: "action"` callback prop (e.g. `onPress`, `onChange`, `onSelectionChange`)
+ * into a typed Paperclip `signal` declaration, or `null` if non-portable / host-runtime-only.
+ */
+function mapActionSignal(pr) {
+  if (pr.role !== 'action') return null;
+  if (typeof pr.name !== 'string' || !/^on[A-Z][A-Za-z0-9_]*$/.test(pr.name)) return null;
+  const sigName = pr.name.charAt(2).toLowerCase() + pr.name.slice(3);
+  if (!isSafeIdent(sigName)) return null;
+
+  const rawType = String(pr.type ?? '').trim();
+  const arrowMatch = rawType.match(/^\(([^]*?)\)\s*=>/);
+  if (!arrowMatch) return null;
+
+  const paramBody = arrowMatch[1].trim();
+  if (!paramBody) {
+    return { name: sigName, params: [] };
+  }
+
+  const rawParams = splitTopLevelParams(paramBody);
+  // Drop a lone synthetic UI event parameter (e.g. `(e: PressEvent) => void` -> `signal press`)
+  if (rawParams.length === 1) {
+    const colon = rawParams[0].indexOf(':');
+    if (colon !== -1) {
+      const pType = rawParams[0].slice(colon + 1).trim();
+      const baseType = pType.replace(/<.*$/, '').trim();
+      if (SYNTHETIC_UI_EVENT_TYPES.has(baseType)) {
+        return { name: sigName, params: [] };
+      }
+    }
+  }
+
+  const params = [];
+  for (const rawParam of rawParams) {
+    const colon = rawParam.indexOf(':');
+    if (colon === -1) return null;
+    const rawName = rawParam.slice(0, colon).trim().replace(/\?$/, '').trim();
+    const rawParamType = rawParam.slice(colon + 1).trim();
+    if (!isSafeIdent(rawName)) return null;
+    const pcType = mapSignalParamType(rawParamType);
+    if (!pcType) return null;
+    params.push({ name: rawName, pcType });
+  }
+
+  return { name: sigName, params };
+}
 
 function isSafeIdent(name) {
   return typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
@@ -212,6 +321,7 @@ export function generatePrismPc(catalog) {
     rootParts: 0,
     chartParts: 0,
     emittedProps: 0,
+    emittedSignals: 0,
     emittedTextSlots: 0,
     emittedPartSlots: 0,
     skippedHostProps: 0,
@@ -288,7 +398,19 @@ export function generatePrismPc(catalog) {
     }
 
     // 2. Emit design-relevant props (content, config, state, portable data)
+    const emittedSignalNames = new Set();
+    const pendingSignals = [];
     for (const pr of part.props ?? []) {
+      if (pr.role === 'action') {
+        const sig = mapActionSignal(pr);
+        if (sig && !emittedSignalNames.has(sig.name)) {
+          emittedSignalNames.add(sig.name);
+          pendingSignals.push({ sig, doc: pr.doc });
+          continue;
+        }
+        stats.skippedHostProps++;
+        continue;
+      }
       if (!isSafeIdent(pr.name) || emittedNames.has(pr.name)) {
         stats.skippedHostProps++;
         continue;
@@ -310,6 +432,18 @@ export function generatePrismPc(catalog) {
       const defPart = mapped.pcDefault !== null ? ` = ${mapped.pcDefault}` : '';
       const wherePart = mapped.where ? ` ${mapped.where}` : '';
       lines.push(`  prop ${pr.name}${opt}: ${mapped.pcType}${defPart}${wherePart}`);
+    }
+
+    // 2b. Emit portable action callbacks as typed Paperclip `signal` ports
+    for (const { sig, doc } of pendingSignals) {
+      stats.emittedSignals++;
+      if (doc) lines.push(`  /** ${escapeDoc(doc)} */`);
+      if (sig.params.length === 0) {
+        lines.push(`  signal ${sig.name}`);
+      } else {
+        const ps = sig.params.map((p) => `${p.name}: ${p.pcType}`).join(', ');
+        lines.push(`  signal ${sig.name}(${ps})`);
+      }
     }
 
     // 3. Emit part/any slots as `prop <name>?: slot`
@@ -452,7 +586,7 @@ function main() {
       fs.writeFileSync(outPath, source, 'utf8');
       console.log(
         `Wrote ${outPath} (${stats.totalParts} parts: ${stats.rootParts} root, ${stats.chartParts} charts; ` +
-          `${stats.emittedProps} props, ${stats.emittedTextSlots} text slots, ${stats.emittedPartSlots} part slots; ` +
+          `${stats.emittedProps} props, ${stats.emittedSignals} signals, ${stats.emittedTextSlots} text slots, ${stats.emittedPartSlots} part slots; ` +
           `${stats.attrProvenanceParts} attr-provenance, ${stats.headlessParts} headless; ` +
           `${stats.skippedHostProps} host-only props delegated to named-instance bags).`,
       );
@@ -473,6 +607,9 @@ function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isMain =
+  process.argv[1] != null &&
+  import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+if (isMain) {
   main();
 }

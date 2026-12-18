@@ -141,6 +141,9 @@ pub struct ExternalReactBinding {
     /// Optional render-prop slot parameter lists (`slotRenderParams: { footer: ["close"] }`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slot_render_params: BTreeMap<String, Vec<String>>,
+    /// Declared disabled prop name on the external React component (`"isDisabled"` or `"disabled"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_prop: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,6 +175,9 @@ pub struct ReactComponentCall {
     /// Prop values resolved to imported JS symbols (e.g. `icon(react: "@fourthplaces/prism-ui#AddIcon")` -> `icon={AddIcon}`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub external_symbol_args: BTreeMap<String, (String, String)>,
+    /// Signal forwards declared directly on this component call (`on press -> save`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signal_forwards: Vec<paperclip::SignalForward>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1952,6 +1958,13 @@ fn extract_external_react_binding(
         let export_name = name
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| comp.name.clone());
+        let disabled_prop = if comp.all_props().iter().any(|(_, p)| p.name == "isDisabled") {
+            Some("isDisabled".to_string())
+        } else if comp.all_props().iter().any(|(_, p)| p.name == "disabled") {
+            Some("disabled".to_string())
+        } else {
+            None
+        };
         return Some(ExternalReactBinding {
             src: strip_ts_ext(&src).to_string(),
             export_name,
@@ -1962,6 +1975,7 @@ fn extract_external_react_binding(
             traps_focus,
             reveal_rule,
             slot_render_params,
+            disabled_prop,
         });
     }
     None
@@ -2973,6 +2987,7 @@ impl<'a> CssLowerCtx<'a> {
                             part_overrides,
                             external_script: None,
                             external_symbol_args: BTreeMap::new(),
+                            signal_forwards: el.signals.clone(),
                         });
                     }
                     }
@@ -3154,6 +3169,7 @@ impl<'a> CssLowerCtx<'a> {
                             part_overrides: BTreeMap::new(),
                             external_script: Some(ext_binding),
                             external_symbol_args,
+                            signal_forwards: el.signals.clone(),
                         })
                     },
                     children: placeholder_children,
@@ -7239,6 +7255,7 @@ struct ComponentReactMeta {
     source_id_to_prop: BTreeMap<String, String>,
     signal_forwards: BTreeMap<String, Vec<paperclip::SignalForward>>,
     signal_names: Vec<String>,
+    signal_params: BTreeMap<String, Vec<String>>,
 }
 
 /// Deduplicated table mapping `(module_src, export_name, is_default)` to collision-free local JS
@@ -8541,6 +8558,23 @@ pub fn emit_react_tsx_with_options(
             prune_shadowed_named_nodes(comp, &mut m);
             m.signal_forwards = comp.signal_forwards.clone();
             m.signal_names = comp.signals.iter().map(|s| s.name.clone()).collect();
+            for sig in &comp.signals {
+                let param_tys: Vec<String> = sig
+                    .params
+                    .iter()
+                    .map(|p| {
+                        p.type_expr
+                            .as_ref()
+                            .map(type_expr_to_react_ts)
+                            .unwrap_or_else(|| match p.param_type.as_str() {
+                                "number" | "i64" | "f64" | "u64" => "number".to_string(),
+                                "bool" | "boolean" => "boolean".to_string(),
+                                _ => "string".to_string(),
+                            })
+                    })
+                    .collect();
+                m.signal_params.insert(sig.name.clone(), param_tys);
+            }
             m
         })
         .collect();
@@ -9107,6 +9141,140 @@ fn collect_descendant_source_ids(nodes: &[HtmlNode], out: &mut BTreeSet<String>)
     }
 }
 
+fn pascal_signal_ident(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// Emit `on<Event>={...}` callbacks and auto-disabled props for signal forwards (`on press -> save`)
+/// declared on external `script(target: "react")` components (e.g. Prism UI) and internal Paperclip
+/// child components.
+fn emit_component_signal_forward_props(
+    out: &mut String,
+    fwds: &[paperclip::SignalForward],
+    meta: &ComponentReactMeta,
+    explicit_arg_keys: &BTreeSet<&str>,
+    external_disabled_prop: Option<&str>,
+    forward_child_disabled: bool,
+) {
+    let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+    let mut all_dis_props: Vec<String> = Vec::new();
+    for f in fwds {
+        let dis = format!("props.{}Disabled", f.target);
+        if !all_dis_props.contains(&dis) {
+            all_dis_props.push(dis);
+        }
+        if let Some((_, targets)) = grouped.iter_mut().find(|(ev, _)| ev == &f.event) {
+            if !targets.contains(&f.target) {
+                targets.push(f.target.clone());
+            }
+        } else {
+            grouped.push((f.event.clone(), vec![f.target.clone()]));
+        }
+    }
+
+    for (event, targets) in &grouped {
+        let ev_pascal = pascal_signal_ident(event);
+        let cb_prop = format!("on{ev_pascal}");
+        if !explicit_arg_keys.contains(cb_prop.as_str()) {
+            let max_arity = targets
+                .iter()
+                .map(|t| meta.signal_params.get(t).map_or(0, Vec::len))
+                .max()
+                .unwrap_or(0);
+            if max_arity == 0 {
+                let calls: Vec<String> = targets
+                    .iter()
+                    .map(|t| format!("props.on{}?.()", pascal_signal_ident(t)))
+                    .collect();
+                out.push_str(&format!(" {cb_prop}={{() => {{ {}; }}}}", calls.join("; ")));
+            } else {
+                let param_names: Vec<String> = (0..max_arity).map(|i| format!("_a{i}")).collect();
+                let mut stmts: Vec<String> = Vec::new();
+                for t in targets {
+                    let t_pascal = pascal_signal_ident(t);
+                    let tys = meta.signal_params.get(t).map(Vec::as_slice).unwrap_or(&[]);
+                    if tys.is_empty() {
+                        stmts.push(format!("props.on{t_pascal}?.()"));
+                    } else {
+                        let mut args: Vec<String> = Vec::new();
+                        let mut guards: Vec<String> = Vec::new();
+                        for (idx, ty) in tys.iter().enumerate() {
+                            let arg_name = format!("_a{idx}");
+                            match ty.as_str() {
+                                "string" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("String({arg_name})"));
+                                }
+                                "number" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("Number({arg_name})"));
+                                }
+                                "boolean" => {
+                                    args.push(format!("Boolean({arg_name})"));
+                                }
+                                "string[]" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("Array.from({arg_name}, String)"));
+                                }
+                                "number[]" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("Array.from({arg_name}, Number)"));
+                                }
+                                "boolean[]" => {
+                                    guards.push(format!("{arg_name} != null"));
+                                    args.push(format!("Array.from({arg_name}, Boolean)"));
+                                }
+                                _ => {
+                                    args.push(arg_name);
+                                }
+                            }
+                        }
+                        let call_expr = format!("props.on{t_pascal}?.({})", args.join(", "));
+                        if guards.is_empty() {
+                            stmts.push(call_expr);
+                        } else {
+                            stmts.push(format!("if ({}) {call_expr}", guards.join(" && ")));
+                        }
+                    }
+                }
+                out.push_str(&format!(
+                    " {cb_prop}={{({}) => {{ {}; }}}}",
+                    param_names.join(", "),
+                    stmts.join("; ")
+                ));
+            }
+        }
+        if forward_child_disabled {
+            let dis_prop_name = format!("{event}Disabled");
+            if !explicit_arg_keys.contains(dis_prop_name.as_str()) {
+                let ev_dis: Vec<String> = targets
+                    .iter()
+                    .map(|t| format!("props.{t}Disabled"))
+                    .collect();
+                out.push_str(&format!(
+                    " {dis_prop_name}={{Boolean({})}}",
+                    ev_dis.join(" || ")
+                ));
+            }
+        }
+    }
+
+    if !forward_child_disabled {
+        if let Some(dis_attr) = external_disabled_prop {
+            if !explicit_arg_keys.contains(dis_attr) && !all_dis_props.is_empty() {
+                out.push_str(&format!(
+                    " {dis_attr}={{Boolean({})}}",
+                    all_dis_props.join(" || ")
+                ));
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_jsx_node(
     out: &mut String,
@@ -9213,7 +9381,7 @@ fn write_jsx_node(
                     for k in call.external_symbol_args.keys() {
                         all_arg_keys.insert(k.as_str());
                     }
-                    for k in all_arg_keys {
+                    for &k in &all_arg_keys {
                         if let Some((sym_pkg, sym_name)) = call.external_symbol_args.get(k) {
                             let local_sym = ext_imports.local_ident(sym_pkg, sym_name, false);
                             out.push_str(&format!(" {k}={{{local_sym}}}"));
@@ -9240,6 +9408,16 @@ fn write_jsx_node(
                     }
                     for (vname, is_on) in &call.bool_variants {
                         out.push_str(&format!(" {vname}={{{is_on}}}"));
+                    }
+                    if !call.signal_forwards.is_empty() {
+                        emit_component_signal_forward_props(
+                            out,
+                            &call.signal_forwards,
+                            meta,
+                            &all_arg_keys,
+                            ext.disabled_prop.as_deref(),
+                            false,
+                        );
                     }
                     let exposed_inst_name = meta
                         .source_id_to_prop
@@ -9362,7 +9540,7 @@ fn write_jsx_node(
                 for k in call.prop_args.keys() {
                     all_arg_keys.insert(k.as_str());
                 }
-                for k in all_arg_keys {
+                for &k in &all_arg_keys {
                     if let Some(pname) = call.prop_args.get(k) {
                         if let Some(expr) = call.static_expr_args.get(k) {
                             let def_ts = expr_to_ts_literal(expr);
@@ -9386,6 +9564,16 @@ fn write_jsx_node(
                 }
                 for (vname, is_on) in &call.bool_variants {
                     out.push_str(&format!(" {vname}={{{is_on}}}"));
+                }
+                if !call.signal_forwards.is_empty() {
+                    emit_component_signal_forward_props(
+                        out,
+                        &call.signal_forwards,
+                        meta,
+                        &all_arg_keys,
+                        None,
+                        true,
+                    );
                 }
                 let exposed_inst_name = meta
                     .source_id_to_prop
