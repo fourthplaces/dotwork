@@ -15,6 +15,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: fourthplaces/airlock@v0.3.1
+      - uses: fourthplaces/airlock@v0.3.2
         with:
           token: ${{ secrets.AIRLOCK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
