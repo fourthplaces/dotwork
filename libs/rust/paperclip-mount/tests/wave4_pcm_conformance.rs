@@ -1501,8 +1501,8 @@ mount WorkbenchShell to wb.flow {
     let react_out = compile_pcm_verified(
         pcm,
         "WorkbenchShell.pcm",
-        &[ui_src],
-        &[mach_src],
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
         TargetKind::React,
     )
     .expect("react compile");
@@ -1699,4 +1699,29 @@ console.log("MATCH + MOUNT + TINKERTANK ENUM + SCHEDULER + ZERO-MOVE RECONCILE O
     assert!(out.status.success(), "node failed:\nstdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("ZERO-MOVE RECONCILE OK!"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
+
+    // 4. Verify `--dom-runtime-import` emits compact shared-helper imports instead of inline definitions.
+    let imported_out = paperclip_mount::compile_pcm_verified_with_runtime(
+        pcm,
+        "WorkbenchShell.pcm",
+        &[ui_src],
+        &[mach_src],
+        TargetKind::Dom,
+        Some("@example/pc-dom"),
+    )
+    .expect("dom runtime import compile");
+    assert!(
+        imported_out.code.contains("from \"@example/pc-dom\";"),
+        "expected shared runtime import"
+    );
+    assert!(
+        !imported_out.code.contains("function _getPath("),
+        "inline _getPath must be omitted when dom_runtime_import is set"
+    );
+    assert!(
+        imported_out.code.len() + 3000 < dom_out.code.len(),
+        "deduplicated mount should be substantially smaller ({} vs {})",
+        imported_out.code.len(),
+        dom_out.code.len()
+    );
 }

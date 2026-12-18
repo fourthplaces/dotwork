@@ -401,6 +401,8 @@ try {
       machineManifestPath,
       '--target',
       'dom',
+      '--dom-runtime-import',
+      '@dotwork/pc-dom',
       '--out',
       mountWorkDir,
     ]);

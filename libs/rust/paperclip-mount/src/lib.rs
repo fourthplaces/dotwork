@@ -28,7 +28,9 @@ pub use ast::{
     EachBody, MatchArm, MatchMountArm, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue,
     Span,
 };
-pub use codegen::{emit_dom_mounts, emit_react_mounts, TargetKind};
+pub use codegen::{
+    emit_dom_mounts, emit_dom_mounts_with_runtime, emit_react_mounts, TargetKind,
+};
 pub use evidence::{
     render_binding_evidence_json, BindingEvidenceV1, ProvenanceBlock, ProvenanceInput,
     BINDING_EVIDENCE_PRODUCER, BINDING_EVIDENCE_SCHEMA,
@@ -107,6 +109,20 @@ pub fn compile_pcm_verified(
     machine_sources: &[ManifestSource],
     target: TargetKind,
 ) -> Result<CompileOutput, CompileError> {
+    compile_pcm_verified_with_runtime(pcm_src, pcm_path, ui_sources, machine_sources, target, None)
+}
+
+/// Like `compile_pcm_verified`, with an optional `dom_runtime_import` specifier (e.g.
+/// `"@example/pc-dom"`) for `--target dom` so generated mount files import shared runtime
+/// helpers once instead of inlining ~270 lines of preamble per panel.
+pub fn compile_pcm_verified_with_runtime(
+    pcm_src: &str,
+    pcm_path: &str,
+    ui_sources: &[ManifestSource],
+    machine_sources: &[ManifestSource],
+    target: TargetKind,
+    dom_runtime_import: Option<&str>,
+) -> Result<CompileOutput, CompileError> {
     let mut ui_manifests = Vec::with_capacity(ui_sources.len());
     let mut machine_manifests = Vec::with_capacity(machine_sources.len());
     let mut extra_provenance = Vec::with_capacity(ui_sources.len() + machine_sources.len());
@@ -134,6 +150,7 @@ pub fn compile_pcm_verified(
             extra_provenance,
         },
         !ui_sources.is_empty() && !machine_sources.is_empty(),
+        dom_runtime_import,
     )
 }
 
@@ -147,7 +164,7 @@ pub fn compile_pcm(
     machine_manifests: &[Value],
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    compile_pcm_internal(pcm_src, ui_manifests, machine_manifests, opts, false)
+    compile_pcm_internal(pcm_src, ui_manifests, machine_manifests, opts, false, None)
 }
 
 fn compile_pcm_internal(
@@ -156,6 +173,7 @@ fn compile_pcm_internal(
     machine_manifests: &[Value],
     opts: &CompileOptions,
     manifests_provenance_verified: bool,
+    dom_runtime_import: Option<&str>,
 ) -> Result<CompileOutput, CompileError> {
     let ast = parse_pcm(pcm_src).map_err(CompileError::Parse)?;
     let index = ManifestIndex::from_manifests(ui_manifests, machine_manifests)
@@ -170,7 +188,7 @@ fn compile_pcm_internal(
 
     let code = match opts.target {
         TargetKind::React => emit_react_mounts(&mounts),
-        TargetKind::Dom => emit_dom_mounts(&mounts),
+        TargetKind::Dom => emit_dom_mounts_with_runtime(&mounts, dom_runtime_import),
     };
     let evidences = mounts
         .iter()
