@@ -1739,7 +1739,14 @@ export function positionPopover(popoverEl: HTMLElement, anchorEl: Element, gap =
 }
 
 export function scrollIntoViewNearest(el: Element | null | undefined): void {
-  if (el && typeof (el as HTMLElement).scrollIntoView === "function") {
-    (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (!el || typeof (el as HTMLElement).scrollIntoView !== "function") return;
+  if (el.isConnected === false) {
+    queueMicrotask(() => {
+      if (el.isConnected) {
+        (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    });
+    return;
   }
+  (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
 }

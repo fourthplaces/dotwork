@@ -47,7 +47,7 @@ jobs:
           rm -rf "${TINKER_DIR}"
           mkdir -p "${TINKER_DIR}"
           git -C "${TINKER_DIR}" init -q
-          git -C "${TINKER_DIR}" remote add origin "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/tinkertank.git"
+          git -C "${TINKER_DIR}" remote add origin "https://x-access-token:${TINKERTANK_TOKEN}@github.com/fourthplaces/tinkertank.git"
           git -C "${TINKER_DIR}" fetch --depth 1 origin "${TINKER_REV}"
           git -C "${TINKER_DIR}" checkout -q FETCH_HEAD
           (cd "${TINKER_DIR}" && cargo build --release)
@@ -59,7 +59,7 @@ jobs:
           rm -rf "${AIRAIL_DIR}"
           mkdir -p "${AIRAIL_DIR}"
           git -C "${AIRAIL_DIR}" init -q
-          git -C "${AIRAIL_DIR}" remote add origin "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/airail.git"
+          git -C "${AIRAIL_DIR}" remote add origin "https://x-access-token:${TINKERTANK_TOKEN}@github.com/fourthplaces/airail.git"
           git -C "${AIRAIL_DIR}" fetch --depth 1 origin "${AIRAIL_REV}"
           git -C "${AIRAIL_DIR}" checkout -q FETCH_HEAD
           (cd "${AIRAIL_DIR}" && cargo build --release --bin rail)
@@ -127,7 +127,7 @@ jobs:
           rm -rf "${TINKER_DIR}"
           mkdir -p "${TINKER_DIR}"
           git -C "${TINKER_DIR}" init -q
-          git -C "${TINKER_DIR}" remote add origin "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/tinkertank.git"
+          git -C "${TINKER_DIR}" remote add origin "https://x-access-token:${TINKERTANK_TOKEN}@github.com/fourthplaces/tinkertank.git"
           git -C "${TINKER_DIR}" fetch --depth 1 origin "${TINKER_REV}"
           git -C "${TINKER_DIR}" checkout -q FETCH_HEAD
           (cd "${TINKER_DIR}" && cargo build --release)
@@ -139,7 +139,7 @@ jobs:
           rm -rf "${AIRAIL_DIR}"
           mkdir -p "${AIRAIL_DIR}"
           git -C "${AIRAIL_DIR}" init -q
-          git -C "${AIRAIL_DIR}" remote add origin "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/airail.git"
+          git -C "${AIRAIL_DIR}" remote add origin "https://x-access-token:${TINKERTANK_TOKEN}@github.com/fourthplaces/airail.git"
           git -C "${AIRAIL_DIR}" fetch --depth 1 origin "${AIRAIL_REV}"
           git -C "${AIRAIL_DIR}" checkout -q FETCH_HEAD
           (cd "${AIRAIL_DIR}" && cargo build --release --bin rail)

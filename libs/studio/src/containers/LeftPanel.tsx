@@ -400,59 +400,63 @@ function LeftPanelOpen(props: LeftPanelProps) {
         const path = String(payload.emitPath ?? '');
         if (path) h.onCreatePcPage?.(path);
       } else if (fact === 'filesNav/fnRenameRequested' && h.onPcRefactor) {
+        const reqId = Number(payload.emitReqId ?? 0);
         const fromFile = String(payload.emitPath ?? '');
         const toFile = String(payload.emitTargetPath ?? '');
-        if (!fromFile || !toFile) return;
-        const seq = ++refactorReqSeq;
+        if (!reqId || !fromFile || !toFile) return;
         void (async () => {
-          const preview = await h.onPcRefactor!(
-            { op: 'renameFile', fromFile, toFile },
-            { dryRun: true },
-          );
-          if (!alive || seq !== refactorReqSeq) return;
-          if (
-            preview &&
-            ((preview.impact?.sites?.length ?? 0) > 0 ||
-              (preview.changedFiles?.length ?? 0) > 1 ||
-              preview.error)
-          ) {
+          try {
+            const preview = await h.onPcRefactor!(
+              { op: 'renameFile', fromFile, toFile },
+              { dryRun: true },
+            );
+            if (!alive) return;
             ctx.in.refactorPreviewResolved({
-              kind: 'rename',
-              fromFile,
-              toFile,
-              impactCount: preview.impact?.sites?.length ?? 0,
-              affectedFiles: preview.changedFiles?.length ?? 0,
-              error: preview.error ?? null,
+              reqId,
+              ok: Boolean(preview?.ok),
+              impactCount: preview?.impact?.sites?.length ?? 0,
+              affectedFiles: preview?.changedFiles?.length ?? 0,
+              error: preview?.error ?? (preview ? null : 'Rename preview returned no result.'),
             });
-            return;
-          }
-          const res = await h.onPcRefactor!({ op: 'renameFile', fromFile, toFile });
-          if (alive && seq === refactorReqSeq && res?.ok && filesNavHandlersRef.current.activePath === fromFile) {
-            filesNavHandlersRef.current.onSelectPcPage?.(toFile);
+          } catch (err) {
+            if (!alive) return;
+            ctx.in.refactorPreviewResolved({
+              reqId,
+              ok: false,
+              impactCount: 0,
+              affectedFiles: 0,
+              error: err instanceof Error ? err.message : 'Rename preview failed.',
+            });
           }
         })();
       } else if (fact === 'filesNav/fnDeleteRequested' && h.onPcRefactor) {
+        const reqId = Number(payload.emitReqId ?? 0);
         const file = String(payload.emitPath ?? '');
-        if (!file) return;
-        const seq = ++refactorReqSeq;
+        if (!reqId || !file) return;
         void (async () => {
-          const preview = await h.onPcRefactor!(
-            { op: 'deleteFile', file, policy: 'detachAndInline' },
-            { dryRun: true },
-          );
-          if (!alive || seq !== refactorReqSeq) return;
-          if (preview && ((preview.impact?.sites?.length ?? 0) > 0 || preview.error)) {
+          try {
+            const preview = await h.onPcRefactor!(
+              { op: 'deleteFile', file, policy: 'detachAndInline' },
+              { dryRun: true },
+            );
+            if (!alive) return;
             ctx.in.refactorPreviewResolved({
-              kind: 'delete',
-              fromFile: file,
-              toFile: '',
-              impactCount: preview.impact?.sites?.length ?? 0,
-              affectedFiles: preview.changedFiles?.length ?? 0,
-              error: preview.error ?? null,
+              reqId,
+              ok: Boolean(preview?.ok),
+              impactCount: preview?.impact?.sites?.length ?? 0,
+              affectedFiles: preview?.changedFiles?.length ?? 0,
+              error: preview?.error ?? (preview ? null : 'Delete preview returned no result.'),
             });
-            return;
+          } catch (err) {
+            if (!alive) return;
+            ctx.in.refactorPreviewResolved({
+              reqId,
+              ok: false,
+              impactCount: 0,
+              affectedFiles: 0,
+              error: err instanceof Error ? err.message : 'Delete preview failed.',
+            });
           }
-          await h.onPcRefactor!({ op: 'deleteFile', file, policy: 'refuseIfUsed' });
         })();
       } else if (fact === 'filesNav/fnRefactorConfirmed' && h.onPcRefactor) {
         const kind = payload.emitRefactorKind as 'rename' | 'delete';

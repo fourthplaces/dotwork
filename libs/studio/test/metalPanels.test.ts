@@ -9,7 +9,7 @@ import { createFilesNavContext } from '../src/machines/contexts/filesNav.gen.ts'
 import { filesNavPure } from '../src/machines/contexts/filesNav.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
-test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contrast, preview invalidation, Cmd+,, and Properties tokens', () => {
+test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
   const group = createMachineGroup();
   const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
   group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
@@ -46,6 +46,27 @@ test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contr
       tokenValue: 'hsl(0, 0%, 0%)',
     },
     {
+      id: 'tok:cyanTurn',
+      kind: 'token',
+      name: 'cyanTurn',
+      path: 'pc/tokens.pc',
+      tokenValue: 'hsl(0.5turn 100% 50%)',
+    },
+    {
+      id: 'tok:cyanDeg',
+      kind: 'token',
+      name: 'cyanDeg',
+      path: 'pc/tokens.pc',
+      tokenValue: 'hsl(180deg 100% 50%)',
+    },
+    {
+      id: 'tok:badHueUnit',
+      kind: 'token',
+      name: 'badHueUnit',
+      path: 'pc/tokens.pc',
+      tokenValue: 'hsl(180bogus 100% 50%)',
+    },
+    {
       id: 'tok:badColor',
       kind: 'token',
       name: 'weirdColor',
@@ -71,20 +92,24 @@ test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contr
     },
   ];
 
-  ctx.in.synced({
-    items,
-    standards: DEFAULT_AI_STANDARDS,
-    tomlSnippet: null,
-    saving: false,
-    syncedToDisk: false,
-    isLightTheme: true,
-    canUse: true,
-    initialQuery: null,
-    previewRevision: 1,
-    defaultTargetId: 'html',
-  });
+  const syncQf = (overrides: { previewRevision?: number; previewProviderEpoch?: number } = {}) => {
+    ctx.in.synced({
+      items,
+      standards: DEFAULT_AI_STANDARDS,
+      tomlSnippet: null,
+      saving: false,
+      syncedToDisk: false,
+      isLightTheme: true,
+      canUse: true,
+      initialQuery: null,
+      previewRevision: overrides.previewRevision ?? 1,
+      previewProviderEpoch: overrides.previewProviderEpoch ?? 1,
+      defaultTargetId: 'html',
+    });
+  };
+  syncQf();
 
-  // Ranking memoization: synced + 3 views + 5 hovers + movedNext/Prev MUST call rankItems ONCE!
+  // Ranking memoization: synced + 3 views + 5 hovers MUST call rankItems ONCE!
   assert.equal(ctx.getSnapshot().flow.state, 'search');
   ctx.views.ui();
   ctx.views.list();
@@ -98,7 +123,7 @@ test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contr
   }
   assert.equal(rankCalls, callsAfterMount, 'hovering must not re-rank the workspace');
 
-  // Revision-keyed component preview image invalidates cleanly when revision changes
+  // Revision AND provider-epoch keyed component preview invalidates cleanly (plus empty frame clears!)
   const prevComp1 = ctx.views.preview();
   assert.equal(prevComp1.kind.kind, 'component');
   assert.equal(prevComp1.hasPreviewImage, false);
@@ -107,19 +132,23 @@ test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contr
   ctx.in.previewImageReady({ key: prevComp1.previewKey, dataUrl });
   assert.equal(ctx.views.preview().hasPreviewImage, true);
 
-  ctx.in.synced({
-    items,
-    standards: DEFAULT_AI_STANDARDS,
-    tomlSnippet: null,
-    saving: false,
-    syncedToDisk: false,
-    isLightTheme: true,
-    canUse: true,
-    initialQuery: null,
-    previewRevision: 2,
-    defaultTargetId: 'html',
-  });
+  // Provider swap / removal bumps previewProviderEpoch -> immediately clears stale image
+  syncQf({ previewRevision: 1, previewProviderEpoch: 2 });
+  assert.equal(ctx.views.preview().hasPreviewImage, false, 'stale preview must clear on provider swap/removal');
+
+  // Re-populate on epoch 2, then bump revision -> clears
+  const prevComp2 = ctx.views.preview();
+  ctx.in.previewImageReady({ key: prevComp2.previewKey, dataUrl });
+  assert.equal(ctx.views.preview().hasPreviewImage, true);
+  syncQf({ previewRevision: 2, previewProviderEpoch: 2 });
   assert.equal(ctx.views.preview().hasPreviewImage, false, 'stale preview must clear on revision bump');
+
+  // Explicit empty frame clears previously delivered image for same key
+  const prevComp3 = ctx.views.preview();
+  ctx.in.previewImageReady({ key: prevComp3.previewKey, dataUrl });
+  assert.equal(ctx.views.preview().hasPreviewImage, true);
+  ctx.in.previewImageReady({ key: prevComp3.previewKey, dataUrl: '' });
+  assert.equal(ctx.views.preview().hasPreviewImage, false, 'empty frame must clear thumbnail');
 
   // HSL black under light theme MUST pick white foreground and 21.0:1 ratio (never black-on-black AA!)
   ctx.in.hoveredItem({ id: 'tok:blackHsl' });
@@ -127,6 +156,16 @@ test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contr
   assert.equal(prevHsl.kind.kind, 'colorToken');
   assert.equal(prevHsl.swatchFg, '#ffffff');
   assert.equal(prevHsl.contrastLabel, '21.0:1');
+
+  // Equivalent CSS angle units (`0.5turn` vs `180deg`) MUST produce identical contrast; bogus units -> `—`
+  ctx.in.hoveredItem({ id: 'tok:cyanTurn' });
+  const prevCyanTurn = ctx.views.preview();
+  ctx.in.hoveredItem({ id: 'tok:cyanDeg' });
+  const prevCyanDeg = ctx.views.preview();
+  assert.equal(prevCyanTurn.contrastLabel, prevCyanDeg.contrastLabel);
+  assert.equal(prevCyanTurn.swatchFg, prevCyanDeg.swatchFg);
+  ctx.in.hoveredItem({ id: 'tok:badHueUnit' });
+  assert.equal(ctx.views.preview().contrastLabel, '—');
 
   // Unparseable color MUST report unknown contrast (`—`), NEVER fake `AA`!
   ctx.in.hoveredItem({ id: 'tok:badColor' });
@@ -146,7 +185,7 @@ test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contr
   assert.ok(fallbackEv);
   assert.equal(fallbackEv.payload.emitFallbackNav, true);
 
-  // Cmd+, (`settingsShortcutPressed`) jumps straight to AI Standards; Show All override works
+  // Show All override on filtered standards
   ctx.in.queryChanged({ value: 'scrim' });
   ctx.in.hoveredItem({ id: 'cmd:project-settings' });
   assert.equal(ctx.views.preview().hasHiddenStandards, true);
@@ -170,7 +209,8 @@ test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contr
   assert.equal(ctx.getSnapshot().flow.state, 'search');
   assert.equal(emitted.some((e) => e.fact === 'quickFind/qfAiPromptSubmitted'), false);
 
-  // Explicit Enter in `askAi` submits prompt; Cmd+, returns to `search` on AI Standards
+  // Explicit Enter in `askAi` submits prompt; Cmd+, returns to `search` on AI Standards,
+  // and repeating Cmd+, while on AI Standards toggles Quick Find closed!
   ctx.in.askAiToggled();
   ctx.in.itemActivated({ value: 'Make buttons softer' });
   const aiEv = emitted.find((e) => e.fact === 'quickFind/qfAiPromptSubmitted');
@@ -180,13 +220,15 @@ test('quickFind.machine enforces 2-state statechart, memoized ranking, HSL contr
   ctx.in.settingsShortcutPressed();
   assert.equal(ctx.getSnapshot().flow.state, 'search');
   assert.equal(ctx.views.draft().query, 'AI Standards');
+  assert.equal(emitted.some((e) => e.fact === 'quickFind/qfClosed'), false);
 
-  ctx.in.closed();
-  assert.ok(emitted.some((e) => e.fact === 'quickFind/qfClosed'));
+  ctx.in.settingsShortcutPressed();
+  assert.equal(ctx.getSnapshot().flow.state, 'closing');
+  assert.ok(emitted.some((e) => e.fact === 'quickFind/qfClosed'), 'second Cmd+, must toggle modal closed');
   group.dispose();
 });
 
-test('filesNav.machine enforces last-file guard, non-confirmable refactorBlocked state, file outlines, and first-ArrowDown search', () => {
+test('filesNav.machine enforces authoritative async refactor statechart, last-file race guard, separate rename/delete confirmations, normalized outlines, and first-ArrowDown search', () => {
   const group = createMachineGroup();
   const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
   group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
@@ -197,7 +239,7 @@ test('filesNav.machine enforces last-file guard, non-confirmable refactorBlocked
     enforceProperties: true,
   });
 
-  // P0.3a — Single-file workspace MUST disable deletion and refuse `requestDelete`!
+  // 1. Single-file workspace MUST disable deletion and refuse `requestDelete` without emitting any fact
   ctx.in.synced({
     entries: [{ id: 'pc/sole.pc', path: 'pc/sole.pc', label: 'sole.pc', target: 'html', active: true }],
     activePath: 'pc/sole.pc',
@@ -210,19 +252,63 @@ test('filesNav.machine enforces last-file guard, non-confirmable refactorBlocked
   const soleRow = ctx.views.tree().rows.find((r) => r.id === 'pc/sole.pc');
   assert.equal(soleRow?.canDelete, false, 'sole remaining file must not expose delete');
   ctx.in.requestDelete({ id: 'pc/sole.pc' });
-  const blockedDel = emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested');
-  assert.equal(blockedDel?.payload.emitPath, '', 'sole file delete must emit empty no-op path');
-  emitted.length = 0;
+  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
+  assert.equal(emitted.filter((e) => e.fact === 'filesNav/fnDeleteRequested').length, 0);
 
-  // Multi-file workspace enables delete, pure depth, and per-file export outlines
+  // 2. P0.1 — Async last-file deletion race: workspace shrinks from 2 files -> 1 while dry-run preview is in flight!
   ctx.in.synced({
     entries: [
-      { id: 'pc/page.pc', path: 'pc/page.pc', label: 'page.pc', target: 'html', active: true },
+      { id: 'a.pc', path: 'a.pc', label: 'a.pc', target: 'html', active: true },
+      { id: 'b.pc', path: 'b.pc', label: 'b.pc', target: 'html', active: false },
+    ],
+    activePath: 'a.pc',
+    symbols: [],
+    embedded: true,
+    canCreate: true,
+    canRename: true,
+    canDelete: true,
+  });
+  ctx.in.requestDelete({ id: 'a.pc' });
+  assert.equal(ctx.getSnapshot().flow.state, 'awaitingDeletePreview');
+  const raceReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
+  assert.ok(raceReqId > 0);
+  emitted.length = 0;
+
+  // Workspace shrinks to sole remaining `a.pc` BEFORE preview resolves
+  ctx.in.synced({
+    entries: [{ id: 'a.pc', path: 'a.pc', label: 'a.pc', target: 'html', active: true }],
+    activePath: 'a.pc',
+    symbols: [],
+    embedded: true,
+    canCreate: true,
+    canRename: true,
+    canDelete: true,
+  });
+  assert.equal(ctx.getSnapshot().flow.state, 'browsing', 'shrinking to 1 file must abort pending delete preview');
+  // Even if late preview resolves with ok:true & 0 references, it MUST NOT authorize delete!
+  ctx.in.refactorPreviewResolved({
+    reqId: raceReqId,
+    ok: true,
+    impactCount: 0,
+    affectedFiles: 0,
+    error: null,
+  });
+  assert.equal(
+    emitted.filter((e) => e.fact === 'filesNav/fnRefactorConfirmed').length,
+    0,
+    'async last-file bypass must NEVER emit fnRefactorConfirmed',
+  );
+
+  // 3. Multi-file workspace + mixed `pc/` prefix outline path normalization (P2.2)
+  ctx.in.synced({
+    entries: [
+      { id: 'page.pc', path: 'page.pc', label: 'page.pc', target: 'html', active: true },
       { id: 'pc/kit/button.pc', path: 'pc/kit/button.pc', label: 'button.pc', target: 'html', active: false },
       { id: 'pc/tokens.pc', path: 'pc/tokens.pc', label: 'tokens.pc', target: 'any', active: false },
     ],
-    activePath: 'pc/page.pc',
+    activePath: 'page.pc',
     symbols: [
+      { kind: 'component', name: 'PageHero', path: 'pc/page.pc', target: 'html' },
       { kind: 'component', name: 'PrimaryButton', path: 'pc/kit/button.pc', target: 'html' },
       { kind: 'component', name: 'PrimaryCard', path: 'pc/kit/button.pc', target: 'html' },
       { kind: 'token', name: 'accent', path: 'pc/tokens.pc' },
@@ -233,69 +319,109 @@ test('filesNav.machine enforces last-file guard, non-confirmable refactorBlocked
     canDelete: true,
   });
 
-  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
-  assert.equal(ctx.canAccept('newFileSubmitted'), false);
-  assert.equal(ctx.canAccept('renameSubmitted'), false);
-  assert.equal(ctx.canAccept('confirmRefactorCascade'), false);
-
   const rows0 = ctx.views.tree().rows;
   assert.equal(rows0[0]?.kind.kind, 'folder');
   assert.equal(rows0[0]?.depth, 0);
-  const btnFileRow = rows0.find((r) => r.id === 'pc/kit/button.pc');
-  assert.equal(btnFileRow?.depth, 1);
-  assert.equal(btnFileRow?.canDelete, true);
-  assert.equal(btnFileRow?.hasOutline, true);
-  assert.equal(btnFileRow?.outlineExpanded, false);
-
-  // Expanding per-file export outline reveals nested `outline` rows at depth + 1
-  ctx.in.toggleFileOutline({ id: 'pc/kit/button.pc' });
-  const outlineRows = ctx.views.tree().rows.filter((r) => r.kind.kind === 'outline');
-  assert.equal(outlineRows.length, 2);
-  assert.equal(outlineRows[0]?.depth, 2);
-  ctx.in.selectOutlineSymbol({ id: outlineRows[0]!.id });
-  const outlineEv = emitted.find((e) => e.fact === 'filesNav/fnSearchSelected');
-  assert.equal(outlineEv?.payload.emitFocusComponent, 'PrimaryButton');
+  const pageRow = rows0.find((r) => r.id === 'page.pc');
+  assert.equal(pageRow?.hasOutline, true, 'entry `page.pc` must match symbol indexed as `pc/page.pc`');
+  ctx.in.toggleFileOutline({ id: 'page.pc' });
+  const pageOutlines = ctx.views.tree().rows.filter((r) => r.kind.kind === 'outline' && r.pathLabel === 'page.pc');
+  assert.equal(pageOutlines.length, 1);
+  ctx.in.selectOutlineSymbol({ id: pageOutlines[0]!.id });
+  assert.equal(emitted.at(-1)?.payload.emitFocusComponent, 'PageHero');
+  ctx.in.toggleFileOutline({ id: 'page.pc' });
   emitted.length = 0;
 
-  // P0.3b — Failed preview enters `refactorBlocked` where confirm transitions are structurally IMPOSSIBLE!
+  // 4. P1.2 — Failed preview `{ ok: false, error: null }` MUST enter `refactorBlocked` (never confirm or delete!)
+  ctx.in.requestDelete({ id: 'pc/kit/button.pc' });
+  assert.equal(ctx.getSnapshot().flow.state, 'awaitingDeletePreview');
+  const failReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
+  emitted.length = 0;
   ctx.in.refactorPreviewResolved({
-    kind: 'delete',
-    fromFile: 'pc/kit/button.pc',
-    toFile: '',
+    reqId: failReqId,
+    ok: false,
     impactCount: 0,
     affectedFiles: 0,
-    error: 'Cannot delete file with circular import',
+    error: null,
   });
   assert.equal(ctx.getSnapshot().flow.state, 'refactorBlocked');
   assert.equal(ctx.views.ui().refactorIsError, true);
   assert.equal(ctx.canAccept('confirmRefactorPrimary'), false);
   assert.equal(ctx.canAccept('confirmRefactorCascade'), false);
+  assert.equal(emitted.filter((e) => e.fact === 'filesNav/fnRefactorConfirmed').length, 0);
   ctx.in.cancelRefactor();
   assert.equal(ctx.getSnapshot().flow.state, 'browsing');
 
-  // P0.2 — Rename submission (`fnRenameRequested`) and confirmation (`fnRefactorConfirmed`) are distinct facts (no loop!)
-  ctx.in.startRename({ id: 'pc/kit/button.pc' });
+  // 5. P1.3 — Competing rename while delete preview is pending MUST NOT clobber the user's rename draft
+  ctx.in.requestDelete({ id: 'pc/kit/button.pc' });
+  const staleDelReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
+  emitted.length = 0;
+  ctx.in.startRename({ id: 'pc/tokens.pc' });
+  ctx.in.renameDraftChanged({ id: 'pc/tokens.pc', value: 'pc/palette.pc' });
   assert.equal(ctx.getSnapshot().flow.state, 'renaming');
-  ctx.in.renameSubmitted({ id: 'pc/kit/button.pc', value: 'kit/cta-button' });
+  assert.equal(ctx.canAccept('refactorPreviewResolved'), false);
+  ctx.in.refactorPreviewResolved({
+    reqId: staleDelReqId,
+    ok: true,
+    impactCount: 4,
+    affectedFiles: 2,
+    error: null,
+  });
+  assert.equal(ctx.getSnapshot().flow.state, 'renaming', 'stale delete preview must not interrupt active rename');
+  assert.equal(
+    ctx.views.tree().rows.find((r) => r.id === 'pc/tokens.pc')?.draft,
+    'pc/palette.pc',
+    'rename draft must remain intact',
+  );
+  ctx.in.renameCancelled();
   assert.equal(ctx.getSnapshot().flow.state, 'browsing');
-  assert.equal(emitted.find((e) => e.fact === 'filesNav/fnRenameRequested')?.payload.emitTargetPath, 'kit/cta-button.pc');
+
+  // 6. P0.2 + P1.5 — Rename confirmation uses `confirmingRename`, which structurally REJECTS `confirmRefactorCascade`!
+  ctx.in.startRename({ id: 'pc/kit/button.pc' });
+  ctx.in.renameSubmitted({ id: 'pc/kit/button.pc', value: 'kit/cta-button' });
+  assert.equal(ctx.getSnapshot().flow.state, 'awaitingRenamePreview');
+  const renReq = emitted.find((e) => e.fact === 'filesNav/fnRenameRequested');
+  assert.equal(renReq?.payload.emitTargetPath, 'kit/cta-button.pc');
+  const renReqId = Number(renReq?.payload.emitReqId ?? 0);
+  emitted.length = 0;
 
   ctx.in.refactorPreviewResolved({
-    kind: 'rename',
-    fromFile: 'pc/kit/button.pc',
-    toFile: 'kit/cta-button.pc',
+    reqId: renReqId,
+    ok: true,
     impactCount: 3,
     affectedFiles: 2,
     error: null,
   });
-  assert.equal(ctx.getSnapshot().flow.state, 'confirmingRefactor');
+  assert.equal(ctx.getSnapshot().flow.state, 'confirmingRename');
+  assert.equal(ctx.canAccept('confirmRefactorCascade'), false, 'rename confirmation must structurally reject cascade delete');
+  ctx.in.confirmRefactorCascade();
+  assert.equal(emitted.filter((e) => e.fact === 'filesNav/fnRefactorConfirmed').length, 0);
+
   ctx.in.confirmRefactorPrimary();
   assert.equal(ctx.getSnapshot().flow.state, 'browsing');
   const confEv = emitted.find((e) => e.fact === 'filesNav/fnRefactorConfirmed');
   assert.equal(confEv?.payload.emitRefactorKind, 'rename');
   assert.equal(confEv?.payload.emitTargetPath, 'kit/cta-button.pc');
+  emitted.length = 0;
 
-  // P1.6 — First ArrowDown moves immediately from result 0 -> result 1; selecting clears query; empty search shows accurate copy
+  // 7. Unreferenced delete (ok: true, impactCount: 0, entries > 1) auto-authorizes via `fnRefactorConfirmed`
+  ctx.in.requestDelete({ id: 'pc/tokens.pc' });
+  const okDelReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
+  emitted.length = 0;
+  ctx.in.refactorPreviewResolved({
+    reqId: okDelReqId,
+    ok: true,
+    impactCount: 0,
+    affectedFiles: 0,
+    error: null,
+  });
+  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
+  const delConfEv = emitted.find((e) => e.fact === 'filesNav/fnRefactorConfirmed');
+  assert.equal(delConfEv?.payload.emitRefactorKind, 'delete');
+  assert.equal(delConfEv?.payload.emitPath, 'pc/tokens.pc');
+  assert.equal(delConfEv?.payload.emitDeletePolicy, 'refuseIfUsed');
+
+  // 8. P1.6 — First ArrowDown moves immediately from result 0 -> result 1; selecting clears query; empty search copy
   ctx.in.queryChanged({ value: 'Primary' });
   const sRows0 = ctx.views.tree().rows;
   assert.equal(sRows0.length, 2);

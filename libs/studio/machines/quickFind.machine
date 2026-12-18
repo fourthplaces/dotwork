@@ -149,6 +149,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
     canUse: bool,
     initialQuery: string?,
     previewRevision: u64,
+    previewProviderEpoch: u64,
     defaultTargetId: string,
   )
   in queryChanged(value: string)
@@ -197,6 +198,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
       isLightTheme: bool = false
       canUse: bool = false
       previewRevision: u64 = 0
+      previewProviderEpoch: u64 = 0
       defaultTargetId: string = "html"
       query: string = ""
       activeItemId: string = ""
@@ -218,7 +220,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
         on synced
         on queryChanged
         on closed -> stay emit pub qfClosed
-        on settingsShortcutPressed
+        on settingsShortcutPressed -> closing emit pub qfClosed | stay
         on dragStateChanged
         on movedNext
         on movedPrev
@@ -255,6 +257,11 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
         on itemActivated -> stay emit pub qfAiPromptSubmitted(emitPrompt)
         on itemUsed -> stay emit pub qfAiPromptSubmitted(emitPrompt)
         on sendAiPrompt -> stay emit pub qfAiPromptSubmitted(emitPrompt)
+      }
+
+      closing {
+        on synced
+        on closed
       }
     }
 

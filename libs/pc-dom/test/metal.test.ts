@@ -13,6 +13,7 @@ import {
   reconcileVirtual,
   registerTargetAdapter,
   safeUrl,
+  scrollIntoViewNearest,
   setControlDisabled,
   type PcDomHandle,
 } from "../src/index.ts";
@@ -1391,4 +1392,19 @@ test("bindInput stops Escape propagation, ignores Shift+Tab on onTab, and handle
   assert.equal(escStopped, true);
 
   handle.destroy();
+});
+
+test("scrollIntoViewNearest defers scrolling detached elements until connected in microtask", async () => {
+  let scrollCalls = 0;
+  const el: any = {
+    isConnected: false,
+    scrollIntoView() {
+      scrollCalls += 1;
+    },
+  };
+  scrollIntoViewNearest(el);
+  assert.equal(scrollCalls, 0, "must not scroll before attachment");
+  el.isConnected = true;
+  await Promise.resolve();
+  assert.equal(scrollCalls, 1, "must scroll once connected after mount attaches root");
 });

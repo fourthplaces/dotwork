@@ -18,10 +18,14 @@ type FileTreeNode = {
   entry: LeftPcPageEntry;
 };
 
+function normalizeFileKey(raw: string): string {
+  return raw.trim().replace(/^\/+/, '').replace(/^pc\//, '');
+}
+
 function buildFolderTree(entries: ReadonlyArray<LeftPcPageEntry>): Array<FolderTreeNode | FileTreeNode> {
   const root: FolderTreeNode = { kind: 'folder', name: '', fullPath: '', children: [] };
   for (const entry of entries) {
-    const clean = entry.path.replace(/^\/+/, '').replace(/^pc\//, '');
+    const clean = normalizeFileKey(entry.path);
     const parts = clean.split('/').filter(Boolean);
     if (parts.length === 0) continue;
     let cursor = root;
@@ -102,10 +106,11 @@ function groupSymbolsByFile(symbols: ReadonlyArray<LeftPcSearchSymbol>): Map<str
   const map = new Map<string, LeftPcSearchSymbol[]>();
   for (const sym of symbols) {
     if (sym.kind === 'file') continue;
-    let list = map.get(sym.path);
+    const key = normalizeFileKey(sym.path);
+    let list = map.get(key);
     if (!list) {
       list = [];
-      map.set(sym.path, list);
+      map.set(key, list);
     }
     if (list.length < 40) list.push(sym);
   }
@@ -116,6 +121,18 @@ function normalizePcPath(raw: string): string {
   const clean = raw.trim().replace(/^\/+/, '');
   if (!clean) return '';
   return clean.endsWith('.pc') ? clean : `${clean}.pc`;
+}
+
+function hasEntryPath(entries: ReadonlyArray<LeftPcPageEntry>, path: string): boolean {
+  return entries.some((e) => e.path === path);
+}
+
+function canDeletePath(data: FilesNavFlowData, path: string): boolean {
+  return Boolean(data.canDelete && data.entries.length > 1 && hasEntryPath(data.entries, path));
+}
+
+function canRenamePath(data: FilesNavFlowData, path: string): boolean {
+  return Boolean(data.canRename && hasEntryPath(data.entries, path));
 }
 
 function applySynced(
@@ -156,39 +173,20 @@ function stageSymbolSelection(item: LeftPcSearchSymbol | null, data: FilesNavFlo
   }
 }
 
-function routeRefactorPreview<TConfirm, TBlocked>(
-  ev: {
-    readonly kind: 'rename' | 'delete';
-    readonly fromFile: string;
-    readonly toFile: string;
-    readonly impactCount: number;
-    readonly affectedFiles: number;
-    readonly error: string | null;
-  },
-  next: {
-    readonly confirmingRefactor: (fields: {
-      readonly kind: 'rename' | 'delete';
-      readonly fromFile: string;
-      readonly toFile: string;
-      readonly impactCount: number;
-      readonly affectedFiles: number;
-    }) => TConfirm;
-    readonly refactorBlocked: (fields: {
-      readonly fromFile: string;
-      readonly error: string;
-    }) => TBlocked;
-  },
-): TConfirm | TBlocked {
-  if (ev.error && ev.error.trim().length > 0) {
-    return next.refactorBlocked({ fromFile: ev.fromFile, error: ev.error });
+function beginDeleteRequest<TAwait, TFallback>(
+  file: string,
+  data: FilesNavFlowData,
+  onAwait: (fields: { readonly reqId: number; readonly fromFile: string }) => TAwait,
+  onReject: () => TFallback,
+): TAwait | TFallback {
+  if (!canDeletePath(data, file)) {
+    data.emitPath = '';
+    return onReject();
   }
-  return next.confirmingRefactor({
-    kind: ev.kind,
-    fromFile: ev.fromFile,
-    toFile: ev.toFile,
-    impactCount: ev.impactCount,
-    affectedFiles: ev.affectedFiles,
-  });
+  const reqId = (data.nextRefactorReqId += 1);
+  data.emitReqId = reqId;
+  data.emitPath = file;
+  return onAwait({ reqId, fromFile: file });
 }
 
 export const filesNavPure = defineFilesNavPure({
@@ -199,9 +197,6 @@ export const filesNavPure = defineFilesNavPure({
       },
       focusSearchRequested(_st, _ev, data) {
         data.focusSearchSeq += 1;
-      },
-      refactorPreviewResolved(_st, ev, next) {
-        return routeRefactorPreview(ev, next);
       },
       queryChanged(_st, ev, data) {
         data.query = ev.value;
@@ -252,7 +247,9 @@ export const filesNavPure = defineFilesNavPure({
         return next.stay();
       },
       selectOutlineSymbol(_st, ev, next, data) {
-        const hit = data.symbols.find((s) => `out:${s.path}:${s.kind}:${s.name}` === ev.id) ?? null;
+        const hit =
+          data.symbols.find((s) => `out:${normalizeFileKey(s.path)}:${s.kind}:${s.name}` === ev.id) ??
+          null;
         stageSymbolSelection(hit, data);
         return next.stay();
       },
@@ -276,13 +273,7 @@ export const filesNavPure = defineFilesNavPure({
         return next.renaming({ path: ev.id, draft: ev.id });
       },
       requestDelete(_st, ev, next, data) {
-        // Hard last-file safeguard: never allow deleting the sole remaining document in a workspace.
-        if (!data.canDelete || data.entries.length <= 1) {
-          data.emitPath = '';
-          return next.stay();
-        }
-        data.emitPath = ev.id;
-        return next.stay();
+        return beginDeleteRequest(ev.id, data, next.awaitingDeletePreview, next.stay);
       },
     },
 
@@ -293,9 +284,6 @@ export const filesNavPure = defineFilesNavPure({
       focusSearchRequested(_st, _ev, next, data) {
         data.focusSearchSeq += 1;
         return next.browsing();
-      },
-      refactorPreviewResolved(_st, ev, next) {
-        return routeRefactorPreview(ev, next);
       },
       newFileDraftChanged(_st, ev, next) {
         return next.creating({ draft: ev.value });
@@ -322,22 +310,21 @@ export const filesNavPure = defineFilesNavPure({
         data.focusSearchSeq += 1;
         return next.browsing();
       },
-      refactorPreviewResolved(_st, ev, next) {
-        return routeRefactorPreview(ev, next);
-      },
       renameDraftChanged(st, ev, next) {
         return next.renaming({ path: st.path, draft: ev.value });
       },
       renameSubmitted(st, ev, next, data) {
         const fromFile = st.path || ev.id;
         const toFile = normalizePcPath(ev.value || st.draft);
-        if (fromFile && toFile && toFile !== fromFile) {
+        if (fromFile && toFile && toFile !== fromFile && canRenamePath(data, fromFile)) {
+          const reqId = (data.nextRefactorReqId += 1);
+          data.emitReqId = reqId;
           data.emitPath = fromFile;
           data.emitTargetPath = toFile;
-        } else {
-          data.emitPath = '';
-          data.emitTargetPath = '';
+          return next.awaitingRenamePreview({ reqId, fromFile, toFile });
         }
+        data.emitPath = '';
+        data.emitTargetPath = '';
         return next.browsing();
       },
       renameCancelled(_st, _ev, next) {
@@ -349,32 +336,244 @@ export const filesNavPure = defineFilesNavPure({
       },
     },
 
-    confirmingRefactor: {
-      synced(_st, ev, data) {
+    awaitingRenamePreview: {
+      synced(st, ev, next, data) {
         applySynced(ev, data);
+        if (!canRenamePath(data, st.fromFile)) return next.browsing();
+        return next.awaitingRenamePreview({
+          reqId: st.reqId,
+          fromFile: st.fromFile,
+          toFile: st.toFile,
+        });
       },
       focusSearchRequested(_st, _ev, next, data) {
         data.focusSearchSeq += 1;
         return next.browsing();
       },
-      refactorPreviewResolved(_st, ev, next) {
-        return routeRefactorPreview(ev, next);
+      queryChanged(_st, ev, next, data) {
+        data.query = ev.value;
+        const hits = computeSearchHits(data);
+        data.preselectedSymbolId = hits[0]?.id ?? '';
+        return next.browsing();
       },
-      confirmRefactorPrimary(st, _ev, next, data) {
-        if (st.kind === 'delete' && data.entries.length <= 1) {
-          data.emitPath = '';
-          return next.browsing();
+      toggleFolder(_st, ev, next, data) {
+        const key = ev.id.startsWith('dir:') ? ev.id.slice(4) : ev.id;
+        const nextMap = { ...data.collapsedFolders };
+        nextMap[key] = !nextMap[key];
+        data.collapsedFolders = nextMap;
+        return next.browsing();
+      },
+      toggleFileOutline(_st, ev, next, data) {
+        const nextMap = { ...data.expandedFiles };
+        nextMap[ev.id] = !nextMap[ev.id];
+        data.expandedFiles = nextMap;
+        return next.browsing();
+      },
+      selectFile(_st, ev, next, data) {
+        data.emitPath = ev.id;
+        return next.browsing();
+      },
+      selectOutlineSymbol(_st, ev, next, data) {
+        const hit =
+          data.symbols.find((s) => `out:${normalizeFileKey(s.path)}:${s.kind}:${s.name}` === ev.id) ??
+          null;
+        stageSymbolSelection(hit, data);
+        return next.browsing();
+      },
+      startCreate(_st, _ev, next) {
+        return next.creating({ draft: '' });
+      },
+      startRename(_st, ev, next) {
+        return next.renaming({ path: ev.id, draft: ev.id });
+      },
+      requestDelete(_st, ev, next, data) {
+        return beginDeleteRequest(ev.id, data, next.awaitingDeletePreview, next.browsing);
+      },
+      cancelRefactor(_st, _ev, next) {
+        return next.browsing();
+      },
+      refactorPreviewResolved(st, ev, next, data) {
+        if (ev.reqId !== st.reqId) return next.stay();
+        const errMsg = ev.error?.trim() ?? '';
+        if (!ev.ok || errMsg.length > 0) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: errMsg || 'Rename preview failed; rename aborted.',
+          });
         }
-        data.emitRefactorKind = st.kind;
+        if (!canRenamePath(data, st.fromFile)) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: 'File is no longer available to rename.',
+          });
+        }
+        if (ev.impactCount > 0 || ev.affectedFiles > 1) {
+          return next.confirmingRename({
+            fromFile: st.fromFile,
+            toFile: st.toFile,
+            impactCount: ev.impactCount,
+            affectedFiles: ev.affectedFiles,
+          });
+        }
+        data.emitRefactorKind = 'rename';
         data.emitPath = st.fromFile;
         data.emitTargetPath = st.toFile;
+        data.emitDeletePolicy = 'refuseIfUsed';
+        return next.browsing();
+      },
+    },
+
+    awaitingDeletePreview: {
+      synced(st, ev, next, data) {
+        applySynced(ev, data);
+        if (!canDeletePath(data, st.fromFile)) return next.browsing();
+        return next.awaitingDeletePreview({
+          reqId: st.reqId,
+          fromFile: st.fromFile,
+        });
+      },
+      focusSearchRequested(_st, _ev, next, data) {
+        data.focusSearchSeq += 1;
+        return next.browsing();
+      },
+      queryChanged(_st, ev, next, data) {
+        data.query = ev.value;
+        const hits = computeSearchHits(data);
+        data.preselectedSymbolId = hits[0]?.id ?? '';
+        return next.browsing();
+      },
+      toggleFolder(_st, ev, next, data) {
+        const key = ev.id.startsWith('dir:') ? ev.id.slice(4) : ev.id;
+        const nextMap = { ...data.collapsedFolders };
+        nextMap[key] = !nextMap[key];
+        data.collapsedFolders = nextMap;
+        return next.browsing();
+      },
+      toggleFileOutline(_st, ev, next, data) {
+        const nextMap = { ...data.expandedFiles };
+        nextMap[ev.id] = !nextMap[ev.id];
+        data.expandedFiles = nextMap;
+        return next.browsing();
+      },
+      selectFile(_st, ev, next, data) {
+        data.emitPath = ev.id;
+        return next.browsing();
+      },
+      selectOutlineSymbol(_st, ev, next, data) {
+        const hit =
+          data.symbols.find((s) => `out:${normalizeFileKey(s.path)}:${s.kind}:${s.name}` === ev.id) ??
+          null;
+        stageSymbolSelection(hit, data);
+        return next.browsing();
+      },
+      startCreate(_st, _ev, next) {
+        return next.creating({ draft: '' });
+      },
+      startRename(_st, ev, next) {
+        return next.renaming({ path: ev.id, draft: ev.id });
+      },
+      requestDelete(_st, ev, next, data) {
+        return beginDeleteRequest(ev.id, data, next.awaitingDeletePreview, next.browsing);
+      },
+      cancelRefactor(_st, _ev, next) {
+        return next.browsing();
+      },
+      refactorPreviewResolved(st, ev, next, data) {
+        if (ev.reqId !== st.reqId) return next.stay();
+        const errMsg = ev.error?.trim() ?? '';
+        if (!ev.ok || errMsg.length > 0) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: errMsg || 'Delete preview failed; deletion aborted.',
+          });
+        }
+        if (!canDeletePath(data, st.fromFile)) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: 'Cannot delete the last remaining file in the workspace.',
+          });
+        }
+        if (ev.impactCount > 0) {
+          return next.confirmingDelete({
+            fromFile: st.fromFile,
+            impactCount: ev.impactCount,
+            affectedFiles: ev.affectedFiles,
+          });
+        }
+        data.emitRefactorKind = 'delete';
+        data.emitPath = st.fromFile;
+        data.emitTargetPath = '';
+        data.emitDeletePolicy = 'refuseIfUsed';
+        return next.browsing();
+      },
+    },
+
+    confirmingRename: {
+      synced(st, ev, next, data) {
+        applySynced(ev, data);
+        if (!canRenamePath(data, st.fromFile)) return next.browsing();
+        return next.confirmingRename({
+          fromFile: st.fromFile,
+          toFile: st.toFile,
+          impactCount: st.impactCount,
+          affectedFiles: st.affectedFiles,
+        });
+      },
+      focusSearchRequested(_st, _ev, next, data) {
+        data.focusSearchSeq += 1;
+        return next.browsing();
+      },
+      confirmRefactorPrimary(st, _ev, next, data) {
+        if (!canRenamePath(data, st.fromFile)) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: 'File is no longer available to rename.',
+          });
+        }
+        data.emitRefactorKind = 'rename';
+        data.emitPath = st.fromFile;
+        data.emitTargetPath = st.toFile;
+        data.emitDeletePolicy = 'refuseIfUsed';
+        return next.browsing();
+      },
+      cancelRefactor(_st, _ev, next) {
+        return next.browsing();
+      },
+    },
+
+    confirmingDelete: {
+      synced(st, ev, next, data) {
+        applySynced(ev, data);
+        if (!canDeletePath(data, st.fromFile)) return next.browsing();
+        return next.confirmingDelete({
+          fromFile: st.fromFile,
+          impactCount: st.impactCount,
+          affectedFiles: st.affectedFiles,
+        });
+      },
+      focusSearchRequested(_st, _ev, next, data) {
+        data.focusSearchSeq += 1;
+        return next.browsing();
+      },
+      confirmRefactorPrimary(st, _ev, next, data) {
+        if (!canDeletePath(data, st.fromFile)) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: 'Cannot delete the last remaining file in the workspace.',
+          });
+        }
+        data.emitRefactorKind = 'delete';
+        data.emitPath = st.fromFile;
+        data.emitTargetPath = '';
         data.emitDeletePolicy = 'detachAndInline';
         return next.browsing();
       },
       confirmRefactorCascade(st, _ev, next, data) {
-        if (data.entries.length <= 1) {
-          data.emitPath = '';
-          return next.browsing();
+        if (!canDeletePath(data, st.fromFile)) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: 'Cannot delete the last remaining file in the workspace.',
+          });
         }
         data.emitRefactorKind = 'delete';
         data.emitPath = st.fromFile;
@@ -395,8 +594,14 @@ export const filesNavPure = defineFilesNavPure({
         data.focusSearchSeq += 1;
         return next.browsing();
       },
-      refactorPreviewResolved(_st, ev, next) {
-        return routeRefactorPreview(ev, next);
+      startCreate(_st, _ev, next) {
+        return next.creating({ draft: '' });
+      },
+      startRename(_st, ev, next) {
+        return next.renaming({ path: ev.id, draft: ev.id });
+      },
+      requestDelete(_st, ev, next, data) {
+        return beginDeleteRequest(ev.id, data, next.awaitingDeletePreview, next.browsing);
       },
       cancelRefactor(_st, _ev, next) {
         return next.browsing();
@@ -421,29 +626,29 @@ export const filesNavPure = defineFilesNavPure({
 
   views: {
     ui(st, data) {
-      const isConfirm = st.state === 'confirmingRefactor';
+      const isRenameConfirm = st.state === 'confirmingRename';
+      const isDeleteConfirm = st.state === 'confirmingDelete';
       const isErr = st.state === 'refactorBlocked';
-      const isDel = isConfirm && st.kind === 'delete';
       const hasQuery = data.query.trim().length > 0;
       const title = isErr
         ? 'Refactor blocked'
-        : isConfirm && st.kind === 'rename'
+        : isRenameConfirm
           ? `Rename ${st.fromFile.split('/').pop() ?? st.fromFile}?`
-          : isConfirm
+          : isDeleteConfirm
             ? `Delete ${st.fromFile.split('/').pop() ?? st.fromFile}?`
             : '';
       const summary = isErr
         ? st.error
-        : isConfirm && st.kind === 'rename'
+        : isRenameConfirm
           ? st.impactCount > 0
             ? `Updates ${st.impactCount} import${st.impactCount === 1 ? '' : 's'} across ${st.affectedFiles} file${st.affectedFiles === 1 ? '' : 's'} -> ${st.toFile}`
             : `Rename to ${st.toFile}`
-          : isConfirm
+          : isDeleteConfirm
             ? st.impactCount > 0
               ? `Referenced ${st.impactCount} time${st.impactCount === 1 ? '' : 's'} across ${st.affectedFiles} file${st.affectedFiles === 1 ? '' : 's'}.`
               : 'No other files import this file.'
             : '';
-      const primaryLabel = isConfirm && st.kind === 'rename' ? 'Rename' : 'Detach & Delete';
+      const primaryLabel = isRenameConfirm ? 'Rename' : 'Detach & Delete';
       return {
         fileCountLabel: `${data.entries.length}`,
         emptyText: hasQuery ? 'No matching files or symbols' : 'Single-file workspace',
@@ -452,11 +657,11 @@ export const filesNavPure = defineFilesNavPure({
         hasQuery,
         embedded: data.embedded,
         creating: st.state === 'creating',
-        hasRefactor: isConfirm || isErr,
+        hasRefactor: isRenameConfirm || isDeleteConfirm || isErr,
         refactorTitle: title,
         refactorSummary: summary,
         refactorPrimaryLabel: primaryLabel,
-        refactorIsDelete: isDel,
+        refactorIsDelete: isDeleteConfirm,
         refactorIsError: isErr,
       };
     },
@@ -537,10 +742,11 @@ export const filesNavPure = defineFilesNavPure({
             if (expanded) walk(node.children, depth + 1);
           } else {
             const p = node.entry.path;
+            const normKey = normalizeFileKey(p);
             const isRenaming = renamingPath === p;
             const isAct = p === data.activePath || node.entry.active;
             const showBadge = Boolean(node.entry.target && node.entry.target !== 'any');
-            const fileExports = outlineByFile.get(p) ?? [];
+            const fileExports = outlineByFile.get(normKey) ?? [];
             const hasOutline = fileExports.length > 0;
             const outlineExpanded = hasOutline && Boolean(data.expandedFiles[p]);
             rows.push({
@@ -565,7 +771,7 @@ export const filesNavPure = defineFilesNavPure({
             if (!isRenaming && outlineExpanded) {
               for (const sym of fileExports) {
                 rows.push({
-                  id: `out:${p}:${sym.kind}:${sym.name}`,
+                  id: `out:${normKey}:${sym.kind}:${sym.name}`,
                   kind: { kind: 'outline' },
                   name: sym.name,
                   depth: depth + 1,

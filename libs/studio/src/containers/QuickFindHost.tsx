@@ -468,13 +468,21 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
       onEnd: () => {
         ctxRef.current?.in.dragStateChanged({ dragging: false });
         handlersRef.current.onComponentDragEnd?.();
+        handlersRef.current.onClose();
       },
     }),
     [],
   );
 
+  const lastPreviewProviderRef = useRef<ComponentPreviewProvider | null | undefined>(undefined);
+  const previewProviderEpochRef = useRef(0);
   const onSync = useCallback(
     (ctx: QuickFindContextHandle) => {
+      const nextProvider = props.previewProvider ?? null;
+      if (lastPreviewProviderRef.current !== nextProvider) {
+        lastPreviewProviderRef.current = nextProvider;
+        previewProviderEpochRef.current += 1;
+      }
       ctx.in.synced({
         items: quickFindItems,
         standards: aiStandards,
@@ -485,6 +493,7 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
         canUse: Boolean(props.onPcLayerMutate),
         initialQuery: initialQuery || null,
         previewRevision: effectivePreviewRevision,
+        previewProviderEpoch: previewProviderEpochRef.current,
         defaultTargetId: props.activeEngineId ?? 'html',
       });
       syncPreviewLeaseRef.current?.();
@@ -545,11 +554,14 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
         })
       : () => {};
 
-    // Bounded live component thumbnail lease keyed by (provider, previewKey) so revision/theme/provider swaps never stale!
+    // Bounded live component thumbnail lease keyed by (provider, previewKey) + lease generation
+    // so revision, theme, provider swaps, removals, and empty frames never retain stale imagery.
     let activeKey = '';
     let activeProvider: ComponentPreviewProvider | null = null;
     let activeLease: { release(): void } | null = null;
+    let leaseGen = 0;
     const clearLease = () => {
+      leaseGen += 1;
       activeLease?.release();
       activeLease = null;
     };
@@ -569,6 +581,7 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
       activeKey = pv.previewKey;
       activeProvider = provider;
       clearLease();
+      const capturedGen = leaseGen;
       const capturedKey = pv.previewKey;
       const capturedProvider = provider;
       const envKey = h.isLightTheme ? 'light' : 'dark';
@@ -586,9 +599,14 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
           mode: 'thumbnail',
         },
         (frame) => {
-          if (activeKey === capturedKey && activeProvider === capturedProvider && frame?.dataUrl) {
-            ctx.in.previewImageReady({ key: capturedKey, dataUrl: frame.dataUrl });
+          if (
+            capturedGen !== leaseGen ||
+            activeKey !== capturedKey ||
+            activeProvider !== capturedProvider
+          ) {
+            return;
           }
+          ctx.in.previewImageReady({ key: capturedKey, dataUrl: frame?.dataUrl ?? '' });
         },
       );
     };

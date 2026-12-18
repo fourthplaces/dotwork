@@ -70,6 +70,16 @@ export function MetalMount<TCtx>(props: MetalMountProps<TCtx>) {
     const cleanupConnect = onConnectRef.current?.(runtime.ctx, runtime);
     const handle = mount(el, runtime.ctx, opts);
 
+    let dragStartTimer: number | null = null;
+    const cancelPendingDragStart = () => {
+      if (dragStartTimer === null) return;
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(dragStartTimer);
+      } else {
+        clearTimeout(dragStartTimer);
+      }
+      dragStartTimer = null;
+    };
     const onDragStart = (ev: DragEvent) => {
       const ds = dragSourceRef.current;
       if (!ds) return;
@@ -83,15 +93,30 @@ export function MetalMount<TCtx>(props: MetalMountProps<TCtx>) {
         ev.dataTransfer.setData(ds.mime, serialized);
         ev.dataTransfer.setData('text/plain', dragId);
       }
-      ds.onStart?.(dragId);
+      // Defer visual dragging state (e.g. overlay pointer-events: none) by one animation frame
+      // so the browser finishes establishing the native drag image & session before hit-testing changes.
+      cancelPendingDragStart();
+      if (typeof requestAnimationFrame === 'function') {
+        dragStartTimer = requestAnimationFrame(() => {
+          dragStartTimer = null;
+          dragSourceRef.current?.onStart?.(dragId);
+        });
+      } else {
+        dragStartTimer = window.setTimeout(() => {
+          dragStartTimer = null;
+          dragSourceRef.current?.onStart?.(dragId);
+        }, 0);
+      }
     };
     const onDragEnd = () => {
+      cancelPendingDragStart();
       dragSourceRef.current?.onEnd?.();
     };
     el.addEventListener('dragstart', onDragStart);
     el.addEventListener('dragend', onDragEnd);
 
     return () => {
+      cancelPendingDragStart();
       el.removeEventListener('dragstart', onDragStart);
       el.removeEventListener('dragend', onDragEnd);
       activeCtxRef.current = null;

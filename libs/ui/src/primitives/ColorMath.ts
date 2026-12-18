@@ -327,6 +327,26 @@ export function parseCssColor(raw: string): RgbaColor | null {
     }
   }
 
+  // Parse CSS angle token (`180`, `180deg`, `0.5turn`, `3.14159rad`, `200grad`); reject unknown units.
+  const parseCssAngleDeg = (tok: string): number => {
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i.exec(tok.trim());
+    if (!m) return Number.NaN;
+    const val = Number.parseFloat(m[1]!);
+    if (!Number.isFinite(val)) return Number.NaN;
+    switch ((m[2] ?? 'deg').toLowerCase()) {
+      case 'deg':
+        return val;
+      case 'rad':
+        return (val * 180) / Math.PI;
+      case 'grad':
+        return val * 0.9;
+      case 'turn':
+        return val * 360;
+      default:
+        return Number.NaN;
+    }
+  };
+
   // hsl(...) / hsla(...)
   const hslMatch = /^hsla?\(\s*([^)]+)\s*\)$/i.exec(s);
   if (hslMatch) {
@@ -335,7 +355,7 @@ export function parseCssColor(raw: string): RgbaColor | null {
       ? inner.split(',').map((p) => p.trim())
       : inner.split(/\s+/).filter(Boolean);
     if (parts.length >= 3) {
-      const h = parseFloat(parts[0]!);
+      const h = parseCssAngleDeg(parts[0]!);
       const sat = parseFloat(parts[1]!);
       const light = parseFloat(parts[2]!);
       if ([h, sat, light].every(Number.isFinite)) {
@@ -353,7 +373,7 @@ export function parseCssColor(raw: string): RgbaColor | null {
       const lRaw = parts[0]!;
       const l = lRaw.endsWith('%') ? parseFloat(lRaw) / 100 : parseFloat(lRaw);
       const c = parseFloat(parts[1]!);
-      const h = parseFloat(parts[2]!);
+      const h = parseCssAngleDeg(parts[2]!);
       if ([l, c, h].every(Number.isFinite)) {
         return oklchToRgba({ l, c, h, a: parseAlphaToken(alphaPart) });
       }

@@ -205,6 +205,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
       readonly canUse: boolean;
       readonly initialQuery: string | null;
       readonly previewRevision: number;
+      readonly previewProviderEpoch: number;
       readonly defaultTargetId: string;
     },
     data: QuickFindFlowData,
@@ -217,6 +218,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
     data.isLightTheme = ev.isLightTheme;
     data.canUse = ev.canUse;
     data.previewRevision = ev.previewRevision;
+    data.previewProviderEpoch = ev.previewProviderEpoch;
     data.defaultTargetId = ev.defaultTargetId || 'html';
     if (!data.initialized) {
       data.initialized = true;
@@ -250,8 +252,13 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         closed(_st, _ev, next) {
           return next.stay();
         },
-        settingsShortcutPressed(_st, _ev, data) {
+        settingsShortcutPressed(_st, _ev, next, data) {
+          const { active } = resolveActiveItem(data);
+          if (active?.id === 'cmd:project-settings') {
+            return next.closing();
+          }
           jumpToSettings(data);
+          return next.stay();
         },
         dragStateChanged(_st, ev, data) {
           data.dragging = ev.dragging;
@@ -372,7 +379,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           return next.stay();
         },
         previewImageReady(_st, ev, data) {
-          data.previewImageKey = ev.key;
+          data.previewImageKey = ev.dataUrl ? ev.key : '';
           data.previewImageUrl = ev.dataUrl;
         },
       },
@@ -408,6 +415,12 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           data.emitPrompt = data.query.trim();
           return next.stay();
         },
+      },
+      closing: {
+        synced(_st, ev, data) {
+          applySynced(ev, data);
+        },
+        closed() {},
       },
       properties: {
         'askAiToggled always flips between search and askAi'(before, after, ev) {
@@ -508,7 +521,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           const usages = active.usageCount ?? 0;
           const targetId = active.target || data.defaultTargetId || 'html';
           const envKey = data.isLightTheme ? 'light' : 'dark';
-          const previewKey = `${active.id}::${data.previewRevision}::${envKey}::${targetId}`;
+          const previewKey = `${active.id}::${data.previewRevision}::${data.previewProviderEpoch}::${envKey}::${targetId}`;
           const hasImg = Boolean(data.previewImageKey === previewKey && data.previewImageUrl);
           return {
             ...emptyPreview({ kind: 'component' }),
