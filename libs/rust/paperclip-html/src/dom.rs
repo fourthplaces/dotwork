@@ -369,8 +369,7 @@ struct CompiledTemplate {
     signal_targets: Vec<SignalTargetBinding>,
     child_comps: Vec<ChildCompBinding>,
     mounted_targets: Vec<MountedTargetBinding>,
-    primary_control_path: Option<Vec<usize>>,
-    interactive_count: usize,
+    controls: Vec<Vec<usize>>,
 }
 
 struct CompileCtx<'a> {
@@ -481,45 +480,27 @@ impl<'a> CompileCtx<'a> {
                     }
                 }
 
+                let first_signal = self.tpl.signal_targets.len();
                 if let Some(fwds) = self.signal_forwards.get(source_id) {
-                    let target_path = if !is_interactive_tag(tag) && react_instance.is_some() {
-                        find_single_interactive_descendant(children, path)
-                            .unwrap_or_else(|| path.to_vec())
-                    } else {
-                        path.to_vec()
-                    };
                     for fwd in fwds {
                         self.tpl.signal_targets.push(SignalTargetBinding {
                             signal_name: fwd.target.clone(),
                             event: fwd.event.clone(),
-                            path: target_path.clone(),
+                            path: path.to_vec(),
                             child_idx: None,
                         });
                     }
                 }
+                let end_signal = self.tpl.signal_targets.len();
 
                 if is_interactive_tag(tag) {
-                    self.tpl.interactive_count += 1;
-                    if self.tpl.interactive_count == 1 {
-                        self.tpl.primary_control_path = Some(path.to_vec());
-                    } else {
-                        self.tpl.primary_control_path = None;
-                    }
+                    self.tpl.controls.push(path.to_vec());
                 }
-
+                let node_index = self.tpl.named_nodes.len();
                 if let Some(n) = name {
-                    // If this named element is a non-interactive wrapper around a single interactive
-                    // child (e.g. a kit.PrimaryButton wrapper), find that inner interactive child
-                    // so `nodes[n]` forwards seamlessly to the real control!
-                    let target_path = if !is_interactive_tag(tag) && react_instance.is_some() {
-                        find_single_interactive_descendant(children, path)
-                            .unwrap_or_else(|| path.to_vec())
-                    } else {
-                        path.to_vec()
-                    };
                     self.tpl.named_nodes.push(NamedNodeBinding {
                         name: n.clone(),
-                        path: target_path,
+                        path: path.to_vec(),
                     });
                 }
 
@@ -583,7 +564,21 @@ impl<'a> CompileCtx<'a> {
                     return;
                 }
 
+                let first_control = self.tpl.controls.len();
                 self.emit_children(children, path);
+
+                // Forward a wrapper's own name and events to its only control.
+                // Use the emitted path: filled slots have no DOM anchor nodes.
+                if react_instance.is_some() && !is_interactive_tag(tag) {
+                    if let [target] = &self.tpl.controls[first_control..] {
+                        if name.is_some() {
+                            self.tpl.named_nodes[node_index].path.clone_from(target);
+                        }
+                        for signal in &mut self.tpl.signal_targets[first_signal..end_signal] {
+                            signal.path.clone_from(target);
+                        }
+                    }
+                }
 
                 self.tpl.html.push_str("</");
                 self.tpl.html.push_str(tag);
@@ -747,58 +742,6 @@ impl<'a> CompileCtx<'a> {
         }
         if outside_slot_nodes == 0 && completed_slots_in_parent.len() == 1 {
             self.tpl.slots[completed_slots_in_parent[0]].sole_child = true;
-        }
-    }
-}
-
-fn find_single_interactive_descendant(children: &[HtmlNode], parent_path: &[usize]) -> Option<Vec<usize>> {
-    let mut found: Option<Vec<usize>> = None;
-    let mut count = 0usize;
-    walk_interactive(children, parent_path, &mut found, &mut count);
-    if count == 1 {
-        found
-    } else {
-        None
-    }
-}
-
-fn walk_interactive(
-    children: &[HtmlNode],
-    parent_path: &[usize],
-    found: &mut Option<Vec<usize>>,
-    count: &mut usize,
-) {
-    let mut child_idx = 0usize;
-    let mut prev_was_text = false;
-    for child in children {
-        match child {
-            HtmlNode::Text { value, prop_name, .. } => {
-                if prop_name.is_none() && value.is_empty() {
-                    continue;
-                }
-                if prev_was_text {
-                    child_idx += 1;
-                }
-                child_idx += 1;
-                prev_was_text = true;
-            }
-            HtmlNode::Element { tag, children: grand, .. } => {
-                let mut p = parent_path.to_vec();
-                p.push(child_idx);
-                if is_interactive_tag(tag) {
-                    *count += 1;
-                    if *count == 1 {
-                        *found = Some(p.clone());
-                    }
-                }
-                walk_interactive(grand, &p, found, count);
-                child_idx += 1;
-                prev_was_text = false;
-            }
-            _ => {
-                child_idx += 1;
-                prev_was_text = false;
-            }
         }
     }
 }
@@ -1268,7 +1211,7 @@ fn emit_component_class(
         for ci in 0..control_sig_targets.len() {
             out.push_str(&format!("  _se{ci}: any;\n"));
         }
-        if tpl.primary_control_path.is_some() {
+        if tpl.controls.len() == 1 {
             out.push_str("  readonly primaryControl: Element;\n");
         }
         for ti in 0..tpl.dyn_texts.len() {
@@ -1346,7 +1289,7 @@ fn emit_component_class(
     for mt in &tpl.mounted_targets {
         trie.insert(&mt.path);
     }
-    if let Some(pcp) = &tpl.primary_control_path {
+    if let [pcp] = tpl.controls.as_slice() {
         trie.insert(pcp);
     }
 
@@ -1585,7 +1528,7 @@ fn emit_component_class(
         out.push_str("    };\n");
     }
 
-    if let Some(pcp) = &tpl.primary_control_path {
+    if let [pcp] = tpl.controls.as_slice() {
         out.push_str(&format!("    this.primaryControl = {};\n", &var_map[pcp]));
     }
 
@@ -2646,6 +2589,38 @@ public component ConfirmDialog {
         assert!(ts.contains("this._sigWired.has(\"ch0\")"), "child component signal key missing:\n{ts}");
         assert!(ts.contains("this._c0.onSignal(\"closeClicked\""), "transitive child onSignal missing:\n{ts}");
         assert!(ts.contains("this._c0.setSignalDisabled?.(\"closeClicked\", disabled)"), "transitive child disable missing:\n{ts}");
+    }
+
+    #[test]
+    fn forwarded_control_uses_emitted_indices_after_inlined_slots() {
+        let out = lower_single(r#"
+public component Picker {
+  render div picker {
+    slot heading
+    div { slot children }
+    input choice(type: "radio")
+  }
+}
+public component Shell {
+  render div {
+    Picker picker {
+      insert heading { span { text "Models" } }
+      span { text "Model" }
+    }
+  }
+}
+"#);
+        let comp = out.components.iter().find(|comp| comp.name == "Shell").unwrap();
+        let mut ctx = CompileCtx {
+            local_components: &BTreeSet::new(),
+            imported_namespaces: &BTreeSet::new(),
+            signal_forwards: &comp.signal_forwards,
+            tpl: CompiledTemplate::default(),
+        };
+        ctx.compile_root(comp);
+        let named = |key| &ctx.tpl.named_nodes.iter().find(|n| n.name == key).unwrap().path;
+        assert_eq!(named("choice"), &[0, 2]);
+        assert_eq!(named("picker"), named("choice"));
     }
 
     #[test]
