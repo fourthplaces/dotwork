@@ -157,11 +157,11 @@ function _applyTransforms(value: unknown, names: readonly string[], transforms: 
   return cur;\n\
 }\n\n\
 const _SAFE_DATA_IMG_RE = /^data:image\\/(png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=\\s]+$/i;\n\
-const _SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\\/|#|\\.\\.?\\/)/i;\n\n\
+const _SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\\/(?![/\\\\])|#|\\.\\.?\\/)/i;\n\n\
 function _safeUrl(raw: unknown): string {\n\
   if (typeof raw !== \"string\") return \"about:blank\";\n\
   const cleaned = raw.replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim();\n\
-  if (!cleaned) return \"about:blank\";\n\
+  if (!cleaned || /^(?:\\/\\/|\\/\\\\|\\\\)/.test(cleaned)) return \"about:blank\";\n\
   if (_SAFE_SCHEME_RE.test(cleaned) || _SAFE_DATA_IMG_RE.test(cleaned)) {\n\
     return cleaned;\n\
   }\n\
