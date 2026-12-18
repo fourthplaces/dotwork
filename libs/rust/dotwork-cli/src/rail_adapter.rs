@@ -2524,6 +2524,26 @@ fn emit_react_mount_screen(
     out.push_str(&format!(
         "  const Root = Components[\"{comp}\"];\n  const props: Record<string, unknown> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
     ));
+    // Pre-collect auto-disable signal gates so explicit `<signal>Disabled` bindings are OR-merged
+    // instead of emitting duplicate JS object literal keys (Omono Prism UI fix).
+    let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for s in &m.signals {
+        if s.auto_disable {
+            let entry = disabled_by_prop.entry(s.signal.clone()).or_default();
+            if !entry.iter().any(|x| x == &s.send) {
+                entry.push(s.send.clone());
+            }
+        }
+    }
+    let disabled_cond_for = |sends: &[String]| -> String {
+        if sends.len() == 1 {
+            format!("!canAccept(\"{}\")", sends[0])
+        } else {
+            let ors: Vec<String> = sends.iter().map(|s| format!("canAccept(\"{s}\")")).collect();
+            format!("!({})", ors.join(" || "))
+        }
+    };
+    let mut merged_disabled_props: BTreeSet<String> = BTreeSet::new();
     for b in &m.bindings {
         let safe_from = react_view_expr(&b.from);
         let expr = if is_url_like_port(&b.port) {
@@ -2531,6 +2551,14 @@ fn emit_react_mount_screen(
         } else {
             safe_from
         };
+        if let Some(prop_base) = b.port.strip_suffix("Disabled") {
+            if let Some(sends) = disabled_by_prop.get(prop_base) {
+                merged_disabled_props.insert(prop_base.to_string());
+                let cond = disabled_cond_for(sends);
+                out.push_str(&format!("    {}: Boolean({expr}) || ({cond}),\n", b.port));
+                continue;
+            }
+        }
         out.push_str(&format!("    {}: {expr},\n", b.port));
     }
     for e in &m.each {
@@ -2599,7 +2627,6 @@ fn emit_react_mount_screen(
             }
         }
     }
-    let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for s in &m.signals {
         let sig_params: Vec<String> = own_sig_map
             .and_then(|mm| mm.get(&s.signal))
@@ -2625,20 +2652,12 @@ fn emit_react_mount_screen(
             )
         };
         out.push_str(&format!("    on{}: {handler},\n", cap_first(&s.signal)));
-        if s.auto_disable {
-            let entry = disabled_by_prop.entry(s.signal.clone()).or_default();
-            if !entry.iter().any(|x| x == &s.send) {
-                entry.push(s.send.clone());
-            }
-        }
     }
-    for (prop_base, sends) in disabled_by_prop {
-        let cond = if sends.len() == 1 {
-            format!("!canAccept(\"{}\")", sends[0])
-        } else {
-            let ors: Vec<String> = sends.iter().map(|s| format!("canAccept(\"{s}\")")).collect();
-            format!("!({})", ors.join(" || "))
-        };
+    for (prop_base, sends) in &disabled_by_prop {
+        if merged_disabled_props.contains(prop_base) {
+            continue;
+        }
+        let cond = disabled_cond_for(sends);
         out.push_str(&format!("    {prop_base}Disabled: {cond},\n"));
     }
     out.push_str("  };\n  return _render(Root, props);\n}\n\n");
@@ -3317,6 +3336,53 @@ mod react_mount_tests {
         assert!(
             n_tsx.contains("_ctx_keys && typeof _ctx_keys.subscribe === \"function\" ? _ctx_keys.subscribe(bump) : () => {}"),
             "multi-machine mount must subscribe to viewless machine (`keys`) so canAccept stays reactive:\n{n_tsx}"
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn react_mount_or_merges_explicit_disabled_prop_without_duplicate_key() {
+        let mount = MountPlan {
+            component: "ApprovalCard".into(),
+            machine: Some("review.flow".into()),
+            machines: vec!["review.flow".into()],
+            bindings: vec![
+                BindingSpec {
+                    port: "title".into(),
+                    from: "ui.title".into(),
+                },
+                BindingSpec {
+                    port: "approveDisabled".into(),
+                    from: "ui.isLocked".into(),
+                },
+            ],
+            signals: vec![SignalSpec {
+                signal: "approve".into(),
+                send: "approveRequested".into(),
+                args: vec![],
+                auto_disable: true,
+            }],
+            each: vec![],
+            submounts: vec![],
+        };
+        let mut out = String::new();
+        let scope = MountCtxScope::default();
+        let comp_sigs = CompSignalIndex::new();
+        emit_react_mount_screen("review", &mount, &scope, true, &comp_sigs, &mut out);
+
+        assert_eq!(
+            out.matches("approveDisabled:").count(),
+            1,
+            "root approveDisabled must appear exactly once:\n{out}"
+        );
+        assert!(
+            out.contains("approveDisabled: Boolean(_get(views, \"ui\", \"isLocked\")) || (!canAccept(\"approveRequested\")),"),
+            "root approveDisabled should OR-merge explicit binding and machine gate:\n{out}"
         );
     }
 }
