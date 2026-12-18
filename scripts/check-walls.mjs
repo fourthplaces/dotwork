@@ -1006,7 +1006,6 @@ for (const f of all) {
         'libs/ui/src/primitives/AnchoredPopover.tsx', // Portal viewport positioning + ResizeObserver + Esc/outside-click boundary
         'libs/ui/src/primitives/MetalMount.tsx', // Strangler-Fig React -> compiled Paperclip Metal mount boundary
         'libs/ui/src/views/panels/ComponentPreviewTile.tsx', // IntersectionObserver + preview lease
-        'libs/ui/src/views/panels/LeftFilesNavigator.tsx', // Cmd+P search input .focus()
         'libs/ui/src/views/panels/RightDesignerPanel.tsx', // Chat feed auto-scroll + textarea resize
         'libs/ui/src/views/stage/PreviewHud.tsx', // Fullscreen preview HUD auto-hide + Esc
         'libs/ui/src/views/stage/Selectable.tsx', // Canvas selection pointer/resize DOM boundary

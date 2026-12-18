@@ -1228,3 +1228,75 @@ test("reconcileKeyed dispatches innermost matching port only and deduplicates ro
   assert.deepEqual(log, ["use:a", "select:a", "hover:a", "hover:b"]);
   list.destroy();
 });
+
+test("reconcileKeyed autofocuses newly swapped polymorphic editor row", () => {
+  const host = new FakeElement("div");
+  const start = new FakeComment("s");
+  const end = new FakeComment("e");
+  host.appendChild(start);
+  host.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+
+  type Row = { id: string; kind: "file" | "renaming" };
+  let renameInput: FakeElement | null = null;
+  const list = reconcileKeyed<Row>(slot, {
+    key: (r) => r.id,
+    tag: (r) => r.kind,
+    create: (r) => {
+      const row = new FakeElement("div");
+      if (r.kind === "renaming") {
+        const inp = new FakeElement("input");
+        inp.setAttribute("autofocus", "true");
+        row.appendChild(inp);
+        renameInput = inp;
+      }
+      return {
+        root: row as any,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update() {},
+        destroy() { row.remove(); },
+      };
+    },
+    update() {},
+  });
+
+  list.reconcile([{ id: "chat.pc", kind: "file" }]);
+  assert.equal(renameInput, null);
+
+  // Polymorphic arm swap from `file` -> `renaming` MUST automatically focus the `[autofocus]` input
+  list.reconcile([{ id: "chat.pc", kind: "renaming" }]);
+  assert.ok(renameInput !== null);
+  assert.equal((globalThis as any).document.activeElement, renameInput);
+  list.destroy();
+});
+
+test("pushTopLayer trapFocus ignores hidden elements and wraps Tab back to first visible control", () => {
+  const modal = new FakeElement("div");
+  const firstInput = new FakeElement("input");
+  const visibleBtn = new FakeElement("button");
+  const hiddenBtn = new FakeElement("button");
+  hiddenBtn.style.display = "none";
+  modal.appendChild(firstInput);
+  modal.appendChild(visibleBtn);
+  modal.appendChild(hiddenBtn);
+
+  const pop = pushTopLayer(modal as any, { onDismiss() {}, trapFocus: true });
+  visibleBtn.focus();
+
+  let prevented = false;
+  let stopped = false;
+  (globalThis as any).document.dispatchEvent({
+    type: "keydown",
+    key: "Tab",
+    shiftKey: false,
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal((globalThis as any).document.activeElement, firstInput);
+  pop();
+});

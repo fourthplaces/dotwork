@@ -190,9 +190,13 @@ function patchStandards(
 function emptyPreview(kind: QfPreviewView['kind']): QfPreviewView {
   return {
     kind,
+    itemId: '',
+    targetId: 'html',
     name: '',
     path: '',
     usageLabel: '',
+    previewImageUrl: '',
+    hasPreviewImage: false,
     canUse: false,
     targetBadge: '',
     hasTarget: false,
@@ -366,6 +370,10 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         tomlToggled(_st, _ev, data) {
           data.showToml = !data.showToml;
         },
+        previewImageReady(_st, ev, data) {
+          data.previewImageId = ev.id;
+          data.previewImageUrl = ev.dataUrl;
+        },
         closed(_st, _ev, data) {
           emitAction(data, 'close', { keepOpen: false });
         },
@@ -460,14 +468,19 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
 
         if (active.kind === 'component') {
           const usages = active.usageCount ?? 0;
+          const hasImg = Boolean(data.previewImageId === active.id && data.previewImageUrl);
           return {
             ...emptyPreview({ kind: 'component' }),
+            itemId: active.id,
+            targetId: active.target ?? 'html',
             name: active.name,
             path: active.path,
             usageLabel:
               usages > 0
                 ? `${usages} usage${usages === 1 ? '' : 's'} in project`
                 : 'Reusable Paperclip component',
+            previewImageUrl: hasImg ? data.previewImageUrl : '',
+            hasPreviewImage: hasImg,
             canUse: canUseItemKind(active, data.canUse),
           };
         }

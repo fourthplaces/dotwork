@@ -2057,6 +2057,7 @@ fn emit_component_class(
                 } else {
                     let dom_ev = match st.event.as_str() {
                         "press" | "click" => "click",
+                        "dblclick" | "doublePress" => "dblclick",
                         "submit" => "submit",
                         other => other,
                     };

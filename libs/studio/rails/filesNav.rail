@@ -48,6 +48,7 @@ rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
         canRename   <- row.canRename
         canDelete   <- row.canDelete
         on selected      -> selectFile(row.id)
+        on dblClicked    -> startRename(row.id)
         on startRename   -> startRename(row.id)
         on requestDelete -> requestDelete(row.id)
       }

@@ -78,10 +78,12 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
         on sendPrompt -> sendAiPrompt
       }
       component => mount QfPreviewComponent {
-        name       <- preview.name
-        path       <- preview.path
-        usageLabel <- preview.usageLabel
-        canUse     <- preview.canUse
+        name            <- preview.name
+        path            <- preview.path
+        usageLabel      <- preview.usageLabel
+        previewImageUrl <- preview.previewImageUrl
+        hasPreviewImage <- preview.hasPreviewImage
+        canUse          <- preview.canUse
         on goToSource     -> goToActiveSource
         on insertInstance -> useActiveItem
       }

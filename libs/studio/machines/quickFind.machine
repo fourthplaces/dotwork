@@ -81,9 +81,13 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
 
   struct QfPreviewView {
     kind: QfPreviewKind,
+    itemId: string,
+    targetId: string,
     name: string,
     path: string,
     usageLabel: string,
+    previewImageUrl: string,
+    hasPreviewImage: bool,
     canUse: bool,
     targetBadge: string,
     hasTarget: bool,
@@ -164,6 +168,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
   in selectReadAaa
   in standardSwitchToggled(id: string)
   in tomlToggled
+  in previewImageReady(id: string, dataUrl: string)
   in closed
 
   machine flow {
@@ -178,6 +183,8 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
       query: string = ""
       aiMode: bool = false
       activeItemId: string = ""
+      previewImageId: string = ""
+      previewImageUrl: string = ""
       showToml: bool = false
       initialized: bool = false
       actionSeq: u64 = 0
@@ -212,6 +219,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
         on selectReadAaa
         on standardSwitchToggled
         on tomlToggled
+        on previewImageReady
         on closed
       }
     }

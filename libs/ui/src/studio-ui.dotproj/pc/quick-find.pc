@@ -9,12 +9,230 @@ import "./kit-icons.pc" as icons
 // `pc-dom` + `dotwork ui-manifest` + `airail` + `dotwork rail-mounts --target dom`.
 // ============================================================================
 
+// ── Shared Style Mixins ─────────────────────────────────────────────────────
+
+style qfRowBase {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: theme.space03
+  width: 100%
+  height: 36px
+  minHeight: 36px
+  padding: { x: 10px, y: 0 }
+  radius: 8px
+  background: transparent
+  color: theme.inkSecondary
+  font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
+  cursor: pointer
+  userSelect: none
+  flexShrink: 0
+}
+
+style qfRowHover {
+  background: theme.tintSubtle
+}
+
+style qfRowActive {
+  background: theme.accentSoft
+  color: theme.inkPrimary
+  font: { weight: 500 }
+}
+
+style qfRowLeft {
+  display: flex
+  alignItems: center
+  gap: theme.space03
+  flex: 1
+  minWidth: 0
+}
+
+style qfRowIcon {
+  display: inline-flex
+  alignItems: center
+  flexShrink: 0
+}
+
+style qfRowName {
+  minWidth: 0
+  overflow: hidden
+  textOverflow: ellipsis
+  whiteSpace: nowrap
+}
+
+style qfRowRight {
+  display: flex
+  alignItems: center
+  gap: theme.space3
+  flexShrink: 0
+}
+
+style qfRowSub {
+  font: { family: theme.fontMono, size: theme.text2xs }
+  color: theme.inkFaint
+  maxWidth: 120px
+  overflow: hidden
+  textOverflow: ellipsis
+  whiteSpace: nowrap
+  flexShrink: 0
+}
+
+style qfUseBtn {
+  display: none
+  alignItems: center
+  justifyContent: center
+  width: 22px
+  height: 22px
+  radius: theme.radiusRow
+  border: { width: 1px, style: solid, color: theme.border }
+  background: theme.bgWell
+  color: theme.inkSecondary
+  cursor: pointer
+  flexShrink: 0
+}
+
+style qfPreviewCol {
+  display: flex
+  flexDirection: column
+  justifyContent: space-between
+  gap: theme.inset
+  height: 100%
+}
+
+style qfPreviewCard {
+  display: flex
+  flexDirection: column
+  gap: 10px
+  padding: theme.inset
+  radius: 10px
+  background: theme.bgPanel
+  border: { width: 1px, style: solid, color: theme.border }
+}
+
+style qfPreviewStage {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: 10px
+  width: 100%
+  height: 190px
+  padding: theme.space05
+  radius: 10px
+  background: theme.bgCanvas
+  border: { width: 1px, style: solid, color: theme.border }
+  overflow: hidden
+}
+
+style qfSpreadRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: theme.space03
+}
+
+style qfPreviewTitle {
+  display: inline-flex
+  alignItems: center
+  gap: theme.space03
+  color: theme.inkPrimary
+  font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
+}
+
+style qfMetaKey {
+  font: { family: theme.fontSans, size: theme.textSmall }
+  color: theme.inkMuted
+}
+
+style qfMetaVal {
+  font: { family: theme.fontMono, size: theme.textSmall }
+  color: theme.inkSecondary
+}
+
+style qfPillBadge {
+  padding: { x: 7px, y: theme.space01 }
+  radius: theme.radiusPill
+  background: theme.bgWell
+  color: theme.inkMuted
+  font: { family: theme.fontMono, size: 10px, weight: 600 }
+  flexShrink: 0
+}
+
+style qfActionBtn {
+  flex: 1
+  height: 30px
+  radius: theme.radiusInput
+  border: { width: 1px, style: solid, color: theme.border }
+  background: theme.bgWell
+  color: theme.inkPrimary
+  font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
+  cursor: pointer
+}
+
+style qfActionBtnAccent {
+  display: none
+  flex: 1
+  height: 30px
+  radius: theme.radiusInput
+  border: { width: 1px, style: solid, color: theme.accentBorder }
+  background: theme.accentSoft
+  color: theme.accent
+  font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
+  cursor: pointer
+}
+
+style qfSmallBtn {
+  height: 28px
+  padding: { x: 10px, y: 0 }
+  radius: theme.radiusInput
+  border: { width: 1px, style: solid, color: theme.border }
+  background: theme.bgWell
+  color: theme.inkPrimary
+  font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
+  cursor: pointer
+}
+
+style qfSegBar {
+  display: inline-flex
+  gap: theme.space01
+  padding: theme.space01
+  radius: 8px
+  background: theme.bgWell
+  border: { width: 1px, style: solid, color: theme.borderHairline }
+}
+
+style qfSegBtn {
+  padding: { x: 7px, y: 3px }
+  radius: theme.radiusRow
+  border: { width: 0, style: solid, color: transparent }
+  background: transparent
+  color: theme.inkMuted
+  font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+  cursor: pointer
+}
+
+style qfSegBtnActive {
+  background: theme.bgSidecar
+  color: theme.inkPrimary
+}
+
+style qfKbd {
+  padding: { x: 5px, y: 1px }
+  radius: theme.radiusXs
+  border: { width: 1px, style: solid, color: theme.borderStrong }
+  background: theme.tintSubtle
+  color: theme.inkPrimary
+  font: { family: theme.fontMono, size: 10px }
+}
+
+// ── Result List Rows ────────────────────────────────────────────────────────
+
 public component QfSectionRow {
   prop title: string = "RESULTS"
 
   render div root {
     style {
-      padding: { top: theme.space03, right: theme.space03, bottom: theme.space02, left: 8px }
+      padding: { top: theme.space03, right: theme.space03, bottom: theme.space02, left: theme.space03 }
       font: { family: theme.fontSans, size: 10px, weight: 600 }
       letterSpacing: 0.08em
       color: theme.inkFaint
@@ -39,95 +257,32 @@ public component QfComponentRow {
   render div root(role: "option", aria-selected: activeAttr) {
     on press -> selected
     on hover -> hovered
-    style {
-      display: flex
-      alignItems: center
-      justifyContent: space-between
-      gap: theme.space03
-      width: 100%
-      height: 36px
-      minHeight: 36px
-      padding: { x: 10px, y: 0 }
-      radius: 8px
-      background: transparent
-      color: theme.inkSecondary
-      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
-      cursor: pointer
-      userSelect: none
-      flexShrink: 0
-    }
-    style variant hovered {
-      background: theme.tintSubtle
-    }
-    style variant active {
-      background: theme.accentSoft
-      color: theme.inkPrimary
-      font: { weight: 500 }
-    }
+    style extends qfRowBase {}
+    style variant hovered extends qfRowHover {}
+    style variant active extends qfRowActive {}
 
     div left {
-      style {
-        display: flex
-        alignItems: center
-        gap: theme.space03
-        flex: 1
-        minWidth: 0
-      }
+      style extends qfRowLeft {}
       span iconWrap {
-        style {
-          display: inline-flex
-          alignItems: center
-          color: theme.prop
-          flexShrink: 0
-        }
+        style extends qfRowIcon { color: theme.prop }
         icons.IconComponent(size: "xs")
       }
       span nameText {
-        style {
-          overflow: hidden
-          textOverflow: ellipsis
-          whiteSpace: nowrap
-        }
+        style extends qfRowName {}
         text name
       }
     }
 
     div right {
-      style {
-        display: flex
-        alignItems: center
-        gap: theme.space3
-        flexShrink: 0
-      }
+      style extends qfRowRight {}
       span subText {
-        style {
-          font: { family: theme.fontMono, size: theme.text2xs }
-          color: theme.inkFaint
-          maxWidth: 120px
-          overflow: hidden
-          textOverflow: ellipsis
-          whiteSpace: nowrap
-        }
+        style extends qfRowSub {}
         text subtitle
       }
       button useBtn(type: "button", title: "Insert instance (⌘↵)", aria-label: "Insert instance") {
         on press -> used
-        style {
-          display: none
-          alignItems: center
-          justifyContent: center
-          width: 22px
-          height: 22px
-          radius: theme.radiusRow
-          border: { width: 1px, style: solid, color: theme.border }
-          background: theme.bgWell
-          color: theme.inkSecondary
-          cursor: pointer
-          flexShrink: 0
-        }
-        style variant canUse {
-          display: inline-flex
-        }
+        style extends qfUseBtn {}
+        style variant canUse { display: inline-flex }
         icons.IconPlus(size: "xs")
       }
     }
@@ -146,69 +301,24 @@ public component QfFileRow {
   render div root(role: "option", aria-selected: activeAttr) {
     on press -> selected
     on hover -> hovered
-    style {
-      display: flex
-      alignItems: center
-      justifyContent: space-between
-      gap: theme.space03
-      width: 100%
-      height: 36px
-      minHeight: 36px
-      padding: { x: 10px, y: 0 }
-      radius: 8px
-      background: transparent
-      color: theme.inkSecondary
-      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
-      cursor: pointer
-      userSelect: none
-      flexShrink: 0
-    }
-    style variant hovered {
-      background: theme.tintSubtle
-    }
-    style variant active {
-      background: theme.accentSoft
-      color: theme.inkPrimary
-      font: { weight: 500 }
-    }
+    style extends qfRowBase {}
+    style variant hovered extends qfRowHover {}
+    style variant active extends qfRowActive {}
 
     div left {
-      style {
-        display: flex
-        alignItems: center
-        gap: theme.space03
-        flex: 1
-        minWidth: 0
-      }
+      style extends qfRowLeft {}
       span iconWrap {
-        style {
-          display: inline-flex
-          alignItems: center
-          color: theme.inkMuted
-          flexShrink: 0
-        }
+        style extends qfRowIcon { color: theme.inkMuted }
         icons.IconFile(size: "xs")
       }
       span nameText {
-        style {
-          overflow: hidden
-          textOverflow: ellipsis
-          whiteSpace: nowrap
-        }
+        style extends qfRowName {}
         text name
       }
     }
 
     span subText {
-      style {
-        font: { family: theme.fontMono, size: theme.text2xs }
-        color: theme.inkFaint
-        maxWidth: 140px
-        overflow: hidden
-        textOverflow: ellipsis
-        whiteSpace: nowrap
-        flexShrink: 0
-      }
+      style extends qfRowSub { maxWidth: 140px }
       text subtitle
     }
   }
@@ -226,65 +336,24 @@ public component QfFolderRow {
   render div root(role: "option", aria-selected: activeAttr) {
     on press -> selected
     on hover -> hovered
-    style {
-      display: flex
-      alignItems: center
-      justifyContent: space-between
-      gap: theme.space03
-      width: 100%
-      height: 36px
-      minHeight: 36px
-      padding: { x: 10px, y: 0 }
-      radius: 8px
-      background: transparent
-      color: theme.inkSecondary
-      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
-      cursor: pointer
-      userSelect: none
-      flexShrink: 0
-    }
-    style variant hovered {
-      background: theme.tintSubtle
-    }
-    style variant active {
-      background: theme.accentSoft
-      color: theme.inkPrimary
-      font: { weight: 500 }
-    }
+    style extends qfRowBase {}
+    style variant hovered extends qfRowHover {}
+    style variant active extends qfRowActive {}
 
     div left {
-      style {
-        display: flex
-        alignItems: center
-        gap: theme.space03
-        flex: 1
-        minWidth: 0
-      }
+      style extends qfRowLeft {}
       span iconWrap {
-        style {
-          display: inline-flex
-          alignItems: center
-          color: theme.inkMuted
-          flexShrink: 0
-        }
+        style extends qfRowIcon { color: theme.inkMuted }
         icons.IconFolder(size: "xs")
       }
       span nameText {
-        style {
-          overflow: hidden
-          textOverflow: ellipsis
-          whiteSpace: nowrap
-        }
+        style extends qfRowName {}
         text name
       }
     }
 
     span subText {
-      style {
-        font: { family: theme.fontMono, size: theme.text2xs }
-        color: theme.inkFaint
-        flexShrink: 0
-      }
+      style extends qfRowSub {}
       text subtitle
     }
   }
@@ -306,40 +375,12 @@ public component QfTokenRow {
   render div root(role: "option", aria-selected: activeAttr) {
     on press -> selected
     on hover -> hovered
-    style {
-      display: flex
-      alignItems: center
-      justifyContent: space-between
-      gap: theme.space03
-      width: 100%
-      height: 36px
-      minHeight: 36px
-      padding: { x: 10px, y: 0 }
-      radius: 8px
-      background: transparent
-      color: theme.inkSecondary
-      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
-      cursor: pointer
-      userSelect: none
-      flexShrink: 0
-    }
-    style variant hovered {
-      background: theme.tintSubtle
-    }
-    style variant active {
-      background: theme.accentSoft
-      color: theme.inkPrimary
-      font: { weight: 500 }
-    }
+    style extends qfRowBase {}
+    style variant hovered extends qfRowHover {}
+    style variant active extends qfRowActive {}
 
     div left {
-      style {
-        display: flex
-        alignItems: center
-        gap: theme.space03
-        flex: 1
-        minWidth: 0
-      }
+      style extends qfRowLeft {}
       span swatch {
         style {
           display: none
@@ -350,68 +391,29 @@ public component QfTokenRow {
           background: swatchBg
           flexShrink: 0
         }
-        style variant hasColor {
-          display: inline-block
-        }
+        style variant hasColor { display: inline-block }
       }
       span iconWrap {
-        style {
-          display: inline-flex
-          alignItems: center
-          color: theme.accent
-          flexShrink: 0
-        }
-        style variant hasColor {
-          display: none
-        }
+        style extends qfRowIcon { color: theme.accent }
+        style variant hasColor { display: none }
         icons.IconToken(size: "xs")
       }
       span nameText {
-        style {
-          overflow: hidden
-          textOverflow: ellipsis
-          whiteSpace: nowrap
-        }
+        style extends qfRowName {}
         text name
       }
     }
 
     div right {
-      style {
-        display: flex
-        alignItems: center
-        gap: theme.space3
-        flexShrink: 0
-      }
+      style extends qfRowRight {}
       span valText {
-        style {
-          font: { family: theme.fontMono, size: theme.text2xs }
-          color: theme.inkFaint
-          maxWidth: 110px
-          overflow: hidden
-          textOverflow: ellipsis
-          whiteSpace: nowrap
-        }
+        style extends qfRowSub { maxWidth: 110px }
         text valueLabel
       }
       button useBtn(type: "button", title: "Apply token (⌘↵)", aria-label: "Apply token") {
         on press -> used
-        style {
-          display: none
-          alignItems: center
-          justifyContent: center
-          width: 22px
-          height: 22px
-          radius: theme.radiusRow
-          border: { width: 1px, style: solid, color: theme.border }
-          background: theme.bgWell
-          color: theme.inkSecondary
-          cursor: pointer
-          flexShrink: 0
-        }
-        style variant canUse {
-          display: inline-flex
-        }
+        style extends qfUseBtn {}
+        style variant canUse { display: inline-flex }
         icons.IconPlus(size: "xs")
       }
     }
@@ -432,84 +434,32 @@ public component QfCommandRow {
   render div root(role: "option", aria-selected: activeAttr) {
     on press -> selected
     on hover -> hovered
-    style {
-      display: flex
-      alignItems: center
-      justifyContent: space-between
-      gap: theme.space03
-      width: 100%
-      height: 36px
-      minHeight: 36px
-      padding: { x: 10px, y: 0 }
-      radius: 8px
-      background: transparent
-      color: theme.inkSecondary
-      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
-      cursor: pointer
-      userSelect: none
-      flexShrink: 0
-    }
-    style variant hovered {
-      background: theme.tintSubtle
-    }
-    style variant active {
-      background: theme.accentSoft
-      color: theme.inkPrimary
-      font: { weight: 500 }
-    }
+    style extends qfRowBase {}
+    style variant hovered extends qfRowHover {}
+    style variant active extends qfRowActive {}
 
     div left {
-      style {
-        display: flex
-        alignItems: center
-        gap: theme.space03
-        flex: 1
-        minWidth: 0
-      }
+      style extends qfRowLeft {}
       span iconWrap {
-        style {
-          display: inline-flex
-          alignItems: center
-          color: theme.live
-          flexShrink: 0
-        }
+        style extends qfRowIcon { color: theme.live }
         icons.IconSliders(size: "xs")
       }
       span nameText {
-        style {
-          overflow: hidden
-          textOverflow: ellipsis
-          whiteSpace: nowrap
-        }
+        style extends qfRowName {}
         text name
       }
     }
 
     span badge {
-      style {
-        display: none
-        padding: { x: theme.space3, y: theme.space01 }
-        radius: theme.radiusPill
-        font: { family: theme.fontMono, size: 10px, weight: 600 }
-        background: theme.bgWell
-        color: theme.inkMuted
-        flexShrink: 0
-      }
-      style variant hasBadge {
-        display: inline-flex
-      }
-      style variant statusActive {
-        background: theme.liveSoft
-        color: theme.live
-      }
+      style extends qfPillBadge { display: none }
+      style variant hasBadge { display: inline-flex }
+      style variant statusActive { background: theme.liveSoft; color: theme.live }
       text statusBadge
     }
   }
 }
 
-// ============================================================================
-// PREVIEW DETAIL PANES (Matched via `match preview.kind at preview`)
-// ============================================================================
+// ── Preview Detail Panes (Matched via `match preview.kind at preview`) ──────
 
 public component QfPreviewEmpty {
   render div root {
@@ -540,32 +490,15 @@ public component QfPreviewAi {
   signal sendPrompt
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      justifyContent: space-between
-      gap: theme.inset
-      height: 100%
-    }
+    style extends qfPreviewCol {}
 
     div card {
-      style {
-        display: flex
-        flexDirection: column
-        gap: 10px
+      style extends qfPreviewCard {
         padding: theme.space05
-        radius: 10px
-        background: theme.bgPanel
         border: { width: 1px, style: solid, color: theme.propBorder }
       }
       div head {
-        style {
-          display: flex
-          alignItems: center
-          gap: theme.space03
-          color: theme.prop
-          font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
-        }
+        style extends qfPreviewTitle { color: theme.prop }
         icons.IconSparkles(size: "sm")
         span heading { text "Ask AI Designer" }
       }
@@ -604,32 +537,27 @@ public component QfPreviewComponent {
   prop name: string = "Component"
   prop path: string = ""
   prop usageLabel: string = ""
+  prop previewImageUrl: string = ""
   variant canUse
+  variant hasPreviewImage
   signal goToSource
   signal insertInstance
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      justifyContent: space-between
-      gap: theme.inset
-      height: 100%
-    }
+    style extends qfPreviewCol {}
 
     div stage {
-      style {
-        display: flex
-        flexDirection: column
-        alignItems: center
-        justifyContent: center
-        gap: 10px
-        width: 100%
-        height: 196px
-        padding: theme.space05
-        radius: 10px
-        background: theme.bgCanvas
-        border: { width: 1px, style: solid, color: theme.border }
+      style extends qfPreviewStage { padding: theme.space04 }
+      img liveImg(src: previewImageUrl, alt: name, draggable: "false", data-testid: "quick-find-component-preview-img") {
+        style {
+          display: none
+          width: 100%
+          height: 100%
+          objectFit: contain
+          radius: theme.radiusRow
+          pointerEvents: none
+        }
+        style variant hasPreviewImage { display: block }
       }
       span badge {
         style {
@@ -642,72 +570,40 @@ public component QfPreviewComponent {
           color: theme.prop
           font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
         }
+        style variant hasPreviewImage { display: none }
         icons.IconComponent(size: "xs")
         span title { text name }
       }
       span usage {
-        style {
-          font: { family: theme.fontSans, size: theme.textSmall }
-          color: theme.inkMuted
-        }
+        style extends qfMetaKey {}
+        style variant hasPreviewImage { display: none }
         text usageLabel
       }
     }
 
     div meta {
-      style {
-        display: flex
-        flexDirection: column
-        gap: 10px
-      }
+      style { display: flex; flexDirection: column; gap: 10px }
       div pathRow {
-        style {
-          display: flex
-          alignItems: center
-          justifyContent: space-between
-          gap: theme.space03
-        }
+        style extends qfSpreadRow {}
         span k {
-          style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+          style extends qfMetaKey {}
           text "Source"
         }
         span v {
-          style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+          style extends qfMetaVal {}
           text path
         }
       }
       div actions {
-        style {
-          display: flex
-          gap: theme.space03
-        }
+        style { display: flex; gap: theme.space03 }
         button openBtn(type: "button") {
           on press -> goToSource
-          style {
-            flex: 1
-            height: 30px
-            radius: theme.radiusInput
-            border: { width: 1px, style: solid, color: theme.border }
-            background: theme.bgWell
-            color: theme.inkPrimary
-            font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
-            cursor: pointer
-          }
+          style extends qfActionBtn {}
           text "Go to definition"
         }
         button insertBtn(type: "button") {
           on press -> insertInstance
-          style {
-            display: none
-            flex: 1
-            height: 30px
-            radius: theme.radiusInput
-            border: { width: 1px, style: solid, color: theme.accentBorder }
-            background: theme.accentSoft
-            color: theme.accent
-            font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
-            cursor: pointer
-          }
+          style extends qfActionBtnAccent {}
           style variant canUse {
             display: inline-flex
             alignItems: center
@@ -726,25 +622,19 @@ public component QfExportRow {
   variant isComponent
 
   render div root {
-    style {
-      display: flex
-      alignItems: center
-      justifyContent: space-between
-      gap: theme.space03
+    style extends qfSpreadRow {
       padding: { x: theme.space3, y: theme.space02 }
       radius: theme.radiusRow
       font: { family: theme.fontSans, size: theme.textSmall }
       color: theme.accent
     }
-    style variant isComponent {
-      color: theme.prop
-    }
+    style variant isComponent { color: theme.prop }
     span left {
       style { display: inline-flex; alignItems: center; gap: theme.space3 }
       text name
     }
     span right {
-      style { font: { family: theme.fontMono, size: theme.text2xs }; color: theme.inkFaint }
+      style extends qfRowSub {}
       text detail
     }
   }
@@ -759,45 +649,22 @@ public component QfPreviewFile {
   signal goToSource
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      justifyContent: space-between
-      gap: theme.inset
-      height: 100%
-    }
+    style extends qfPreviewCol {}
 
     div card {
-      style {
-        display: flex
-        flexDirection: column
-        gap: 10px
-        padding: theme.inset
-        radius: 10px
-        background: theme.bgPanel
-        border: { width: 1px, style: solid, color: theme.border }
-      }
+      style extends qfPreviewCard {}
       div head {
-        style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+        style extends qfSpreadRow {}
         span left {
-          style {
-            display: inline-flex
-            alignItems: center
-            gap: theme.space03
-            color: theme.inkPrimary
-            font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
-          }
+          style extends qfPreviewTitle {}
           icons.IconFile(size: "sm")
           span fname { text name }
         }
         span badge {
-          style {
+          style extends qfPillBadge {
             display: none
-            padding: { x: 7px, y: theme.space01 }
-            radius: theme.radiusPill
             background: theme.accentSoft
             color: theme.accent
-            font: { family: theme.fontMono, size: 10px, weight: 600 }
           }
           style variant hasTarget { display: inline-flex }
           text targetBadge
@@ -815,7 +682,7 @@ public component QfPreviewFile {
         style { display: flex; flexDirection: column; gap: theme.space01 }
         slot exports {
           span fallback {
-            style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+            style extends qfMetaKey {}
             text "Paperclip document"
           }
         }
@@ -823,23 +690,14 @@ public component QfPreviewFile {
     }
 
     div footer {
-      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      style extends qfSpreadRow {}
       span p {
-        style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+        style extends qfMetaVal {}
         text path
       }
       button openBtn(type: "button") {
         on press -> goToSource
-        style {
-          height: 28px
-          padding: { x: 10px, y: 0 }
-          radius: theme.radiusInput
-          border: { width: 1px, style: solid, color: theme.border }
-          background: theme.bgWell
-          color: theme.inkPrimary
-          font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
-          cursor: pointer
-        }
+        style extends qfSmallBtn {}
         text "Open file"
       }
     }
@@ -851,11 +709,7 @@ public component QfChildFileRow {
   prop countLabel: string = ""
 
   render div root {
-    style {
-      display: flex
-      alignItems: center
-      justifyContent: space-between
-      gap: theme.space03
+    style extends qfSpreadRow {
       padding: { x: theme.space3, y: theme.space02 }
       radius: theme.radiusRow
       font: { family: theme.fontSans, size: theme.textSmall }
@@ -867,7 +721,7 @@ public component QfChildFileRow {
       span lbl { text name }
     }
     span right {
-      style { font: { family: theme.fontMono, size: theme.text2xs }; color: theme.inkFaint }
+      style extends qfRowSub {}
       text countLabel
     }
   }
@@ -880,45 +734,19 @@ public component QfPreviewFolder {
   signal goToSource
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      justifyContent: space-between
-      gap: theme.inset
-      height: 100%
-    }
+    style extends qfPreviewCol {}
 
     div card {
-      style {
-        display: flex
-        flexDirection: column
-        gap: 10px
-        padding: theme.inset
-        radius: 10px
-        background: theme.bgPanel
-        border: { width: 1px, style: solid, color: theme.border }
-      }
+      style extends qfPreviewCard {}
       div head {
-        style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+        style extends qfSpreadRow {}
         span left {
-          style {
-            display: inline-flex
-            alignItems: center
-            gap: theme.space03
-            color: theme.inkPrimary
-            font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
-          }
+          style extends qfPreviewTitle {}
           icons.IconFolderOpen(size: "sm")
           span fname { text name }
         }
         span badge {
-          style {
-            padding: { x: 7px, y: theme.space01 }
-            radius: theme.radiusPill
-            background: theme.bgWell
-            color: theme.inkMuted
-            font: { family: theme.fontMono, size: 10px, weight: 600 }
-          }
+          style extends qfPillBadge {}
           text countBadge
         }
       }
@@ -929,23 +757,14 @@ public component QfPreviewFolder {
     }
 
     div footer {
-      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      style extends qfSpreadRow {}
       span p {
-        style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+        style extends qfMetaVal {}
         text path
       }
       button openBtn(type: "button") {
         on press -> goToSource
-        style {
-          height: 28px
-          padding: { x: 10px, y: 0 }
-          radius: theme.radiusInput
-          border: { width: 1px, style: solid, color: theme.border }
-          background: theme.bgWell
-          color: theme.inkPrimary
-          font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
-          cursor: pointer
-        }
+        style extends qfSmallBtn {}
         text "Reveal folder"
       }
     }
@@ -966,13 +785,7 @@ public component QfPreviewColorToken {
   signal applyToken
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      justifyContent: space-between
-      gap: theme.inset
-      height: 100%
-    }
+    style extends qfPreviewCol {}
 
     div swatchCard(data-testid: "quick-find-color-swatch") {
       style {
@@ -988,7 +801,7 @@ public component QfPreviewColorToken {
         color: swatchFg
       }
       div top {
-        style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+        style extends qfSpreadRow {}
         span tag {
           style {
             font: { family: theme.fontSans, size: theme.text2xs, weight: 600 }
@@ -999,9 +812,7 @@ public component QfPreviewColorToken {
           text "COLOR TOKEN"
         }
         span badge {
-          style {
-            padding: { x: 7px, y: theme.space01 }
-            radius: theme.radiusPill
+          style extends qfPillBadge {
             background: swatchBadgeBg
             color: swatchFg
             font: { family: theme.fontMono, size: theme.text2xs, weight: 600 }
@@ -1025,13 +836,13 @@ public component QfPreviewColorToken {
     div meta {
       style { display: flex; flexDirection: column; gap: 10px }
       div row {
-        style { display: flex; alignItems: center; justifyContent: space-between }
+        style extends qfSpreadRow {}
         span k {
-          style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+          style extends qfMetaKey {}
           text "Source"
         }
         span v {
-          style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+          style extends qfMetaVal {}
           text path
         }
       }
@@ -1039,31 +850,12 @@ public component QfPreviewColorToken {
         style { display: flex; gap: theme.space03 }
         button openBtn(type: "button") {
           on press -> goToSource
-          style {
-            flex: 1
-            height: 30px
-            radius: theme.radiusInput
-            border: { width: 1px, style: solid, color: theme.border }
-            background: theme.bgWell
-            color: theme.inkPrimary
-            font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
-            cursor: pointer
-          }
+          style extends qfActionBtn {}
           text "Go to token"
         }
         button applyBtn(type: "button") {
           on press -> applyToken
-          style {
-            display: none
-            flex: 1
-            height: 30px
-            radius: theme.radiusInput
-            border: { width: 1px, style: solid, color: theme.accentBorder }
-            background: theme.accentSoft
-            color: theme.accent
-            font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
-            cursor: pointer
-          }
+          style extends qfActionBtnAccent {}
           style variant canUse {
             display: inline-flex
             alignItems: center
@@ -1085,32 +877,13 @@ public component QfPreviewValueToken {
   signal applyToken
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      justifyContent: space-between
-      gap: theme.inset
-      height: 100%
-    }
+    style extends qfPreviewCol {}
 
     div stage {
-      style {
-        display: flex
-        flexDirection: column
-        alignItems: center
-        justifyContent: center
-        gap: 10px
-        width: 100%
-        height: 184px
-        padding: theme.space05
-        radius: 10px
-        background: theme.bgCanvas
-        border: { width: 1px, style: solid, color: theme.border }
-      }
+      style extends qfPreviewStage {}
       span badge {
-        style {
+        style extends qfPillBadge {
           padding: { x: theme.space03, y: 3px }
-          radius: theme.radiusPill
           background: theme.accentSoft
           color: theme.accent
           font: { family: theme.fontMono, size: theme.text2xs, weight: 600 }
@@ -1129,13 +902,13 @@ public component QfPreviewValueToken {
     div meta {
       style { display: flex; flexDirection: column; gap: 10px }
       div row {
-        style { display: flex; alignItems: center; justifyContent: space-between }
+        style extends qfSpreadRow {}
         span k {
-          style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+          style extends qfMetaKey {}
           text "Source"
         }
         span v {
-          style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+          style extends qfMetaVal {}
           text path
         }
       }
@@ -1143,31 +916,12 @@ public component QfPreviewValueToken {
         style { display: flex; gap: theme.space03 }
         button openBtn(type: "button") {
           on press -> goToSource
-          style {
-            flex: 1
-            height: 30px
-            radius: theme.radiusInput
-            border: { width: 1px, style: solid, color: theme.border }
-            background: theme.bgWell
-            color: theme.inkPrimary
-            font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
-            cursor: pointer
-          }
+          style extends qfActionBtn {}
           text "Go to token"
         }
         button applyBtn(type: "button") {
           on press -> applyToken
-          style {
-            display: none
-            flex: 1
-            height: 30px
-            radius: theme.radiusInput
-            border: { width: 1px, style: solid, color: theme.accentBorder }
-            background: theme.accentSoft
-            color: theme.accent
-            font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
-            cursor: pointer
-          }
+          style extends qfActionBtnAccent {}
           style variant canUse {
             display: inline-flex
             alignItems: center
@@ -1192,46 +946,19 @@ public component QfPreviewCommand {
   signal runCommand
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      justifyContent: space-between
-      gap: theme.inset
-      height: 100%
-    }
+    style extends qfPreviewCol {}
 
     div card {
-      style {
-        display: flex
-        flexDirection: column
-        gap: theme.space04
-        padding: theme.space05
-        radius: 10px
-        background: theme.bgPanel
-        border: { width: 1px, style: solid, color: theme.border }
-      }
+      style extends qfPreviewCard { gap: theme.space04; padding: theme.space05 }
       div head {
-        style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+        style extends qfSpreadRow {}
         span left {
-          style {
-            display: inline-flex
-            alignItems: center
-            gap: theme.space03
-            color: theme.inkPrimary
-            font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
-          }
+          style extends qfPreviewTitle {}
           icons.IconSliders(size: "sm")
           span n { text name }
         }
         span badge {
-          style {
-            display: none
-            padding: { x: 7px, y: theme.space01 }
-            radius: theme.radiusPill
-            background: theme.bgWell
-            color: theme.inkMuted
-            font: { family: theme.fontMono, size: 10px, weight: 600 }
-          }
+          style extends qfPillBadge { display: none }
           style variant hasBadge { display: inline-flex }
           style variant statusActive { background: theme.liveSoft; color: theme.live }
           text statusBadge
@@ -1261,23 +988,14 @@ public component QfPreviewCommand {
     }
 
     div footer {
-      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      style extends qfSpreadRow {}
       span hint {
-        style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+        style extends qfMetaKey {}
         text hintText
       }
       button runBtn(type: "button") {
         on press -> runCommand
-        style {
-          height: 28px
-          padding: { x: 10px, y: 0 }
-          radius: theme.radiusInput
-          border: { width: 1px, style: solid, color: theme.border }
-          background: theme.bgWell
-          color: theme.inkPrimary
-          font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
-          cursor: pointer
-        }
+        style extends qfSmallBtn {}
         text "Run"
       }
     }
@@ -1292,10 +1010,7 @@ public component QfStandardSwitchRow {
 
   render button root(type: "button") {
     on press -> toggled
-    style {
-      display: flex
-      alignItems: center
-      justifyContent: space-between
+    style extends qfSpreadRow {
       gap: 10px
       width: 100%
       padding: { x: theme.space03, y: theme.space3 }
@@ -1329,9 +1044,7 @@ public component QfStandardSwitchRow {
         flexShrink: 0
         transition: background 120ms ease
       }
-      style variant enabled {
-        background: theme.live
-      }
+      style variant enabled { background: theme.live }
       span knob {
         style {
           width: 13px
@@ -1341,9 +1054,7 @@ public component QfStandardSwitchRow {
           transform: translateX(0px)
           transition: transform 120ms ease
         }
-        style variant enabled {
-          transform: translateX(13px)
-        }
+        style variant enabled { transform: translateX(13px) }
       }
     }
   }
@@ -1382,15 +1093,9 @@ public component QfPreviewStandards {
     }
 
     div head {
-      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      style extends qfSpreadRow {}
       span left {
-        style {
-          display: inline-flex
-          alignItems: center
-          gap: theme.space3
-          color: theme.inkPrimary
-          font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
-        }
+        style extends qfPreviewTitle { gap: theme.space3 }
         icons.IconSliders(size: "sm")
         span t { text title }
       }
@@ -1401,135 +1106,65 @@ public component QfPreviewStandards {
     }
 
     div postureRow {
-      style { display: none; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      style extends qfSpreadRow { display: none }
       style variant showPosture { display: flex }
       span lbl {
         style { font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }; color: theme.inkSecondary }
         text "Posture"
       }
       div seg {
-        style {
-          display: inline-flex
-          gap: theme.space01
-          padding: theme.space01
-          radius: 8px
-          background: theme.bgWell
-          border: { width: 1px, style: solid, color: theme.borderHairline }
-        }
+        style extends qfSegBar {}
         button bFree(type: "button", data-testid: "spotlight-posture-freeform") {
           on press -> selectFreeform
-          style {
-            padding: { x: theme.space03, y: 3px }
-            radius: theme.radiusRow
-            border: { width: 0, style: solid, color: transparent }
-            background: transparent
-            color: theme.inkMuted
-            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
-            cursor: pointer
-          }
-          style variant postureFreeform { background: theme.bgSidecar; color: theme.inkPrimary }
+          style extends qfSegBtn { padding: { x: theme.space03, y: 3px } }
+          style variant postureFreeform extends qfSegBtnActive {}
           text "Freeform"
         }
         button bCraft(type: "button", data-testid: "spotlight-posture-crafted") {
           on press -> selectCrafted
-          style {
-            padding: { x: theme.space03, y: 3px }
-            radius: theme.radiusRow
-            border: { width: 0, style: solid, color: transparent }
-            background: transparent
-            color: theme.inkMuted
-            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
-            cursor: pointer
-          }
-          style variant postureCrafted { background: theme.bgSidecar; color: theme.inkPrimary }
+          style extends qfSegBtn { padding: { x: theme.space03, y: 3px } }
+          style variant postureCrafted extends qfSegBtnActive {}
           text "Crafted"
         }
         button bStrict(type: "button", data-testid: "spotlight-posture-strict") {
           on press -> selectStrict
-          style {
-            padding: { x: theme.space03, y: 3px }
-            radius: theme.radiusRow
-            border: { width: 0, style: solid, color: transparent }
-            background: transparent
-            color: theme.inkMuted
-            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
-            cursor: pointer
-          }
-          style variant postureStrict { background: theme.bgSidecar; color: theme.inkPrimary }
+          style extends qfSegBtn { padding: { x: theme.space03, y: 3px } }
+          style variant postureStrict extends qfSegBtnActive {}
           text "Strict"
         }
       }
     }
 
     div readRow {
-      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      style extends qfSpreadRow {}
       span lbl {
         style { font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }; color: theme.inkSecondary }
         text "Readability"
       }
       div seg {
-        style {
-          display: inline-flex
-          gap: theme.space01
-          padding: theme.space01
-          radius: 8px
-          background: theme.bgWell
-          border: { width: 1px, style: solid, color: theme.borderHairline }
-        }
+        style extends qfSegBar {}
         button rOff(type: "button") {
           on press -> selectReadOff
-          style {
-            padding: { x: 7px, y: 3px }
-            radius: theme.radiusRow
-            border: { width: 0, style: solid, color: transparent }
-            background: transparent
-            color: theme.inkMuted
-            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
-            cursor: pointer
-          }
-          style variant readOff { background: theme.bgSidecar; color: theme.inkPrimary }
+          style extends qfSegBtn {}
+          style variant readOff extends qfSegBtnActive {}
           text "Off"
         }
         button rAa(type: "button") {
           on press -> selectReadAa
-          style {
-            padding: { x: 7px, y: 3px }
-            radius: theme.radiusRow
-            border: { width: 0, style: solid, color: transparent }
-            background: transparent
-            color: theme.inkMuted
-            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
-            cursor: pointer
-          }
-          style variant readAa { background: theme.bgSidecar; color: theme.inkPrimary }
+          style extends qfSegBtn {}
+          style variant readAa extends qfSegBtnActive {}
           text "AA"
         }
         button rAap(type: "button") {
           on press -> selectReadAaPlus
-          style {
-            padding: { x: 7px, y: 3px }
-            radius: theme.radiusRow
-            border: { width: 0, style: solid, color: transparent }
-            background: transparent
-            color: theme.inkMuted
-            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
-            cursor: pointer
-          }
-          style variant readAaPlus { background: theme.bgSidecar; color: theme.inkPrimary }
+          style extends qfSegBtn {}
+          style variant readAaPlus extends qfSegBtnActive {}
           text "AA+"
         }
         button rAaa(type: "button") {
           on press -> selectReadAaa
-          style {
-            padding: { x: 7px, y: 3px }
-            radius: theme.radiusRow
-            border: { width: 0, style: solid, color: transparent }
-            background: transparent
-            color: theme.inkMuted
-            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
-            cursor: pointer
-          }
-          style variant readAaa { background: theme.bgSidecar; color: theme.inkPrimary }
+          style extends qfSegBtn {}
+          style variant readAaa extends qfSegBtnActive {}
           text "AAA"
         }
       }
@@ -1544,15 +1179,12 @@ public component QfPreviewStandards {
       style { display: flex; flexDirection: column; gap: theme.space3; marginTop: theme.space02 }
       button tomlBtn(type: "button") {
         on press -> toggleToml
-        style {
+        style extends qfSmallBtn {
           alignSelf: flex-start
+          height: auto
           padding: { x: theme.space03, y: theme.space02 }
-          radius: theme.radiusRow
-          border: { width: 1px, style: solid, color: theme.border }
-          background: theme.bgWell
           color: theme.inkSecondary
           font: { family: theme.fontMono, size: theme.text2xs }
-          cursor: pointer
         }
         text tomlBtnLabel
       }
@@ -1580,15 +1212,7 @@ public component QfPropertyGroupCard {
   prop keywords: string = ""
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      gap: theme.space02
-      padding: 10px
-      radius: 8px
-      background: theme.bgPanel
-      border: { width: 1px, style: solid, color: theme.borderHairline }
-    }
+    style extends qfPreviewCard { gap: theme.space02; padding: 10px; radius: 8px; border: { width: 1px, style: solid, color: theme.borderHairline } }
     span heading {
       style { font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }; color: theme.inkPrimary }
       text title
@@ -1604,13 +1228,7 @@ public component QfPreviewProperties {
   prop heading: string = "Paperclip & CSS Properties"
 
   render div root {
-    style {
-      display: flex
-      flexDirection: column
-      gap: theme.space03
-      height: 100%
-      overflowY: auto
-    }
+    style { display: flex; flexDirection: column; gap: theme.space03; height: 100%; overflowY: auto }
     span title {
       style { font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }; color: theme.inkPrimary }
       text heading
@@ -1622,9 +1240,7 @@ public component QfPreviewProperties {
   }
 }
 
-// ============================================================================
-// ROOT SPOTLIGHT MODAL (`QuickFindModalView`)
-// ============================================================================
+// ── Root Spotlight Modal (`QuickFindModalView`) ─────────────────────────────
 
 public component QuickFindModalView {
   prop query: string = ""
@@ -1668,15 +1284,10 @@ public component QuickFindModalView {
         color: theme.inkPrimary
         overflow: hidden
       }
-      style variant aiMode {
-        border: { width: 1px, style: solid, color: theme.propBorder }
-      }
+      style variant aiMode { border: { width: 1px, style: solid, color: theme.propBorder } }
 
       div header {
-        style {
-          display: flex
-          alignItems: center
-          justifyContent: space-between
+        style extends qfSpreadRow {
           gap: 10px
           height: 58px
           padding: { x: theme.space05, y: 0 }
@@ -1685,15 +1296,9 @@ public component QuickFindModalView {
         }
 
         div searchWrap {
-          style {
-            display: flex
-            alignItems: center
-            gap: 10px
-            flex: 1
-            minWidth: 0
-          }
+          style extends qfRowLeft { gap: 10px }
           span searchIcon {
-            style { display: inline-flex; color: theme.inkMuted; flexShrink: 0 }
+            style extends qfRowIcon { color: theme.inkMuted }
             icons.IconSearch(size: "sm")
           }
           input searchInput(
@@ -1784,10 +1389,7 @@ public component QuickFindModalView {
         }
 
         div previewPane(data-testid: "quick-find-preview") {
-          style {
-            display: flex
-            flexDirection: column
-            justifyContent: space-between
+          style extends qfPreviewCol {
             gap: theme.space04
             padding: theme.inset
             background: theme.bgPanelSubtle
@@ -1799,10 +1401,7 @@ public component QuickFindModalView {
       }
 
       div footer {
-        style {
-          display: flex
-          alignItems: center
-          justifyContent: space-between
+        style extends qfSpreadRow {
           gap: theme.space04
           height: 40px
           padding: { x: theme.inset, y: 0 }
@@ -1818,14 +1417,7 @@ public component QuickFindModalView {
           span primaryHint {
             style { display: inline-flex; alignItems: center; gap: 5px }
             kbd kEnter {
-              style {
-                padding: { x: 5px, y: 1px }
-                radius: theme.radiusXs
-                border: { width: 1px, style: solid, color: theme.borderStrong }
-                background: theme.tintSubtle
-                color: theme.inkPrimary
-                font: { family: theme.fontMono, size: 10px }
-              }
+              style extends qfKbd {}
               text "↵"
             }
             span lEnter { text primaryActionLabel }
@@ -1834,14 +1426,7 @@ public component QuickFindModalView {
             style { display: none; alignItems: center; gap: 5px }
             style variant showSecondary { display: inline-flex }
             kbd kAlt {
-              style {
-                padding: { x: 5px, y: 1px }
-                radius: theme.radiusXs
-                border: { width: 1px, style: solid, color: theme.borderStrong }
-                background: theme.tintSubtle
-                color: theme.inkPrimary
-                font: { family: theme.fontMono, size: 10px }
-              }
+              style extends qfKbd {}
               text secondaryKeyLabel
             }
             span lAlt { text secondaryActionLabel }
@@ -1849,14 +1434,7 @@ public component QuickFindModalView {
           span tabHint {
             style { display: inline-flex; alignItems: center; gap: 5px }
             kbd kTab {
-              style {
-                padding: { x: 5px, y: 1px }
-                radius: theme.radiusXs
-                border: { width: 1px, style: solid, color: theme.borderStrong }
-                background: theme.tintSubtle
-                color: theme.inkPrimary
-                font: { family: theme.fontMono, size: 10px }
-              }
+              style extends qfKbd {}
               text "Tab"
             }
             span lTab { text "Ask AI" }
@@ -1864,14 +1442,7 @@ public component QuickFindModalView {
         }
 
         kbd shortcutHint {
-          style {
-            padding: { x: 5px, y: 1px }
-            radius: theme.radiusXs
-            border: { width: 1px, style: solid, color: theme.borderStrong }
-            background: theme.tintSubtle
-            color: theme.inkPrimary
-            font: { family: theme.fontMono, size: 10px }
-          }
+          style extends qfKbd {}
           text "⌘/"
         }
       }

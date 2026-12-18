@@ -1,18 +1,20 @@
 #!/usr/bin/env node
-// Compiles Studio `.pc` + `.machine` + `.rail` Metal panels end-to-end:
+// Compiles (or drift-checks) Studio `.pc` + `.machine` + `.rail` Metal panels end-to-end:
 //   dotwork ui-manifest -> machine inspect --json -> rail build -> dotwork rail-mounts --target dom
 //
 // Usage:
-//   node scripts/rail-build.mjs
+//   node scripts/rail-build.mjs           # compile and write generated mounts into libs/ui/src/mounts/*
+//   node scripts/rail-build.mjs --check   # verify committed mounts match freshly compiled output
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { resolveMachineBinary } from './machine-build.mjs';
 import { resolvePrebuiltBin } from './pc-bin.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
+const CHECK_MODE = process.argv.includes('--check');
 
 const PANELS = [
   {
@@ -34,12 +36,14 @@ const PANELS = [
 ];
 
 function findRailBin() {
-  if (process.env.RAIL_BIN) return process.env.RAIL_BIN;
+  if (process.env.RAIL_BIN && existsSync(process.env.RAIL_BIN)) return process.env.RAIL_BIN;
   for (const rel of ['../airail/target/release/rail', '../airail/target/debug/rail']) {
     const p = resolve(ROOT, rel);
     if (existsSync(p)) return p;
   }
-  return 'rail';
+  const which = spawnSync('which', ['rail'], { encoding: 'utf8' });
+  if (which.status === 0 && which.stdout?.trim()) return which.stdout.trim();
+  return null;
 }
 
 function run(cmd, args, opts = {}) {
@@ -60,15 +64,34 @@ function run(cmd, args, opts = {}) {
 }
 
 const dotworkBin = resolvePrebuiltBin(ROOT, 'dotwork');
-if (!dotworkBin) {
-  console.error('[rail-build] prebuilt `dotwork` binary not found in libs/rust/target/{release,debug}. Run cargo build --bin dotwork first.');
+const railBin = findRailBin();
+
+if (!dotworkBin || !railBin) {
+  if (CHECK_MODE) {
+    // Verify committed mount artifacts exist even on hosts without sibling `../airail` or prebuilt `dotwork`.
+    for (const panel of PANELS) {
+      const outAbs = join(ROOT, panel.outDir);
+      if (!existsSync(outAbs) || readdirSync(outAbs).length === 0) {
+        console.error(`[rail-check] missing generated mounts in ${panel.outDir}`);
+        process.exit(1);
+      }
+    }
+    console.warn(
+      `[rail-check] skipping recompilation check (${!dotworkBin ? 'prebuilt dotwork' : 'rail'} binary not found); verified committed mount files exist.`,
+    );
+    process.exit(0);
+  }
+  console.error(
+    `[rail-build] missing required binary: ${!dotworkBin ? 'dotwork (run cargo build --bin dotwork)' : 'rail (build ../airail or set RAIL_BIN)'}`,
+  );
   process.exit(1);
 }
+
 const { bin: machineBin } = resolveMachineBinary(ROOT);
-const railBin = findRailBin();
 
 const tmp = mkdtempSync(join(tmpdir(), 'dotwork-rail-build-'));
 try {
+  let drifted = 0;
   for (const panel of PANELS) {
     const work = join(tmp, panel.name);
     mkdirSync(work, { recursive: true });
@@ -93,8 +116,10 @@ try {
       railOutDir,
     ]);
 
-    const outAbs = join(ROOT, panel.outDir);
-    mkdirSync(outAbs, { recursive: true });
+    const committedDir = join(ROOT, panel.outDir);
+    const targetDir = CHECK_MODE ? join(work, 'mount-out') : committedDir;
+    mkdirSync(targetDir, { recursive: true });
+
     const mountArgs = [
       'rail-mounts',
       join(railOutDir, 'topology.v1.json'),
@@ -103,7 +128,7 @@ try {
       '--runtime',
       '@dotwork/pc-dom',
       '--out',
-      outAbs,
+      targetDir,
       '--target',
       'dom',
     ];
@@ -111,7 +136,35 @@ try {
       mountArgs.push('--token-prefix', panel.tokenPrefix);
     }
     run(dotworkBin, mountArgs);
-    console.log(`[rail-build] OK ${panel.name} -> ${panel.outDir}`);
+
+    if (CHECK_MODE) {
+      const freshFiles = readdirSync(targetDir).sort();
+      const committedFiles = existsSync(committedDir) ? readdirSync(committedDir).sort() : [];
+      if (JSON.stringify(freshFiles) !== JSON.stringify(committedFiles)) {
+        console.error(
+          `[rail-check] DRIFT ${panel.name}: file set mismatch in ${panel.outDir}\n  expected: ${freshFiles.join(', ')}\n  actual:   ${committedFiles.join(', ')}`,
+        );
+        drifted += 1;
+        continue;
+      }
+      for (const fname of freshFiles) {
+        const expected = readFileSync(join(targetDir, fname), 'utf8');
+        const actual = readFileSync(join(committedDir, fname), 'utf8');
+        if (expected !== actual) {
+          console.error(`[rail-check] DRIFT ${panel.name}: ${panel.outDir}/${fname} is out of date`);
+          drifted += 1;
+        }
+      }
+      if (drifted === 0) {
+        console.log(`[rail-check] OK ${panel.name} (${freshFiles.length} files up to date)`);
+      }
+    } else {
+      console.log(`[rail-build] OK ${panel.name} -> ${panel.outDir}`);
+    }
+  }
+  if (CHECK_MODE && drifted > 0) {
+    console.error(`[rail-check] ${drifted} file(s) drifted. Run: pnpm rail:build`);
+    process.exit(1);
   }
 } finally {
   rmSync(tmp, { recursive: true, force: true });

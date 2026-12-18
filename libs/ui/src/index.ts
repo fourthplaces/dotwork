@@ -97,13 +97,11 @@ export {
 } from './views/stage/LayersDrawer.tsx';
 
 export {
-  LeftFilesNavigator,
   type LeftFileDeletePolicy,
   type LeftFileRefactorPreview,
-  type LeftFilesNavigatorProps,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
-} from './views/panels/LeftFilesNavigator.tsx';
+} from './models.ts';
 export {
   InspectorNoticeCard,
   InspectorNoticeActionBtn,
@@ -246,18 +244,9 @@ export {
 export {
   ALL_SPOTLIGHT_PROPERTY_KEYWORDS,
   SPOTLIGHT_PROPERTY_GROUPS,
-  SpotlightStandardsPane,
-  SpotlightPropertiesPane,
-  type SpotlightStandardsPaneProps,
-  type SpotlightPropertiesPaneProps,
-  type StandardsPaneScope,
-} from './views/modals/SpotlightDetailPanes.tsx';
-export {
-  QuickFindModal,
   type QuickFindItem,
   type QuickFindItemKind,
-  type QuickFindModalProps,
-} from './views/modals/QuickFindModal.tsx';
+} from './models.ts';
 export {
   SEARCH_BUCKETS,
   buildQuickFindIndex,

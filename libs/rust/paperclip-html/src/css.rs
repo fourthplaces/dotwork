@@ -9530,6 +9530,7 @@ fn write_jsx_node(
             }
             if let Some(fwds) = meta.signal_forwards.get(source_id) {
                 let mut click_sigs: Vec<String> = Vec::new();
+                let mut dblclick_sigs: Vec<String> = Vec::new();
                 let mut change_sigs: Vec<String> = Vec::new();
                 let mut submit_sigs: Vec<String> = Vec::new();
                 let mut commit_sigs: Vec<String> = Vec::new();
@@ -9547,6 +9548,7 @@ fn write_jsx_node(
                     }
                     match f.event.as_str() {
                         "press" | "click" => click_sigs.push(pascal),
+                        "dblclick" | "doublePress" => dblclick_sigs.push(pascal),
                         "input" | "change" => change_sigs.push(pascal),
                         "submit" => submit_sigs.push(pascal),
                         "commit" => commit_sigs.push(pascal),
@@ -9557,6 +9559,10 @@ fn write_jsx_node(
                 if !click_sigs.is_empty() {
                     let calls: Vec<String> = click_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
                     out.push_str(&format!(" onClick={{() => {{ {}; }}}}", calls.join("; ")));
+                }
+                if !dblclick_sigs.is_empty() {
+                    let calls: Vec<String> = dblclick_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
+                    out.push_str(&format!(" onDoubleClick={{() => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !change_sigs.is_empty() {
                     let calls: Vec<String> = change_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();

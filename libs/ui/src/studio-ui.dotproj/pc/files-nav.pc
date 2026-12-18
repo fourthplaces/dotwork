@@ -86,11 +86,13 @@ public component FnFileRow {
   variant canDelete
   variant hovered trigger { hovered }
   signal selected
+  signal dblClicked
   signal startRename
   signal requestDelete
 
   render div root(role: "treeitem", aria-selected: activeAttr) {
     on press -> selected
+    on dblclick -> dblClicked
     style {
       display: flex
       alignItems: center

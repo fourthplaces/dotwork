@@ -56,6 +56,13 @@ test('quickFind.machine drives polymorphic rows, keyboard nav, contrast swatches
   assert.ok(list0.rows.some((r) => r.kind.kind === 'section'));
   assert.ok(list0.rows.some((r) => r.id === 'comp:Button' && r.active));
   assert.equal(ctx.views.preview().kind.kind, 'component');
+  assert.equal(ctx.views.preview().hasPreviewImage, false);
+
+  // Live component preview lease updates thumbnail image cleanly and scopes to matching component id
+  const dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  ctx.in.previewImageReady({ id: 'comp:Button', dataUrl });
+  assert.equal(ctx.views.preview().hasPreviewImage, true);
+  assert.equal(ctx.views.preview().previewImageUrl, dataUrl);
 
   // ArrowDown moves selection to color token and computes WCAG contrast
   ctx.in.movedNext();

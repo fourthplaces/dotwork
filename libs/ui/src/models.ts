@@ -1,4 +1,6 @@
 // Pure, zero-CSS, zero-React UI domain models (safe for Node.js tests, Tinkertank kernels, and SSR).
+import type { SearchBucketId } from './views/modals/quickFindIndex.ts';
+
 export {
   AI_STANDARD_ROWS,
   DEFAULT_AI_STANDARDS,
@@ -24,13 +26,75 @@ export {
   type SearchableQuickFindItem,
 } from './views/modals/quickFindIndex.ts';
 
+export type QuickFindItemKind = 'component' | 'file' | 'folder' | 'token' | 'command';
+
+export interface QuickFindItem {
+  id: string;
+  kind: QuickFindItemKind;
+  name: string;
+  /** Primary file or folder path relative to project root. */
+  path: string;
+  /** Short secondary label shown on the trailing edge of the row. */
+  subtitle?: string;
+  /** Target engine/platform (`html`, `swiftui`, `any`, etc.). */
+  target?: string;
+  /** For tokens: resolved value (e.g. `#85aed1`, `14px`). For commands: TOML snippet / action key. */
+  tokenValue?: string;
+  /** For commands / AI Standards: human-readable description shown in the Spotlight preview pane. */
+  description?: string;
+  /** For commands / AI Standards: live state pill (e.g. `"AA+"`, `"On"`, `"Off"`, `"⌘,"`). */
+  statusBadge?: string;
+  /** For commands / AI Standards: true when enabled/active. */
+  statusActive?: boolean;
+  /** For commands: keep Spotlight open after executing (e.g. cycling a dial). */
+  keepOpenOnSelect?: boolean;
+  /** Extra search terms matched in Spotlight (e.g. `"a11y"`, `"wcag"`, `"lint"`, `"contrast"`). */
+  keywords?: string[];
+  /** Optional explicit semantic concept buckets (`a11y`, `properties`, `colors`, `craft`, etc.). */
+  buckets?: SearchBucketId[];
+  /** For files: exported components/styles/tokens inside this file. */
+  fileExports?: Array<{ kind: 'component' | 'token' | 'style'; name: string; detail?: string }>;
+  /** For folders: immediate child files inside this folder. */
+  folderChildren?: Array<{ name: string; path: string; isTokenFile?: boolean; countLabel?: string }>;
+  /** For components: usage count across project if known. */
+  usageCount?: number;
+}
+
+export type LeftFileDeletePolicy =
+  | 'refuseIfUsed'
+  | 'detachAndInline'
+  | 'leaveBrokenRef'
+  | 'cascadeDelete';
+
+export type LeftFileRefactorPreview = {
+  impactCount: number;
+  affectedFiles: number;
+  error?: string;
+};
+
+export type LeftPcPageEntry = {
+  id: string;
+  path: string;
+  label: string;
+  target: string;
+  active: boolean;
+};
+
+export type LeftPcSearchSymbol = {
+  kind: 'file' | 'component' | 'token' | 'mixin';
+  name: string;
+  path: string;
+  target?: string;
+};
+
+/** Curated reference of Paperclip / Studio style property groups for browsing inside Spotlight. */
 export const SPOTLIGHT_PROPERTY_GROUPS: ReadonlyArray<{
   readonly title: string;
   readonly props: readonly string[];
 }> = [
   {
     title: 'Layout & Sizing',
-    props: ['display', 'flexDirection', 'alignItems', 'justifyContent', 'gap', 'padding', 'margin', 'width', 'height'],
+    props: ['display', 'flexDirection', 'alignItems', 'justifyContent', 'gap', 'padding', 'margin', 'width', 'height', 'overflow'],
   },
   {
     title: 'Surface & Borders',
@@ -42,6 +106,9 @@ export const SPOTLIGHT_PROPERTY_GROUPS: ReadonlyArray<{
   },
   {
     title: 'Motion & Position',
-    props: ['position', 'inset', 'zIndex', 'transform', 'transition', 'overflow'],
+    props: ['position', 'inset', 'zIndex', 'transform', 'transition', 'cursor', 'pointerEvents'],
   },
 ];
+
+export const ALL_SPOTLIGHT_PROPERTY_KEYWORDS: readonly string[] =
+  SPOTLIGHT_PROPERTY_GROUPS.flatMap((g) => g.props.map((p) => p.toLowerCase()));

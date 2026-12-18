@@ -40,7 +40,6 @@ import {
   LayerRow,
   RowIconAction,
 } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
-import { LeftFilesNavigator } from './LeftFilesNavigator.tsx';
 import {
   INITIAL_LEFT_ENTITIES_UI,
   LayerKindIcon,
@@ -537,28 +536,11 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
         </div>
       ) : null}
 
-      {/* TAB 2: FILES NAVIGATOR (compiled Paperclip Metal or fallback) */}
+      {/* TAB 2: FILES NAVIGATOR (100% compiled Paperclip Metal via `filesNav.rail`) */}
       {leftTab === 'files' ? (
-        props.pcPages && props.pcPages.length > 0 && props.onSelectPcPage ? (
+        props.filesNavigatorSlot && props.pcPages && props.pcPages.length > 0 ? (
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            {props.filesNavigatorSlot ? (
-              (props.filesNavigatorSlot as React.ReactNode)
-            ) : (
-              <LeftFilesNavigator
-                embedded
-                entries={props.pcPages}
-                activePath={props.activePcPagePath ?? null}
-                symbols={props.pcSearchSymbols}
-                focusSearchNonce={props.focusFilesSearchNonce}
-                onSelectFile={props.onSelectPcPage}
-                onSelectStyleMixin={props.onSelectStyleMixin}
-                onCreateFile={props.onCreatePcPage}
-                onPreviewRenameFile={props.onPreviewRenamePcPage}
-                onRenameFile={props.onRenamePcPage}
-                onPreviewDeleteFile={props.onPreviewDeletePcPage}
-                onDeleteFile={props.onDeletePcPage}
-              />
-            )}
+            {props.filesNavigatorSlot as React.ReactNode}
           </div>
         ) : (
           <div style={{ flex: 1, padding: 16, color: 'var(--dw-inkMuted, var(--dw-muted))', fontSize: 'var(--dw-textCaption, 13px)' }}>

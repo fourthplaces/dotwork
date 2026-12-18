@@ -381,6 +381,10 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     onGoToSource: handleQuickFindGoToSource,
     onUseItem: handleQuickFindUseItem,
     onAskAi: handleQuickFindAskAi,
+    previewProvider: props.previewProvider ?? null,
+    previewRevision: effectivePreviewRevision,
+    defaultTargetId: props.activeEngineId ?? 'html',
+    isLightTheme: studioTheme === 'light',
   });
   handlersRef.current = {
     onClose,
@@ -388,6 +392,10 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     onGoToSource: handleQuickFindGoToSource,
     onUseItem: handleQuickFindUseItem,
     onAskAi: handleQuickFindAskAi,
+    previewProvider: props.previewProvider ?? null,
+    previewRevision: effectivePreviewRevision,
+    defaultTargetId: props.activeEngineId ?? 'html',
+    isLightTheme: studioTheme === 'light',
   };
 
   const onSync = useCallback(
@@ -417,7 +425,7 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
 
   const onConnect = useCallback((ctx: QuickFindContextHandle) => {
     let lastSeq = ctx.views.action().seq;
-    return ctx.subscribeView('action', () => {
+    const unsubAction = ctx.subscribeView('action', () => {
       const act = ctx.views.action();
       if (act.seq === lastSeq || act.kind === 'none') return;
       lastSeq = act.seq;
@@ -437,6 +445,60 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
         h.onClose();
       }
     });
+
+    // Bounded live component thumbnail lease driven purely by the machine's `preview` view
+    let activeKey = '';
+    let activeLease: { release(): void } | null = null;
+    const clearLease = () => {
+      activeLease?.release();
+      activeLease = null;
+    };
+    const syncPreviewLease = () => {
+      const pv = ctx.views.preview();
+      const h = handlersRef.current;
+      if (pv.kind.kind !== 'component' || !pv.itemId || !h.previewProvider) {
+        if (activeKey) {
+          activeKey = '';
+          clearLease();
+        }
+        return;
+      }
+      const envKey = h.isLightTheme ? 'light' : 'dark';
+      const targetId = pv.targetId || h.defaultTargetId;
+      const key = `${pv.itemId}::${h.previewRevision}::${envKey}::${targetId}`;
+      if (key === activeKey) return;
+      activeKey = key;
+      clearLease();
+      const capturedId = pv.itemId;
+      activeLease = h.previewProvider.acquire(
+        {
+          componentId: capturedId,
+          file: pv.path,
+          name: pv.name,
+          targetId,
+          compiledRevision: h.previewRevision,
+          environmentKey: envKey,
+          width: 340,
+          height: 190,
+          dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+          mode: 'thumbnail',
+        },
+        (frame) => {
+          if (activeKey === key && frame?.dataUrl) {
+            ctx.in.previewImageReady({ id: capturedId, dataUrl: frame.dataUrl });
+          }
+        },
+      );
+    };
+    const unsubPreview = ctx.subscribeView('preview', syncPreviewLease);
+    syncPreviewLease();
+
+    return () => {
+      unsubAction();
+      unsubPreview();
+      activeKey = '';
+      clearLease();
+    };
   }, []);
 
   return (

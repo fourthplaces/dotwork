@@ -382,7 +382,7 @@ fn build_comp_signal_index(lowered: &paperclip_html::HtmlCssOutput) -> CompSigna
                 let delegatable = is_dom
                     && matches!(
                         fwd.event.as_str(),
-                        "press" | "click" | "hover" | "pointerenter" | "pointerover" | "input" | "change" | "commit" | "cancel"
+                        "press" | "click" | "dblclick" | "doublePress" | "hover" | "pointerenter" | "pointerover" | "input" | "change" | "commit" | "cancel"
                     );
                 sig_map.entry(fwd.target.clone()).or_insert_with(|| SignalTargetMeta {
                     event: fwd.event.clone(),
@@ -1866,6 +1866,7 @@ fn emit_compiled_mount_fn(
                     // O(1) list-container DOM delegation (zero per-row listeners, zero double-firing!)
                     let delegate_ev = match prim_ev {
                         "press" | "click" => "click",
+                        "dblclick" | "doublePress" => "dblclick",
                         "hover" | "pointerenter" => "pointerover",
                         other => other,
                     };

@@ -9,7 +9,7 @@ import type {
   LeftFileRefactorPreview,
   LeftPcPageEntry,
   LeftPcSearchSymbol,
-} from '../LeftFilesNavigator.tsx';
+} from '../../../models.ts';
 
 export type LeftEngineOption = {
   id: string;

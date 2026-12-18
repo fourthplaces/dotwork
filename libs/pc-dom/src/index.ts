@@ -855,6 +855,9 @@ export function reconcileKeyed<T>(
       }
       parent.insertBefore(frag, slot.end);
       records = nextRecs;
+      for (let i = 0; i < nextRecs.length; i++) {
+        if (focusAutofocus(nextRecs[i].handle.root)) break;
+      }
       return;
     }
 
@@ -906,6 +909,9 @@ export function reconcileKeyed<T>(
         }
         parent.insertBefore(frag, anchor);
         records.splice(start, 0, ...inserted);
+        for (let i = 0; i < inserted.length; i++) {
+          if (focusAutofocus(inserted[i].handle.root)) break;
+        }
       }
       return;
     }
@@ -961,6 +967,7 @@ export function reconcileKeyed<T>(
       prevEnd + 1 < prevLen ? records[prevEnd + 1].handle.root : slot.end;
 
     const finalMid = new Array<RowRecord<T>>(midLen);
+    let newlyFocused = false;
     for (let rel = midLen - 1; rel >= 0; rel--) {
       const item = items[start + rel];
       let rec = nextMid[rel];
@@ -968,6 +975,9 @@ export function reconcileKeyed<T>(
         const tag = opts.tag ? opts.tag(item) : "";
         rec = mountRow(item, tag);
         parent.insertBefore(rec.handle.root, nextSiblingAnchor);
+        if (!newlyFocused && focusAutofocus(rec.handle.root)) {
+          newlyFocused = true;
+        }
       } else if (moved) {
         if (lisPtr >= 0 && lis[lisPtr] === rel) {
           lisPtr--;
@@ -1507,20 +1517,21 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
 }
 
 /** Focus any `[autofocus]` element inside a freshly mounted subtree (browsers ignore autofocus on dynamic clones). */
-export function focusAutofocus(root: Element): void {
+export function focusAutofocus(root: Element): boolean {
   const stack: Node[] = [root];
   while (stack.length > 0) {
     const cur = stack.pop()!;
     if (cur instanceof Element) {
       if (cur.hasAttribute("autofocus") && typeof (cur as HTMLElement).focus === "function") {
         (cur as HTMLElement).focus({ preventScroll: true });
-        return;
+        return true;
       }
       for (let c = cur.lastChild; c; c = c.previousSibling) {
         stack.push(c);
       }
     }
   }
+  return false;
 }
 
 /**
@@ -1550,20 +1561,52 @@ function handleTopLayerKeyDown(ev: KeyboardEvent) {
     if (focusables.length === 0) return;
     const firstEl = focusables[0];
     const lastEl = focusables[focusables.length - 1];
-    if (ev.shiftKey && document.activeElement === firstEl) {
+    const active = document.activeElement;
+    const inside = active
+      ? typeof top.el.contains === "function"
+        ? top.el.contains(active)
+        : (() => {
+            let cur: Node | null = active;
+            while (cur) {
+              if (cur === top.el) return true;
+              cur = cur.parentNode;
+            }
+            return false;
+          })()
+      : false;
+    if (!inside) {
       ev.preventDefault();
+      ev.stopPropagation();
+      (ev.shiftKey ? lastEl : firstEl).focus();
+    } else if (ev.shiftKey && active === firstEl) {
+      ev.preventDefault();
+      ev.stopPropagation();
       lastEl.focus();
-    } else if (!ev.shiftKey && document.activeElement === lastEl) {
+    } else if (!ev.shiftKey && active === lastEl) {
       ev.preventDefault();
+      ev.stopPropagation();
       firstEl.focus();
+    } else {
+      ev.stopPropagation();
     }
   }
+}
+
+function isHiddenNode(el: HTMLElement): boolean {
+  if (el.hidden || el.hasAttribute("inert")) return true;
+  if (el.style?.display === "none" || el.style?.visibility === "hidden") return true;
+  if (typeof getComputedStyle === "function") {
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden") return true;
+  }
+  return false;
 }
 
 function collectFocusables(root: Element): HTMLElement[] {
   const out: HTMLElement[] = [];
   const walk = (node: Node) => {
     if (node instanceof HTMLElement) {
+      if (isHiddenNode(node)) return;
       const tag = node.tagName;
       const disabled = (node as HTMLButtonElement).disabled;
       if (
