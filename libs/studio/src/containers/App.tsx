@@ -1,8 +1,5 @@
 import { useCallback, useMemo, useRef } from 'react';
 import {
-  HistoryReelBar,
-  HistoryTopBanner,
-  ImpactGalleryDrawer,
   MetalMount,
   mountHomeLibraryView,
   StudioWorkspace,
@@ -50,6 +47,11 @@ import { RightPanel } from './RightPanel.tsx';
 import { StageTopBar, type SessionOverlayAttentionActions } from './SessionOverlays.tsx';
 import { Stage, StageBottomBar } from './Stage.tsx';
 import { Modals } from './Modals.tsx';
+import {
+  HistoryReelBarHost,
+  HistoryTopBannerMetalHost,
+  ImpactGalleryHost,
+} from './StageBarsHosts.tsx';
 
 function HomeLibraryHost() {
   const studio = useStudio();
@@ -148,7 +150,7 @@ function HistoryTopBannerHost(props: {
   );
 
   return (
-    <HistoryTopBanner
+    <HistoryTopBannerMetalHost
       activeRef={props.historyReel.state.activeRef}
       availableRefs={props.availableRefs}
       onSelectRef={(refName) => void props.historyReel.actions.selectTakeRef(refName)}
@@ -299,7 +301,7 @@ export function App(props: {
           }
           bottomDock={
             historyActive && historyReel ? (
-              <HistoryReelBar
+              <HistoryReelBarHost
                 beats={historyBeatItems}
                 playheadIndex={historyReel.state.playheadIndex}
                 liveBeatId={historyReel.state.liveBeatId}
@@ -418,7 +420,7 @@ export function App(props: {
             historyActive &&
             historyReel &&
             (historyReel.state.prepared !== null || historyReel.state.preparing) ? (
-              <ImpactGalleryDrawer
+              <ImpactGalleryHost
                 open
                 beatLabel={historyReel.activeBeat?.label ?? 'Selected Revision'}
                 compatibility={historyReel.state.prepared?.compatibility ?? 'clean'}

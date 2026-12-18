@@ -1,0 +1,159 @@
+// Blast-Radius Impact Gallery Drawer (`ImpactGalleryView`) `.machine`:
+// Pure declarative statechart replacing ImpactGalleryDrawer.tsx across Studio and live-bar.
+
+context impactGallery (layer: ui) {
+  struct IgStrategyView {
+    id: string,
+    label: string,
+    hint: string,
+    testId: string,
+    active: bool,
+    disabled: bool,
+  }
+
+  struct IgAlertView {
+    id: string,
+    textVal: string,
+    isError: bool,
+  }
+
+  struct IgFileView {
+    id: string,
+    pathLabel: string,
+  }
+
+  struct IgReasonView {
+    id: string,
+    reasonText: string,
+  }
+
+  struct IgCardView {
+    id: string,
+    componentName: string,
+    filePath: string,
+    changeBadge: string,
+    targetId: string,
+    hopLabel: string,
+    beforeUrl: string,
+    afterUrl: string,
+    beforePlaceholder: string,
+    afterPlaceholder: string,
+    diffSummary: string,
+    visuallyChanged: bool,
+    selectable: bool,
+    hasChangeBadge: bool,
+    hasTargetId: bool,
+    hasVisualPair: bool,
+    hasBeforeImg: bool,
+    hasAfterImg: bool,
+    hasDiffSummary: bool,
+    hasReasons: bool,
+    reasons: IgReasonView[],
+  }
+
+  struct IgCompositionConflict {
+    path: string,
+    reason: string,
+  }
+
+  struct IgDiagItem {
+    message: string,
+    file: string?,
+  }
+
+  struct IgUiView {
+    titleText: string,
+    subtitleText: string,
+    compatLabel: string,
+    gateSummaryText: string,
+    commitBtnLabel: string,
+    open: bool,
+    showStrategies: bool,
+    showGateBanner: bool,
+    hasAlerts: bool,
+    preparing: bool,
+    hasCards: bool,
+    hasChangedPaths: bool,
+    disableCancel: bool,
+    disableCommit: bool,
+    strategies: IgStrategyView[],
+    alerts: IgAlertView[],
+    cards: IgCardView[],
+    files: IgFileView[],
+  }
+
+  in synced(
+    open: bool,
+    beatLabel: string,
+    compatibility: "clean" | "needsDependencies" | "blockedByLock" | "hasConflicts" | "hasDiagnostics",
+    changedPaths: string[],
+    affectedComponentCount: u64,
+    elementScopeLabel: string?,
+    strategy: ImpactGraftStrategy,
+    canChangeStrategy: bool,
+    canSelectCard: bool,
+    gateVerdict: ImpactGateBanner?,
+    cards: ImpactGalleryCardItem[],
+    lockedConflicts: string[],
+    compositionConflicts: IgCompositionConflict[],
+    missingDependencyPaths: string[],
+    diagnostics: IgDiagItem[],
+    preparing: bool,
+    applying: bool,
+    error: string?,
+  )
+  in strategySelected(id: string)
+  in cardClicked(id: string)
+  in cancelClicked
+  in commitClicked
+
+  pub fact igStrategyChanged(emitStrategy: ImpactGraftStrategy?)
+  pub fact igCardSelected(emitCardId: string)
+  pub fact igCancelRequested
+  pub fact igCommitRequested(emitAllowWarnings: bool)
+
+  machine flow {
+    data {
+      open: bool = false
+      beatLabel: string = "Selected Revision"
+      compatibility: "clean" | "needsDependencies" | "blockedByLock" | "hasConflicts" | "hasDiagnostics" = "clean"
+      changedPaths: string[] = []
+      affectedComponentCount: u64 = 0
+      elementScopeLabel: string? = null
+      strategy: ImpactGraftStrategy? = null
+      canChangeStrategy: bool = false
+      canSelectCard: bool = false
+      gateVerdict: ImpactGateBanner? = null
+      cards: ImpactGalleryCardItem[] = []
+      lockedConflicts: string[] = []
+      compositionConflicts: IgCompositionConflict[] = []
+      missingDependencyPaths: string[] = []
+      diagnostics: IgDiagItem[] = []
+      preparing: bool = false
+      applying: bool = false
+      error: string? = null
+      emitStrategy: ImpactGraftStrategy? = null
+      emitCardId: string = ""
+      emitAllowWarnings: bool = false
+    }
+
+    states initial ready {
+      ready {
+        on synced -> ready | blocked
+        on strategySelected -> stay emit pub igStrategyChanged(emitStrategy)
+        on cardClicked -> stay emit pub igCardSelected(emitCardId)
+        on cancelClicked -> stay emit pub igCancelRequested
+        on commitClicked -> stay emit pub igCommitRequested(emitAllowWarnings)
+      }
+
+      blocked {
+        on synced -> ready | blocked
+        on strategySelected -> stay emit pub igStrategyChanged(emitStrategy)
+        on cardClicked -> stay emit pub igCardSelected(emitCardId)
+        on cancelClicked -> stay emit pub igCancelRequested
+      }
+    }
+  }
+
+  pub view ui: IgUiView reads flow
+}

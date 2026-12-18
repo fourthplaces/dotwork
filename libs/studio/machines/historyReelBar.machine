@@ -1,0 +1,112 @@
+// History Change Reel Bar (`HistoryReelBarView`) `.machine`:
+// Owns 96-bar histogram downsampling, speed cycling, scrubber seek, and transport guards.
+
+context historyReelBar (layer: ui) {
+  struct HrbTickView {
+    id: string,
+    seekIndex: u64,
+    heightPct: f64,
+    titleText: string,
+    current: bool,
+    bookmarked: bool,
+    live: bool,
+  }
+
+  struct HrbUiView {
+    errorText: string,
+    counterText: string,
+    beatLabel: string,
+    authorText: string,
+    changedText: string,
+    bookmarkGlyph: string,
+    bookmarkTitle: string,
+    blinkLabel: string,
+    prepareLabel: string,
+    prepareTitle: string,
+    speedText: string,
+    sliderMax: string,
+    sliderValue: string,
+    hasError: bool,
+    hasActiveBeat: bool,
+    hasChanged: bool,
+    bookmarked: bool,
+    blinkCommitted: bool,
+    playing: bool,
+    disableBookmark: bool,
+    disableBlink: bool,
+    disablePrepare: bool,
+    disablePrev: bool,
+    disablePlay: bool,
+    disableNext: bool,
+    disableSpeed: bool,
+    disableSlider: bool,
+    ticks: HrbTickView[],
+  }
+
+  in synced(
+    beats: HistoryReelBeatItem[],
+    playheadIndex: u64,
+    liveBeatId: string?,
+    activeRef: string,
+    playing: bool,
+    playbackSpeed: f64,
+    blinkCommitted: bool,
+    loading: bool,
+    preparing: bool,
+    elementScopeActive: bool,
+    changedCount: u64,
+    error: string?,
+  )
+  in bookmarkClicked
+  in blinkClicked
+  in prepareClicked
+  in prevClicked
+  in playToggled
+  in nextClicked
+  in speedCycled
+  in tickClicked(seekIndex: u64)
+  in sliderChanged(value: string)
+
+  pub fact hrbSeekRequested(emitIndex: u64)
+  pub fact hrbPlayToggled
+  pub fact hrbSpeedChanged(emitSpeed: f64)
+  pub fact hrbBlinkToggled
+  pub fact hrbBookmarkToggled
+  pub fact hrbPrepareCommitRequested
+
+  machine flow {
+    data {
+      beats: HistoryReelBeatItem[] = []
+      playheadIndex: u64 = 0
+      liveBeatId: string? = null
+      activeRef: string = "main"
+      playing: bool = false
+      playbackSpeed: f64 = 1.0
+      blinkCommitted: bool = false
+      loading: bool = false
+      preparing: bool = false
+      elementScopeActive: bool = false
+      changedCount: u64 = 0
+      error: string? = null
+      emitIndex: u64 = 0
+      emitSpeed: f64 = 1.0
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on bookmarkClicked -> stay emit pub hrbBookmarkToggled
+        on blinkClicked -> stay emit pub hrbBlinkToggled
+        on prepareClicked -> stay emit pub hrbPrepareCommitRequested
+        on prevClicked -> stay emit pub hrbSeekRequested(emitIndex)
+        on playToggled -> stay emit pub hrbPlayToggled
+        on nextClicked -> stay emit pub hrbSeekRequested(emitIndex)
+        on speedCycled -> stay emit pub hrbSpeedChanged(emitSpeed)
+        on tickClicked -> stay emit pub hrbSeekRequested(emitIndex)
+        on sliderChanged -> stay emit pub hrbSeekRequested(emitIndex)
+      }
+    }
+  }
+
+  pub view ui: HrbUiView reads flow
+}

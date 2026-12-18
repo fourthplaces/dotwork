@@ -1,0 +1,69 @@
+mount PipelineUiView to pipelineUi.flow {
+  providerMeta     <- ui.providerMeta
+  doodleUrl        <- ui.doodleUrl
+  layersSubLabel   <- ui.layersSubLabel
+  redirectBtnLabel <- ui.redirectBtnLabel
+  showStrip        <- ui.showStrip
+  hasProviderMeta  <- ui.hasProviderMeta
+  showDoodleCard   <- ui.showDoodleCard
+  hasDoodleUrl     <- ui.hasDoodleUrl
+  showStudyCard    <- ui.showStudyCard
+  showLayersDrawer <- ui.showLayersDrawer
+  rechoreographing <- ui.rechoreographing
+
+  on openDoodleClicked    -> openDoodleClicked
+  on backToCanvasClicked  -> backToCanvasClicked
+  on rechoreographClicked -> rechoreographClicked
+  on closeLayersClicked   -> closeLayersClicked
+
+  each stagesSlot <- ui.stages (key: id) as PipeStageTab {
+    label      <- row.label
+    countBadge <- row.countBadge
+    testId     <- row.testId
+    showSep    <- row.showSep
+    active     <- row.active
+    disabled   <- row.disabled
+    hasCount   <- row.hasCount
+    on selected -> stageClicked(id: row.id)
+  }
+
+  each studiesSlot <- ui.studies (key: id) as PipeStudyCard {
+    label  <- row.label
+    imgUrl <- row.imgUrl
+    active <- row.active
+    on selected -> studySelected(id: row.id)
+  }
+
+  each layersSlot <- ui.layers (key: id) as PipeLayerCard {
+    label           <- row.label
+    roleLabel       <- row.roleLabel
+    imgUrl          <- row.imgUrl
+    starGlyph       <- row.starGlyph
+    starTitle       <- row.starTitle
+    depthValue      <- row.depthValue
+    depthReadout    <- row.depthReadout
+    notes           <- row.notes
+    soloLabel       <- row.soloLabel
+    hideLabel       <- row.hideLabel
+    cardTestId      <- row.cardTestId
+    starTestId      <- row.starTestId
+    planeTestId     <- row.planeTestId
+    particlesTestId <- row.particlesTestId
+
+    hasImg          <- row.hasImg
+    focused         <- row.focused
+    hiddenLayer     <- row.hiddenLayer
+    savedToPlaybook <- row.savedToPlaybook
+    canSwitchMode   <- row.canSwitchMode
+    modePlane       <- row.modePlane
+    modeParticles   <- row.modeParticles
+    hasNotes        <- row.hasNotes
+
+    on savePlaybookClicked -> layerSavePlaybook(id: row.id)
+    on planeClicked        -> layerModePlane(id: row.id)
+    on particlesClicked    -> layerModeParticles(id: row.id)
+    on depthChanged        -> layerDepthChanged(id: row.id)
+    on focusToggled        -> layerFocusToggled(id: row.id)
+    on visibilityToggled   -> layerVisibilityToggled(id: row.id)
+  }
+}

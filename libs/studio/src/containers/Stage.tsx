@@ -16,12 +16,9 @@ import {
 import {
   BadgePill,
   CanvasBoardLayer,
-  LayersDrawer,
   MenuDivider,
   MenuRow,
-  PipelineStrip,
   PopoverSurface,
-  PreviewHud,
   StageChrome,
   StageShell,
   StageToolSep,
@@ -35,6 +32,7 @@ import {
   type StagePixelGridSpec,
   type StageWheelPayload,
 } from '@dotwork/ui';
+import { PipelineUiHost, PreviewHudHost } from './StageBarsHosts.tsx';
 import {
   canMoveSelectedGroup,
   planMultiSelectionMove,
@@ -2046,7 +2044,7 @@ export function Stage(props: {
       }
       chromeLayer={
         previewMode ? (
-          <PreviewHud
+          <PreviewHudHost
             projectTitle={project?.title ?? 'Preview'}
             canvases={previewCanvases}
             activeSceneIndex={activeSceneIndex}
@@ -2073,42 +2071,32 @@ export function Stage(props: {
             />
           ) : null}
 
-          {showPipelineStrip ? (
-            <PipelineStrip
-              activeStage={pipelineState.activeStage}
-              hasDoodle={Boolean(project?.pipeline?.sketch)}
-              hasStudies={studyOptions.length > 0}
-              layerCount={layerCards.length}
-              providerLabel={providerLabel}
-              playbookCount={pipelineState.playbookEntries.length}
-              doodleUrl={project?.pipeline?.sketch ?? null}
-              studies={studyOptions}
-              onSelectStage={(stage) =>
-                studio.contexts.pipeline.in.stageSelected({ stage })
-              }
-              onOpenDoodleEditor={() =>
-                studio.contexts.studioShell.in.modalOpened({ modal: 'doodle' })
-              }
-              onSelectStudy={(study) => {
-                studio.actions.pickVariation({
-                  noteId: 'pipeline-strip',
-                  replyId: 'pipeline-study',
-                  choiceId: study.id,
-                  choiceLabel: study.label,
-                  choiceUrl: study.url,
-                });
-                studio.contexts.pipeline.in.stageSelected({ stage: 'canvas' });
-              }}
-            />
-          ) : null}
-
-          <LayersDrawer
-            open={pipelineState.activeStage === 'layers' && layerCards.length > 0}
+          <PipelineUiHost
+            showStrip={showPipelineStrip}
+            activeStage={pipelineState.activeStage}
+            hasDoodle={Boolean(project?.pipeline?.sketch)}
             providerLabel={providerLabel}
+            playbookCount={pipelineState.playbookEntries.length}
+            doodleUrl={project?.pipeline?.sketch ?? null}
+            studies={studyOptions}
             layers={layerCards}
             rechoreographing={pipelineState.rechoreographing}
-            playbookCount={pipelineState.playbookEntries.length}
-            onClose={() => studio.contexts.pipeline.in.stageSelected({ stage: 'canvas' })}
+            onSelectStage={(stage) =>
+              studio.contexts.pipeline.in.stageSelected({ stage })
+            }
+            onOpenDoodleEditor={() =>
+              studio.contexts.studioShell.in.modalOpened({ modal: 'doodle' })
+            }
+            onSelectStudy={(study) => {
+              studio.actions.pickVariation({
+                noteId: 'pipeline-strip',
+                replyId: 'pipeline-study',
+                choiceId: study.id,
+                choiceLabel: study.label,
+                choiceUrl: study.url,
+              });
+              studio.contexts.pipeline.in.stageSelected({ stage: 'canvas' });
+            }}
             onToggleMode={(layerId, mode) => {
               if (!project) return;
               studio.contexts.pipeline.in.layerRenderModeChanged({

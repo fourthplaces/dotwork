@@ -1,0 +1,120 @@
+// Interactive Preview HUD (`PreviewHudView`) `.machine`:
+// Owns canvas switcher dropdown open/close, native 2.8s stillness dimming, prev/next stepping, and viewport selection.
+
+context previewHud (layer: ui) {
+  struct PhCanvasOptionView {
+    id: string,
+    indexLabel: string,
+    label: string,
+    active: bool,
+  }
+
+  struct PhUiView {
+    currentLabel: string,
+    indexBadge: string,
+    dimmed: bool,
+    hasCanvases: bool,
+    hasMultipleCanvases: bool,
+    menuOpen: bool,
+    vpFill: bool,
+    vpWide: bool,
+    vpMobile: bool,
+    showComment: bool,
+    placingComment: bool,
+    showRestart: bool,
+    canvasOptions: PhCanvasOptionView[],
+  }
+
+  in synced(
+    projectTitle: string,
+    canvases: PreviewCanvasOption[],
+    activeSceneIndex: u64,
+    viewport: "fill" | "16:9" | "desktop" | "mobile",
+    placingComment: bool,
+    canComment: bool,
+    canRestart: bool,
+  )
+  in pointerActivity
+  in prevCanvasClicked
+  in nextCanvasClicked
+  in menuToggled
+  in menuDismissed
+  in canvasOptionSelected(id: string)
+  in vpFillSelected
+  in vpWideSelected
+  in vpMobileSelected
+  in commentClicked
+  in restartClicked
+  in exitClicked
+
+  pub fact phCanvasSelected(emitSceneIndex: u64)
+  pub fact phViewportChanged(emitViewport: "fill" | "16:9" | "desktop" | "mobile")
+  pub fact phCommentToggled
+  pub fact phRestartRequested
+  pub fact phExitRequested
+
+  machine flow {
+    data {
+      projectTitle: string = "Preview"
+      canvases: PreviewCanvasOption[] = []
+      activeSceneIndex: u64 = 0
+      viewport: "fill" | "16:9" | "desktop" | "mobile" = "fill"
+      placingComment: bool = false
+      canComment: bool = false
+      canRestart: bool = false
+      emitSceneIndex: u64 = 0
+      emitViewport: "fill" | "16:9" | "desktop" | "mobile" = "fill"
+    }
+
+    states initial active {
+      active {
+        on synced
+        on pointerActivity -> active
+        after 2800ms -> dimmed | active
+        on prevCanvasClicked -> active emit pub phCanvasSelected(emitSceneIndex)
+        on nextCanvasClicked -> active emit pub phCanvasSelected(emitSceneIndex)
+        on menuToggled -> menuOpen | active
+        on menuDismissed
+        on vpFillSelected -> active emit pub phViewportChanged(emitViewport)
+        on vpWideSelected -> active emit pub phViewportChanged(emitViewport)
+        on vpMobileSelected -> active emit pub phViewportChanged(emitViewport)
+        on commentClicked -> active emit pub phCommentToggled
+        on restartClicked -> active emit pub phRestartRequested
+        on exitClicked -> active emit pub phExitRequested
+      }
+
+      dimmed {
+        on synced -> active | dimmed
+        on pointerActivity -> active
+        on prevCanvasClicked -> active emit pub phCanvasSelected(emitSceneIndex)
+        on nextCanvasClicked -> active emit pub phCanvasSelected(emitSceneIndex)
+        on menuToggled -> menuOpen | active
+        on menuDismissed -> active
+        on vpFillSelected -> active emit pub phViewportChanged(emitViewport)
+        on vpWideSelected -> active emit pub phViewportChanged(emitViewport)
+        on vpMobileSelected -> active emit pub phViewportChanged(emitViewport)
+        on commentClicked -> active emit pub phCommentToggled
+        on restartClicked -> active emit pub phRestartRequested
+        on exitClicked -> active emit pub phExitRequested
+      }
+
+      menuOpen {
+        on synced -> menuOpen | active
+        on pointerActivity
+        on prevCanvasClicked -> active emit pub phCanvasSelected(emitSceneIndex)
+        on nextCanvasClicked -> active emit pub phCanvasSelected(emitSceneIndex)
+        on menuToggled -> active
+        on menuDismissed -> active
+        on canvasOptionSelected -> active emit pub phCanvasSelected(emitSceneIndex)
+        on vpFillSelected -> active emit pub phViewportChanged(emitViewport)
+        on vpWideSelected -> active emit pub phViewportChanged(emitViewport)
+        on vpMobileSelected -> active emit pub phViewportChanged(emitViewport)
+        on commentClicked -> active emit pub phCommentToggled
+        on restartClicked -> active emit pub phRestartRequested
+        on exitClicked -> active emit pub phExitRequested
+      }
+    }
+  }
+
+  pub view ui: PhUiView reads flow
+}

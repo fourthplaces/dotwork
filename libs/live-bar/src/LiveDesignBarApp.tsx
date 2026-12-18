@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AttentionOverlay,
   IconArrowUpRight,
@@ -7,12 +7,13 @@ import {
   IconSparkles,
   IconSplit,
   IconUndo,
-  ImpactGalleryDrawer,
   KitButton,
   KitDot,
   KitFloatingPill,
   KitIconButton,
   KitText,
+  MetalMount,
+  mountImpactGalleryView,
   PinOverlayLayer,
   StatusToast,
   type AttentionHaloSpec,
@@ -802,10 +803,10 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         />
       ) : null}
 
-      {/* Plucked ImpactGalleryDrawer when shared-component review is required */}
+      {/* Plucked zero-React ImpactGalleryView when shared-component review is required */}
       {saveState?.open && (
         <div style={{ pointerEvents: 'auto' }}>
-          <ImpactGalleryDrawer
+          <LiveBarImpactGalleryMount
             open={saveState.open}
             beatLabel="Shared Component Review"
             compatibility={saveState.compatibility}
@@ -1015,4 +1016,160 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
       </div>
     </div>
   );
+}
+
+const LIVE_BAR_IMPACT_STRATEGIES: ReadonlyArray<{
+  readonly id: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly value: ImpactGraftStrategy;
+}> = [
+  { id: 'detach', label: 'Detach', hint: 'Isolate changes onto this instance only (zero blast radius)', value: { kind: 'detach', preserveHeadProps: true } },
+  { id: 'fork', label: 'Fork Component', hint: 'Create a sibling variant component and swap only this instance', value: { kind: 'fork' } },
+  { id: 'upstream', label: 'Upstream', hint: 'Update the shared component definition for all callers', value: { kind: 'upstream', includeSharedTokens: false } },
+  { id: 'upstream-tokens', label: 'Upstream + Tokens', hint: 'Update the shared component and its referenced design tokens', value: { kind: 'upstream', includeSharedTokens: true } },
+];
+
+const LIVE_BAR_COMPAT_LABELS: Readonly<Record<string, string>> = {
+  clean: 'Clean',
+  needsDependencies: 'Needs Dependencies',
+  blockedByLock: 'Blocked by Lock',
+  hasConflicts: 'Symbol Conflicts',
+  hasDiagnostics: 'Validation Warnings',
+};
+
+function LiveBarImpactGalleryMount(props: {
+  open: boolean;
+  beatLabel: string;
+  compatibility: 'clean' | 'needsDependencies' | 'blockedByLock' | 'hasConflicts' | 'hasDiagnostics';
+  changedPaths: string[];
+  affectedComponentCount: number;
+  elementScopeLabel?: string | null;
+  strategy: ImpactGraftStrategy;
+  onChangeStrategy?: (strategy: ImpactGraftStrategy) => void;
+  gateVerdict?: ImpactGateBanner | null;
+  cards: ImpactGalleryCardItem[];
+  lockedConflicts: string[];
+  compositionConflicts: Array<{ path: string; reason: string }>;
+  missingDependencyPaths: string[];
+  diagnostics: Array<{ message: string; file?: string }>;
+  preparing: boolean;
+  applying: boolean;
+  onCommit: () => void;
+  onCancel: () => void;
+}) {
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const listenersRef = useRef(new Set<() => void>());
+
+  const ctx = useMemo(() => {
+    const buildUi = () => {
+      const p = propsRef.current;
+      const isHardBlocked = p.compatibility === 'blockedByLock' || p.compatibility === 'hasConflicts';
+      const hasSoftWarnings = p.compatibility === 'needsDependencies' || p.compatibility === 'hasDiagnostics';
+      const activeKey =
+        p.strategy.kind === 'detach'
+          ? 'detach'
+          : p.strategy.kind === 'fork'
+            ? 'fork'
+            : p.strategy.includeSharedTokens
+              ? 'upstream-tokens'
+              : 'upstream';
+      const showStrategies = Boolean(p.elementScopeLabel) && Boolean(p.onChangeStrategy);
+      const showGateBanner = p.gateVerdict?.status === 'requireReview';
+      const alerts: Array<{ id: string; textVal: string; isError: boolean }> = [];
+      if (p.lockedConflicts.length > 0) {
+        alerts.push({ id: 'locks', textVal: `Active FieldLock(s) prevent modifying: ${p.lockedConflicts.join(', ')}`, isError: true });
+      }
+      p.compositionConflicts.forEach((c, idx) => alerts.push({ id: `comp-${idx}`, textVal: `${c.path}: ${c.reason}`, isError: true }));
+      if (p.missingDependencyPaths.length > 0) {
+        alerts.push({ id: 'deps', textVal: `Missing dependencies: ${p.missingDependencyPaths.join(', ')}`, isError: false });
+      }
+      p.diagnostics.slice(0, 4).forEach((d, idx) => alerts.push({ id: `diag-${idx}`, textVal: d.file ? `${d.file}: ${d.message}` : d.message, isError: false }));
+      const cards = p.preparing
+        ? []
+        : p.cards.map((card) => {
+            const hasVisualPair = Boolean(card.beforeImageUrl || card.afterImageUrl);
+            const changeBadge = card.changeKind === 'added' ? 'New' : card.changeKind === 'removed' ? 'Removed' : '';
+            return {
+              id: `${card.targetId ?? 'default'}::${card.file}::${card.componentName}`,
+              componentName: card.componentName,
+              filePath: card.file,
+              changeBadge,
+              targetId: card.targetId ?? '',
+              hopLabel: card.hopDepth === 0 ? 'Direct' : `Hop ${card.hopDepth}`,
+              beforeUrl: card.beforeImageUrl ?? '',
+              afterUrl: card.afterImageUrl ?? '',
+              beforePlaceholder: card.changeKind === 'added' ? 'Not in Live' : 'No preview',
+              afterPlaceholder: card.changeKind === 'removed' ? 'Removed in Draft' : 'No preview',
+              diffSummary: card.diffSummary ?? '',
+              visuallyChanged: card.visuallyChanged,
+              selectable: false,
+              hasChangeBadge: Boolean(changeBadge),
+              hasTargetId: Boolean(card.targetId),
+              hasVisualPair,
+              hasBeforeImg: Boolean(card.beforeImageUrl),
+              hasAfterImg: Boolean(card.afterImageUrl),
+              hasDiffSummary: !hasVisualPair && Boolean(card.diffSummary),
+              hasReasons: card.reasons.length > 0,
+              reasons: card.reasons.slice(0, 3).map((r, i) => ({ id: `${card.componentName}-r-${i}`, reasonText: r })),
+            };
+          });
+      const showChangedPaths = !p.preparing && cards.length === 0 && p.changedPaths.length > 0;
+      const gateTokens = p.gateVerdict?.touchedSharedTokens?.length
+        ? ` Shared tokens: ${p.gateVerdict.touchedSharedTokens.join(', ')}`
+        : '';
+      return {
+        titleText: p.elementScopeLabel ? `Prepare Commit · ${p.elementScopeLabel}` : `Prepare Commit · ${p.beatLabel}`,
+        subtitleText: `${p.changedPaths.length} ${p.changedPaths.length === 1 ? 'file' : 'files'} · ${p.affectedComponentCount} ${p.affectedComponentCount === 1 ? 'component' : 'components'} in blast radius`,
+        compatLabel: LIVE_BAR_COMPAT_LABELS[p.compatibility] ?? p.compatibility,
+        gateSummaryText: showGateBanner ? `Refactor Radar: ${p.gateVerdict?.surpriseReason || 'This edit reaches beyond the local scope.'}${gateTokens}` : '',
+        commitBtnLabel: p.applying ? 'Committing…' : hasSoftWarnings ? 'Commit with Warnings' : 'Commit to Live',
+        open: p.open,
+        showStrategies,
+        showGateBanner,
+        hasAlerts: alerts.length > 0,
+        preparing: p.preparing,
+        hasCards: !p.preparing && cards.length > 0,
+        hasChangedPaths: showChangedPaths,
+        disableCancel: p.applying,
+        disableCommit: p.preparing || p.applying || isHardBlocked,
+        strategies: showStrategies
+          ? LIVE_BAR_IMPACT_STRATEGIES.map((o) => ({
+              id: o.id,
+              label: o.label,
+              hint: o.hint,
+              testId: `impact-strategy-${o.id}`,
+              active: activeKey === o.id,
+              disabled: p.preparing || p.applying,
+            }))
+          : [],
+        alerts,
+        cards,
+        files: showChangedPaths ? p.changedPaths.map((fp) => ({ id: fp, pathLabel: fp })) : [],
+      };
+    };
+    return {
+      views: { ui: buildUi },
+      in: {
+        strategySelected: (ev: { id: string }) => {
+          const found = LIVE_BAR_IMPACT_STRATEGIES.find((o) => o.id === ev.id);
+          if (found) propsRef.current.onChangeStrategy?.(found.value);
+        },
+        cardClicked: () => {},
+        cancelClicked: () => propsRef.current.onCancel(),
+        commitClicked: () => propsRef.current.onCommit(),
+      },
+      subscribe: (fn: () => void) => {
+        listenersRef.current.add(fn);
+        return () => listenersRef.current.delete(fn);
+      },
+    };
+  }, []);
+
+  useEffect(() => {
+    for (const fn of listenersRef.current) fn();
+  });
+
+  return <MetalMount mount={mountImpactGalleryView} ctx={ctx} />;
 }

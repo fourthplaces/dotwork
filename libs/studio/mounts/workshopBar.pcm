@@ -1,0 +1,45 @@
+mount WorkshopBarView to workshopBar.flow {
+  rootLabel          <- ui.rootLabel
+  componentName      <- ui.componentName
+  usageBadge         <- ui.usageBadge
+  variantDraft       <- ui.variantDraft
+  inline             <- ui.inline
+  hasUsage           <- ui.hasUsage
+  baseActive         <- ui.baseActive
+  canAddVariant      <- ui.canAddVariant
+  addingVariant      <- ui.addingVariant
+  supportsViewToggle <- ui.supportsViewToggle
+  contextActive      <- ui.contextActive
+  isolatedActive     <- ui.isolatedActive
+
+  on backClicked           -> backClicked
+  on resetVariantsClicked  -> resetVariantsClicked
+  on openAddVariantClicked -> openAddVariant
+  on variantDraftChanged   -> variantDraftChanged
+  on variantSubmitted      -> variantSubmitted
+  on variantCancelled      -> variantCancelled
+  on variantConfirmClicked -> variantConfirmClicked
+  on contextModeClicked    -> contextModeSelected
+  on isolateModeClicked    -> isolateModeSelected
+
+  each exclGroupsSlot <- ui.exclusiveGroups (key: id) as WorkshopExclGroup {
+    testId <- row.testId
+    each statesSlot <- row.states (key: id) as WorkshopExclBtn {
+      label     <- row.label
+      titleText <- row.titleText
+      testId    <- row.testId
+      active    <- row.active
+      derived   <- row.derived
+      on clicked -> exclStateClicked(id: row.id)
+    }
+  }
+
+  each flagsSlot <- ui.flags (key: id) as WorkshopFlagBtn {
+    label     <- row.label
+    titleText <- row.titleText
+    testId    <- row.testId
+    active    <- row.active
+    derived   <- row.derived
+    on clicked -> flagClicked(id: row.id)
+  }
+}

@@ -1,0 +1,751 @@
+target html
+
+import "./tokens.pc" as theme
+
+public component PipeStageTab {
+  prop label: string = "Canvas"
+  prop countBadge: string = ""
+  prop testId: string = ""
+
+  variant showSep
+  variant active
+  variant disabled
+  variant hasCount
+
+  signal selected
+
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space01
+    }
+
+    span sep(aria-hidden: "true") {
+      style {
+        display: none
+      }
+      style variant showSep {
+        display: inline
+        color: theme.inkMuted
+        font: { size: theme.textMicro }
+        padding: { x: theme.space01, y: 0 }
+      }
+      text "›"
+    }
+
+    button btn(type: "button", role: "tab", data-testid: testId) {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        padding: { x: theme.space03, y: theme.space02 }
+        radius: theme.radiusPill
+        border: { width: 1px, style: solid, color: transparent }
+        background: transparent
+        color: theme.muted
+        font: { family: inherit, size: theme.textXs, weight: 500 }
+        cursor: pointer
+      }
+      style variant active {
+        color: theme.ivoryInk
+        background: theme.ivory
+        border: { width: 1px, style: solid, color: theme.ivory }
+      }
+      style variant disabled {
+        opacity: 0.35
+        cursor: not-allowed
+      }
+      on click -> selected
+
+      span labelSpan {
+        text label
+      }
+      span countSpan {
+        style {
+          display: none
+        }
+        style variant hasCount {
+          display: inline
+          opacity: 0.78
+          font: { family: theme.fontMono, size: theme.textMicro }
+        }
+        text countBadge
+      }
+    }
+  }
+}
+
+public component PipeStudyCard {
+  prop label: string = "Study"
+  prop imgUrl: string = ""
+
+  variant active
+
+  signal selected
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      padding: theme.space02
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      cursor: pointer
+      textAlign: left
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.accentSoft
+    }
+    on click -> selected
+
+    img thumb(src: imgUrl, alt: label) {
+      style {
+        width: 100%
+        aspectRatio: "16 / 10"
+        objectFit: cover
+        radius: theme.radiusSm
+        display: block
+      }
+    }
+    span labelText {
+      text label
+    }
+  }
+}
+
+public component PipeLayerCard {
+  prop label: string = "Layer"
+  prop roleLabel: string = "layer"
+  prop imgUrl: string = ""
+  prop starGlyph: string = "☆"
+  prop starTitle: string = "Save recipe to Studio Playbook"
+  prop depthValue: string = "0"
+  prop depthReadout: string = "0.00"
+  prop notes: string = ""
+  prop soloLabel: string = "Solo"
+  prop hideLabel: string = "Hide"
+  prop cardTestId: string = ""
+  prop starTestId: string = ""
+  prop planeTestId: string = ""
+  prop particlesTestId: string = ""
+
+  variant hasImg
+  variant focused
+  variant hiddenLayer
+  variant savedToPlaybook
+  variant canSwitchMode
+  variant modePlane
+  variant modeParticles
+  variant hasNotes
+
+  signal savePlaybookClicked
+  signal planeClicked
+  signal particlesClicked
+  signal depthChanged(value: string)
+  signal focusToggled
+  signal visibilityToggled
+
+  render div root(data-testid: cardTestId) {
+    style {
+      width: 196px
+      flexShrink: 0
+      display: flex
+      flexDirection: column
+      border: { width: 1px, style: solid, color: theme.border }
+      radius: theme.radiusMd
+      background: theme.bgPanel
+      overflow: hidden
+    }
+    style variant focused {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+    }
+    style variant hiddenLayer {
+      opacity: 0.48
+    }
+
+    div thumbWrap {
+      style {
+        position: relative
+        width: 100%
+        height: 92px
+        background: theme.bgWell
+        display: flex
+        alignItems: center
+        justifyContent: center
+        overflow: hidden
+      }
+
+      img previewImg(src: imgUrl, alt: label) {
+        style {
+          display: none
+        }
+        style variant hasImg {
+          display: block
+          width: 100%
+          height: 100%
+          objectFit: cover
+        }
+      }
+
+      span fallbackRole {
+        style {
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        style variant hasImg {
+          display: none
+        }
+        text roleLabel
+      }
+
+      span roleBadge {
+        style {
+          position: absolute
+          left: theme.space02
+          bottom: theme.space02
+          padding: { x: theme.space02, y: 1px }
+          radius: theme.radiusPill
+          background: theme.bgPill
+          color: theme.inkPrimary
+          font: { size: theme.textMicro }
+        }
+        text roleLabel
+      }
+
+      button starBtn(type: "button", title: starTitle, data-testid: starTestId) {
+        style {
+          position: absolute
+          top: theme.space02
+          right: theme.space02
+          width: 24px
+          height: 24px
+          radius: theme.radiusPill
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgPill
+          color: theme.inkMuted
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          cursor: pointer
+        }
+        style variant savedToPlaybook {
+          color: theme.accent
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+        }
+        on click -> savePlaybookClicked
+        text starGlyph
+      }
+    }
+
+    div body {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space02
+        padding: theme.space03
+      }
+
+      div nameText(title: label) {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.inkPrimary
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text label
+      }
+
+      div modeToggle(role: "group", aria-label: "Render mode") {
+        style {
+          display: none
+        }
+        style variant canSwitchMode {
+          display: flex
+          gap: theme.space01
+          padding: theme.space01
+          radius: theme.radiusSm
+          background: theme.bgWell
+        }
+
+        button planeBtn(type: "button", data-testid: planeTestId) {
+          style {
+            flex: 1
+            height: 22px
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.inkMuted
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant modePlane {
+            background: theme.bgWellActive
+            color: theme.inkPrimary
+          }
+          on click -> planeClicked
+          text "Plane"
+        }
+
+        button particlesBtn(type: "button", data-testid: particlesTestId) {
+          style {
+            flex: 1
+            height: 22px
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.inkMuted
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant modeParticles {
+            background: theme.bgWellActive
+            color: theme.inkPrimary
+          }
+          on click -> particlesClicked
+          text "Particles"
+        }
+      }
+
+      div primitiveTag {
+        style {
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        style variant canSwitchMode {
+          display: none
+        }
+        text "Native 3D Primitive"
+      }
+
+      div depthRow {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space02
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        span depthLbl {
+          text "Depth"
+        }
+        input depthRange(
+          type: "range",
+          min: "-0.30",
+          max: "0.55",
+          step: "0.01",
+          aria-label: "Layer depth",
+          value: depthValue
+        ) {
+          style {
+            flex: 1
+            minWidth: 0
+          }
+          on input -> depthChanged
+        }
+        span depthVal {
+          style {
+            font: { family: theme.fontMono, size: theme.textMicro }
+            color: theme.inkPrimary
+          }
+          text depthReadout
+        }
+      }
+
+      p notesText(title: notes) {
+        style {
+          display: none
+        }
+        style variant hasNotes {
+          display: block
+          margin: 0
+          font: { size: theme.textMicro, lineHeight: 1.35 }
+          color: theme.inkMuted
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text notes
+      }
+
+      div actions {
+        style {
+          display: flex
+          gap: theme.space02
+        }
+        button soloBtn(type: "button") {
+          style {
+            flex: 1
+            height: 24px
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant focused {
+            background: theme.accentSoft
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            color: theme.accent
+          }
+          on click -> focusToggled
+          text soloLabel
+        }
+        button hideBtn(type: "button") {
+          style {
+            flex: 1
+            height: 24px
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant hiddenLayer {
+            background: theme.bgWellActive
+          }
+          on click -> visibilityToggled
+          text hideLabel
+        }
+      }
+    }
+  }
+}
+
+public component PipelineUiView {
+  prop providerMeta: string = ""
+  prop doodleUrl: string = ""
+  prop layersSubLabel: string = ""
+  prop redirectBtnLabel: string = "Re-direct with Playbook"
+
+  variant showStrip
+  variant hasProviderMeta
+  variant showDoodleCard
+  variant hasDoodleUrl
+  variant showStudyCard
+  variant showLayersDrawer
+  variant rechoreographing
+
+  signal openDoodleClicked
+  signal backToCanvasClicked
+  signal rechoreographClicked
+  signal closeLayersClicked
+
+  render div root {
+    style {
+      display: contents
+    }
+
+    div stripWrap(data-testid: "pipeline-strip") {
+      style {
+        display: none
+      }
+      style variant showStrip {
+        position: fixed
+        top: 62px
+        left: 50%
+        transform: { x: -50%, y: 0 }
+        zIndex: 35
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: theme.space03
+        pointerEvents: none
+      }
+
+      div pillBar(role: "tablist", aria-label: "Creation pipeline stages") {
+        style {
+          pointerEvents: auto
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusPill
+          background: theme.bgPill
+          border: { width: 1px, style: solid, color: theme.border }
+          shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
+        }
+
+        slot stagesSlot
+
+        span metaBadge(title: "Active layer extraction engine") {
+          style {
+            display: none
+          }
+          style variant hasProviderMeta {
+            display: inline-flex
+            padding: { left: theme.space03, right: theme.space02 }
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          text providerMeta
+        }
+      }
+
+      div doodleCard(data-testid: "pipeline-doodle-card") {
+        style {
+          display: none
+        }
+        style variant showDoodleCard {
+          pointerEvents: auto
+          width: 440px
+          maxWidth: 92vw
+          padding: theme.space04
+          radius: theme.radiusLg
+          background: theme.bgPanel
+          border: { width: 1px, style: solid, color: theme.border }
+          shadow: { x: 0, y: 14px, blur: 36px, color: theme.shadowPanel }
+          display: flex
+          flexDirection: column
+          gap: theme.space03
+        }
+
+        div doodleHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space03
+          }
+          span doodleTitle {
+            style {
+              font: { size: theme.textSmall, weight: 600 }
+              color: theme.inkPrimary
+            }
+            text "Source Doodle"
+          }
+          div doodleBtns {
+            style {
+              display: flex
+              gap: theme.space02
+            }
+            button editDoodleBtn(type: "button") {
+              style {
+                height: 26px
+                padding: { x: theme.space03, y: 0 }
+                radius: theme.radiusPill
+                border: none
+                background: theme.ivory
+                color: theme.ivoryInk
+                font: { family: inherit, size: theme.textXs, weight: 600 }
+                cursor: pointer
+              }
+              on click -> openDoodleClicked
+              text "Sketch / Edit Doodle"
+            }
+            button doneDoodleBtn(type: "button") {
+              style {
+                height: 26px
+                padding: { x: theme.space03, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.border }
+                background: transparent
+                color: theme.inkPrimary
+                font: { family: inherit, size: theme.textXs, weight: 500 }
+                cursor: pointer
+              }
+              on click -> backToCanvasClicked
+              text "Done"
+            }
+          }
+        }
+
+        div doodleFrame {
+          style {
+            display: none
+          }
+          style variant hasDoodleUrl {
+            display: block
+            borderRadius: theme.radiusMd
+            overflow: hidden
+            border: { width: 1px, style: solid, color: theme.border }
+          }
+          img doodleImg(src: doodleUrl, alt: "Source doodle sketch") {
+            style {
+              width: 100%
+              display: block
+            }
+          }
+        }
+
+        div doodleEmpty {
+          style {
+            font: { size: theme.textXs, lineHeight: 1.5 }
+            color: theme.inkMuted
+          }
+          style variant hasDoodleUrl {
+            display: none
+          }
+          text "No reference doodle attached yet. Click Sketch / Edit Doodle to draw one directly over the canvas."
+        }
+      }
+
+      div studyCard(data-testid: "pipeline-study-card") {
+        style {
+          display: none
+        }
+        style variant showStudyCard {
+          pointerEvents: auto
+          width: 520px
+          maxWidth: 92vw
+          padding: theme.space04
+          radius: theme.radiusLg
+          background: theme.bgPanel
+          border: { width: 1px, style: solid, color: theme.border }
+          shadow: { x: 0, y: 14px, blur: 36px, color: theme.shadowPanel }
+          display: flex
+          flexDirection: column
+          gap: theme.space03
+        }
+
+        div studyHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+          }
+          span studyTitle {
+            style {
+              font: { size: theme.textSmall, weight: 600 }
+              color: theme.inkPrimary
+            }
+            text "Illustration Studies"
+          }
+          button doneStudyBtn(type: "button") {
+            style {
+              height: 26px
+              padding: { x: theme.space03, y: 0 }
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.border }
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textXs, weight: 500 }
+              cursor: pointer
+            }
+            on click -> backToCanvasClicked
+            text "Done"
+          }
+        }
+
+        div studyGrid {
+          style {
+            display: grid
+            gridTemplateColumns: repeat(3, minmax(0, 1fr))
+            gap: theme.space03
+          }
+          slot studiesSlot
+        }
+      }
+    }
+
+    div layersDrawer(data-testid: "layers-drawer") {
+      style {
+        display: none
+      }
+      style variant showLayersDrawer {
+        position: fixed
+        left: 50%
+        bottom: 68px
+        transform: { x: -50%, y: 0 }
+        zIndex: 38
+        width: 860px
+        maxWidth: 94vw
+        padding: theme.space04
+        radius: theme.radiusLg
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 16px, blur: 40px, color: theme.shadowPanel }
+        display: flex
+        flexDirection: column
+        gap: theme.space03
+        pointerEvents: auto
+      }
+
+      div layersHead {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space03
+        }
+        div layersTitleWrap {
+          style {
+            display: flex
+            alignItems: baseline
+            gap: theme.space03
+          }
+          strong layersTitle {
+            style {
+              font: { size: theme.textSmall, weight: 600 }
+              color: theme.inkPrimary
+            }
+            text "Multiplane Layers"
+          }
+          span layersSub {
+            style {
+              font: { size: theme.textXs }
+              color: theme.inkMuted
+            }
+            text layersSubLabel
+          }
+        }
+        div layersActions {
+          style {
+            display: flex
+            gap: theme.space02
+          }
+          button redirectBtn(type: "button", data-testid: "rechoreograph-btn", title: "Re-run Stage 2 Vision Director on these layers using your saved Playbook recipes") {
+            style {
+              height: 28px
+              padding: { x: theme.space03, y: 0 }
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textXs, weight: 500 }
+              cursor: pointer
+            }
+            style variant rechoreographing {
+              opacity: 0.5
+              cursor: default
+            }
+            on click -> rechoreographClicked
+            text redirectBtnLabel
+          }
+          button closeLayersBtn(type: "button") {
+            style {
+              height: 28px
+              padding: { x: theme.space03, y: 0 }
+              radius: theme.radiusPill
+              border: none
+              background: theme.ivory
+              color: theme.ivoryInk
+              font: { family: inherit, size: theme.textXs, weight: 600 }
+              cursor: pointer
+            }
+            on click -> closeLayersClicked
+            text "Done"
+          }
+        }
+      }
+
+      div layersStrip {
+        style {
+          display: flex
+          gap: theme.space03
+          overflowX: auto
+          padding: { bottom: theme.space02 }
+        }
+        slot layersSlot
+      }
+    }
+  }
+}

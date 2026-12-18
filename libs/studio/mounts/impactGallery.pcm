@@ -1,0 +1,65 @@
+mount ImpactGalleryView to impactGallery.flow {
+  titleText       <- ui.titleText
+  subtitleText    <- ui.subtitleText
+  compatLabel     <- ui.compatLabel
+  gateSummaryText <- ui.gateSummaryText
+  commitBtnLabel  <- ui.commitBtnLabel
+  open            <- ui.open
+  showStrategies  <- ui.showStrategies
+  showGateBanner  <- ui.showGateBanner
+  hasAlerts       <- ui.hasAlerts
+  preparing       <- ui.preparing
+  hasCards        <- ui.hasCards
+  hasChangedPaths <- ui.hasChangedPaths
+  disableCancel   <- ui.disableCancel
+  disableCommit   <- ui.disableCommit
+
+  on cancelClicked -> cancelClicked
+  on commitClicked -> commitClicked
+
+  each strategiesSlot <- ui.strategies (key: id) as ImpactStrategyBtn {
+    label    <- row.label
+    hint     <- row.hint
+    testId   <- row.testId
+    active   <- row.active
+    disabled <- row.disabled
+    on selected -> strategySelected(id: row.id)
+  }
+
+  each alertsSlot <- ui.alerts (key: id) as ImpactAlertLine {
+    textVal <- row.textVal
+    isError <- row.isError
+  }
+
+  each cardsSlot <- ui.cards (key: id) as ImpactCard {
+    componentName     <- row.componentName
+    filePath          <- row.filePath
+    changeBadge       <- row.changeBadge
+    targetId          <- row.targetId
+    hopLabel          <- row.hopLabel
+    beforeUrl         <- row.beforeUrl
+    afterUrl          <- row.afterUrl
+    beforePlaceholder <- row.beforePlaceholder
+    afterPlaceholder  <- row.afterPlaceholder
+    diffSummary       <- row.diffSummary
+    visuallyChanged   <- row.visuallyChanged
+    selectable        <- row.selectable
+    hasChangeBadge    <- row.hasChangeBadge
+    hasTargetId       <- row.hasTargetId
+    hasVisualPair     <- row.hasVisualPair
+    hasBeforeImg      <- row.hasBeforeImg
+    hasAfterImg       <- row.hasAfterImg
+    hasDiffSummary    <- row.hasDiffSummary
+    hasReasons        <- row.hasReasons
+
+    on clicked -> cardClicked(id: row.id)
+
+    each reasonsSlot <- row.reasons (key: id) as ImpactReasonChip {
+      reasonText <- row.reasonText
+    }
+  }
+
+  each filesSlot <- ui.files (key: id) as ImpactFileItem {
+    pathLabel <- row.pathLabel
+  }
+}

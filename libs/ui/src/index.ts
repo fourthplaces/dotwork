@@ -26,6 +26,12 @@ export { mountQuickFindModalView } from './mounts/quickFind/index.ts';
 export { mountFilesNavPanel } from './mounts/filesNav/index.ts';
 export { mountHomeLibraryView } from './mounts/homeLibrary/index.ts';
 export { mountStudioModalsView } from './mounts/studioModals/index.ts';
+export { mountPreviewHudView } from './mounts/previewHud/index.ts';
+export { mountWorkshopBarView } from './mounts/workshopBar/index.ts';
+export { mountPipelineUiView } from './mounts/pipelineUi/index.ts';
+export { mountHistoryTopBannerView } from './mounts/historyTopBanner/index.ts';
+export { mountHistoryReelBarView } from './mounts/historyReelBar/index.ts';
+export { mountImpactGalleryView } from './mounts/impactGallery/index.ts';
 export {
   createDoodleCanvasExtern,
   type DoodleCanvasController,
@@ -65,44 +71,21 @@ export {
   type StageFilmstripFrame,
   type StagePlaytestPill,
 } from './views/stage/StageChrome.tsx';
+export { CanvasBoardLayer, type CanvasBoardLayerProps } from './views/stage/CanvasBoardLayer.tsx';
 export {
-  ComponentWorkshopBar,
-  type ComponentWorkshopBarProps,
-  type WorkshopExclusiveGroup,
-  type WorkshopFlagVariant,
-} from './views/stage/ComponentWorkshopBar.tsx';
-export {
-  HistoryTopBanner,
-  HistoryReelBar,
-  type HistoryTopBannerProps,
-  type HistoryReelBarProps,
   type HistoryReelBeatItem,
-} from './views/stage/HistoryReelBar.tsx';
-export {
-  ImpactGalleryDrawer,
-  type ImpactGalleryDrawerProps,
+  type HistoryReelPlaybackSpeed,
   type ImpactGalleryCardItem,
   type ImpactGateBanner,
   type ImpactGraftStrategy,
-} from './views/stage/ImpactGalleryDrawer.tsx';
-export {
-  PreviewHud,
-  type PreviewHudProps,
-  type PreviewCanvasOption,
-  type PreviewViewportOption,
-} from './views/stage/PreviewHud.tsx';
-export { CanvasBoardLayer, type CanvasBoardLayerProps } from './views/stage/CanvasBoardLayer.tsx';
-export {
-  PipelineStrip,
-  type PipelineStripProps,
+  type PipelineLayerCardItem,
   type PipelineStageId,
   type PipelineStudyOption,
-} from './views/stage/PipelineStrip.tsx';
-export {
-  LayersDrawer,
-  type LayersDrawerProps,
-  type PipelineLayerCardItem,
-} from './views/stage/LayersDrawer.tsx';
+  type PreviewCanvasOption,
+  type PreviewViewportOption,
+  type WorkshopExclusiveGroup,
+  type WorkshopFlagVariant,
+} from './models.ts';
 
 export {
   type LeftFileDeletePolicy,

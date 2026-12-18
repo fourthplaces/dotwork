@@ -1,0 +1,709 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+public component HistoryRefOption {
+  prop label: string = "main"
+  prop value: string = "main"
+
+  render option root(value: value) {
+    text label
+  }
+}
+
+public component HistoryTopBannerView {
+  prop activeRef: string = "main"
+  prop scopeChipText: string = ""
+  prop isolateBtnText: string = ""
+  prop isolateTitle: string = ""
+  prop liveBehindText: string = ""
+
+  variant hasMultipleRefs
+  variant hasElementScope
+  variant canClearScope
+  variant canIsolate
+  variant hasLiveBehind
+  variant showComment
+  variant placingComment
+
+  signal refSelected(value: string)
+  signal clearScopeClicked
+  signal startScopeClicked
+  signal refreshLiveClicked
+  signal commentToggled
+  signal exitClicked
+
+  render div root(role: "region", aria-label: "History mode", data-testid: "history-top-banner") {
+    style {
+      pointerEvents: auto
+      position: relative
+      zIndex: 36
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      height: theme.controlLg
+      padding: { x: theme.space04, y: 0 }
+      radius: theme.radiusPill
+      background: theme.bgPill
+      border: { width: 1px, style: solid, color: theme.border }
+      shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
+      color: theme.inkPrimary
+      font: { size: theme.textXs }
+    }
+
+    span modeBadge {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        font: { size: theme.textXs, weight: 600 }
+        color: theme.inkPrimary
+      }
+      span dot(aria-hidden: "true") {
+        style {
+          width: 6px
+          height: 6px
+          radius: theme.radiusPill
+          background: theme.accent
+        }
+      }
+      icons.IconHistory(size: "xs")
+      span modeLabel {
+        text "History Mode"
+      }
+    }
+
+    div refWrap {
+      style {
+        display: none
+      }
+      style variant hasMultipleRefs {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+      }
+      span sepRef(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 16px
+          background: theme.border
+        }
+      }
+      label refLabel(title: "Switch DAG Take") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          color: theme.inkMuted
+          font: { size: theme.textMicro }
+        }
+        span refPrefix {
+          text "Take"
+        }
+        select refSelect(aria-label: "Active history take", data-testid: "history-ref-select", value: activeRef) {
+          style {
+            height: 24px
+            padding: { x: theme.space02, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+          }
+          on change -> refSelected
+          slot refsSlot
+        }
+      }
+    }
+
+    div scopeWrap {
+      style {
+        display: none
+      }
+      style variant hasElementScope {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+      }
+      span sepScope(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 16px
+          background: theme.border
+        }
+      }
+      span scopeChip(data-testid: "history-element-scope-chip") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          background: theme.accentSoft
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          color: theme.accent
+          font: { size: theme.textMicro, weight: 550 }
+        }
+        span scopeText {
+          text scopeChipText
+        }
+        button clearScopeBtn(type: "button", aria-label: "Exit element time machine") {
+          style {
+            display: none
+          }
+          style variant canClearScope {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 16px
+            height: 16px
+            padding: 0
+            border: none
+            background: transparent
+            color: theme.accent
+            cursor: pointer
+          }
+          on click -> clearScopeClicked
+          icons.IconClose(size: "xs")
+        }
+      }
+    }
+
+    div isolateWrap {
+      style {
+        display: none
+      }
+      style variant canIsolate {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+      }
+      span sepIso(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 16px
+          background: theme.border
+        }
+      }
+      button isolateBtn(type: "button", title: isolateTitle, data-testid: "history-element-scope-btn") {
+        style {
+          height: 26px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          cursor: pointer
+        }
+        on click -> startScopeClicked
+        text isolateBtnText
+      }
+    }
+
+    div liveBehindWrap {
+      style {
+        display: none
+      }
+      style variant hasLiveBehind {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+      }
+      span sepLive(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 16px
+          background: theme.border
+        }
+      }
+      button liveBehindBtn(type: "button", title: "Live workspace updated while scrubbing — click to refresh timeline", data-testid: "history-live-behind-btn") {
+        style {
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          background: theme.accentSoft
+          color: theme.accent
+          font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        on click -> refreshLiveClicked
+        text liveBehindText
+      }
+    }
+
+    div commentWrap {
+      style {
+        display: none
+      }
+      style variant showComment {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+      }
+      span sepComment(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 16px
+          background: theme.border
+        }
+      }
+      button commentBtn(type: "button", title: "Drop a comment pin on this frame", data-testid: "history-comment-btn") {
+        style {
+          height: 26px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          cursor: pointer
+        }
+        style variant placingComment {
+          background: theme.bgWellActive
+          color: theme.inkPrimary
+          font: { weight: 600 }
+        }
+        on click -> commentToggled
+        text "Comment"
+      }
+    }
+
+    span sepExit(aria-hidden: "true") {
+      style {
+        width: 1px
+        height: 16px
+        background: theme.border
+      }
+    }
+
+    button exitBtn(type: "button", title: "Return to live committed stage (Esc)", data-testid: "history-exit-btn") {
+      style {
+        height: 26px
+        padding: { x: theme.space04, y: 0 }
+        radius: theme.radiusPill
+        border: none
+        background: theme.bgWellActive
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textXs, weight: 600 }
+        cursor: pointer
+      }
+      on click -> exitClicked
+      text "Exit"
+    }
+  }
+}
+
+public component HistoryTickBtn {
+  prop heightPct: number = 40
+  prop titleText: string = ""
+
+  variant current
+  variant bookmarked
+  variant live
+
+  signal clicked
+
+  render button root(type: "button", title: titleText) {
+    style {
+      flex: 1
+      minWidth: 2px
+      height: calc(heightPct * 1%)
+      padding: 0
+      border: none
+      radius: 2px
+      background: theme.borderStrong
+      cursor: pointer
+      opacity: 0.65
+    }
+    style variant live {
+      background: theme.live
+      opacity: 0.9
+    }
+    style variant bookmarked {
+      background: theme.accent
+      opacity: 0.95
+    }
+    style variant current {
+      background: theme.ivory
+      opacity: 1
+    }
+    on click -> clicked
+  }
+}
+
+public component HistoryReelBarView {
+  prop errorText: string = ""
+  prop counterText: string = "0 / 0"
+  prop beatLabel: string = "No revisions yet"
+  prop authorText: string = ""
+  prop changedText: string = ""
+  prop bookmarkGlyph: string = "☆"
+  prop bookmarkTitle: string = "Bookmark this revision"
+  prop blinkLabel: string = "Compare Live"
+  prop prepareLabel: string = "Prepare Commit…"
+  prop prepareTitle: string = "Inspect blast radius and commit this state onto live"
+  prop speedText: string = "1×"
+  prop sliderMax: string = "0"
+  prop sliderValue: string = "0"
+
+  variant hasError
+  variant hasActiveBeat
+  variant hasChanged
+  variant bookmarked
+  variant blinkCommitted
+  variant playing
+  variant disableBookmark
+  variant disableBlink
+  variant disablePrepare
+  variant disablePrev
+  variant disablePlay
+  variant disableNext
+  variant disableSpeed
+  variant disableSlider
+
+  signal bookmarkClicked
+  signal blinkClicked
+  signal prepareClicked
+  signal prevClicked
+  signal playToggled
+  signal nextClicked
+  signal speedCycled
+  signal sliderChanged(value: string)
+
+  render div root(role: "region", aria-label: "Change reel scrubber", data-testid: "history-reel-bar") {
+    style {
+      pointerEvents: auto
+      width: 680px
+      maxWidth: 92vw
+      padding: { x: theme.space04, y: theme.space03 }
+      radius: theme.radiusLg
+      background: theme.bgPill
+      border: { width: 1px, style: solid, color: theme.border }
+      shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      color: theme.inkPrimary
+    }
+
+    div errBanner(role: "alert") {
+      style {
+        display: none
+      }
+      style variant hasError {
+        display: block
+        padding: { x: theme.space03, y: theme.space02 }
+        radius: theme.radiusSm
+        background: theme.bgWell
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        color: theme.inkPrimary
+        font: { size: theme.textXs }
+      }
+      text errorText
+    }
+
+    div metaRow {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space03
+      }
+
+      div beatInfo {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space02
+          minWidth: 0
+          flex: 1
+        }
+
+        span counter(data-testid: "history-reel-counter") {
+          style {
+            font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+            color: theme.inkMuted
+            flexShrink: 0
+          }
+          text counterText
+        }
+
+        span labelSpan(title: beatLabel) {
+          style {
+            font: { size: theme.textXs, weight: 550 }
+            color: theme.inkPrimary
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text beatLabel
+        }
+
+        span authorSpan {
+          style {
+            display: none
+          }
+          style variant hasActiveBeat {
+            display: inline
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+            flexShrink: 0
+          }
+          text authorText
+        }
+
+        span changedPill {
+          style {
+            display: none
+          }
+          style variant hasChanged {
+            display: inline-flex
+            padding: { x: theme.space02, y: 1px }
+            radius: theme.radiusPill
+            background: theme.accentSoft
+            color: theme.accent
+            font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+            flexShrink: 0
+          }
+          text changedText
+        }
+      }
+
+      div rightActions {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space02
+          flexShrink: 0
+        }
+
+        button bookmarkBtn(type: "button", title: bookmarkTitle, data-testid: "history-bookmark-btn") {
+          style {
+            height: 24px
+            padding: { x: theme.space02, y: 0 }
+            radius: theme.radiusPill
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: inherit, size: theme.textXs }
+            cursor: pointer
+          }
+          style variant bookmarked {
+            color: theme.accent
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+          }
+          style variant disableBookmark {
+            opacity: 0.4
+            cursor: default
+          }
+          on click -> bookmarkClicked
+          text bookmarkGlyph
+        }
+
+        button blinkBtn(type: "button", title: "Toggle between this historical draft and live committed state", data-testid: "history-blink-btn") {
+          style {
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            radius: theme.radiusPill
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant blinkCommitted {
+            background: theme.accentSoft
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            color: theme.accent
+          }
+          style variant disableBlink {
+            opacity: 0.4
+            cursor: default
+          }
+          on click -> blinkClicked
+          text blinkLabel
+        }
+
+        button prepareBtn(type: "button", title: prepareTitle, data-testid: "history-prepare-commit-btn") {
+          style {
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            radius: theme.radiusPill
+            border: none
+            background: theme.ivory
+            color: theme.ivoryInk
+            font: { family: inherit, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          style variant disablePrepare {
+            opacity: 0.4
+            cursor: default
+          }
+          on click -> prepareClicked
+          text prepareLabel
+        }
+      }
+    }
+
+    div controlsRow {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space03
+      }
+
+      div transport {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+          flexShrink: 0
+        }
+
+        button prevBtn(type: "button", aria-label: "Previous revision", data-testid: "history-step-prev") {
+          style {
+            width: 24px
+            height: 24px
+            radius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.inkPrimary
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            cursor: pointer
+          }
+          style variant disablePrev {
+            opacity: 0.35
+            cursor: default
+          }
+          on click -> prevClicked
+          icons.IconChevronLeft(size: "xs")
+        }
+
+        button playBtn(type: "button", aria-label: "Play or pause change reel", data-testid: "history-play-btn") {
+          style {
+            width: 26px
+            height: 26px
+            radius: theme.radiusPill
+            border: none
+            background: theme.bgWellActive
+            color: theme.inkPrimary
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            cursor: pointer
+          }
+          style variant disablePlay {
+            opacity: 0.35
+            cursor: default
+          }
+          on click -> playToggled
+          span playIcon {
+            style {
+              display: inline-flex
+            }
+            style variant playing {
+              display: none
+            }
+            icons.IconPlay(size: "xs")
+          }
+          span pauseIcon {
+            style {
+              display: none
+            }
+            style variant playing {
+              display: inline-flex
+            }
+            icons.IconPause(size: "xs")
+          }
+        }
+
+        button nextBtn(type: "button", aria-label: "Next revision", data-testid: "history-step-next") {
+          style {
+            width: 24px
+            height: 24px
+            radius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.inkPrimary
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            cursor: pointer
+          }
+          style variant disableNext {
+            opacity: 0.35
+            cursor: default
+          }
+          on click -> nextClicked
+          icons.IconChevronRight(size: "xs")
+        }
+
+        button speedBtn(type: "button", title: "Cycle playback speed", data-testid: "history-speed-btn") {
+          style {
+            height: 22px
+            padding: { x: theme.space02, y: 0 }
+            radius: theme.radiusPill
+            border: none
+            background: theme.tintSubtle
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          style variant disableSpeed {
+            opacity: 0.35
+            cursor: default
+          }
+          on click -> speedCycled
+          text speedText
+        }
+      }
+
+      div scrubberWrap {
+        style {
+          flex: 1
+          position: relative
+          display: flex
+          flexDirection: column
+          gap: theme.space02
+          minWidth: 0
+        }
+
+        div ticksRow(aria-hidden: "true") {
+          style {
+            display: flex
+            alignItems: flex-end
+            gap: theme.space01
+            height: 18px
+            width: 100%
+          }
+          slot ticksSlot
+        }
+
+        input rangeSlider(
+          type: "range",
+          min: "0",
+          max: sliderMax,
+          step: "1",
+          value: sliderValue,
+          aria-label: "Scrub revision timeline",
+          data-testid: "history-reel-slider"
+        ) {
+          style {
+            width: 100%
+            margin: 0
+          }
+          style variant disableSlider {
+            opacity: 0.4
+          }
+          on input -> sliderChanged
+        }
+      }
+    }
+  }
+}

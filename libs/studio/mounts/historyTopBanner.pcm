@@ -1,0 +1,26 @@
+mount HistoryTopBannerView to historyTopBanner.flow {
+  activeRef       <- ui.activeRef
+  scopeChipText   <- ui.scopeChipText
+  isolateBtnText  <- ui.isolateBtnText
+  isolateTitle    <- ui.isolateTitle
+  liveBehindText  <- ui.liveBehindText
+  hasMultipleRefs <- ui.hasMultipleRefs
+  hasElementScope <- ui.hasElementScope
+  canClearScope   <- ui.canClearScope
+  canIsolate      <- ui.canIsolate
+  hasLiveBehind   <- ui.hasLiveBehind
+  showComment     <- ui.showComment
+  placingComment  <- ui.placingComment
+
+  on refSelected        -> refSelected
+  on clearScopeClicked  -> clearScopeClicked
+  on startScopeClicked  -> startScopeClicked
+  on refreshLiveClicked -> refreshLiveClicked
+  on commentToggled     -> commentClicked
+  on exitClicked        -> exitClicked
+
+  each refsSlot <- ui.refs (key: id) as HistoryRefOption {
+    label <- row.label
+    value <- row.value
+  }
+}

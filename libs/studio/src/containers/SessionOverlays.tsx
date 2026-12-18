@@ -2,7 +2,6 @@ import { useCallback, useMemo } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
   AttentionOverlay,
-  ComponentWorkshopBar,
   IconLayout,
   IconPlay,
   KitIconHistory,
@@ -12,6 +11,7 @@ import {
   StageToolbarPill,
   StageToolSep,
 } from '@dotwork/ui';
+import { WorkshopBarHost } from './StageBarsHosts.tsx';
 import { toVariantIdentifier } from '../app/componentWorkshop.ts';
 import {
   useActiveBranch,
@@ -316,7 +316,7 @@ export function StageTopBar(props: {
     // 2. Component Workshop Mode — morphs the single Top Bar (zero second stacked bar)
     if (workshopComponent) {
       return (
-        <ComponentWorkshopBar
+        <WorkshopBarHost
           inline
           rootLabel={(scopeStack.length > 1 ? scopeStack[0]?.label : null) ?? project?.title ?? 'Scene'}
           componentName={workshopComponent.name}

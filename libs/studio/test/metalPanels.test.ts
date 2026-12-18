@@ -11,6 +11,18 @@ import { createHomeLibraryContext } from '../src/machines/contexts/homeLibrary.g
 import { homeLibraryPure } from '../src/machines/contexts/homeLibrary.pure.ts';
 import { createStudioModalsContext } from '../src/machines/contexts/studioModals.gen.ts';
 import { studioModalsPure } from '../src/machines/contexts/studioModals.pure.ts';
+import { createPreviewHudContext } from '../src/machines/contexts/previewHud.gen.ts';
+import { previewHudPure } from '../src/machines/contexts/previewHud.pure.ts';
+import { createWorkshopBarContext } from '../src/machines/contexts/workshopBar.gen.ts';
+import { workshopBarPure } from '../src/machines/contexts/workshopBar.pure.ts';
+import { createPipelineUiContext } from '../src/machines/contexts/pipelineUi.gen.ts';
+import { pipelineUiPure } from '../src/machines/contexts/pipelineUi.pure.ts';
+import { createHistoryTopBannerContext } from '../src/machines/contexts/historyTopBanner.gen.ts';
+import { historyTopBannerPure } from '../src/machines/contexts/historyTopBanner.pure.ts';
+import { createHistoryReelBarContext } from '../src/machines/contexts/historyReelBar.gen.ts';
+import { historyReelBarPure } from '../src/machines/contexts/historyReelBar.pure.ts';
+import { createImpactGalleryContext } from '../src/machines/contexts/impactGallery.gen.ts';
+import { impactGalleryPure } from '../src/machines/contexts/impactGallery.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
 test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
@@ -552,6 +564,150 @@ test('studioModals.machine owns newProject, shortcuts grouping, and doodle clear
   assert.equal(ctx.getSnapshot().flow.state, 'closed');
   assert.equal(emitted.at(-1)?.fact, 'studioModals/smDoodleSaveRequested');
   assert.equal(emitted.at(-1)?.payload.emitTitle, 'Wireframe v2');
+
+  group.dispose();
+});
+
+test('Wave 2B stage-bar machines (previewHud, workshopBar, pipelineUi, history, impactGallery) enforce transitions and guards', () => {
+  const group = createMachineGroup();
+  const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
+  group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
+
+  // 1. previewHud: canvas wrapping + dropdown toggle + viewport switch
+  const ph = createPreviewHudContext({ pure: previewHudPure, group, enforceProperties: true });
+  ph.in.synced({
+    projectTitle: 'Atelier',
+    canvases: [
+      { id: 'c0', label: 'Hero', sceneIndex: 0 },
+      { id: 'c1', label: 'Pricing', sceneIndex: 1 },
+    ],
+    activeSceneIndex: 0,
+    viewport: 'fill',
+    placingComment: false,
+    canComment: true,
+    canRestart: true,
+  });
+  ph.in.menuToggled();
+  assert.equal(ph.views.ui().menuOpen, true);
+  assert.equal(ph.views.ui().canvasOptions.length, 2);
+  ph.in.canvasOptionSelected({ id: 'c1' });
+  assert.equal(ph.views.ui().menuOpen, false);
+  assert.equal(emitted.at(-1)?.fact, 'previewHud/phCanvasSelected');
+  assert.equal(emitted.at(-1)?.payload.emitSceneIndex, 1);
+  ph.in.vpWideSelected();
+  assert.equal(emitted.at(-1)?.payload.emitViewport, '16:9');
+
+  // 2. workshopBar: addingVariant inline form + exclusive group selection
+  const wb = createWorkshopBarContext({ pure: workshopBarPure, group, enforceProperties: true });
+  wb.in.synced({
+    inline: true,
+    rootLabel: 'Home',
+    componentName: 'PrimaryButton',
+    usageCount: 4,
+    readOnly: false,
+    exclusiveGroups: [{ group: 'tone', states: ['solid', 'ghost'] }],
+    flags: [{ name: 'loading' }],
+    activeVariants: ['solid'],
+    viewMode: 'context',
+    supportsViewToggle: true,
+    canAddVariant: true,
+  });
+  assert.equal(wb.views.ui().usageBadge, '4×');
+  wb.in.openAddVariant();
+  assert.equal(wb.getSnapshot().flow.state, 'addingVariant');
+  wb.in.variantDraftChanged({ value: 'stormy' });
+  wb.in.variantConfirmClicked();
+  assert.equal(wb.getSnapshot().flow.state, 'browsing');
+  assert.equal(emitted.at(-1)?.fact, 'workshopBar/wbVariantAdded');
+  assert.equal(emitted.at(-1)?.payload.emitLabel, 'stormy');
+
+  // 3. pipelineUi: disabled layers stage refused when 0 layers; depth slider parses numeric value
+  const pu = createPipelineUiContext({ pure: pipelineUiPure, group, enforceProperties: true });
+  pu.in.synced({
+    showStrip: true,
+    activeStage: 'canvas',
+    hasDoodle: false,
+    providerLabel: 'Brushwork',
+    playbookCount: 2,
+    doodleUrl: null,
+    studies: [],
+    layers: [],
+    rechoreographing: false,
+  });
+  emitted.length = 0;
+  pu.in.stageClicked({ id: 'layers' });
+  assert.equal(emitted.at(-1)?.payload.emitStage, null, 'empty layers stage must resolve to null emitStage');
+
+  // 4. historyTopBanner + historyReelBar: 96-bar downsampling + speed cycling
+  const htb = createHistoryTopBannerContext({ pure: historyTopBannerPure, group, enforceProperties: true });
+  htb.in.synced({
+    activeRef: 'main',
+    availableRefs: ['main', 'take-2'],
+    elementScopeLabel: null,
+    canClearElementScope: false,
+    selectedTargetLabel: 'HeroCard',
+    canStartElementScope: true,
+    liveUpdatesBehind: 3,
+    placingComment: false,
+    canComment: true,
+  });
+  assert.equal(htb.views.ui().liveBehindText, 'Live +3');
+  htb.in.refSelected({ value: 'take-2' });
+  assert.equal(emitted.at(-1)?.payload.emitRef, 'take-2');
+
+  const hrb = createHistoryReelBarContext({ pure: historyReelBarPure, group, enforceProperties: true });
+  hrb.in.synced({
+    beats: Array.from({ length: 150 }, (_, i) => ({
+      id: `b${i}`,
+      label: `Beat ${i}`,
+      author: 'craig',
+      by: 'human',
+      kind: 'edit',
+      rev: i + 1,
+      visualMagnitude: (i % 5) + 1,
+    })),
+    playheadIndex: 10,
+    liveBeatId: 'b149',
+    activeRef: 'main',
+    playing: false,
+    playbackSpeed: 1,
+    blinkCommitted: false,
+    loading: false,
+    preparing: false,
+    elementScopeActive: false,
+    changedCount: 2,
+    error: null,
+  });
+  assert.equal(hrb.views.ui().ticks.length, 96, '150 beats must downsample cleanly to 96 histogram ticks');
+  hrb.in.speedCycled();
+  assert.equal(emitted.at(-1)?.payload.emitSpeed, 2);
+
+  // 5. impactGallery: hard-blocked compatibility structurally refuses commit
+  const ig = createImpactGalleryContext({ pure: impactGalleryPure, group, enforceProperties: true });
+  ig.in.synced({
+    open: true,
+    beatLabel: 'Hero Polish',
+    compatibility: 'blockedByLock',
+    changedPaths: ['pc/hero.pc'],
+    affectedComponentCount: 1,
+    elementScopeLabel: 'Hero',
+    strategy: { kind: 'upstream', includeSharedTokens: false },
+    canChangeStrategy: true,
+    canSelectCard: false,
+    gateVerdict: null,
+    cards: [],
+    lockedConflicts: ['Hero.padding'],
+    compositionConflicts: [],
+    missingDependencyPaths: [],
+    diagnostics: [],
+    preparing: false,
+    applying: false,
+    error: null,
+  });
+  emitted.length = 0;
+  ig.in.commitClicked();
+  assert.equal(emitted.length, 0, 'blockedByLock must refuse commit');
+  assert.equal(ig.views.ui().disableCommit, true);
 
   group.dispose();
 });

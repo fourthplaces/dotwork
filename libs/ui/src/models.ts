@@ -173,3 +173,89 @@ export type RefinementItem = {
   whyBlocked?: string;
   status: 'open' | 'resolved' | 'dismissed';
 };
+
+export type PreviewCanvasOption = {
+  id: string;
+  label: string;
+  sceneIndex: number;
+};
+
+export type PreviewViewportOption = 'fill' | '16:9' | 'desktop' | 'mobile';
+
+export type WorkshopExclusiveGroup = {
+  group: string;
+  states: string[];
+  derived?: boolean;
+};
+
+export type WorkshopFlagVariant = {
+  name: string;
+  derived?: boolean;
+  triggers?: string[];
+};
+
+export type PipelineStageId = 'doodle' | 'study' | 'layers' | 'canvas';
+
+export type PipelineStudyOption = {
+  id: string;
+  label: string;
+  url: string;
+  active: boolean;
+};
+
+export type PipelineLayerCardItem = {
+  id: string;
+  label: string;
+  role: string;
+  renderMode: 'plane' | 'particles' | 'primitive';
+  url: string;
+  depth: number;
+  dots: number;
+  notes: string;
+  hidden: boolean;
+  focused: boolean;
+  savedToPlaybook: boolean;
+  savingToPlaybook: boolean;
+};
+
+export interface HistoryReelBeatItem {
+  id: string;
+  label: string;
+  author: string;
+  by: string;
+  kind: string;
+  rev: number;
+  bookmarked?: boolean;
+  visualMagnitude: number;
+}
+
+export type HistoryReelPlaybackSpeed = 0.5 | 1 | 2 | 5 | 10;
+
+export type ImpactGraftStrategy =
+  | { kind: 'detach'; preserveHeadProps: boolean }
+  | { kind: 'fork'; componentName?: string }
+  | { kind: 'upstream'; includeSharedTokens: boolean };
+
+export interface ImpactGalleryCardItem {
+  targetId?: string;
+  changeKind?: 'modified' | 'added' | 'removed';
+  file: string;
+  componentName: string;
+  hopDepth: number;
+  affectedInstanceIds: string[];
+  reasons: string[];
+  visuallyChanged: boolean;
+  diffSummary?: string | null;
+  beforeImageUrl: string | null;
+  afterImageUrl: string | null;
+}
+
+export interface ImpactGateBanner {
+  status: 'autoPass' | 'requireReview';
+  summary?: string;
+  surpriseReason?: string;
+  affectedComponents: number;
+  maxHopDepth?: number;
+  touchedSharedTokens?: string[];
+  recommendedResolutions?: string[];
+}

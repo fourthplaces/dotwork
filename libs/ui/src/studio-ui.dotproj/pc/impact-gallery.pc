@@ -1,0 +1,641 @@
+target html
+
+import "./tokens.pc" as theme
+
+public component ImpactStrategyBtn {
+  prop label: string = "Upstream"
+  prop hint: string = ""
+  prop testId: string = ""
+
+  variant active
+  variant disabled
+
+  signal selected
+
+  render button root(type: "button", role: "radio", title: hint, data-testid: testId) {
+    style {
+      height: 26px
+      padding: { x: theme.space03, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      cursor: pointer
+    }
+    style variant active {
+      background: theme.accentSoft
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      color: theme.accent
+      font: { weight: 600 }
+    }
+    style variant disabled {
+      opacity: 0.45
+      cursor: default
+    }
+    on click -> selected
+    text label
+  }
+}
+
+public component ImpactAlertLine {
+  prop textVal: string = ""
+  variant isError
+
+  render div root(role: "alert") {
+    style {
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusSm
+      background: theme.bgWell
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      color: theme.inkPrimary
+      font: { size: theme.textXs, lineHeight: 1.4 }
+    }
+    style variant isError {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+    }
+    text textVal
+  }
+}
+
+public component ImpactFileItem {
+  prop pathLabel: string = ""
+
+  render li root {
+    style {
+      font: { family: theme.fontMono, size: theme.textXs }
+      color: theme.inkPrimary
+    }
+    text pathLabel
+  }
+}
+
+public component ImpactReasonChip {
+  prop reasonText: string = ""
+
+  render span root {
+    style {
+      display: inline-flex
+      padding: { x: theme.space02, y: theme.space01 }
+      radius: theme.radiusPill
+      background: theme.bgWell
+      color: theme.inkMuted
+      font: { size: theme.textMicro }
+    }
+    text reasonText
+  }
+}
+
+public component ImpactCard {
+  prop componentName: string = "Component"
+  prop filePath: string = ""
+  prop changeBadge: string = ""
+  prop targetId: string = ""
+  prop hopLabel: string = "Direct"
+  prop beforeUrl: string = ""
+  prop afterUrl: string = ""
+  prop beforePlaceholder: string = "No preview"
+  prop afterPlaceholder: string = "No preview"
+  prop diffSummary: string = ""
+
+  variant visuallyChanged
+  variant selectable
+  variant hasChangeBadge
+  variant hasTargetId
+  variant hasVisualPair
+  variant hasBeforeImg
+  variant hasAfterImg
+  variant hasDiffSummary
+  variant hasReasons
+
+  signal clicked
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+      padding: theme.space03
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWell
+    }
+    style variant visuallyChanged {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+    }
+    style variant selectable {
+      cursor: pointer
+    }
+    on click -> clicked
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+      }
+
+      div nameGroup {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space01
+          minWidth: 0
+        }
+        strong compTitle {
+          style {
+            font: { size: theme.textSmall, weight: 600 }
+            color: theme.inkPrimary
+          }
+          text componentName
+        }
+        span fileLabel {
+          style {
+            font: { family: theme.fontMono, size: theme.textMicro }
+            color: theme.inkMuted
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text filePath
+        }
+      }
+
+      div badges {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+          flexShrink: 0
+        }
+
+        span changePill {
+          style {
+            display: none
+          }
+          style variant hasChangeBadge {
+            display: inline-flex
+            padding: { x: theme.space02, y: 1px }
+            radius: theme.radiusPill
+            background: theme.accentSoft
+            color: theme.accent
+            font: { size: theme.textMicro, weight: 600 }
+          }
+          text changeBadge
+        }
+
+        span targetPill {
+          style {
+            display: none
+          }
+          style variant hasTargetId {
+            display: inline-flex
+            padding: { x: theme.space02, y: 1px }
+            radius: theme.radiusPill
+            background: theme.tintSubtle
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: theme.textMicro }
+          }
+          text targetId
+        }
+
+        span hopPill {
+          style {
+            display: inline-flex
+            padding: { x: theme.space02, y: 1px }
+            radius: theme.radiusPill
+            background: theme.tintSubtle
+            color: theme.inkPrimary
+            font: { size: theme.textMicro, weight: 500 }
+          }
+          text hopLabel
+        }
+      }
+    }
+
+    div compareRow {
+      style {
+        display: none
+      }
+      style variant hasVisualPair {
+        display: grid
+        gridTemplateColumns: repeat(2, minmax(0, 1fr))
+        gap: theme.space02
+      }
+
+      figure beforeFig {
+        style {
+          margin: 0
+          display: flex
+          flexDirection: column
+          gap: theme.space01
+        }
+        figcaption beforeCap {
+          style {
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          text "Before (Live)"
+        }
+        img beforeImg(src: beforeUrl, alt: componentName) {
+          style {
+            display: none
+          }
+          style variant hasBeforeImg {
+            display: block
+            width: 100%
+            aspectRatio: "16 / 10"
+            objectFit: contain
+            background: theme.bgPanel
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+          }
+        }
+        div beforeEmpty {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: center
+            width: 100%
+            aspectRatio: "16 / 10"
+            background: theme.bgPanel
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          style variant hasBeforeImg {
+            display: none
+          }
+          text beforePlaceholder
+        }
+      }
+
+      figure afterFig {
+        style {
+          margin: 0
+          display: flex
+          flexDirection: column
+          gap: theme.space01
+        }
+        figcaption afterCap {
+          style {
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          text "After (Draft)"
+        }
+        img afterImg(src: afterUrl, alt: componentName) {
+          style {
+            display: none
+          }
+          style variant hasAfterImg {
+            display: block
+            width: 100%
+            aspectRatio: "16 / 10"
+            objectFit: contain
+            background: theme.bgPanel
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+          }
+        }
+        div afterEmpty {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: center
+            width: 100%
+            aspectRatio: "16 / 10"
+            background: theme.bgPanel
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          style variant hasAfterImg {
+            display: none
+          }
+          text afterPlaceholder
+        }
+      }
+    }
+
+    div diffSummaryEl {
+      style {
+        display: none
+      }
+      style variant hasDiffSummary {
+        display: block
+        font: { family: theme.fontMono, size: theme.textMicro }
+        color: theme.inkMuted
+      }
+      text diffSummary
+    }
+
+    div reasonsRow {
+      style {
+        display: none
+      }
+      style variant hasReasons {
+        display: flex
+        flexWrap: wrap
+        gap: theme.space01
+      }
+      slot reasonsSlot
+    }
+  }
+}
+
+public component ImpactGalleryView {
+  prop titleText: string = "Prepare Commit"
+  prop subtitleText: string = "0 files · 0 components in blast radius"
+  prop compatLabel: string = "Clean"
+  prop gateSummaryText: string = ""
+  prop commitBtnLabel: string = "Commit to Live"
+
+  variant open
+  variant showStrategies
+  variant showGateBanner
+  variant hasAlerts
+  variant preparing
+  variant hasCards
+  variant hasChangedPaths
+  variant disableCancel
+  variant disableCommit
+
+  signal cancelClicked
+  signal commitClicked
+
+  render div backdrop(role: "dialog", aria-modal: "true", aria-label: "Prepare history commit", data-testid: "impact-gallery-drawer") {
+    style {
+      display: none
+    }
+    style variant open {
+      position: fixed
+      inset: 0
+      zIndex: 75
+      background: theme.bgBackdrop
+      display: flex
+      alignItems: center
+      justifyContent: center
+      padding: theme.space05
+      pointerEvents: auto
+    }
+
+    div drawer {
+      style {
+        width: 820px
+        maxWidth: 94vw
+        maxHeight: 84vh
+        display: flex
+        flexDirection: column
+        gap: theme.space03
+        padding: theme.space05
+        radius: theme.radiusLg
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 20px, blur: 50px, color: theme.shadowPanel }
+        color: theme.inkPrimary
+      }
+
+      div head {
+        style {
+          display: flex
+          alignItems: flex-start
+          justifyContent: space-between
+          gap: theme.space03
+        }
+
+        div titleGroup {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space01
+          }
+          h3 titleHeading {
+            style {
+              margin: 0
+              font: { size: theme.textBody, weight: 600 }
+              color: theme.inkPrimary
+            }
+            text titleText
+          }
+          div subtitleEl {
+            style {
+              font: { size: theme.textXs }
+              color: theme.inkMuted
+            }
+            text subtitleText
+          }
+        }
+
+        div headRight {
+          style {
+            display: flex
+            alignItems: center
+            gap: theme.space02
+          }
+          span compatBadge(data-testid: "impact-compat-badge") {
+            style {
+              display: inline-flex
+              padding: { x: theme.space03, y: theme.space01 }
+              radius: theme.radiusPill
+              background: theme.bgWell
+              border: { width: 1px, style: solid, color: theme.border }
+              color: theme.inkPrimary
+              font: { size: theme.textMicro, weight: 600 }
+            }
+            text compatLabel
+          }
+          button closeBtn(type: "button", aria-label: "Close prepare commit drawer") {
+            style {
+              width: 28px
+              height: 28px
+              radius: theme.radiusPill
+              border: none
+              background: transparent
+              color: theme.inkMuted
+              font: { size: theme.textBody }
+              cursor: pointer
+            }
+            on click -> cancelClicked
+            text "×"
+          }
+        }
+      }
+
+      div strategyBar(role: "radiogroup", aria-label: "Graft strategy") {
+        style {
+          display: none
+        }
+        style variant showStrategies {
+          display: flex
+          flexWrap: wrap
+          gap: theme.space02
+        }
+        slot strategiesSlot
+      }
+
+      div gateBanner(data-testid: "impact-gate-banner") {
+        style {
+          display: none
+        }
+        style variant showGateBanner {
+          display: block
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          background: theme.accentSoft
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          color: theme.inkPrimary
+          font: { size: theme.textXs, lineHeight: 1.4 }
+        }
+        text gateSummaryText
+      }
+
+      div alertsWrap {
+        style {
+          display: none
+        }
+        style variant hasAlerts {
+          display: flex
+          flexDirection: column
+          gap: theme.space02
+        }
+        slot alertsSlot
+      }
+
+      div body {
+        style {
+          flex: 1
+          minHeight: 0
+          overflowY: auto
+          display: flex
+          flexDirection: column
+          gap: theme.space03
+        }
+
+        div preparingMsg {
+          style {
+            display: none
+          }
+          style variant preparing {
+            display: block
+            padding: theme.space05
+            textAlign: center
+            font: { size: theme.textXs }
+            color: theme.inkMuted
+          }
+          text "Computing isolated blast-radius previews…"
+        }
+
+        div cardsGrid(data-testid: "impact-gallery-grid") {
+          style {
+            display: none
+          }
+          style variant hasCards {
+            display: grid
+            gridTemplateColumns: repeat(2, minmax(0, 1fr))
+            gap: theme.space03
+          }
+          slot cardsSlot
+        }
+
+        div filesWrap {
+          style {
+            display: none
+          }
+          style variant hasChangedPaths {
+            display: flex
+            flexDirection: column
+            gap: theme.space02
+            padding: theme.space03
+            radius: theme.radiusMd
+            background: theme.bgWell
+          }
+          div filesTitle {
+            style {
+              font: { size: theme.textXs, weight: 600 }
+              color: theme.inkPrimary
+            }
+            text "Files to update on Live"
+          }
+          ul filesList {
+            style {
+              margin: 0
+              padding: { left: theme.space04 }
+              display: flex
+              flexDirection: column
+              gap: theme.space01
+            }
+            slot filesSlot
+          }
+        }
+      }
+
+      div foot {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space03
+          padding: { top: theme.space03 }
+          borderTop: { width: 1px, style: solid, color: theme.border }
+        }
+
+        span footHint {
+          style {
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          text "Applies atomically onto Live as a single forward beat (1× Undo)."
+        }
+
+        div footActions {
+          style {
+            display: flex
+            gap: theme.space02
+          }
+
+          button cancelBtn(type: "button") {
+            style {
+              height: 30px
+              padding: { x: theme.space04, y: 0 }
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.border }
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textXs, weight: 500 }
+              cursor: pointer
+            }
+            style variant disableCancel {
+              opacity: 0.45
+              cursor: default
+            }
+            on click -> cancelClicked
+            text "Cancel"
+          }
+
+          button commitBtn(type: "button", data-testid: "impact-commit-btn") {
+            style {
+              height: 30px
+              padding: { x: theme.space04, y: 0 }
+              radius: theme.radiusPill
+              border: none
+              background: theme.ivory
+              color: theme.ivoryInk
+              font: { family: inherit, size: theme.textXs, weight: 600 }
+              cursor: pointer
+            }
+            style variant disableCommit {
+              opacity: 0.4
+              cursor: default
+            }
+            on click -> commitClicked
+            text commitBtnLabel
+          }
+        }
+      }
+    }
+  }
+}
