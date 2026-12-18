@@ -679,6 +679,7 @@ dependencies = [
  "paperclip",
  "paperclip-html",
  "paperclip-lsp",
+ "paperclip-mount",
  "paperclip-native",
  "serde",
  "serde_json",
@@ -2629,6 +2630,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite 0.26.2",
+]
+
+[[package]]
+name = "paperclip-mount"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

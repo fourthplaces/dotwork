@@ -214,6 +214,27 @@ test('wall 18c keeps libs/rust/paperclip-lsp free of dotwork-* deps and referenc
   assert.equal((run.output.match(/wall 18 /g) ?? []).length, 2, run.output);
 });
 
+test('wall 18 + wall 18f protect paperclip core and paperclip-mount isolation including renamed deps, table headers, and grouped/aliased std imports', () => {
+  const bad = check({
+    'libs/rust/paperclip/Cargo.toml': '[dependencies]\npm = { package = "paperclip-mount", path = "../paperclip-mount" }\n[dependencies.dotwork-runtime]\npath = "../dotwork-runtime"\n',
+    'libs/rust/paperclip-mount/Cargo.toml': '[dependencies]\ndw = { package = "dotwork-runtime", path = "../dotwork-runtime" }\n[dependencies.dotwork-env]\npath = "../dotwork-env"\n',
+    'libs/rust/paperclip-mount/src/bad_io.rs': 'use std::{collections::{BTreeMap, HashMap}, fs};\npub fn leak() { let _ = dotwork_runtime::foo(); }\n',
+    'libs/rust/paperclip-mount/src/bad_alias.rs': 'use std as st;\npub fn alias() { let _ = st::fs::read("x"); }\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 18 .*libs\/rust\/paperclip\/Cargo\.toml/, bad.output);
+  assert.match(bad.output, /wall 18 .*libs\/rust\/paperclip-mount\/Cargo\.toml/, bad.output);
+  assert.match(bad.output, /wall 18 .*libs\/rust\/paperclip-mount\/src\/bad_io\.rs.*zero-I\/O/, bad.output);
+  assert.match(bad.output, /wall 18 .*libs\/rust\/paperclip-mount\/src\/bad_io\.rs.*Dotwork-agnostic/, bad.output);
+  assert.match(bad.output, /wall 18 .*libs\/rust\/paperclip-mount\/src\/bad_alias\.rs.*zero-I\/O/, bad.output);
+
+  const good = check({
+    'libs/rust/paperclip-mount/Cargo.toml': '[dependencies]\nserde.workspace = true\nserde_json.workspace = true\n',
+    'libs/rust/paperclip-mount/src/pure.rs': 'use std::collections::BTreeMap;\npub fn ok() -> usize { 1 }\n',
+  });
+  assert.equal(good.status, 0, good.output);
+});
+
 test('wall 19 forbids retired dotwork-studio, StudioHost, pkg-studio, and pkg-reader references', () => {
   const run = check({
     'libs/rust/dotwork-server/Cargo.toml': '[dependencies]\ndotwork-studio.workspace = true\n',

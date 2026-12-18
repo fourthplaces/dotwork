@@ -1,0 +1,117 @@
+//! Pure AST for Paperclip Mount (`.pcm`) v1 files.
+//!
+//! `.pcm` owns ONLY UI-to-state view binding (props, signals, wildcards, nested `each`
+//! collections, conditional `when` submounts, and typed `extern` adapter slots).
+//! It deliberately contains ZERO capability, security, declassification, spend, or repo-wall
+//! syntax — those belong exclusively to Air Rail's `app.rail`.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Span {
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PcmFile {
+    pub mounts: Vec<MountDecl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountDecl {
+    pub component: String,
+    /// One or more machine targets (e.g., `["settings.flow"]` or `["chat.flow", "composer.flow"]`).
+    /// Empty on nested submounts that inherit the enclosing machine scope.
+    pub machines: Vec<String>,
+    /// Optional slot name when mounted inside a parent (`mount CreateBar at createSlot`).
+    pub at_slot: Option<String>,
+    pub items: Vec<MountItem>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MountItem {
+    /// Explicit prop binding: `title <- ui.displayName | trimLabel`
+    PropBind {
+        prop: String,
+        from: String,
+        transforms: Vec<String>,
+        span: Span,
+    },
+    /// Wildcard prop binding: `bind ui.*` (expanded deterministically against ui + machine manifests)
+    WildcardBind { prefix: String, span: Span },
+    /// Explicit signal binding: `on approve -> approveRequested(id: ui.selectedId)`
+    SignalBind {
+        signal: String,
+        send: String,
+        args: Vec<SignalArg>,
+        auto_disable: bool,
+        span: Span,
+    },
+    /// Wildcard signal binding: `on * -> *` (expanded against ui signals + machine in_facts;
+    /// privileged targets are marked `privileged: true` so Air Rail rejects wildcard privilege escalation!)
+    WildcardSignal { span: Span },
+    /// Conditional submount: `when ui.creating mount CreateBar at createSlot { ... }`
+    WhenMount {
+        cond: String,
+        mount: MountDecl,
+        span: Span,
+    },
+    /// Collection binding supporting BOTH nested editorial hierarchies (`each ... { ... }`)
+    /// AND variant-matched polymorphic rows (`each ... match kind { variant => Comp { ... } }`).
+    EachBlock {
+        slot: String,
+        from: String,
+        key: String,
+        body: EachBody,
+        span: Span,
+    },
+    /// Explicit typed escape-hatch slot for third-party UI adapters (e.g., Prism UI / StyleX):
+    /// `slot customBody extern "@fourthplaces/prism-ui/RichEditorialBody" (from: ui.blocks)`
+    ExternSlot {
+        slot: String,
+        adapter: String,
+        from: Option<String>,
+        transforms: Vec<String>,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EachBody {
+    /// Nested inline block (optionally specifying a row component, e.g. `=> GroupCard { ... }`
+    /// or inline `{ ... }` for nested editorial collections).
+    Inline {
+        component: Option<String>,
+        items: Vec<MountItem>,
+    },
+    /// Discriminated union match (`match kind { folder => FnFolderRow { ... } }`).
+    Match {
+        discriminant: String,
+        arms: Vec<MatchArm>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchArm {
+    pub variant: String,
+    pub component: String,
+    pub items: Vec<MountItem>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignalArg {
+    pub name: Option<String>,
+    pub value: SignalArgValue,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignalArgValue {
+    Path(String),
+    StringLit(String),
+    BoolLit(bool),
+    IntLit(i64),
+}
