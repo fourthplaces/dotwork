@@ -84,8 +84,8 @@
 | Code | Outcome | Condition |
 | :--- | :--- | :--- |
 | `RAIL-MANIFEST-SCHEMA` | `FAIL` (exit 1) | `schema != "binding.evidence.v1"`. |
-| `RAIL-BINDING-INCOMPLETE` | `INCOMPLETE` (exit 3) | In closed mode: `complete != true`, missing/empty `provenance.inputs`, missing `edges`, or edge with empty `from`/`to`. |
-| `RAIL-PROVENANCE-STALE` | `INCOMPLETE` (exit 3) | Any `provenance.inputs[]` file changed on disk, missing, or uses `..` traversal. |
+| `RAIL-BINDING-INCOMPLETE` | `INCOMPLETE` (exit 3) | In closed mode: `complete != true`, missing/empty `component`, missing/empty `provenance.inputs`, missing `edges`, edge with empty `from`/`to`, non-string `transforms`, or (under `--require-binding-evidence` / when `--binding` is supplied) any declared `mount` missing matching non-empty evidence. |
+| `RAIL-PROVENANCE-STALE` | `INCOMPLETE` (exit 3) | Any `provenance.inputs[]` entry missing non-empty `path` or `sha256`, changed on disk, missing, or using `..` traversal. |
 | `RAIL-WILDCARD-PRIVILEGED` | `FAIL` (exit 1) | Any edge has `wildcard: true && privileged: true`. |
 | `RAIL-TAINT-UI-SINK` | `FAIL` (exit 1) | Any untrusted `taint` source flows into a dangerous `sink` without `declassified: true`. |
 | `RAIL-SECRET-UI` | `FAIL` (exit 1) | Any `classify secret` source flows across any UI binding edge. |
