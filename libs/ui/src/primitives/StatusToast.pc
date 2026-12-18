@@ -4,15 +4,16 @@ import "../studio-ui.dotproj/pc/tokens.pc" as theme
 
 /**
  * Self-hosted Paperclip UI primitive for Dotwork Studio status notifications.
+ * Pure declarative `.pc` with typed `signal dismiss` (zero controller HOC).
  * Compiled via `paperclip-html` (`pc-react`) into `StatusToast.pc.tsx` + `StatusToast.pc.css`.
  */
 public component StatusToast {
-  script(src: "./StatusToast.controller.tsx", target: "react", name: "StatusToast")
-
   prop text = "Saved"
+  prop role = "status"
   variant kind = info | error
+  signal dismiss
 
-  render div root {
+  render div root(role: role, aria-live: "polite") {
     style {
       position: fixed
       right: 16px
@@ -44,6 +45,7 @@ public component StatusToast {
     }
 
     button dismissBtn(type: "button") {
+      on press -> dismiss
       style {
         padding: { x: 8px, y: 4px }
         radius: 6px

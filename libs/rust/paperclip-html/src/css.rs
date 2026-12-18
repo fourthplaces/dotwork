@@ -3212,6 +3212,20 @@ impl<'a> CssLowerCtx<'a> {
                         }
                     }
                 }
+                let mut children = Vec::new();
+                for ch in &el.children {
+                    self.lower_child_into(
+                        file,
+                        owner_comp,
+                        ch,
+                        root_class,
+                        emit_base_css,
+                        prop_bindings,
+                        slot_inserts,
+                        incoming_overrides,
+                        &mut children,
+                    );
+                }
                 return HtmlNode::MountedTarget {
                     virt_id,
                     source_id: el.id.clone(),
@@ -3223,7 +3237,7 @@ impl<'a> CssLowerCtx<'a> {
                     bindings,
                     pins: BTreeMap::new(),
                     variants: BTreeMap::new(),
-                    children: Vec::new(),
+                    children,
                 };
             }
         }

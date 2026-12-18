@@ -15,13 +15,22 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+export type RenderMode = "canvas" | "preview" | "export";
+
+export interface PcDomCreateOptions {
+  renderMode?: RenderMode;
+}
+
 export interface PcDomHandle<P = Record<string, any>> {
   readonly root: Element;
   readonly nodes: Record<string, Element>;
   readonly slots: Record<string, SlotHandle>;
   readonly primaryControl?: Element;
   readonly hasExitAnimation?: boolean;
-  readonly onSignal?: (signal: string, handler: (payload?: unknown) => void) => () => void;
+  onSignal?(signal: string, handler: (payload?: unknown) => void): () => void;
+  setSignalDisabled?(signal: string, disabled: boolean): void;
+  snapshotTargets?(): Record<string, unknown>;
+  restoreTargets?(state: Record<string, unknown>): void;
   setVar(cssVar: string, value: string | number | undefined): void;
   update(next: Partial<P>): void;
   destroy(): void;
@@ -44,13 +53,21 @@ export interface MountedTargetSpec {
   component: string;
   sourceFile: string;
   params: Record<string, unknown>;
-  /** Emit a typed `.pc` signal from a black-box host widget back to the parent / `.rail` mount. */
+  /** Calm `'canvas'` on the Studio edit stage; live interactive in `'preview'` / `'export'`. */
+  renderMode?: RenderMode;
+  /** Emit a typed `.pc` signal from a widget/engine back to the parent / `.rail` mount. */
   emit?: (signal: string, payload?: unknown) => void;
+  /** Project a Paperclip-authored named slot (`insert pin { ... }`) into an outlet element owned by this widget. */
+  mountSlot?: (name: string, outlet: Element) => () => void;
 }
 
 export interface MountedTargetHandle {
-  update(params: Record<string, unknown>): void;
+  update(params: Record<string, unknown>, renderMode?: RenderMode): void;
   destroy(): void;
+  /** Optional state snapshot preserved across live HMR or Studio state swaps. */
+  snapshot?(): unknown;
+  /** Optional state restore invoked after a hot-swap. */
+  restore?(state: unknown): void;
 }
 
 export type TargetAdapterFn = (el: Element, spec: MountedTargetSpec) => MountedTargetHandle | void;
@@ -61,13 +78,130 @@ export function registerTargetAdapter(target: string, adapter: TargetAdapterFn):
   targetAdapters.set(target, adapter);
 }
 
+const NOOP_MOUNT_SLOT = (_name: string, _outlet: Element): (() => void) => () => {};
+
+/**
+ * Create a clean `mountSlot(name, outlet)` projector from compiled `.pc` slot factories.
+ * Tracks every inserted node so the returned disposer removes only what it projected.
+ */
+export function createSlotProjector(
+  factories: Record<string, () => Node>,
+): (name: string, outlet: Element) => () => void {
+  return (name: string, outlet: Element) => {
+    const factory = factories[name];
+    if (!factory) return () => {};
+    const node = factory();
+    const inserted: Node[] = [];
+    if (node.nodeType === 11 /* DocumentFragment */) {
+      let ch = node.firstChild;
+      while (ch) {
+        inserted.push(ch);
+        ch = ch.nextSibling;
+      }
+      outlet.appendChild(node);
+    } else {
+      inserted.push(node);
+      outlet.appendChild(node);
+    }
+    return () => {
+      for (let i = 0; i < inserted.length; i++) {
+        const n = inserted[i];
+        if (n.parentNode) n.parentNode.removeChild(n);
+      }
+      inserted.length = 0;
+    };
+  };
+}
+
+/**
+ * Unify legacy `BackingComponentModule` (`target: "web"`, e.g. `interactive-map.ts`) into the
+ * single `MountedTarget` widget contract with full `renderMode`, `mountSlot`, `emit`, `snapshot`,
+ * and `restore` fidelity.
+ */
+export function adaptBackingComponent(
+  mountFn: (
+    ctx: {
+      el: HTMLElement;
+      renderMode: RenderMode;
+      mountSlot: (name: string, outletEl: HTMLElement) => () => void;
+      emit: (event: string, payload?: unknown) => void;
+      setVariant: (name: string, active: boolean) => void;
+      getSiblingRects: () => Array<{ id: string; rect: { x: number; y: number; width: number; height: number } }>;
+    },
+    props: Record<string, unknown>,
+    variants: Record<string, boolean>,
+  ) =>
+    | {
+        update?: (nextProps: Record<string, unknown>, nextVariants: Record<string, boolean>, renderMode: RenderMode) => void;
+        snapshot?: () => unknown;
+        restore?: (state: unknown) => void;
+        unmount?: () => void;
+      }
+    | (() => void)
+    | void,
+): TargetAdapterFn {
+  return (el: Element, spec: MountedTargetSpec) => {
+    const mode: RenderMode = spec.renderMode ?? "preview";
+    const ctx = {
+      el: el as HTMLElement,
+      renderMode: mode,
+      mountSlot: (name: string, outletEl: HTMLElement) => (spec.mountSlot ?? NOOP_MOUNT_SLOT)(name, outletEl),
+      emit: (event: string, payload?: unknown) => spec.emit?.(event, payload),
+      setVariant: (name: string, active: boolean) => {
+        el.classList?.toggle?.(`v-${name}`, active);
+      },
+      getSiblingRects: () => [],
+    };
+    const res = mountFn(ctx, spec.params, {});
+    if (typeof res === "function") {
+      return {
+        update() {},
+        destroy() {
+          res();
+        },
+      };
+    }
+    return {
+      update(nextParams: Record<string, unknown>, nextMode?: RenderMode) {
+        if (nextMode) ctx.renderMode = nextMode;
+        res?.update?.(nextParams, {}, ctx.renderMode);
+      },
+      snapshot: res?.snapshot ? () => res.snapshot!() : undefined,
+      restore: res?.restore ? (s: unknown) => res.restore!(s) : undefined,
+      destroy() {
+        res?.unmount?.();
+      },
+    };
+  };
+}
+
+export function setControlDisabled(el: Element | undefined | null, disabled: boolean): void {
+  if (!el) return;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "FIELDSET") {
+    (el as HTMLButtonElement).disabled = disabled;
+  }
+  if (disabled) {
+    el.setAttribute?.("aria-disabled", "true");
+    el.setAttribute?.("data-disabled", "true");
+  } else {
+    el.removeAttribute?.("aria-disabled");
+    el.removeAttribute?.("data-disabled");
+  }
+}
+
 export function mountTarget(el: Element, spec: MountedTargetSpec): MountedTargetHandle | null {
   const fn =
     targetAdapters.get(`${spec.target}:${spec.component}`) ??
     targetAdapters.get(spec.component) ??
     targetAdapters.get(spec.target);
   if (!fn) return null;
-  return fn(el, spec) ?? null;
+  const normalized: MountedTargetSpec = {
+    ...spec,
+    renderMode: spec.renderMode ?? "preview",
+    mountSlot: spec.mountSlot ?? NOOP_MOUNT_SLOT,
+  };
+  return fn(el, normalized) ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -99,6 +233,22 @@ export function tpl(html: string, isSvg = false): () => Element {
       }
     }
     return cached!.cloneNode(true) as Element;
+  };
+}
+
+/**
+ * Compile a static HTML fragment (0..N sibling nodes) into a reusable `<template>` fragment cloner,
+ * used for `insert <slot> { ... }` projection inside unified `MountedTarget` widgets.
+ */
+export function tplFrag(html: string): () => DocumentFragment {
+  let cached: DocumentFragment | null = null;
+  return () => {
+    if (!cached) {
+      const t = document.createElement("template");
+      t.innerHTML = html;
+      cached = t.content;
+    }
+    return cached.cloneNode(true) as DocumentFragment;
   };
 }
 

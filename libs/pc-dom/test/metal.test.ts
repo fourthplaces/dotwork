@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  adaptBackingComponent,
   bindInput,
   createScheduler,
   createSlot,
+  createSlotProjector,
   createWasmContextBridge,
   mountTarget,
   pushTopLayer,
@@ -11,6 +13,7 @@ import {
   reconcileVirtual,
   registerTargetAdapter,
   safeUrl,
+  setControlDisabled,
   type PcDomHandle,
 } from "../src/index.ts";
 
@@ -153,6 +156,9 @@ class FakeElement extends FakeNode {
   }
   getAttribute(k: string) {
     return this.attrs.get(k) ?? null;
+  }
+  removeAttribute(k: string) {
+    this.attrs.delete(k);
   }
   hasAttribute(k: string) {
     return this.attrs.has(k);
@@ -1052,4 +1058,83 @@ test("reconcileKeyed and reconcileVirtual route row host-widget onSignal() with 
     { id: "m3", href: "https://c.example" },
   ]);
   vlist.destroy();
+});
+
+test("unified WidgetContext: createSlotProjector, adaptBackingComponent (renderMode + mountSlot + emit + snapshot/restore), and setControlDisabled", () => {
+  let stateVal = { panX: 0, zoom: 12 };
+  let unmounted = 0;
+  let lastMode = "";
+  const pinFactory = () => {
+    const badge = new FakeElement("span");
+    badge.textContent = "SF Studio";
+    return badge as any;
+  };
+
+  registerTargetAdapter(
+    "host:UnifiedMapWidget",
+    adaptBackingComponent((ctx, props) => {
+      lastMode = ctx.renderMode;
+      stateVal.zoom = Number(props.zoom ?? 12);
+      const outlet = new FakeElement("div") as any;
+      ctx.el.appendChild(outlet);
+      const unmountPin = ctx.mountSlot("pin", outlet);
+      return {
+        update(nextProps, _variants, mode) {
+          lastMode = mode;
+          if (nextProps.zoom != null) stateVal.zoom = Number(nextProps.zoom);
+        },
+        snapshot() {
+          return { ...stateVal };
+        },
+        restore(snap: any) {
+          stateVal = { ...snap };
+        },
+        unmount() {
+          unmountPin();
+          unmounted++;
+        },
+      };
+    }),
+  );
+
+  const hostEl = new FakeElement("div") as any;
+  const emitted: Array<{ sig: string; payload: any }> = [];
+  const handle = mountTarget(hostEl, {
+    target: "host",
+    component: "UnifiedMapWidget",
+    sourceFile: "map.pc",
+    params: { zoom: 14 },
+    renderMode: "canvas",
+    mountSlot: createSlotProjector({ pin: pinFactory }),
+    emit: (sig, payload) => emitted.push({ sig, payload }),
+  });
+  assert.ok(handle);
+  assert.equal(lastMode, "canvas");
+  assert.equal(stateVal.zoom, 14);
+  assert.equal(hostEl.childNodes[0].childNodes[0].textContent, "SF Studio");
+
+  handle.update({ zoom: 18 }, "preview");
+  assert.equal(lastMode, "preview");
+  assert.equal(stateVal.zoom, 18);
+
+  stateVal.panX = 42;
+  const snap = handle.snapshot?.();
+  stateVal = { panX: 0, zoom: 1 };
+  handle.restore?.(snap);
+  assert.deepEqual(stateVal, { panX: 42, zoom: 18 });
+
+  handle.destroy();
+  assert.equal(unmounted, 1);
+  assert.equal(hostEl.childNodes[0].childNodes.length, 0, "mountSlot disposer removed projected pin node");
+
+  // setControlDisabled toggles both .disabled and aria-disabled/data-disabled
+  const btn = new FakeElement("button") as any;
+  setControlDisabled(btn, true);
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.getAttribute("aria-disabled"), "true");
+  assert.equal(btn.getAttribute("data-disabled"), "true");
+  setControlDisabled(btn, false);
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.getAttribute("aria-disabled"), null);
+  assert.equal(btn.getAttribute("data-disabled"), null);
 });

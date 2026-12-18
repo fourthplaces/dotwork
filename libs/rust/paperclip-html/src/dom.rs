@@ -344,6 +344,8 @@ struct MountedTargetBinding {
     host_prop_bindings: Vec<(String, String)>,
     /// `(emitted_signal, outer_component_signal)` mappings for black-box host widgets.
     signal_map: Vec<(String, String)>,
+    /// Named slot HTML fragments authored via `insert <slot> { ... }` inside this widget.
+    slot_htmls: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -412,11 +414,11 @@ impl<'a> CompileCtx<'a> {
         }
     }
 
-    fn can_compose_child(&self, call: &ReactComponentCall) -> bool {
+    fn can_compose_child(&self, call: &ReactComponentCall, source_id: &str) -> bool {
         if call.external_script.is_some() || !call.part_overrides.is_empty() || !call.slots.is_empty() {
             return false;
         }
-        if call.prop_args.is_empty() {
+        if call.prop_args.is_empty() && !self.signal_forwards.contains_key(source_id) {
             return false;
         }
         match &call.import_namespace {
@@ -447,7 +449,7 @@ impl<'a> CompileCtx<'a> {
                 // Dynamic nested .pc component composition at a comment anchor
                 if !is_root {
                     if let Some(call) = react_instance {
-                        if self.can_compose_child(call) {
+                        if self.can_compose_child(call, source_id) {
                             let idx = self.tpl.child_comps.len();
                             self.tpl.html.push_str(&format!("<!--c:{idx}-->"));
                             let callee = match &call.import_namespace {
@@ -614,6 +616,7 @@ impl<'a> CompileCtx<'a> {
                 class_name,
                 params,
                 bindings,
+                children,
                 ..
             } => {
                 self.tpl.html.push_str("<div");
@@ -640,6 +643,7 @@ impl<'a> CompileCtx<'a> {
                         signal_map.push((fwd.event.clone(), fwd.target.clone()));
                     }
                 }
+                let slot_htmls = extract_mounted_slot_htmls(children);
                 let params_json =
                     serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string());
                 self.tpl.mounted_targets.push(MountedTargetBinding {
@@ -650,6 +654,7 @@ impl<'a> CompileCtx<'a> {
                     params_json,
                     host_prop_bindings,
                     signal_map,
+                    slot_htmls,
                 });
             }
         }
@@ -978,7 +983,7 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
         compiled.push((comp, t));
     }
 
-    // Emit all component classes first so we know whether `next` helper was actually needed!
+    // Emit all component classes first so we know exact runtime symbols actually needed!
     let mut comp_body = String::with_capacity(4096);
     let mut used_next = false;
     for (comp, tpl) in &compiled {
@@ -990,6 +995,7 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
             has_exit_anim,
             opts.emit_types,
             &mut used_next,
+            &mut runtime_syms,
         );
     }
     if used_next {
@@ -1087,11 +1093,17 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
     // Emit shared handle TS interface if emit_types
     if opts.emit_types && !compiled.is_empty() {
         header.push_str(
-            "export interface PcDomHandle<P = Record<string, any>> {\n\
+            "export type RenderMode = \"canvas\" | \"preview\" | \"export\";\n\
+             export interface PcDomCreateOptions { renderMode?: RenderMode; }\n\
+             export interface PcDomHandle<P = Record<string, any>> {\n\
              \x20 readonly root: Element;\n\
              \x20 readonly nodes: Record<string, Element>;\n\
              \x20 readonly slots: Record<string, any>;\n\
              \x20 readonly primaryControl?: Element;\n\
+             \x20 onSignal?(signal: string, handler: (payload?: unknown) => void): () => void;\n\
+             \x20 setSignalDisabled?(signal: string, disabled: boolean): void;\n\
+             \x20 snapshotTargets?(): Record<string, unknown>;\n\
+             \x20 restoreTargets?(state: Record<string, unknown>): void;\n\
              \x20 setVar(cssVar: string, value: string | number | undefined): void;\n\
              \x20 update(next: Partial<P>): void;\n\
              \x20 destroy(): void;\n\
@@ -1128,6 +1140,7 @@ fn emit_component_class(
     has_exit_anim: bool,
     emit_types: bool,
     used_next: &mut bool,
+    runtime_syms: &mut BTreeSet<&'static str>,
 ) {
     let cname = &comp.name;
     let export_kw = if comp.is_public { "export " } else { "" };
@@ -1142,6 +1155,48 @@ fn emit_component_class(
         .count();
     let use_class_name = !tpl.is_svg && active_variant_count <= 3;
     let direct_setters = collect_direct_setters(comp, tpl);
+
+    // Map signal name -> first declared param name (e.g. `signal changed(value: string)` -> "value")
+    let sig_param_names: BTreeMap<&str, &str> = comp
+        .signals
+        .iter()
+        .filter_map(|s| s.params.first().map(|p| (s.name.as_str(), p.name.as_str())))
+        .collect();
+
+    // Group element-level input signals (`input`/`change`/`commit`/`cancel`) by DOM path so one
+    // lazy `bindInput(el, ...)` owns IME composition, Enter commit, Escape cancel, and `syncValue`!
+    struct InputSigGroup<'a> {
+        path: &'a [usize],
+        entries: Vec<(&'a str, &'a str)>, // (event, signal_name)
+    }
+    let mut input_groups: Vec<InputSigGroup<'_>> = Vec::new();
+    let mut path_to_input_group: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
+    let mut control_sig_targets: Vec<&SignalTargetBinding> = Vec::new();
+    let mut child_sig_targets: Vec<&SignalTargetBinding> = Vec::new();
+    for st in &tpl.signal_targets {
+        if st.child_idx.is_some() {
+            child_sig_targets.push(st);
+        } else if matches!(st.event.as_str(), "input" | "change" | "commit" | "cancel") {
+            let gi = if let Some(&existing) = path_to_input_group.get(&st.path) {
+                existing
+            } else {
+                let idx = input_groups.len();
+                path_to_input_group.insert(st.path.clone(), idx);
+                input_groups.push(InputSigGroup {
+                    path: &st.path,
+                    entries: Vec::new(),
+                });
+                idx
+            };
+            input_groups[gi].entries.push((st.event.as_str(), st.signal_name.as_str()));
+        } else {
+            control_sig_targets.push(st);
+        }
+    }
+
+    let has_target_signals = tpl.mounted_targets.iter().any(|m| !m.signal_map.is_empty());
+    let has_any_signals = has_target_signals || !tpl.signal_targets.is_empty();
+    let has_mounted = !tpl.mounted_targets.is_empty();
 
     // Collect props that must persist across partial `update(next)` calls (derived variants / member CSS vars)
     let mut needed_locals: BTreeSet<String> = BTreeSet::new();
@@ -1164,6 +1219,20 @@ fn emit_component_class(
         if tpl.is_svg { "true" } else { "false" }
     ));
 
+    // Shared `<template>` fragment singletons for named widget slots (`insert pin { ... }`)
+    for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
+        if !mt.slot_htmls.is_empty() {
+            runtime_syms.insert("tplFrag");
+            runtime_syms.insert("createSlotProjector");
+            for (si, (_sname, shtml)) in mt.slot_htmls.iter().enumerate() {
+                out.push_str(&format!(
+                    "const _ms_{cname}_{mi}_{si} = tplFrag({});\n",
+                    js_str(shtml)
+                ));
+            }
+        }
+    }
+
     // Monomorphic ES6 class handle (1 V8 object per row, prototype methods, zero closures!)
     if emit_types {
         out.push_str(&format!("class _H_{cname} implements PcDomHandle {{\n"));
@@ -1171,12 +1240,21 @@ fn emit_component_class(
         out.push_str("  readonly nodes: Record<string, Element>;\n");
         out.push_str("  readonly slots: Record<string, any>;\n");
         out.push_str("  readonly hasExitAnimation: boolean;\n");
-        if !tpl.mounted_targets.is_empty() {
+        if has_mounted {
             out.push_str("  _inInit: boolean;\n");
+            out.push_str("  _rm: RenderMode;\n");
         }
-        let has_target_signals = tpl.mounted_targets.iter().any(|m| !m.signal_map.is_empty());
-        if has_target_signals {
-            out.push_str("  _sig: Map<string, Set<(payload?: unknown) => void>>;\n");
+        if has_any_signals {
+            out.push_str("  _sig: Map<string, Set<(payload?: unknown) => void>> | null;\n");
+            out.push_str("  _sigWired: Set<string> | null;\n");
+            out.push_str("  _sigClean: Array<() => void> | null;\n");
+        }
+        for gi in 0..input_groups.len() {
+            out.push_str(&format!("  _ib{gi}: any;\n"));
+            out.push_str(&format!("  _ie{gi}: any;\n"));
+        }
+        for ci in 0..control_sig_targets.len() {
+            out.push_str(&format!("  _se{ci}: any;\n"));
         }
         if tpl.primary_control_path.is_some() {
             out.push_str("  readonly primaryControl: Element;\n");
@@ -1217,10 +1295,10 @@ fn emit_component_class(
             out.push_str(&format!("  _pv_{}: any;\n", sanitize_ident(pname)));
         }
         out.push_str("  _sc: string;\n");
-        out.push_str("  constructor(initial?: Record<string, any>, existingRoot?: Element) {\n");
+        out.push_str("  constructor(initial?: Record<string, any>, existingRoot?: Element, opts?: PcDomCreateOptions) {\n");
     } else {
         out.push_str(&format!("class _H_{cname} {{\n"));
-        out.push_str("  constructor(initial, existingRoot) {\n");
+        out.push_str("  constructor(initial, existingRoot, opts) {\n");
     }
 
     if emit_types {
@@ -1355,18 +1433,33 @@ fn emit_component_class(
             }
             out.push_str(&format!("$$scopeClassName: {}", js_str(&cc.scope_class)));
         }
-        out.push_str("});\n");
+        out.push_str("}, undefined, opts);\n");
         out.push_str(&format!(
             "    if ({av}.parentNode) {av}.parentNode.insertBefore(_c{ci}.root, {av});\n"
         ));
         out.push_str(&format!("    this._c{ci} = _c{ci};\n"));
     }
 
-    // Mount cross-target engines (`HtmlNode::MountedTarget`) — merge initial HostProp bindings
-    // directly into initial `params` so GPU/host engines get exact 1 mount + 0 redundant initial update!
-    let has_target_signals = tpl.mounted_targets.iter().any(|m| !m.signal_map.is_empty());
-    if has_target_signals {
-        out.push_str("    this._sig = new Map();\n");
+    // Initialize lazy signal registry + store element refs for signal targets (zero listeners until `onSignal` is called!)
+    if has_any_signals {
+        out.push_str("    this._sig = null;\n");
+        out.push_str("    this._sigWired = null;\n");
+        out.push_str("    this._sigClean = null;\n");
+    }
+    for (gi, grp) in input_groups.iter().enumerate() {
+        let ev = &var_map[grp.path];
+        out.push_str(&format!("    this._ie{gi} = {ev};\n"));
+        out.push_str(&format!("    this._ib{gi} = null;\n"));
+    }
+    for (si, st) in control_sig_targets.iter().enumerate() {
+        let sv = &var_map[&st.path];
+        out.push_str(&format!("    this._se{si} = {sv};\n"));
+    }
+
+    // Mount unified cross-target widgets & engines (`HtmlNode::MountedTarget`) — merge initial HostProp bindings
+    // directly into initial `params` + pass `renderMode` & `mountSlot` so GPU/host widgets get exact 1 mount!
+    if has_mounted {
+        out.push_str("    this._rm = opts?.renderMode ?? \"preview\";\n");
     }
     for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
         let mv = &var_map[&mt.path];
@@ -1381,9 +1474,7 @@ fn emit_component_class(
             let direct_identity = mt.signal_map.iter().all(|(k, v)| k == v);
             let p_sig = if emit_types { "sig: string, payload?: unknown" } else { "sig, payload" };
             if direct_identity {
-                format!(
-                    ", emit: ({p_sig}) => {{ const _s = this._sig.get(sig); if (_s) for (const _f of _s) _f(payload); }}"
-                )
+                format!(", emit: ({p_sig}) => this._emitSig(sig, payload)")
             } else {
                 let map_entries = mt
                     .signal_map
@@ -1392,14 +1483,26 @@ fn emit_component_class(
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
-                    ", emit: ({p_sig}) => {{ const _m = ({{ {map_entries} }} as any)[sig] ?? sig; const _s = this._sig.get(_m); if (_s) for (const _f of _s) _f(payload); }}"
+                    ", emit: ({p_sig}) => this._emitSig(({{ {map_entries} }} as any)[sig] ?? sig, payload)"
                 )
                 .replace(if emit_types { "" } else { " as any" }, "")
             }
         };
+        let slot_prop = if mt.slot_htmls.is_empty() {
+            String::new()
+        } else {
+            let entries = mt
+                .slot_htmls
+                .iter()
+                .enumerate()
+                .map(|(si, (sname, _))| format!("{}: _ms_{cname}_{mi}_{si}", js_str(sname)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(", mountSlot: createSlotProjector({{ {entries} }})")
+        };
         if mt.host_prop_bindings.is_empty() {
             out.push_str(&format!(
-                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: {}{emit_prop} }});\n",
+                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: {}, renderMode: this._rm{emit_prop}{slot_prop} }});\n",
                 js_str(&mt.target),
                 js_str(&mt.component_name),
                 js_str(safe_source),
@@ -1421,7 +1524,7 @@ fn emit_component_class(
             }
             out.push_str("}\n");
             out.push_str(&format!(
-                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi}{emit_prop} }});\n",
+                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi}, renderMode: this._rm{emit_prop}{slot_prop} }});\n",
                 js_str(&mt.target),
                 js_str(&mt.component_name),
                 js_str(safe_source)
@@ -1651,9 +1754,15 @@ fn emit_component_class(
                         "    const _ba{ai} = Boolean(v); if (_ba{ai} !== this._da{ai}) {{ this._da{ai} = _ba{ai}; this._a{ai}[{a}] = _ba{ai}; if (_ba{ai}) this._a{ai}.setAttribute({a}, \"\"); else this._a{ai}.removeAttribute({a}); }}\n"
                     ));
                 } else if da.attr == "value" {
-                    out.push_str(&format!(
-                        "    const _va{ai} = v == null ? \"\" : String(v); if (_va{ai} !== this._da{ai}) {{ this._da{ai} = _va{ai}; if (this._a{ai}.value !== _va{ai}) this._a{ai}.value = _va{ai}; }}\n"
-                    ));
+                    if let Some(&gi) = path_to_input_group.get(&da.path) {
+                        out.push_str(&format!(
+                            "    const _va{ai} = v == null ? \"\" : String(v); if (_va{ai} !== this._da{ai}) {{ this._da{ai} = _va{ai}; if (this._ib{gi}) this._ib{gi}.syncValue(_va{ai}); else if (this._a{ai}.value !== _va{ai}) this._a{ai}.value = _va{ai}; }}\n"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "    const _va{ai} = v == null ? \"\" : String(v); if (_va{ai} !== this._da{ai}) {{ this._da{ai} = _va{ai}; if (this._a{ai}.value !== _va{ai}) this._a{ai}.value = _va{ai}; }}\n"
+                        ));
+                    }
                 } else {
                     out.push_str(&format!(
                         "    const _sa{ai} = v == null ? null : String(v); if (_sa{ai} !== this._da{ai}) {{ this._da{ai} = _sa{ai}; if (_sa{ai} === null) this._a{ai}.removeAttribute({a}); else this._a{ai}.setAttribute({a}, _sa{ai}); }}\n"
@@ -1827,9 +1936,15 @@ fn emit_component_class(
                 "    if ({acc} !== undefined) {{ const _b = Boolean({acc}); if (_b !== this._da{ai}) {{ this._da{ai} = _b; this._a{ai}[{a}] = _b; if (_b) this._a{ai}.setAttribute({a}, \"\"); else this._a{ai}.removeAttribute({a}); }} }}\n"
             ));
         } else if da.attr == "value" {
-            out.push_str(&format!(
-                "    if ({acc} !== undefined) {{ const _s = {acc} === null ? \"\" : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (this._a{ai}.value !== _s) this._a{ai}.value = _s; }} }}\n"
-            ));
+            if let Some(&gi) = path_to_input_group.get(&da.path) {
+                out.push_str(&format!(
+                    "    if ({acc} !== undefined) {{ const _s = {acc} === null ? \"\" : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (this._ib{gi}) this._ib{gi}.syncValue(_s); else if (this._a{ai}.value !== _s) this._a{ai}.value = _s; }} }}\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "    if ({acc} !== undefined) {{ const _s = {acc} === null ? \"\" : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (this._a{ai}.value !== _s) this._a{ai}.value = _s; }} }}\n"
+                ));
+            }
         } else {
             out.push_str(&format!(
                 "    if ({acc} !== undefined) {{ const _s = {acc} === null ? null : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (_s === null) this._a{ai}.removeAttribute({a}); else this._a{ai}.setAttribute({a}, _s); }} }}\n"
@@ -1878,29 +1993,202 @@ fn emit_component_class(
                     js_str(param_name)
                 ));
             }
-            out.push_str(&format!("if (_mh) this._m{mi}.update(_mp); }}\n"));
+            out.push_str(&format!("if (_mh) this._m{mi}.update(_mp, this._rm); }}\n"));
         }
     }
 
     out.push_str("  }\n");
 
-    if has_target_signals {
+    if has_any_signals {
+        if emit_types {
+            out.push_str("  _emitSig(name: string, payload?: unknown) {\n");
+        } else {
+            out.push_str("  _emitSig(name, payload) {\n");
+        }
+        out.push_str("    const _s = this._sig?.get(name);\n");
+        out.push_str("    if (_s) for (const _f of _s) _f(payload);\n");
+        out.push_str("  }\n");
+
         if emit_types {
             out.push_str("  onSignal(name: string, fn: (payload?: unknown) => void): () => void {\n");
         } else {
             out.push_str("  onSignal(name, fn) {\n");
         }
+        out.push_str("    if (!this._sig) this._sig = new Map();\n");
         out.push_str("    let _s = this._sig.get(name);\n");
         out.push_str("    if (!_s) { _s = new Set(); this._sig.set(name, _s); }\n");
         out.push_str("    _s.add(fn);\n");
+
+        if !input_groups.is_empty() || !control_sig_targets.is_empty() || !child_sig_targets.is_empty() {
+            out.push_str("    if (!this._sigWired) this._sigWired = new Set();\n");
+            out.push_str("    if (!this._sigClean) this._sigClean = [];\n");
+            for (gi, grp) in input_groups.iter().enumerate() {
+                runtime_syms.insert("bindInput");
+                let sig_cond = grp
+                    .entries
+                    .iter()
+                    .map(|(_, sname)| format!("name === {}", js_str(sname)))
+                    .collect::<Vec<_>>()
+                    .join(" || ");
+                let mut opts_parts = Vec::new();
+                for (ev, sname) in &grp.entries {
+                    let pname = sig_param_names.get(sname).copied().unwrap_or("value");
+                    let v_arg = if emit_types { "v: string" } else { "v" };
+                    match *ev {
+                        "input" => opts_parts.push(format!(
+                            "onInput: ({v_arg}) => this._emitSig({}, {{ {}: v }})",
+                            js_str(sname),
+                            js_str(pname)
+                        )),
+                        "change" => opts_parts.push(format!(
+                            "onChange: ({v_arg}) => this._emitSig({}, {{ {}: v }})",
+                            js_str(sname),
+                            js_str(pname)
+                        )),
+                        "commit" => opts_parts.push(format!(
+                            "onCommit: ({v_arg}) => this._emitSig({}, {{ {}: v }})",
+                            js_str(sname),
+                            js_str(pname)
+                        )),
+                        "cancel" => opts_parts.push(format!(
+                            "onCancel: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        _ => {}
+                    }
+                }
+                out.push_str(&format!(
+                    "    if (({sig_cond}) && !this._ib{gi} && this._ie{gi}) {{\n\
+                     \x20     this._ib{gi} = bindInput(this._ie{gi}, {{ {} }});\n\
+                     \x20     this._sigClean.push(() => {{ if (this._ib{gi}) {{ this._ib{gi}.destroy(); this._ib{gi} = null; }} }});\n\
+                     \x20   }}\n",
+                    opts_parts.join(", ")
+                ));
+            }
+            for (si, st) in control_sig_targets.iter().enumerate() {
+                let sname = js_str(&st.signal_name);
+                let wkey = js_str(&format!("c{si}"));
+                if st.event == "dismiss" {
+                    runtime_syms.insert("pushTopLayer");
+                    out.push_str(&format!(
+                        "    if (name === {sname} && !this._sigWired.has({wkey})) {{\n\
+                         \x20     this._sigWired.add({wkey});\n\
+                         \x20     this._sigClean.push(pushTopLayer(this._se{si} ?? this.root, {{ onDismiss: () => this._emitSig({sname}, {{}}) }}));\n\
+                         \x20   }}\n"
+                    ));
+                } else {
+                    let dom_ev = match st.event.as_str() {
+                        "press" | "click" => "click",
+                        "submit" => "submit",
+                        other => other,
+                    };
+                    let prevent = if dom_ev == "submit" { "ev.preventDefault(); " } else { "" };
+                    let ev_arg = if emit_types { "ev: Event" } else { "ev" };
+                    out.push_str(&format!(
+                        "    if (name === {sname} && !this._sigWired.has({wkey}) && this._se{si}) {{\n\
+                         \x20     this._sigWired.add({wkey});\n\
+                         \x20     const _el = this._se{si};\n\
+                         \x20     const _l = ({ev_arg}) => {{ {prevent}this._emitSig({sname}, {{}}); }};\n\
+                         \x20     _el.addEventListener({}, _l);\n\
+                         \x20     this._sigClean.push(() => _el.removeEventListener({}, _l));\n\
+                         \x20   }}\n",
+                        js_str(dom_ev),
+                        js_str(dom_ev)
+                    ));
+                }
+            }
+            for (chi, st) in child_sig_targets.iter().enumerate() {
+                let ci = st.child_idx.unwrap();
+                let sname = js_str(&st.signal_name);
+                let wkey = js_str(&format!("ch{chi}"));
+                let cev = js_str(&st.event);
+                let p_arg = if emit_types { "p?: unknown" } else { "p" };
+                out.push_str(&format!(
+                    "    if (name === {sname} && !this._sigWired.has({wkey})) {{\n\
+                     \x20     this._sigWired.add({wkey});\n\
+                     \x20     if (typeof this._c{ci}.onSignal === \"function\") {{\n\
+                     \x20       this._sigClean.push(this._c{ci}.onSignal({cev}, ({p_arg}) => this._emitSig({sname}, p)));\n\
+                     \x20     }} else {{\n\
+                     \x20       const _el = this._c{ci}.nodes?.[{cev}] ?? this._c{ci}.primaryControl ?? this._c{ci}.root;\n\
+                     \x20       if (_el) {{ const _l = () => this._emitSig({sname}, {{}}); _el.addEventListener(\"click\", _l); this._sigClean.push(() => _el.removeEventListener(\"click\", _l)); }}\n\
+                     \x20     }}\n\
+                     \x20   }}\n"
+                ));
+            }
+        }
         out.push_str("    return () => { _s!.delete(fn); };\n".replace(if emit_types { "" } else { "!" }, "").as_str());
+        out.push_str("  }\n");
+
+        // Uniform `setSignalDisabled(name, disabled)` so `.rail` auto-disable never touches raw DOM nodes!
+        if !input_groups.is_empty() || !control_sig_targets.is_empty() {
+            runtime_syms.insert("setControlDisabled");
+        }
+        if emit_types {
+            out.push_str("  setSignalDisabled(name: string, disabled: boolean) {\n");
+        } else {
+            out.push_str("  setSignalDisabled(name, disabled) {\n");
+        }
+        for (gi, grp) in input_groups.iter().enumerate() {
+            let cond = grp
+                .entries
+                .iter()
+                .map(|(_, sname)| format!("name === {}", js_str(sname)))
+                .collect::<Vec<_>>()
+                .join(" || ");
+            out.push_str(&format!(
+                "    if ({cond}) setControlDisabled(this._ie{gi}, disabled);\n"
+            ));
+        }
+        for (si, st) in control_sig_targets.iter().enumerate() {
+            out.push_str(&format!(
+                "    if (name === {}) setControlDisabled(this._se{si}, disabled);\n",
+                js_str(&st.signal_name)
+            ));
+        }
+        for st in &child_sig_targets {
+            let ci = st.child_idx.unwrap();
+            out.push_str(&format!(
+                "    if (name === {}) this._c{ci}.setSignalDisabled?.({}, disabled);\n",
+                js_str(&st.signal_name),
+                js_str(&st.event)
+            ));
+        }
         out.push_str("  }\n");
     }
 
-    // Clean destroy() (zero detached node or engine leaks!)
+    if has_mounted {
+        if emit_types {
+            out.push_str("  snapshotTargets(): Record<string, unknown> {\n    const out: Record<string, unknown> = {};\n");
+        } else {
+            out.push_str("  snapshotTargets() {\n    const out = {};\n");
+        }
+        for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
+            let key = js_str(&format!("{}:{mi}", mt.component_name));
+            out.push_str(&format!(
+                "    if (this._m{mi}?.snapshot) out[{key}] = this._m{mi}.snapshot();\n"
+            ));
+        }
+        out.push_str("    return out;\n  }\n");
+        if emit_types {
+            out.push_str("  restoreTargets(state: Record<string, unknown>) {\n    if (!state) return;\n");
+        } else {
+            out.push_str("  restoreTargets(state) {\n    if (!state) return;\n");
+        }
+        for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
+            let key = js_str(&format!("{}:{mi}", mt.component_name));
+            out.push_str(&format!(
+                "    if (this._m{mi}?.restore && {key} in state) this._m{mi}.restore(state[{key}]);\n"
+            ));
+        }
+        out.push_str("  }\n");
+    }
+
+    // Clean destroy() (zero detached node, listener, or engine leaks!)
     out.push_str("  destroy() {\n");
-    if has_target_signals {
-        out.push_str("    this._sig.clear();\n");
+    if has_any_signals {
+        out.push_str("    if (this._sigClean) { for (let i = 0; i < this._sigClean.length; i++) this._sigClean[i](); this._sigClean.length = 0; }\n");
+        out.push_str("    if (this._sig) this._sig.clear();\n");
+        out.push_str("    if (this._sigWired) this._sigWired.clear();\n");
     }
     for mi in 0..tpl.mounted_targets.len() {
         out.push_str(&format!("    if (this._m{mi}) this._m{mi}.destroy();\n"));
@@ -1920,12 +2208,118 @@ fn emit_component_class(
 
     if emit_types {
         out.push_str(&format!(
-            "{export_kw}function create{cname}(initial?: Record<string, any>, existingRoot?: Element): PcDomHandle {{\n  return new _H_{cname}(initial, existingRoot);\n}}\n\n"
+            "{export_kw}function create{cname}(initial?: Record<string, any>, existingRoot?: Element, opts?: PcDomCreateOptions): PcDomHandle {{\n  return new _H_{cname}(initial, existingRoot, opts);\n}}\n\n"
         ));
     } else {
         out.push_str(&format!(
-            "{export_kw}function create{cname}(initial, existingRoot) {{\n  return new _H_{cname}(initial, existingRoot);\n}}\n\n"
+            "{export_kw}function create{cname}(initial, existingRoot, opts) {{\n  return new _H_{cname}(initial, existingRoot, opts);\n}}\n\n"
         ));
+    }
+}
+
+fn extract_mounted_slot_htmls(children: &[HtmlNode]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < children.len() {
+        if let HtmlNode::SlotStart { name, .. } = &children[i] {
+            let slot_name = name.clone();
+            i += 1;
+            let mut html = String::new();
+            let mut depth = 1usize;
+            while i < children.len() && depth > 0 {
+                match &children[i] {
+                    HtmlNode::SlotStart { .. } => depth += 1,
+                    HtmlNode::SlotEnd { .. } => {
+                        depth -= 1;
+                        if depth == 0 {
+                            i += 1;
+                            break;
+                        }
+                    }
+                    node => render_static_node_html(node, &mut html),
+                }
+                i += 1;
+            }
+            if !html.is_empty() {
+                out.push((slot_name, html));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn render_static_node_html(node: &HtmlNode, out: &mut String) {
+    match node {
+        HtmlNode::Element {
+            tag,
+            class_name,
+            attrs,
+            children,
+            ..
+        } => {
+            out.push('<');
+            out.push_str(tag);
+            if !class_name.is_empty() {
+                out.push_str(" class=\"");
+                out.push_str(&escape_html_attr(class_name));
+                out.push('"');
+            }
+            for (k, v) in attrs {
+                if k == "class" {
+                    continue;
+                }
+                if is_bool_attr(k) {
+                    if v == "true" || v.is_empty() || v == k {
+                        out.push(' ');
+                        out.push_str(k);
+                    }
+                    continue;
+                }
+                let safe_v = if is_url_attr(k) {
+                    sanitize_static_url(v)
+                } else {
+                    v.clone()
+                };
+                out.push(' ');
+                out.push_str(k);
+                out.push_str("=\"");
+                out.push_str(&escape_html_attr(&safe_v));
+                out.push('"');
+            }
+            out.push('>');
+            if !is_void_html_tag(tag) {
+                for ch in children {
+                    render_static_node_html(ch, out);
+                }
+                out.push_str("</");
+                out.push_str(tag);
+                out.push('>');
+            }
+        }
+        HtmlNode::Text { value, .. } => {
+            out.push_str(&escape_html_text(value));
+        }
+        HtmlNode::MountedTarget {
+            target,
+            component_name,
+            class_name,
+            ..
+        } => {
+            out.push_str("<div");
+            if !class_name.is_empty() {
+                out.push_str(" class=\"");
+                out.push_str(&escape_html_attr(class_name));
+                out.push('"');
+            }
+            out.push_str(" data-pc-target=\"");
+            out.push_str(&escape_html_attr(target));
+            out.push_str("\" data-pc-component=\"");
+            out.push_str(&escape_html_attr(component_name));
+            out.push_str("\"></div>");
+        }
+        HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } => {}
     }
 }
 
@@ -2122,12 +2516,100 @@ public component ChatBubble {
         assert!(ts.contains("export function createMarkdownStream"), "missing standalone host widget factory:\n{ts}");
         assert!(ts.contains("onSignal(name: string, fn: (payload?: unknown) => void)"), "missing onSignal method:\n{ts}");
         assert!(ts.contains("\"linkClicked\": \"linkOpened\""), "missing forwarded host signal mapping:\n{ts}");
-        assert!(ts.contains("this._m0.update(_mp)"), "missing dynamic prop forwarding to host widget:\n{ts}");
+        assert!(ts.contains("this._m0.update(_mp, this._rm)"), "missing dynamic prop + renderMode forwarding to host widget:\n{ts}");
 
         // Verify `pc-react` ALSO forwards typed signals on both standalone and embedded host widgets!
         let tsx = crate::css::emit_react_tsx(&out, "./test.pc.css");
         assert!(tsx.contains("onLinkClicked?: (href: string) => void;"), "pc-react missing standalone signal prop:\n{tsx}");
         assert!(tsx.contains("signals={{ \"linkClicked\": props.onLinkClicked }}"), "pc-react missing standalone host signals:\n{tsx}");
         assert!(tsx.contains("signals={{ \"linkClicked\": props.onLinkOpened }}"), "pc-react missing embedded host signal forward:\n{tsx}");
+    }
+
+    #[test]
+    fn emits_unified_widget_slots_render_mode_and_complete_on_signal_handle() {
+        let src = r##"
+public component InteractiveMap {
+  prop zoom: number = 12
+  signal panned(x: number, y: number)
+}
+
+public component MapCard {
+  prop title: string = "Locations"
+  prop zoom: number = 12
+  prop query: string = ""
+  signal mapPanned(x: number, y: number)
+  signal queryChanged(value: string)
+  signal queryCommitted(value: string)
+  signal resetClicked
+
+  render section card {
+    input search(value: query) {
+      on input -> queryChanged
+      on commit -> queryCommitted
+    }
+    button resetBtn(type: "button") {
+      on press -> resetClicked
+      text "Reset"
+    }
+    InteractiveMap map(zoom: zoom) {
+      on panned -> mapPanned
+      insert pin {
+        span pinBadge {
+          text "SF Studio"
+        }
+      }
+    }
+  }
+}
+"##;
+        let out = lower_single(src);
+        let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+        assert!(ts.contains("createSlotProjector"), "missing createSlotProjector import:\n{ts}");
+        assert!(ts.contains("tplFrag"), "missing tplFrag import:\n{ts}");
+        assert!(ts.contains("mountSlot: createSlotProjector({ \"pin\": _ms_MapCard_0_0 })"), "missing widget slot projector:\n{ts}");
+        assert!(ts.contains("renderMode: this._rm"), "missing renderMode forwarding:\n{ts}");
+        assert!(ts.contains("snapshotTargets()"), "missing snapshotTargets:\n{ts}");
+        assert!(ts.contains("restoreTargets(state: Record<string, unknown>)"), "missing restoreTargets:\n{ts}");
+        assert!(ts.contains("this._ib0 = bindInput(this._ie0,"), "missing lazy bindInput inside onSignal:\n{ts}");
+        assert!(ts.contains("if (this._ib0) this._ib0.syncValue("), "missing IME-safe syncValue in update/setter:\n{ts}");
+        assert!(ts.contains("setSignalDisabled(name: string, disabled: boolean)"), "missing setSignalDisabled:\n{ts}");
+        assert!(ts.contains("setControlDisabled(this._se0, disabled)"), "missing setControlDisabled on press control:\n{ts}");
+    }
+
+    #[test]
+    fn emits_multi_element_signals_and_transitive_child_signal_forwarding() {
+        let src = r##"
+public component ModalHeader {
+  signal closeClicked
+  render header bar {
+    button xBtn(type: "button") {
+      on press -> closeClicked
+      text "X"
+    }
+  }
+}
+
+public component ConfirmDialog {
+  signal dismissed
+  render div backdrop {
+    on press -> dismissed
+    ModalHeader {
+      on closeClicked -> dismissed
+    }
+    button cancelBtn(type: "button") {
+      on press -> dismissed
+      text "Cancel"
+    }
+  }
+}
+"##;
+        let out = lower_single(src);
+        let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+        assert!(ts.contains("const _c0 = createModalHeader("), "static child with signal_forwards must compose:\n{ts}");
+        assert!(ts.contains("this._sigWired.has(\"c0\")"), "first element signal key missing:\n{ts}");
+        assert!(ts.contains("this._sigWired.has(\"c1\")"), "second element signal key missing:\n{ts}");
+        assert!(ts.contains("this._sigWired.has(\"ch0\")"), "child component signal key missing:\n{ts}");
+        assert!(ts.contains("this._c0.onSignal(\"closeClicked\""), "transitive child onSignal missing:\n{ts}");
+        assert!(ts.contains("this._c0.setSignalDisabled?.(\"closeClicked\", disabled)"), "transitive child disable missing:\n{ts}");
     }
 }

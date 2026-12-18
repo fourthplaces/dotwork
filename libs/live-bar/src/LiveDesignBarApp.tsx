@@ -848,6 +848,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         >
           <StatusToast
             kind={toast.tone === 'error' ? 'error' : 'info'}
+            role={toast.tone === 'error' ? 'alert' : 'status'}
             text={toast.text}
             onDismiss={() => setToast(null)}
           />
