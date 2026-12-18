@@ -15,15 +15,10 @@ import {
 } from '@dotwork/stage-protocol';
 import {
   BadgePill,
-  CanvasBoardLayer,
   MenuDivider,
   MenuRow,
   PopoverSurface,
-  StageChrome,
-  StageShell,
-  StageToolSep,
-  StageZoomGroup,
-  ToolsLayer,
+  type CanvasBoardLayerData,
   type PipelineLayerCardItem,
   type PipelineStudyOption,
   type PreviewCanvasOption,
@@ -31,8 +26,10 @@ import {
   type StageMarqueeSelectPayload,
   type StagePixelGridSpec,
   type StageWheelPayload,
+  type ToolsLayerData,
 } from '@dotwork/ui';
 import { PipelineUiHost, PreviewHudHost } from './StageBarsHosts.tsx';
+import { StageChromeHost, StageViewportBridge } from './StageMetalHosts.tsx';
 import {
   canMoveSelectedGroup,
   planMultiSelectionMove,
@@ -156,76 +153,12 @@ const IDENTITY_TRANSFORM: Transform = { x: 0, y: 0, z: 1 };
  * zooming & panning only updates the GPU transform wrapper and lightweight overlay layer.
  */
 function StageCameraViewport(props: {
-  previewMode: boolean;
-  previewViewport: 'fill' | '16:9' | 'desktop' | 'mobile';
-  smoothCamera: boolean;
-  pixelGrid?: StagePixelGridSpec | null;
-  onWheel?: (payload: StageWheelPayload) => void;
-  onDoubleTapZoomFit?: () => void;
-  onBackgroundClick?: () => void;
-  renderLayer: ReactNode;
-  boardLayer?: ReactNode;
-  chromeLayer?: ReactNode;
   transformRef: MutableRefObject<Transform>;
-  renderTools?: (transform: Transform) => ReactNode;
+  render: (transform: Transform, effectiveTransform: Transform) => ReactNode;
 }) {
   const transform = useCanvasView((v) => v.transform);
   props.transformRef.current = transform;
-  const effectiveTransform = props.previewMode ? IDENTITY_TRANSFORM : transform;
-  return (
-    <StageShell
-      transform={effectiveTransform}
-      previewMode={props.previewMode}
-      previewViewport={props.previewViewport}
-      smoothCamera={props.smoothCamera}
-      pixelGrid={props.pixelGrid}
-      onWheel={props.onWheel}
-      onDoubleTapZoomFit={props.onDoubleTapZoomFit}
-      onBackgroundClick={props.onBackgroundClick}
-      renderLayer={props.renderLayer}
-      boardLayer={props.boardLayer}
-      toolsLayer={props.renderTools?.(transform) ?? null}
-      chromeLayer={props.chromeLayer}
-    />
-  );
-}
-
-/**
- * Isolated zoom percentage pill subscriber.
- * Subscribes only to the rounded integer zoom percentage so panning causes 0 renders
- * and zooming never re-renders `StageBottomBar` or `StageChrome`.
- */
-function StageZoomControls() {
-  const studio = useStudio();
-  const zoomPercent = useCanvasView((v) => Math.round((v.transform.z || 1) * 100));
-  return (
-    <StageZoomGroup
-      zoomPercent={zoomPercent}
-      onZoomIn={() => studio.actions.stepZoom('in')}
-      onZoomOut={() => studio.actions.stepZoom('out')}
-      onZoomReset={() => studio.actions.resetZoom()}
-    />
-  );
-}
-
-/**
- * Isolated 60fps telemetry readout subscriber.
- * Keeps `useStageTelemetry()` out of `StageBottomBarOpen` so FPS/dotCount ticks
- * never re-render the toolbar, dock lenses, timeline scrubber, or direct prompt.
- */
-function StageTelemetryReadout() {
-  const { fps, dotCount } = useStageTelemetry();
-  if (dotCount <= 0) return null;
-  const dotsLabel = dotCount >= 1000 ? `${(dotCount / 1000).toFixed(1)}k` : String(dotCount);
-  return (
-    <>
-      <StageToolSep className="dw-telemetry-meta" root={{ 'aria-hidden': true }} />
-      <span className="dw-tool-meta dw-telemetry-meta">
-        {fps > 0 ? `${fps} fps · ` : ''}
-        {dotsLabel}
-      </span>
-    </>
-  );
+  return <>{props.render(transform, transform)}</>;
 }
 
 export function Stage(props: {
@@ -1032,124 +965,86 @@ export function Stage(props: {
     [studio],
   );
 
+  const boardData: CanvasBoardLayerData | null =
+    canvases.length > 0
+      ? {
+          canvases,
+          activeCanvasId: activeCanvasId ?? '',
+          getZoom: getBoardZoom,
+          onSelectCanvas: previewMode
+            ? () => {}
+            : (canvasId) => studio.actions.selectCanvas(canvasId),
+          onMoveCanvas: previewMode
+            ? () => {}
+            : (canvasId, x, y) => studio.actions.moveCanvas(canvasId, x, y),
+          onSurfaceElement: props.onBoardSurfaceElement,
+          onSurfaceClick: previewMode
+            ? undefined
+            : (canvasId, normPoint, _altKey) => {
+                const target = canvases.find((c) => c.id === canvasId);
+                if (!target) return;
+                const t = transformRef.current;
+                const screenX = (target.x + normPoint.x * target.width) * t.z + t.x;
+                const screenY = (target.y + normPoint.y * target.height) * t.z + t.y;
+                studio.actions.clickCanvas({
+                  point: { x: screenX, y: screenY },
+                });
+              },
+          onSurfaceDoubleClick: previewMode
+            ? undefined
+            : (_canvasId, normPoint) => {
+                const hit = hitTestBoardEntity(normPoint);
+                if (!hit) return;
+                if (!enterComponentWorkshopForNode(hit.id)) {
+                  studio.actions.selectEntity(hit.id);
+                }
+              },
+          onSurfaceContextMenu: previewMode
+            ? undefined
+            : (_canvasId, normPoint, clientPt) => {
+                const hit = hitTestBoardEntity(normPoint);
+                const targetId = hit?.id ?? selectedEntityId ?? null;
+                if (hit) {
+                  studio.actions.selectEntity(hit.id);
+                }
+                const ref: NodeRef | null = targetId
+                  ? {
+                      targetId: activeScopeTargetId ?? project?.targetId ?? 'any',
+                      surfaceId: 'main',
+                      mountPath: [],
+                      runtimeId: targetId,
+                      sourceId: targetId,
+                    }
+                  : null;
+                const menuW = 216;
+                const menuH = 220;
+                const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
+                const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
+                openCanvasMenu({ x, y, ref });
+              },
+        }
+      : null;
+
   return (
     <StageCameraViewport
       transformRef={transformRef}
-      previewMode={previewMode}
-      previewViewport={previewViewport}
-      smoothCamera={followingPeer && !previewMode}
-      pixelGrid={pixelGrid}
-      onWheel={previewMode ? undefined : handleStageWheel}
-      onDoubleTapZoomFit={previewMode ? undefined : handleStageDoubleTapZoomFit}
-      onBackgroundClick={previewMode ? undefined : handleStageBackgroundClick}
-      renderLayer={
-        <div
+      render={(transform) => (
+        <StageViewportBridge
           key={canvasEngineKey}
-          ref={props.onSurfaceMount}
-          className={isSurfaceEngine ? 'dw-html-stage-surface' : 'dw-engine-stage-surface'}
-          data-testid="studio-surface-mount"
-          style={{
-            width: '100%',
-            height: '100%',
-            boxSizing: 'border-box',
-            paddingBottom: isSurfaceEngine && props.historyCommentContext ? '96px' : undefined,
-            overflow: isSurfaceEngine ? 'visible' : 'hidden',
-            display: canvases.length > 0 ? 'none' : 'block',
-          }}
-        />
-      }
-      boardLayer={
-        canvases.length > 0 ? (
-          <CanvasBoardLayer
-            canvases={canvases}
-            activeCanvasId={activeCanvasId ?? ''}
-            getZoom={getBoardZoom}
-                onSelectCanvas={
-                  previewMode
-                    ? () => {}
-                    : (canvasId) => studio.actions.selectCanvas(canvasId)
-                }
-                onMoveCanvas={
-                  previewMode
-                    ? () => {}
-                    : (canvasId, x, y) => studio.actions.moveCanvas(canvasId, x, y)
-                }
-                onSurfaceElement={props.onBoardSurfaceElement}
-                onSurfaceClick={
-                  previewMode
-                    ? undefined
-                    : (canvasId, normPoint, _altKey) => {
-                        const target = canvases.find((c) => c.id === canvasId);
-                        if (!target) return;
-                        const t = transformRef.current;
-                        const screenX = (target.x + normPoint.x * target.width) * t.z + t.x;
-                        const screenY = (target.y + normPoint.y * target.height) * t.z + t.y;
-                        studio.actions.clickCanvas({
-                          point: { x: screenX, y: screenY },
-                        });
-                      }
-                }
-                onSurfaceDoubleClick={
-                  previewMode
-                    ? undefined
-                    : (_canvasId, normPoint) => {
-                        const hit = hitTestBoardEntity(normPoint);
-                        if (!hit) return;
-                        if (!enterComponentWorkshopForNode(hit.id)) {
-                          studio.actions.selectEntity(hit.id);
-                        }
-                      }
-                }
-                onSurfaceContextMenu={
-                  previewMode
-                    ? undefined
-                    : (_canvasId, normPoint, clientPt) => {
-                        const hit = hitTestBoardEntity(normPoint);
-                        const targetId = hit?.id ?? selectedEntityId ?? null;
-                        if (hit) {
-                          studio.actions.selectEntity(hit.id);
-                        }
-                        const ref: NodeRef | null = targetId
-                          ? {
-                              targetId: activeScopeTargetId ?? project?.targetId ?? 'any',
-                              surfaceId: 'main',
-                              mountPath: [],
-                              runtimeId: targetId,
-                              sourceId: targetId,
-                            }
-                          : null;
-                        const menuW = 216;
-                        const menuH = 220;
-                        const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
-                        const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
-                        openCanvasMenu({ x, y, ref });
-                      }
-                }
-          />
-        ) : undefined
-      }
-      renderTools={
-        previewMode ||
-        (canvases.length > 0 &&
-          !canvasMenu &&
-          !placingComment &&
-          !draftPin &&
-          pinItems.length === 0 &&
-          peerSelections.length === 0 &&
-          peerCursors.length === 0 &&
-          pendingArtboards.length === 0 &&
-          doodleMode === 'off' &&
-          doodleStrokes.length === 0 &&
-          liveDoodleStrokes.length === 0 &&
-          !historySpotlightBoxes?.length &&
-          !selected &&
-          !highlighted)
-          ? undefined
-          : (transform) => (
-              <ToolsLayer
-                stageSize={stageSize}
-                transform={transform}
-            placingComment={placingComment}
+          viewportTransform={previewMode ? IDENTITY_TRANSFORM : transform}
+          previewMode={previewMode}
+          previewViewport={previewViewport}
+          smoothCamera={followingPeer && !previewMode}
+          pixelGrid={pixelGrid}
+          onWheel={previewMode ? undefined : handleStageWheel}
+          onDoubleTapZoomFit={previewMode ? undefined : handleStageDoubleTapZoomFit}
+          onBackgroundClick={previewMode ? undefined : handleStageBackgroundClick}
+          boardData={boardData}
+          onSurfaceMount={props.onSurfaceMount}
+          stageSize={stageSize}
+          transform={transform}
+          previewCommentOnly={previewMode}
+          placingComment={placingComment}
             interaction={canvases.length === 0 ? props.stageHost?.interaction ?? null : null}
             observeSelection={observeCanvasSelection}
             selectedRef={selectedRef}
@@ -2039,10 +1934,7 @@ export function Stage(props: {
                 entityId: draftPin.entityId,
               });
             }}
-          />
-        )
-      }
-      chromeLayer={
+            chromeLayer={
         previewMode ? (
           <PreviewHudHost
             projectTitle={project?.title ?? 'Preview'}
@@ -2155,7 +2047,7 @@ export function Stage(props: {
             }}
           />
 
-          <StageChrome
+          <StageChromeHost
             renderOnly="loader"
             playing={playing}
             placingComment={placingComment}
@@ -2206,6 +2098,8 @@ export function Stage(props: {
         </>
         )
       }
+        />
+      )}
     />
   );
 }
@@ -2510,118 +2404,121 @@ function StageBottomBarOpen(props: StageBottomBarProps) {
       }
     : null;
 
+  const liveZoom = useCanvasView((v) => v.transform.z || 1);
+  const { fps: liveFps, dotCount: liveDotCount } = useStageTelemetry();
+
   return (
-    <StageChrome
-      renderOnly="toolbar"
-      trayContent={dockedTrayContent}
-      playing={playing}
-      dockLenses={barCaps.lenses}
-      activeDockLens={activeDockLens}
-      onSelectDockLens={(lens) => studio.contexts.stage.in.dockLensChanged({ lens })}
-      timelineCapability={isMultiSelect ? null : (barCaps.resolved.timeline ?? null)}
-      selectedNodeId={isMultiSelect ? null : selectedEntityId}
-      autoKey={autoKey}
-      onToggleAutoKey={() => studio.contexts.stage.in.autoKeyToggled({ enabled: null })}
-      selectedTimelineItem={selectedTimelineItem}
-      onSelectTimelineItem={(item) =>
-        studio.contexts.stage.in.timelineItemSelected({ item })
-      }
-      onSelectTimeline={(timelineId) => studio.actions.selectTimeline(timelineId)}
-      onTimelineEdit={(command) => {
-        if (props.onPcLayerMutate) {
-          const translated = translateTimelineEditToPcOp(command, scrubTimeline);
-          if (translated) {
-            props.onPcLayerMutate(translated.ops, translated.label);
-            return;
-          }
+    <>
+      {dockedTrayContent}
+      <StageChromeHost
+        renderOnly="toolbar"
+        playing={playing}
+        dockLenses={barCaps.lenses}
+        activeDockLens={activeDockLens}
+        onSelectDockLens={(lens) => studio.contexts.stage.in.dockLensChanged({ lens })}
+        timelineCapability={isMultiSelect ? null : (barCaps.resolved.timeline ?? null)}
+        selectedNodeId={isMultiSelect ? null : selectedEntityId}
+        autoKey={autoKey}
+        onToggleAutoKey={() => studio.contexts.stage.in.autoKeyToggled({ enabled: null })}
+        selectedTimelineItem={selectedTimelineItem}
+        onSelectTimelineItem={(item) =>
+          studio.contexts.stage.in.timelineItemSelected({ item })
         }
-        studio.actions.requestTimelineEdit(command);
-      }}
-      timeline={scrubTimeline}
-      timelinePlaying={timelinePlaying}
-      onToggleTimelinePlay={
-        scrubTimeline ? () => studio.contexts.stage.in.timelinePlayToggled() : undefined
-      }
-      onSeekTimeline={
-        scrubTimeline
-          ? (timeSeconds) => studio.actions.seekTimeline(timeSeconds)
-          : undefined
-      }
-      onSelectTimelineMarker={
-        scrubTimeline
-          ? (markerId, timeSeconds) => studio.actions.seekTimeline(timeSeconds, markerId)
-          : undefined
-      }
-      placingComment={placingComment}
-      doodleActive={doodleMode !== 'off'}
-      doodleMode={doodleMode}
-      onDoodleModeChange={(mode) => studio.actions.setDoodleMode(mode)}
-      doodleColor={doodleColor}
-      doodleTokenSwatches={doodleTokenSwatches}
-      hasDoodleStrokes={docDoodleStrokes.length > 0}
-      doodleStrokeCount={docDoodleStrokes.length}
-      onDoodleColorChange={(color) =>
-        studio.contexts.session.in.doodleColorChanged({ color })
-      }
-      onUndoDoodle={() => studio.actions.undoDoodle()}
-      onClearDoodles={() => studio.actions.clearDoodle()}
-      sketchingPath={doodleMode === 'arrow'}
-      hasGesturePath={docDoodleStrokes.some((st) => st.kind === 'arrow')}
-      filmstripFrames={filmstripFrames}
-      filmstripLoading={filmstripLoading}
-      zoom={1}
-      zoomControlsSlot={<StageZoomControls />}
-      telemetrySlot={<StageTelemetryReadout />}
-      fps={0}
-      dotCount={0}
-      loadingText=""
-      loadingDetail=""
-      loadingProgress={null}
-      history={
-        sessionHistory.length > 0
-          ? sessionHistory
-          : activeBranch.history.map((e) => ({ id: e.id, label: e.label, by: e.by }))
-      }
-      historyCursor={sessionHistory.length > 0 ? sessionHistoryCursor : activeBranch.cursor}
-      canUndoOverride={canUndo}
-      canRedoOverride={canRedo}
-      onTogglePlay={
-        hasPlaybackClock ? () => studio.contexts.stage.in.playToggled() : undefined
-      }
-      onResetSim={hasSimulationReset ? () => studio.actions.resetSim() : undefined}
-      canvasTools={activeCanvasTools}
-      activeCanvasToolId={resolvedCanvasToolId}
-      onSelectCanvasTool={setSelectedCanvasToolId}
-      onToggleCommentMode={() => studio.actions.toggleCommentMode()}
-      onScrubFilmstripTime={props.onScrubFilmstripTime}
-      onClearFilmstrip={() => studio.contexts.session.in.filmstripCleared()}
-      onOpenDoodle={() =>
-        studio.actions.setDoodleMode(doodleMode === 'off' ? 'stroke' : 'off')
-      }
-      onZoomIn={() => studio.actions.stepZoom('in')}
-      onZoomOut={() => studio.actions.stepZoom('out')}
-      onZoomReset={() => studio.actions.resetZoom()}
-      onUndo={() => studio.actions.undo()}
-      onRedo={() => studio.actions.redo()}
-      onScrubHistory={(cursor) => studio.actions.scrubHistory(cursor)}
-      directPromptTargetLabel={directPromptTargetLabel}
-      directPromptBusy={designerTurn !== null}
-      directPromptFocusNonce={directPromptFocusNonce}
-      onSubmitDirectPrompt={
-        project
-          ? (text) => {
-              studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
-              studio.actions.submitMessage({
-                projectId: project.id,
-                text,
-                isRule: false,
-                entityId: selectedEntityId ?? null,
-                pinId: null,
-                attachments,
-              });
+        onSelectTimeline={(timelineId) => studio.actions.selectTimeline(timelineId)}
+        onTimelineEdit={(command) => {
+          if (props.onPcLayerMutate) {
+            const translated = translateTimelineEditToPcOp(command, scrubTimeline);
+            if (translated) {
+              props.onPcLayerMutate(translated.ops, translated.label);
+              return;
             }
-          : undefined
-      }
-    />
+          }
+          studio.actions.requestTimelineEdit(command);
+        }}
+        timeline={scrubTimeline}
+        timelinePlaying={timelinePlaying}
+        onToggleTimelinePlay={
+          scrubTimeline ? () => studio.contexts.stage.in.timelinePlayToggled() : undefined
+        }
+        onSeekTimeline={
+          scrubTimeline
+            ? (timeSeconds) => studio.actions.seekTimeline(timeSeconds)
+            : undefined
+        }
+        onSelectTimelineMarker={
+          scrubTimeline
+            ? (markerId, timeSeconds) => studio.actions.seekTimeline(timeSeconds, markerId)
+            : undefined
+        }
+        placingComment={placingComment}
+        doodleActive={doodleMode !== 'off'}
+        doodleMode={doodleMode}
+        onDoodleModeChange={(mode) => studio.actions.setDoodleMode(mode)}
+        doodleColor={doodleColor}
+        doodleTokenSwatches={doodleTokenSwatches}
+        hasDoodleStrokes={docDoodleStrokes.length > 0}
+        doodleStrokeCount={docDoodleStrokes.length}
+        onDoodleColorChange={(color) =>
+          studio.contexts.session.in.doodleColorChanged({ color })
+        }
+        onUndoDoodle={() => studio.actions.undoDoodle()}
+        onClearDoodles={() => studio.actions.clearDoodle()}
+        sketchingPath={doodleMode === 'arrow'}
+        hasGesturePath={docDoodleStrokes.some((st) => st.kind === 'arrow')}
+        filmstripFrames={filmstripFrames}
+        filmstripLoading={filmstripLoading}
+        zoom={liveZoom}
+        fps={liveFps}
+        dotCount={liveDotCount}
+        loadingText=""
+        loadingDetail=""
+        loadingProgress={null}
+        history={
+          sessionHistory.length > 0
+            ? sessionHistory
+            : activeBranch.history.map((e) => ({ id: e.id, label: e.label, by: e.by }))
+        }
+        historyCursor={sessionHistory.length > 0 ? sessionHistoryCursor : activeBranch.cursor}
+        canUndoOverride={canUndo}
+        canRedoOverride={canRedo}
+        onTogglePlay={
+          hasPlaybackClock ? () => studio.contexts.stage.in.playToggled() : undefined
+        }
+        onResetSim={hasSimulationReset ? () => studio.actions.resetSim() : undefined}
+        canvasTools={activeCanvasTools}
+        activeCanvasToolId={resolvedCanvasToolId}
+        onSelectCanvasTool={setSelectedCanvasToolId}
+        onToggleCommentMode={() => studio.actions.toggleCommentMode()}
+        onScrubFilmstripTime={props.onScrubFilmstripTime}
+        onClearFilmstrip={() => studio.contexts.session.in.filmstripCleared()}
+        onOpenDoodle={() =>
+          studio.actions.setDoodleMode(doodleMode === 'off' ? 'stroke' : 'off')
+        }
+        onZoomIn={() => studio.actions.stepZoom('in')}
+        onZoomOut={() => studio.actions.stepZoom('out')}
+        onZoomReset={() => studio.actions.resetZoom()}
+        onUndo={() => studio.actions.undo()}
+        onRedo={() => studio.actions.redo()}
+        onScrubHistory={(cursor) => studio.actions.scrubHistory(cursor)}
+        directPromptTargetLabel={directPromptTargetLabel}
+        directPromptBusy={designerTurn !== null}
+        directPromptFocusNonce={directPromptFocusNonce}
+        onSubmitDirectPrompt={
+          project
+            ? (text) => {
+                studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
+                studio.actions.submitMessage({
+                  projectId: project.id,
+                  text,
+                  isRule: false,
+                  entityId: selectedEntityId ?? null,
+                  pinId: null,
+                  attachments,
+                });
+              }
+            : undefined
+        }
+      />
+    </>
   );
 }

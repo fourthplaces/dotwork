@@ -142,4 +142,11 @@ types studioTypes {
   value type ActiveSwarmView from "@dotwork/ui"
   value type SwarmRunSettingsView from "@dotwork/ui"
   value type SwarmModelOptionView from "@dotwork/ui"
+  value type AttentionHaloSpec from "@dotwork/ui"
+  value type AttentionEdgeArrowSpec from "@dotwork/ui"
+  value type StageFilmstripFrame from "@dotwork/ui"
+  value type StagePlaytestPill from "@dotwork/ui"
+  value type CanvasToolSpec from "@dotwork/stage-protocol"
+  value type ControlBarLensSpec from "@dotwork/stage-protocol"
+  value type PlaytestTimelineSnapshot from "@dotwork/stage-protocol"
 }

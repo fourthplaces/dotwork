@@ -1,17 +1,6 @@
 // Single public front door for @dotwork/ui (enforced by scripts/check-walls.mjs).
 
-export { FloatingPanel, type FloatingPanelProps } from './primitives/FloatingPanel.tsx';
-export {
-  AnchoredPopover,
-  type AnchoredPopoverProps,
-  type AnchoredPopoverPlacement,
-} from './primitives/AnchoredPopover.tsx';
-export {
-  TokenAutocompleteMenu,
-  type TokenAutocompleteMenuProps,
-} from './primitives/TokenAutocompleteMenu.tsx';
 export { IconButton, type IconButtonProps } from './primitives/IconButton.tsx';
-export { SegmentedControl, type SegmentedOption } from './primitives/SegmentedControl.tsx';
 export { MotesSpinner } from './primitives/MotesSpinner.tsx';
 export { IconHistory, IconMinus, IconPlus } from './primitives/Icons.tsx';
 export { StatusToast } from './primitives/StatusToast.tsx';
@@ -40,6 +29,26 @@ export { mountTriggersPlaybackView } from './mounts/triggersPlayback/index.ts';
 export { mountDesignPopoverView } from './mounts/designPopover/index.ts';
 export { mountStatesSectionView } from './mounts/statesSection/index.ts';
 export { mountRightPanelView } from './mounts/rightPanel/index.ts';
+export { mountAttentionOverlayView } from './mounts/attentionOverlay/index.ts';
+export { mountStageChromeView } from './mounts/stageChrome/index.ts';
+export {
+  createCanvasMinimapWidget,
+  mountCanvasMinimapStandalone,
+  type CanvasMinimapStandaloneCtx,
+} from './widgets/canvasMinimap.ts';
+export {
+  createPinOverlayWidget,
+  mountPinOverlayStandalone,
+  type MountPinThreadFn,
+  type PinOverlayStandaloneCtx,
+  type PinOverlayWidgetOptions,
+} from './widgets/pinOverlay.ts';
+export {
+  createStageViewportWidget,
+  mountStageViewportStandalone,
+  type StageViewportData,
+  type StageViewportStandaloneCtx,
+} from './widgets/stageViewport.ts';
 export {
   createPcPropertiesExtern,
   type PcPropertiesSlotBundle,
@@ -81,39 +90,33 @@ export {
 } from './widgets/threadRichBody.ts';
 
 export {
-  StageShell,
-  type StagePixelGridSpec,
-  type StageWheelPayload,
-} from './views/stage/StageShell.tsx';
-export {
-  CanvasMinimap,
+  DOTWORK_COMPONENT_DRAG_MIME,
+  type AttentionEdgeArrowSpec,
+  type AttentionHaloSpec,
+  type AttentionNudgeSpec,
+  type AttentionTourSpec,
+  type CanvasBoardLayerData,
+  type CanvasClickTarget,
   type CanvasMinimapFrame,
   type CanvasMinimapProps,
-} from './views/stage/CanvasMinimap.tsx';
-export {
-  ToolsLayer,
-  DOTWORK_COMPONENT_DRAG_MIME,
-  type ToolsLayerProps,
-  type StagePinItem,
-  type StageDraftPin,
+  type CanvasToolGestureContext,
+  type HistoryStepItem,
+  type PinOverlayData,
+  type SelectableAccentColor,
+  type StageChromeCallbacks,
+  type StageChromeData,
   type StageDoodleStroke,
+  type StageDraftPin,
+  type StageDraftPinBreadcrumb,
+  type StageFilmstripFrame,
   type StageFrameHeader,
   type StageMarqueeSelectPayload,
-} from './views/stage/ToolsLayer.tsx';
-export {
-  Selectable,
-  type SelectableProps,
-  type SelectableAccentColor,
-} from './views/stage/Selectable.tsx';
-export {
-  StageChrome,
-  StageZoomGroup,
-  type StageChromeProps,
-  type HistoryStepItem,
-  type StageFilmstripFrame,
+  type StagePinItem,
+  type StagePixelGridSpec,
   type StagePlaytestPill,
-} from './views/stage/StageChrome.tsx';
-export { CanvasBoardLayer, type CanvasBoardLayerProps } from './views/stage/CanvasBoardLayer.tsx';
+  type StageWheelPayload,
+  type ToolsLayerData,
+} from './models.ts';
 export {
   type HistoryReelBeatItem,
   type HistoryReelPlaybackSpeed,
@@ -167,14 +170,7 @@ export {
   type ThreadViewPromptSliderSpec,
   type ThreadViewStep,
 } from './models.ts';
-export {
-  AttentionOverlay,
-  type AttentionOverlayProps,
-  type AttentionHaloSpec,
-  type AttentionEdgeArrowSpec,
-  type AttentionTourSpec,
-  type AttentionNudgeSpec,
-} from './views/stage/AttentionOverlay.tsx';
+
 export {
   type ActiveSwarmView,
   type ActiveSwarmWorkerView,
@@ -231,11 +227,7 @@ export {
   type RefinementItem,
   type ShortcutDisplayItem,
 } from './models.ts';
-export {
-  PinOverlayLayer,
-  type PinOverlayLayerProps,
-  type StageDraftPinBreadcrumb,
-} from './views/stage/PinOverlayLayer.tsx';
+
 export {
   AI_STANDARD_ROWS,
   DEFAULT_AI_STANDARDS,

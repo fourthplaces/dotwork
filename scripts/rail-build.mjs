@@ -237,6 +237,30 @@ export const PANELS = [
     rail: 'libs/studio/rails/rightPanel.rail',
     outDir: 'libs/ui/src/mounts/rightPanel',
   },
+  {
+    name: 'attentionOverlay',
+    rootComponent: 'AttentionOverlayView',
+    exportFn: 'mountAttentionOverlayView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/attention-overlay.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/attention-overlay.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/attention-overlay.pc.css',
+    machines: ['libs/studio/machines/attentionOverlay.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/attentionOverlay.pcm',
+    rail: 'libs/studio/rails/attentionOverlay.rail',
+    outDir: 'libs/ui/src/mounts/attentionOverlay',
+  },
+  {
+    name: 'stageChrome',
+    rootComponent: 'StageChromeView',
+    exportFn: 'mountStageChromeView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/stage-chrome-panel.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/stage-chrome-panel.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/stage-chrome-panel.pc.css',
+    machines: ['libs/studio/machines/stageChrome.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/stageChrome.pcm',
+    rail: 'libs/studio/rails/stageChrome.rail',
+    outDir: 'libs/ui/src/mounts/stageChrome',
+  },
 ];
 
 function findRailBin() {

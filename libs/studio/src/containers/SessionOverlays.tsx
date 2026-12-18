@@ -1,7 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
-  AttentionOverlay,
   IconLayout,
   IconPlay,
   KitIconHistory,
@@ -11,6 +10,7 @@ import {
   StageToolbarPill,
   StageToolSep,
 } from '@dotwork/ui';
+import { AttentionOverlayHost } from './StageMetalHosts.tsx';
 import { WorkshopBarHost } from './StageBarsHosts.tsx';
 import { toVariantIdentifier } from '../app/componentWorkshop.ts';
 import {
@@ -1065,13 +1065,12 @@ function ActiveBeaconOverlay(props: {
     : null;
   if (!halo && !edgeArrow) return null;
   return (
-    <AttentionOverlay
+    <AttentionOverlayHost
       halo={halo}
       edgeArrow={edgeArrow}
       onCenterBeacon={() => attention?.centerBeacon()}
       onCycleInstance={(d) => attention?.cycleInstance(d)}
       onDismissBeacon={() => attention?.dismissBeacon()}
-      onBeaconHover={(h) => attention?.setBeaconHover(h)}
     />
   );
 }

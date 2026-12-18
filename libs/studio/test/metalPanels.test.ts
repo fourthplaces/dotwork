@@ -39,6 +39,10 @@ import { createStatesSectionContext } from '../src/machines/contexts/statesSecti
 import { statesSectionPure } from '../src/machines/contexts/statesSection.pure.ts';
 import { createRightPanelContext } from '../src/machines/contexts/rightPanel.gen.ts';
 import { rightPanelPure } from '../src/machines/contexts/rightPanel.pure.ts';
+import { createAttentionOverlayContext } from '../src/machines/contexts/attentionOverlay.gen.ts';
+import { attentionOverlayPure } from '../src/machines/contexts/attentionOverlay.pure.ts';
+import { createStageChromeContext } from '../src/machines/contexts/stageChrome.gen.ts';
+import { stageChromePure } from '../src/machines/contexts/stageChrome.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
 test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
@@ -999,6 +1003,96 @@ test('Wave 4A right-section machines (multiSelection, transitionSection, trigger
   assert.equal(rp.views.ui().lightboxOpen, true);
   rp.in.closeLightboxClicked();
   assert.equal(rp.views.ui().lightboxOpen, false);
+
+  group.dispose();
+});
+
+test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and emitted facts', () => {
+  const group = createMachineGroup();
+  const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
+  group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
+
+  // 1. attentionOverlay
+  const ao = createAttentionOverlayContext({ pure: attentionOverlayPure, group, enforceProperties: true });
+  ao.in.synced({
+    halo: {
+      x: 120,
+      y: 80,
+      width: 200,
+      height: 90,
+      authorName: 'Aria',
+      label: 'HeroCard',
+      hiddenGhost: false,
+      instanceCount: 2,
+      instanceIndex: 0,
+    },
+    edgeArrow: null,
+  });
+  assert.equal(ao.views.ui().showHalo, true);
+  assert.equal(ao.views.ui().showEdgeArrow, false);
+  assert.equal(ao.views.ui().hasMultipleInstances, true);
+  assert.equal(ao.views.ui().haloAuthor, 'Aria');
+  ao.in.synced({
+    halo: null,
+    edgeArrow: {
+      x: 24,
+      y: 160,
+      authorName: 'Aria',
+      label: 'HeroCard',
+    },
+  });
+  assert.equal(ao.views.ui().showEdgeArrow, true);
+  assert.equal(ao.views.ui().showHalo, false);
+  ao.in.centerClicked();
+  assert.equal(emitted.at(-1)?.fact, 'attentionOverlay/aoCenterRequested');
+  ao.in.cycleClicked();
+  assert.equal(emitted.at(-1)?.fact, 'attentionOverlay/aoCycleInstanceRequested');
+  ao.in.dismissClicked();
+  assert.equal(emitted.at(-1)?.fact, 'attentionOverlay/aoDismissRequested');
+
+  // 2. stageChrome
+  const sc = createStageChromeContext({ pure: stageChromePure, group, enforceProperties: true });
+  sc.in.synced({
+    renderOnly: 'all',
+    playing: true,
+    placingComment: false,
+    doodleActive: false,
+    doodleMode: 'off',
+    doodleColor: '#85aed1',
+    doodleStrokeCount: 0,
+    zoom: 1.25,
+    fps: 60,
+    dotCount: 1200,
+    loadingText: '',
+    loadingDetail: '',
+    directPromptTargetLabel: 'HeroCard',
+    directPromptBusy: false,
+    canTogglePlay: true,
+    canResetSim: true,
+    canvasTools: [
+      { id: 'select', label: 'Select', shortcut: 'V' },
+      { id: 'frame', label: 'Frame', shortcut: 'F' },
+    ],
+    activeCanvasToolId: 'select',
+    timeline: null,
+    timelinePlaying: false,
+    dockLenses: [{ id: 'canvas', label: 'Canvas' }],
+    activeDockLens: 'canvas',
+    autoKey: false,
+    filmstripFrames: [],
+    playtestPills: [],
+  });
+  assert.equal(sc.views.ui().zoomText, '125%');
+  assert.equal(sc.views.ui().canvasTools.length, 2);
+  sc.in.zoomInClicked();
+  assert.equal(emitted.at(-1)?.fact, 'stageChrome/scZoomAction');
+  assert.equal(emitted.at(-1)?.payload.emitZoomKind, 'in');
+  sc.in.canvasToolClicked({ id: 'frame' });
+  assert.equal(emitted.at(-1)?.fact, 'stageChrome/scCanvasToolSelected');
+  assert.equal(emitted.at(-1)?.payload.emitToolId, 'frame');
+  sc.in.doodleStrokeClicked();
+  assert.equal(emitted.at(-1)?.fact, 'stageChrome/scDoodleModeSelected');
+  assert.equal(emitted.at(-1)?.payload.emitDoodleMode, 'stroke');
 
   group.dispose();
 });

@@ -1,0 +1,224 @@
+context stageChrome (layer: ui) {
+  struct ScLensRowView {
+    id: string,
+    label: string,
+    testId: string,
+    badgeText: string,
+    badgeTestId: string,
+    active: bool,
+    hasBadge: bool,
+  }
+
+  struct ScToolRowView {
+    id: string,
+    label: string,
+    titleText: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct ScInkRowView {
+    id: string,
+    label: string,
+    bgColor: string,
+    selected: bool,
+  }
+
+  struct ScFilmstripRowView {
+    id: string,
+    timeText: string,
+    url: string,
+    timeSecs: f64,
+  }
+
+  struct ScPlaytestPillRowView {
+    id: string,
+    label: string,
+    active: bool,
+  }
+
+  struct StageChromeUiView {
+    loadingText: string,
+    loadingDetail: string,
+    zoomText: string,
+    directDraft: string,
+    directPlaceholder: string,
+    playBtnText: string,
+    timelinePlayText: string,
+    timelineReadout: string,
+    timelineTimeStr: string,
+    timelineDurationStr: string,
+    telemetryText: string,
+
+    showLoader: bool,
+    showToolbar: bool,
+    showFilmstrip: bool,
+    showPlaytestPills: bool,
+    showPinModePill: bool,
+    showDirectDrawer: bool,
+    showDoodleTools: bool,
+    doodleActive: bool,
+    doodleStrokeActive: bool,
+    doodleArrowActive: bool,
+    hasDoodleStrokes: bool,
+    placingComment: bool,
+    directBusy: bool,
+    showTimelineDrawer: bool,
+    showCanvasDrawer: bool,
+    showTransportPlay: bool,
+    showTransportReset: bool,
+    showTelemetry: bool,
+    autoKeyActive: bool,
+
+    doodleColorSig: string,
+    lenses: ScLensRowView[],
+    canvasTools: ScToolRowView[],
+    inkSwatches: ScInkRowView[],
+    filmstripFrames: ScFilmstripRowView[],
+    playtestPills: ScPlaytestPillRowView[],
+  }
+
+  in synced(
+    renderOnly: "all" | "loader" | "toolbar",
+    playing: bool,
+    placingComment: bool,
+    doodleActive: bool,
+    doodleMode: "off" | "stroke" | "arrow",
+    doodleColor: string,
+    doodleStrokeCount: u64,
+    zoom: f64,
+    fps: u64,
+    dotCount: u64,
+    loadingText: string,
+    loadingDetail: string,
+    directPromptTargetLabel: string?,
+    directPromptBusy: bool,
+    canTogglePlay: bool,
+    canResetSim: bool,
+    canvasTools: CanvasToolSpec[],
+    activeCanvasToolId: string?,
+    timeline: PlaytestTimelineSnapshot?,
+    timelinePlaying: bool,
+    dockLenses: ControlBarLensSpec[],
+    activeDockLens: string?,
+    autoKey: bool,
+    filmstripFrames: StageFilmstripFrame[],
+    playtestPills: StagePlaytestPill[]
+  )
+
+  in lensClicked(id: string)
+  in canvasToolClicked(id: string)
+  in inkSwatchClicked(id: string)
+  in filmstripClicked(timeSecs: f64)
+  in playtestPillClicked(id: string)
+  in directDraftChanged(value: string)
+  in directSubmitted
+  in directSubmitClicked
+  in toggleDoodleClicked
+  in toggleCommentClicked
+  in doodleUndoClicked
+  in doodleClearClicked
+  in doodleStrokeClicked
+  in doodleArrowClicked
+  in collapseDrawerClicked
+  in timelinePlayClicked
+  in timelineScrubbed(value: string)
+  in timelineAutoKeyClicked
+  in transportPlayClicked
+  in transportResetClicked
+  in zoomOutClicked
+  in zoomResetClicked
+  in zoomInClicked
+  in clearFilmstripClicked
+
+  pub fact scLensSelected(emitLensId: string?)
+  pub fact scCanvasToolSelected(emitToolId: string)
+  pub fact scDoodleColorSelected(emitColor: string)
+  pub fact scDoodleModeSelected(emitDoodleMode: "off" | "stroke" | "arrow")
+  pub fact scDoodleUndoRequested
+  pub fact scDoodleClearRequested
+  pub fact scCommentToggled
+  pub fact scDirectPromptSubmitted(emitText: string)
+  pub fact scTimelinePlayToggled
+  pub fact scTimelineSeekRequested(emitTimeSecs: f64)
+  pub fact scTimelineAutoKeyToggled
+  pub fact scTransportPlayToggled
+  pub fact scTransportResetRequested
+  pub fact scZoomAction(emitZoomKind: "in" | "out" | "reset")
+  pub fact scFilmstripScrubbed(emitTimeSecs: f64)
+  pub fact scFilmstripCleared
+  pub fact scPlaytestPillSelected(emitPillId: string)
+
+  machine flow {
+    data {
+      renderOnly: "all" | "loader" | "toolbar" = "all"
+      playing: bool = false
+      placingComment: bool = false
+      doodleActive: bool = false
+      doodleMode: "off" | "stroke" | "arrow" = "off"
+      doodleColor: string = "#85aed1"
+      doodleStrokeCount: u64 = 0
+      zoom: f64 = 1.0
+      fps: u64 = 0
+      dotCount: u64 = 0
+      loadingText: string = ""
+      loadingDetail: string = ""
+      directPromptTargetLabel: string? = null
+      directPromptBusy: bool = false
+      canTogglePlay: bool = false
+      canResetSim: bool = false
+      canvasTools: CanvasToolSpec[] = []
+      activeCanvasToolId: string? = null
+      timeline: PlaytestTimelineSnapshot? = null
+      timelinePlaying: bool = false
+      dockLenses: ControlBarLensSpec[] = []
+      activeDockLens: string? = null
+      autoKey: bool = false
+      filmstripFrames: StageFilmstripFrame[] = []
+      playtestPills: StagePlaytestPill[] = []
+
+      directDraft: string = ""
+
+      emitLensId: string? = null
+      emitToolId: string = ""
+      emitColor: string = "#85aed1"
+      emitDoodleMode: "off" | "stroke" | "arrow" = "off"
+      emitText: string = ""
+      emitTimeSecs: f64 = 0.0
+      emitZoomKind: "in" | "out" | "reset" = "reset"
+      emitPillId: string = ""
+    }
+
+    states initial active {
+      active {
+        on synced
+        on lensClicked -> stay emit pub scLensSelected(emitLensId)
+        on canvasToolClicked -> stay emit pub scCanvasToolSelected(emitToolId)
+        on inkSwatchClicked -> stay emit pub scDoodleColorSelected(emitColor)
+        on filmstripClicked -> stay emit pub scFilmstripScrubbed(emitTimeSecs)
+        on playtestPillClicked -> stay emit pub scPlaytestPillSelected(emitPillId)
+        on directDraftChanged
+        on directSubmitted -> stay emit pub scDirectPromptSubmitted(emitText)
+        on directSubmitClicked -> stay emit pub scDirectPromptSubmitted(emitText)
+        on toggleDoodleClicked -> stay emit pub scDoodleModeSelected(emitDoodleMode)
+        on toggleCommentClicked -> stay emit pub scCommentToggled
+        on doodleUndoClicked -> stay emit pub scDoodleUndoRequested
+        on doodleClearClicked -> stay emit pub scDoodleClearRequested
+        on doodleStrokeClicked -> stay emit pub scDoodleModeSelected(emitDoodleMode)
+        on doodleArrowClicked -> stay emit pub scDoodleModeSelected(emitDoodleMode)
+        on collapseDrawerClicked -> stay emit pub scLensSelected(emitLensId)
+        on timelinePlayClicked -> stay emit pub scTimelinePlayToggled
+        on timelineScrubbed -> stay emit pub scTimelineSeekRequested(emitTimeSecs)
+        on timelineAutoKeyClicked -> stay emit pub scTimelineAutoKeyToggled
+        on transportPlayClicked -> stay emit pub scTransportPlayToggled
+        on transportResetClicked -> stay emit pub scTransportResetRequested
+        on zoomOutClicked -> stay emit pub scZoomAction(emitZoomKind)
+        on zoomResetClicked -> stay emit pub scZoomAction(emitZoomKind)
+        on zoomInClicked -> stay emit pub scZoomAction(emitZoomKind)
+        on clearFilmstripClicked -> stay emit pub scFilmstripCleared
+      }
+    }
+  }
+
+  view ui: StageChromeUiView reads flow
+}

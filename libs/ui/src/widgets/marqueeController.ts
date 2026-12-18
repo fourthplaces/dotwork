@@ -6,8 +6,15 @@ import type {
   StageInteractionHost,
   Transform,
 } from '@dotwork/stage-protocol';
-import type { LiveMarqueeState } from './MarqueeOverlay.tsx';
 import { computeEdgeAutoPan, toSurfacePoint } from './stageGeometry.ts';
+
+export type LiveMarqueeState = {
+  startSurface: Point;
+  currentSurface: Point;
+  additive: boolean;
+  deep: boolean;
+  spaceHeld?: boolean;
+};
 
 export type MarqueeResolvedHit = {
   id: string;

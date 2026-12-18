@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AttentionOverlay,
   IconArrowUpRight,
   IconClose,
   IconComment,
@@ -13,13 +12,16 @@ import {
   KitIconButton,
   KitText,
   MetalMount,
+  mountAttentionOverlayView,
   mountImpactGalleryView,
-  PinOverlayLayer,
+  mountPinOverlayStandalone,
   StatusToast,
   type AttentionHaloSpec,
   type ImpactGalleryCardItem,
   type ImpactGateBanner,
   type ImpactGraftStrategy,
+  type PinOverlayData,
+  type PinOverlayStandaloneCtx,
   type StageDraftPin,
   type StagePinItem,
 } from '@dotwork/ui/live-bar';
@@ -696,22 +698,8 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         label: crumb.label,
         onSelect: () => setActiveHit(buildHitForElement(crumb.element, sourceMap)),
       })),
-      headerAction: config?.editorHandoff ? (
-        <KitIconButton
-          size="xs"
-          tone="ghost"
-          root={{
-            title: `Open ${activeHit.label} in ${config.editorHandoff.label ?? 'Studio'}`,
-            'aria-label': 'Open in Studio',
-            onClick: (e) => {
-              e.stopPropagation();
-              handleOpenEditor(activeHit);
-            },
-          }}
-        >
-          <IconArrowUpRight size="xs" />
-        </KitIconButton>
-      ) : null,
+      headerActionLabel: config?.editorHandoff ? (config.editorHandoff.label ?? 'Studio') : undefined,
+      onHeaderAction: config?.editorHandoff ? () => handleOpenEditor(activeHit) : undefined,
       submitLabel: 'Pin',
     };
   }, [activeHit, config?.editorHandoff, handleOpenEditor, layoutTick, sourceMap]);
@@ -774,32 +762,34 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
       )}
 
       {/* Plucked AttentionOverlay halo */}
-      {halo && <AttentionOverlay halo={halo} />}
+      {halo && <LiveBarAttentionMount halo={halo} />}
 
-      {/* Unified Studio PinOverlayLayer (Persistent Markers + ThreadView Popovers + Draft Composer) */}
+      {/* Unified Studio PinOverlay (Persistent Markers + Draft Composer) */}
       {armed || pins.length > 0 ? (
-        <PinOverlayLayer
-          stageSize={viewportSize}
-          transform={IDENTITY_TRANSFORM}
-          pins={stagePins}
-          draftPin={draftPin}
-          onPinClick={(pinId) => {
-            setActiveHit(null);
-            setActivePinId((prev) => (prev === pinId ? null : pinId));
+        <LiveBarPinOverlayMount
+          data={{
+            stageSize: viewportSize,
+            transform: IDENTITY_TRANSFORM,
+            pins: stagePins,
+            draftPin,
+            onPinClick: (pinId) => {
+              setActiveHit(null);
+              setActivePinId((prev) => (prev === pinId ? null : pinId));
+            },
+            onPinClose: () => setActivePinId(null),
+            onPinReply: (pinId, text) => {
+              const targetPin = pins.find((p) => p.id === pinId);
+              if (!targetPin) return;
+              void dispatchPinTurn(pinId, targetPin.hit, text);
+            },
+            onPinToggleResolve: (pinId, nextResolved) => {
+              setPins((prev) =>
+                prev.map((p) => (p.id === pinId ? { ...p, resolved: nextResolved } : p)),
+              );
+            },
+            onDraftPinSubmit: (text) => handleSubmitDraftPin(text),
+            onDraftPinDismiss: () => setActiveHit(null),
           }}
-          onPinClose={() => setActivePinId(null)}
-          onPinReply={(pinId, text) => {
-            const targetPin = pins.find((p) => p.id === pinId);
-            if (!targetPin) return;
-            void dispatchPinTurn(pinId, targetPin.hit, text);
-          }}
-          onPinToggleResolve={(pinId, nextResolved) => {
-            setPins((prev) =>
-              prev.map((p) => (p.id === pinId ? { ...p, resolved: nextResolved } : p)),
-            );
-          }}
-          onDraftPinSubmit={(text) => handleSubmitDraftPin(text)}
-          onDraftPinDismiss={() => setActiveHit(null)}
         />
       ) : null}
 
@@ -1037,6 +1027,79 @@ const LIVE_BAR_COMPAT_LABELS: Readonly<Record<string, string>> = {
   hasConflicts: 'Symbol Conflicts',
   hasDiagnostics: 'Validation Warnings',
 };
+
+function LiveBarAttentionMount(props: { halo: AttentionHaloSpec }) {
+  const haloRef = useRef(props.halo);
+  haloRef.current = props.halo;
+  const listenersRef = useRef(new Set<() => void>());
+  const rtRef = useRef<{
+    views: { ui(): Record<string, unknown> };
+    in: Record<string, () => void>;
+    subscribe(fn: () => void): () => void;
+  } | null>(null);
+  if (!rtRef.current) {
+    rtRef.current = {
+      views: {
+        ui: () => {
+          const h = haloRef.current;
+          return {
+            arrowX: '0px',
+            arrowY: '0px',
+            arrowText: '',
+            haloX: `${Math.round(h.x - 4)}px`,
+            haloY: `${Math.round(h.y - 4)}px`,
+            haloW: `${Math.round(h.width + 8)}px`,
+            haloH: `${Math.round(h.height + 8)}px`,
+            haloAuthor: h.authorName,
+            haloLabel: `· ${h.label}`,
+            instanceText: `${h.instanceIndex + 1}/${h.instanceCount} ›`,
+            showEdgeArrow: false,
+            showHalo: true,
+            isGhost: Boolean(h.hiddenGhost),
+            hasMultipleInstances: h.instanceCount > 1,
+          };
+        },
+      },
+      in: { centerClicked: () => {}, cycleClicked: () => {}, dismissClicked: () => {} },
+      subscribe: (fn) => {
+        listenersRef.current.add(fn);
+        return () => listenersRef.current.delete(fn);
+      },
+    };
+  }
+  const onSync = useCallback(() => {
+    for (const fn of listenersRef.current) fn();
+  }, []);
+  const mountFn = useCallback(
+    (rootEl: Element, rt: typeof rtRef.current) => mountAttentionOverlayView(rootEl, rt as never),
+    [],
+  );
+  return <MetalMount ctx={rtRef.current} mount={mountFn} onSync={onSync} />;
+}
+
+function LiveBarPinOverlayMount(props: { data: PinOverlayData }) {
+  const dataRef = useRef(props.data);
+  dataRef.current = props.data;
+  const listenersRef = useRef(new Set<() => void>());
+  const ctxRef = useRef<PinOverlayStandaloneCtx | null>(null);
+  if (!ctxRef.current) {
+    ctxRef.current = {
+      getOptions: () => ({ data: dataRef.current }),
+      subscribe: (fn) => {
+        listenersRef.current.add(fn);
+        return () => listenersRef.current.delete(fn);
+      },
+    };
+  }
+  const onSync = useCallback(() => {
+    for (const fn of listenersRef.current) fn();
+  }, []);
+  const mountFn = useCallback(
+    (rootEl: Element, ctx: PinOverlayStandaloneCtx) => mountPinOverlayStandalone(rootEl, ctx),
+    [],
+  );
+  return <MetalMount ctx={ctxRef.current} mount={mountFn} onSync={onSync} />;
+}
 
 function LiveBarImpactGalleryMount(props: {
   open: boolean;

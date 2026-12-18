@@ -1,0 +1,3 @@
+rail stageChrome (version: v1, host: "dotwork/v1", mode: closed) {
+  mount StageChromeView to stageChrome.flow {}
+}

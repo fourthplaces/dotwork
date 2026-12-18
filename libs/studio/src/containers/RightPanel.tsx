@@ -1,6 +1,5 @@
 import { useCallback, useMemo } from 'react';
 import {
-  CanvasMinimap,
   IconButton,
   IconPanelRight,
   type CanvasMinimapFrame,
@@ -22,6 +21,7 @@ import {
   type ThreadViewActivePeer,
   type ThreadViewEntry,
 } from '@dotwork/ui';
+import { CanvasMinimapHost } from './StageMetalHosts.tsx';
 import {
   RightPanelMetalHost,
   type RightPanelHostMultiSelectConfig,
@@ -317,7 +317,7 @@ function RightRailMinimap(props: { engineRegistry?: RenderEngineRegistry }) {
   if (minimapFrames.length === 0) return null;
 
   return (
-    <CanvasMinimap
+    <CanvasMinimapHost
       frames={minimapFrames}
       transform={transform}
       stageSize={stageSize}

@@ -6,8 +6,8 @@ import {
   computeEdgeAutoPan,
   computeUnionBox,
   toSurfacePoint,
-} from '../src/views/stage/stageGeometry.ts';
-import { wheelDeltaToZoomFactor } from '../src/views/stage/normalizeWheel.ts';
+} from '../src/widgets/stageGeometry.ts';
+import { wheelDeltaToZoomFactor } from '../src/widgets/normalizeWheel.ts';
 
 describe('Stage geometry utilities (single source of truth for Selectable, Marquee, GroupBox)', () => {
   it('converts screen coordinates into world surface coordinates', () => {

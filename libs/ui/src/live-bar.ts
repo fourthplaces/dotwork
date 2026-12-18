@@ -3,6 +3,12 @@
 export { StatusToast, type StatusToastProps } from './primitives/StatusToast.tsx';
 export { MetalMount } from './primitives/MetalMount.tsx';
 export { mountImpactGalleryView } from './mounts/impactGallery/index.ts';
+export { mountAttentionOverlayView } from './mounts/attentionOverlay/index.ts';
+export {
+  mountPinOverlayStandalone,
+  type PinOverlayStandaloneCtx,
+  type PinOverlayWidgetOptions,
+} from './widgets/pinOverlay.ts';
 export {
   KitButton,
   KitDot,
@@ -19,18 +25,11 @@ export {
   IconUndo,
 } from './studio-ui.dotproj/pc/kit-icons.pc.tsx';
 export {
-  AttentionOverlay,
   type AttentionHaloSpec,
-  type AttentionOverlayProps,
-} from './views/stage/AttentionOverlay.tsx';
-export {
   type ImpactGalleryCardItem,
   type ImpactGateBanner,
   type ImpactGraftStrategy,
-} from './models.ts';
-export {
-  PinOverlayLayer,
-  type PinOverlayLayerProps,
+  type PinOverlayData,
   type StageDraftPin,
   type StagePinItem,
-} from './views/stage/PinOverlayLayer.tsx';
+} from './models.ts';

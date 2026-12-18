@@ -1,11 +1,30 @@
 // Pure, zero-CSS, zero-React UI domain models (safe for Node.js tests, Tinkertank kernels, and SSR).
 import type {
+  BoardCanvasItem,
+  Box,
+  CanvasToolEvent,
+  CanvasToolGesture,
+  CanvasToolMode,
+  CanvasToolSpec,
+  ControlBarLensSpec,
+  DropSource,
+  DropTarget,
   InspectorControlDiagnostic,
   InspectorControlProvenance,
   InspectorControlValue,
   InspectorSection,
+  InspectorTokenSwatch,
   LayerNode,
+  NodeRef,
+  NodeTimelineCapability,
   PcAvailableModeOption,
+  PlaytestTimelineSnapshot,
+  Point,
+  SelectionGesturePhase,
+  Size,
+  StageInteractionHost,
+  TimelineEditCommand,
+  Transform,
 } from '@dotwork/stage-protocol';
 import type { SearchBucketId } from './views/modals/quickFindIndex.ts';
 
@@ -925,4 +944,414 @@ export type PageOverviewData = {
   fileLabel: string;
   artboards: readonly PageOverviewArtboardItem[];
   swatches: readonly PageOverviewSwatchItem[];
+};
+
+// ─── Wave 5A: Stage Chrome, Attention Overlay, Minimap, Pins & Viewport Models ───
+
+export const DOTWORK_COMPONENT_DRAG_MIME = 'application/x-dotwork-component';
+
+export type SelectableAccentColor = {
+  stroke: string;
+  chipBg: string;
+  chipInk: string;
+  glow: string;
+};
+
+export type AttentionHaloSpec = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  authorName: string;
+  authorColor: string;
+  label: string;
+  hiddenGhost?: boolean;
+  instanceIndex: number;
+  instanceCount: number;
+};
+
+export type AttentionEdgeArrowSpec = {
+  x: number;
+  y: number;
+  angleDeg: number;
+  authorName: string;
+  authorColor: string;
+  label: string;
+};
+
+export type AttentionTourSpec = {
+  index: number;
+  total: number;
+  label: string;
+};
+
+export type AttentionNudgeSpec = {
+  peerId: string;
+  authorName: string;
+  authorColor: string;
+  targetLabel: string;
+};
+
+export type CanvasMinimapFrame = {
+  id: string;
+  label?: string;
+  box: Box;
+  selected?: boolean;
+};
+
+export type CanvasMinimapProps = {
+  frames: readonly CanvasMinimapFrame[];
+  transform: Transform;
+  stageSize: Size;
+  leftInset?: number;
+  rightInset?: number;
+  variant?: 'panel' | 'floating';
+  width?: number;
+  height?: number;
+  onNavigate: (worldCenter: Point) => void;
+  onFitAll?: () => void;
+};
+
+export type StageWheelPayload = {
+  delta: Point;
+  mousePosition: Point;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  zoomFactor?: number;
+};
+
+export type StagePixelGridSpec = {
+  unitX: number;
+  unitY: number;
+  originX: number;
+  originY: number;
+};
+
+export type HistoryStepItem = {
+  id: string;
+  label: string;
+  by: 'user' | 'ai';
+};
+
+export type StageFilmstripFrame = {
+  time: number;
+  url: string;
+};
+
+export type StagePlaytestPill = {
+  id: string;
+  label: string;
+  kind: 'cue' | 'variant' | 'scene';
+  active?: boolean;
+  flashing?: boolean;
+};
+
+export type StagePinItem = {
+  id: string;
+  index: number;
+  x: number;
+  y: number;
+  worldX?: number;
+  worldY?: number;
+  orphaned?: boolean;
+  claimedBy?: string | null;
+  activityLabel?: string | null;
+  replyCount?: number;
+  resolved?: boolean;
+  entries?: ThreadViewEntry[];
+  activePeers?: ThreadViewActivePeer[];
+  seenBy?: string[];
+  active: boolean;
+  label: string;
+  entityName?: string | null;
+};
+
+export type StageDraftPinBreadcrumb = {
+  label: string;
+  onSelect: () => void;
+};
+
+export type StageDraftPin = {
+  x: number;
+  y: number;
+  worldX?: number;
+  worldY?: number;
+  entityName: string | null;
+  targetBox?: Box | null;
+  breadcrumbs?: StageDraftPinBreadcrumb[];
+  submitLabel?: string;
+  headerActionLabel?: string;
+  onHeaderAction?: () => void;
+};
+
+export type StageDoodleStroke = {
+  id: string;
+  kind: 'stroke' | 'arrow' | 'callout';
+  color: string;
+  width: number;
+  points: Array<[number, number]>;
+  label?: string | null;
+  authorName?: string | null;
+  live?: boolean;
+};
+
+export type StageFrameHeader = {
+  id: string;
+  label: string;
+  box: Box;
+  selected?: boolean;
+  badge?: string | null;
+  draggable?: boolean;
+  pixelWidth?: number;
+  pixelHeight?: number;
+};
+
+export type StageMarqueeSelectPayload = {
+  start: Point;
+  current: Point;
+  phase: 'start' | 'move' | 'commit' | 'cancel';
+  additive: boolean;
+  deep: boolean;
+  resolvedHits?: ReadonlyArray<{ id: string; ref?: NodeRef | null }>;
+};
+
+export type CanvasClickTarget = {
+  ref?: NodeRef | null;
+  label?: string | null;
+  box?: Box | null;
+};
+
+export type CanvasToolGestureContext = {
+  worldStart: Point;
+  worldEnd: Point;
+  hitTested: boolean;
+  hitRefs: readonly NodeRef[];
+};
+
+export type CanvasBoardLayerData = {
+  canvases: BoardCanvasItem[];
+  activeCanvasId: string;
+  getZoom?: () => number;
+  zoom?: number;
+  onSelectCanvas: (canvasId: string) => void;
+  onMoveCanvas: (canvasId: string, x: number, y: number) => void;
+  onSurfaceElement: (surfaceId: string, el: HTMLElement | null) => void;
+  onSurfaceClick?: (canvasId: string, normPoint: { x: number; y: number }, altKey: boolean) => void;
+  onSurfaceDoubleClick?: (canvasId: string, normPoint: { x: number; y: number }) => void;
+  onSurfaceContextMenu?: (
+    canvasId: string,
+    normPoint: { x: number; y: number },
+    clientPoint: { x: number; y: number },
+  ) => void;
+};
+
+export type PinOverlayData = {
+  stageSize: Size;
+  transform: Transform;
+  pins: StagePinItem[];
+  draftPin: StageDraftPin | null;
+  selectedTargetLabel?: string | null;
+  activeSketchCount?: number;
+  doodleColor?: string;
+  onPinClick: (pinId: string) => void;
+  onPinReply?: (pinId: string, text: string) => void;
+  onPinToggleResolve?: (pinId: string, nextResolved: boolean) => void;
+  onPinClose?: () => void;
+  onPinCancelActive?: (pinId: string) => void;
+  onPinRevertTx?: (txId: string, txGroupId?: string | null) => void;
+  onPinTypingChange?: (pinId: string, typing: boolean) => void;
+  onPinAnswerPrompt?: (
+    entryId: string,
+    promptId: string,
+    answer: { selectedIds?: string[]; value?: number | null; note?: string | null },
+  ) => void;
+  onPinSelectGallery?: (entryId: string, galleryId: string, itemId: string) => void;
+  onPinReact?: (entryId: string, emoji: string) => void;
+  onPinUploadFile?: (pinId: string, file: File) => void;
+  resolveBlobUrl?: (sha256: string) => string;
+  onDraftPinSubmit: (text: string, isRule: boolean) => void;
+  onDraftPinDismiss: () => void;
+};
+
+export type ToolsLayerData = PinOverlayData & {
+  placingComment: boolean;
+  deepHitTest?: boolean;
+  previewCommentOnly?: boolean;
+  selected: { id: string; label: string; box: Box; rotationDeg?: number } | null;
+  extraSelected?: Array<{ id: string; label: string; box: Box }>;
+  highlighted: { id: string; label: string; box: Box } | null;
+  snapTargets?: readonly Box[];
+  interaction?: StageInteractionHost | null;
+  observeSelection?: StageInteractionHost['observeSelection'];
+  selectedRef?: NodeRef | null;
+  resolveOverlayLabel?: (id: string, fallback?: string | null) => string | null;
+  frameHeaders?: StageFrameHeader[];
+  viewportSize?: { width: number; height: number };
+  documentRevision?: number;
+  activeDragSource?: DropSource | null;
+  peerSelections?: Array<{ id: string; label: string; box: Box; accentColor?: SelectableAccentColor }>;
+  peerCursors?: Array<{
+    id: string;
+    name: string;
+    kind: 'human' | 'agent' | 'tool';
+    point: Point;
+    accentColor?: SelectableAccentColor;
+    cursorChat?: string | null;
+  }>;
+  peerSpotlights?: Array<{
+    id: string;
+    name: string;
+    point: Point;
+    label?: string | null;
+    accentColor?: SelectableAccentColor;
+  }>;
+  pendingArtboards?: Array<{
+    id: string;
+    name: string;
+    box: Box;
+    agentName: string;
+    model?: string | null;
+    label?: string | null;
+    runId?: string | null;
+    workerId?: string | null;
+    phase: 'loading' | 'settling';
+    accentColor?: SelectableAccentColor;
+  }>;
+  onCancelPendingArtboard?: (runId: string, workerId: string) => void;
+  onPendingArtboardSettled?: (id: string) => void;
+  historySpotlightBoxes?: Array<{ id: string; box: Box }>;
+  onCanvasClick: (
+    point: Point,
+    altKey: boolean,
+    hitTarget?: CanvasClickTarget | null,
+    shiftKey?: boolean,
+  ) => void;
+  onCommentHover?: (point: Point | null) => void;
+  onSelectRef?: (ref: NodeRef | null, label?: string, opts?: { additive?: boolean }) => void;
+  onMarqueeSelect?: (payload: StageMarqueeSelectPayload) => void;
+  marqueeScopeRef?: NodeRef | null;
+  onPanViewport?: (dxScreen: number, dyScreen: number) => void;
+  onSelectFrame?: (frameId: string, opts?: { additive?: boolean }) => void;
+  onMoveFrame?: (frameId: string, nextBox: Box, label: string) => void;
+  onDragActiveChange?: (dragging: boolean) => void;
+  onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
+  onMoveSelected?: (dxScreen: number, dyScreen: number, phase: SelectionGesturePhase, coalesceKey: string) => void;
+  onResizeSelected?: (scaleRatio: number, phase: SelectionGesturePhase, coalesceKey: string) => void;
+  onResizeSelectedBox?: (nextBox: Box, phase: SelectionGesturePhase, coalesceKey: string) => void;
+  onRotateSelected?: (deltaDeg: number, phase: SelectionGesturePhase, coalesceKey: string) => void;
+  onNudgeSelected?: (dxNorm: number, dyNorm: number) => void;
+  onMoveSelectedGroup?: (dxWorld: number, dyWorld: number, phase: SelectionGesturePhase) => void;
+  onNudgeSelectedGroup?: (dxPx: number, dyPx: number) => void;
+  onDoubleClickRef?: (ref: NodeRef, label?: string) => void;
+  inlineTextEdit?: { id: string; text: string; box: Box } | null;
+  onCommitInlineText?: (id: string, nextText: string) => void;
+  onCancelInlineText?: () => void;
+  onContextMenuRef?: (ref: NodeRef | null, clientPoint: Point) => void;
+  activeCanvasToolId?: string;
+  activeCanvasToolCursor?: string;
+  canvasToolShortcuts?: ReadonlyArray<{ id: string; shortcut?: string }>;
+  onSelectCanvasTool?: (toolId: string) => void;
+  activeScopeBox?: Box | null;
+  toolMode?: CanvasToolMode;
+  onToolEvent?: (event: CanvasToolEvent) => void;
+  onCanvasToolGesture?: (gesture: CanvasToolGesture, context?: CanvasToolGestureContext) => void;
+  doodleMode?: 'off' | 'stroke' | 'arrow';
+  doodlesDimmed?: boolean;
+  doodleStrokes?: StageDoodleStroke[];
+  liveDoodleStrokes?: StageDoodleStroke[];
+  onDoodleLiveStroke?: (stroke: {
+    strokeId: string;
+    kind: 'stroke' | 'arrow';
+    color: string;
+    width: number;
+    points: Array<[number, number]>;
+  } | null) => void;
+  onDoodleStrokeCommit?: (req: {
+    kind: 'stroke' | 'arrow';
+    color: string;
+    width: number;
+    points: Array<[number, number]>;
+    pointTimesMs?: number[];
+    durationMs?: number;
+  }) => void;
+};
+
+export type StageChromeData = {
+  renderOnly?: 'all' | 'loader' | 'toolbar';
+  playing: boolean;
+  placingComment: boolean;
+  doodleActive?: boolean;
+  doodleMode?: 'off' | 'stroke' | 'arrow';
+  doodleColor?: string;
+  doodleTokenSwatches?: InspectorTokenSwatch[];
+  hasDoodleStrokes?: boolean;
+  doodleStrokeCount?: number;
+  sketchingPath?: boolean;
+  hasGesturePath?: boolean;
+  filmstripFrames?: StageFilmstripFrame[];
+  filmstripLoading?: boolean;
+  zoom: number;
+  fps: number;
+  dotCount: number;
+  loadingText: string;
+  loadingDetail?: string;
+  loadingProgress?: number | null;
+  history: HistoryStepItem[];
+  historyCursor: number;
+  canUndoOverride?: boolean;
+  canRedoOverride?: boolean;
+  playtestPills?: StagePlaytestPill[];
+  directPromptTargetLabel?: string | null;
+  directPromptBusy?: boolean;
+  directPromptFocusNonce?: number;
+  canvasTools?: readonly CanvasToolSpec[];
+  activeCanvasToolId?: string;
+  timeline?: PlaytestTimelineSnapshot | null;
+  timelinePlaying?: boolean;
+  dockLenses?: readonly ControlBarLensSpec[];
+  activeDockLens?: string | null;
+  timelineCapability?: NodeTimelineCapability | null;
+  selectedNodeId?: string | null;
+  autoKey?: boolean;
+  selectedTimelineItem?:
+    | { kind: 'keyframe'; scopeId: string; nodeId: string; id: string }
+    | { kind: 'marker'; scopeId: string; id: string }
+    | null;
+};
+
+export type StageChromeCallbacks = {
+  onDoodleModeChange?: (mode: 'off' | 'stroke' | 'arrow') => void;
+  onDoodleColorChange?: (color: string) => void;
+  onUndoDoodle?: () => void;
+  onClearDoodles?: () => void;
+  onTogglePlay?: () => void;
+  onResetSim?: () => void;
+  onToggleCommentMode: () => void;
+  onToggleSketchPath?: () => void;
+  onCaptureFilmstrip?: () => void;
+  onScrubFilmstripTime?: (timeSecs: number) => void;
+  onClearFilmstrip?: () => void;
+  onOpenDoodle: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onScrubHistory: (cursor: number) => void;
+  onSelectPlaytestPill?: (pill: StagePlaytestPill) => void;
+  onSubmitDirectPrompt?: (text: string) => void;
+  onSelectCanvasTool?: (toolId: string) => void;
+  onToggleTimelinePlay?: () => void;
+  onSeekTimeline?: (timeSeconds: number) => void;
+  onSelectTimelineMarker?: (markerId: string, timeSeconds: number) => void;
+  onSelectDockLens?: (lens: string | null) => void;
+  onToggleAutoKey?: () => void;
+  onSelectTimelineItem?: (
+    item:
+      | { kind: 'keyframe'; scopeId: string; nodeId: string; id: string }
+      | { kind: 'marker'; scopeId: string; id: string }
+      | null,
+  ) => void;
+  onTimelineEdit?: (command: TimelineEditCommand) => void;
+  onSelectTimeline?: (timelineId: string) => void;
 };

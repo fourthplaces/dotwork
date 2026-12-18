@@ -1,0 +1,49 @@
+context attentionOverlay (layer: ui) {
+  struct AttentionOverlayUiView {
+    arrowX: string,
+    arrowY: string,
+    arrowText: string,
+    haloX: string,
+    haloY: string,
+    haloW: string,
+    haloH: string,
+    haloAuthor: string,
+    haloLabel: string,
+    instanceText: string,
+    showEdgeArrow: bool,
+    showHalo: bool,
+    isGhost: bool,
+    hasMultipleInstances: bool,
+  }
+
+  in synced(
+    halo: AttentionHaloSpec?,
+    edgeArrow: AttentionEdgeArrowSpec?
+  )
+
+  in centerClicked
+  in cycleClicked
+  in dismissClicked
+
+  pub fact aoCenterRequested
+  pub fact aoCycleInstanceRequested
+  pub fact aoDismissRequested
+
+  machine flow {
+    data {
+      halo: AttentionHaloSpec? = null
+      edgeArrow: AttentionEdgeArrowSpec? = null
+    }
+
+    states initial active {
+      active {
+        on synced
+        on centerClicked -> stay emit pub aoCenterRequested
+        on cycleClicked -> stay emit pub aoCycleInstanceRequested
+        on dismissClicked -> stay emit pub aoDismissRequested
+      }
+    }
+  }
+
+  view ui: AttentionOverlayUiView reads flow
+}
