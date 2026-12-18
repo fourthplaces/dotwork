@@ -866,6 +866,26 @@ for (const f of all) {
       );
     }
   }
+  // Wall 25d (Zero-React Studio Metal core & Web Designer shell):
+  // The standalone web designer shell and Metal Studio runtime MUST stay 100% React-free.
+  if (
+    f.rel.startsWith('designers/dotwork-web/app/src/') ||
+    f.rel.startsWith('libs/studio/src/runtime/') ||
+    f.rel === 'libs/studio/src/mountStudioApp.ts' ||
+    f.rel === 'libs/studio/src/metal.ts' ||
+    f.rel === 'libs/ui/src/metal.ts'
+  ) {
+    for (const imp of f.imports) {
+      if (
+        imp.spec === 'react' ||
+        imp.spec.startsWith('react/') ||
+        imp.spec === 'react-dom' ||
+        imp.spec.startsWith('react-dom/')
+      ) {
+        fail(25, f, `zero-React Metal core/shell imports ${imp.spec}`);
+      }
+    }
+  }
   // Wall 17: portable studio entry, containers, app core, and session client stay portable
   // (no hardcoded /api/ paths, localStorage, or window.history; legacy web-host engines live under domains/*/engine.ts).
   if (f.rel.startsWith('libs/studio/src/') && !f.rel.startsWith('libs/studio/src/domains/')) {
@@ -1049,15 +1069,7 @@ for (const f of all) {
     // render state; useEffect / useLayoutEffect is reserved strictly for audited DOM boundaries.
     if (f.rel.startsWith('libs/ui/src/')) {
       const UI_EFFECT_ALLOWLIST = new Set([
-        'libs/ui/src/primitives/AnchoredPopover.tsx', // Portal viewport positioning + ResizeObserver + Esc/outside-click boundary
-        'libs/ui/src/primitives/MetalMount.tsx', // Strangler-Fig React -> compiled Paperclip Metal mount boundary
-        'libs/ui/src/views/panels/ComponentPreviewTile.tsx', // IntersectionObserver + preview lease
-        'libs/ui/src/views/panels/RightDesignerPanel.tsx', // Chat feed auto-scroll + textarea resize
-        'libs/ui/src/views/stage/PreviewHud.tsx', // Fullscreen preview HUD auto-hide + Esc
-        'libs/ui/src/views/stage/Selectable.tsx', // Canvas selection pointer/resize DOM boundary
-        'libs/ui/src/views/stage/StageChrome.tsx', // Stage chrome measurement & shortcut boundary
-        'libs/ui/src/views/stage/StageShell.tsx', // ResizeObserver + non-passive wheel/gesture
-        'libs/ui/src/views/stage/ToolsLayer.tsx', // Canvas drag/marquee DOM pointer boundary
+        'libs/ui/src/primitives/MetalMount.tsx', // React -> compiled Paperclip Metal mount boundary (used by live-bar)
       ]);
       if (!UI_EFFECT_ALLOWLIST.has(f.rel)) {
         for (const m of f.code.matchAll(/\buse(Layout)?Effect\b/g)) {

@@ -261,6 +261,18 @@ export const PANELS = [
     rail: 'libs/studio/rails/stageChrome.rail',
     outDir: 'libs/ui/src/mounts/stageChrome',
   },
+  {
+    name: 'stageTopBar',
+    rootComponent: 'StageTopBarView',
+    exportFn: 'mountStageTopBarView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/stage-top-bar.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/stage-top-bar.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/stage-top-bar.pc.css',
+    machines: ['libs/studio/machines/stageTopBar.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/stageTopBar.pcm',
+    rail: 'libs/studio/rails/stageTopBar.rail',
+    outDir: 'libs/ui/src/mounts/stageTopBar',
+  },
 ];
 
 function findRailBin() {

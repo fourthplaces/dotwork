@@ -1,4 +1,6 @@
-import type { MutableRefObject } from 'react';
+export interface MutableRefObject<T> {
+  current: T;
+}
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type {
   InspectorControlValue,

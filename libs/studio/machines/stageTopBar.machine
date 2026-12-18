@@ -1,0 +1,309 @@
+context stageTopBar (layer: ui) {
+  struct StbModeInput {
+    id: string,
+    label: string,
+    active: bool,
+  }
+
+  struct StbPlaytestInput {
+    id: string,
+    kind: string,
+    label: string,
+    active: bool,
+    flashing: bool,
+  }
+
+  struct StbHistoryItemInput {
+    id: string,
+    label: string,
+    step: u64,
+  }
+
+  struct StbPeerInput {
+    id: string,
+    name: string,
+    initials: string,
+    isAgent: bool,
+    isFollowing: bool,
+    statusText: string,
+    fileText: string?,
+    scopeText: string?,
+    bgColor: string,
+    inkColor: string,
+    borderColor: string,
+  }
+
+  struct StbModeRowView {
+    id: string,
+    label: string,
+    titleText: string,
+    testId: string,
+    active: bool,
+    isDesign: bool,
+    isPreview: bool,
+    isCustom: bool,
+  }
+
+  struct StbPlaytestRowView {
+    id: string,
+    label: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct StbHistoryRowView {
+    id: string,
+    stepText: string,
+    label: string,
+    active: bool,
+    future: bool,
+  }
+
+  struct StbPeerRowView {
+    id: string,
+    name: string,
+    initials: string,
+    kindLabel: string,
+    statusText: string,
+    fileText: string,
+    scopeText: string,
+    followBtnLabel: string,
+    avatarTitle: string,
+    avatarTestId: string,
+    popoverTestId: string,
+    followTestId: string,
+    bgColor: string,
+    inkColor: string,
+    borderColor: string,
+    isAgent: bool,
+    isFollowing: bool,
+    menuOpen: bool,
+    hasFile: bool,
+    hasScope: bool,
+    hasMeta: bool,
+  }
+
+  struct StageTopBarUiView {
+    hidden: bool,
+    hasOpenPopover: bool,
+    showFollow: bool,
+    followPaused: bool,
+    hasFollowFile: bool,
+    showWorkshop: bool,
+    showDrill: bool,
+    showDrillOpenSource: bool,
+    showTour: bool,
+    showDefault: bool,
+    showBack: bool,
+    showBreadcrumb: bool,
+    hasActivePage: bool,
+    showModes: bool,
+    showPlaytest: bool,
+    playtestOpen: bool,
+    playtestFlashing: bool,
+    showHistory: bool,
+    historyOpen: bool,
+    historyAtOriginal: bool,
+    showTakes: bool,
+    selfMenuOpen: bool,
+    themeDark: bool,
+    themeLight: bool,
+    themeAtelier: bool,
+    densityDefault: bool,
+    densityCompact: bool,
+
+    followPrefix: string,
+    followName: string,
+    followFile: string,
+    followInitials: string,
+    followAvatarBg: string,
+    followAvatarInk: string,
+    followAvatarBorder: string,
+    followStopLabel: string,
+
+    drillText: string,
+    drillOpenLabel: string,
+
+    tourProgress: string,
+    tourLabel: string,
+
+    backLabel: string,
+    projectTitle: string,
+    activePageLabel: string,
+    breadcrumbTitle: string,
+
+    playtestActiveLabel: string,
+    historyTitle: string,
+    historyCountText: string,
+    historyCursorStr: string,
+    historyMaxStr: string,
+    takesLabel: string,
+    takesTitle: string,
+
+    modes: StbModeRowView[],
+    playtestPills: StbPlaytestRowView[],
+    historyItems: StbHistoryRowView[],
+    peers: StbPeerRowView[],
+  }
+
+  in synced(
+    previewMode: bool,
+    barMode: "default" | "follow" | "workshop" | "drill" | "tour",
+    followPaused: bool,
+    followPrefix: string,
+    followName: string,
+    followFile: string?,
+    followInitials: string,
+    followAvatarBg: string,
+    followAvatarInk: string,
+    followAvatarBorder: string,
+    followStopLabel: string,
+    drillText: string,
+    drillOpenLabel: string?,
+    tourProgress: string,
+    tourLabel: string,
+    backLabel: string?,
+    showBreadcrumb: bool,
+    projectTitle: string,
+    activePageLabel: string?,
+    breadcrumbTitle: string,
+    modes: StbModeInput[],
+    playtestPills: StbPlaytestInput[],
+    showHistory: bool,
+    historyTitle: string,
+    historyCursor: u64,
+    historyTotal: u64,
+    historyItems: StbHistoryItemInput[],
+    takesCount: u64,
+    takesTitle: string,
+    studioTheme: "dark" | "light" | "atelier",
+    studioDensity: "default" | "compact",
+    openPopover: "none" | "state" | "history" | "peer",
+    openPeerId: string?,
+    peers: StbPeerInput[]
+  )
+
+  in scrimClicked
+  in followResumeClicked
+  in followStopClicked
+  in drillExitClicked
+  in drillOpenSourceClicked
+  in tourPrevClicked
+  in tourNextClicked
+  in tourDoneClicked
+  in backClicked
+  in modeClicked(id: string)
+  in playtestTriggerClicked
+  in playtestPillClicked(id: string)
+  in historyToggleClicked
+  in historySliderInput(value: string)
+  in historyOriginalClicked
+  in historyRowClicked(id: string)
+  in takesClicked
+  in selfAvatarClicked
+  in themeDarkClicked
+  in themeLightClicked
+  in themeAtelierClicked
+  in densityDefaultClicked
+  in densityCompactClicked
+  in peerAvatarClicked(id: string)
+  in peerFollowClicked(id: string)
+
+  pub fact stbPopoverClosed
+  pub fact stbFollowResumed
+  pub fact stbFollowStopped
+  pub fact stbDrillExited
+  pub fact stbDrillOpenSourceRequested
+  pub fact stbTourStepped(emitDelta: i64)
+  pub fact stbTourDismissed
+  pub fact stbBackRestored
+  pub fact stbModeSelected(emitModeId: string)
+  pub fact stbPlaytestMenuToggled
+  pub fact stbPlaytestPillSelected(emitPillId: string)
+  pub fact stbHistoryToggled
+  pub fact stbHistoryScrubbed(emitStep: u64)
+  pub fact stbTakesOpened
+  pub fact stbPeerMenuToggled(emitPeerId: string)
+  pub fact stbPeerFollowToggled(emitPeerId: string)
+  pub fact stbThemeSelected(emitTheme: "dark" | "light" | "atelier")
+  pub fact stbDensitySelected(emitDensity: "default" | "compact")
+
+  machine flow {
+    data {
+      previewMode: bool = false
+      barMode: "default" | "follow" | "workshop" | "drill" | "tour" = "default"
+      followPaused: bool = false
+      followPrefix: string = "Following"
+      followName: string = ""
+      followFile: string? = null
+      followInitials: string = "AI"
+      followAvatarBg: string = "rgba(56, 189, 248, 0.18)"
+      followAvatarInk: string = "#bae6fd"
+      followAvatarBorder: string = "#38bdf8"
+      followStopLabel: string = "Stop Following"
+      drillText: string = ""
+      drillOpenLabel: string? = null
+      tourProgress: string = ""
+      tourLabel: string = ""
+      backLabel: string? = null
+      showBreadcrumb: bool = false
+      projectTitle: string = ""
+      activePageLabel: string? = null
+      breadcrumbTitle: string = ""
+      modes: StbModeInput[] = []
+      playtestPills: StbPlaytestInput[] = []
+      showHistory: bool = false
+      historyTitle: string = "History"
+      historyCursor: u64 = 0
+      historyTotal: u64 = 0
+      historyItems: StbHistoryItemInput[] = []
+      takesCount: u64 = 0
+      takesTitle: string = ""
+      studioTheme: "dark" | "light" | "atelier" = "dark"
+      studioDensity: "default" | "compact" = "default"
+      openPopover: "none" | "state" | "history" | "peer" = "none"
+      openPeerId: string? = null
+      peers: StbPeerInput[] = []
+      emitDelta: i64 = 0
+      emitModeId: string = ""
+      emitPillId: string = ""
+      emitStep: u64 = 0
+      emitPeerId: string = ""
+      emitTheme: "dark" | "light" | "atelier" = "dark"
+      emitDensity: "default" | "compact" = "default"
+    }
+
+    states initial active {
+      active {
+        on synced
+        on scrimClicked -> stay emit pub stbPopoverClosed
+        on followResumeClicked -> stay emit pub stbFollowResumed
+        on followStopClicked -> stay emit pub stbFollowStopped
+        on drillExitClicked -> stay emit pub stbDrillExited
+        on drillOpenSourceClicked -> stay emit pub stbDrillOpenSourceRequested
+        on tourPrevClicked -> stay emit pub stbTourStepped(emitDelta)
+        on tourNextClicked -> stay emit pub stbTourStepped(emitDelta)
+        on tourDoneClicked -> stay emit pub stbTourDismissed
+        on backClicked -> stay emit pub stbBackRestored
+        on modeClicked -> stay emit pub stbModeSelected(emitModeId)
+        on playtestTriggerClicked -> stay emit pub stbPlaytestMenuToggled
+        on playtestPillClicked -> stay emit pub stbPlaytestPillSelected(emitPillId)
+        on historyToggleClicked -> stay emit pub stbHistoryToggled
+        on historySliderInput -> stay emit pub stbHistoryScrubbed(emitStep)
+        on historyOriginalClicked -> stay emit pub stbHistoryScrubbed(emitStep)
+        on historyRowClicked -> stay emit pub stbHistoryScrubbed(emitStep)
+        on takesClicked -> stay emit pub stbTakesOpened
+        on selfAvatarClicked -> stay emit pub stbPeerMenuToggled(emitPeerId)
+        on themeDarkClicked -> stay emit pub stbThemeSelected(emitTheme)
+        on themeLightClicked -> stay emit pub stbThemeSelected(emitTheme)
+        on themeAtelierClicked -> stay emit pub stbThemeSelected(emitTheme)
+        on densityDefaultClicked -> stay emit pub stbDensitySelected(emitDensity)
+        on densityCompactClicked -> stay emit pub stbDensitySelected(emitDensity)
+        on peerAvatarClicked -> stay emit pub stbPeerMenuToggled(emitPeerId)
+        on peerFollowClicked -> stay emit pub stbPeerFollowToggled(emitPeerId)
+      }
+    }
+  }
+
+  view ui: StageTopBarUiView reads flow
+}

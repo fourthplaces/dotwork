@@ -1,5 +1,4 @@
 import { defineConfig, type Plugin } from 'vite';
-import react from '@vitejs/plugin-react';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
 import { paperclipHmrPlugin } from '../../../scripts/vite-paperclip-hmr.mjs';
@@ -92,7 +91,7 @@ function dotworkWorkspace(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), dotworkWorkspace(), paperclipHmrPlugin({ repoRoot: REPO_ROOT })],
+  plugins: [dotworkWorkspace(), paperclipHmrPlugin({ repoRoot: REPO_ROOT })],
   server: {
     port: 5185,
     proxy: {

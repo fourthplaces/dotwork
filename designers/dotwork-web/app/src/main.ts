@@ -1,9 +1,6 @@
-// Thin browser shell for Dotwork Studio.
-// Mounts `<DotworkStudio />` directly against `dotwork-server` (`/api/dotwork/projects` +
-// `/api/dotwork/sessions` + `/ws`) with zero legacy board/WasmRenderStudio wiring.
+// Zero-React standalone browser shell for Dotwork Studio.
+// Boots `createWebLaunchContext` + `mountDotworkStudio` directly on `#root` with 0 bytes of React.
 
-import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { createRoot } from 'react-dom/client';
 import '@dotwork/ui/styles.css';
 import {
   buildExternalStageUrl,
@@ -22,16 +19,16 @@ import {
   createBrushworkProject,
   createHtmlProject,
   createMachineGroup,
-  createMachineReactHooks,
   createRenderProject,
   createTargetProject,
   createWebLaunchContext,
-  DotworkStudio,
   loadCustomEnginePlugin,
+  mountDotworkStudio,
   webLaunchIo,
   webLaunchPure,
+  type MountedDotworkStudio,
   type StudioProject,
-} from '@dotwork/studio';
+} from '@dotwork/studio/metal';
 
 interface ActiveSession {
   project: StudioProject;
@@ -78,9 +75,7 @@ async function resolveInitialSession(): Promise<ActiveSession> {
     try {
       const res = await fetch(`${serverBase}/api/dotwork/projects`);
       if (res.ok) {
-        const body = (await res.json()) as {
-          projects?: Array<{ path?: string; name?: string }>;
-        };
+        const body = (await res.json()) as { projects?: Array<{ path?: string; name?: string }> };
         const firstPath = body.projects?.[0]?.path;
         if (firstPath) {
           const openRes = await fetch(`${serverBase}/api/dotwork/sessions`, {
@@ -342,95 +337,95 @@ function resolveWebWindowIdentity(): { windowId: string | null; windowBound: boo
   }
 }
 
-const { useMachineView } = createMachineReactHooks(useSyncExternalStore, { useRef });
-
-function WebStudioApp(): React.ReactElement {
-  const windowIdentity = useMemo(resolveWebWindowIdentity, []);
-  const ownedRef = useRef<{
-    ctx: ReturnType<typeof createWebLaunchContext>;
-    group: ReturnType<typeof createMachineGroup>;
-  } | null>(null);
-  if (!ownedRef.current || ownedRef.current.ctx.inspect().disposed) {
-    const group = createMachineGroup();
-    const ctx = createWebLaunchContext({
-      pure: webLaunchPure,
-      io: webLaunchIo,
-      ports: {
-        launchHost: {
-          async resolveSession() {
-            const res = await resolveInitialSession();
-            return {
-              project: res.project,
-              sessionId: res.sessionId ?? null,
-              endpoint: res.endpoint ?? null,
-              enginePlugins: res.enginePlugins ?? [],
-            };
-          },
+function bootZeroReactWebStudio(rootEl: HTMLElement): () => void {
+  const windowIdentity = resolveWebWindowIdentity();
+  const group = createMachineGroup();
+  const ctx = createWebLaunchContext({
+    pure: webLaunchPure,
+    io: webLaunchIo,
+    ports: {
+      launchHost: {
+        async resolveSession() {
+          const res = await resolveInitialSession();
+          return {
+            project: res.project,
+            sessionId: res.sessionId ?? null,
+            endpoint: res.endpoint ?? null,
+            enginePlugins: res.enginePlugins ?? [],
+          };
         },
       },
-      group,
+    },
+    group,
+  });
+
+  let mountedStudio: MountedDotworkStudio | null = null;
+  let mountedSessionKey = '';
+
+  const render = () => {
+    const ui = ctx.views.ui();
+    if (ui.phase === 'failed') {
+      mountedStudio?.dispose();
+      mountedStudio = null;
+      mountedSessionKey = '';
+      const wrap = document.createElement('div');
+      wrap.style.cssText =
+        'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;height:100vh;';
+      const msg = document.createElement('div');
+      msg.textContent = ui.error ?? 'Failed to load Dotwork Studio.';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Retry';
+      btn.addEventListener('click', () => ctx.in.retryRequested());
+      wrap.append(msg, btn);
+      rootEl.replaceChildren(wrap);
+      return;
+    }
+
+    if (ui.phase !== 'ready' || !ui.session) {
+      mountedStudio?.dispose();
+      mountedStudio = null;
+      mountedSessionKey = '';
+      const loading = document.createElement('div');
+      loading.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100vh;';
+      loading.textContent = 'Loading Dotwork Studio…';
+      rootEl.replaceChildren(loading);
+      return;
+    }
+
+    const session = ui.session;
+    const key = `${session.project.id}::${session.sessionId ?? ''}::${session.endpoint ?? ''}`;
+    if (mountedStudio && mountedSessionKey === key) return;
+
+    mountedStudio?.dispose();
+    const shell = document.createElement('div');
+    shell.style.cssText = 'display:flex;height:100vh;width:100vw;';
+    rootEl.replaceChildren(shell);
+    mountedSessionKey = key;
+    mountedStudio = mountDotworkStudio(shell, {
+      project: session.project,
+      sessionId: session.sessionId ?? undefined,
+      endpoint: session.endpoint ?? undefined,
+      windowId: windowIdentity.windowId,
+      windowBound: windowIdentity.windowBound,
+      enginePlugins: session.enginePlugins,
+      initialRightTab: 'design',
     });
-    ownedRef.current = { ctx, group };
-  }
+  };
 
-  useEffect(() => {
-    const owned = ownedRef.current;
-    return () => {
-      if (ownedRef.current === owned) ownedRef.current = null;
-      owned?.group.dispose();
-    };
-  }, []);
+  const unsub = ctx.subscribeView('ui', render);
+  render();
 
-  const ui = useMachineView(ownedRef.current.ctx, 'ui');
-
-  if (ui.phase === 'failed') {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 12,
-          height: '100vh',
-        }}
-      >
-        <div>{ui.error ?? 'Failed to load Dotwork Studio.'}</div>
-        <button type="button" onClick={() => ownedRef.current?.ctx.in.retryRequested()}>
-          Retry
-        </button>
-      </div>
-    );
-  }
-
-  if (ui.phase !== 'ready' || !ui.session) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh' }}>
-        Loading Dotwork Studio…
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ display: 'flex', height: '100vh', width: '100vw' }}>
-      <DotworkStudio
-        project={ui.session.project}
-        sessionId={ui.session.sessionId ?? undefined}
-        endpoint={ui.session.endpoint ?? undefined}
-        windowId={windowIdentity.windowId}
-        windowBound={windowIdentity.windowBound}
-        enginePlugins={ui.session.enginePlugins}
-        initialRightTab="design"
-      />
-    </div>
-  );
+  return () => {
+    unsub();
+    mountedStudio?.dispose();
+    mountedStudio = null;
+    group.dispose();
+  };
 }
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
-  createRoot(rootEl).render(
-    <React.StrictMode>
-      <WebStudioApp />
-    </React.StrictMode>,
-  );
+  const dispose = bootZeroReactWebStudio(rootEl);
+  window.addEventListener('pagehide', dispose, { once: true });
 }

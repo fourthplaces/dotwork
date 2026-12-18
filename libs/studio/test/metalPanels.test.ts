@@ -43,6 +43,8 @@ import { createAttentionOverlayContext } from '../src/machines/contexts/attentio
 import { attentionOverlayPure } from '../src/machines/contexts/attentionOverlay.pure.ts';
 import { createStageChromeContext } from '../src/machines/contexts/stageChrome.gen.ts';
 import { stageChromePure } from '../src/machines/contexts/stageChrome.pure.ts';
+import { createStageTopBarContext } from '../src/machines/contexts/stageTopBar.gen.ts';
+import { stageTopBarPure } from '../src/machines/contexts/stageTopBar.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
 test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
@@ -1021,6 +1023,7 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
       width: 200,
       height: 90,
       authorName: 'Aria',
+      authorColor: '#38bdf8',
       label: 'HeroCard',
       hiddenGhost: false,
       instanceCount: 2,
@@ -1037,7 +1040,9 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
     edgeArrow: {
       x: 24,
       y: 160,
+      angleDeg: 180,
       authorName: 'Aria',
+      authorColor: '#38bdf8',
       label: 'HeroCard',
     },
   });
@@ -1093,6 +1098,60 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
   sc.in.doodleStrokeClicked();
   assert.equal(emitted.at(-1)?.fact, 'stageChrome/scDoodleModeSelected');
   assert.equal(emitted.at(-1)?.payload.emitDoodleMode, 'stroke');
+
+  // 3. stageTopBar (panel #21)
+  const stb = createStageTopBarContext({ pure: stageTopBarPure, group, enforceProperties: true });
+  stb.in.synced({
+    previewMode: false,
+    barMode: 'default',
+    followPaused: false,
+    followPrefix: 'Following',
+    followName: '',
+    followFile: null,
+    followInitials: 'AI',
+    followAvatarBg: '#1e293b',
+    followAvatarInk: '#bae6fd',
+    followAvatarBorder: '#38bdf8',
+    followStopLabel: 'Stop Following',
+    drillText: '',
+    drillOpenLabel: null,
+    tourProgress: '',
+    tourLabel: '',
+    backLabel: null,
+    showBreadcrumb: true,
+    projectTitle: 'Hero App',
+    activePageLabel: 'home',
+    breadcrumbTitle: 'Hero App / home.pc',
+    modes: [
+      { id: 'design', label: 'Design', active: true },
+      { id: 'preview', label: 'Preview', active: false },
+    ],
+    playtestPills: [
+      { id: 'idle', kind: 'variant', label: 'Idle', active: true, flashing: false },
+      { id: 'hover', kind: 'variant', label: 'Hover', active: false, flashing: false },
+    ],
+    showHistory: true,
+    historyTitle: 'History Mode',
+    historyCursor: 2,
+    historyTotal: 5,
+    historyItems: [{ id: 'h1', label: 'Edit color', step: 1 }],
+    takesCount: 1,
+    takesTitle: 'take-1',
+    studioTheme: 'dark',
+    studioDensity: 'default',
+    openPopover: 'none',
+    openPeerId: null,
+    peers: [],
+  });
+  assert.equal(stb.views.ui().showDefault, true);
+  assert.equal(stb.views.ui().showModes, true);
+  assert.equal(stb.views.ui().takesLabel, '1 Take');
+  stb.in.modeClicked({ id: 'preview' });
+  assert.equal(emitted.at(-1)?.fact, 'stageTopBar/stbModeSelected');
+  assert.equal(emitted.at(-1)?.payload.emitModeId, 'preview');
+  stb.in.themeLightClicked();
+  assert.equal(emitted.at(-1)?.fact, 'stageTopBar/stbThemeSelected');
+  assert.equal(emitted.at(-1)?.payload.emitTheme, 'light');
 
   group.dispose();
 });

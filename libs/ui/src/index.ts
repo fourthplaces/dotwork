@@ -31,6 +31,7 @@ export { mountStatesSectionView } from './mounts/statesSection/index.ts';
 export { mountRightPanelView } from './mounts/rightPanel/index.ts';
 export { mountAttentionOverlayView } from './mounts/attentionOverlay/index.ts';
 export { mountStageChromeView } from './mounts/stageChrome/index.ts';
+export { mountStageTopBarView } from './mounts/stageTopBar/index.ts';
 export {
   createCanvasMinimapWidget,
   mountCanvasMinimapStandalone,

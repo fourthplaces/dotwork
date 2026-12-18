@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./metal": "./src/metal.ts",
     "./machine-runtime": "./src/machines/runtime.ts",
     "./machine-react": "./src/machines/react.ts",
     "./machine-testing": "./src/machines/testing.ts"

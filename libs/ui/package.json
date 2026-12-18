@@ -7,6 +7,7 @@
   "sideEffects": ["**/*.css"],
   "exports": {
     ".": "./src/index.ts",
+    "./metal": "./src/metal.ts",
     "./models": "./src/models.ts",
     "./live-bar": "./src/live-bar.ts",
     "./live-bar.css": "./src/live-bar.css",
