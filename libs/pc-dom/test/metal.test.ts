@@ -982,3 +982,74 @@ test("mountTarget resolves host:Component adapters and routes typed emit() signa
   assert.deepEqual(received, [{ sig: "linkClicked", payload: { href: "https://dotwork.dev" } }]);
   assert.equal(destroyed, true);
 });
+
+test("reconcileKeyed and reconcileVirtual route row host-widget onSignal() with live item across updates and recycling", () => {
+  const scroller = new FakeElement("div");
+  scroller.clientHeight = 60;
+  const start = new FakeComment("s:msgs");
+  const end = new FakeComment("/s:msgs");
+  scroller.appendChild(start);
+  scroller.appendChild(end);
+  const slot = createSlot(start as any, end as any, false);
+
+  const emitters: Array<(sig: string, payload: unknown) => void> = [];
+  const fired: Array<{ id: string; href: string }> = [];
+
+  const vlist = reconcileVirtual<{ id: string; body: string }>(slot, {
+    scrollContainer: scroller as any,
+    itemHeight: 30,
+    overscan: 0,
+    create: () => {
+      const root = new FakeElement("div");
+      const listeners = new Map<string, Set<(p?: unknown) => void>>();
+      emitters.push((sig, payload) => {
+        for (const fn of listeners.get(sig) ?? []) fn(payload);
+      });
+      return {
+        root: root as any,
+        nodes: {},
+        slots: {},
+        onSignal(sig, fn) {
+          let s = listeners.get(sig);
+          if (!s) {
+            s = new Set();
+            listeners.set(sig, s);
+          }
+          s.add(fn);
+          return () => s!.delete(fn);
+        },
+        setVar() {},
+        update() {},
+        destroy() {
+          listeners.clear();
+          root.remove();
+        },
+      };
+    },
+    update() {},
+    signals: [
+      {
+        signal: "linkClicked",
+        handler: (row, payload: any) => fired.push({ id: row.id, href: payload.href }),
+      },
+    ],
+  });
+
+  vlist.reconcile([
+    { id: "m1", body: "a" },
+    { id: "m2", body: "b" },
+    { id: "m3", body: "c" },
+    { id: "m4", body: "d" },
+  ]);
+  emitters[0]("linkClicked", { href: "https://a.example" });
+  // Scroll down so pooled slot 0 recycles to m3!
+  scroller.scrollTop = 60;
+  scroller.dispatchEvent({ type: "scroll" });
+  emitters[0]("linkClicked", { href: "https://c.example" });
+
+  assert.deepEqual(fired, [
+    { id: "m1", href: "https://a.example" },
+    { id: "m3", href: "https://c.example" },
+  ]);
+  vlist.destroy();
+});

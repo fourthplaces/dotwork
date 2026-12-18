@@ -2123,5 +2123,11 @@ public component ChatBubble {
         assert!(ts.contains("onSignal(name: string, fn: (payload?: unknown) => void)"), "missing onSignal method:\n{ts}");
         assert!(ts.contains("\"linkClicked\": \"linkOpened\""), "missing forwarded host signal mapping:\n{ts}");
         assert!(ts.contains("this._m0.update(_mp)"), "missing dynamic prop forwarding to host widget:\n{ts}");
+
+        // Verify `pc-react` ALSO forwards typed signals on both standalone and embedded host widgets!
+        let tsx = crate::css::emit_react_tsx(&out, "./test.pc.css");
+        assert!(tsx.contains("onLinkClicked?: (href: string) => void;"), "pc-react missing standalone signal prop:\n{tsx}");
+        assert!(tsx.contains("signals={{ \"linkClicked\": props.onLinkClicked }}"), "pc-react missing standalone host signals:\n{tsx}");
+        assert!(tsx.contains("signals={{ \"linkClicked\": props.onLinkOpened }}"), "pc-react missing embedded host signal forward:\n{tsx}");
     }
 }

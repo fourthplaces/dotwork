@@ -7224,6 +7224,7 @@ struct ComponentReactMeta {
     named_nodes: BTreeMap<String, NamedTargetKind>,
     source_id_to_prop: BTreeMap<String, String>,
     signal_forwards: BTreeMap<String, Vec<paperclip::SignalForward>>,
+    signal_names: Vec<String>,
 }
 
 /// Deduplicated table mapping `(module_src, export_name, is_default)` to collision-free local JS
@@ -8525,6 +8526,7 @@ pub fn emit_react_tsx_with_options(
             );
             prune_shadowed_named_nodes(comp, &mut m);
             m.signal_forwards = comp.signal_forwards.clone();
+            m.signal_names = comp.signals.iter().map(|s| s.name.clone()).collect();
             m
         })
         .collect();
@@ -9682,6 +9684,7 @@ fn write_jsx_node(
         }
         HtmlNode::SlotEnd { .. } => {}
         HtmlNode::MountedTarget {
+            source_id,
             target,
             component_name,
             source_file,
@@ -9824,8 +9827,36 @@ fn write_jsx_node(
                 let variants_json =
                     serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
                 let style_part = style_attr.map(|s| format!(" {s}")).unwrap_or_default();
+                let mut sig_entries: Vec<(String, String)> = Vec::new();
+                if let Some(fwds) = meta.signal_forwards.get(source_id) {
+                    for f in fwds {
+                        let mut ch = f.target.chars();
+                        let pascal = match ch.next() {
+                            Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
+                            None => String::new(),
+                        };
+                        sig_entries.push((f.event.clone(), format!("props.on{pascal}")));
+                    }
+                }
+                if is_root {
+                    for sname in &meta.signal_names {
+                        if !sig_entries.iter().any(|(k, _)| k == sname) {
+                            let mut ch = sname.chars();
+                            let pascal = match ch.next() {
+                                Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
+                                None => String::new(),
+                            };
+                            sig_entries.push((sname.clone(), format!("props.on{pascal}")));
+                        }
+                    }
+                }
+                let signals_part = if sig_entries.is_empty() {
+                    String::new()
+                } else {
+                    format!(" signals={{{}}}", format_jsx_obj(&sig_entries))
+                };
                 format!(
-                    "{} {class_attr}{style_part} target=\"{target}\" design=\"{component_name}\" params={{{params_expr}}} variants={{{variants_json}}}",
+                    "{} {class_attr}{style_part} target=\"{target}\" design=\"{component_name}\" params={{{params_expr}}} variants={{{variants_json}}}{signals_part}",
                     mc.react_component
                 )
             };

@@ -976,6 +976,19 @@ fn collect_direct_view_keys(m: &MountPlan, scope: &MountCtxScope) -> BTreeSet<(O
     views
 }
 
+fn adjust_relative_spec(spec: &str, depth: usize) -> String {
+    if depth == 0 {
+        return spec.to_string();
+    }
+    if let Some(rest) = spec.strip_prefix("./") {
+        format!("{}{rest}", "../".repeat(depth))
+    } else if spec.starts_with("../") {
+        format!("{}{spec}", "../".repeat(depth))
+    } else {
+        spec.to_string()
+    }
+}
+
 fn collect_subtree_view_keys(
     m: &MountPlan,
     parent_scope: &MountCtxScope,
@@ -987,7 +1000,10 @@ fn collect_subtree_view_keys(
     }
     for sub in &m.submounts {
         for c in &sub.cases {
-            collect_subtree_view_keys(&c.mount, &scope, out);
+            // Stop at submounts that declare their own `to <source>` context boundary!
+            if c.mount.effective_machines().is_empty() {
+                collect_subtree_view_keys(&c.mount, &scope, out);
+            }
         }
     }
 }
@@ -1128,7 +1144,9 @@ fn collect_subtree_view_names(m: &MountPlan, out: &mut BTreeSet<String>) {
     }
     for sub in &m.submounts {
         for c in &sub.cases {
-            collect_subtree_view_names(&c.mount, out);
+            if c.mount.effective_machines().is_empty() {
+                collect_subtree_view_names(&c.mount, out);
+            }
         }
     }
 }
@@ -1154,13 +1172,6 @@ fn emit_compiled_dom_mounts(
 
     let doc_paths: Vec<&Path> = modules.iter().map(|(p, _)| Path::new(p.as_str())).collect();
     let common_root = common_parent_dir(&doc_paths);
-
-    let dom_opts = paperclip_html::DomCodegenOptions {
-        css_import_path: None,
-        runtime_import: runtime_spec.to_string(),
-        emit_types: false,
-        import_ext: ".pc.dom.mjs".to_string(),
-    };
 
     let mut css = String::new();
     let mut comp_setters: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -1191,6 +1202,13 @@ fn emit_compiled_dom_mounts(
             .strip_suffix(".pc")
             .map(|stem| format!("{stem}.pc.dom.mjs"))
             .unwrap_or_else(|| format!("{rel_str}.dom.mjs"));
+        let subdir_depth = dom_rel.matches('/').count();
+        let dom_opts = paperclip_html::DomCodegenOptions {
+            css_import_path: None,
+            runtime_import: adjust_relative_spec(runtime_spec, subdir_depth),
+            emit_types: false,
+            import_ext: ".pc.dom.mjs".to_string(),
+        };
         let dom_dest = out_dir.join(&dom_rel);
         if let Some(parent) = dom_dest.parent() {
             if let Err(e) = std::fs::create_dir_all(parent) {
@@ -1639,6 +1657,7 @@ fn emit_compiled_mount_fn(
         out.push_str("    },\n");
 
         let mut by_ev: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut row_signals: Vec<String> = Vec::new();
         for arm in &e.arms {
             let arm_sig_map = comp_sigs.get(&arm.target);
             let arm_tag_part = arm
@@ -1680,6 +1699,30 @@ fn emit_compiled_mount_fn(
                     js_str(&s.signal),
                     js_str(ffact)
                 ));
+
+                // Host-widget `onSignal` routing for bodyless or embedded host widgets inside rows
+                // (merges declared `row.*` args with the widget's emitted payload object!).
+                let sig_payload_expr = if s.args.is_empty() {
+                    "payload".to_string()
+                } else {
+                    let fields: Vec<String> = s
+                        .args
+                        .iter()
+                        .map(|a| {
+                            let field = a.rsplit('.').next().unwrap_or(a);
+                            format!("{}: {}", js_str(field), direct_item_expr(a, &scope))
+                        })
+                        .collect();
+                    format!(
+                        "Object.assign({{ {} }}, payload && typeof payload === \"object\" ? payload : (payload !== undefined ? {{ value: payload }} : {{}}))",
+                        fields.join(", ")
+                    )
+                };
+                row_signals.push(format!(
+                    "{{ {arm_tag_part}signal: {}, handler: (row, payload) => {{ _dispatch({cv}, {}, {sig_payload_expr}); scheduler.flushSync(); }} }}",
+                    js_str(&s.signal),
+                    js_str(ffact)
+                ));
             }
         }
         if !by_ev.is_empty() {
@@ -1688,6 +1731,9 @@ fn emit_compiled_mount_fn(
                 out.push_str(&format!("      {}: [{}],\n", js_str(&ev), hs.join(", ")));
             }
             out.push_str("    },\n");
+        }
+        if !row_signals.is_empty() {
+            out.push_str(&format!("    signals: [{}],\n", row_signals.join(", ")));
         }
         out.push_str("  };\n");
         out.push_str(&format!(
@@ -2060,11 +2106,24 @@ fn emit_arm_update_body(
 
 // ── Backend 2: Typed React (`--target react|web`) ────────────────────────────
 
+fn react_view_expr(path: &str) -> String {
+    let mut parts = path.split('.');
+    let Some(first) = parts.next() else {
+        return "undefined".to_string();
+    };
+    let mut expr = first.to_string();
+    for seg in parts {
+        expr.push_str("?.");
+        expr.push_str(seg);
+    }
+    expr
+}
+
 fn react_item_expr(path: &str) -> String {
     if let Some(rest) = path.strip_prefix("row.").or_else(|| path.strip_prefix("item.")) {
         format!("row?.{rest}")
     } else {
-        path.to_string()
+        react_view_expr(path)
     }
 }
 
@@ -2173,7 +2232,7 @@ fn emit_react_mount_screen(
     rail_name: &str,
     m: &MountPlan,
     parent_scope: &MountCtxScope,
-    emit_ctx_mount: bool,
+    is_root: bool,
     comp_sigs: &CompSignalIndex,
     out: &mut String,
 ) {
@@ -2183,6 +2242,7 @@ fn emit_react_mount_screen(
             emit_react_mount_screen(rail_name, &c.mount, &scope, false, comp_sigs, out);
         }
     }
+    let emit_ctx_mount = is_root || !m.effective_machines().is_empty();
     let comp = m.component.as_str();
     let own_sig_map = comp_sigs.get(comp);
     let screen = format!("{comp}Screen");
@@ -2193,8 +2253,11 @@ fn emit_react_mount_screen(
     }
     let view_type_fields: Vec<String> = all_views.iter().map(|v| format!("{v}?: any")).collect();
     let direct_views = collect_direct_view_names(m);
+    let has_submounts = !m.submounts.is_empty();
+    let ctx_param = if has_submounts { ", ctx" } else { "" };
+    let ctx_type_line = if has_submounts { "\n  ctx?: any;" } else { "" };
     out.push_str(&format!(
-        "export function {screen}({{ views, send, canAccept, Components }}: {{\n  views: {{ {} }};\n  send: (event: string, payload?: any) => void;\n  canAccept: (event: string) => boolean;\n  Components: Record<string, React.ComponentType<any>>;\n}}) {{\n",
+        "export function {screen}({{ views, send, canAccept, Components{ctx_param} }}: {{\n  views: {{ {} }};\n  send: (event: string, payload?: any) => void;\n  canAccept: (event: string) => boolean;\n  Components: Record<string, React.ComponentType<any>>;{ctx_type_line}\n}}) {{\n",
         view_type_fields.join("; ")
     ));
     if !direct_views.is_empty() {
@@ -2205,18 +2268,20 @@ fn emit_react_mount_screen(
         "  const Root = Components[\"{comp}\"];\n  const props: Record<string, any> = {{\n    \"data-rail-mount\": \"{rail_name}.{comp}\",\n"
     ));
     for b in &m.bindings {
+        let safe_from = react_view_expr(&b.from);
         let expr = if is_url_like_port(&b.port) {
-            format!("_safeUrl({})", b.from)
+            format!("_safeUrl({safe_from})")
         } else {
-            b.from.clone()
+            safe_from
         };
         out.push_str(&format!("    {}: {expr},\n", b.port));
     }
     for e in &m.each {
+        let list_expr = react_view_expr(&e.from);
         if let Some(ref mf) = e.match_field {
             out.push_str(&format!(
-                "    {}: ({} ?? []).map((row: any) => {{\n      switch (row.{mf}) {{\n",
-                e.port, e.from
+                "    {}: ({list_expr} ?? []).map((row: any) => {{\n      switch (row.{mf}) {{\n",
+                e.port
             ));
             for arm in &e.arms {
                 let tag = arm.tag.as_deref().unwrap_or("");
@@ -2231,41 +2296,47 @@ fn emit_react_mount_screen(
         } else if let Some(arm) = e.arms.first() {
             let arm_props = emit_react_arm_props(arm, &e.key, comp_sigs);
             out.push_str(&format!(
-                "    {}: ({} ?? []).map((row: any) => React.createElement(Components[\"{}\"], {{ {arm_props} }})),\n",
-                e.port, e.from, arm.target
+                "    {}: ({list_expr} ?? []).map((row: any) => React.createElement(Components[\"{}\"], {{ {arm_props} }})),\n",
+                e.port, arm.target
             ));
         }
     }
+    let render_child_el = |child: &MountPlan| -> String {
+        if !child.effective_machines().is_empty() {
+            format!("React.createElement({}Mount, {{ ctx, Components }})", child.component)
+        } else if child.submounts.is_empty() {
+            format!("React.createElement({}Screen, {{ views, send, canAccept, Components }})", child.component)
+        } else {
+            format!("React.createElement({}Screen, {{ views, send, canAccept, Components, ctx }})", child.component)
+        }
+    };
     for sub in &m.submounts {
         let port = sub.port.as_deref().unwrap_or("children");
-        let from = sub.from.as_deref().unwrap_or("true");
+        let cond_expr = sub
+            .from
+            .as_deref()
+            .map(react_view_expr)
+            .unwrap_or_else(|| "true".to_string());
         match sub.kind.as_str() {
             "when" => {
                 if let Some(c) = sub.cases.first() {
-                    out.push_str(&format!(
-                        "    {port}: {from} ? React.createElement({}Screen, {{ views, send, canAccept, Components }}) : undefined,\n",
-                        c.mount.component
-                    ));
+                    let el = render_child_el(&c.mount);
+                    out.push_str(&format!("    {port}: {cond_expr} ? {el} : undefined,\n"));
                 }
             }
             "match" => {
-                out.push_str(&format!("    {port}: (() => {{ switch ({from}) {{\n"));
+                out.push_str(&format!("    {port}: (() => {{ switch ({cond_expr}) {{\n"));
                 for c in &sub.cases {
                     let tag = c.tag.as_deref().unwrap_or("");
-                    out.push_str(&format!(
-                        "      case {}: return React.createElement({}Screen, {{ views, send, canAccept, Components }});\n",
-                        js_str(tag),
-                        c.mount.component
-                    ));
+                    let el = render_child_el(&c.mount);
+                    out.push_str(&format!("      case {}: return {el};\n", js_str(tag)));
                 }
                 out.push_str("      default: return undefined;\n    } })(),\n");
             }
             _ => {
                 if let Some(c) = sub.cases.first() {
-                    out.push_str(&format!(
-                        "    {port}: React.createElement({}Screen, {{ views, send, canAccept, Components }}),\n",
-                        c.mount.component
-                    ));
+                    let el = render_child_el(&c.mount);
+                    out.push_str(&format!("    {port}: {el},\n"));
                 }
             }
         }
@@ -2412,8 +2483,9 @@ fn emit_react_mount_screen(
                  \x20 }, [_c]);\n",
             );
         }
+        let pass_ctx = if has_submounts { ", ctx" } else { "" };
         out.push_str(&format!(
-            "  return React.createElement({screen}, {{ views, send, canAccept, Components }});\n}}\n\n"
+            "  return React.createElement({screen}, {{ views, send, canAccept, Components{pass_ctx} }});\n}}\n\n"
         ));
     }
 }
@@ -2479,6 +2551,28 @@ fn emit_swiftui_arm_call(
     format!("{}View({})", arm.target, args.join(", "))
 }
 
+fn mount_tree_has_multiple_contexts(mounts: &[MountPlan]) -> bool {
+    fn collect_ctxs(m: &MountPlan, out: &mut BTreeSet<String>) {
+        for mp in m.effective_machines() {
+            if let Some(c) = mp.split('.').next() {
+                if !c.is_empty() {
+                    out.insert(c.to_string());
+                }
+            }
+        }
+        for sub in &m.submounts {
+            for c in &sub.cases {
+                collect_ctxs(&c.mount, out);
+            }
+        }
+    }
+    let mut ctxs = BTreeSet::new();
+    for m in mounts {
+        collect_ctxs(m, &mut ctxs);
+    }
+    ctxs.len() > 1
+}
+
 fn emit_swiftui_mounts_file(
     rail_name: &str,
     mounts: &[MountPlan],
@@ -2489,8 +2583,9 @@ fn emit_swiftui_mounts_file(
     out.push_str("// Auto-generated by `dotwork rail-mounts --target swiftui` from topology.v1.json.\n");
     out.push_str("import SwiftUI\n\n");
     let root_scope = MountCtxScope::default();
+    let use_per_ctx_protocols = mount_tree_has_multiple_contexts(mounts);
     for m in mounts {
-        emit_swiftui_mount_screen(m, &root_scope, comp_sigs, &mut out);
+        emit_swiftui_mount_screen(m, &root_scope, use_per_ctx_protocols, comp_sigs, &mut out);
     }
     let dest = out_dir.join(format!("{rail_name}.mounts.swift"));
     std::fs::write(&dest, out).map_err(|e| {
@@ -2499,16 +2594,31 @@ fn emit_swiftui_mounts_file(
     })
 }
 
+fn collect_swift_extra_submount_ctxs(m: &MountPlan, own_ctxs: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+    for sub in &m.submounts {
+        for c in &sub.cases {
+            for mp in c.mount.effective_machines() {
+                let cn = mp.split('.').next().unwrap_or(mp.as_str()).to_string();
+                if !own_ctxs.contains(&cn) {
+                    out.insert(cn);
+                }
+            }
+            collect_swift_extra_submount_ctxs(&c.mount, own_ctxs, out);
+        }
+    }
+}
+
 fn emit_swiftui_mount_screen(
     m: &MountPlan,
     parent_scope: &MountCtxScope,
+    use_per_ctx_protocols: bool,
     comp_sigs: &CompSignalIndex,
     out: &mut String,
 ) {
     let scope = parent_scope.resolve_for_mount(m);
     for sub in &m.submounts {
         for c in &sub.cases {
-            emit_swiftui_mount_screen(&c.mount, &scope, comp_sigs, out);
+            emit_swiftui_mount_screen(&c.mount, &scope, use_per_ctx_protocols, comp_sigs, out);
         }
     }
     let comp = m.component.as_str();
@@ -2516,23 +2626,84 @@ fn emit_swiftui_mount_screen(
     let screen = format!("{comp}Screen");
     let view_name = format!("{comp}View");
 
-    let child_store_args = if scope.is_multi() {
-        scope
-            .multi
-            .keys()
-            .map(|c| format!("{c}: {c}"))
-            .collect::<Vec<_>>()
-            .join(", ")
+    let proto_for_ctx = |ctx_name: &str| -> String {
+        if use_per_ctx_protocols {
+            format!("{}MachineStore", cap_first(ctx_name))
+        } else {
+            "RailMachineStore".to_string()
+        }
+    };
+
+    let single_ctx_name = m
+        .effective_machines()
+        .first()
+        .and_then(|mp| mp.split('.').next())
+        .map(String::from);
+    let own_ctxs: BTreeSet<String> = if scope.is_multi() {
+        scope.multi.keys().cloned().collect()
     } else {
-        "store: store".to_string()
+        single_ctx_name.iter().cloned().collect()
+    };
+    let mut extra_ctxs = BTreeSet::new();
+    collect_swift_extra_submount_ctxs(m, &own_ctxs, &mut extra_ctxs);
+
+    let swift_child_call = |child: &MountPlan| -> String {
+        let cms = child.effective_machines();
+        let child_scope = scope.resolve_for_mount(child);
+        let child_own: BTreeSet<String> = if child_scope.is_multi() {
+            child_scope.multi.keys().cloned().collect()
+        } else {
+            cms.first()
+                .map(|mp| mp.split('.').next().unwrap_or(mp.as_str()).to_string())
+                .into_iter()
+                .collect()
+        };
+        let mut child_extras = BTreeSet::new();
+        collect_swift_extra_submount_ctxs(child, &child_own, &mut child_extras);
+
+        let mut parts: Vec<String> = Vec::new();
+        if cms.is_empty() {
+            if scope.is_multi() {
+                for c in scope.multi.keys() {
+                    parts.push(format!("{c}: {c}"));
+                }
+            } else {
+                parts.push("store: store".to_string());
+            }
+        } else if cms.len() == 1 {
+            let cn = cms[0].split('.').next().unwrap_or(cms[0].as_str());
+            let arg_var = if !scope.is_multi() && own_ctxs.contains(cn) {
+                "store"
+            } else {
+                cn
+            };
+            parts.push(format!("store: {arg_var}"));
+        } else {
+            for mp in &cms {
+                let cn = mp.split('.').next().unwrap_or(mp.as_str());
+                let arg_var = if !scope.is_multi() && own_ctxs.contains(cn) {
+                    "store"
+                } else {
+                    cn
+                };
+                parts.push(format!("{cn}: {arg_var}"));
+            }
+        }
+        for ec in &child_extras {
+            parts.push(format!("{ec}: {ec}"));
+        }
+        format!("{}Screen({})", child.component, parts.join(", "))
     };
 
     if scope.is_multi() {
-        let generics: Vec<String> = scope
+        let mut generics: Vec<String> = scope
             .multi
             .keys()
-            .map(|c| format!("{}Store: RailMachineStore", cap_first(c)))
+            .map(|c| format!("{}Store: {}", cap_first(c), proto_for_ctx(c)))
             .collect();
+        for ec in &extra_ctxs {
+            generics.push(format!("{}Store: {}", cap_first(ec), proto_for_ctx(ec)));
+        }
         out.push_str(&format!(
             "public struct {screen}<{}>: View {{\n",
             generics.join(", ")
@@ -2540,11 +2711,27 @@ fn emit_swiftui_mount_screen(
         for c in scope.multi.keys() {
             out.push_str(&format!("  @Bindable var {c}: {}Store\n", cap_first(c)));
         }
+        for ec in &extra_ctxs {
+            out.push_str(&format!("  @Bindable var {ec}: {}Store\n", cap_first(ec)));
+        }
         out.push_str(&format!("\n  public var body: some View {{\n    {view_name}(\n"));
     } else {
+        let store_proto = single_ctx_name
+            .as_deref()
+            .map(proto_for_ctx)
+            .unwrap_or_else(|| "RailMachineStore".to_string());
+        let mut generics = vec![format!("Store: {store_proto}")];
+        for ec in &extra_ctxs {
+            generics.push(format!("{}Store: {}", cap_first(ec), proto_for_ctx(ec)));
+        }
         out.push_str(&format!(
-            "public struct {screen}<Store: RailMachineStore>: View {{\n  @Bindable var store: Store\n\n  public var body: some View {{\n    {view_name}(\n"
+            "public struct {screen}<{}>: View {{\n  @Bindable var store: Store\n",
+            generics.join(", ")
         ));
+        for ec in &extra_ctxs {
+            out.push_str(&format!("  @Bindable var {ec}: {}Store\n", cap_first(ec)));
+        }
+        out.push_str(&format!("\n  public var body: some View {{\n    {view_name}(\n"));
     }
 
     let mut arg_lines = Vec::new();
@@ -2580,8 +2767,8 @@ fn emit_swiftui_mount_screen(
             "when" => {
                 if let Some(c) = sub.cases.first() {
                     arg_lines.push(format!(
-                        "      {port}: {{ if {cond_expr} {{ {}Screen({child_store_args}) }} }}",
-                        c.mount.component
+                        "      {port}: {{ if {cond_expr} {{ {} }} }}",
+                        swift_child_call(&c.mount)
                     ));
                 }
             }
@@ -2590,8 +2777,8 @@ fn emit_swiftui_mount_screen(
                 for c in &sub.cases {
                     let tag = c.tag.as_deref().unwrap_or("");
                     cs.push_str(&format!(
-                        "        case \"{tag}\": {}Screen({child_store_args})\n",
-                        c.mount.component
+                        "        case \"{tag}\": {}\n",
+                        swift_child_call(&c.mount)
                     ));
                 }
                 arg_lines.push(format!(
@@ -2601,8 +2788,8 @@ fn emit_swiftui_mount_screen(
             _ => {
                 if let Some(c) = sub.cases.first() {
                     arg_lines.push(format!(
-                        "      {port}: {{ {}Screen({child_store_args}) }}",
-                        c.mount.component
+                        "      {port}: {{ {} }}",
+                        swift_child_call(&c.mount)
                     ));
                 }
             }

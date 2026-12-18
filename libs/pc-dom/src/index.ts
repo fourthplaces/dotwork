@@ -356,6 +356,12 @@ export function createScheduler(onError?: (err: unknown) => void): FlushSchedule
 // 5. Keyed LIS Reconciler + 1 Shadow-DOM-Safe Delegated Listener Per List
 // ---------------------------------------------------------------------------
 
+export type RowSignalSpec<T> = Array<{
+  tag?: string;
+  signal: string;
+  handler: (item: T, payload: unknown, handle: PcDomHandle) => void;
+}>;
+
 export interface KeyedListOptions<T> {
   key: (item: T) => string | number;
   tag?: (item: T) => string;
@@ -365,6 +371,7 @@ export interface KeyedListOptions<T> {
     string,
     Array<{ tag?: string; port?: string; handler: (item: T, event: Event, handle: PcDomHandle) => void }>
   >;
+  signals?: RowSignalSpec<T>;
 }
 
 export interface KeyedListHandle<T> {
@@ -563,6 +570,21 @@ function attachDelegates<T>(
   }
 }
 
+function attachRowSignals<T>(
+  rec: { tag: string; item: T; handle: PcDomHandle; visible?: boolean },
+  signals: RowSignalSpec<T> | undefined,
+): void {
+  if (!signals || typeof rec.handle.onSignal !== "function") return;
+  for (let i = 0; i < signals.length; i++) {
+    const spec = signals[i];
+    if (spec.tag && spec.tag !== rec.tag) continue;
+    rec.handle.onSignal(spec.signal, (payload) => {
+      if (rec.visible === false) return;
+      spec.handler(rec.item, payload, rec.handle);
+    });
+  }
+}
+
 export function reconcileKeyed<T>(
   slot: SlotHandle,
   opts: KeyedListOptions<T>,
@@ -577,6 +599,7 @@ export function reconcileKeyed<T>(
     const handle = opts.create(item, tag);
     opts.update(handle, item, undefined);
     const rec: RowRecord<T> = { key: opts.key(item), tag, item, handle };
+    attachRowSignals(rec, opts.signals);
     rootToRecord.set(handle.root, rec);
     return rec;
   }
@@ -793,6 +816,7 @@ export interface VirtualListOptions<T> {
   create: (item: T, tag: string) => PcDomHandle;
   update: (handle: PcDomHandle, item: T, prevItem: T | undefined) => void;
   delegates?: DelegateSpec<T>;
+  signals?: RowSignalSpec<T>;
   window?: VirtualWindowSource<T>;
 }
 
@@ -860,6 +884,7 @@ export function reconcileVirtual<T>(
     rootEl.style.top = "0";
     viewport.appendChild(rootEl);
     const s: VirtualSlot<T> = { handle, tag, item, visible: true };
+    attachRowSignals(s, opts.signals);
     allSlots.push(s);
     rootToSlot.set(handle.root, s);
     return s;
