@@ -16,6 +16,7 @@ operator_pubkeys = ["ed25519:a4c2225785c378e0ee1fecd590723a87cef897d0abcf622004a
 
 # Seal mechanical walls and compiler pin so coding agents cannot silently loosen checks
 protected_files = [
+  ".github/workflows/airlock.yml",
   "scripts/check-walls.mjs",
   ".tinkertank-rev",
   "dotwork.toml",
