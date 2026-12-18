@@ -2015,7 +2015,7 @@ fn emit_compiled_mount_fn(
                  \x20           }\n\
                  \x20         }\n\
                  \x20       }\n\
-                 \x20     }}\n",
+                 \x20     }\n",
             );
         }
     }
