@@ -1,0 +1,63 @@
+# Dotwork Guard-File & Outer Fortress Trust Contract (governed by `airlock`)
+#
+# First-time operator setup (run OUTSIDE any agent sandbox):
+#   airlock keygen --signer craig
+#   # Paste the printed `ed25519:...` pubkey into `operator_pubkeys` below, then:
+#   airlock sign trust.toml --root .
+#   airlock check trust.toml --root .
+#   airlock test-walls trust.toml
+
+version = 1
+workflow = "dotwork-outer-fortress"
+max_budget_micro_usd = 5000000      # $5.00 hard metered ceiling per local agent run
+stratified_audit_pct = 10
+allowed_declassify_sites = 0
+operator_pubkeys = ["ed25519:a4c2225785c378e0ee1fecd590723a87cef897d0abcf622004a4ff91041af3b8"]
+
+# Seal mechanical walls and compiler pin so coding agents cannot silently loosen checks
+protected_files = [
+  ".github/workflows/airlock.yml",
+  "scripts/check-walls.mjs",
+  ".tinkertank-rev",
+  "dotwork.toml",
+]
+
+[capabilities.workspace_edit]
+egress_label = "workspace"
+irreversible = false
+approvers = []
+max_call_micro_usd = 1000000
+
+[capabilities.git_push_or_deploy]
+egress_label = "public"
+irreversible = true                 # remote push / release requires signed operator approval
+approvers = ["craig"]
+quorum = 1
+channels = ["sidecar:curtain"]
+ttl = "24h"
+max_call_micro_usd = 0
+
+[fence]
+fail_closed = true
+rw_paths = ["."]
+hide_globs = [".env", ".env.*", "*.key", "*.pem", "*.kdbx"]
+forbid_paths = [
+  "$HOME/.ssh",
+  "$HOME/Documents",
+  "$HOME/Desktop",
+  "$HOME/Downloads",
+  "$HOME/Library/Keychains",
+  "/Volumes",
+]
+allow_domains = [
+  "api.anthropic.com",
+  "api.openai.com",
+  "generativelanguage.googleapis.com",
+  "api.github.com",
+  "github.com",
+  "crates.io",
+  "static.crates.io",
+  "index.crates.io",
+  "registry.npmjs.org",
+]
+deny_desktop = ["clipboard", "screen_capture", "accessibility"]
