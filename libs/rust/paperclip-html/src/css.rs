@@ -9257,7 +9257,7 @@ fn emit_component_signal_forward_props(
                     .collect();
                 out.push_str(&format!(
                     " {dis_prop_name}={{Boolean({})}}",
-                    ev_dis.join(" || ")
+                    ev_dis.join(" && ")
                 ));
             }
         }
@@ -9268,7 +9268,7 @@ fn emit_component_signal_forward_props(
             if !explicit_arg_keys.contains(dis_attr) && !all_dis_props.is_empty() {
                 out.push_str(&format!(
                     " {dis_attr}={{Boolean({})}}",
-                    all_dis_props.join(" || ")
+                    all_dis_props.join(" && ")
                 ));
             }
         }

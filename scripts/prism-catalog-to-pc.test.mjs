@@ -17,6 +17,9 @@ test('generatePrismPc emits declaration-only .pc with React Aria attr provenance
           { name: 'onPress', role: 'action', type: '(e: PressEvent) => void', doc: 'Triggered on press.' },
           { name: 'onChange', role: 'action', type: '(value: string) => void' },
           { name: 'onSelectionChange', role: 'action', type: '(key: Key | null) => void' },
+          { name: 'onCreate', role: 'action', type: '(name: string, typeId?: string) => Key | void' },
+          { name: 'onCreateTag', role: 'action', type: '(label: string) => string' },
+          { name: 'onPreviewRegenerate', role: 'action', type: '() => Promise<RegeneratePreview>' },
           { name: 'onExpandedChange', role: 'action', type: '(keys: Set<Key>) => void' },
           { name: 'aria-label', role: 'content', type: 'string' },
         ],
@@ -71,10 +74,13 @@ test('generatePrismPc emits declaration-only .pc with React Aria attr provenance
   assert.match(source, /signal press\n/);
   assert.match(source, /signal change\(value: string\)\n/);
   assert.match(source, /signal selectionChange\(key: string\)\n/);
+  assert.match(source, /signal create\(name: string\)\n/);
+  assert.doesNotMatch(source, /signal createTag/);
+  assert.doesNotMatch(source, /signal previewRegenerate/);
   assert.doesNotMatch(source, /signal expandedChange/);
   assert.doesNotMatch(source, /prop onPress/);
   assert.doesNotMatch(source, /aria-label/);
-  assert.equal(stats.emittedSignals, 3);
+  assert.equal(stats.emittedSignals, 4);
 
   assert.match(
     source,

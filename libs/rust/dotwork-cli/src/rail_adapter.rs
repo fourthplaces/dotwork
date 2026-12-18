@@ -2265,9 +2265,31 @@ struct ReactHelperUsage {
     uses_safe_url: bool,
     uses_list: bool,
     uses_get: bool,
+    uses_sub_views: bool,
 }
 
-fn collect_react_helper_usage(m: &MountPlan, usage: &mut ReactHelperUsage) {
+fn subtree_needs_ctx(m: &MountPlan) -> bool {
+    m.submounts.iter().any(|sub| {
+        sub.cases.iter().any(|c| {
+            !c.mount.effective_machines().is_empty() || subtree_needs_ctx(&c.mount)
+        })
+    })
+}
+
+fn collect_react_helper_usage(
+    m: &MountPlan,
+    parent_scope: &MountCtxScope,
+    is_root: bool,
+    usage: &mut ReactHelperUsage,
+) {
+    let scope = parent_scope.resolve_for_mount(m);
+    if is_root || !m.effective_machines().is_empty() {
+        let mut sub_keys = BTreeSet::new();
+        collect_subtree_view_keys(m, parent_scope, &mut sub_keys);
+        if !sub_keys.is_empty() {
+            usage.uses_sub_views = true;
+        }
+    }
     for b in &m.bindings {
         usage.uses_get = true;
         if is_url_like_port(&b.port) {
@@ -2286,7 +2308,7 @@ fn collect_react_helper_usage(m: &MountPlan, usage: &mut ReactHelperUsage) {
         }
     }
     for s in &m.signals {
-        if !s.args.is_empty() {
+        if s.args.iter().any(|a| a.path_ref().is_some()) {
             usage.uses_get = true;
         }
     }
@@ -2295,7 +2317,7 @@ fn collect_react_helper_usage(m: &MountPlan, usage: &mut ReactHelperUsage) {
             usage.uses_get = true;
         }
         for c in &sub.cases {
-            collect_react_helper_usage(&c.mount, usage);
+            collect_react_helper_usage(&c.mount, &scope, false, usage);
         }
     }
 }
@@ -2306,9 +2328,10 @@ fn emit_react_mounts_file(
     comp_sigs: &CompSignalIndex,
     out_dir: &Path,
 ) -> Result<(), u8> {
+    let root_scope = MountCtxScope::default();
     let mut usage = ReactHelperUsage::default();
     for m in mounts {
-        collect_react_helper_usage(m, &mut usage);
+        collect_react_helper_usage(m, &root_scope, true, &mut usage);
     }
 
     let mut out = String::new();
@@ -2395,22 +2418,28 @@ fn emit_react_mounts_file(
          \x20 const ctxName = machinePath.split(\".\")[0];\n\
          \x20 const map = ctxInput as RailContextMap;\n\
          \x20 return map[machinePath] ?? (ctxName ? map[ctxName] : undefined) ?? fallback;\n\
-         }\n\n\
-         function _readView(ctx: RailMachineContext | null, name: string): unknown {\n\
-         \x20 if (!ctx) return undefined;\n\
-         \x20 if (ctx.views && typeof ctx.views[name] === \"function\") return ctx.views[name]();\n\
-         \x20 if (typeof ctx.evalView === \"function\") return ctx.evalView(name);\n\
-         \x20 if (typeof ctx.getView === \"function\") return ctx.getView(name);\n\
-         \x20 if (typeof ctx.view === \"function\") return ctx.view(name);\n\
-         \x20 return ctx[name];\n\
-         }\n\n\
-         function _subView(ctx: RailMachineContext | null, name: string, cb: () => void): () => void {\n\
-         \x20 if (!ctx) return () => {};\n\
-         \x20 if (typeof ctx.subscribeView === \"function\") return ctx.subscribeView(name, cb);\n\
-         \x20 if (typeof ctx.subscribe === \"function\") return ctx.subscribe(cb);\n\
-         \x20 return () => {};\n\
-         }\n\n\
-         function _dispatch(ctx: RailMachineContext | null, fact: string, payload?: unknown): void {\n\
+         }\n\n",
+    );
+    if usage.uses_sub_views {
+        out.push_str(
+            "function _readView(ctx: RailMachineContext | null, name: string): unknown {\n\
+             \x20 if (!ctx) return undefined;\n\
+             \x20 if (ctx.views && typeof ctx.views[name] === \"function\") return ctx.views[name]();\n\
+             \x20 if (typeof ctx.evalView === \"function\") return ctx.evalView(name);\n\
+             \x20 if (typeof ctx.getView === \"function\") return ctx.getView(name);\n\
+             \x20 if (typeof ctx.view === \"function\") return ctx.view(name);\n\
+             \x20 return ctx[name];\n\
+             }\n\n\
+             function _subView(ctx: RailMachineContext | null, name: string, cb: () => void): () => void {\n\
+             \x20 if (!ctx) return () => {};\n\
+             \x20 if (typeof ctx.subscribeView === \"function\") return ctx.subscribeView(name, cb);\n\
+             \x20 if (typeof ctx.subscribe === \"function\") return ctx.subscribe(cb);\n\
+             \x20 return () => {};\n\
+             }\n\n",
+        );
+    }
+    out.push_str(
+        "function _dispatch(ctx: RailMachineContext | null, fact: string, payload?: unknown): void {\n\
          \x20 if (!ctx) return;\n\
          \x20 const p: Record<string, unknown> =\n\
          \x20   payload && typeof payload === \"object\"\n\
@@ -2423,7 +2452,6 @@ fn emit_react_mounts_file(
          \x20 if (typeof ctx.send === \"function\") { ctx.send(fact, p); }\n\
          }\n\n",
     );
-    let root_scope = MountCtxScope::default();
     for m in mounts {
         emit_react_mount_screen(rail_name, m, &root_scope, true, comp_sigs, &mut out);
     }
@@ -2452,7 +2480,7 @@ fn emit_react_mount_screen(
     let comp = m.component.as_str();
     let own_sig_map = comp_sigs.get(comp);
     let screen = format!("{comp}Screen");
-    let has_submounts = !m.submounts.is_empty();
+    let needs_ctx = subtree_needs_ctx(m);
     let passes_views_to_child = m.submounts.iter().any(|sub| {
         sub.cases
             .iter()
@@ -2460,18 +2488,13 @@ fn emit_react_mount_screen(
     });
     let uses_views = !m.bindings.is_empty()
         || !m.each.is_empty()
-        || m.signals.iter().any(|s| !s.args.is_empty())
+        || m.signals.iter().any(|s| s.args.iter().any(|a| a.path_ref().is_some()))
         || m.submounts.iter().any(|sub| sub.from.is_some())
         || passes_views_to_child;
     let uses_send = !m.signals.is_empty()
         || m.each.iter().any(|e| e.arms.iter().any(|a| !a.signals.is_empty()))
         || passes_views_to_child;
     let uses_can_accept = m.signals.iter().any(|s| s.auto_disable) || passes_views_to_child;
-    let uses_ctx = m.submounts.iter().any(|sub| {
-        sub.cases
-            .iter()
-            .any(|c| !c.mount.effective_machines().is_empty() || !c.mount.submounts.is_empty())
-    });
 
     let mut destructured: Vec<&str> = Vec::new();
     if uses_views {
@@ -2484,10 +2507,10 @@ fn emit_react_mount_screen(
         destructured.push("canAccept");
     }
     destructured.push("Components");
-    if uses_ctx {
+    if needs_ctx {
         destructured.push("ctx");
     }
-    let ctx_type_line = if has_submounts {
+    let ctx_type_line = if needs_ctx {
         "\n  ctx?: RailContextInput;"
     } else {
         ""
@@ -2537,10 +2560,10 @@ fn emit_react_mount_screen(
     let render_child_el = |child: &MountPlan| -> String {
         if !child.effective_machines().is_empty() {
             format!("React.createElement({}Mount, {{ ctx, Components }})", child.component)
-        } else if child.submounts.is_empty() {
-            format!("React.createElement({}Screen, {{ views, send, canAccept, Components }})", child.component)
-        } else {
+        } else if subtree_needs_ctx(child) {
             format!("React.createElement({}Screen, {{ views, send, canAccept, Components, ctx }})", child.component)
+        } else {
+            format!("React.createElement({}Screen, {{ views, send, canAccept, Components }})", child.component)
         }
     };
     for sub in &m.submounts {
@@ -2650,9 +2673,21 @@ fn emit_react_mount_screen(
                     ));
                 }
             } else {
+                let mut subscribed_ctxs: BTreeSet<&str> = BTreeSet::new();
                 for (copt, vn) in &sub_keys {
+                    if let Some(c) = copt.as_deref() {
+                        subscribed_ctxs.insert(c);
+                    }
                     let cv = ctx_var_ident(copt.as_deref());
                     out.push_str(&format!("      _subView({cv}, {}, bump),\n", js_str(vn)));
+                }
+                for cname in scope.multi.keys() {
+                    if !subscribed_ctxs.contains(cname.as_str()) {
+                        let cv = ctx_var_ident(Some(cname));
+                        out.push_str(&format!(
+                            "      {cv} && typeof {cv}.subscribe === \"function\" ? {cv}.subscribe(bump) : () => {{}},\n"
+                        ));
+                    }
                 }
             }
             out.push_str(&format!(
@@ -2724,7 +2759,7 @@ fn emit_react_mount_screen(
                  \x20 }, [_c]);\n",
             );
         }
-        let pass_ctx = if has_submounts { ", ctx" } else { "" };
+        let pass_ctx = if needs_ctx { ", ctx" } else { "" };
         out.push_str(&format!(
             "  return React.createElement({screen}, {{ views, send, canAccept, Components{pass_ctx} }});\n}}\n\n"
         ));
@@ -3166,6 +3201,120 @@ mod react_mount_tests {
             tsx.contains("auth: { ui: _readView(_ctx_auth, \"ui\") }")
                 && tsx.contains("keys: { ui: _readView(_ctx_keys, \"ui\") }"),
             "multi-machine snapshot must preserve per-context view namespaces:\n{tsx}"
+        );
+    }
+
+    #[test]
+    fn react_mounts_omit_unused_helpers_and_ctx_and_subscribe_viewless_multi_machine() {
+        let dir = std::env::temp_dir().join(format!(
+            "dotwork-react-mounts-edge-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Case 1: Viewless literal-arg-only mount must omit _get/_list/_safeUrl/_readView/_subView
+        let viewless_json = r#"{
+          "schema": "topology.v1",
+          "name": "actionbar",
+          "mounts": [
+            {
+              "component": "ActionBar",
+              "machines": ["actions.flow"],
+              "bindings": [],
+              "signals": [
+                { "signal": "reset", "send": "reset", "args": [{ "name": "scope", "kind": "str", "value": "all" }], "autoDisable": true }
+              ],
+              "each": [],
+              "submounts": []
+            }
+          ]
+        }"#;
+        let viewless: TopologyPlan = serde_json::from_str(viewless_json).expect("parse viewless");
+        emit_react_mounts_file(&viewless.name, &viewless.mounts, &BTreeMap::new(), &dir)
+            .expect("emit viewless");
+        let v_tsx = std::fs::read_to_string(dir.join("actionbar.mounts.tsx"))
+            .expect("read actionbar.mounts.tsx");
+        assert!(
+            !v_tsx.contains("function _get(")
+                && !v_tsx.contains("function _list(")
+                && !v_tsx.contains("function _safeUrl(")
+                && !v_tsx.contains("function _readView(")
+                && !v_tsx.contains("function _subView("),
+            "viewless literal-arg mount must emit zero unused helpers:\n{v_tsx}"
+        );
+        assert!(
+            v_tsx.contains("export function ActionBarScreen({ send, canAccept, Components }:"),
+            "viewless mount must not destructure unused `views` or `ctx`:\n{v_tsx}"
+        );
+
+        // Case 2: Multi-machine where `keys` has no bound views (only canAccept) + 2-level nested `when` without nested machine
+        let nested_json = r#"{
+          "schema": "topology.v1",
+          "name": "nested",
+          "mounts": [
+            {
+              "component": "Shell",
+              "machines": ["auth.flow", "keys.flow"],
+              "bindings": [{ "port": "title", "from": "auth.ui.title" }],
+              "signals": [{ "signal": "createKey", "send": "keys.create", "args": [], "autoDisable": true }],
+              "each": [],
+              "submounts": [
+                {
+                  "port": "body",
+                  "kind": "when",
+                  "from": "auth.ui.signedIn",
+                  "cases": [
+                    {
+                      "tag": null,
+                      "mount": {
+                        "component": "Inner",
+                        "machines": [],
+                        "bindings": [],
+                        "signals": [],
+                        "each": [],
+                        "submounts": [
+                          {
+                            "port": "badge",
+                            "kind": "when",
+                            "from": "auth.ui.verified",
+                            "cases": [
+                              {
+                                "tag": null,
+                                "mount": {
+                                  "component": "VerifiedBadge",
+                                  "machines": [],
+                                  "bindings": [],
+                                  "signals": [],
+                                  "each": [],
+                                  "submounts": []
+                                }
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let nested: TopologyPlan = serde_json::from_str(nested_json).expect("parse nested");
+        emit_react_mounts_file(&nested.name, &nested.mounts, &BTreeMap::new(), &dir)
+            .expect("emit nested");
+        let n_tsx = std::fs::read_to_string(dir.join("nested.mounts.tsx"))
+            .expect("read nested.mounts.tsx");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            !n_tsx.contains("ctx?: RailContextInput"),
+            "nested when-submounts with zero nested machines must not accept or pass unused ctx:\n{n_tsx}"
+        );
+        assert!(
+            n_tsx.contains("_ctx_keys && typeof _ctx_keys.subscribe === \"function\" ? _ctx_keys.subscribe(bump) : () => {}"),
+            "multi-machine mount must subscribe to viewless machine (`keys`) so canAccept stays reactive:\n{n_tsx}"
         );
     }
 }

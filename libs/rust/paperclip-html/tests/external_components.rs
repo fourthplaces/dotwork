@@ -611,12 +611,14 @@ public component ActionBar {
 public component SettingsForm {
   prop name: string = ""
   signal nameChanged(value: string)
+  signal nameCommitted(value: string)
   signal accessChanged(key: string)
   signal submitted
 
   render div root {
     prism.TextField(label: "Name", value: name) {
       on change -> nameChanged
+      on commit -> nameCommitted
     }
     prism.Select(label: "Access") {
       on selectionChange -> accessChanged
@@ -651,8 +653,10 @@ public component SettingsForm {
         "external Prism Button with declared isDisabled must auto-wire signal disabled prop:\n{tsx}"
     );
     assert!(
-        tsx.contains("onChange={(_a0) => { if (_a0 != null) props.onNameChanged?.(String(_a0)); }}"),
-        "external Prism TextField must coerce/forward typed onChange signal:\n{tsx}"
+        tsx.contains("onChange={(_a0) => { if (_a0 != null) props.onNameChanged?.(String(_a0)); }}")
+            && tsx.contains("onCommit={(_a0) => { if (_a0 != null) props.onNameCommitted?.(String(_a0)); }}")
+            && tsx.contains("isDisabled={Boolean(props.nameChangedDisabled && props.nameCommittedDisabled)}"),
+        "external Prism TextField with multiple signals must coerce args and AND disabled flags so one disabled action does not lock the field:\n{tsx}"
     );
     assert!(
         tsx.contains("onSelectionChange={(_a0) => { if (_a0 != null) props.onAccessChanged?.(String(_a0)); }}"),

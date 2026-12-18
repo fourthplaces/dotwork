@@ -149,6 +149,28 @@ function splitTopLevelParams(paramListStr) {
   return out;
 }
 
+function returnTypeAcceptsVoid(rawReturnType) {
+  const cleaned = String(rawReturnType ?? '').trim();
+  if (!cleaned) return true;
+  // Split top-level union members without breaking generics like `Promise<void>`.
+  const members = [];
+  let cur = '';
+  let depth = 0;
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (ch === '<' || ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === '>' || ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+    if (ch === '|' && depth === 0) {
+      if (cur.trim()) members.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) members.push(cur.trim());
+  return members.some((m) => m === 'void' || m === 'any' || m === 'unknown');
+}
+
 /**
  * Map a Prism catalog `role: "action"` callback prop (e.g. `onPress`, `onChange`, `onSelectionChange`)
  * into a typed Paperclip `signal` declaration, or `null` if non-portable / host-runtime-only.
@@ -160,8 +182,9 @@ function mapActionSignal(pr) {
   if (!isSafeIdent(sigName)) return null;
 
   const rawType = String(pr.type ?? '').trim();
-  const arrowMatch = rawType.match(/^\(([^]*?)\)\s*=>/);
+  const arrowMatch = rawType.match(/^\(([^]*?)\)\s*=>\s*([^]*)$/);
   if (!arrowMatch) return null;
+  if (!returnTypeAcceptsVoid(arrowMatch[2])) return null;
 
   const paramBody = arrowMatch[1].trim();
   if (!paramBody) {
@@ -185,7 +208,11 @@ function mapActionSignal(pr) {
   for (const rawParam of rawParams) {
     const colon = rawParam.indexOf(':');
     if (colon === -1) return null;
-    const rawName = rawParam.slice(0, colon).trim().replace(/\?$/, '').trim();
+    const lhs = rawParam.slice(0, colon).trim();
+    // Drop optional trailing parameters (e.g. `(name: string, typeId?: string)`) so omitted
+    // optional arguments never drop the signal invocation under null guards.
+    if (lhs.endsWith('?')) break;
+    const rawName = lhs;
     const rawParamType = rawParam.slice(colon + 1).trim();
     if (!isSafeIdent(rawName)) return null;
     const pcType = mapSignalParamType(rawParamType);
