@@ -1,0 +1,12 @@
+[package]
+name = "paperclip-mount"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Standalone Paperclip Mount (.pcm) compiler: target-agnostic UI-to-state binding resolver, React/Direct-DOM codegen, and canonical binding.evidence.v1 emitter"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

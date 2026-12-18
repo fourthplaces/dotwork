@@ -1,0 +1,189 @@
+//! `paperclip-mount` — Standalone Paperclip Mount (`.pcm`) compiler.
+//!
+//! Pure, zero-I/O, zero-`dotwork-*` sibling crate that:
+//! 1. Parses `.pcm` files (explicit bindings, `bind ui.*` & `on * -> *` wildcards, nested `each`
+//!    editorial collections, variant-matched `each ... match`, conditional `when` submounts, and
+//!    typed `slot ... extern` third-party UI adapters).
+//! 2. Resolves mounts deterministically with deep type-graph validation against `ui.manifest.v1` +
+//!    `machine.manifest.v1`.
+//! 3. Emits canonical `binding.evidence.v1` JSON (per-instance coverage, 1:1 edge correspondence,
+//!    and mandatory SHA-256 provenance over `.pcm` + manifests) for independent verification by
+//!    Air Rail (`rail check --require-binding-evidence`).
+//! 4. Generates zero-`any` strict TypeScript React (`--target react`) and Direct-DOM (`--target dom`,
+//!    compatible with `@dotwork/pc-dom` `PcDomHandle` / `SlotHandle`) mounts with deduplicated
+//!    OR-merged `*Disabled` state gating and real `setSignalDisabled` enforcement.
+
+#![forbid(unsafe_code)]
+
+pub mod ast;
+pub mod codegen;
+pub mod evidence;
+pub mod parser;
+pub mod resolve;
+pub mod sha256;
+
+use serde_json::Value;
+
+pub use ast::{EachBody, MatchArm, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue, Span};
+pub use codegen::{emit_dom_mounts, emit_react_mounts, TargetKind};
+pub use evidence::{
+    render_binding_evidence_json, BindingEvidenceV1, ProvenanceBlock, ProvenanceInput,
+    BINDING_EVIDENCE_PRODUCER, BINDING_EVIDENCE_SCHEMA,
+};
+pub use parser::{parse_pcm, ParseError};
+pub use resolve::{
+    resolve_pcm, ManifestIndex, MountedInstanceEvidence, ResolveDiagnostic, ResolvedEdge,
+    ResolvedMount,
+};
+
+/// Raw source-backed manifest input (path + exact UTF-8 bytes) so `paperclip-mount` parses AND
+/// computes SHA-256 provenance internally without performing any filesystem I/O.
+#[derive(Debug, Clone)]
+pub struct ManifestSource {
+    pub path: String,
+    pub raw_bytes: Vec<u8>,
+}
+
+impl ManifestSource {
+    pub fn new(path: impl Into<String>, raw_bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            path: path.into(),
+            raw_bytes: raw_bytes.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CompileOptions {
+    pub pcm_path: String,
+    pub target: TargetKind,
+    pub extra_provenance: Vec<ProvenanceInput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompileOutput {
+    pub mounts: Vec<ResolvedMount>,
+    pub code: String,
+    pub evidences: Vec<BindingEvidenceV1>,
+}
+
+#[derive(Debug)]
+pub enum CompileError {
+    Parse(ParseError),
+    Manifest(String),
+    Resolve(Vec<ResolveDiagnostic>),
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CompileError::Parse(e) => write!(f, "{e}"),
+            CompileError::Manifest(e) => write!(f, "manifest error: {e}"),
+            CompileError::Resolve(ds) => {
+                for (i, d) in ds.iter().enumerate() {
+                    if i > 0 {
+                        writeln!(f)?;
+                    }
+                    write!(f, "{d}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// Compiles a `.pcm` source string against source-backed `ui.manifest.v1` + `machine.manifest.v1`
+/// inputs, hashing `.pcm` AND every manifest input directly inside `paperclip-mount` (zero I/O)
+/// so `binding.evidence.v1` provenance is guaranteed complete whenever manifests are supplied.
+pub fn compile_pcm_verified(
+    pcm_src: &str,
+    pcm_path: &str,
+    ui_sources: &[ManifestSource],
+    machine_sources: &[ManifestSource],
+    target: TargetKind,
+) -> Result<CompileOutput, CompileError> {
+    let mut ui_manifests = Vec::with_capacity(ui_sources.len());
+    let mut machine_manifests = Vec::with_capacity(machine_sources.len());
+    let mut extra_provenance = Vec::with_capacity(ui_sources.len() + machine_sources.len());
+
+    for src in ui_sources {
+        let val: Value = serde_json::from_slice(&src.raw_bytes)
+            .map_err(|e| CompileError::Manifest(format!("invalid JSON in '{}': {e}", src.path)))?;
+        extra_provenance.push(ProvenanceInput::from_bytes(&src.path, &src.raw_bytes));
+        ui_manifests.push(val);
+    }
+    for src in machine_sources {
+        let val: Value = serde_json::from_slice(&src.raw_bytes)
+            .map_err(|e| CompileError::Manifest(format!("invalid JSON in '{}': {e}", src.path)))?;
+        extra_provenance.push(ProvenanceInput::from_bytes(&src.path, &src.raw_bytes));
+        machine_manifests.push(val);
+    }
+
+    compile_pcm_internal(
+        pcm_src,
+        &ui_manifests,
+        &machine_manifests,
+        &CompileOptions {
+            pcm_path: pcm_path.to_string(),
+            target,
+            extra_provenance,
+        },
+        !ui_sources.is_empty() && !machine_sources.is_empty(),
+    )
+}
+
+/// Compiles a `.pcm` source string against pre-parsed `ui.manifest.v1` + `machine.manifest.v1`
+/// JSON documents. Always emits `complete: false` because raw manifest bytes were not hashed by
+/// `paperclip-mount`; use `compile_pcm_verified` with `ManifestSource` inputs for closed-mode
+/// `complete: true` evidence!
+pub fn compile_pcm(
+    pcm_src: &str,
+    ui_manifests: &[Value],
+    machine_manifests: &[Value],
+    opts: &CompileOptions,
+) -> Result<CompileOutput, CompileError> {
+    compile_pcm_internal(pcm_src, ui_manifests, machine_manifests, opts, false)
+}
+
+fn compile_pcm_internal(
+    pcm_src: &str,
+    ui_manifests: &[Value],
+    machine_manifests: &[Value],
+    opts: &CompileOptions,
+    manifests_provenance_verified: bool,
+) -> Result<CompileOutput, CompileError> {
+    let ast = parse_pcm(pcm_src).map_err(CompileError::Parse)?;
+    let index = ManifestIndex::from_manifests(ui_manifests, machine_manifests)
+        .map_err(CompileError::Manifest)?;
+    let mounts = resolve_pcm(&ast, &index).map_err(CompileError::Resolve)?;
+
+    let mut prov_inputs = vec![ProvenanceInput::from_bytes(
+        &opts.pcm_path,
+        pcm_src.as_bytes(),
+    )];
+    prov_inputs.extend(opts.extra_provenance.iter().cloned());
+
+    let code = match opts.target {
+        TargetKind::React => emit_react_mounts(&mounts),
+        TargetKind::Dom => emit_dom_mounts(&mounts),
+    };
+    let evidences = mounts
+        .iter()
+        .map(|m| {
+            evidence::emit_binding_evidence_v1(
+                m,
+                opts.target.as_str(),
+                prov_inputs.clone(),
+                manifests_provenance_verified,
+            )
+        })
+        .collect();
+
+    Ok(CompileOutput {
+        mounts,
+        code,
+        evidences,
+    })
+}

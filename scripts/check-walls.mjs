@@ -566,8 +566,11 @@ for (const f of all) {
   // zero Dotwork dependencies AND zero HTML/CSS output types like CssRule/HtmlNode/HtmlPatch/DotworkCanvas).
   if (f.rel.startsWith('libs/rust/paperclip/')) {
     if (f.rel.endsWith('Cargo.toml')) {
-      for (const bad of ['dotwork-', 'paperclip-html', 'wgpu', 'winit', 'tokio']) {
-        if (new RegExp(`^\\s*${bad}[a-z-]*(?:\\.workspace)?\\s*=`, 'm').test(f.text)) {
+      for (const bad of ['dotwork-', 'paperclip-html', 'paperclip-mount', 'wgpu', 'winit', 'tokio']) {
+        const directRe = new RegExp(`^\\s*${bad}[a-z0-9_-]*(?:\\.workspace)?\\s*=`, 'm');
+        const renamedRe = new RegExp(`package\\s*=\\s*["']${bad}[a-z0-9_-]*["']`, 'm');
+        const tableRe = new RegExp(`^\\s*\\[(?:dev-|build-)?dependencies\\.${bad}[a-z0-9_-]*\\]`, 'm');
+        if (directRe.test(f.text) || renamedRe.test(f.text) || tableRe.test(f.text)) {
           fail(18, f, `pure Paperclip crate depends on ${bad} (CSS/Dotwork must stay external target plugins)`);
         }
       }
@@ -609,6 +612,30 @@ for (const f of all) {
   if (f.rel.startsWith('libs/rust/dotwork-paperclip/src/') && f.rel.endsWith('.rs')) {
     if (/\b(?:std::process::Command|Command::new|TcpListener|TcpStream)\b/.test(f.code)) {
       fail(18, f, 'dotwork-paperclip spawns subprocesses or sockets (host environment orchestration belongs in dotwork-env)');
+    }
+  }
+  // Wall 18f (Wave 4): paperclip-mount stays a pure, zero-I/O, Dotwork-agnostic sibling crate.
+  if (f.rel.startsWith('libs/rust/paperclip-mount/')) {
+    if (f.rel.endsWith('Cargo.toml')) {
+      for (const bad of ['dotwork-', 'wgpu', 'winit', 'tokio', 'reqwest']) {
+        const directRe = new RegExp(`^\\s*${bad}[a-z0-9_-]*(?:\\.workspace)?\\s*=`, 'm');
+        const renamedRe = new RegExp(`package\\s*=\\s*["']${bad}[a-z0-9_-]*["']`, 'm');
+        const tableRe = new RegExp(`^\\s*\\[(?:dev-|build-)?dependencies\\.${bad}[a-z0-9_-]*\\]`, 'm');
+        if (directRe.test(f.text) || renamedRe.test(f.text) || tableRe.test(f.text)) {
+          fail(18, f, `paperclip-mount depends on ${bad} (must stay pure and Dotwork-agnostic)`);
+        }
+      }
+    } else if (f.rel.includes('/src/') && f.rel.endsWith('.rs')) {
+      if (
+        /\b(?:std::process\b|Command::new|TcpListener|TcpStream|std::fs\b|std::net\b)\b/.test(f.code) ||
+        /\buse\s+std::[\s\S]*?;/.test(f.code) && /\buse\s+std::[^;]*\b(?:fs|process|net)\b/.test(f.code) ||
+        /\buse\s+std\s+as\b/.test(f.code)
+      ) {
+        fail(18, f, 'paperclip-mount src performs filesystem/subprocess/socket I/O (must stay pure zero-I/O)');
+      }
+      if (/\bdotwork_[a-z_]+\b/.test(f.code)) {
+        fail(18, f, 'paperclip-mount src references dotwork_* (must stay Dotwork-agnostic)');
+      }
     }
   }
   if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('Cargo.toml')) {

@@ -662,6 +662,7 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
                 }
                 for sig in &comp.signals {
                     let mut params_obj = serde_json::Map::new();
+                    let mut param_order: Vec<String> = Vec::with_capacity(sig.params.len());
                     for p in &sig.params {
                         let ty_str = p
                             .type_expr
@@ -669,6 +670,7 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
                             .map(|t| t.format_inline())
                             .unwrap_or_else(|| "any".to_string());
                         params_obj.insert(p.name.clone(), json!(ty_str));
+                        param_order.push(p.name.clone());
                     }
                     let ev = signal_events
                         .get(&sig.name)
@@ -680,6 +682,7 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
                             "kind": "signal",
                             "event": ev,
                             "params": params_obj,
+                            "param_order": param_order,
                             "required": true,
                         }),
                     );
@@ -2222,15 +2225,42 @@ fn react_item_expr(path: &str) -> String {
 
 fn emit_react_arm_props(arm: &EachArmPlan, key_field: &str, comp_sigs: &CompSignalIndex) -> String {
     let sig_map = comp_sigs.get(&arm.target);
+    let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for s in &arm.signals {
+        if s.auto_disable {
+            let entry = disabled_by_prop.entry(s.signal.clone()).or_default();
+            if !entry.iter().any(|x| x == &s.send) {
+                entry.push(s.send.clone());
+            }
+        }
+    }
+    let disabled_cond = |sends: &[String]| -> String {
+        if sends.len() == 1 {
+            format!("!canAccept(\"{}\")", sends[0])
+        } else {
+            let ors: Vec<String> = sends.iter().map(|s| format!("canAccept(\"{s}\")")).collect();
+            format!("!({})", ors.join(" || "))
+        }
+    };
+    let mut merged_disabled = BTreeSet::new();
     let key_args = react_path_args(key_field);
     let mut parts = vec![format!("key: String(_get(row, {key_args}) ?? \"\")")];
     for b in &arm.bindings {
-        let expr = react_item_expr(&b.from);
-        if is_url_like_port(&b.port) {
-            parts.push(format!("{}: _safeUrl({expr})", b.port));
+        let raw_expr = react_item_expr(&b.from);
+        let expr = if is_url_like_port(&b.port) {
+            format!("_safeUrl({raw_expr})")
         } else {
-            parts.push(format!("{}: {expr}", b.port));
+            raw_expr
+        };
+        if let Some(prop_base) = b.port.strip_suffix("Disabled") {
+            if let Some(sends) = disabled_by_prop.get(prop_base) {
+                merged_disabled.insert(prop_base.to_string());
+                let cond = disabled_cond(sends);
+                parts.push(format!("{}: Boolean({expr}) || ({cond})", b.port));
+                continue;
+            }
         }
+        parts.push(format!("{}: {expr}", b.port));
     }
     for s in &arm.signals {
         let sig_params: Vec<String> = sig_map
@@ -2257,6 +2287,13 @@ fn emit_react_arm_props(arm: &EachArmPlan, key_field: &str, comp_sigs: &CompSign
             )
         };
         parts.push(format!("on{}: {handler}", cap_first(&s.signal)));
+    }
+    for (prop_base, sends) in &disabled_by_prop {
+        if merged_disabled.contains(prop_base) {
+            continue;
+        }
+        let cond = disabled_cond(sends);
+        parts.push(format!("{prop_base}Disabled: {cond}"));
     }
     parts.join(", ")
 }
@@ -3346,7 +3383,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn react_mount_or_merges_explicit_disabled_prop_without_duplicate_key() {
+    fn react_mount_or_merges_explicit_disabled_prop_on_root_and_each_arm() {
         let mount = MountPlan {
             component: "ApprovalCard".into(),
             machine: Some("review.flow".into()),
@@ -3367,7 +3404,26 @@ mod tests {
                 args: vec![],
                 auto_disable: true,
             }],
-            each: vec![],
+            each: vec![EachPlan {
+                port: "items".into(),
+                from: "ui.items".into(),
+                key: "id".into(),
+                match_field: None,
+                arms: vec![EachArmPlan {
+                    tag: None,
+                    target: "ApprovalRow".into(),
+                    bindings: vec![BindingSpec {
+                        port: "deleteDisabled".into(),
+                        from: "row.isProtected".into(),
+                    }],
+                    signals: vec![SignalSpec {
+                        signal: "delete".into(),
+                        send: "deleteRow".into(),
+                        args: vec![],
+                        auto_disable: true,
+                    }],
+                }],
+            }],
             submounts: vec![],
         };
         let mut out = String::new();
@@ -3383,6 +3439,15 @@ mod tests {
         assert!(
             out.contains("approveDisabled: Boolean(_get(views, \"ui\", \"isLocked\")) || (!canAccept(\"approveRequested\")),"),
             "root approveDisabled should OR-merge explicit binding and machine gate:\n{out}"
+        );
+        assert_eq!(
+            out.matches("deleteDisabled:").count(),
+            1,
+            "each-arm deleteDisabled must appear exactly once:\n{out}"
+        );
+        assert!(
+            out.contains("deleteDisabled: Boolean(_get(row, \"isProtected\")) || (!canAccept(\"deleteRow\"))"),
+            "each-arm deleteDisabled should OR-merge explicit binding and machine gate:\n{out}"
         );
     }
 }
