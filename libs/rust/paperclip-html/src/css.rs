@@ -9560,11 +9560,11 @@ fn write_jsx_node(
                 }
                 if !change_sigs.is_empty() {
                     let calls: Vec<String> = change_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();
-                    out.push_str(&format!(" onChange={{(e) => {{ {}; }}}}", calls.join("; ")));
+                    out.push_str(&format!(" onChange={{(e: React.ChangeEvent<HTMLInputElement>) => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !submit_sigs.is_empty() {
                     let calls: Vec<String> = submit_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
-                    out.push_str(&format!(" onSubmit={{(e) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
+                    out.push_str(&format!(" onSubmit={{(e: React.FormEvent<HTMLFormElement>) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
                 }
                 if !commit_sigs.is_empty() || !cancel_sigs.is_empty() {
                     let mut branches = Vec::new();
@@ -9576,10 +9576,10 @@ fn write_jsx_node(
                         let calls: Vec<String> = cancel_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
                         branches.push(format!("if (e.key === \"Escape\") {{ {}; }}", calls.join("; ")));
                     }
-                    out.push_str(&format!(" onKeyDown={{(e) => {{ {} }}}}", branches.join(" ")));
+                    out.push_str(&format!(" onKeyDown={{(e: React.KeyboardEvent<HTMLInputElement>) => {{ {} }}}}", branches.join(" ")));
                     if !commit_sigs.is_empty() {
                         let calls: Vec<String> = commit_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();
-                        out.push_str(&format!(" onBlur={{(e) => {{ {}; }}}}", calls.join("; ")));
+                        out.push_str(&format!(" onBlur={{(e: React.FocusEvent<HTMLInputElement>) => {{ {}; }}}}", calls.join("; ")));
                     }
                 }
                 if !dis_props.is_empty()

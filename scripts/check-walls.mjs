@@ -1004,6 +1004,7 @@ for (const f of all) {
     if (f.rel.startsWith('libs/ui/src/')) {
       const UI_EFFECT_ALLOWLIST = new Set([
         'libs/ui/src/primitives/AnchoredPopover.tsx', // Portal viewport positioning + ResizeObserver + Esc/outside-click boundary
+        'libs/ui/src/primitives/MetalMount.tsx', // Strangler-Fig React -> compiled Paperclip Metal mount boundary
         'libs/ui/src/views/panels/ComponentPreviewTile.tsx', // IntersectionObserver + preview lease
         'libs/ui/src/views/panels/LeftFilesNavigator.tsx', // Cmd+P search input .focus()
         'libs/ui/src/views/panels/RightDesignerPanel.tsx', // Chat feed auto-scroll + textarea resize
@@ -1193,14 +1194,25 @@ for (const dir of ['libs', 'designers']) {
       }
     }
     const pkgSrcDir = join(dirname(mFile), '..', 'src');
+    const railsDir = join(dirname(mFile), '..', 'rails');
+    let railCorpus = '';
+    if (existsSync(railsDir)) {
+      for (const rf of readdirSync(railsDir)) {
+        if (rf.endsWith('.rail')) {
+          railCorpus += '\n' + readFileSync(join(railsDir, rf), 'utf8');
+        }
+      }
+    }
     const checkCallers = existsSync(pkgSrcDir) && nonGenTsCorpus.length > 0;
     for (const m of code.matchAll(/^\s*in\s+(\w+)/gm)) {
       const inName = m[1];
       if (!new RegExp(`\\bon\\b[^\\n]*\\b${inName}\\b`).test(code)) {
         fail(2, { rel }, `dead input '${inName}' declared in .machine but never handled by any \`on\` transition or effect`);
       }
-      if (checkCallers && !new RegExp(`\\.in\\.${inName}\\b`).test(nonGenTsCorpus)) {
-        fail(2, { rel }, `dead input '${inName}' declared in .machine has zero callers (\`.in.${inName}\`) in non-generated TS/TSX`);
+      const calledInTs = new RegExp(`\\.in\\.${inName}\\b`).test(nonGenTsCorpus);
+      const calledInRail = railCorpus.length > 0 && new RegExp(`->\\s*(?:[\\w]+\\.)?${inName}\\b`).test(railCorpus);
+      if (checkCallers && !calledInTs && !calledInRail) {
+        fail(2, { rel }, `dead input '${inName}' declared in .machine has zero callers (\`.in.${inName}\` in TS/TSX or \`-> ${inName}\` in .rail)`);
       }
     }
   }

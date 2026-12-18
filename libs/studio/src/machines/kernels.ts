@@ -3,9 +3,23 @@
 
 import { IDLE_CANVAS_TOOL_STATE, transitionCanvasToolState } from '@dotwork/stage-protocol';
 import {
+  AI_STANDARD_ROWS,
+  DEFAULT_AI_STANDARDS,
+  SPOTLIGHT_PROPERTY_GROUPS,
+  buildQuickFindIndex,
+  filterStandardRows,
+  formatStandardsToml,
+  searchQuickFindIndex,
+  type AiStandardRowMeta,
+  type AiStandardsConfig,
+} from '@dotwork/ui/models';
+import type { QuickFindItem } from '@dotwork/ui';
+import {
   createInitialEditSessionState,
+  searchQuickFindCore,
   transitionEditSessionCore,
   transitionSelectionCore,
+  type CoreQuickFindItem,
   type CoreSelectionEvent,
 } from '../app/designerCore.ts';
 import { reconcileKeyedValue, reconcileValue } from '../app/reconcile.ts';
@@ -169,4 +183,54 @@ export const studioStageKernel: StageKernel = {
   filterAiHostPatchWithHold,
   reconcile: reconcileValue,
   reconcileKeyed: reconcileKeyedValue,
+};
+
+export interface QuickFindKernel {
+  readonly defaultStandards: AiStandardsConfig;
+  readonly standardRows: ReadonlyArray<AiStandardRowMeta>;
+  readonly propertyGroups: ReadonlyArray<{ readonly title: string; readonly props: readonly string[] }>;
+  rankItems(items: ReadonlyArray<QuickFindItem>, query: string): QuickFindItem[];
+  filterStandardRows(
+    rows: ReadonlyArray<AiStandardRowMeta>,
+    query: string,
+  ): { readonly rows: ReadonlyArray<AiStandardRowMeta>; readonly isFiltered: boolean };
+  formatStandardsToml(config: AiStandardsConfig): string;
+}
+
+export const studioQuickFindKernel: QuickFindKernel = {
+  defaultStandards: DEFAULT_AI_STANDARDS,
+  standardRows: AI_STANDARD_ROWS,
+  propertyGroups: SPOTLIGHT_PROPERTY_GROUPS,
+  rankItems(items, query) {
+    if (items.length === 0) return [];
+    const byId = new Map<string, QuickFindItem>();
+    const coreItems: CoreQuickFindItem[] = [];
+    for (const item of items) {
+      byId.set(item.id, item);
+      coreItems.push({
+        id: item.id,
+        kind: item.kind,
+        name: item.name,
+        path: item.path,
+        subtitle: item.subtitle,
+        tokenValue: item.tokenValue,
+        description: item.description,
+        keywords: item.keywords,
+        buckets: item.buckets,
+      });
+    }
+    const hits = searchQuickFindCore(coreItems, query);
+    if (hits.length > 0 || !query.trim()) {
+      const ranked: QuickFindItem[] = [];
+      for (const hit of hits) {
+        const found = byId.get(hit.id);
+        if (found) ranked.push(found);
+      }
+      if (ranked.length > 0) return ranked;
+    }
+    const idx = buildQuickFindIndex(items);
+    return searchQuickFindIndex(idx, query).map((e) => e.item);
+  },
+  filterStandardRows,
+  formatStandardsToml,
 };

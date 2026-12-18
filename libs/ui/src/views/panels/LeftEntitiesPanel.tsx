@@ -537,24 +537,28 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
         </div>
       ) : null}
 
-      {/* TAB 2: FILES NAVIGATOR (full-height nested folders, opt-in filter, CRUD) */}
+      {/* TAB 2: FILES NAVIGATOR (compiled Paperclip Metal or fallback) */}
       {leftTab === 'files' ? (
         props.pcPages && props.pcPages.length > 0 && props.onSelectPcPage ? (
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            <LeftFilesNavigator
-              embedded
-              entries={props.pcPages}
-              activePath={props.activePcPagePath ?? null}
-              symbols={props.pcSearchSymbols}
-              focusSearchNonce={props.focusFilesSearchNonce}
-              onSelectFile={props.onSelectPcPage}
-              onSelectStyleMixin={props.onSelectStyleMixin}
-              onCreateFile={props.onCreatePcPage}
-              onPreviewRenameFile={props.onPreviewRenamePcPage}
-              onRenameFile={props.onRenamePcPage}
-              onPreviewDeleteFile={props.onPreviewDeletePcPage}
-              onDeleteFile={props.onDeletePcPage}
-            />
+            {props.filesNavigatorSlot ? (
+              (props.filesNavigatorSlot as React.ReactNode)
+            ) : (
+              <LeftFilesNavigator
+                embedded
+                entries={props.pcPages}
+                activePath={props.activePcPagePath ?? null}
+                symbols={props.pcSearchSymbols}
+                focusSearchNonce={props.focusFilesSearchNonce}
+                onSelectFile={props.onSelectPcPage}
+                onSelectStyleMixin={props.onSelectStyleMixin}
+                onCreateFile={props.onCreatePcPage}
+                onPreviewRenameFile={props.onPreviewRenamePcPage}
+                onRenameFile={props.onRenamePcPage}
+                onPreviewDeleteFile={props.onPreviewDeletePcPage}
+                onDeleteFile={props.onDeletePcPage}
+              />
+            )}
           </div>
         ) : (
           <div style={{ flex: 1, padding: 16, color: 'var(--dw-inkMuted, var(--dw-muted))', fontSize: 'var(--dw-textCaption, 13px)' }}>

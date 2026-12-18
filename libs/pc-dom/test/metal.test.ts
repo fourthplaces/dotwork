@@ -1139,3 +1139,92 @@ test("unified WidgetContext: createSlotProjector, adaptBackingComponent (renderM
   assert.equal(btn.getAttribute("aria-disabled"), null);
   assert.equal(btn.getAttribute("data-disabled"), null);
 });
+
+test("bindInput handles semantic Enter/AltEnter/Arrow/Tab without blur-commit and respects IME", () => {
+  const input = new FakeElement("input") as any;
+  input.value = "btn";
+  const events: string[] = [];
+  const handle = bindInput(input, {
+    onInput: (v) => events.push(`input:${v}`),
+    onEnter: (v) => events.push(`enter:${v}`),
+    onAltEnter: (v) => events.push(`altEnter:${v}`),
+    onMoveNext: () => events.push("next"),
+    onMovePrev: () => events.push("prev"),
+    onTab: () => events.push("tab"),
+    onCancel: () => events.push("cancel"),
+  });
+
+  input.dispatchEvent({ type: "keydown", key: "ArrowDown", preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "ArrowUp", preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "Tab", preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "Enter", metaKey: true, preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+  // Blur MUST NOT fire onEnter (clicking a search result row must not double-submit!)
+  input.dispatchEvent({ type: "blur" });
+
+  // IME composition suppresses nav/submit keys
+  input.dispatchEvent({ type: "compositionstart" });
+  input.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "ArrowDown", preventDefault() {} });
+  input.dispatchEvent({ type: "compositionend" });
+
+  assert.deepEqual(events, ["next", "prev", "tab", "altEnter:btn", "enter:btn", "input:btn"]);
+  handle.destroy();
+});
+
+test("reconcileKeyed dispatches innermost matching port only and deduplicates row pointerover hover", () => {
+  const host = new FakeElement("div");
+  const start = new FakeComment("s:nested");
+  const end = new FakeComment("/s:nested");
+  host.appendChild(start);
+  host.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+
+  const log: string[] = [];
+  const list = reconcileKeyed<{ id: string }>(slot, {
+    key: (r) => r.id,
+    create: () => {
+      const row = new FakeElement("div");
+      const label = new FakeElement("span");
+      const useBtn = new FakeElement("button");
+      row.appendChild(label);
+      row.appendChild(useBtn);
+      return {
+        root: row as any,
+        nodes: { selected: row as any, used: useBtn as any, hovered: row as any },
+        slots: {},
+        setVar() {},
+        update() {},
+        destroy() { row.remove(); },
+      };
+    },
+    update() {},
+    delegates: {
+      click: [
+        { port: "selected", handler: (r) => log.push(`select:${r.id}`) },
+        { port: "used", handler: (r) => log.push(`use:${r.id}`) },
+      ],
+      pointerover: [
+        { port: "hovered", handler: (r) => log.push(`hover:${r.id}`) },
+      ],
+    },
+  });
+
+  list.reconcile([{ id: "a" }, { id: "b" }]);
+  const rowA = host.childNodes[1] as FakeElement;
+  const labelA = rowA.childNodes[0] as FakeElement;
+  const useBtnA = rowA.childNodes[1] as FakeElement;
+  const rowB = host.childNodes[2] as FakeElement;
+
+  // Clicking nested `+` button fires ONLY `use:a`, NEVER `select:a`!
+  useBtnA.dispatchEvent({ type: "click" });
+  // Clicking label fires `select:a`
+  labelA.dispatchEvent({ type: "click" });
+  // Hovering label then button inside rowA fires `hover:a` ONCE, then hovering rowB fires `hover:b`
+  labelA.dispatchEvent({ type: "pointerover" });
+  useBtnA.dispatchEvent({ type: "pointerover" });
+  rowB.dispatchEvent({ type: "pointerover" });
+
+  assert.deepEqual(log, ["use:a", "select:a", "hover:a", "hover:b"]);
+  list.destroy();
+});

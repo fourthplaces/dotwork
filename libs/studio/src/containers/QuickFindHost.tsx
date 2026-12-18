@@ -1,8 +1,7 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import {
-  QuickFindModal,
-  SpotlightPropertiesPane,
-  SpotlightStandardsPane,
+  MetalMount,
+  mountQuickFindModalView,
   type LeftPcPageEntry,
   type QuickFindItem,
 } from '@dotwork/ui';
@@ -22,34 +21,13 @@ import {
   useStudio,
   useStudioShellView,
 } from '../app/hooks.ts';
-import { searchQuickFindCore, type CoreQuickFindItem } from '../app/designerCore.ts';
+import {
+  createQuickFindContext,
+  type QuickFindContextHandle,
+} from '../machines/contexts/quickFind.gen.ts';
+import { createQuickFindPure } from '../machines/contexts/quickFind.pure.ts';
+import { studioQuickFindKernel } from '../machines/kernels.ts';
 import { buildQuickFindCommands, runQuickFindCommand } from './quickFindCommands.ts';
-
-function rankQuickFindItemsWithCore(items: readonly QuickFindItem[], query: string): QuickFindItem[] {
-  const byId = new Map<string, QuickFindItem>();
-  const coreItems: CoreQuickFindItem[] = [];
-  for (const item of items) {
-    byId.set(item.id, item);
-    coreItems.push({
-      id: item.id,
-      kind: item.kind,
-      name: item.name,
-      path: item.path,
-      subtitle: item.subtitle,
-      tokenValue: item.tokenValue,
-      description: item.description,
-      keywords: item.keywords,
-      buckets: item.buckets,
-    });
-  }
-  const hits = searchQuickFindCore(coreItems, query);
-  const ranked: QuickFindItem[] = [];
-  for (const hit of hits) {
-    const found = byId.get(hit.id);
-    if (found) ranked.push(found);
-  }
-  return ranked;
-}
 
 function formatTokenJsonValue(val: unknown): string {
   if (val == null) return '';
@@ -388,91 +366,86 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     [openProjectId, rightPanelOpen, selectedEntityId, studio],
   );
 
-  const tokenQuickFindItems = useMemo(
-    () => quickFindItems.filter((item) => item.kind === 'token'),
-    [quickFindItems],
+  const qfCtx = useMemo<QuickFindContextHandle>(
+    () =>
+      createQuickFindContext({
+        pure: createQuickFindPure(studioQuickFindKernel),
+        kernels: { quickFindKernel: studioQuickFindKernel },
+      }),
+    [initialQuery],
   );
 
-  const renderCommandPreview = useCallback(
-    (item: QuickFindItem, query: string) => {
-      const knobKeyById: Record<string, string | null> = {
-        'cmd:project-settings': null,
-        'cmd:a11y-standards': null,
-        'cmd:readability': null,
-        'cmd:media-scrims': 'mediaScrims',
-        'cmd:focus-ergonomics': 'focusErgonomics',
-        'cmd:optical-craft': 'opticalCraft',
-        'cmd:tokens-restraint': 'tokensAndRestraint',
-        'cmd:rtl-stress': 'rtlAndStress',
-      };
-      if (item.id in knobKeyById) {
-        return (
-          <SpotlightStandardsPane
-            scope={item.id === 'cmd:a11y-standards' ? 'a11y' : 'all'}
-            filterQuery={query}
-            focusedKnobKey={knobKeyById[item.id] ?? null}
-            standards={aiStandards}
-            tomlSnippet={aiStandardsState.tomlSnippet}
-            saving={aiStandardsState.saving}
-            syncedToDisk={aiStandardsState.syncedToDisk}
-            onChangeStandards={onChangeStandards}
-          />
-        );
-      }
-      if (item.id === 'cmd:toggle-properties') {
-        return (
-          <SpotlightPropertiesPane
-            filterQuery={query}
-            tokenItems={tokenQuickFindItems}
-            onSelectToken={(tok) => {
-              handleQuickFindGoToSource(tok);
-              onClose();
-            }}
-            onOpenInspector={() => {
-              studio.group.batch(() => {
-                if (!rightPanelOpen) studio.contexts.studioShell.in.panelToggled({ side: 'right' });
-                studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
-                onClose();
-              });
-            }}
-          />
-        );
-      }
-      return undefined;
+  const handlersRef = useRef({
+    onClose,
+    onChangeStandards,
+    onGoToSource: handleQuickFindGoToSource,
+    onUseItem: handleQuickFindUseItem,
+    onAskAi: handleQuickFindAskAi,
+  });
+  handlersRef.current = {
+    onClose,
+    onChangeStandards,
+    onGoToSource: handleQuickFindGoToSource,
+    onUseItem: handleQuickFindUseItem,
+    onAskAi: handleQuickFindAskAi,
+  };
+
+  const onSync = useCallback(
+    (ctx: QuickFindContextHandle) => {
+      ctx.in.synced({
+        items: quickFindItems,
+        standards: aiStandards,
+        tomlSnippet: aiStandardsState.tomlSnippet ?? null,
+        saving: Boolean(aiStandardsState.saving),
+        syncedToDisk: Boolean(aiStandardsState.syncedToDisk),
+        isLightTheme: studioTheme === 'light',
+        canUse: Boolean(props.onPcLayerMutate),
+        initialQuery: initialQuery || null,
+      });
     },
     [
       aiStandards,
       aiStandardsState.saving,
       aiStandardsState.syncedToDisk,
       aiStandardsState.tomlSnippet,
-      handleQuickFindGoToSource,
-      onChangeStandards,
-      onClose,
-      rightPanelOpen,
-      studio,
-      tokenQuickFindItems,
+      initialQuery,
+      props.onPcLayerMutate,
+      quickFindItems,
+      studioTheme,
     ],
   );
 
+  const onConnect = useCallback((ctx: QuickFindContextHandle) => {
+    let lastSeq = ctx.views.action().seq;
+    return ctx.subscribeView('action', () => {
+      const act = ctx.views.action();
+      if (act.seq === lastSeq || act.kind === 'none') return;
+      lastSeq = act.seq;
+      const h = handlersRef.current;
+      if (act.kind === 'close') {
+        h.onClose();
+      } else if (act.kind === 'standardsChanged' && act.standards) {
+        h.onChangeStandards(act.standards);
+      } else if (act.kind === 'goToSource' && act.item) {
+        h.onGoToSource(act.item);
+        if (!act.keepOpen) h.onClose();
+      } else if (act.kind === 'useItem' && act.item) {
+        h.onUseItem(act.item);
+        if (!act.keepOpen) h.onClose();
+      } else if (act.kind === 'askAi' && act.prompt) {
+        h.onAskAi(act.prompt);
+        h.onClose();
+      }
+    });
+  }, []);
+
   return (
-    <QuickFindModal
+    <MetalMount
       key={initialQuery}
-      open
-      initialQuery={initialQuery}
-      isLightTheme={studioTheme === 'light'}
-      items={quickFindItems}
-      previewProvider={props.previewProvider}
-      previewRevision={effectivePreviewRevision}
-      defaultTargetId={props.activeEngineId ?? pcTree?.target ?? 'html'}
-      onOpenSettingsShortcut={onOpenSettings}
-      onClose={onClose}
-      onGoToSource={handleQuickFindGoToSource}
-      onUseItem={handleQuickFindUseItem}
-      onDragStartItem={props.onComponentDragStart}
-      onDragEndItem={props.onComponentDragEnd}
-      onAskAi={handleQuickFindAskAi}
-      renderCommandPreview={renderCommandPreview}
-      searchItems={rankQuickFindItemsWithCore}
+      mount={mountQuickFindModalView}
+      ctx={qfCtx}
+      onSync={onSync}
+      onConnect={onConnect}
     />
   );
 }

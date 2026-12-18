@@ -30,6 +30,7 @@
     "machine:build": "node scripts/machine-build.mjs",
     "machine:ensure": "node scripts/machine-build.mjs --ensure",
     "machine:check": "node scripts/machine-build.mjs --check",
+    "rail:build": "node scripts/rail-build.mjs",
     "pc:fmt": "node scripts/pc-bin.mjs pc-fmt",
     "pc:fmt:check": "node scripts/pc-bin.mjs pc-fmt --check",
     "pc:tokens": "node scripts/pc-bin.mjs pc-tokens",

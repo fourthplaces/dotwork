@@ -597,26 +597,40 @@ function matchAndDispatchDelegate<T>(
     if (n === parentEl) break;
   }
   if (!matchedRec) return false;
-  let dispatched = false;
+  // Innermost-first dispatch: when a nested control (e.g. a `+` action button) sits inside a
+  // clickable row, only dispatch the closest matching port(s) so clicking `+` never also fires
+  // the outer row click!
+  let bestDepth = hitIdx + 1;
+  const matched: Array<{ handler: (item: T, event: Event, handle: PcDomHandle) => void }> = [];
   for (let h = 0; h < handlers.length; h++) {
     const spec = handlers[h];
     if (spec.tag && spec.tag !== matchedRec.tag) continue;
+    let depth = -1;
     if (!spec.port) {
-      spec.handler(matchedRec.item, ev, matchedRec.handle);
-      dispatched = true;
+      depth = hitIdx;
     } else {
       const portEl = matchedRec.handle.nodes[spec.port];
       if (!portEl) continue;
       for (let i = 0; i <= hitIdx; i++) {
         if (path[i] === portEl) {
-          spec.handler(matchedRec.item, ev, matchedRec.handle);
-          dispatched = true;
+          depth = i;
           break;
         }
       }
     }
+    if (depth === -1) continue;
+    if (depth < bestDepth) {
+      bestDepth = depth;
+      matched.length = 0;
+      matched.push(spec);
+    } else if (depth === bestDepth) {
+      matched.push(spec);
+    }
   }
-  return dispatched;
+  for (let i = 0; i < matched.length; i++) {
+    matched[i].handler(matchedRec.item, ev, matchedRec.handle);
+  }
+  return matched.length > 0;
 }
 
 function attachDelegates<T>(
@@ -631,6 +645,35 @@ function attachDelegates<T>(
 
   for (const [eventType, handlers] of Object.entries(delegates)) {
     if (eventType === "commit" || eventType === "cancel") continue;
+    if (eventType === "pointerover" || eventType === "mouseover") {
+      // Deduplicate row hover so moving across child spans inside the same row only fires once.
+      let lastHoveredRoot: Element | null = null;
+      const listener = (ev: Event) => {
+        const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
+        let hitRoot: Element | null = null;
+        for (let i = 0; i < path.length; i++) {
+          const n = path[i];
+          if (n instanceof Element && lookup(n)) {
+            hitRoot = n;
+            break;
+          }
+          if (n === parentEl) break;
+        }
+        if (!hitRoot || hitRoot === lastHoveredRoot) return;
+        lastHoveredRoot = hitRoot;
+        matchAndDispatchDelegate(ev, parentEl, handlers, lookup);
+      };
+      const onLeave = () => {
+        lastHoveredRoot = null;
+      };
+      parentEl.addEventListener(eventType, listener);
+      parentEl.addEventListener("pointerleave", onLeave);
+      cleanups.push(() => {
+        parentEl.removeEventListener(eventType, listener);
+        parentEl.removeEventListener("pointerleave", onLeave);
+      });
+      continue;
+    }
     const listener = (ev: Event) => {
       matchAndDispatchDelegate(ev, parentEl, handlers, lookup);
     };
@@ -759,6 +802,15 @@ export function reconcileKeyed<T>(
     rec.handle.destroy();
   }
 
+  function updateRow(rec: RowRecord<T>, nextItem: T) {
+    const wasSelected = rec.handle.root.getAttribute?.("aria-selected") === "true";
+    opts.update(rec.handle, nextItem, rec.item);
+    rec.item = nextItem;
+    if (!wasSelected && rec.handle.root.getAttribute?.("aria-selected") === "true") {
+      scrollIntoViewNearest(rec.handle.root);
+    }
+  }
+
   function reconcile(items: readonly T[]) {
     const nextLen = items.length;
     const prevLen = records.length;
@@ -818,8 +870,7 @@ export function reconcileKeyed<T>(
       const nextTag = opts.tag ? opts.tag(nextItem) : "";
       if (prevRec.key !== nextKey || prevRec.tag !== nextTag) break;
       if (prevRec.item !== nextItem) {
-        opts.update(prevRec.handle, nextItem, prevRec.item);
-        prevRec.item = nextItem;
+        updateRow(prevRec, nextItem);
       }
       start++;
     }
@@ -832,8 +883,7 @@ export function reconcileKeyed<T>(
       const nextTag = opts.tag ? opts.tag(nextItem) : "";
       if (prevRec.key !== nextKey || prevRec.tag !== nextTag) break;
       if (prevRec.item !== nextItem) {
-        opts.update(prevRec.handle, nextItem, prevRec.item);
-        prevRec.item = nextItem;
+        updateRow(prevRec, nextItem);
       }
       prevEnd--;
       nextEnd--;
@@ -892,8 +942,7 @@ export function reconcileKeyed<T>(
           destroyRow(oldRec);
         } else {
           if (oldRec.item !== nextItem) {
-            opts.update(oldRec.handle, nextItem, oldRec.item);
-            oldRec.item = nextItem;
+            updateRow(oldRec, nextItem);
           }
           const rel = newIdx - start;
           nextMid[rel] = oldRec;
@@ -1323,7 +1372,17 @@ export interface BindInputOptions {
   onInput?: (value: string, ev: Event) => void;
   onChange?: (value: string, ev: Event) => void;
   onCommit?: (value: string, ev: Event) => void;
+  /** Enter key without blur-commit (ideal for search/command boxes). */
+  onEnter?: (value: string, ev: Event) => void;
+  /** Cmd+Enter / Ctrl+Enter secondary submit action. */
+  onAltEnter?: (value: string, ev: Event) => void;
   onCancel?: (ev: Event) => void;
+  /** ArrowDown list navigation (IME-safe, calls preventDefault). */
+  onMoveNext?: (ev: Event) => void;
+  /** ArrowUp list navigation (IME-safe, calls preventDefault). */
+  onMovePrev?: (ev: Event) => void;
+  /** Tab semantic action (IME-safe, calls preventDefault). */
+  onTab?: (ev: Event) => void;
   flushSync?: () => void;
 }
 
@@ -1366,13 +1425,33 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
     const kev = ev as KeyboardEvent;
     if (composing) return;
     if (kev.key === "Enter" && field.tagName !== "TEXTAREA") {
-      if (opts.onCommit) {
+      if ((kev.metaKey || kev.ctrlKey) && opts.onAltEnter) {
+        kev.preventDefault();
+        opts.onAltEnter(field.value, ev);
+        opts.flushSync?.();
+      } else if (opts.onEnter) {
+        kev.preventDefault();
+        opts.onEnter(field.value, ev);
+        opts.flushSync?.();
+      } else if (opts.onCommit) {
         kev.preventDefault();
         dirty = false;
         committedValue = field.value;
         opts.onCommit(field.value, ev);
         opts.flushSync?.();
       }
+    } else if (kev.key === "ArrowDown" && opts.onMoveNext) {
+      kev.preventDefault();
+      opts.onMoveNext(ev);
+      opts.flushSync?.();
+    } else if (kev.key === "ArrowUp" && opts.onMovePrev) {
+      kev.preventDefault();
+      opts.onMovePrev(ev);
+      opts.flushSync?.();
+    } else if (kev.key === "Tab" && opts.onTab) {
+      kev.preventDefault();
+      opts.onTab(ev);
+      opts.flushSync?.();
     } else if (kev.key === "Escape") {
       if (opts.onCancel) {
         kev.preventDefault();
@@ -1393,12 +1472,15 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
     }
   };
 
+  const needsKeyDown = Boolean(
+    opts.onCommit || opts.onEnter || opts.onAltEnter || opts.onCancel || opts.onMoveNext || opts.onMovePrev || opts.onTab,
+  );
   field.addEventListener("focus", onFocus);
   field.addEventListener("compositionstart", onCompStart);
   field.addEventListener("compositionend", onCompEnd);
   if (opts.onInput || opts.onCommit) field.addEventListener("input", onInputEv);
   if (opts.onChange) field.addEventListener("change", onChangeEv);
-  if (opts.onCommit || opts.onCancel) field.addEventListener("keydown", onKeyDown);
+  if (needsKeyDown) field.addEventListener("keydown", onKeyDown);
   if (opts.onCommit) field.addEventListener("blur", onBlur);
 
   return {
@@ -1418,7 +1500,7 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
       field.removeEventListener("compositionend", onCompEnd);
       if (opts.onInput || opts.onCommit) field.removeEventListener("input", onInputEv);
       if (opts.onChange) field.removeEventListener("change", onChangeEv);
-      if (opts.onCommit || opts.onCancel) field.removeEventListener("keydown", onKeyDown);
+      if (needsKeyDown) field.removeEventListener("keydown", onKeyDown);
       if (opts.onCommit) field.removeEventListener("blur", onBlur);
     },
   };

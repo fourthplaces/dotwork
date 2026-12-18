@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type {
   ComponentPreviewProvider,
   DropPlacement,
@@ -10,6 +10,8 @@ import {
   IconHome,
   IconPanelLeft,
   LeftEntitiesPanel,
+  MetalMount,
+  mountFilesNavPanel,
   type LeftEngineOption,
   type LeftFileDeletePolicy,
   type LeftFileRefactorPreview,
@@ -18,6 +20,11 @@ import {
   type LeftPcSearchSymbol,
   type LeftSidebarSection,
 } from '@dotwork/ui';
+import {
+  createFilesNavContext,
+  type FilesNavContextHandle,
+} from '../machines/contexts/filesNav.gen.ts';
+import { filesNavPure } from '../machines/contexts/filesNav.pure.ts';
 import {
   useActiveComponentScope,
   useActiveProject,
@@ -312,6 +319,114 @@ function LeftPanelOpen(props: LeftPanelProps) {
     return t?.kind === 'layer' ? t.id : null;
   });
 
+  const filesNavCtx = useMemo<FilesNavContextHandle>(
+    () => createFilesNavContext({ pure: filesNavPure }),
+    [],
+  );
+  const filesNavHandlersRef = useRef({
+    onSelectPcPage: props.onSelectPcPage,
+    onCreatePcPage: props.onCreatePcPage,
+    onPcRefactor: props.onPcRefactor,
+    activePath: effectiveActivePcPath,
+    studio,
+  });
+  filesNavHandlersRef.current = {
+    onSelectPcPage: props.onSelectPcPage,
+    onCreatePcPage: props.onCreatePcPage,
+    onPcRefactor: props.onPcRefactor,
+    activePath: effectiveActivePcPath,
+    studio,
+  };
+  const onSyncFilesNav = useCallback(
+    (ctx: FilesNavContextHandle) => {
+      ctx.in.synced({
+        entries: effectivePcPages ?? [],
+        activePath: effectiveActivePcPath ?? null,
+        symbols: effectivePcSearchSymbols,
+        embedded: true,
+        canCreate: Boolean(props.onCreatePcPage),
+        canRename: Boolean(props.onPcRefactor),
+        canDelete: Boolean(props.onPcRefactor),
+      });
+    },
+    [effectiveActivePcPath, effectivePcPages, effectivePcSearchSymbols, props.onCreatePcPage, props.onPcRefactor],
+  );
+  const onConnectFilesNav = useCallback((ctx: FilesNavContextHandle) => {
+    let lastSeq = ctx.views.action().seq;
+    return ctx.subscribeView('action', () => {
+      const act = ctx.views.action();
+      if (act.seq === lastSeq || act.kind === 'none') return;
+      lastSeq = act.seq;
+      const h = filesNavHandlersRef.current;
+      if (act.kind === 'selectFile') {
+        h.onSelectPcPage?.(act.path, act.focusComponent ?? undefined);
+      } else if (act.kind === 'selectMixin' && act.mixinName) {
+        h.studio.contexts.stage.in.styleMixinSelected({
+          mixin: { file: act.path, name: act.mixinName, activeVariant: null },
+        });
+        h.studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+      } else if (act.kind === 'createFile') {
+        h.onCreatePcPage?.(act.path);
+      } else if (act.kind === 'renameFile' && h.onPcRefactor) {
+        void (async () => {
+          const preview = await h.onPcRefactor!(
+            { op: 'renameFile', fromFile: act.path, toFile: act.targetPath },
+            { dryRun: true },
+          );
+          if (
+            preview &&
+            ((preview.impact?.sites?.length ?? 0) > 0 ||
+              (preview.changedFiles?.length ?? 0) > 1 ||
+              preview.error)
+          ) {
+            ctx.in.refactorPreviewResolved({
+              kind: 'rename',
+              fromFile: act.path,
+              toFile: act.targetPath,
+              impactCount: preview.impact?.sites?.length ?? 0,
+              affectedFiles: preview.changedFiles?.length ?? 0,
+              error: preview.error ?? null,
+            });
+            return;
+          }
+          const res = await h.onPcRefactor!({
+            op: 'renameFile',
+            fromFile: act.path,
+            toFile: act.targetPath,
+          });
+          if (res?.ok && h.activePath === act.path) {
+            h.onSelectPcPage?.(act.targetPath);
+          }
+        })();
+      } else if (act.kind === 'deleteFile' && h.onPcRefactor) {
+        void (async () => {
+          if (act.deletePolicy === 'refuseIfUsed') {
+            const preview = await h.onPcRefactor!(
+              { op: 'deleteFile', file: act.path, policy: 'detachAndInline' },
+              { dryRun: true },
+            );
+            if (preview && ((preview.impact?.sites?.length ?? 0) > 0 || preview.error)) {
+              ctx.in.refactorPreviewResolved({
+                kind: 'delete',
+                fromFile: act.path,
+                toFile: '',
+                impactCount: preview.impact?.sites?.length ?? 0,
+                affectedFiles: preview.changedFiles?.length ?? 0,
+                error: preview.error ?? null,
+              });
+              return;
+            }
+          }
+          await h.onPcRefactor!({
+            op: 'deleteFile',
+            file: act.path,
+            policy: act.deletePolicy,
+          });
+        })();
+      }
+    });
+  }, []);
+
   // In full Interactive Preview Mode, hide the Left sidebar completely (including reveal pills)
   if (!project || previewMode) return null;
 
@@ -508,6 +623,14 @@ function LeftPanelOpen(props: LeftPanelProps) {
       activeEngineId={props.activeEngineId}
       onSelectEngine={props.onSelectEngine}
       pcPages={effectivePcPages}
+      filesNavigatorSlot={
+        <MetalMount
+          mount={mountFilesNavPanel}
+          ctx={filesNavCtx}
+          onSync={onSyncFilesNav}
+          onConnect={onConnectFilesNav}
+        />
+      }
       activePcPagePath={effectiveActivePcPath}
       pcSearchSymbols={effectivePcSearchSymbols}
       sections={styleSections.length > 0 ? styleSections : undefined}

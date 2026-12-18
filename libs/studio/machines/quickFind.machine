@@ -1,0 +1,225 @@
+// Spotlight QuickFind (`⌘K` / `⌘/`) `.machine`:
+// Owns 100% of QuickFind search query, AI mode, active result cursor, standards/TOML toggle,
+// and derived view projections (`ui`, `draft`, `list`, `preview`) wired directly into
+// `quick-find.pc` via `libs/studio/rails/quickFind.rail` -> compiled Paperclip Metal DOM.
+
+context quickFind (layer: ui, kernels: [quickFindKernel]) {
+  enum QfRowKind { section, component, file, folder, token, command }
+
+  enum QfPreviewKind {
+    empty,
+    ai,
+    component,
+    file,
+    folder,
+    colorToken,
+    valueToken,
+    command,
+    standards,
+    properties,
+  }
+
+  struct QfRow {
+    id: string,
+    kind: QfRowKind,
+    title: string,
+    name: string,
+    subtitle: string,
+    valueLabel: string,
+    swatchBg: string,
+    statusBadge: string,
+    active: bool,
+    activeAttr: string,
+    hasColor: bool,
+    canUse: bool,
+    hasBadge: bool,
+    statusActive: bool,
+  }
+
+  struct QfExportItem {
+    id: string,
+    name: string,
+    detail: string,
+    isComponent: bool,
+  }
+
+  struct QfChildFileItem {
+    id: string,
+    name: string,
+    countLabel: string,
+  }
+
+  struct QfSwitchRow {
+    id: string,
+    label: string,
+    detail: string,
+    enabled: bool,
+  }
+
+  struct QfPropGroupRow {
+    id: string,
+    title: string,
+    keywords: string,
+  }
+
+  struct QfUiView {
+    placeholder: string,
+    primaryActionLabel: string,
+    secondaryKeyLabel: string,
+    secondaryActionLabel: string,
+    aiMode: bool,
+    showSecondary: bool,
+  }
+
+  struct QfDraftView {
+    query: string,
+  }
+
+  struct QfListView {
+    rows: QfRow[],
+  }
+
+  struct QfPreviewView {
+    kind: QfPreviewKind,
+    name: string,
+    path: string,
+    usageLabel: string,
+    canUse: bool,
+    targetBadge: string,
+    hasTarget: bool,
+    exportsHeading: string,
+    exports: QfExportItem[],
+    countBadge: string,
+    children: QfChildFileItem[],
+    tokenValue: string,
+    contrastLabel: string,
+    swatchBg: string,
+    swatchFg: string,
+    swatchFgMuted: string,
+    swatchBadgeBg: string,
+    statusBadge: string,
+    hasBadge: bool,
+    statusActive: bool,
+    description: string,
+    snippet: string,
+    hasSnippet: bool,
+    hintText: string,
+    promptText: string,
+    buttonLabel: string,
+    standardsTitle: string,
+    syncLabel: string,
+    tomlText: string,
+    tomlBtnLabel: string,
+    postureFreeform: bool,
+    postureCrafted: bool,
+    postureStrict: bool,
+    readOff: bool,
+    readAa: bool,
+    readAaPlus: bool,
+    readAaa: bool,
+    showToml: bool,
+    showPosture: bool,
+    switches: QfSwitchRow[],
+    propHeading: string,
+    propGroups: QfPropGroupRow[],
+  }
+
+  struct QfHostActionView {
+    seq: u64,
+    kind: "none" | "goToSource" | "useItem" | "askAi" | "standardsChanged" | "close",
+    item: QuickFindItem?,
+    prompt: string?,
+    standards: AiStandardsConfig?,
+    keepOpen: bool,
+  }
+
+  in synced(
+    items: QuickFindItem[],
+    standards: AiStandardsConfig,
+    tomlSnippet: string?,
+    saving: bool,
+    syncedToDisk: bool,
+    isLightTheme: bool,
+    canUse: bool,
+    initialQuery: string?,
+  )
+  in queryChanged(value: string)
+  in movedNext
+  in movedPrev
+  in hoveredItem(id: string)
+  in selectedItem(id: string)
+  in usedItem(id: string)
+  in itemActivated(value: string)
+  in itemUsed(value: string)
+  in askAiToggled
+  in sendAiPrompt
+  in goToActiveSource
+  in useActiveItem
+  in selectFreeform
+  in selectCrafted
+  in selectStrict
+  in selectReadOff
+  in selectReadAa
+  in selectReadAaPlus
+  in selectReadAaa
+  in standardSwitchToggled(id: string)
+  in tomlToggled
+  in closed
+
+  machine flow {
+    data {
+      items: QuickFindItem[] = []
+      standards: AiStandardsConfig? = null
+      tomlSnippet: string? = null
+      saving: bool = false
+      syncedToDisk: bool = false
+      isLightTheme: bool = false
+      canUse: bool = false
+      query: string = ""
+      aiMode: bool = false
+      activeItemId: string = ""
+      showToml: bool = false
+      initialized: bool = false
+      actionSeq: u64 = 0
+      actionKind: "none" | "goToSource" | "useItem" | "askAi" | "standardsChanged" | "close" = "none"
+      actionItem: QuickFindItem? = null
+      actionPrompt: string? = null
+      actionStandards: AiStandardsConfig? = null
+      actionKeepOpen: bool = false
+    }
+
+    states initial open {
+      open {
+        on synced
+        on queryChanged
+        on movedNext
+        on movedPrev
+        on hoveredItem
+        on selectedItem
+        on usedItem
+        on itemActivated
+        on itemUsed
+        on askAiToggled
+        on sendAiPrompt
+        on goToActiveSource
+        on useActiveItem
+        on selectFreeform
+        on selectCrafted
+        on selectStrict
+        on selectReadOff
+        on selectReadAa
+        on selectReadAaPlus
+        on selectReadAaa
+        on standardSwitchToggled
+        on tomlToggled
+        on closed
+      }
+    }
+  }
+
+  pub view ui: QfUiView reads flow
+  pub view draft: QfDraftView reads flow
+  pub view list: QfListView reads flow
+  pub view preview: QfPreviewView reads flow
+  pub view action: QfHostActionView reads flow
+}

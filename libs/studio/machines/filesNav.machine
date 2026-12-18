@@ -1,0 +1,164 @@
+// Files Navigator (`LeftFilesNavigator`) `.machine`:
+// Owns folder collapse state, symbol/file fuzzy search, inline file creation,
+// inline file rename, and refactor-impact confirmation — wired 100% declaratively
+// into `files-nav.pc` via `libs/studio/rails/filesNav.rail` -> Paperclip Metal DOM.
+
+context filesNav (layer: ui) {
+  enum FnRowKind { folder, file, renaming, symbol }
+
+  struct FnRow {
+    id: string,
+    kind: FnRowKind,
+    name: string,
+    depthPx: string,
+    targetBadge: string,
+    pathLabel: string,
+    kindLabel: string,
+    draft: string,
+    expanded: bool,
+    active: bool,
+    activeAttr: string,
+    hasBadge: bool,
+    canRename: bool,
+    canDelete: bool,
+    isComponent: bool,
+    isToken: bool,
+  }
+
+  struct FnUiView {
+    fileCountLabel: string,
+    canCreate: bool,
+    hasQuery: bool,
+    embedded: bool,
+    creating: bool,
+    hasRefactor: bool,
+    refactorTitle: string,
+    refactorSummary: string,
+    refactorPrimaryLabel: string,
+    refactorIsDelete: bool,
+    refactorIsError: bool,
+  }
+
+  struct FnDraftView {
+    query: string,
+    newFileDraft: string,
+  }
+
+  struct FnTreeView {
+    rows: FnRow[],
+  }
+
+  struct FnHostActionView {
+    seq: u64,
+    kind: "none" | "selectFile" | "selectMixin" | "createFile" | "renameFile" | "deleteFile",
+    path: string,
+    targetPath: string,
+    focusComponent: string?,
+    mixinName: string?,
+    deletePolicy: "refuseIfUsed" | "detachAndInline" | "leaveBrokenRef" | "cascadeDelete",
+  }
+
+  in synced(
+    entries: LeftPcPageEntry[],
+    activePath: string?,
+    symbols: LeftPcSearchSymbol[],
+    embedded: bool,
+    canCreate: bool,
+    canRename: bool,
+    canDelete: bool,
+  )
+  in queryChanged(value: string)
+  in searchActivated(value: string)
+  in queryCleared
+  in movedNext
+  in movedPrev
+  in toggleFolder(id: string)
+  in selectFile(id: string)
+  in selectSymbol(id: string)
+  in hoverSymbol(id: string)
+  in startCreate
+  in newFileDraftChanged(value: string)
+  in newFileSubmitted(value: string)
+  in createCancelled
+  in startRename(id: string)
+  in renameDraftChanged(id: string, value: string)
+  in renameSubmitted(id: string, value: string)
+  in renameCancelled
+  in requestDelete(id: string)
+  in refactorPreviewResolved(
+    kind: "rename" | "delete",
+    fromFile: string,
+    toFile: string,
+    impactCount: u64,
+    affectedFiles: u64,
+    error: string?,
+  )
+  in confirmRefactorPrimary
+  in confirmRefactorCascade
+  in cancelRefactor
+
+  machine flow {
+    data {
+      entries: LeftPcPageEntry[] = []
+      activePath: string? = null
+      symbols: LeftPcSearchSymbol[] = []
+      embedded: bool = true
+      canCreate: bool = false
+      canRename: bool = false
+      canDelete: bool = false
+      query: string = ""
+      collapsedFolders: Map<string, bool> = {}
+      preselectedSymbolId: string = ""
+      creating: bool = false
+      newFileDraft: string = ""
+      renamingPath: string = ""
+      renameDraft: string = ""
+      refactorKind: "none" | "rename" | "delete" = "none"
+      refactorFrom: string = ""
+      refactorTo: string = ""
+      refactorImpact: u64 = 0
+      refactorAffected: u64 = 0
+      refactorError: string? = null
+      actionSeq: u64 = 0
+      actionKind: "none" | "selectFile" | "selectMixin" | "createFile" | "renameFile" | "deleteFile" = "none"
+      actionPath: string = ""
+      actionTargetPath: string = ""
+      actionFocusComponent: string? = null
+      actionMixinName: string? = null
+      actionDeletePolicy: "refuseIfUsed" | "detachAndInline" | "leaveBrokenRef" | "cascadeDelete" = "refuseIfUsed"
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on queryChanged
+        on searchActivated
+        on queryCleared
+        on movedNext
+        on movedPrev
+        on toggleFolder
+        on selectFile
+        on selectSymbol
+        on hoverSymbol
+        on startCreate
+        on newFileDraftChanged
+        on newFileSubmitted
+        on createCancelled
+        on startRename
+        on renameDraftChanged
+        on renameSubmitted
+        on renameCancelled
+        on requestDelete
+        on refactorPreviewResolved
+        on confirmRefactorPrimary
+        on confirmRefactorCascade
+        on cancelRefactor
+      }
+    }
+  }
+
+  pub view ui: FnUiView reads flow
+  pub view draft: FnDraftView reads flow
+  pub view tree: FnTreeView reads flow
+  pub view action: FnHostActionView reads flow
+}

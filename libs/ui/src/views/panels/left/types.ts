@@ -162,6 +162,8 @@ export type LeftEntitiesPanelProps = {
   sections?: LeftSidebarSection[];
   /** Multi-file Paperclip Pages / Files drawer entries & symbols. */
   pcPages?: LeftPcPageEntry[];
+  /** Optional compiled Paperclip Metal Files Navigator slot (zero-React `.pc` + `.machine` + `.rail`). */
+  filesNavigatorSlot?: unknown;
   activePcPagePath?: string | null;
   pcSearchSymbols?: LeftPcSearchSymbol[];
   focusFilesSearchNonce?: number;

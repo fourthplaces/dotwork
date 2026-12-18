@@ -102,4 +102,8 @@ types studioTypes {
   value type CanvasToolMode from "@dotwork/stage-protocol"
   value type CanvasToolState from "@dotwork/stage-protocol"
   value type CanvasToolEvent from "@dotwork/stage-protocol"
+  value type QuickFindItem from "@dotwork/ui"
+  value type AiStandardsConfig from "@dotwork/ui"
+  value type LeftPcPageEntry from "@dotwork/ui"
+  value type LeftPcSearchSymbol from "@dotwork/ui"
 }

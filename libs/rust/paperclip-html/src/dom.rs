@@ -1185,7 +1185,10 @@ fn emit_component_class(
     for st in &tpl.signal_targets {
         if st.child_idx.is_some() {
             child_sig_targets.push(st);
-        } else if matches!(st.event.as_str(), "input" | "change" | "commit" | "cancel") {
+        } else if matches!(
+            st.event.as_str(),
+            "input" | "change" | "commit" | "enter" | "altCommit" | "cancel" | "moveNext" | "movePrev" | "tab"
+        ) {
             let gi = if let Some(&existing) = path_to_input_group.get(&st.path) {
                 existing
             } else {
@@ -2059,8 +2062,30 @@ fn emit_component_class(
                             js_str(sname),
                             js_str(pname)
                         )),
+                        "enter" => opts_parts.push(format!(
+                            "onEnter: ({v_arg}) => this._emitSig({}, {{ {}: v }})",
+                            js_str(sname),
+                            js_str(pname)
+                        )),
+                        "altCommit" => opts_parts.push(format!(
+                            "onAltEnter: ({v_arg}) => this._emitSig({}, {{ {}: v }})",
+                            js_str(sname),
+                            js_str(pname)
+                        )),
                         "cancel" => opts_parts.push(format!(
                             "onCancel: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "moveNext" => opts_parts.push(format!(
+                            "onMoveNext: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "movePrev" => opts_parts.push(format!(
+                            "onMovePrev: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "tab" => opts_parts.push(format!(
+                            "onTab: () => this._emitSig({}, {{}})",
                             js_str(sname)
                         )),
                         _ => {}
@@ -2082,7 +2107,8 @@ fn emit_component_class(
                     out.push_str(&format!(
                         "    if (name === {sname} && !this._sigWired.has({wkey})) {{\n\
                          \x20     this._sigWired.add({wkey});\n\
-                         \x20     this._sigClean.push(pushTopLayer(this._se{si} ?? this.root, {{ onDismiss: () => this._emitSig({sname}, {{}}) }}));\n\
+                         \x20     const _tl = this._se{si} ?? this.root;\n\
+                         \x20     this._sigClean.push(pushTopLayer(_tl, {{ onDismiss: () => this._emitSig({sname}, {{}}), trapFocus: _tl.getAttribute?.(\"aria-modal\") === \"true\" }}));\n\
                          \x20   }}\n"
                     ));
                 } else {

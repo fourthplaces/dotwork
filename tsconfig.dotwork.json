@@ -9,6 +9,7 @@
       "@dotwork/vite": ["./libs/vite/src/index.ts"],
       "@dotwork/live-bar": ["./libs/live-bar/src/index.ts"],
       "@dotwork/pc-dom": ["./libs/pc-dom/src/index.ts"],
+      "@dotwork/ui/models": ["./libs/ui/src/models.ts"],
       "@dotwork/studio/machine-runtime": ["./libs/studio/src/machines/runtime.ts"],
       "@dotwork/studio/machine-react": ["./libs/studio/src/machines/react.ts"],
       "@fourthplaces/a2ui": ["./libs/a2ui/src/index.ts"],

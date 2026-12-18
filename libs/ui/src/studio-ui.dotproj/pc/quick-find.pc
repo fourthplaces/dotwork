@@ -1,0 +1,1880 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+// ============================================================================
+// PAPERCLIP METAL SPOTLIGHT QUICK FIND (`⌘K` / `⌘/`)
+// Zero imperative DOM, zero manual teardown — 100% compiled via
+// `pc-dom` + `dotwork ui-manifest` + `airail` + `dotwork rail-mounts --target dom`.
+// ============================================================================
+
+public component QfSectionRow {
+  prop title: string = "RESULTS"
+
+  render div root {
+    style {
+      padding: { top: theme.space03, right: theme.space03, bottom: theme.space02, left: 8px }
+      font: { family: theme.fontSans, size: 10px, weight: 600 }
+      letterSpacing: 0.08em
+      color: theme.inkFaint
+      textTransform: uppercase
+      userSelect: none
+    }
+    text title
+  }
+}
+
+public component QfComponentRow {
+  prop name: string = "Component"
+  prop subtitle: string = ""
+  prop activeAttr: string = "false"
+  variant active
+  variant canUse
+  variant hovered trigger { hovered }
+  signal selected
+  signal hovered
+  signal used
+
+  render div root(role: "option", aria-selected: activeAttr) {
+    on press -> selected
+    on hover -> hovered
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      width: 100%
+      height: 36px
+      minHeight: 36px
+      padding: { x: 10px, y: 0 }
+      radius: 8px
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space03
+        flex: 1
+        minWidth: 0
+      }
+      span iconWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          color: theme.prop
+          flexShrink: 0
+        }
+        icons.IconComponent(size: "xs")
+      }
+      span nameText {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text name
+      }
+    }
+
+    div right {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space3
+        flexShrink: 0
+      }
+      span subText {
+        style {
+          font: { family: theme.fontMono, size: theme.text2xs }
+          color: theme.inkFaint
+          maxWidth: 120px
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text subtitle
+      }
+      button useBtn(type: "button", title: "Insert instance (⌘↵)", aria-label: "Insert instance") {
+        on press -> used
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 22px
+          height: 22px
+          radius: theme.radiusRow
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkSecondary
+          cursor: pointer
+          flexShrink: 0
+        }
+        style variant canUse {
+          display: inline-flex
+        }
+        icons.IconPlus(size: "xs")
+      }
+    }
+  }
+}
+
+public component QfFileRow {
+  prop name: string = "page.pc"
+  prop subtitle: string = ""
+  prop activeAttr: string = "false"
+  variant active
+  variant hovered trigger { hovered }
+  signal selected
+  signal hovered
+
+  render div root(role: "option", aria-selected: activeAttr) {
+    on press -> selected
+    on hover -> hovered
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      width: 100%
+      height: 36px
+      minHeight: 36px
+      padding: { x: 10px, y: 0 }
+      radius: 8px
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space03
+        flex: 1
+        minWidth: 0
+      }
+      span iconWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          color: theme.inkMuted
+          flexShrink: 0
+        }
+        icons.IconFile(size: "xs")
+      }
+      span nameText {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text name
+      }
+    }
+
+    span subText {
+      style {
+        font: { family: theme.fontMono, size: theme.text2xs }
+        color: theme.inkFaint
+        maxWidth: 140px
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+        flexShrink: 0
+      }
+      text subtitle
+    }
+  }
+}
+
+public component QfFolderRow {
+  prop name: string = "pc"
+  prop subtitle: string = ""
+  prop activeAttr: string = "false"
+  variant active
+  variant hovered trigger { hovered }
+  signal selected
+  signal hovered
+
+  render div root(role: "option", aria-selected: activeAttr) {
+    on press -> selected
+    on hover -> hovered
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      width: 100%
+      height: 36px
+      minHeight: 36px
+      padding: { x: 10px, y: 0 }
+      radius: 8px
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space03
+        flex: 1
+        minWidth: 0
+      }
+      span iconWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          color: theme.inkMuted
+          flexShrink: 0
+        }
+        icons.IconFolder(size: "xs")
+      }
+      span nameText {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text name
+      }
+    }
+
+    span subText {
+      style {
+        font: { family: theme.fontMono, size: theme.text2xs }
+        color: theme.inkFaint
+        flexShrink: 0
+      }
+      text subtitle
+    }
+  }
+}
+
+public component QfTokenRow {
+  prop name: string = "accent"
+  prop valueLabel: string = "#85aed1"
+  prop swatchBg: string = "transparent"
+  prop activeAttr: string = "false"
+  variant active
+  variant hasColor
+  variant canUse
+  variant hovered trigger { hovered }
+  signal selected
+  signal hovered
+  signal used
+
+  render div root(role: "option", aria-selected: activeAttr) {
+    on press -> selected
+    on hover -> hovered
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      width: 100%
+      height: 36px
+      minHeight: 36px
+      padding: { x: 10px, y: 0 }
+      radius: 8px
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space03
+        flex: 1
+        minWidth: 0
+      }
+      span swatch {
+        style {
+          display: none
+          width: 13px
+          height: 13px
+          radius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.borderStrong }
+          background: swatchBg
+          flexShrink: 0
+        }
+        style variant hasColor {
+          display: inline-block
+        }
+      }
+      span iconWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          color: theme.accent
+          flexShrink: 0
+        }
+        style variant hasColor {
+          display: none
+        }
+        icons.IconToken(size: "xs")
+      }
+      span nameText {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text name
+      }
+    }
+
+    div right {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space3
+        flexShrink: 0
+      }
+      span valText {
+        style {
+          font: { family: theme.fontMono, size: theme.text2xs }
+          color: theme.inkFaint
+          maxWidth: 110px
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text valueLabel
+      }
+      button useBtn(type: "button", title: "Apply token (⌘↵)", aria-label: "Apply token") {
+        on press -> used
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 22px
+          height: 22px
+          radius: theme.radiusRow
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkSecondary
+          cursor: pointer
+          flexShrink: 0
+        }
+        style variant canUse {
+          display: inline-flex
+        }
+        icons.IconPlus(size: "xs")
+      }
+    }
+  }
+}
+
+public component QfCommandRow {
+  prop name: string = "AI Standards"
+  prop statusBadge: string = ""
+  prop activeAttr: string = "false"
+  variant active
+  variant statusActive
+  variant hasBadge
+  variant hovered trigger { hovered }
+  signal selected
+  signal hovered
+
+  render div root(role: "option", aria-selected: activeAttr) {
+    on press -> selected
+    on hover -> hovered
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      width: 100%
+      height: 36px
+      minHeight: 36px
+      padding: { x: 10px, y: 0 }
+      radius: 8px
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textCaption, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space03
+        flex: 1
+        minWidth: 0
+      }
+      span iconWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          color: theme.live
+          flexShrink: 0
+        }
+        icons.IconSliders(size: "xs")
+      }
+      span nameText {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text name
+      }
+    }
+
+    span badge {
+      style {
+        display: none
+        padding: { x: theme.space3, y: theme.space01 }
+        radius: theme.radiusPill
+        font: { family: theme.fontMono, size: 10px, weight: 600 }
+        background: theme.bgWell
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      style variant hasBadge {
+        display: inline-flex
+      }
+      style variant statusActive {
+        background: theme.liveSoft
+        color: theme.live
+      }
+      text statusBadge
+    }
+  }
+}
+
+// ============================================================================
+// PREVIEW DETAIL PANES (Matched via `match preview.kind at preview`)
+// ============================================================================
+
+public component QfPreviewEmpty {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      alignItems: center
+      justifyContent: center
+      gap: theme.space03
+      height: 100%
+      color: theme.inkMuted
+      textAlign: center
+      font: { family: theme.fontSans, size: theme.textCaption }
+    }
+    span icon {
+      style { color: theme.inkFaint }
+      icons.IconSearch(size: "md")
+    }
+    span label {
+      text "Search components, files, tokens, or press Tab to ask AI"
+    }
+  }
+}
+
+public component QfPreviewAi {
+  prop promptText: string = ""
+  prop buttonLabel: string = "Send to AI Designer"
+  signal sendPrompt
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      gap: theme.inset
+      height: 100%
+    }
+
+    div card {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 10px
+        padding: theme.space05
+        radius: 10px
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.propBorder }
+      }
+      div head {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space03
+          color: theme.prop
+          font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
+        }
+        icons.IconSparkles(size: "sm")
+        span heading { text "Ask AI Designer" }
+      }
+      div body {
+        style {
+          font: { family: theme.fontSans, size: theme.textCaption }
+          color: theme.inkSecondary
+          lineHeight: 1.5
+        }
+        text promptText
+      }
+    }
+
+    button submitBtn(type: "button") {
+      on press -> sendPrompt
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        gap: theme.space3
+        height: 34px
+        padding: { x: theme.inset, y: 0 }
+        radius: 8px
+        border: { width: 1px, style: solid, color: theme.prop }
+        background: theme.prop
+        color: theme.inkOnSolid
+        font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
+        cursor: pointer
+      }
+      text buttonLabel
+    }
+  }
+}
+
+public component QfPreviewComponent {
+  prop name: string = "Component"
+  prop path: string = ""
+  prop usageLabel: string = ""
+  variant canUse
+  signal goToSource
+  signal insertInstance
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      gap: theme.inset
+      height: 100%
+    }
+
+    div stage {
+      style {
+        display: flex
+        flexDirection: column
+        alignItems: center
+        justifyContent: center
+        gap: 10px
+        width: 100%
+        height: 196px
+        padding: theme.space05
+        radius: 10px
+        background: theme.bgCanvas
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      span badge {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          padding: { x: 10px, y: theme.space02 }
+          radius: theme.radiusPill
+          background: theme.propSoft
+          color: theme.prop
+          font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
+        }
+        icons.IconComponent(size: "xs")
+        span title { text name }
+      }
+      span usage {
+        style {
+          font: { family: theme.fontSans, size: theme.textSmall }
+          color: theme.inkMuted
+        }
+        text usageLabel
+      }
+    }
+
+    div meta {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 10px
+      }
+      div pathRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space03
+        }
+        span k {
+          style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+          text "Source"
+        }
+        span v {
+          style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+          text path
+        }
+      }
+      div actions {
+        style {
+          display: flex
+          gap: theme.space03
+        }
+        button openBtn(type: "button") {
+          on press -> goToSource
+          style {
+            flex: 1
+            height: 30px
+            radius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
+            cursor: pointer
+          }
+          text "Go to definition"
+        }
+        button insertBtn(type: "button") {
+          on press -> insertInstance
+          style {
+            display: none
+            flex: 1
+            height: 30px
+            radius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            background: theme.accentSoft
+            color: theme.accent
+            font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
+            cursor: pointer
+          }
+          style variant canUse {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          text "Insert instance"
+        }
+      }
+    }
+  }
+}
+
+public component QfExportRow {
+  prop name: string = "Button"
+  prop detail: string = ""
+  variant isComponent
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      padding: { x: theme.space3, y: theme.space02 }
+      radius: theme.radiusRow
+      font: { family: theme.fontSans, size: theme.textSmall }
+      color: theme.accent
+    }
+    style variant isComponent {
+      color: theme.prop
+    }
+    span left {
+      style { display: inline-flex; alignItems: center; gap: theme.space3 }
+      text name
+    }
+    span right {
+      style { font: { family: theme.fontMono, size: theme.text2xs }; color: theme.inkFaint }
+      text detail
+    }
+  }
+}
+
+public component QfPreviewFile {
+  prop name: string = "page.pc"
+  prop path: string = ""
+  prop targetBadge: string = ""
+  prop exportsHeading: string = "EXPORTS"
+  variant hasTarget
+  signal goToSource
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      gap: theme.inset
+      height: 100%
+    }
+
+    div card {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 10px
+        padding: theme.inset
+        radius: 10px
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      div head {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+        span left {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space03
+            color: theme.inkPrimary
+            font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
+          }
+          icons.IconFile(size: "sm")
+          span fname { text name }
+        }
+        span badge {
+          style {
+            display: none
+            padding: { x: 7px, y: theme.space01 }
+            radius: theme.radiusPill
+            background: theme.accentSoft
+            color: theme.accent
+            font: { family: theme.fontMono, size: 10px, weight: 600 }
+          }
+          style variant hasTarget { display: inline-flex }
+          text targetBadge
+        }
+      }
+      span heading {
+        style {
+          font: { family: theme.fontSans, size: 10px, weight: 600 }
+          letterSpacing: 0.06em
+          color: theme.inkFaint
+        }
+        text exportsHeading
+      }
+      div exportsList {
+        style { display: flex; flexDirection: column; gap: theme.space01 }
+        slot exports {
+          span fallback {
+            style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+            text "Paperclip document"
+          }
+        }
+      }
+    }
+
+    div footer {
+      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      span p {
+        style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+        text path
+      }
+      button openBtn(type: "button") {
+        on press -> goToSource
+        style {
+          height: 28px
+          padding: { x: 10px, y: 0 }
+          radius: theme.radiusInput
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
+          cursor: pointer
+        }
+        text "Open file"
+      }
+    }
+  }
+}
+
+public component QfChildFileRow {
+  prop name: string = "file.pc"
+  prop countLabel: string = ""
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      padding: { x: theme.space3, y: theme.space02 }
+      radius: theme.radiusRow
+      font: { family: theme.fontSans, size: theme.textSmall }
+      color: theme.inkSecondary
+    }
+    span left {
+      style { display: inline-flex; alignItems: center; gap: theme.space3 }
+      icons.IconFile(size: "xs")
+      span lbl { text name }
+    }
+    span right {
+      style { font: { family: theme.fontMono, size: theme.text2xs }; color: theme.inkFaint }
+      text countLabel
+    }
+  }
+}
+
+public component QfPreviewFolder {
+  prop name: string = "pc"
+  prop path: string = ""
+  prop countBadge: string = "0 files"
+  signal goToSource
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      gap: theme.inset
+      height: 100%
+    }
+
+    div card {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 10px
+        padding: theme.inset
+        radius: 10px
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      div head {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+        span left {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space03
+            color: theme.inkPrimary
+            font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
+          }
+          icons.IconFolderOpen(size: "sm")
+          span fname { text name }
+        }
+        span badge {
+          style {
+            padding: { x: 7px, y: theme.space01 }
+            radius: theme.radiusPill
+            background: theme.bgWell
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: 10px, weight: 600 }
+          }
+          text countBadge
+        }
+      }
+      div list {
+        style { display: flex; flexDirection: column; gap: theme.space01 }
+        slot children
+      }
+    }
+
+    div footer {
+      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      span p {
+        style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+        text path
+      }
+      button openBtn(type: "button") {
+        on press -> goToSource
+        style {
+          height: 28px
+          padding: { x: 10px, y: 0 }
+          radius: theme.radiusInput
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
+          cursor: pointer
+        }
+        text "Reveal folder"
+      }
+    }
+  }
+}
+
+public component QfPreviewColorToken {
+  prop name: string = "accent"
+  prop path: string = ""
+  prop tokenValue: string = "#85aed1"
+  prop contrastLabel: string = "AA"
+  prop swatchBg: string = "#85aed1"
+  prop swatchFg: string = "#11151a"
+  prop swatchFgMuted: string = "rgba(17,21,26,0.72)"
+  prop swatchBadgeBg: string = "rgba(255,255,255,0.36)"
+  variant canUse
+  signal goToSource
+  signal applyToken
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      gap: theme.inset
+      height: 100%
+    }
+
+    div swatchCard(data-testid: "quick-find-color-swatch") {
+      style {
+        display: flex
+        flexDirection: column
+        justifyContent: space-between
+        width: 100%
+        height: 184px
+        padding: theme.space05
+        radius: theme.radiusMd
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        background: swatchBg
+        color: swatchFg
+      }
+      div top {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+        span tag {
+          style {
+            font: { family: theme.fontSans, size: theme.text2xs, weight: 600 }
+            letterSpacing: 0.06em
+            color: swatchFgMuted
+            textTransform: uppercase
+          }
+          text "COLOR TOKEN"
+        }
+        span badge {
+          style {
+            padding: { x: 7px, y: theme.space01 }
+            radius: theme.radiusPill
+            background: swatchBadgeBg
+            color: swatchFg
+            font: { family: theme.fontMono, size: theme.text2xs, weight: 600 }
+          }
+          text contrastLabel
+        }
+      }
+      div bot {
+        style { display: flex; alignItems: baseline; justifyContent: space-between; gap: 10px }
+        span n {
+          style { font: { family: theme.fontSans, size: theme.textTitle, weight: 600 } }
+          text name
+        }
+        span v {
+          style { font: { family: theme.fontMono, size: theme.textCaption }; color: swatchFgMuted }
+          text tokenValue
+        }
+      }
+    }
+
+    div meta {
+      style { display: flex; flexDirection: column; gap: 10px }
+      div row {
+        style { display: flex; alignItems: center; justifyContent: space-between }
+        span k {
+          style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+          text "Source"
+        }
+        span v {
+          style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+          text path
+        }
+      }
+      div actions {
+        style { display: flex; gap: theme.space03 }
+        button openBtn(type: "button") {
+          on press -> goToSource
+          style {
+            flex: 1
+            height: 30px
+            radius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
+            cursor: pointer
+          }
+          text "Go to token"
+        }
+        button applyBtn(type: "button") {
+          on press -> applyToken
+          style {
+            display: none
+            flex: 1
+            height: 30px
+            radius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            background: theme.accentSoft
+            color: theme.accent
+            font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
+            cursor: pointer
+          }
+          style variant canUse {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          text "Apply to selection"
+        }
+      }
+    }
+  }
+}
+
+public component QfPreviewValueToken {
+  prop name: string = "radiusMd"
+  prop path: string = ""
+  prop tokenValue: string = "8px"
+  variant canUse
+  signal goToSource
+  signal applyToken
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      gap: theme.inset
+      height: 100%
+    }
+
+    div stage {
+      style {
+        display: flex
+        flexDirection: column
+        alignItems: center
+        justifyContent: center
+        gap: 10px
+        width: 100%
+        height: 184px
+        padding: theme.space05
+        radius: 10px
+        background: theme.bgCanvas
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      span badge {
+        style {
+          padding: { x: theme.space03, y: 3px }
+          radius: theme.radiusPill
+          background: theme.accentSoft
+          color: theme.accent
+          font: { family: theme.fontMono, size: theme.text2xs, weight: 600 }
+        }
+        text name
+      }
+      span val {
+        style {
+          font: { family: theme.fontMono, size: theme.textTitle, weight: 600 }
+          color: theme.inkPrimary
+        }
+        text tokenValue
+      }
+    }
+
+    div meta {
+      style { display: flex; flexDirection: column; gap: 10px }
+      div row {
+        style { display: flex; alignItems: center; justifyContent: space-between }
+        span k {
+          style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+          text "Source"
+        }
+        span v {
+          style { font: { family: theme.fontMono, size: theme.textSmall }; color: theme.inkSecondary }
+          text path
+        }
+      }
+      div actions {
+        style { display: flex; gap: theme.space03 }
+        button openBtn(type: "button") {
+          on press -> goToSource
+          style {
+            flex: 1
+            height: 30px
+            radius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
+            cursor: pointer
+          }
+          text "Go to token"
+        }
+        button applyBtn(type: "button") {
+          on press -> applyToken
+          style {
+            display: none
+            flex: 1
+            height: 30px
+            radius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            background: theme.accentSoft
+            color: theme.accent
+            font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
+            cursor: pointer
+          }
+          style variant canUse {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          text "Apply to selection"
+        }
+      }
+    }
+  }
+}
+
+public component QfPreviewCommand {
+  prop name: string = "Command"
+  prop statusBadge: string = ""
+  prop description: string = ""
+  prop snippet: string = ""
+  prop hintText: string = "Press ↵ to run"
+  variant statusActive
+  variant hasBadge
+  variant hasSnippet
+  signal runCommand
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      gap: theme.inset
+      height: 100%
+    }
+
+    div card {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space04
+        padding: theme.space05
+        radius: 10px
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      div head {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+        span left {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space03
+            color: theme.inkPrimary
+            font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
+          }
+          icons.IconSliders(size: "sm")
+          span n { text name }
+        }
+        span badge {
+          style {
+            display: none
+            padding: { x: 7px, y: theme.space01 }
+            radius: theme.radiusPill
+            background: theme.bgWell
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: 10px, weight: 600 }
+          }
+          style variant hasBadge { display: inline-flex }
+          style variant statusActive { background: theme.liveSoft; color: theme.live }
+          text statusBadge
+        }
+      }
+      span desc {
+        style {
+          font: { family: theme.fontSans, size: theme.textSmall }
+          color: theme.inkSecondary
+          lineHeight: 1.5
+        }
+        text description
+      }
+      div code {
+        style {
+          display: none
+          padding: { x: 10px, y: theme.space03 }
+          radius: theme.radiusRow
+          background: theme.bgPanelSubtle
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          font: { family: theme.fontMono, size: theme.text2xs }
+          color: theme.inkSecondary
+        }
+        style variant hasSnippet { display: block }
+        text snippet
+      }
+    }
+
+    div footer {
+      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      span hint {
+        style { font: { family: theme.fontSans, size: theme.textSmall }; color: theme.inkMuted }
+        text hintText
+      }
+      button runBtn(type: "button") {
+        on press -> runCommand
+        style {
+          height: 28px
+          padding: { x: 10px, y: 0 }
+          radius: theme.radiusInput
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
+          cursor: pointer
+        }
+        text "Run"
+      }
+    }
+  }
+}
+
+public component QfStandardSwitchRow {
+  prop label: string = "Switch"
+  prop detail: string = ""
+  variant enabled
+  signal toggled
+
+  render button root(type: "button") {
+    on press -> toggled
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 10px
+      width: 100%
+      padding: { x: theme.space03, y: theme.space3 }
+      radius: 8px
+      border: { width: 1px, style: solid, color: transparent }
+      background: theme.tintSubtle
+      color: theme.inkPrimary
+      textAlign: left
+      cursor: pointer
+    }
+    div info {
+      style { display: flex; flexDirection: column; gap: theme.space01; minWidth: 0 }
+      span l {
+        style { font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }; color: theme.inkPrimary }
+        text label
+      }
+      span d {
+        style { font: { family: theme.fontSans, size: theme.text2xs }; color: theme.inkMuted }
+        text detail
+      }
+    }
+    span pill {
+      style {
+        display: inline-flex
+        alignItems: center
+        width: 30px
+        height: 17px
+        padding: theme.space01
+        radius: theme.radiusPill
+        background: theme.bgWellActive
+        flexShrink: 0
+        transition: background 120ms ease
+      }
+      style variant enabled {
+        background: theme.live
+      }
+      span knob {
+        style {
+          width: 13px
+          height: 13px
+          radius: theme.radiusPill
+          background: theme.thumbFill
+          transform: translateX(0px)
+          transition: transform 120ms ease
+        }
+        style variant enabled {
+          transform: translateX(13px)
+        }
+      }
+    }
+  }
+}
+
+public component QfPreviewStandards {
+  prop title: string = "AI Standards"
+  prop syncLabel: string = "AI Auto"
+  prop tomlText: string = ""
+  prop tomlBtnLabel: string = "View TOML"
+  variant postureFreeform
+  variant postureCrafted
+  variant postureStrict
+  variant readOff
+  variant readAa
+  variant readAaPlus
+  variant readAaa
+  variant showToml
+  variant showPosture
+  signal selectFreeform
+  signal selectCrafted
+  signal selectStrict
+  signal selectReadOff
+  signal selectReadAa
+  signal selectReadAaPlus
+  signal selectReadAaa
+  signal toggleToml
+
+  render div root(data-testid: "spotlight-standards-pane-all") {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 10px
+      height: 100%
+      overflowY: auto
+    }
+
+    div head {
+      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      span left {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          color: theme.inkPrimary
+          font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
+        }
+        icons.IconSliders(size: "sm")
+        span t { text title }
+      }
+      span sync {
+        style { font: { family: theme.fontMono, size: theme.text2xs }; color: theme.live }
+        text syncLabel
+      }
+    }
+
+    div postureRow {
+      style { display: none; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      style variant showPosture { display: flex }
+      span lbl {
+        style { font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }; color: theme.inkSecondary }
+        text "Posture"
+      }
+      div seg {
+        style {
+          display: inline-flex
+          gap: theme.space01
+          padding: theme.space01
+          radius: 8px
+          background: theme.bgWell
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+        button bFree(type: "button", data-testid: "spotlight-posture-freeform") {
+          on press -> selectFreeform
+          style {
+            padding: { x: theme.space03, y: 3px }
+            radius: theme.radiusRow
+            border: { width: 0, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+            cursor: pointer
+          }
+          style variant postureFreeform { background: theme.bgSidecar; color: theme.inkPrimary }
+          text "Freeform"
+        }
+        button bCraft(type: "button", data-testid: "spotlight-posture-crafted") {
+          on press -> selectCrafted
+          style {
+            padding: { x: theme.space03, y: 3px }
+            radius: theme.radiusRow
+            border: { width: 0, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+            cursor: pointer
+          }
+          style variant postureCrafted { background: theme.bgSidecar; color: theme.inkPrimary }
+          text "Crafted"
+        }
+        button bStrict(type: "button", data-testid: "spotlight-posture-strict") {
+          on press -> selectStrict
+          style {
+            padding: { x: theme.space03, y: 3px }
+            radius: theme.radiusRow
+            border: { width: 0, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+            cursor: pointer
+          }
+          style variant postureStrict { background: theme.bgSidecar; color: theme.inkPrimary }
+          text "Strict"
+        }
+      }
+    }
+
+    div readRow {
+      style { display: flex; alignItems: center; justifyContent: space-between; gap: theme.space03 }
+      span lbl {
+        style { font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }; color: theme.inkSecondary }
+        text "Readability"
+      }
+      div seg {
+        style {
+          display: inline-flex
+          gap: theme.space01
+          padding: theme.space01
+          radius: 8px
+          background: theme.bgWell
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+        button rOff(type: "button") {
+          on press -> selectReadOff
+          style {
+            padding: { x: 7px, y: 3px }
+            radius: theme.radiusRow
+            border: { width: 0, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+            cursor: pointer
+          }
+          style variant readOff { background: theme.bgSidecar; color: theme.inkPrimary }
+          text "Off"
+        }
+        button rAa(type: "button") {
+          on press -> selectReadAa
+          style {
+            padding: { x: 7px, y: 3px }
+            radius: theme.radiusRow
+            border: { width: 0, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+            cursor: pointer
+          }
+          style variant readAa { background: theme.bgSidecar; color: theme.inkPrimary }
+          text "AA"
+        }
+        button rAap(type: "button") {
+          on press -> selectReadAaPlus
+          style {
+            padding: { x: 7px, y: 3px }
+            radius: theme.radiusRow
+            border: { width: 0, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+            cursor: pointer
+          }
+          style variant readAaPlus { background: theme.bgSidecar; color: theme.inkPrimary }
+          text "AA+"
+        }
+        button rAaa(type: "button") {
+          on press -> selectReadAaa
+          style {
+            padding: { x: 7px, y: 3px }
+            radius: theme.radiusRow
+            border: { width: 0, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+            cursor: pointer
+          }
+          style variant readAaa { background: theme.bgSidecar; color: theme.inkPrimary }
+          text "AAA"
+        }
+      }
+    }
+
+    div switchesList {
+      style { display: flex; flexDirection: column; gap: theme.space02 }
+      slot switches
+    }
+
+    div tomlFoot {
+      style { display: flex; flexDirection: column; gap: theme.space3; marginTop: theme.space02 }
+      button tomlBtn(type: "button") {
+        on press -> toggleToml
+        style {
+          alignSelf: flex-start
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusRow
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkSecondary
+          font: { family: theme.fontMono, size: theme.text2xs }
+          cursor: pointer
+        }
+        text tomlBtnLabel
+      }
+      pre tomlCode {
+        style {
+          display: none
+          margin: 0
+          padding: 10px
+          radius: 8px
+          background: theme.bgCanvas
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          font: { family: theme.fontMono, size: theme.text2xs }
+          color: theme.inkSecondary
+          whiteSpace: pre-wrap
+        }
+        style variant showToml { display: block }
+        text tomlText
+      }
+    }
+  }
+}
+
+public component QfPropertyGroupCard {
+  prop title: string = "Layout"
+  prop keywords: string = ""
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      padding: 10px
+      radius: 8px
+      background: theme.bgPanel
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+    }
+    span heading {
+      style { font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }; color: theme.inkPrimary }
+      text title
+    }
+    span kw {
+      style { font: { family: theme.fontMono, size: theme.text2xs }; color: theme.inkMuted; lineHeight: 1.5 }
+      text keywords
+    }
+  }
+}
+
+public component QfPreviewProperties {
+  prop heading: string = "Paperclip & CSS Properties"
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+      height: 100%
+      overflowY: auto
+    }
+    span title {
+      style { font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }; color: theme.inkPrimary }
+      text heading
+    }
+    div groupsList {
+      style { display: flex; flexDirection: column; gap: theme.space3 }
+      slot groups
+    }
+  }
+}
+
+// ============================================================================
+// ROOT SPOTLIGHT MODAL (`QuickFindModalView`)
+// ============================================================================
+
+public component QuickFindModalView {
+  prop query: string = ""
+  prop placeholder: string = "Search components, files, tokens, commands…"
+  prop primaryActionLabel: string = "Go to source"
+  prop secondaryKeyLabel: string = "⌘↵"
+  prop secondaryActionLabel: string = "Insert instance"
+  variant aiMode
+  variant showSecondary
+  signal queryChanged(value: string)
+  signal itemActivated(value: string)
+  signal itemUsed(value: string)
+  signal movedNext
+  signal movedPrev
+  signal askAiToggled
+  signal closed
+
+  render div backdrop(data-testid: "quick-find-backdrop") {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 90
+      background: theme.bgBackdrop
+      display: flex
+      alignItems: flex-start
+      justifyContent: center
+      paddingTop: 10vh
+    }
+
+    div modal(role: "dialog", aria-modal: "true", aria-label: "Quick Find", data-testid: "quick-find-modal") {
+      on dismiss -> closed
+      style {
+        display: flex
+        flexDirection: column
+        width: min(760px, 92vw)
+        maxHeight: 78vh
+        radius: 16px
+        background: theme.bgSidecar
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        shadow: { x: 0, y: 26px, blur: 72px, color: theme.shadowOverlay }
+        color: theme.inkPrimary
+        overflow: hidden
+      }
+      style variant aiMode {
+        border: { width: 1px, style: solid, color: theme.propBorder }
+      }
+
+      div header {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: 10px
+          height: 58px
+          padding: { x: theme.space05, y: 0 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          flexShrink: 0
+        }
+
+        div searchWrap {
+          style {
+            display: flex
+            alignItems: center
+            gap: 10px
+            flex: 1
+            minWidth: 0
+          }
+          span searchIcon {
+            style { display: inline-flex; color: theme.inkMuted; flexShrink: 0 }
+            icons.IconSearch(size: "sm")
+          }
+          input searchInput(
+            type: "text",
+            autofocus: "true",
+            aria-label: "Search workspace or ask AI",
+            placeholder: placeholder,
+            value: query,
+            data-testid: "quick-find-input"
+          ) {
+            on input -> queryChanged
+            on enter -> itemActivated
+            on altCommit -> itemUsed
+            on cancel -> closed
+            on moveNext -> movedNext
+            on movePrev -> movedPrev
+            on tab -> askAiToggled
+            style {
+              flex: 1
+              minWidth: 0
+              background: transparent
+              border: { width: 0, style: solid, color: transparent }
+              outline: none
+              color: theme.inkPrimary
+              font: { family: theme.fontSans, size: 15px, weight: 450 }
+            }
+          }
+        }
+
+        button askAiBtn(type: "button", data-testid: "quick-find-ask-ai") {
+          on press -> askAiToggled
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space3
+            height: 30px
+            padding: { x: theme.space04, y: 0 }
+            radius: theme.radiusPill
+            border: { width: 1px, style: solid, color: theme.propBorder }
+            background: theme.propSoft
+            color: theme.prop
+            font: { family: theme.fontSans, size: theme.textSmall, weight: 600 }
+            cursor: pointer
+            whiteSpace: nowrap
+            flexShrink: 0
+          }
+          style variant aiMode {
+            background: theme.prop
+            border: { width: 1px, style: solid, color: theme.prop }
+            color: theme.inkOnSolid
+          }
+          icons.IconSparkles(size: "xs")
+          span btnText { text "Ask AI" }
+        }
+      }
+
+      div split {
+        style {
+          display: grid
+          gridTemplateColumns: "1fr 1fr"
+          width: 100%
+          minHeight: 380px
+          maxHeight: calc(78vh - 98px)
+          overflow: hidden
+        }
+
+        div listPane(role: "listbox", aria-label: "Quick Find results", data-testid: "quick-find-list") {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space01
+            padding: 10px
+            borderRight: { width: 1px, style: solid, color: theme.borderHairline }
+            overflowY: auto
+            minHeight: 0
+          }
+          slot results {
+            div emptyFallback {
+              style {
+                padding: theme.space7
+                textAlign: center
+                font: { family: theme.fontSans, size: theme.textSmall }
+                color: theme.inkMuted
+              }
+              text "No matching components, files, or tokens"
+            }
+          }
+        }
+
+        div previewPane(data-testid: "quick-find-preview") {
+          style {
+            display: flex
+            flexDirection: column
+            justifyContent: space-between
+            gap: theme.space04
+            padding: theme.inset
+            background: theme.bgPanelSubtle
+            overflowY: auto
+            minHeight: 0
+          }
+          slot preview
+        }
+      }
+
+      div footer {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space04
+          height: 40px
+          padding: { x: theme.inset, y: 0 }
+          background: theme.bgPanelSubtle
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          flexShrink: 0
+          font: { family: theme.fontSans, size: theme.text2xs }
+          color: theme.inkMuted
+        }
+
+        div hints {
+          style { display: flex; alignItems: center; gap: theme.space04 }
+          span primaryHint {
+            style { display: inline-flex; alignItems: center; gap: 5px }
+            kbd kEnter {
+              style {
+                padding: { x: 5px, y: 1px }
+                radius: theme.radiusXs
+                border: { width: 1px, style: solid, color: theme.borderStrong }
+                background: theme.tintSubtle
+                color: theme.inkPrimary
+                font: { family: theme.fontMono, size: 10px }
+              }
+              text "↵"
+            }
+            span lEnter { text primaryActionLabel }
+          }
+          span secondaryHint {
+            style { display: none; alignItems: center; gap: 5px }
+            style variant showSecondary { display: inline-flex }
+            kbd kAlt {
+              style {
+                padding: { x: 5px, y: 1px }
+                radius: theme.radiusXs
+                border: { width: 1px, style: solid, color: theme.borderStrong }
+                background: theme.tintSubtle
+                color: theme.inkPrimary
+                font: { family: theme.fontMono, size: 10px }
+              }
+              text secondaryKeyLabel
+            }
+            span lAlt { text secondaryActionLabel }
+          }
+          span tabHint {
+            style { display: inline-flex; alignItems: center; gap: 5px }
+            kbd kTab {
+              style {
+                padding: { x: 5px, y: 1px }
+                radius: theme.radiusXs
+                border: { width: 1px, style: solid, color: theme.borderStrong }
+                background: theme.tintSubtle
+                color: theme.inkPrimary
+                font: { family: theme.fontMono, size: 10px }
+              }
+              text "Tab"
+            }
+            span lTab { text "Ask AI" }
+          }
+        }
+
+        kbd shortcutHint {
+          style {
+            padding: { x: 5px, y: 1px }
+            radius: theme.radiusXs
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+            background: theme.tintSubtle
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: 10px }
+          }
+          text "⌘/"
+        }
+      }
+    }
+  }
+}
