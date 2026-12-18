@@ -138,16 +138,15 @@ fn emit_shared_helpers(out: &mut String) {
 export type PcmTransformRegistry = Readonly<Record<string, PcmTransformFn>>;\n\n\
 function _getPath(root: unknown, segs: readonly string[]): unknown {\n\
   let cur: unknown = root;\n\
-  for (let i = 0; i < segs.length; i += 1) {\n\
+  for (const seg of segs) {\n\
     if (cur === null || cur === undefined || typeof cur !== \"object\") return undefined;\n\
-    cur = (cur as Readonly<Record<string, unknown>>)[segs[i]];\n\
+    cur = (cur as Readonly<Record<string, unknown>>)[seg];\n\
   }\n\
   return cur;\n\
 }\n\n\
 function _applyTransforms(value: unknown, names: readonly string[], transforms: PcmTransformRegistry): unknown {\n\
   let cur: unknown = value;\n\
-  for (let i = 0; i < names.length; i += 1) {\n\
-    const name = names[i];\n\
+  for (const name of names) {\n\
     const fn = transforms[name];\n\
     if (typeof fn !== \"function\") {\n\
       throw new Error(`pcm: missing required transform \"${name}\"`);\n\
@@ -195,18 +194,371 @@ function _checkedKey(item: Readonly<Record<string, unknown>>, keyField: string, 
 }
 
 fn gate_expr(sends: &[String], can_accept_fn: &str) -> String {
+    gate_expr_with_key(sends, can_accept_fn, None)
+}
+
+fn gate_expr_with_key(sends: &[String], can_accept_fn: &str, key_var: Option<&str>) -> String {
+    let call_one = |s: &str| match key_var {
+        Some(kv) => format!("{can_accept_fn}({}, {kv})", js_str(s)),
+        None => format!("{can_accept_fn}({})", js_str(s)),
+    };
     if sends.len() == 1 {
-        format!("!{can_accept_fn}({})", js_str(&sends[0]))
+        format!("!{}", call_one(&sends[0]))
     } else {
-        let ors: Vec<String> = sends
-            .iter()
-            .map(|s| format!("{can_accept_fn}({})", js_str(s)))
-            .collect();
+        let ors: Vec<String> = sends.iter().map(|s| call_one(s)).collect();
         format!("!({})", ors.join(" || "))
     }
 }
 
 // ── React TSX Codegen ────────────────────────────────────────────────────────
+
+fn ts_prop_key(name: &str) -> String {
+    let valid_ident = !name.is_empty()
+        && name.chars().enumerate().all(|(i, c)| {
+            c == '_' || c == '$' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+        });
+    if valid_ident {
+        name.to_string()
+    } else {
+        js_str(name)
+    }
+}
+
+fn manifest_type_to_ts(raw_ty: &str) -> String {
+    let base = raw_ty.trim().trim_end_matches('?').trim();
+    match base {
+        "string" => "string".to_string(),
+        "bool" | "boolean" => "boolean".to_string(),
+        "int" | "float" | "number" | "i64" | "f64" | "u64" => "number".to_string(),
+        "string[]" | "List<string>" => "readonly string[]".to_string(),
+        "bool[]" | "boolean[]" | "List<bool>" | "List<boolean>" => "readonly boolean[]".to_string(),
+        "int[]" | "float[]" | "number[]" | "List<int>" | "List<float>" | "List<number>" => {
+            "readonly number[]".to_string()
+        }
+        _ => "never".to_string(),
+    }
+}
+
+#[derive(Default)]
+struct ReactMountContract {
+    /// Component name -> guaranteed bound props across EVERY render site of that component.
+    components: BTreeMap<String, BTreeMap<String, String>>,
+    /// Distinct `extern` adapter names referenced anywhere in the mount subtree.
+    externs: BTreeSet<String>,
+    /// Contexts declared anywhere in this mount subtree (root + nested `when` mounts).
+    contexts: Vec<String>,
+    /// Context name -> required view names (`views.<name>()`).
+    views_by_ctx: BTreeMap<String, BTreeSet<String>>,
+    /// Context name -> whether any view path used `<ctx>.<view>` qualification.
+    ctx_prefixed_views: BTreeSet<String>,
+    /// Whether any view path used unqualified `<view>.<field>` (implicit primary context).
+    has_unqualified_views: bool,
+    /// Context name -> fact name -> manifest payload field types (`None` = 0-arg fact).
+    facts_by_ctx: BTreeMap<String, BTreeMap<String, Option<BTreeMap<String, String>>>>,
+}
+
+impl ReactMountContract {
+    fn ensure_context(&mut self, ctx: &str) {
+        if !ctx.is_empty() && !self.contexts.iter().any(|c| c == ctx) {
+            self.contexts.push(ctx.to_string());
+        }
+    }
+
+    fn record_component_site(&mut self, comp_name: &str, site_props: BTreeMap<String, String>) {
+        match self.components.get_mut(comp_name) {
+            None => {
+                self.components.insert(comp_name.to_string(), site_props);
+            }
+            Some(existing) => {
+                existing.retain(|k, ty| match site_props.get(k) {
+                    Some(other_ty) => {
+                        if ty != other_ty {
+                            *ty = "never".to_string();
+                        }
+                        true
+                    }
+                    None => false,
+                });
+            }
+        }
+    }
+
+    fn record_view_path(&mut self, path: &str, primary_ctx: &str) {
+        let trimmed = path.strip_prefix('!').unwrap_or(path);
+        if trimmed.starts_with("row.") || trimmed.starts_with("item.") {
+            return;
+        }
+        let segs: Vec<&str> = trimmed.split('.').collect();
+        if segs.is_empty() || segs[0].is_empty() {
+            return;
+        }
+        if segs.len() >= 2 && self.contexts.iter().any(|c| c == segs[0]) {
+            let ctx = segs[0];
+            let view = segs[1];
+            self.ctx_prefixed_views.insert(ctx.to_string());
+            self.views_by_ctx
+                .entry(ctx.to_string())
+                .or_default()
+                .insert(view.to_string());
+        } else if !primary_ctx.is_empty() {
+            self.has_unqualified_views = true;
+            self.views_by_ctx
+                .entry(primary_ctx.to_string())
+                .or_default()
+                .insert(segs[0].to_string());
+        }
+    }
+
+    fn record_signal_fact(&mut self, s: &ResolvedSignalBind, primary_ctx: &str) {
+        let (ctx, fact) = if !s.owner_ctx.is_empty() && !s.fact_name.is_empty() {
+            (s.owner_ctx.as_str(), s.fact_name.as_str())
+        } else if let Some((c, f)) = s.send.split_once('.') {
+            if self.contexts.iter().any(|known| known == c) && !f.is_empty() {
+                (c, f)
+            } else {
+                (primary_ctx, s.send.as_str())
+            }
+        } else {
+            (primary_ctx, s.send.as_str())
+        };
+        if ctx.is_empty() || fact.is_empty() {
+            return;
+        }
+        self.ensure_context(ctx);
+        let payload_schema: Option<BTreeMap<String, String>> = if !s.fact_fields.is_empty() {
+            Some(s.fact_fields.clone())
+        } else if !s.payload_fields.is_empty() {
+            Some(
+                s.payload_fields
+                    .iter()
+                    .map(|pf| (pf.key.clone(), "any".to_string()))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        self.facts_by_ctx
+            .entry(ctx.to_string())
+            .or_default()
+            .entry(fact.to_string())
+            .or_insert(payload_schema);
+    }
+}
+
+fn collect_site_props(
+    props: &[ResolvedPropBind],
+    signals: &[ResolvedSignalBind],
+    when_mounts: &[ResolvedWhenMount],
+    each_blocks: &[ResolvedEach],
+    extern_slots: &[ResolvedExternSlot],
+) -> BTreeMap<String, String> {
+    let mut auto_disabled: BTreeSet<String> = BTreeSet::new();
+    for s in signals {
+        if s.auto_disable {
+            auto_disabled.insert(format!("{}Disabled", s.signal));
+        }
+    }
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    for p in props {
+        let ty = if auto_disabled.contains(&p.prop) {
+            "boolean".to_string()
+        } else if p.is_url_sink {
+            "string".to_string()
+        } else if let Some(ref vty) = p.value_type {
+            manifest_type_to_ts(vty)
+        } else {
+            "never".to_string()
+        };
+        map.insert(p.prop.clone(), ty);
+    }
+    for s in signals {
+        let params: Vec<String> = (0..s.signal_params.len())
+            .map(|i| format!("_p{i}?: unknown"))
+            .collect();
+        map.insert(
+            format!("on{}", cap_first(&s.signal)),
+            format!("({}) => void", params.join(", ")),
+        );
+        if s.auto_disable {
+            map.insert(format!("{}Disabled", s.signal), "boolean".to_string());
+        }
+    }
+    for wm in when_mounts {
+        let slot = wm.mount.at_slot.as_deref().unwrap_or(&wm.mount.component);
+        map.insert(slot.to_string(), "React.ReactNode".to_string());
+    }
+    for each in each_blocks {
+        map.insert(each.slot.clone(), "React.ReactNode".to_string());
+    }
+    for ex in extern_slots {
+        map.insert(ex.slot.clone(), "React.ReactNode".to_string());
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_contract_subtree(
+    comp_name: &str,
+    props: &[ResolvedPropBind],
+    signals: &[ResolvedSignalBind],
+    when_mounts: &[ResolvedWhenMount],
+    each_blocks: &[ResolvedEach],
+    extern_slots: &[ResolvedExternSlot],
+    primary_ctx: &str,
+    out: &mut ReactMountContract,
+) {
+    let site_props = collect_site_props(props, signals, when_mounts, each_blocks, extern_slots);
+    out.record_component_site(comp_name, site_props);
+
+    for p in props {
+        out.record_view_path(&p.from, primary_ctx);
+    }
+    for s in signals {
+        out.record_signal_fact(s, primary_ctx);
+        for f in &s.payload_fields {
+            if let ResolvedPayloadValue::Path(ref p) = f.value {
+                out.record_view_path(p, primary_ctx);
+            }
+        }
+    }
+    for wm in when_mounts {
+        out.record_view_path(&wm.cond, primary_ctx);
+        for spec in &wm.mount.machines {
+            let c = spec.split('.').next().unwrap_or(spec);
+            out.ensure_context(c);
+        }
+        let child_primary = if wm.mount.primary_context.is_empty() {
+            primary_ctx
+        } else {
+            out.ensure_context(&wm.mount.primary_context);
+            &wm.mount.primary_context
+        };
+        walk_contract_subtree(
+            &wm.mount.component,
+            &wm.mount.props,
+            &wm.mount.signals,
+            &wm.mount.when_mounts,
+            &wm.mount.each_blocks,
+            &wm.mount.extern_slots,
+            child_primary,
+            out,
+        );
+    }
+    for each in each_blocks {
+        out.record_view_path(&each.from, primary_ctx);
+        match &each.body {
+            ResolvedEachBody::Inline {
+                component,
+                props,
+                signals,
+                when_mounts,
+                nested_each,
+                extern_slots,
+            } => {
+                let target = component.as_deref().unwrap_or(&each.slot);
+                walk_contract_subtree(
+                    target,
+                    props,
+                    signals,
+                    when_mounts,
+                    nested_each,
+                    extern_slots,
+                    primary_ctx,
+                    out,
+                );
+            }
+            ResolvedEachBody::Match { arms, .. } => {
+                for arm in arms {
+                    walk_contract_subtree(
+                        &arm.component,
+                        &arm.props,
+                        &arm.signals,
+                        &arm.when_mounts,
+                        &arm.nested_each,
+                        &arm.extern_slots,
+                        primary_ctx,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+    for ex in extern_slots {
+        out.externs.insert(ex.adapter.clone());
+        if let Some(ref f) = ex.from {
+            out.record_view_path(f, primary_ctx);
+        }
+    }
+}
+
+fn collect_react_mount_contract(m: &ResolvedMount) -> ReactMountContract {
+    let mut contract = ReactMountContract::default();
+    for spec in &m.machines {
+        let ctx = spec.split('.').next().unwrap_or(spec);
+        contract.ensure_context(ctx);
+    }
+    if contract.contexts.is_empty() && !m.primary_context.is_empty() {
+        contract.ensure_context(&m.primary_context);
+    }
+    walk_contract_subtree(
+        &m.component,
+        &m.props,
+        &m.signals,
+        &m.when_mounts,
+        &m.each_blocks,
+        &m.extern_slots,
+        &m.primary_context,
+        &mut contract,
+    );
+    contract
+}
+
+fn format_machine_handle_type(
+    views: Option<&BTreeSet<String>>,
+    facts: Option<&BTreeMap<String, Option<BTreeMap<String, String>>>>,
+) -> String {
+    let views_ty = match views {
+        Some(vs) if !vs.is_empty() => {
+            let fields: Vec<String> = vs
+                .iter()
+                .map(|v| format!("readonly {}: () => unknown", ts_prop_key(v)))
+                .collect();
+            format!("{{ {} }}", fields.join("; "))
+        }
+        _ => "object".to_string(),
+    };
+    let in_ty = match facts {
+        Some(fs) if !fs.is_empty() => {
+            let fields: Vec<String> = fs
+                .iter()
+                .map(|(fname, payload_opt)| {
+                    let sig = match payload_opt {
+                        None => "() => void".to_string(),
+                        Some(fmap) if fmap.is_empty() => "() => void".to_string(),
+                        Some(fmap) => {
+                            let pfields: Vec<String> = fmap
+                                .iter()
+                                .map(|(k, ty)| {
+                                    let ts_ty = if ty.trim().ends_with('?') {
+                                        format!("{} | null", manifest_type_to_ts(ty))
+                                    } else {
+                                        manifest_type_to_ts(ty)
+                                    };
+                                    format!("readonly {}: {ts_ty}", ts_prop_key(k))
+                                })
+                                .collect();
+                            format!("(payload: {{ {} }}) => void", pfields.join("; "))
+                        }
+                    };
+                    format!("readonly {}: {sig}", ts_prop_key(fname))
+                })
+                .collect();
+            format!("{{ {} }}", fields.join("; "))
+        }
+        _ => "object".to_string(),
+    };
+    format!("PcmMachineHandle<{views_ty}, {in_ty}>")
+}
 
 pub fn emit_react_mounts(mounts: &[ResolvedMount]) -> String {
     let mut out = String::new();
@@ -216,32 +568,91 @@ pub fn emit_react_mounts(mounts: &[ResolvedMount]) -> String {
     out.push_str(
         "export type PcmComponentRegistry = Readonly<Record<string, React.ComponentType<Readonly<Record<string, unknown>>>>>;\n\
 export type PcmExternRegistry = Readonly<Record<string, React.ComponentType<{ readonly data?: unknown }>>>;\n\n\
-export interface PcmMountProps {\n\
+export interface PcmMachineHandle<\n\
+  TViews extends object = Readonly<Record<string, () => unknown>>,\n\
+  TIn extends object = Readonly<Record<string, (...args: never[]) => void>>,\n\
+> {\n\
+  readonly views: TViews;\n\
+  readonly in: TIn;\n\
+  readonly canAccept: (fact: string, key?: string | number) => boolean;\n\
+  readonly subscribe: (listener: () => void) => () => void;\n\
+  readonly getSnapshot: () => unknown;\n\
+}\n\n\
+export interface PcmMountProps<\n\
+  TComponents extends object = PcmComponentRegistry,\n\
+  TExterns extends object = PcmExternRegistry,\n\
+> {\n\
   readonly views: Readonly<Record<string, unknown>>;\n\
   readonly send: (fact: string, payload?: Readonly<Record<string, unknown>>) => void;\n\
-  readonly canAccept: (fact: string) => boolean;\n\
-  readonly components: PcmComponentRegistry;\n\
-  readonly externs?: PcmExternRegistry;\n\
-  readonly transforms?: PcmTransformRegistry;\n\
+  readonly canAccept: (fact: string, key?: string | number) => boolean;\n\
+  readonly components: TComponents;\n\
+  readonly externs?: TExterns | undefined;\n\
+  readonly transforms?: PcmTransformRegistry | undefined;\n\
 }\n\n\
 function _renderComp(\n\
-  registry: PcmComponentRegistry,\n\
+  registry: object,\n\
   name: string,\n\
   props: Readonly<Record<string, unknown>>,\n\
   key?: string,\n\
 ): React.ReactElement {\n\
-  const Comp = registry[name];\n\
+  const Comp = (registry as Readonly<Record<string, React.ComponentType<Readonly<Record<string, unknown>>> | undefined>>)[name];\n\
   if (!Comp) {\n\
     throw new Error(`pcm: missing registered component \"${name}\"`);\n\
   }\n\
   return key !== undefined ? React.createElement(Comp, { ...props, key }) : React.createElement(Comp, props);\n\
+}\n\n\
+function _renderExtern(\n\
+  externs: object | undefined,\n\
+  adapter: string,\n\
+  data: unknown,\n\
+): React.ReactElement {\n\
+  const Ext = externs\n\
+    ? (externs as Readonly<Record<string, React.ComponentType<{ readonly data?: unknown }> | undefined>>)[adapter]\n\
+    : undefined;\n\
+  if (!Ext) {\n\
+    throw new Error(`pcm: missing extern adapter ${adapter}`);\n\
+  }\n\
+  return React.createElement(Ext, { data });\n\
+}\n\n\
+function _evalView(entry: unknown): unknown {\n\
+  return typeof entry === \"function\" ? (entry as () => unknown)() : entry;\n\
+}\n\n\
+function _readMachineViews(machine: PcmMachineHandle<object, object>, viewNames: readonly string[]): Readonly<Record<string, unknown>> {\n\
+  const src = machine.views as Readonly<Record<string, unknown>>;\n\
+  const out: Record<string, unknown> = {};\n\
+  for (const k of viewNames) {\n\
+    out[k] = _evalView(src[k]);\n\
+  }\n\
+  return out;\n\
+}\n\n\
+function _dispatchMachine(\n\
+  machine: PcmMachineHandle<object, object>,\n\
+  fact: string,\n\
+  payload?: Readonly<Record<string, unknown>>,\n\
+): void {\n\
+  const fn = (machine.in as Readonly<Record<string, unknown>>)[fact];\n\
+  if (typeof fn !== \"function\") {\n\
+    throw new Error(`pcm: machine handle missing in.${fact}`);\n\
+  }\n\
+  if (payload !== undefined) {\n\
+    (fn as (arg: Readonly<Record<string, unknown>>) => void)(payload);\n\
+  } else {\n\
+    (fn as () => void)();\n\
+  }\n\
+}\n\n\
+function _usePcmSub(machine: { readonly subscribe: (listener: () => void) => () => void; readonly getSnapshot: () => unknown }): void {\n\
+  React.useSyncExternalStore(machine.subscribe, machine.getSnapshot, machine.getSnapshot);\n\
 }\n\n\
 void _getPath;\n\
 void _applyTransforms;\n\
 void _safeUrl;\n\
 void _asCollection;\n\
 void _checkedKey;\n\
-void _renderComp;\n\n",
+void _renderComp;\n\
+void _renderExtern;\n\
+void _readMachineViews;\n\
+void _dispatchMachine;\n\
+void _usePcmSub;\n\n",
     );
 
     for m in mounts {
@@ -251,9 +662,111 @@ void _renderComp;\n\n",
 }
 
 fn emit_react_mount_fn(out: &mut String, m: &ResolvedMount) {
-    let fn_name = format!("{}Mount", m.component);
+    let comp = &m.component;
+    let fn_name = format!("{comp}Mount");
+    let comps_iface = format!("{comp}MountComponents");
+    let externs_iface = format!("{comp}MountExterns");
+    let props_iface = format!("{comp}MountProps");
+    let contract = collect_react_mount_contract(m);
+
+    // 1. Typed per-mount Components interface (zero ComponentType<never> casts at call sites!).
+    out.push_str(&format!("export interface {comps_iface} {{\n"));
+    for (cname, bound_props) in &contract.components {
+        let key = ts_prop_key(cname);
+        if bound_props.is_empty() {
+            out.push_str(&format!(
+                "  readonly {key}: React.ComponentType<Record<string, never>>;\n"
+            ));
+        } else {
+            let fields: Vec<String> = bound_props
+                .iter()
+                .map(|(pk, pty)| format!("readonly {}: {pty}", ts_prop_key(pk)))
+                .collect();
+            out.push_str(&format!(
+                "  readonly {key}: React.ComponentType<{{ {} }}>;\n",
+                fields.join("; ")
+            ));
+        }
+    }
+    out.push_str("}\n\n");
+
+    // 2. Typed per-mount Externs interface when `extern` slots are used.
+    let externs_prop_decl = if !contract.externs.is_empty() {
+        out.push_str(&format!("export interface {externs_iface} {{\n"));
+        for ex in &contract.externs {
+            out.push_str(&format!(
+                "  readonly {}: React.ComponentType<{{ readonly data?: unknown }}>;\n",
+                ts_prop_key(ex)
+            ));
+        }
+        out.push_str("}\n\n");
+        format!("  readonly externs: {externs_iface};\n")
+    } else {
+        "  readonly externs?: PcmExternRegistry | undefined;\n".to_string()
+    };
+
+    // 3. Typed per-mount Props interface (controlled views/send/canAccept, pure & hook-free).
     out.push_str(&format!(
-        "export function {fn_name}({{ views, send, canAccept, components, externs = {{}}, transforms = {{}} }}: PcmMountProps): React.ReactElement {{\n\
+        "export interface {props_iface} {{\n\
+  readonly views: Readonly<Record<string, unknown>>;\n\
+  readonly send: (fact: string, payload?: Readonly<Record<string, unknown>>) => void;\n\
+  readonly canAccept: (fact: string, key?: string | number) => boolean;\n\
+  readonly components: {comps_iface};\n\
+{externs_prop_decl}\
+  readonly transforms?: PcmTransformRegistry | undefined;\n\
+}}\n\n"
+    ));
+
+    // 4. Typed per-mount Machine handle contract & React-subscribed MachineMount wrapper.
+    let is_multi_ctx = contract.contexts.len() > 1;
+    if is_multi_ctx {
+        let machines_iface = format!("{comp}MountMachines");
+        out.push_str(&format!("export interface {machines_iface} {{\n"));
+        for ctx in &contract.contexts {
+            let hty = format_machine_handle_type(
+                contract.views_by_ctx.get(ctx),
+                contract.facts_by_ctx.get(ctx),
+            );
+            out.push_str(&format!("  readonly {}: {hty};\n", ts_prop_key(ctx)));
+        }
+        out.push_str("}\n\n");
+        out.push_str(&format!(
+            "export interface {comp}MachineMountProps {{\n\
+  readonly machines: {machines_iface};\n\
+  readonly components: {comps_iface};\n\
+{externs_prop_decl}\
+  readonly transforms?: PcmTransformRegistry | undefined;\n\
+}}\n\n"
+        ));
+    } else {
+        let primary = contract
+            .contexts
+            .first()
+            .map(String::as_str)
+            .unwrap_or(&m.primary_context);
+        let machine_ty = format_machine_handle_type(
+            contract.views_by_ctx.get(primary),
+            contract.facts_by_ctx.get(primary),
+        );
+        out.push_str(&format!(
+            "export type {comp}MountMachine = {machine_ty};\n\n\
+export interface {comp}MachineMountProps {{\n\
+  readonly machine: {comp}MountMachine;\n\
+  readonly components: {comps_iface};\n\
+{externs_prop_decl}\
+  readonly transforms?: PcmTransformRegistry | undefined;\n\
+}}\n\n"
+        ));
+    }
+
+    // 5. Pure stateless `{Component}Mount` function.
+    let externs_param = if !contract.externs.is_empty() {
+        "externs"
+    } else {
+        "externs = {}"
+    };
+    out.push_str(&format!(
+        "export function {fn_name}({{ views, send, canAccept, components, {externs_param}, transforms = {{}} }}: {props_iface}): React.ReactElement {{\n\
   void views;\n\
   void send;\n\
   void canAccept;\n\
@@ -267,6 +780,7 @@ fn emit_react_mount_fn(out: &mut String, m: &ResolvedMount) {
         &m.each_blocks,
         &m.extern_slots,
         None,
+        None,
         "  ",
         0,
     );
@@ -276,6 +790,115 @@ fn emit_react_mount_fn(out: &mut String, m: &ResolvedMount) {
 }}\n\n",
         js_str(&m.component)
     ));
+
+    // 6. React-subscribed `{Component}MachineMount` component (compile-time machine + component pairing).
+    let externs_pass = "externs, ";
+    if is_multi_ctx {
+        let primary = contract
+            .contexts
+            .first()
+            .map(String::as_str)
+            .unwrap_or(&m.primary_context);
+        out.push_str(&format!(
+            "export function {comp}MachineMount({{ machines, components, externs, transforms }}: {comp}MachineMountProps): React.ReactElement {{\n"
+        ));
+        for ctx in &contract.contexts {
+            let key = ts_prop_key(ctx);
+            out.push_str(&format!("  _usePcmSub(machines.{key});\n"));
+        }
+        out.push_str("  const _machineMap = machines as unknown as Readonly<Record<string, PcmMachineHandle<object, object>>>;\n");
+        out.push_str("  const views: Record<string, unknown> = {\n");
+        for ctx in &contract.contexts {
+            let key = ts_prop_key(ctx);
+            let vnames: Vec<String> = contract
+                .views_by_ctx
+                .get(ctx)
+                .map(|s| s.iter().map(|v| js_str(v)).collect())
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "    {key}: _readMachineViews(machines.{key}, [{}]),\n",
+                vnames.join(", ")
+            ));
+        }
+        out.push_str("  };\n");
+        // Also expose primary context views at top level when unqualified paths were used.
+        if !primary.is_empty() && contract.has_unqualified_views {
+            if let Some(pviews) = contract.views_by_ctx.get(primary) {
+                if !pviews.is_empty() {
+                    out.push_str(&format!(
+                        "  Object.assign(views, views[{}] as Readonly<Record<string, unknown>>);\n",
+                        js_str(primary)
+                    ));
+                }
+            }
+        }
+        let primary_key = ts_prop_key(primary);
+        out.push_str(&format!(
+            "  const _resolveCtx = (fact: string): readonly [PcmMachineHandle<object, object>, string] => {{\n\
+    const dot = fact.indexOf(\".\");\n\
+    if (dot > 0) {{\n\
+      const c = fact.slice(0, dot);\n\
+      const m = _machineMap[c];\n\
+      if (m) return [m, fact.slice(dot + 1)];\n\
+    }}\n\
+    return [machines.{primary_key}, fact];\n\
+  }};\n\
+  const send = (fact: string, payload?: Readonly<Record<string, unknown>>): void => {{\n\
+    const [m, name] = _resolveCtx(fact);\n\
+    _dispatchMachine(m, name, payload);\n\
+  }};\n\
+  const canAccept = (fact: string, key?: string | number): boolean => {{\n\
+    const [m, name] = _resolveCtx(fact);\n\
+    return m.canAccept(name, key);\n\
+  }};\n\
+  return React.createElement({fn_name}, {{ views, send, canAccept, components, {externs_pass}transforms }});\n\
+}}\n\n"
+        ));
+    } else {
+        let primary = contract
+            .contexts
+            .first()
+            .map(String::as_str)
+            .unwrap_or(&m.primary_context);
+        let vnames: Vec<String> = contract
+            .views_by_ctx
+            .get(primary)
+            .map(|s| s.iter().map(|v| js_str(v)).collect())
+            .unwrap_or_default();
+        let has_prefixed = contract.ctx_prefixed_views.contains(primary);
+        let prefix_strip = if primary.is_empty() {
+            "fact".to_string()
+        } else {
+            let pfx = format!("{primary}.");
+            format!(
+                "fact.startsWith({}) ? fact.slice({}) : fact",
+                js_str(&pfx),
+                pfx.len()
+            )
+        };
+        out.push_str(&format!(
+            "export function {comp}MachineMount({{ machine, components, externs, transforms }}: {comp}MachineMountProps): React.ReactElement {{\n\
+  _usePcmSub(machine);\n\
+  const _flatViews = _readMachineViews(machine, [{}]);\n",
+            vnames.join(", ")
+        ));
+        if has_prefixed && !primary.is_empty() {
+            out.push_str(&format!(
+                "  const views: Readonly<Record<string, unknown>> = {{ ..._flatViews, {}: _flatViews }};\n",
+                ts_prop_key(primary)
+            ));
+        } else {
+            out.push_str("  const views = _flatViews;\n");
+        }
+        out.push_str(&format!(
+            "  const send = (fact: string, payload?: Readonly<Record<string, unknown>>): void => {{\n\
+    _dispatchMachine(machine, {prefix_strip}, payload);\n\
+  }};\n\
+  const canAccept = (fact: string, key?: string | number): boolean => machine.canAccept({prefix_strip}, key);\n\
+  return React.createElement({fn_name}, {{ views, send, canAccept, components, {externs_pass}transforms }});\n\
+}}\n\n"
+        ));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -286,6 +909,7 @@ fn emit_react_props_object(
     each_blocks: &[ResolvedEach],
     extern_slots: &[ResolvedExternSlot],
     scope_var: Option<&str>,
+    row_key_var: Option<&str>,
     indent: &str,
     depth: usize,
 ) -> String {
@@ -308,7 +932,7 @@ fn emit_react_props_object(
         let base_expr = prop_value_expr(p, scope_var);
         if let Some(sends) = gate_by_disabled_prop.get(&p.prop) {
             merged_disabled.insert(p.prop.clone());
-            let gate = gate_expr(sends, "canAccept");
+            let gate = gate_expr_with_key(sends, "canAccept", row_key_var);
             lines.push(format!(
                 "{inner}{}: Boolean({base_expr}) || ({gate}),",
                 p.prop
@@ -344,7 +968,7 @@ fn emit_react_props_object(
 
     for (disabled_prop, sends) in &gate_by_disabled_prop {
         if !merged_disabled.contains(disabled_prop) {
-            let gate = gate_expr(sends, "canAccept");
+            let gate = gate_expr_with_key(sends, "canAccept", row_key_var);
             lines.push(format!("{inner}{disabled_prop}: {gate},"));
         }
     }
@@ -363,6 +987,7 @@ fn emit_react_props_object(
             &wm.mount.each_blocks,
             &wm.mount.extern_slots,
             scope_var,
+            row_key_var,
             &inner,
             depth,
         );
@@ -383,10 +1008,9 @@ fn emit_react_props_object(
             None => "undefined".into(),
         };
         lines.push(format!(
-            "{inner}{}: (() => {{ const Ext = externs[{}]; if (!Ext) {{ throw new Error(`pcm: missing extern adapter {}`); }} return React.createElement(Ext, {{ data: {data_expr} }}); }})(),",
+            "{inner}{}: _renderExtern(externs, {}, {data_expr}),",
             ex.slot,
             js_str(&ex.adapter),
-            ex.adapter,
         ));
     }
 
@@ -407,6 +1031,7 @@ fn emit_react_each_expr(
     let col_expr = view_path_expr(&each.from, parent_scope);
     let item_var = format!("_item_{depth}_{sibling_idx}");
     let seen_var = format!("_seen_{depth}_{sibling_idx}");
+    let key_var = format!("_key_{depth}_{sibling_idx}");
     let key_expr = format!(
         "_checkedKey({item_var}, {}, {}, {seen_var})",
         js_str(&each.key),
@@ -430,11 +1055,12 @@ fn emit_react_each_expr(
                 nested_each,
                 extern_slots,
                 Some(&item_var),
+                Some(&key_var),
                 &inner,
                 depth + 1,
             );
             format!(
-                "(() => {{ const _col = _asCollection({col_expr}, {}); const {seen_var} = new Set<string>(); return _col.map(({item_var}) => _renderComp(components, {}, {child_props}, {key_expr})); }})()",
+                "(() => {{ const _col = _asCollection({col_expr}, {}); const {seen_var} = new Set<string>(); return _col.map(({item_var}) => {{ const {key_var} = {key_expr}; return _renderComp(components, {}, {child_props}, {key_var}); }}); }})()",
                 js_str(&each.slot),
                 js_str(comp_name)
             )
@@ -449,17 +1075,19 @@ fn emit_react_each_expr(
                     &arm.nested_each,
                     &arm.extern_slots,
                     Some(&item_var),
+                    Some(&key_var),
                     &inner,
                     depth + 1,
                 );
                 branches.push(format!(
-                    "{inner}  case {}: return _renderComp(components, {}, {arm_props}, {key_expr});",
+                    "{inner}  case {}: return _renderComp(components, {}, {arm_props}, {key_var});",
                     js_str(&arm.variant),
                     js_str(&arm.component),
                 ));
             }
             format!(
                 "(() => {{ const _col = _asCollection({col_expr}, {}); const {seen_var} = new Set<string>(); return _col.map(({item_var}) => {{\n\
+{inner}const {key_var} = {key_expr};\n\
 {inner}const _disc = String({item_var}[{}] ?? \"\");\n\
 {inner}switch (_disc) {{\n\
 {}\n\

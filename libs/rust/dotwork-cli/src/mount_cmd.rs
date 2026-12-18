@@ -251,7 +251,7 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
         machine_sources.push(ManifestSource::new(p.to_string_lossy().into_owned(), bytes));
     }
 
-    let compiled = match compile_pcm_verified(
+    let mut compiled = match compile_pcm_verified(
         &pcm_src,
         &pcm_path.to_string_lossy(),
         &ui_sources,
@@ -274,6 +274,7 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
         TargetKind::Dom => "mount.dom.ts",
     };
     let code_dest = out_dir.join(format!("{stem}.{ext}"));
+    compiled.record_output_provenance(code_dest.to_string_lossy().into_owned());
     let mut batch: Vec<(PathBuf, String)> = Vec::with_capacity(1 + compiled.evidences.len());
     batch.push((code_dest.clone(), compiled.code));
 

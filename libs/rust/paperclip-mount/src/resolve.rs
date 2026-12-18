@@ -338,6 +338,7 @@ pub struct ResolvedPropBind {
     pub transforms: Vec<String>,
     pub wildcard: bool,
     pub is_url_sink: bool,
+    pub value_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -359,6 +360,9 @@ pub struct ResolvedPayloadField {
 pub struct ResolvedSignalBind {
     pub signal: String,
     pub send: String,
+    pub owner_ctx: String,
+    pub fact_name: String,
+    pub fact_fields: BTreeMap<String, String>,
     pub payload_fields: Vec<ResolvedPayloadField>,
     pub signal_params: Vec<String>,
     pub auto_disable: bool,
@@ -764,10 +768,12 @@ fn validate_fact_payload(
 
 /// Resolves a view or row source path ONCE into its canonical qualified identity, canonical
 /// runtime lookup path, and resolved type so generated code and `binding.evidence.v1` always agree!
+#[allow(clippy::too_many_arguments)]
 fn resolve_source_path(
     path: &str,
     primary_ctx: &str,
     mounted_ctxs: &[String],
+    qualify_runtime: bool,
     row_scope: Option<&RowScope>,
     index: &ManifestIndex,
     span: Span,
@@ -926,8 +932,8 @@ fn resolve_source_path(
 
     let tail = field_segs.join(".");
     let canonical = format!("{owner_ctx}.{view_name}.{tail}");
-    // Single-context runtimes pass `{ ui: ... }` directly; multi-context runtimes key by context!
-    let runtime_path = if mounted_ctxs.len() > 1 {
+    // Single-context runtimes pass `{ ui: ... }` directly; multi-context subtrees key by context!
+    let runtime_path = if qualify_runtime {
         canonical.clone()
     } else {
         format!("{view_name}.{tail}")
@@ -1147,6 +1153,33 @@ fn validate_slot_port(
     }
 }
 
+fn collect_subtree_contexts(m: &MountDecl, out: &mut BTreeSet<String>) {
+    for spec in &m.machines {
+        let ctx = spec.split('.').next().unwrap_or(spec);
+        if !ctx.is_empty() {
+            out.insert(ctx.to_string());
+        }
+    }
+    collect_items_contexts(&m.items, out);
+}
+
+fn collect_items_contexts(items: &[MountItem], out: &mut BTreeSet<String>) {
+    for item in items {
+        match item {
+            MountItem::WhenMount { mount, .. } => collect_subtree_contexts(mount, out),
+            MountItem::EachBlock { body, .. } => match body {
+                EachBody::Inline { items, .. } => collect_items_contexts(items, out),
+                EachBody::Match { arms, .. } => {
+                    for arm in arms {
+                        collect_items_contexts(&arm.items, out);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+}
+
 pub fn resolve_pcm(
     pcm: &PcmFile,
     index: &ManifestIndex,
@@ -1167,10 +1200,14 @@ pub fn resolve_pcm(
             continue;
         }
         let primary_ctx = primary_context_of(&m.machines);
+        let mut all_ctxs = BTreeSet::new();
+        collect_subtree_contexts(m, &mut all_ctxs);
+        let qualify_runtime = all_ctxs.len() > 1;
         let rm = resolve_mount(
             m,
             &primary_ctx,
             &m.machines,
+            qualify_runtime,
             None,
             &m.component,
             index,
@@ -1185,10 +1222,12 @@ pub fn resolve_pcm(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_mount(
     m: &MountDecl,
     primary_ctx: &str,
     inherited_machines: &[String],
+    qualify_runtime: bool,
     row_scope: Option<&RowScope>,
     instance_path: &str,
     index: &ManifestIndex,
@@ -1229,6 +1268,7 @@ fn resolve_mount(
         comp_info,
         &eff_ctx,
         &eff_machines,
+        qualify_runtime,
         row_scope,
         &m.items,
         index,
@@ -1270,6 +1310,7 @@ fn resolve_items(
     comp_info: Option<&UiComponentInfo>,
     primary_ctx: &str,
     eff_machines: &[String],
+    qualify_runtime: bool,
     row_scope: Option<&RowScope>,
     items: &[MountItem],
     index: &ManifestIndex,
@@ -1349,6 +1390,7 @@ fn resolve_items(
                     from,
                     primary_ctx,
                     &mounted_ctxs,
+                    qualify_runtime,
                     row_scope,
                     index,
                     *span,
@@ -1364,6 +1406,11 @@ fn resolve_items(
                     transforms: transforms.clone(),
                     wildcard: false,
                     is_url_sink: sink.as_deref() == Some("url_href"),
+                    value_type: if transforms.is_empty() {
+                        src.field_type
+                    } else {
+                        None
+                    },
                 });
                 edges.push(ResolvedEdge {
                     instance: instance_path.to_string(),
@@ -1498,7 +1545,7 @@ fn resolve_items(
                         }
                         matched_any = true;
                         let canonical_from = format!("{resolved_ctx}.{view_name}.{pname}");
-                        let runtime_from = if mounted_ctxs.len() > 1 {
+                        let runtime_from = if qualify_runtime {
                             canonical_from.clone()
                         } else {
                             format!("{view_name}.{pname}")
@@ -1514,6 +1561,7 @@ fn resolve_items(
                             transforms: Vec::new(),
                             wildcard: true,
                             is_url_sink: sink.as_deref() == Some("url_href"),
+                            value_type: vinfo.fields.get(pname).cloned(),
                         });
                         expanded_wildcards.push(format!(
                             "{pattern} => {component}.{pname} <- {canonical_from}"
@@ -1659,6 +1707,7 @@ fn resolve_items(
                                 p,
                                 primary_ctx,
                                 &mounted_ctxs,
+                                qualify_runtime,
                                 row_scope,
                                 index,
                                 a.span,
@@ -1735,9 +1784,19 @@ fn resolve_items(
                     );
                 }
 
+                let runtime_send = if qualify_runtime && !fact_ctx.is_empty() {
+                    qualified_send.clone()
+                } else {
+                    send.clone()
+                };
                 signals.push(ResolvedSignalBind {
                     signal: signal.clone(),
-                    send: send.clone(),
+                    send: runtime_send,
+                    owner_ctx: fact_ctx.clone(),
+                    fact_name: fact_name_canonical.clone(),
+                    fact_fields: fact_info_opt
+                        .map(|f| f.fields.clone())
+                        .unwrap_or_default(),
                     payload_fields,
                     signal_params,
                     auto_disable: *auto_disable,
@@ -1847,9 +1906,17 @@ fn resolve_items(
                                 value: ResolvedPayloadValue::SignalParam(p.clone()),
                             })
                             .collect();
+                        let runtime_send = if qualify_runtime && !fact_ctx.is_empty() {
+                            qualified_send.clone()
+                        } else {
+                            sname.clone()
+                        };
                         signals.push(ResolvedSignalBind {
                             signal: sname.clone(),
-                            send: sname.clone(),
+                            send: runtime_send,
+                            owner_ctx: fact_ctx.clone(),
+                            fact_name: fact_name.clone(),
+                            fact_fields: finfo.fields.clone(),
                             payload_fields,
                             signal_params: pinfo.params.clone(),
                             auto_disable: true,
@@ -1889,6 +1956,7 @@ fn resolve_items(
                     clean_cond,
                     primary_ctx,
                     &mounted_ctxs,
+                    qualify_runtime,
                     row_scope,
                     index,
                     *span,
@@ -1932,6 +2000,7 @@ fn resolve_items(
                     mount,
                     primary_ctx,
                     eff_machines,
+                    qualify_runtime,
                     row_scope,
                     &child_instance,
                     index,
@@ -1978,6 +2047,7 @@ fn resolve_items(
                     from,
                     primary_ctx,
                     &mounted_ctxs,
+                    qualify_runtime,
                     row_scope,
                     index,
                     *span,
@@ -2093,6 +2163,7 @@ fn resolve_items(
                             row_comp_info,
                             primary_ctx,
                             eff_machines,
+                            qualify_runtime,
                             Some(&child_row_scope),
                             row_items,
                             index,
@@ -2172,6 +2243,7 @@ fn resolve_items(
                                 arm_info,
                                 primary_ctx,
                                 eff_machines,
+                                qualify_runtime,
                                 Some(&child_row_scope),
                                 &arm.items,
                                 index,
@@ -2233,6 +2305,7 @@ fn resolve_items(
                         f,
                         primary_ctx,
                         &mounted_ctxs,
+                        qualify_runtime,
                         row_scope,
                         index,
                         *span,
