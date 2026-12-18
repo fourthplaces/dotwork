@@ -15,6 +15,7 @@ mod heal_cmd;
 mod import_cmd;
 mod lint_cmd;
 mod mcp_cmd;
+mod mount_cmd;
 mod preview_cmd;
 mod rail_adapter;
 mod render_cmd;
@@ -94,6 +95,8 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
   dotwork preview <in.dotwork> --metal [--ws <url>] [--headless] [--width <px>] [--height <px>] [--frames <n>] [--out <png>]
   dotwork preview <in.dotwork> --diff [--width <px>] [--height <px>] [--frames <n>] [--out-diff <png>] [--json]
                                          Preview natively on Apple Metal or diff Metal vs reference GPU parity
+  dotwork mount <file.pcm> [--ui <ui.manifest.v1.json>]* [--machine <machine.manifest.v1.json>]* [--target react|dom] [--out <dir>]
+                                         Compile a Paperclip Mount (.pcm) file into React/Direct-DOM bindings + binding.evidence.v1
   dotwork mcp [--url <http://...>] [--standalone]
                                          Serve JSON-RPC 2.0 MCP on stdin/stdout (standalone + HTTP bridge)
 
@@ -131,6 +134,7 @@ fn main() -> ExitCode {
         Some("ui-manifest") => rail_adapter::run_ui_manifest_cli(rest),
         Some("rail-scaffold") => rail_adapter::run_rail_scaffold_cli(rest),
         Some("rail-mounts") => rail_adapter::run_rail_mounts_cli(rest),
+        Some("mount") => mount_cmd::run_mount_cli(rest),
         Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),

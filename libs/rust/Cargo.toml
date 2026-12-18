@@ -23,6 +23,8 @@ members = [
     "paperclip-html",
     # First-party Native (SwiftUI & Jetpack Compose) codegen target for Paperclip's Portable Core.
     "paperclip-native",
+    # Standalone Paperclip Mount (.pcm) compiler emitting React/Direct-DOM bindings + binding.evidence.v1.
+    "paperclip-mount",
     # Dotwork target adapter for Paperclip (`dotwork/skin` and `dotwork/brushwork`).
     "dotwork-paperclip",
     # Host project environment readiness, ecosystem drivers, and ManagedWebStage lifecycle.
@@ -78,6 +80,7 @@ dotwork-player-ffi = { path = "dotwork-player-ffi" }
 paperclip = { path = "paperclip" }
 paperclip-html = { path = "paperclip-html" }
 paperclip-native = { path = "paperclip-native" }
+paperclip-mount = { path = "paperclip-mount" }
 dotwork-paperclip = { path = "dotwork-paperclip" }
 dotwork-env = { path = "dotwork-env" }
 dotwork-mcp-schema = { path = "dotwork-mcp-schema" }
