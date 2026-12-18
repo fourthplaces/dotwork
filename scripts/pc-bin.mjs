@@ -57,21 +57,21 @@ export function expandBinArgs(binName, rawArgs, config) {
     return args;
   }
 
-  if (binName === 'pc-react') {
+  if (binName === 'pc-react' || binName === 'pc-dom') {
     let hasExplicitInput = false;
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i];
       if (a === '--dir') {
         hasExplicitInput = true;
         i += 1;
-      } else if (a === '--changed') {
+      } else if (a === '--changed' || a === '--out-dir' || a === '-o' || a === '--runtime' || a === '--token-prefix') {
         i += 1;
       } else if (!a.startsWith('-')) {
         hasExplicitInput = true;
       }
     }
     if (!hasExplicitInput) {
-      if (config.paperclip.emitDts && !args.includes('--dts')) {
+      if (binName === 'pc-react' && config.paperclip.emitDts && !args.includes('--dts')) {
         args.push('--dts');
       }
       for (const dir of config.paperclip.dirs) {

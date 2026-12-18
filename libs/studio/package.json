@@ -18,6 +18,7 @@
     "react-dom": "^19.0.0"
   },
   "dependencies": {
+    "@dotwork/pc-dom": "workspace:*",
     "@dotwork/ui": "workspace:*",
     "@fourthplaces/live-view": "https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-live-view-0.1.0.tgz",
     "@dotwork/stage-protocol": "workspace:*",

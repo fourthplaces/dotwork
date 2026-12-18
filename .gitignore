@@ -28,6 +28,8 @@ dist-embed/
 # Paperclip generated code
 *.pc.tsx
 *.pc.ts
+*.pc.dom.ts
+*.pc.dom.mjs
 *.pc.jsx
 *.pc.js
 *.pc.css

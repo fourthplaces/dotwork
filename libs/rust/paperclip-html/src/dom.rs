@@ -19,6 +19,7 @@ use paperclip::ast::{Expr, TriggerAtom, VariantKind};
 use paperclip::engine::BindingSource;
 
 use crate::css::{HtmlCssOutput, HtmlNode, LoweredComponent, ReactComponentCall};
+use paperclip::SlotState;
 
 /// Options controlling compiled `pc-dom` ES module emission.
 #[derive(Debug, Clone)]
@@ -663,7 +664,7 @@ impl<'a> CompileCtx<'a> {
     fn emit_children(&mut self, children: &[HtmlNode], parent_path: &[usize]) {
         let mut child_idx = 0usize;
         let mut prev_was_text = false;
-        let mut open_slots: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut open_slots: Vec<(String, Option<Vec<usize>>)> = Vec::new();
         let mut outside_slot_nodes = 0usize;
         let mut completed_slots_in_parent: Vec<usize> = Vec::new();
 
@@ -682,25 +683,33 @@ impl<'a> CompileCtx<'a> {
                     let mut p = parent_path.to_vec();
                     p.push(child_idx);
                     self.emit_node(child, &p, false, &[]);
-                    if open_slots.is_empty() {
+                    if open_slots.iter().all(|(_, sp)| sp.is_none()) {
                         outside_slot_nodes += 1;
                     }
                     child_idx += 1;
                     prev_was_text = true;
                 }
-                HtmlNode::SlotStart { name, .. } => {
-                    let mut p = parent_path.to_vec();
-                    p.push(child_idx);
-                    self.emit_node(child, &p, false, &[]);
-                    open_slots.push((name.clone(), p));
-                    child_idx += 1;
-                    prev_was_text = false;
+                HtmlNode::SlotStart { name, owner_virt_id, state, .. } => {
+                    let is_public_slot = owner_virt_id.is_none()
+                        && !matches!(state, SlotState::Filled)
+                        && !self.tpl.slots.iter().any(|s| s.name == *name)
+                        && !open_slots.iter().any(|(n, sp)| sp.is_some() && n == name);
+                    if is_public_slot {
+                        let mut p = parent_path.to_vec();
+                        p.push(child_idx);
+                        self.emit_node(child, &p, false, &[]);
+                        open_slots.push((name.clone(), Some(p)));
+                        child_idx += 1;
+                        prev_was_text = false;
+                    } else {
+                        open_slots.push((name.clone(), None));
+                    }
                 }
                 HtmlNode::SlotEnd { name, .. } => {
-                    let mut p = parent_path.to_vec();
-                    p.push(child_idx);
-                    self.emit_node(child, &p, false, &[]);
-                    if let Some((open_name, start_path)) = open_slots.pop() {
+                    if let Some((open_name, Some(start_path))) = open_slots.pop() {
+                        let mut p = parent_path.to_vec();
+                        p.push(child_idx);
+                        self.emit_node(child, &p, false, &[]);
                         let slot_name = if open_name.is_empty() {
                             name.clone()
                         } else {
@@ -717,18 +726,18 @@ impl<'a> CompileCtx<'a> {
                             has_fallback,
                             sole_child: false,
                         });
-                        if open_slots.is_empty() {
+                        if open_slots.iter().all(|(_, sp)| sp.is_none()) {
                             completed_slots_in_parent.push(slot_vec_idx);
                         }
+                        child_idx += 1;
+                        prev_was_text = false;
                     }
-                    child_idx += 1;
-                    prev_was_text = false;
                 }
                 other => {
                     let mut p = parent_path.to_vec();
                     p.push(child_idx);
                     self.emit_node(other, &p, false, &[]);
-                    if open_slots.is_empty() {
+                    if open_slots.iter().all(|(_, sp)| sp.is_none()) {
                         outside_slot_nodes += 1;
                     }
                     child_idx += 1;
@@ -2611,5 +2620,44 @@ public component ConfirmDialog {
         assert!(ts.contains("this._sigWired.has(\"ch0\")"), "child component signal key missing:\n{ts}");
         assert!(ts.contains("this._c0.onSignal(\"closeClicked\""), "transitive child onSignal missing:\n{ts}");
         assert!(ts.contains("this._c0.setSignalDisabled?.(\"closeClicked\", disabled)"), "transitive child disable missing:\n{ts}");
+    }
+
+    #[test]
+    fn skips_inlined_child_slot_anchors_to_prevent_duplicate_slot_keys() {
+        let src = r##"
+public component Box {
+  render div box {
+    slot children {
+      span { text "default" }
+    }
+  }
+}
+
+public component Shell {
+  render div shell {
+    Box {
+      span { text "one" }
+    }
+    Box {
+      span { text "two" }
+    }
+    slot body
+  }
+}
+"##;
+        let out = lower_single(src);
+        let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+        assert!(ts.contains("export function createShell"), "missing Shell factory:\n{ts}");
+        let shell_block = ts.split("class _H_Shell").nth(1).expect("missing _H_Shell");
+        assert_eq!(
+            shell_block.matches("\"children\": createSlot(").count(),
+            0,
+            "inlined filled child slots must not register on parent _H_Shell:\n{shell_block}"
+        );
+        assert_eq!(
+            shell_block.matches("\"body\": createSlot(").count(),
+            1,
+            "parent open slot must register exactly once:\n{shell_block}"
+        );
     }
 }

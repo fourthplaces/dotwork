@@ -766,6 +766,60 @@ for (const f of all) {
       }
     }
   }
+  // Wall 25a: libs/pc-dom stays zero-dependency, zero-React, and Studio-agnostic.
+  if (f.rel.startsWith('libs/pc-dom/src/')) {
+    for (const imp of f.imports) {
+      if (
+        imp.spec === 'react' ||
+        imp.spec.startsWith('react/') ||
+        imp.spec === 'react-dom' ||
+        imp.spec.startsWith('react-dom/') ||
+        imp.spec.startsWith('@dotwork/ui') ||
+        imp.spec.startsWith('@dotwork/studio') ||
+        imp.target.startsWith('libs/ui') ||
+        imp.target.startsWith('libs/studio') ||
+        imp.target.startsWith('designers/')
+      ) {
+        fail(25, f, `pc-dom imports ${imp.spec} (must stay zero-React and Studio-agnostic)`);
+      }
+    }
+  }
+  // Wall 25b (Zero-Sidecar MountedTarget & Direct-DOM boundary):
+  // DOM helpers (`libs/ui/src/dom/`) and MountedTarget surface/widget adapters (`libs/ui/src/surfaces/`,
+  // `libs/ui/src/widgets/`) must stay 100% React-free and never open sidecar channels to `.machine`
+  // contexts, Studio runtimes, or `telemetryBus` — strictly `spec.params` / `spec.emit` / `spec.mountSlot`.
+  if (
+    (f.rel.startsWith('libs/ui/src/dom/') ||
+      f.rel.startsWith('libs/ui/src/surfaces/') ||
+      f.rel.startsWith('libs/ui/src/widgets/')) &&
+    /\.(ts|tsx|js|mjs)$/.test(f.rel)
+  ) {
+    for (const imp of f.imports) {
+      if (
+        imp.spec === 'react' ||
+        imp.spec.startsWith('react/') ||
+        imp.spec === 'react-dom' ||
+        imp.spec.startsWith('react-dom/') ||
+        imp.spec.endsWith('.gen.ts') ||
+        imp.spec.endsWith('.gen') ||
+        imp.spec.startsWith('@dotwork/studio') ||
+        imp.target.startsWith('libs/studio') ||
+        imp.target.startsWith('designers/')
+      ) {
+        fail(25, f, `Direct-DOM/MountedTarget boundary imports ${imp.spec} (zero React and zero .machine sidecars allowed)`);
+      }
+    }
+    const sidecarHit = f.code.match(
+      /\b(?:createStudioMachine|createStudioRuntime|MachineGroup|studioRuntime|desktopRuntime|telemetryBus|StageTelemetryBus)\b/,
+    );
+    if (sidecarHit) {
+      fail(
+        25,
+        f,
+        `Direct-DOM/MountedTarget boundary references sidecar symbol '${sidecarHit[0]}' (communicate strictly via MountedTarget params/emit/mountSlot)`,
+      );
+    }
+  }
   // Wall 17: portable studio entry, containers, app core, and session client stay portable
   // (no hardcoded /api/ paths, localStorage, or window.history; legacy web-host engines live under domains/*/engine.ts).
   if (f.rel.startsWith('libs/studio/src/') && !f.rel.startsWith('libs/studio/src/domains/')) {
@@ -1536,4 +1590,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–24).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–25).`);

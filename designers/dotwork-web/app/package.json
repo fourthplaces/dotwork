@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@dotwork/code-runtime": "workspace:*",
+    "@dotwork/pc-dom": "workspace:*",
     "@dotwork/studio": "workspace:*",
     "@dotwork/ui": "workspace:*",
     "@dotwork/stage-protocol": "workspace:*",

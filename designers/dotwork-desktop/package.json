@@ -15,6 +15,7 @@
     "@dotwork/code-runtime": "workspace:*",
     "@dotwork/html-host": "workspace:*",
     "@dotwork/particle-host": "workspace:*",
+    "@dotwork/pc-dom": "workspace:*",
     "@dotwork/render-host": "workspace:*",
     "@dotwork/stage-protocol": "workspace:*",
     "@dotwork/studio": "workspace:*",

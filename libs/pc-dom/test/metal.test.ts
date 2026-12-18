@@ -898,6 +898,7 @@ test("reconcileKeyed delegates IME-safe Enter/blur commit and Escape revert for 
         update(next: any) {
           if (next?.val !== undefined) inp.value = next.val;
         },
+        setVar() {},
         destroy() {
           root.remove();
         },
