@@ -30,8 +30,9 @@ test('both designers may use shared libraries including @dotwork/ui and @dotwork
     'libs/stage-protocol/package.json': '{"name":"@dotwork/stage-protocol"}',
     'libs/ui/package.json': '{"name":"@dotwork/ui"}',
     'libs/ui/src/index.ts': "export { view } from './view.ts';",
+    'libs/ui/src/metal.ts': "export { view } from './view.ts';",
     'libs/ui/src/view.ts': 'export const view = 1;',
-    'designers/dotwork-web/app/src/main.tsx': "import { view } from '@dotwork/ui';",
+    'designers/dotwork-web/app/src/main.ts': "import { view } from '@dotwork/ui/metal';",
     'designers/dotwork-desktop/src/App.tsx': "import { view } from '@dotwork/ui';",
     'designers/native-studio/host.js': "import '@dotwork/stage-protocol';",
   });

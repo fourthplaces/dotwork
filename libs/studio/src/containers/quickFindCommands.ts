@@ -5,7 +5,7 @@ import {
   formatStandardsToml,
   type AiStandardsConfig,
   type QuickFindItem,
-} from '@dotwork/ui';
+} from '@dotwork/ui/metal';
 
 export interface QuickFindCommandContext {
   standards: AiStandardsConfig;

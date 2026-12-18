@@ -867,10 +867,12 @@ for (const f of all) {
     }
   }
   // Wall 25d (Zero-React Studio Metal core & Web Designer shell):
-  // The standalone web designer shell and Metal Studio runtime MUST stay 100% React-free.
+  // The standalone web designer shell and Metal Studio runtime MUST stay 100% React-free
+  // and must never import the legacy React `@dotwork/ui` root barrel (use `@dotwork/ui/metal`).
   if (
     f.rel.startsWith('designers/dotwork-web/app/src/') ||
     f.rel.startsWith('libs/studio/src/runtime/') ||
+    f.rel === 'libs/studio/src/containers/quickFindCommands.ts' ||
     f.rel === 'libs/studio/src/mountStudioApp.ts' ||
     f.rel === 'libs/studio/src/metal.ts' ||
     f.rel === 'libs/ui/src/metal.ts'
@@ -883,6 +885,9 @@ for (const f of all) {
         imp.spec.startsWith('react-dom/')
       ) {
         fail(25, f, `zero-React Metal core/shell imports ${imp.spec}`);
+      }
+      if (imp.spec === '@dotwork/ui') {
+        fail(25, f, "zero-React Metal core/shell imports legacy '@dotwork/ui' barrel (use '@dotwork/ui/metal')");
       }
     }
   }
