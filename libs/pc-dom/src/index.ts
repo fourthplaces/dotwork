@@ -21,6 +21,7 @@ export interface PcDomHandle<P = Record<string, any>> {
   readonly slots: Record<string, SlotHandle>;
   readonly primaryControl?: Element;
   readonly hasExitAnimation?: boolean;
+  readonly onSignal?: (signal: string, handler: (payload?: unknown) => void) => () => void;
   setVar(cssVar: string, value: string | number | undefined): void;
   update(next: Partial<P>): void;
   destroy(): void;
@@ -43,6 +44,8 @@ export interface MountedTargetSpec {
   component: string;
   sourceFile: string;
   params: Record<string, unknown>;
+  /** Emit a typed `.pc` signal from a black-box host widget back to the parent / `.rail` mount. */
+  emit?: (signal: string, payload?: unknown) => void;
 }
 
 export interface MountedTargetHandle {
@@ -59,7 +62,10 @@ export function registerTargetAdapter(target: string, adapter: TargetAdapterFn):
 }
 
 export function mountTarget(el: Element, spec: MountedTargetSpec): MountedTargetHandle | null {
-  const fn = targetAdapters.get(spec.target);
+  const fn =
+    targetAdapters.get(`${spec.target}:${spec.component}`) ??
+    targetAdapters.get(spec.component) ??
+    targetAdapters.get(spec.target);
   if (!fn) return null;
   return fn(el, spec) ?? null;
 }

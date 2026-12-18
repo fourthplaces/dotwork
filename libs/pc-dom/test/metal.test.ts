@@ -5,9 +5,11 @@ import {
   createScheduler,
   createSlot,
   createWasmContextBridge,
+  mountTarget,
   pushTopLayer,
   reconcileKeyed,
   reconcileVirtual,
+  registerTargetAdapter,
   safeUrl,
   type PcDomHandle,
 } from "../src/index.ts";
@@ -943,4 +945,40 @@ test("reconcileKeyed delegates IME-safe Enter/blur commit and Escape revert for 
   ]);
 
   list.destroy();
+});
+
+test("mountTarget resolves host:Component adapters and routes typed emit() signals", () => {
+  const received: Array<{ sig: string; payload: unknown }> = [];
+  const updates: Array<Record<string, unknown>> = [];
+  let destroyed = false;
+
+  registerTargetAdapter("host:MarkdownStream", (el, spec) => {
+    updates.push({ ...spec.params });
+    (el as any)._triggerLink = (href: string) => spec.emit?.("linkClicked", { href });
+    return {
+      update(next) {
+        updates.push({ ...next });
+      },
+      destroy() {
+        destroyed = true;
+      },
+    };
+  });
+
+  const hostEl = new FakeElement("div") as any;
+  const h = mountTarget(hostEl, {
+    target: "host",
+    component: "MarkdownStream",
+    sourceFile: "chat.pc",
+    params: { markdown: "# Hello" },
+    emit: (sig, payload) => received.push({ sig, payload }),
+  });
+  assert.ok(h);
+  h.update({ markdown: "# Updated" });
+  hostEl._triggerLink("https://dotwork.dev");
+  h.destroy();
+
+  assert.deepEqual(updates, [{ markdown: "# Hello" }, { markdown: "# Updated" }]);
+  assert.deepEqual(received, [{ sig: "linkClicked", payload: { href: "https://dotwork.dev" } }]);
+  assert.equal(destroyed, true);
 });

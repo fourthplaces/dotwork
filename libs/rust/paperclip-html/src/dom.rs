@@ -342,6 +342,8 @@ struct MountedTargetBinding {
     source_file: String,
     params_json: String,
     host_prop_bindings: Vec<(String, String)>,
+    /// `(emitted_signal, outer_component_signal)` mappings for black-box host widgets.
+    signal_map: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -377,9 +379,15 @@ struct CompileCtx<'a> {
 
 impl<'a> CompileCtx<'a> {
     fn compile_root(&mut self, comp: &LoweredComponent) {
-        if let HtmlNode::Element { tag, class_name, .. } = &comp.root {
-            self.tpl.is_svg = is_svg_tag(tag);
-            self.tpl.root_base_class = class_name.clone();
+        match &comp.root {
+            HtmlNode::Element { tag, class_name, .. } => {
+                self.tpl.is_svg = is_svg_tag(tag);
+                self.tpl.root_base_class = class_name.clone();
+            }
+            HtmlNode::MountedTarget { class_name, .. } => {
+                self.tpl.root_base_class = class_name.clone();
+            }
+            _ => {}
         }
         let initial_exclusive: Vec<String> = comp
             .variants
@@ -392,6 +400,16 @@ impl<'a> CompileCtx<'a> {
             })
             .collect();
         self.emit_node(&comp.root, &[], true, &initial_exclusive);
+        // For bodyless host widgets whose root is a `MountedTarget`, forward all declared signals directly.
+        if !comp.signals.is_empty() {
+            if let Some(root_mt) = self.tpl.mounted_targets.iter_mut().find(|m| m.path.is_empty()) {
+                for sig in &comp.signals {
+                    if !root_mt.signal_map.iter().any(|(k, _)| k == &sig.name) {
+                        root_mt.signal_map.push((sig.name.clone(), sig.name.clone()));
+                    }
+                }
+            }
+        }
     }
 
     fn can_compose_child(&self, call: &ReactComponentCall) -> bool {
@@ -589,6 +607,7 @@ impl<'a> CompileCtx<'a> {
                 self.tpl.html.push_str(&format!("<!--/s:{name}-->"));
             }
             HtmlNode::MountedTarget {
+                source_id,
                 target,
                 component_name,
                 source_file,
@@ -615,6 +634,12 @@ impl<'a> CompileCtx<'a> {
                         host_prop_bindings.push((param_name.clone(), prop.clone()));
                     }
                 }
+                let mut signal_map = Vec::new();
+                if let Some(fwds) = self.signal_forwards.get(source_id) {
+                    for fwd in fwds {
+                        signal_map.push((fwd.event.clone(), fwd.target.clone()));
+                    }
+                }
                 let params_json =
                     serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string());
                 self.tpl.mounted_targets.push(MountedTargetBinding {
@@ -624,6 +649,7 @@ impl<'a> CompileCtx<'a> {
                     source_file: source_file.clone(),
                     params_json,
                     host_prop_bindings,
+                    signal_map,
                 });
             }
         }
@@ -1148,6 +1174,10 @@ fn emit_component_class(
         if !tpl.mounted_targets.is_empty() {
             out.push_str("  _inInit: boolean;\n");
         }
+        let has_target_signals = tpl.mounted_targets.iter().any(|m| !m.signal_map.is_empty());
+        if has_target_signals {
+            out.push_str("  _sig: Map<string, Set<(payload?: unknown) => void>>;\n");
+        }
         if tpl.primary_control_path.is_some() {
             out.push_str("  readonly primaryControl: Element;\n");
         }
@@ -1333,7 +1363,11 @@ fn emit_component_class(
     }
 
     // Mount cross-target engines (`HtmlNode::MountedTarget`) — merge initial HostProp bindings
-    // directly into initial `params` so GPU engines get exact 1 mount + 0 redundant initial update!
+    // directly into initial `params` so GPU/host engines get exact 1 mount + 0 redundant initial update!
+    let has_target_signals = tpl.mounted_targets.iter().any(|m| !m.signal_map.is_empty());
+    if has_target_signals {
+        out.push_str("    this._sig = new Map();\n");
+    }
     for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
         let mv = &var_map[&mt.path];
         // Never leak absolute host filesystem paths (`/Users/...`) into compiled browser bundles!
@@ -1341,9 +1375,31 @@ fn emit_component_class(
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(&mt.source_file);
+        let emit_prop = if mt.signal_map.is_empty() {
+            String::new()
+        } else {
+            let direct_identity = mt.signal_map.iter().all(|(k, v)| k == v);
+            let p_sig = if emit_types { "sig: string, payload?: unknown" } else { "sig, payload" };
+            if direct_identity {
+                format!(
+                    ", emit: ({p_sig}) => {{ const _s = this._sig.get(sig); if (_s) for (const _f of _s) _f(payload); }}"
+                )
+            } else {
+                let map_entries = mt
+                    .signal_map
+                    .iter()
+                    .map(|(k, v)| format!("{}: {}", js_str(k), js_str(v)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    ", emit: ({p_sig}) => {{ const _m = ({{ {map_entries} }} as any)[sig] ?? sig; const _s = this._sig.get(_m); if (_s) for (const _f of _s) _f(payload); }}"
+                )
+                .replace(if emit_types { "" } else { " as any" }, "")
+            }
+        };
         if mt.host_prop_bindings.is_empty() {
             out.push_str(&format!(
-                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: {} }});\n",
+                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: {}{emit_prop} }});\n",
                 js_str(&mt.target),
                 js_str(&mt.component_name),
                 js_str(safe_source),
@@ -1365,7 +1421,7 @@ fn emit_component_class(
             }
             out.push_str("}\n");
             out.push_str(&format!(
-                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi} }});\n",
+                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi}{emit_prop} }});\n",
                 js_str(&mt.target),
                 js_str(&mt.component_name),
                 js_str(safe_source)
@@ -1828,8 +1884,24 @@ fn emit_component_class(
 
     out.push_str("  }\n");
 
+    if has_target_signals {
+        if emit_types {
+            out.push_str("  onSignal(name: string, fn: (payload?: unknown) => void): () => void {\n");
+        } else {
+            out.push_str("  onSignal(name, fn) {\n");
+        }
+        out.push_str("    let _s = this._sig.get(name);\n");
+        out.push_str("    if (!_s) { _s = new Set(); this._sig.set(name, _s); }\n");
+        out.push_str("    _s.add(fn);\n");
+        out.push_str("    return () => { _s!.delete(fn); };\n".replace(if emit_types { "" } else { "!" }, "").as_str());
+        out.push_str("  }\n");
+    }
+
     // Clean destroy() (zero detached node or engine leaks!)
     out.push_str("  destroy() {\n");
+    if has_target_signals {
+        out.push_str("    this._sig.clear();\n");
+    }
     for mi in 0..tpl.mounted_targets.len() {
         out.push_str(&format!("    if (this._m{mi}) this._m{mi}.destroy();\n"));
     }
@@ -2022,5 +2094,34 @@ public component BadgeIcon {
         // Static URL sanitizer matches dynamic safeUrl allowlist!
         assert_eq!(sanitize_static_url("java\tscript:alert(1)"), "about:blank");
         assert_eq!(sanitize_static_url("https://dotwork.dev/docs"), "https://dotwork.dev/docs");
+    }
+
+    #[test]
+    fn emits_bodyless_host_widget_with_props_and_signals() {
+        let src = r##"
+public component MarkdownStream {
+  prop markdown: string = ""
+  signal linkClicked(href: string)
+}
+
+public component ChatBubble {
+  prop body: string = ""
+  signal linkOpened(href: string)
+  render div bubble {
+    MarkdownStream (markdown: body) {
+      on linkClicked -> linkOpened
+    }
+  }
+}
+"##;
+        let out = lower_single(src);
+        assert_eq!(out.components.len(), 2, "both bodyless host widget and wrapper must lower");
+        let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+        assert!(ts.contains("data-pc-target=\\\"host\\\""), "missing host target attr:\n{ts}");
+        assert!(ts.contains("data-pc-component=\\\"MarkdownStream\\\""), "missing component attr:\n{ts}");
+        assert!(ts.contains("export function createMarkdownStream"), "missing standalone host widget factory:\n{ts}");
+        assert!(ts.contains("onSignal(name: string, fn: (payload?: unknown) => void)"), "missing onSignal method:\n{ts}");
+        assert!(ts.contains("\"linkClicked\": \"linkOpened\""), "missing forwarded host signal mapping:\n{ts}");
+        assert!(ts.contains("this._m0.update(_mp)"), "missing dynamic prop forwarding to host widget:\n{ts}");
     }
 }

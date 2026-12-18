@@ -5,7 +5,7 @@
 //! - `dotwork rail-mounts <topology.v1.json>` -> deserializes `topology.v1.json` ONCE into a typed
 //!   `TopologyPlan` IR, validates taint sinks up front, and emits compiled target bindings:
 //!     - `--target dom` (alias `metal`): fused compiled ES module importing Layer 1 `pc-dom` + `@dotwork/pc-dom`
-//!     - `--target web`: typed React `.mounts.tsx`
+//!     - `--target react` (alias `web`): typed React `<Comp>Screen` + `useSyncExternalStore` `<Comp>Mount`
 //!     - `--target swiftui`: typed SwiftUI `.mounts.swift`
 //!
 //! Keeps `airail-core` 100% free of Paperclip, React, SwiftUI, and DOM codegen.
@@ -46,6 +46,9 @@ struct TaintRule {
 struct MountPlan {
     component: String,
     #[serde(default)]
+    machines: Vec<String>,
+    /// Legacy singular `"machine"` fallback for v0.2 topologies.
+    #[serde(default)]
     machine: Option<String>,
     #[serde(default)]
     bindings: Vec<BindingSpec>,
@@ -55,6 +58,75 @@ struct MountPlan {
     each: Vec<EachPlan>,
     #[serde(default)]
     submounts: Vec<SubmountPlan>,
+}
+
+impl MountPlan {
+    fn effective_machines(&self) -> Vec<String> {
+        if !self.machines.is_empty() {
+            self.machines.clone()
+        } else if let Some(ref m) = self.machine {
+            vec![m.clone()]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// Active context scope for a mount: empty `multi` means single-context (or inherited single-context);
+/// non-empty `multi` maps context alias (e.g. `"chat"`) -> full machine path (e.g. `"chat.flow"`).
+#[derive(Debug, Clone, Default)]
+struct MountCtxScope {
+    multi: BTreeMap<String, String>,
+}
+
+impl MountCtxScope {
+    fn resolve_for_mount(&self, m: &MountPlan) -> Self {
+        let ms = m.effective_machines();
+        if ms.len() > 1 {
+            let mut multi = BTreeMap::new();
+            for mp in ms {
+                let ctx_name = mp.split('.').next().unwrap_or(mp.as_str()).to_string();
+                multi.insert(ctx_name, mp);
+            }
+            Self { multi }
+        } else if ms.len() == 1 {
+            Self::default()
+        } else {
+            self.clone()
+        }
+    }
+
+    fn is_multi(&self) -> bool {
+        !self.multi.is_empty()
+    }
+
+    /// Split a view path (`"ui.title"` in single-context, or `"chat.ui.title"` in multi-context)
+    /// into `(optional_ctx_name, view_name, field_tail)`.
+    fn split_view_path<'a>(&self, path: &'a str) -> (Option<&'a str>, &'a str, Option<&'a str>) {
+        if self.is_multi() {
+            let mut parts = path.splitn(3, '.');
+            let ctx = parts.next().unwrap_or("");
+            let view = parts.next().unwrap_or("");
+            let tail = parts.next();
+            (Some(ctx), view, tail)
+        } else {
+            let mut parts = path.splitn(2, '.');
+            let view = parts.next().unwrap_or("");
+            let tail = parts.next();
+            (None, view, tail)
+        }
+    }
+
+    /// Split a fact send (`"save"` in single-context, or `"composer.send"` in multi-context)
+    /// into `(optional_ctx_name, fact_name)`.
+    fn split_fact<'a>(&self, send: &'a str) -> (Option<&'a str>, &'a str) {
+        if self.is_multi() {
+            if let Some((ctx, fact)) = send.split_once('.') {
+                return (Some(ctx), fact);
+            }
+        }
+        (None, send)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -265,91 +337,111 @@ pub(crate) fn run_ui_manifest_cli(args: &[String]) -> u8 {
 
     let mut components = serde_json::Map::new();
     let mut digest_acc: u64 = 0xcbf29ce484222325;
+    let mut seen_files: BTreeSet<String> = BTreeSet::new();
     for path_str in files {
-        let src = match std::fs::read_to_string(path_str) {
-            Ok(s) => s,
+        let graph = match paperclip::PcGraph::load_fs(Path::new(path_str)) {
+            Ok(g) => g,
             Err(e) => {
-                eprintln!("dotwork ui-manifest: failed to read {path_str}: {e}");
+                eprintln!("dotwork ui-manifest: failed to load {path_str}: {e}");
                 return exit::COMMAND_ERROR;
             }
         };
-        for b in src.as_bytes() {
-            digest_acc ^= *b as u64;
-            digest_acc = digest_acc.wrapping_mul(0x100000001b3);
+        // Process imported documents first, then the entry document so entry components win on any name collision.
+        let mut ordered_docs: Vec<(&String, &paperclip::ast::Document)> = graph
+            .documents
+            .iter()
+            .filter(|(k, _)| *k != &graph.entry)
+            .map(|(k, d)| (k, d.as_ref()))
+            .collect();
+        if let Some(entry_doc) = graph.documents.get(&graph.entry) {
+            ordered_docs.push((&graph.entry, entry_doc.as_ref()));
         }
-        let doc = match paperclip::parser::parse_document(&src, path_str) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("dotwork ui-manifest: parse error in {path_str}: {e:?}");
-                return exit::COMMAND_ERROR;
-            }
-        };
-        for comp in &doc.components {
-            let mut ports = serde_json::Map::new();
 
-            for v in &comp.variants {
-                match &v.kind {
-                    VariantKind::Boolean { name, .. } => {
-                        ports.insert(
-                            name.clone(),
-                            json!({ "kind": "variant", "states": ["false", "true"] }),
-                        );
-                    }
-                    VariantKind::Exclusive { group, states, .. } => {
-                        ports.insert(
-                            group.clone(),
-                            json!({ "kind": "variant", "states": states }),
-                        );
+        for (doc_path, doc) in ordered_docs {
+            let is_entry = doc_path == &graph.entry;
+            if seen_files.insert(doc_path.clone()) {
+                if let Ok(src) = std::fs::read_to_string(doc_path) {
+                    for b in src.as_bytes() {
+                        digest_acc ^= *b as u64;
+                        digest_acc = digest_acc.wrapping_mul(0x100000001b3);
                     }
                 }
             }
-            for p in &comp.props {
-                ports
-                    .entry(p.name.clone())
-                    .or_insert_with(|| json!({ "kind": "prop" }));
-            }
-
-            let mut slots = BTreeSet::new();
-            let mut signal_events = BTreeMap::new();
-            if let Some(root) = &comp.render {
-                walk_element(root, &mut slots, &mut signal_events);
-            }
-            for s in slots {
-                ports.entry(s).or_insert_with(|| json!({ "kind": "slot" }));
-            }
-            for sig in &comp.signals {
-                let mut params_obj = serde_json::Map::new();
-                for p in &sig.params {
-                    let ty_str = p
-                        .type_expr
-                        .as_ref()
-                        .map(|t| t.format_inline())
-                        .unwrap_or_else(|| "any".to_string());
-                    params_obj.insert(p.name.clone(), json!(ty_str));
+            let display_source = if is_entry {
+                path_str.as_str()
+            } else {
+                doc_path.as_str()
+            };
+            for comp in &doc.components {
+                if !is_entry && !comp.is_public {
+                    continue;
                 }
-                let ev = signal_events
-                    .get(&sig.name)
-                    .cloned()
-                    .unwrap_or_else(|| "press".to_string());
-                ports.insert(
-                    sig.name.clone(),
+                let mut ports = serde_json::Map::new();
+
+                for v in &comp.variants {
+                    match &v.kind {
+                        VariantKind::Boolean { name, .. } => {
+                            ports.insert(
+                                name.clone(),
+                                json!({ "kind": "variant", "states": ["false", "true"] }),
+                            );
+                        }
+                        VariantKind::Exclusive { group, states, .. } => {
+                            ports.insert(
+                                group.clone(),
+                                json!({ "kind": "variant", "states": states }),
+                            );
+                        }
+                    }
+                }
+                for (_, p) in comp.all_props() {
+                    ports
+                        .entry(p.name.clone())
+                        .or_insert_with(|| json!({ "kind": "prop" }));
+                }
+
+                let mut slots = BTreeSet::new();
+                let mut signal_events = BTreeMap::new();
+                if let Some(root) = &comp.render {
+                    walk_element(root, &mut slots, &mut signal_events);
+                }
+                for s in slots {
+                    ports.entry(s).or_insert_with(|| json!({ "kind": "slot" }));
+                }
+                for sig in &comp.signals {
+                    let mut params_obj = serde_json::Map::new();
+                    for p in &sig.params {
+                        let ty_str = p
+                            .type_expr
+                            .as_ref()
+                            .map(|t| t.format_inline())
+                            .unwrap_or_else(|| "any".to_string());
+                        params_obj.insert(p.name.clone(), json!(ty_str));
+                    }
+                    let ev = signal_events
+                        .get(&sig.name)
+                        .cloned()
+                        .unwrap_or_else(|| "press".to_string());
+                    ports.insert(
+                        sig.name.clone(),
+                        json!({
+                            "kind": "signal",
+                            "event": ev,
+                            "params": params_obj,
+                            "required": true,
+                        }),
+                    );
+                }
+
+                components.insert(
+                    comp.name.clone(),
                     json!({
-                        "kind": "signal",
-                        "event": ev,
-                        "params": params_obj,
-                        "required": true,
+                        "public": comp.is_public,
+                        "source": display_source,
+                        "ports": ports,
                     }),
                 );
             }
-
-            components.insert(
-                comp.name.clone(),
-                json!({
-                    "public": comp.is_public,
-                    "source": path_str,
-                    "ports": ports,
-                }),
-            );
         }
     }
     println!(
@@ -671,7 +763,7 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
         }
     }
     let Some(tp) = topo_path else {
-        eprintln!("Usage: dotwork rail-mounts <topology.v1.json> [--pc <app.pc>] [--runtime <spec>] --out <dir> [--target dom|web|swiftui|all]");
+        eprintln!("Usage: dotwork rail-mounts <topology.v1.json> [--pc <app.pc>] [--runtime <spec>] --out <dir> [--target dom|react|web|swiftui|all]");
         return exit::USAGE;
     };
     let plan = match load_topology_plan(&tp, "rail-mounts") {
@@ -699,9 +791,9 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
         return exit::COMMAND_ERROR;
     }
 
-    // Lower `.pc` once upfront when provided so Direct-DOM, React, and SwiftUI share
-    // the exact same canonical signal contract index (`CompSignalIndex`).
-    let lowered_opt = if let Some(ref pc_file_str) = pc_path {
+    // Lower `.pc` (including every imported `.pc` module in the graph!) once upfront so
+    // Direct-DOM, React, and SwiftUI share the exact same canonical signal contract index (`CompSignalIndex`).
+    let lowered_graph_opt = if let Some(ref pc_file_str) = pc_path {
         let pc_file = Path::new(pc_file_str);
         let graph = match paperclip::PcGraph::load_fs(pc_file) {
             Ok(g) => g,
@@ -713,25 +805,40 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
                 return exit::COMMAND_ERROR;
             }
         };
-        match paperclip_html::lower_html_css(&graph) {
-            Ok(l) => Some(l),
-            Err(e) => {
-                eprintln!(
-                    "dotwork rail-mounts: failed to lower '{}': {e}",
-                    pc_file.display()
-                );
-                return exit::COMMAND_ERROR;
+        let mut lowered_modules: Vec<(String, paperclip_html::HtmlCssOutput)> = Vec::new();
+        // Lower imported dependencies first, then the entry document.
+        let mut ordered_paths: Vec<String> = graph
+            .documents
+            .keys()
+            .filter(|k| *k != &graph.entry)
+            .cloned()
+            .collect();
+        ordered_paths.push(graph.entry.clone());
+        for doc_path in ordered_paths {
+            let mut sub_graph = graph.clone();
+            sub_graph.entry = doc_path.clone();
+            match paperclip_html::lower_html_css(&sub_graph) {
+                Ok(l) => lowered_modules.push((doc_path, l)),
+                Err(e) => {
+                    eprintln!("dotwork rail-mounts: failed to lower '{doc_path}': {e}");
+                    return exit::COMMAND_ERROR;
+                }
             }
         }
+        Some((graph.entry, lowered_modules))
     } else {
         None
     };
-    let comp_sigs = lowered_opt
-        .as_ref()
-        .map(build_comp_signal_index)
-        .unwrap_or_default();
+    let mut comp_sigs = CompSignalIndex::new();
+    if let Some((_, ref modules)) = lowered_graph_opt {
+        for (_, l) in modules {
+            for (cname, smap) in build_comp_signal_index(l) {
+                comp_sigs.insert(cname, smap);
+            }
+        }
+    }
 
-    if target == "all" || target == "web" {
+    if target == "all" || target == "web" || target == "react" {
         if let Err(code) = emit_react_mounts_file(&plan.name, &plan.mounts, &comp_sigs, &out_dir) {
             return code;
         }
@@ -742,7 +849,7 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
         }
     }
     if target == "dom" || target == "metal" || (target == "all" && pc_path.is_some()) {
-        let (Some(pc_file), Some(lowered)) = (pc_path.as_deref(), lowered_opt.as_ref()) else {
+        let (Some(pc_file), Some((entry_path, modules))) = (pc_path.as_deref(), lowered_graph_opt.as_ref()) else {
             eprintln!("dotwork rail-mounts --target {target}: requires `--pc <app.pc>`");
             return exit::USAGE;
         };
@@ -750,7 +857,8 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             &plan.name,
             &plan.mounts,
             Path::new(pc_file),
-            lowered,
+            entry_path,
+            modules,
             &comp_sigs,
             &runtime_spec,
             external_css,
@@ -797,25 +905,108 @@ fn sanitize_ident(raw: &str) -> String {
     if out.is_empty() { "_".to_string() } else { out }
 }
 
-fn direct_view_expr(path: &str) -> String {
-    let mut parts = path.split('.');
-    let Some(view) = parts.next() else {
+fn view_var_ident(ctx_opt: Option<&str>, view: &str) -> String {
+    match ctx_opt {
+        Some(c) => format!("_v_{}__{}", sanitize_ident(c), sanitize_ident(view)),
+        None => format!("_v_{}", sanitize_ident(view)),
+    }
+}
+
+fn ctx_var_ident(ctx_opt: Option<&str>) -> String {
+    match ctx_opt {
+        Some(c) => format!("_ctx_{}", sanitize_ident(c)),
+        None => "ctx".to_string(),
+    }
+}
+
+fn direct_view_expr(path: &str, scope: &MountCtxScope) -> String {
+    let (ctx_opt, view, tail) = scope.split_view_path(path);
+    if view.is_empty() {
         return "undefined".to_string();
-    };
-    let mut expr = format!("_v_{}", sanitize_ident(view));
-    for seg in parts {
-        expr.push_str("?.");
-        expr.push_str(seg);
+    }
+    let mut expr = view_var_ident(ctx_opt, view);
+    if let Some(rest) = tail {
+        for seg in rest.split('.') {
+            expr.push_str("?.");
+            expr.push_str(seg);
+        }
     }
     expr
 }
 
-fn direct_item_expr(path: &str) -> String {
+fn direct_item_expr(path: &str, scope: &MountCtxScope) -> String {
     if let Some(rest) = path.strip_prefix("row.").or_else(|| path.strip_prefix("item.")) {
         format!("row?.{rest}")
     } else {
-        direct_view_expr(path)
+        direct_view_expr(path, scope)
     }
+}
+
+fn collect_direct_view_keys(m: &MountPlan, scope: &MountCtxScope) -> BTreeSet<(Option<String>, String)> {
+    let mut views = BTreeSet::new();
+    let mut add_path = |p: &str| {
+        if !p.starts_with("row.") && !p.starts_with("item.") {
+            let (ctx_opt, vn, _) = scope.split_view_path(p);
+            if !vn.is_empty() {
+                views.insert((ctx_opt.map(String::from), vn.to_string()));
+            }
+        }
+    };
+    for b in &m.bindings {
+        add_path(&b.from);
+    }
+    for s in &m.signals {
+        for a in &s.args {
+            add_path(a);
+        }
+    }
+    for e in &m.each {
+        add_path(&e.from);
+        for arm in &e.arms {
+            for b in &arm.bindings {
+                add_path(&b.from);
+            }
+        }
+    }
+    for sub in &m.submounts {
+        if let Some(ref f) = sub.from {
+            add_path(f);
+        }
+    }
+    views
+}
+
+fn collect_subtree_view_keys(
+    m: &MountPlan,
+    parent_scope: &MountCtxScope,
+    out: &mut BTreeSet<(Option<String>, String)>,
+) {
+    let scope = parent_scope.resolve_for_mount(m);
+    for vk in collect_direct_view_keys(m, &scope) {
+        out.insert(vk);
+    }
+    for sub in &m.submounts {
+        for c in &sub.cases {
+            collect_subtree_view_keys(&c.mount, &scope, out);
+        }
+    }
+}
+
+fn common_parent_dir(paths: &[&Path]) -> PathBuf {
+    let Some(first) = paths.first().and_then(|p| p.parent()) else {
+        return PathBuf::new();
+    };
+    let mut common: Vec<_> = first.components().collect();
+    for p in paths.iter().skip(1) {
+        let comps: Vec<_> = p.parent().map(|d| d.components().collect()).unwrap_or_default();
+        let shared = common
+            .iter()
+            .zip(comps.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        common.truncate(shared);
+    }
+    common.into_iter().collect()
 }
 
 fn is_url_like_port(port: &str) -> bool {
@@ -949,32 +1140,20 @@ fn emit_compiled_dom_mounts(
     rail_name: &str,
     mounts: &[MountPlan],
     pc_file: &Path,
-    lowered: &paperclip_html::HtmlCssOutput,
+    entry_path: &str,
+    modules: &[(String, paperclip_html::HtmlCssOutput)],
     comp_sigs: &CompSignalIndex,
     runtime_spec: &str,
     external_css: bool,
     out_dir: &Path,
 ) -> Result<(), u8> {
-    let mut css = paperclip_html::render_output_css(lowered);
-
     let mut row_comps = BTreeSet::new();
     for m in mounts {
         collect_each_row_components(m, &mut row_comps);
     }
-    for comp in &lowered.components {
-        if row_comps.contains(&comp.name) && !comp.root_class.is_empty() {
-            css.push_str(&format!("\n.{} {{ contain: layout style; }}\n", comp.root_class));
-        }
-    }
 
-    let mut comp_setters: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    for comp in &lowered.components {
-        comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(lowered, comp));
-    }
-
-    let pc_stem = pc_file.file_stem().and_then(|s| s.to_str()).unwrap_or(rail_name);
-    let dom_filename = format!("{pc_stem}.pc.dom.mjs");
-    let css_filename = format!("{pc_stem}.pc.css");
+    let doc_paths: Vec<&Path> = modules.iter().map(|(p, _)| Path::new(p.as_str())).collect();
+    let common_root = common_parent_dir(&doc_paths);
 
     let dom_opts = paperclip_html::DomCodegenOptions {
         css_import_path: None,
@@ -982,11 +1161,61 @@ fn emit_compiled_dom_mounts(
         emit_types: false,
         import_ext: ".pc.dom.mjs".to_string(),
     };
-    let dom_js = paperclip_html::emit_dom_js(lowered, &dom_opts);
-    std::fs::write(out_dir.join(&dom_filename), dom_js).map_err(|e| {
-        eprintln!("dotwork rail-mounts: failed writing {dom_filename}: {e}");
-        exit::COMMAND_ERROR
-    })?;
+
+    let mut css = String::new();
+    let mut comp_setters: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut comp_to_dom_spec: BTreeMap<String, String> = BTreeMap::new();
+
+    for (doc_path, lowered) in modules {
+        let is_entry = doc_path == entry_path;
+        let mod_css = paperclip_html::render_output_css(lowered);
+        if !mod_css.is_empty() {
+            if !css.is_empty() {
+                css.push('\n');
+            }
+            css.push_str(&mod_css);
+        }
+        for comp in &lowered.components {
+            if row_comps.contains(&comp.name) && !comp.root_class.is_empty() {
+                css.push_str(&format!("\n.{} {{ contain: layout style; }}\n", comp.root_class));
+            }
+            comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(lowered, comp));
+        }
+
+        let p = Path::new(doc_path.as_str());
+        let rel = p
+            .strip_prefix(&common_root)
+            .unwrap_or_else(|_| Path::new(p.file_name().unwrap_or_default()));
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let dom_rel = rel_str
+            .strip_suffix(".pc")
+            .map(|stem| format!("{stem}.pc.dom.mjs"))
+            .unwrap_or_else(|| format!("{rel_str}.dom.mjs"));
+        let dom_dest = out_dir.join(&dom_rel);
+        if let Some(parent) = dom_dest.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!(
+                    "dotwork rail-mounts: failed creating '{}': {e}",
+                    parent.display()
+                );
+                return Err(exit::COMMAND_ERROR);
+            }
+        }
+        let dom_js = paperclip_html::emit_dom_js(lowered, &dom_opts);
+        std::fs::write(&dom_dest, dom_js).map_err(|e| {
+            eprintln!("dotwork rail-mounts: failed writing {}: {e}", dom_dest.display());
+            exit::COMMAND_ERROR
+        })?;
+        let import_spec = format!("./{dom_rel}");
+        for comp in &lowered.components {
+            if is_entry || comp.is_public {
+                comp_to_dom_spec.insert(comp.name.clone(), import_spec.clone());
+            }
+        }
+    }
+
+    let pc_stem = pc_file.file_stem().and_then(|s| s.to_str()).unwrap_or(rail_name);
+    let css_filename = format!("{pc_stem}.pc.css");
     std::fs::write(out_dir.join(&css_filename), &css).map_err(|e| {
         eprintln!("dotwork rail-mounts: failed writing {css_filename}: {e}");
         exit::COMMAND_ERROR
@@ -996,12 +1225,15 @@ fn emit_compiled_dom_mounts(
     for m in mounts {
         collect_mount_components(m, &mut used_comps);
     }
-    let lowered_names: BTreeSet<String> = lowered.components.iter().map(|c| c.name.clone()).collect();
-    let import_factories: Vec<String> = used_comps
-        .iter()
-        .filter(|c| lowered_names.contains(*c))
-        .map(|c| format!("create{c}"))
-        .collect();
+    let mut imports_by_spec: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for c in &used_comps {
+        if let Some(spec) = comp_to_dom_spec.get(c) {
+            imports_by_spec
+                .entry(spec.clone())
+                .or_default()
+                .push(format!("create{c}"));
+        }
+    }
 
     let mut mjs = String::with_capacity(4096);
     mjs.push_str("// Auto-generated by `dotwork rail-mounts --target dom` (Paperclip Direct-DOM v0.2).\n");
@@ -1010,11 +1242,11 @@ fn emit_compiled_dom_mounts(
         "import {{ bindInput, createScheduler, faultBoundary, focusAutofocus, pushTopLayer, reconcileKeyed, reconcileVirtual, safeUrl, unmountWithExit }} from {};\n",
         js_str(runtime_spec)
     ));
-    if !import_factories.is_empty() {
+    for (spec, factories) in imports_by_spec {
         mjs.push_str(&format!(
             "import {{ {} }} from {};\n",
-            import_factories.join(", "),
-            js_str(&format!("./{dom_filename}"))
+            factories.join(", "),
+            js_str(&spec)
         ));
     }
     mjs.push('\n');
@@ -1074,9 +1306,16 @@ fn emit_compiled_dom_mounts(
 
     let mut fn_counter = 0usize;
     let mut root_fns = Vec::new();
+    let root_scope = MountCtxScope::default();
     for m in mounts {
-        let fn_name =
-            emit_compiled_mount_fn(m, &comp_setters, comp_sigs, &mut fn_counter, &mut mjs);
+        let fn_name = emit_compiled_mount_fn(
+            m,
+            &root_scope,
+            &comp_setters,
+            comp_sigs,
+            &mut fn_counter,
+            &mut mjs,
+        );
         root_fns.push((m.component.clone(), fn_name));
     }
 
@@ -1134,6 +1373,7 @@ fn emit_compiled_dom_mounts(
 
 fn emit_compiled_mount_fn(
     m: &MountPlan,
+    parent_scope: &MountCtxScope,
     comp_setters: &BTreeMap<String, BTreeMap<String, String>>,
     comp_sigs: &CompSignalIndex,
     fn_counter: &mut usize,
@@ -1143,23 +1383,31 @@ fn emit_compiled_mount_fn(
     let idx = *fn_counter;
     *fn_counter += 1;
     let fn_name = format!("_mount_{}_{idx}", sanitize_ident(comp));
+    let scope = parent_scope.resolve_for_mount(m);
 
     let mut sub_case_fns: Vec<Vec<(Option<String>, String)>> = Vec::new();
     for sub in &m.submounts {
         let mut case_list = Vec::new();
         for c in &sub.cases {
-            let child_fn =
-                emit_compiled_mount_fn(&c.mount, comp_setters, comp_sigs, fn_counter, out);
+            let child_fn = emit_compiled_mount_fn(
+                &c.mount,
+                &scope,
+                comp_setters,
+                comp_sigs,
+                fn_counter,
+                out,
+            );
             case_list.push((c.tag.clone(), child_fn));
         }
         sub_case_fns.push(case_list);
     }
 
-    let machine_lit = m
-        .machine
-        .as_deref()
-        .map(js_str)
-        .unwrap_or_else(|| "null".to_string());
+    let eff_machines = m.effective_machines();
+    let single_machine_lit = if eff_machines.len() == 1 {
+        js_str(&eff_machines[0])
+    } else {
+        "null".to_string()
+    };
 
     // Group signals sharing the same underlying DOM element (`source_id`) into ONE `bindInput`
     // and ONE logical-OR `disabled` calculation.
@@ -1197,39 +1445,54 @@ fn emit_compiled_mount_fn(
         }
     }
 
-    let view_names = collect_direct_view_names(m);
-    let view_bits: BTreeMap<String, u32> = if view_names.len() > 1 && view_names.len() <= 30 {
-        view_names
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (v.clone(), 1u32 << i))
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
+    let view_keys = collect_direct_view_keys(m, &scope);
+    let view_bits: BTreeMap<(Option<String>, String), u32> =
+        if view_keys.len() > 1 && view_keys.len() <= 30 {
+            view_keys
+                .iter()
+                .enumerate()
+                .map(|(i, vk)| (vk.clone(), 1u32 << i))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
     let use_dirty_mask = !view_bits.is_empty();
     let view_bit_for = |path: &str| -> Option<u32> {
         if !use_dirty_mask {
             return None;
         }
-        let vn = path.split('.').next()?;
-        view_bits.get(vn).copied()
+        let (ctx_opt, vn, _) = scope.split_view_path(path);
+        view_bits
+            .get(&(ctx_opt.map(String::from), vn.to_string()))
+            .copied()
     };
 
     out.push_str(&format!(
         "function {fn_name}(ctxMap, parentCtx, scheduler, depth, opts) {{\n"
     ));
-    out.push_str(&format!(
-        "  const ctx = _resolveCtx(ctxMap, {machine_lit}, parentCtx);\n"
-    ));
+    if scope.is_multi() {
+        out.push_str("  const ctx = parentCtx;\n");
+        for (cname, mp) in &scope.multi {
+            let cv = ctx_var_ident(Some(cname));
+            out.push_str(&format!(
+                "  const {cv} = _resolveCtx(ctxMap, {}, null);\n",
+                js_str(mp)
+            ));
+            out.push_str(&format!("  let _lastEpoch_{} = -1;\n", sanitize_ident(cname)));
+        }
+    } else {
+        out.push_str(&format!(
+            "  const ctx = _resolveCtx(ctxMap, {single_machine_lit}, parentCtx);\n"
+        ));
+        out.push_str("  let _lastEpoch = -1;\n");
+    }
     out.push_str(&format!("  const _h = create{comp}();\n"));
     out.push_str("  const _cleanups = [];\n");
-    out.push_str("  let _lastEpoch = -1;\n");
     if use_dirty_mask {
         out.push_str("  let _dirtyViews = -1;\n");
     }
 
-    // IME-safe `bindInput` controls
+    // IME-safe `bindInput` controls (with host-widget `onSignal` fallback when bodyless)
     let mut bound_input_vars: BTreeMap<String, String> = BTreeMap::new();
     for (ii, grp) in input_groups.values().enumerate() {
         let var = format!("_inp_{ii}");
@@ -1239,6 +1502,8 @@ fn emit_compiled_mount_fn(
         }
         let mut opts_parts = Vec::new();
         for (prim_ev, s) in &grp.entries {
+            let (fctx, ffact) = scope.split_fact(&s.send);
+            let cv = ctx_var_ident(fctx);
             let param_name = own_sig_map
                 .and_then(|mm| mm.get(&s.signal))
                 .and_then(|meta| meta.params.first())
@@ -1246,10 +1511,10 @@ fn emit_compiled_mount_fn(
                 .unwrap_or("value");
             let payload_expr = format!("{{ {}: val }}", js_str(param_name));
             match prim_ev.as_str() {
-                "input" => opts_parts.push(format!("onInput: (val) => _dispatch(ctx, {}, {payload_expr})", js_str(&s.send))),
-                "change" => opts_parts.push(format!("onChange: (val) => _dispatch(ctx, {}, {payload_expr})", js_str(&s.send))),
-                "commit" => opts_parts.push(format!("onCommit: (val) => _dispatch(ctx, {}, {payload_expr})", js_str(&s.send))),
-                "cancel" => opts_parts.push(format!("onCancel: () => _dispatch(ctx, {})", js_str(&s.send))),
+                "input" => opts_parts.push(format!("onInput: (val) => _dispatch({cv}, {}, {payload_expr})", js_str(ffact))),
+                "change" => opts_parts.push(format!("onChange: (val) => _dispatch({cv}, {}, {payload_expr})", js_str(ffact))),
+                "commit" => opts_parts.push(format!("onCommit: (val) => _dispatch({cv}, {}, {payload_expr})", js_str(ffact))),
+                "cancel" => opts_parts.push(format!("onCancel: () => _dispatch({cv}, {})", js_str(ffact))),
                 _ => {}
             }
         }
@@ -1261,24 +1526,49 @@ fn emit_compiled_mount_fn(
             opts_parts.join(", ")
         ));
         out.push_str(&format!("  if ({var}) _cleanups.push(() => {var}.destroy());\n"));
+        out.push_str("  else if (typeof _h.onSignal === \"function\") {\n");
+        for (_, s) in &grp.entries {
+            let (fctx, ffact) = scope.split_fact(&s.send);
+            let cv = ctx_var_ident(fctx);
+            out.push_str(&format!(
+                "    _cleanups.push(_h.onSignal({}, (payload) => {{ _dispatch({cv}, {}, payload); scheduler.flushSync(); }}));\n",
+                js_str(&s.signal),
+                js_str(ffact)
+            ));
+        }
+        out.push_str("  }\n");
     }
 
-    // Control signals (`press`/`click`/`submit`/`dismiss`)
+    // Control signals (`press`/`click`/`submit`/`dismiss` + bodyless host widget `onSignal`)
     for (si, (node_key, prim_ev, s)) in control_signals.iter().enumerate() {
+        let (fctx, ffact) = scope.split_fact(&s.send);
+        let cv = ctx_var_ident(fctx);
         let dispatch_call = if s.args.is_empty() {
-            format!("_dispatch(ctx, {})", js_str(&s.send))
+            format!("_dispatch({cv}, {})", js_str(ffact))
         } else {
             let fields: Vec<String> = s
                 .args
                 .iter()
                 .map(|a| {
                     let field = a.rsplit('.').next().unwrap_or(a);
-                    let vname = a.split('.').next().unwrap_or("");
-                    let tail = a.split_once('.').map(|(_, t)| format!("?.{t}")).unwrap_or_default();
-                    format!("{}: _readView(ctx, {}){tail}", js_str(field), js_str(vname))
+                    let (vctx, vname, tail) = scope.split_view_path(a);
+                    let vcv = ctx_var_ident(vctx);
+                    let tail_expr = tail
+                        .map(|t| {
+                            t.split('.')
+                                .map(|seg| format!("?.{seg}"))
+                                .collect::<String>()
+                        })
+                        .unwrap_or_default();
+                    format!("{}: _readView({vcv}, {}){tail_expr}", js_str(field), js_str(vname))
                 })
                 .collect();
-            format!("_dispatch(ctx, {}, {{ {} }})", js_str(&s.send), fields.join(", "))
+            format!("_dispatch({cv}, {}, {{ {} }})", js_str(ffact), fields.join(", "))
+        };
+        let host_sig_dispatch = if s.args.is_empty() {
+            format!("_dispatch({cv}, {}, payload)", js_str(ffact))
+        } else {
+            dispatch_call.clone()
         };
 
         if prim_ev == "dismiss" {
@@ -1299,11 +1589,14 @@ fn emit_compiled_mount_fn(
                  \x20   const _fn_{si} = (ev) => {{ {prevent}{dispatch_call}; scheduler.flushSync(); }};\n\
                  \x20   _el.addEventListener({}, _fn_{si});\n\
                  \x20   _cleanups.push(() => _el.removeEventListener({}, _fn_{si}));\n\
+                 \x20 }} else if (typeof _h.onSignal === \"function\") {{\n\
+                 \x20   _cleanups.push(_h.onSignal({}, (payload) => {{ {host_sig_dispatch}; scheduler.flushSync(); }}));\n\
                  \x20 }}\n",
                 js_str(node_key),
                 js_str(node_key),
                 js_str(dom_ev),
-                js_str(dom_ev)
+                js_str(dom_ev),
+                js_str(node_key)
             ));
         }
     }
@@ -1332,13 +1625,13 @@ fn emit_compiled_mount_fn(
 
         out.push_str("    update: (rh, row) => {\n");
         if e.arms.len() == 1 && e.arms[0].tag.is_none() {
-            emit_arm_update_body(&e.arms[0], comp_setters, "      ", out);
+            emit_arm_update_body(&e.arms[0], &scope, comp_setters, "      ", out);
         } else if let Some(ref mf) = e.match_field {
             out.push_str(&format!("      switch (String(row.{mf})) {{\n"));
             for arm in &e.arms {
                 let tag = arm.tag.as_deref().unwrap_or("");
                 out.push_str(&format!("        case {}: {{\n", js_str(tag)));
-                emit_arm_update_body(arm, comp_setters, "          ", out);
+                emit_arm_update_body(arm, &scope, comp_setters, "          ", out);
                 out.push_str("          break;\n        }\n");
             }
             out.push_str("      }\n");
@@ -1354,6 +1647,8 @@ fn emit_compiled_mount_fn(
                 .map(|t| format!("tag: {}, ", js_str(t)))
                 .unwrap_or_default();
             for s in &arm.signals {
+                let (fctx, ffact) = scope.split_fact(&s.send);
+                let cv = ctx_var_ident(fctx);
                 let prim_ev = arm_sig_map
                     .and_then(|mm| mm.get(&s.signal))
                     .map(|meta| meta.event.as_str())
@@ -1372,7 +1667,7 @@ fn emit_compiled_mount_fn(
                         .iter()
                         .map(|a| {
                             let field = a.rsplit('.').next().unwrap_or(a);
-                            format!("{}: {}", js_str(field), direct_item_expr(a))
+                            format!("{}: {}", js_str(field), direct_item_expr(a, &scope))
                         })
                         .collect();
                     if takes_val {
@@ -1381,9 +1676,9 @@ fn emit_compiled_mount_fn(
                     format!(", {{ {} }}", fields.join(", "))
                 };
                 by_ev.entry(delegate_ev.to_string()).or_default().push(format!(
-                    "{{ {arm_tag_part}port: {}, handler: (row, ev) => {{ _dispatch(ctx, {}{payload}); scheduler.flushSync(); }} }}",
+                    "{{ {arm_tag_part}port: {}, handler: (row, ev) => {{ _dispatch({cv}, {}{payload}); scheduler.flushSync(); }} }}",
                     js_str(&s.signal),
-                    js_str(&s.send)
+                    js_str(ffact)
                 ));
             }
         }
@@ -1445,17 +1740,17 @@ fn emit_compiled_mount_fn(
     if use_dirty_mask {
         out.push_str("      const _dv = _dirtyViews;\n      _dirtyViews = 0;\n");
     }
-    for vn in &view_names {
-        if let Some(&bit) = view_bits.get(vn) {
+    for vk @ (ctx_opt, vn) in &view_keys {
+        let vvar = view_var_ident(ctx_opt.as_deref(), vn);
+        let cv = ctx_var_ident(ctx_opt.as_deref());
+        if let Some(&bit) = view_bits.get(vk) {
             out.push_str(&format!(
-                "      const _v_{} = (_dv & {bit}) ? _readView(ctx, {}) : null;\n",
-                sanitize_ident(vn),
+                "      const {vvar} = (_dv & {bit}) ? _readView({cv}, {}) : null;\n",
                 js_str(vn)
             ));
         } else {
             out.push_str(&format!(
-                "      const _v_{} = _readView(ctx, {});\n",
-                sanitize_ident(vn),
+                "      const {vvar} = _readView({cv}, {});\n",
                 js_str(vn)
             ));
         }
@@ -1465,7 +1760,7 @@ fn emit_compiled_mount_fn(
     for (si, sub) in m.submounts.iter().enumerate() {
         let port = sub.port.as_deref().unwrap_or("");
         let from = sub.from.as_deref().unwrap_or("");
-        let cond_expr = direct_view_expr(from);
+        let cond_expr = direct_view_expr(from, &scope);
         let guard_open = view_bit_for(from)
             .map(|b| format!("      if (_dv & {b}) {{\n"))
             .unwrap_or_else(|| "      {\n".to_string());
@@ -1544,7 +1839,7 @@ fn emit_compiled_mount_fn(
     let mut post_input_syncs = Vec::new();
     let own_setters = comp_setters.get(comp);
     for b in &m.bindings {
-        let raw_expr = direct_view_expr(&b.from);
+        let raw_expr = direct_view_expr(&b.from, &scope);
         let safe_expr = if is_url_like_port(&b.port) {
             format!("safeUrl({raw_expr})")
         } else {
@@ -1579,7 +1874,7 @@ fn emit_compiled_mount_fn(
 
     // 3. Reconcile keyed / virtual `each` lists
     for (ei, e) in m.each.iter().enumerate() {
-        let expr = direct_view_expr(&e.from);
+        let expr = direct_view_expr(&e.from, &scope);
         let guard = view_bit_for(&e.from)
             .map(|bt| format!("if (_dv & {bt}) "))
             .unwrap_or_default();
@@ -1594,7 +1889,8 @@ fn emit_compiled_mount_fn(
     }
 
     // 5. `stateEpoch`-gated `canAccept` auto-disable (grouped by DOM `source_id` via logical OR!)
-    let mut auto_disable_by_group: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    type AutoDisableTargets = Vec<(Option<String>, String)>;
+    let mut auto_disable_by_group: BTreeMap<String, (String, AutoDisableTargets)> = BTreeMap::new();
     for s in &m.signals {
         if !s.auto_disable {
             continue;
@@ -1603,50 +1899,102 @@ fn emit_compiled_mount_fn(
             .and_then(|mm| mm.get(&s.signal))
             .map(|meta| format!("src:{}", meta.source_id))
             .unwrap_or_else(|| format!("sig:{}", s.signal));
+        let (fctx, ffact) = scope.split_fact(&s.send);
         let entry = auto_disable_by_group
             .entry(gk)
             .or_insert_with(|| (s.signal.clone(), Vec::new()));
-        if !entry.1.iter().any(|x| x == &s.send) {
-            entry.1.push(s.send.clone());
+        let key_pair = (fctx.map(String::from), ffact.to_string());
+        if !entry.1.contains(&key_pair) {
+            entry.1.push(key_pair);
         }
     }
     if !auto_disable_by_group.is_empty() {
-        out.push_str(
-            "      if (ctx && typeof ctx.canAccept === \"function\") {\n\
-             \x20       const _ep = typeof ctx.getStateEpoch === \"function\" ? ctx.getStateEpoch() : -2;\n\
-             \x20       if (_ep !== _lastEpoch || _ep === -2) {\n\
-             \x20         _lastEpoch = _ep;\n",
-        );
-        for (node_key, sends) in auto_disable_by_group.into_values() {
-            let cond = if sends.len() == 1 {
-                format!("!ctx.canAccept({})", js_str(&sends[0]))
-            } else {
-                let ors: Vec<String> = sends.iter().map(|s| format!("ctx.canAccept({})", js_str(s))).collect();
-                format!("!({})", ors.join(" || "))
-            };
-            out.push_str(&format!(
-                "          if (_h.nodes[{}]) _h.nodes[{}].disabled = {cond};\n",
-                js_str(&node_key),
-                js_str(&node_key)
-            ));
+        if !scope.is_multi() {
+            out.push_str(
+                "      if (ctx && typeof ctx.canAccept === \"function\") {\n\
+                 \x20       const _ep = typeof ctx.getStateEpoch === \"function\" ? ctx.getStateEpoch() : -2;\n\
+                 \x20       if (_ep !== _lastEpoch || _ep === -2) {\n\
+                 \x20         _lastEpoch = _ep;\n",
+            );
+            for (node_key, sends) in auto_disable_by_group.into_values() {
+                let cond = if sends.len() == 1 {
+                    format!("!ctx.canAccept({})", js_str(&sends[0].1))
+                } else {
+                    let ors: Vec<String> = sends
+                        .iter()
+                        .map(|(_, f)| format!("ctx.canAccept({})", js_str(f)))
+                        .collect();
+                    format!("!({})", ors.join(" || "))
+                };
+                out.push_str(&format!(
+                    "          if (_h.nodes[{}]) _h.nodes[{}].disabled = {cond};\n",
+                    js_str(&node_key),
+                    js_str(&node_key)
+                ));
+            }
+            out.push_str("        }\n      }\n");
+        } else {
+            // Check per-context epochs in multi-context mounts!
+            let mut ep_checks = Vec::new();
+            for cname in scope.multi.keys() {
+                let cv = ctx_var_ident(Some(cname));
+                let sid = sanitize_ident(cname);
+                out.push_str(&format!(
+                    "      const _ep_{sid} = ({cv} && typeof {cv}.getStateEpoch === \"function\") ? {cv}.getStateEpoch() : -2;\n"
+                ));
+                ep_checks.push(format!("_ep_{sid} !== _lastEpoch_{sid} || _ep_{sid} === -2"));
+            }
+            out.push_str(&format!("      if ({}) {{\n", ep_checks.join(" || ")));
+            for cname in scope.multi.keys() {
+                let sid = sanitize_ident(cname);
+                out.push_str(&format!("        _lastEpoch_{sid} = _ep_{sid};\n"));
+            }
+            for (node_key, sends) in auto_disable_by_group.into_values() {
+                let ors: Vec<String> = sends
+                    .iter()
+                    .map(|(c, f)| {
+                        let cv = ctx_var_ident(c.as_deref());
+                        format!(
+                            "({cv} && typeof {cv}.canAccept === \"function\" ? {cv}.canAccept({}) : true)",
+                            js_str(f)
+                        )
+                    })
+                    .collect();
+                let cond = format!("!({})", ors.join(" || "));
+                out.push_str(&format!(
+                    "        if (_h.nodes[{}]) _h.nodes[{}].disabled = {cond};\n",
+                    js_str(&node_key),
+                    js_str(&node_key)
+                ));
+            }
+            out.push_str("      }\n");
         }
-        out.push_str("        }\n      }\n");
     }
 
     out.push_str("    },\n  };\n");
 
-    if view_names.is_empty() {
-        out.push_str("  if (ctx && typeof ctx.subscribe === \"function\") _cleanups.push(ctx.subscribe(() => scheduler.schedule(_task)));\n");
-    } else {
-        for vn in &view_names {
-            if let Some(&bit) = view_bits.get(vn) {
+    if view_keys.is_empty() {
+        if scope.is_multi() {
+            for cname in scope.multi.keys() {
+                let cv = ctx_var_ident(Some(cname));
                 out.push_str(&format!(
-                    "  _cleanups.push(_subView(ctx, {}, () => {{ _dirtyViews |= {bit}; scheduler.schedule(_task); }}));\n",
+                    "  if ({cv} && typeof {cv}.subscribe === \"function\") _cleanups.push({cv}.subscribe(() => scheduler.schedule(_task)));\n"
+                ));
+            }
+        } else {
+            out.push_str("  if (ctx && typeof ctx.subscribe === \"function\") _cleanups.push(ctx.subscribe(() => scheduler.schedule(_task)));\n");
+        }
+    } else {
+        for vk @ (ctx_opt, vn) in &view_keys {
+            let cv = ctx_var_ident(ctx_opt.as_deref());
+            if let Some(&bit) = view_bits.get(vk) {
+                out.push_str(&format!(
+                    "  _cleanups.push(_subView({cv}, {}, () => {{ _dirtyViews |= {bit}; scheduler.schedule(_task); }}));\n",
                     js_str(vn)
                 ));
             } else {
                 out.push_str(&format!(
-                    "  _cleanups.push(_subView(ctx, {}, () => scheduler.schedule(_task)));\n",
+                    "  _cleanups.push(_subView({cv}, {}, () => scheduler.schedule(_task)));\n",
                     js_str(vn)
                 ));
             }
@@ -1681,6 +2029,7 @@ fn emit_compiled_mount_fn(
 
 fn emit_arm_update_body(
     arm: &EachArmPlan,
+    scope: &MountCtxScope,
     comp_setters: &BTreeMap<String, BTreeMap<String, String>>,
     pad: &str,
     out: &mut String,
@@ -1692,7 +2041,7 @@ fn emit_arm_update_body(
     }
     let mut fields = Vec::new();
     for b in &arm.bindings {
-        let raw = direct_item_expr(&b.from);
+        let raw = direct_item_expr(&b.from, scope);
         let expr = if is_url_like_port(&b.port) {
             format!("safeUrl({raw})")
         } else {
@@ -1709,13 +2058,21 @@ fn emit_arm_update_body(
     }
 }
 
-// ── Backend 2: Typed React (`--target web`) ──────────────────────────────────
+// ── Backend 2: Typed React (`--target react|web`) ────────────────────────────
+
+fn react_item_expr(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("row.").or_else(|| path.strip_prefix("item.")) {
+        format!("row?.{rest}")
+    } else {
+        path.to_string()
+    }
+}
 
 fn emit_react_arm_props(arm: &EachArmPlan, key_field: &str, comp_sigs: &CompSignalIndex) -> String {
     let sig_map = comp_sigs.get(&arm.target);
     let mut parts = vec![format!("key: row.{key_field}")];
     for b in &arm.bindings {
-        let expr = direct_item_expr(&b.from);
+        let expr = react_item_expr(&b.from);
         if is_url_like_port(&b.port) {
             parts.push(format!("{}: _safeUrl({expr})", b.port));
         } else {
@@ -1732,7 +2089,7 @@ fn emit_react_arm_props(arm: &EachArmPlan, key_field: &str, comp_sigs: &CompSign
             .iter()
             .map(|a| {
                 let f = a.rsplit('.').next().unwrap_or(a);
-                format!("{f}: {}", direct_item_expr(a))
+                format!("{f}: {}", react_item_expr(a))
             })
             .collect();
         for p in &sig_params {
@@ -1761,7 +2118,7 @@ fn emit_react_mounts_file(
     out_dir: &Path,
 ) -> Result<(), u8> {
     let mut out = String::new();
-    out.push_str("// Auto-generated by `dotwork rail-mounts --target web` from topology.v1.json.\n");
+    out.push_str("// Auto-generated by `dotwork rail-mounts --target react` from topology.v1.json.\n");
     out.push_str("import React from \"react\";\n\n");
     out.push_str(
         "function _safeUrl(raw: unknown): string {\n\
@@ -1771,10 +2128,39 @@ fn emit_react_mounts_file(
          \x20 if (/^(https?:|mailto:|tel:|\\/|#|\\.\\.?\\/)/i.test(s)) return s;\n\
          \x20 const c = s.indexOf(\":\"), sl = s.indexOf(\"/\");\n\
          \x20 return (c === -1 || (sl !== -1 && sl < c)) ? s : \"about:blank\";\n\
+         }\n\n\
+         function _resolveCtx(ctxMap: any, machinePath: string | null, fallback: any): any {\n\
+         \x20 if (!machinePath) return fallback;\n\
+         \x20 if (!ctxMap) return fallback;\n\
+         \x20 if (ctxMap.in || typeof ctxMap.dispatch === \"function\" || typeof ctxMap.send === \"function\") return ctxMap;\n\
+         \x20 const ctxName = machinePath.split(\".\")[0];\n\
+         \x20 return ctxMap[machinePath] ?? ctxMap[ctxName] ?? fallback;\n\
+         }\n\n\
+         function _readView(ctx: any, name: string): any {\n\
+         \x20 if (!ctx) return undefined;\n\
+         \x20 if (ctx.views && typeof ctx.views[name] === \"function\") return ctx.views[name]();\n\
+         \x20 if (typeof ctx.evalView === \"function\") return ctx.evalView(name);\n\
+         \x20 if (typeof ctx.getView === \"function\") return ctx.getView(name);\n\
+         \x20 if (typeof ctx.view === \"function\") return ctx.view(name);\n\
+         \x20 return ctx[name];\n\
+         }\n\n\
+         function _subView(ctx: any, name: string, cb: () => void): () => void {\n\
+         \x20 if (!ctx) return () => {};\n\
+         \x20 if (typeof ctx.subscribeView === \"function\") return ctx.subscribeView(name, cb);\n\
+         \x20 if (typeof ctx.subscribe === \"function\") return ctx.subscribe(cb);\n\
+         \x20 return () => {};\n\
+         }\n\n\
+         function _dispatch(ctx: any, fact: string, payload?: any): void {\n\
+         \x20 if (!ctx) return;\n\
+         \x20 const p = payload && typeof payload === \"object\" ? payload : (payload !== undefined ? { value: payload } : {});\n\
+         \x20 if (ctx.in && typeof ctx.in[fact] === \"function\") { ctx.in[fact](p); return; }\n\
+         \x20 if (typeof ctx.dispatch === \"function\") { ctx.dispatch(fact, p); return; }\n\
+         \x20 if (typeof ctx.send === \"function\") { ctx.send(fact, p); }\n\
          }\n\n",
     );
+    let root_scope = MountCtxScope::default();
     for m in mounts {
-        emit_react_mount_screen(rail_name, m, comp_sigs, &mut out);
+        emit_react_mount_screen(rail_name, m, &root_scope, true, comp_sigs, &mut out);
     }
     let dest = out_dir.join(format!("{rail_name}.mounts.tsx"));
     std::fs::write(&dest, out).map_err(|e| {
@@ -1786,12 +2172,15 @@ fn emit_react_mounts_file(
 fn emit_react_mount_screen(
     rail_name: &str,
     m: &MountPlan,
+    parent_scope: &MountCtxScope,
+    emit_ctx_mount: bool,
     comp_sigs: &CompSignalIndex,
     out: &mut String,
 ) {
+    let scope = parent_scope.resolve_for_mount(m);
     for sub in &m.submounts {
         for c in &sub.cases {
-            emit_react_mount_screen(rail_name, &c.mount, comp_sigs, out);
+            emit_react_mount_screen(rail_name, &c.mount, &scope, false, comp_sigs, out);
         }
     }
     let comp = m.component.as_str();
@@ -1916,14 +2305,143 @@ fn emit_react_mount_screen(
         out.push_str(&format!("    {prop_base}Disabled: {cond},\n"));
     }
     out.push_str("  };\n  return React.createElement(Root, props);\n}\n\n");
+
+    // Emit thin Tinkertank-connected `<Comp>Mount({ ctx, Components })` via `React.useSyncExternalStore`
+    // matching `--target dom`'s exact `ctxOrMap` contract for a 1-flag React <-> Direct-DOM switch!
+    if emit_ctx_mount {
+        let mut sub_keys = BTreeSet::new();
+        collect_subtree_view_keys(m, parent_scope, &mut sub_keys);
+        let eff_machines = m.effective_machines();
+        out.push_str(&format!(
+            "export function {comp}Mount({{ ctx, Components }}: {{\n  ctx: any;\n  Components: Record<string, React.ComponentType<any>>;\n}}) {{\n"
+        ));
+        out.push_str("  const verRef = React.useRef(0);\n");
+        out.push_str("  const snapRef = React.useRef<{ ctx: any; ver: number; views: any }>({ ctx: null, ver: -1, views: null });\n");
+        if scope.is_multi() {
+            for (cname, mp) in &scope.multi {
+                let cv = ctx_var_ident(Some(cname));
+                out.push_str(&format!(
+                    "  const {cv} = _resolveCtx(ctx, {}, null);\n",
+                    js_str(mp)
+                ));
+            }
+            let dep_vars: Vec<String> = scope
+                .multi
+                .keys()
+                .map(|c| ctx_var_ident(Some(c)))
+                .collect();
+            out.push_str("  const subscribe = React.useCallback((onStoreChange: () => void) => {\n    const bump = () => { verRef.current += 1; onStoreChange(); };\n    const unsubs = [\n");
+            if sub_keys.is_empty() {
+                for cv in &dep_vars {
+                    out.push_str(&format!(
+                        "      {cv} && typeof {cv}.subscribe === \"function\" ? {cv}.subscribe(bump) : () => {{}},\n"
+                    ));
+                }
+            } else {
+                for (copt, vn) in &sub_keys {
+                    let cv = ctx_var_ident(copt.as_deref());
+                    out.push_str(&format!("      _subView({cv}, {}, bump),\n", js_str(vn)));
+                }
+            }
+            out.push_str(&format!(
+                "    ];\n    return () => {{ for (const u of unsubs) u(); }};\n  }}, [{}]);\n",
+                dep_vars.join(", ")
+            ));
+            let mut by_ctx: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (copt, vn) in &sub_keys {
+                if let Some(c) = copt {
+                    by_ctx.entry(c.clone()).or_default().push(vn.clone());
+                }
+            }
+            out.push_str("  const getSnapshot = () => {\n    if (snapRef.current.ctx !== ctx || snapRef.current.ver !== verRef.current || snapRef.current.views === null) {\n      snapRef.current = {\n        ctx,\n        ver: verRef.current,\n        views: {\n");
+            for (cname, vns) in &by_ctx {
+                let cv = ctx_var_ident(Some(cname));
+                let entries: Vec<String> = vns
+                    .iter()
+                    .map(|vn| format!("{}: _readView({cv}, {})", vn, js_str(vn)))
+                    .collect();
+                out.push_str(&format!("          {cname}: {{ {} }},\n", entries.join(", ")));
+            }
+            out.push_str("        },\n      };\n    }\n    return snapRef.current.views;\n  };\n");
+            out.push_str("  const views = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);\n");
+            out.push_str(
+                "  const send = React.useCallback((event: string, payload?: any) => {\n\
+                 \x20   const dot = event.indexOf(\".\");\n\
+                 \x20   if (dot > 0) {\n\
+                 \x20     _dispatch(_resolveCtx(ctx, event.slice(0, dot), null), event.slice(dot + 1), payload);\n\
+                 \x20   } else {\n\
+                 \x20     _dispatch(ctx, event, payload);\n\
+                 \x20   }\n\
+                 \x20 }, [ctx]);\n\
+                 \x20 const canAccept = React.useCallback((event: string) => {\n\
+                 \x20   const dot = event.indexOf(\".\");\n\
+                 \x20   const target = dot > 0 ? _resolveCtx(ctx, event.slice(0, dot), null) : ctx;\n\
+                 \x20   const fact = dot > 0 ? event.slice(dot + 1) : event;\n\
+                 \x20   return target && typeof target.canAccept === \"function\" ? Boolean(target.canAccept(fact)) : true;\n\
+                 \x20 }, [ctx]);\n",
+            );
+        } else {
+            let machine_lit = eff_machines
+                .first()
+                .map(|mp| js_str(mp))
+                .unwrap_or_else(|| "null".to_string());
+            out.push_str(&format!(
+                "  const _c = _resolveCtx(ctx, {machine_lit}, ctx);\n"
+            ));
+            out.push_str("  const subscribe = React.useCallback((onStoreChange: () => void) => {\n    const bump = () => { verRef.current += 1; onStoreChange(); };\n    const unsubs = [\n");
+            if sub_keys.is_empty() {
+                out.push_str("      _c && typeof _c.subscribe === \"function\" ? _c.subscribe(bump) : () => {},\n");
+            } else {
+                for (_, vn) in &sub_keys {
+                    out.push_str(&format!("      _subView(_c, {}, bump),\n", js_str(vn)));
+                }
+            }
+            out.push_str("    ];\n    return () => { for (const u of unsubs) u(); };\n  }, [_c]);\n");
+            out.push_str("  const getSnapshot = () => {\n    if (snapRef.current.ctx !== _c || snapRef.current.ver !== verRef.current || snapRef.current.views === null) {\n      snapRef.current = {\n        ctx: _c,\n        ver: verRef.current,\n        views: {\n");
+            for (_, vn) in &sub_keys {
+                out.push_str(&format!("          {vn}: _readView(_c, {}),\n", js_str(vn)));
+            }
+            out.push_str("        },\n      };\n    }\n    return snapRef.current.views;\n  };\n");
+            out.push_str("  const views = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);\n");
+            out.push_str(
+                "  const send = React.useCallback((event: string, payload?: any) => {\n\
+                 \x20   _dispatch(_c, event, payload);\n\
+                 \x20 }, [_c]);\n\
+                 \x20 const canAccept = React.useCallback((event: string) => {\n\
+                 \x20   return _c && typeof _c.canAccept === \"function\" ? Boolean(_c.canAccept(event)) : true;\n\
+                 \x20 }, [_c]);\n",
+            );
+        }
+        out.push_str(&format!(
+            "  return React.createElement({screen}, {{ views, send, canAccept, Components }});\n}}\n\n"
+        ));
+    }
 }
 
 // ── Backend 3: Typed SwiftUI (`--target swiftui`) ────────────────────────────
 
-fn emit_swiftui_arm_call(arm: &EachArmPlan, comp_sigs: &CompSignalIndex) -> String {
+fn swift_view_expr(path: &str, scope: &MountCtxScope) -> String {
+    if scope.is_multi() {
+        path.to_string()
+    } else {
+        format!("store.{path}")
+    }
+}
+
+fn swift_store_and_fact<'a>(send: &'a str, scope: &MountCtxScope) -> (&'a str, &'a str) {
+    let (copt, fact) = scope.split_fact(send);
+    (copt.unwrap_or("store"), fact)
+}
+
+fn emit_swiftui_arm_call(
+    arm: &EachArmPlan,
+    scope: &MountCtxScope,
+    comp_sigs: &CompSignalIndex,
+) -> String {
     let sig_map = comp_sigs.get(&arm.target);
     let mut args = vec!["row: row".to_string()];
     for s in &arm.signals {
+        let (store_var, fact) = swift_store_and_fact(&s.send, scope);
         let sig_params: Vec<String> = sig_map
             .and_then(|mm| mm.get(&s.signal))
             .map(|meta| meta.params.clone())
@@ -1938,7 +2456,7 @@ fn emit_swiftui_arm_call(arm: &EachArmPlan, comp_sigs: &CompSignalIndex) -> Stri
                 {
                     format!("row.{rest}")
                 } else {
-                    format!("store.{a}")
+                    swift_view_expr(a, scope)
                 };
                 format!("{field}: {expr}")
             })
@@ -1947,9 +2465,9 @@ fn emit_swiftui_arm_call(arm: &EachArmPlan, comp_sigs: &CompSignalIndex) -> Stri
             payload_parts.push(format!("{p}: {p}"));
         }
         let call = if payload_parts.is_empty() {
-            format!("store.send(.{})", s.send)
+            format!("{store_var}.send(.{fact})")
         } else {
-            format!("store.send(.{}({}))", s.send, payload_parts.join(", "))
+            format!("{store_var}.send(.{fact}({}))", payload_parts.join(", "))
         };
         let closure = if sig_params.is_empty() {
             format!("{{ {call} }}")
@@ -1970,8 +2488,9 @@ fn emit_swiftui_mounts_file(
     let mut out = String::new();
     out.push_str("// Auto-generated by `dotwork rail-mounts --target swiftui` from topology.v1.json.\n");
     out.push_str("import SwiftUI\n\n");
+    let root_scope = MountCtxScope::default();
     for m in mounts {
-        emit_swiftui_mount_screen(m, comp_sigs, &mut out);
+        emit_swiftui_mount_screen(m, &root_scope, comp_sigs, &mut out);
     }
     let dest = out_dir.join(format!("{rail_name}.mounts.swift"));
     std::fs::write(&dest, out).map_err(|e| {
@@ -1980,51 +2499,88 @@ fn emit_swiftui_mounts_file(
     })
 }
 
-fn emit_swiftui_mount_screen(m: &MountPlan, comp_sigs: &CompSignalIndex, out: &mut String) {
+fn emit_swiftui_mount_screen(
+    m: &MountPlan,
+    parent_scope: &MountCtxScope,
+    comp_sigs: &CompSignalIndex,
+    out: &mut String,
+) {
+    let scope = parent_scope.resolve_for_mount(m);
     for sub in &m.submounts {
         for c in &sub.cases {
-            emit_swiftui_mount_screen(&c.mount, comp_sigs, out);
+            emit_swiftui_mount_screen(&c.mount, &scope, comp_sigs, out);
         }
     }
     let comp = m.component.as_str();
     let own_sig_map = comp_sigs.get(comp);
     let screen = format!("{comp}Screen");
     let view_name = format!("{comp}View");
-    out.push_str(&format!(
-        "public struct {screen}<Store: RailMachineStore>: View {{\n  @Bindable var store: Store\n\n  public var body: some View {{\n    {view_name}(\n"
-    ));
+
+    let child_store_args = if scope.is_multi() {
+        scope
+            .multi
+            .keys()
+            .map(|c| format!("{c}: {c}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        "store: store".to_string()
+    };
+
+    if scope.is_multi() {
+        let generics: Vec<String> = scope
+            .multi
+            .keys()
+            .map(|c| format!("{}Store: RailMachineStore", cap_first(c)))
+            .collect();
+        out.push_str(&format!(
+            "public struct {screen}<{}>: View {{\n",
+            generics.join(", ")
+        ));
+        for c in scope.multi.keys() {
+            out.push_str(&format!("  @Bindable var {c}: {}Store\n", cap_first(c)));
+        }
+        out.push_str(&format!("\n  public var body: some View {{\n    {view_name}(\n"));
+    } else {
+        out.push_str(&format!(
+            "public struct {screen}<Store: RailMachineStore>: View {{\n  @Bindable var store: Store\n\n  public var body: some View {{\n    {view_name}(\n"
+        ));
+    }
+
     let mut arg_lines = Vec::new();
     for b in &m.bindings {
-        arg_lines.push(format!("      {}: store.{}", b.port, b.from));
+        arg_lines.push(format!("      {}: {}", b.port, swift_view_expr(&b.from, &scope)));
     }
     for e in &m.each {
+        let list_expr = swift_view_expr(&e.from, &scope);
         if let Some(ref mf) = e.match_field {
             let mut cases_s = String::new();
             for arm in &e.arms {
                 let tag = arm.tag.as_deref().unwrap_or("");
-                let arm_call = emit_swiftui_arm_call(arm, comp_sigs);
+                let arm_call = emit_swiftui_arm_call(arm, &scope, comp_sigs);
                 cases_s.push_str(&format!("        case \"{tag}\": {arm_call}\n"));
             }
             arg_lines.push(format!(
-                "      {}: {{\n        ForEach(store.{}, id: \\.{}) {{ row in\n          switch row.{mf} {{\n{cases_s}        default: EmptyView()\n          }}\n        }}\n      }}",
-                e.port, e.from, e.key
+                "      {}: {{\n        ForEach({list_expr}, id: \\.{}) {{ row in\n          switch row.{mf} {{\n{cases_s}        default: EmptyView()\n          }}\n        }}\n      }}",
+                e.port, e.key
             ));
         } else if let Some(arm) = e.arms.first() {
-            let arm_call = emit_swiftui_arm_call(arm, comp_sigs);
+            let arm_call = emit_swiftui_arm_call(arm, &scope, comp_sigs);
             arg_lines.push(format!(
-                "      {}: {{ ForEach(store.{}, id: \\.{}) {{ row in {arm_call} }} }}",
-                e.port, e.from, e.key
+                "      {}: {{ ForEach({list_expr}, id: \\.{}) {{ row in {arm_call} }} }}",
+                e.port, e.key
             ));
         }
     }
     for sub in &m.submounts {
         let port = sub.port.as_deref().unwrap_or("content");
         let from = sub.from.as_deref().unwrap_or("true");
+        let cond_expr = swift_view_expr(from, &scope);
         match sub.kind.as_str() {
             "when" => {
                 if let Some(c) = sub.cases.first() {
                     arg_lines.push(format!(
-                        "      {port}: {{ if store.{from} {{ {}Screen(store: store) }} }}",
+                        "      {port}: {{ if {cond_expr} {{ {}Screen({child_store_args}) }} }}",
                         c.mount.component
                     ));
                 }
@@ -2034,54 +2590,58 @@ fn emit_swiftui_mount_screen(m: &MountPlan, comp_sigs: &CompSignalIndex, out: &m
                 for c in &sub.cases {
                     let tag = c.tag.as_deref().unwrap_or("");
                     cs.push_str(&format!(
-                        "        case \"{tag}\": {}Screen(store: store)\n",
+                        "        case \"{tag}\": {}Screen({child_store_args})\n",
                         c.mount.component
                     ));
                 }
                 arg_lines.push(format!(
-                    "      {port}: {{\n        switch store.{from} {{\n{cs}        default: EmptyView()\n        }}\n      }}"
+                    "      {port}: {{\n        switch {cond_expr} {{\n{cs}        default: EmptyView()\n        }}\n      }}"
                 ));
             }
             _ => {
                 if let Some(c) = sub.cases.first() {
                     arg_lines.push(format!(
-                        "      {port}: {{ {}Screen(store: store) }}",
+                        "      {port}: {{ {}Screen({child_store_args}) }}",
                         c.mount.component
                     ));
                 }
             }
         }
     }
-    let mut disabled_by_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut disabled_by_prop: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for s in &m.signals {
+        let (store_var, fact) = swift_store_and_fact(&s.send, &scope);
         let sig_params: Vec<String> = own_sig_map
             .and_then(|mm| mm.get(&s.signal))
             .map(|meta| meta.params.clone())
             .unwrap_or_default();
         let closure = if sig_params.is_empty() {
-            format!("{{ store.send(.{}) }}", s.send)
+            format!("{{ {store_var}.send(.{fact}) }}")
         } else {
             let p_args: Vec<String> = sig_params.iter().map(|p| format!("{p}: {p}")).collect();
             format!(
-                "{{ {} in store.send(.{}({})) }}",
+                "{{ {} in {store_var}.send(.{fact}({})) }}",
                 sig_params.join(", "),
-                s.send,
                 p_args.join(", ")
             )
         };
         arg_lines.push(format!("      on{}: {closure}", cap_first(&s.signal)));
         if s.auto_disable {
             let entry = disabled_by_prop.entry(s.signal.clone()).or_default();
-            if !entry.iter().any(|x| x == &s.send) {
-                entry.push(s.send.clone());
+            let pair = (store_var.to_string(), fact.to_string());
+            if !entry.contains(&pair) {
+                entry.push(pair);
             }
         }
     }
     for (prop_base, sends) in disabled_by_prop {
         let cond = if sends.len() == 1 {
-            format!("!store.canAccept(.{})", sends[0])
+            format!("!{}.canAccept(.{})", sends[0].0, sends[0].1)
         } else {
-            let ors: Vec<String> = sends.iter().map(|s| format!("store.canAccept(.{s})")).collect();
+            let ors: Vec<String> = sends
+                .iter()
+                .map(|(sv, f)| format!("{sv}.canAccept(.{f})"))
+                .collect();
             format!("!({})", ors.join(" || "))
         };
         arg_lines.push(format!("      {prop_base}Disabled: {cond}"));

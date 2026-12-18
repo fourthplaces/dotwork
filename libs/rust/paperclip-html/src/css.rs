@@ -623,6 +623,82 @@ pub fn lower_html_css_with_options(
     let mut components = Vec::new();
     for comp in &doc.components {
         let Some(ref render) = comp.render else {
+            if is_host_widget_component(graph, &graph.entry, comp) {
+                let root_class = scoped_class(&comp.name, "host", &comp.id);
+                let mut params = Map::new();
+                let mut bindings = BTreeMap::new();
+                let mut resolved_prop_defaults = BTreeMap::new();
+                for (_, p) in comp.all_props() {
+                    let fallback = if let Some(ref def) = p.default {
+                        let resolved_eval = graph.resolve_expr(&graph.entry, def);
+                        if !options.preview_mode {
+                            let resolved_ts = resolve_expr_preserving_token_vars(
+                                graph,
+                                &graph.entry,
+                                def,
+                                options.token_prefix,
+                            );
+                            resolved_prop_defaults.insert(p.name.clone(), resolved_ts);
+                        }
+                        expr_to_json_value(&resolved_eval)
+                    } else {
+                        Value::Null
+                    };
+                    params.insert(p.name.clone(), fallback.clone());
+                    bindings.insert(
+                        p.name.clone(),
+                        BindingSource::HostProp {
+                            prop: p.name.clone(),
+                            fallback,
+                        },
+                    );
+                }
+                let typed_props: Vec<(Option<String>, PropDecl, String)> = if options.preview_mode {
+                    Vec::new()
+                } else {
+                    comp.all_props()
+                        .into_iter()
+                        .map(|(ns, p)| {
+                            let inferred = graph.infer_prop_type(&graph.entry, p);
+                            (ns.map(str::to_string), p.clone(), inferred)
+                        })
+                        .collect()
+                };
+                components.push(LoweredComponent {
+                    name: comp.name.clone(),
+                    is_public: comp.is_public,
+                    props: typed_props,
+                    signals: comp.signals.clone(),
+                    signal_forwards: BTreeMap::new(),
+                    variants: comp.variants.clone(),
+                    scripts: Vec::new(),
+                    dynamic_css_vars: Vec::new(),
+                    dynamic_var_formats: BTreeMap::new(),
+                    dynamic_var_guards: BTreeMap::new(),
+                    derived_variants: BTreeMap::new(),
+                    blend_driven_variants: BTreeSet::new(),
+                    resolved_prop_defaults: if options.preview_mode {
+                        BTreeMap::new()
+                    } else {
+                        resolved_prop_defaults
+                    },
+                    frame: extract_frame_bounds(comp.doc.as_ref()),
+                    root: HtmlNode::MountedTarget {
+                        virt_id: comp.id.clone(),
+                        source_id: comp.id.clone(),
+                        target: "host".to_string(),
+                        component_name: comp.name.clone(),
+                        source_file: graph.entry.clone(),
+                        class_name: root_class.clone(),
+                        params,
+                        bindings,
+                        pins: BTreeMap::new(),
+                        variants: BTreeMap::new(),
+                        children: Vec::new(),
+                    },
+                    root_class,
+                });
+            }
             continue;
         };
         ctx.current_dynamic_vars.clear();
@@ -854,8 +930,12 @@ pub fn lower_html_css_with_options(
                 .map(|target_doc| {
                     let t = target_doc.effective_target();
                     let is_html = t == "html" || t == "any";
-                    let has_comps =
-                        is_html && target_doc.components.iter().any(|c| c.is_public && c.render.is_some());
+                    let has_comps = is_html
+                        && target_doc.components.iter().any(|c| {
+                            c.is_public
+                                && (c.render.is_some()
+                                    || is_host_widget_component(graph, &resolved_imp, c))
+                        });
                     let has_toks = !target_doc.tokens.is_empty()
                         || target_doc
                             .namespaces
@@ -1776,6 +1856,14 @@ fn extract_reveal_rule_from_doc(
         }
     }
     Some((prop?, val_json.unwrap_or_else(|| "true".to_string())))
+}
+
+/// Bodyless `.pc` component with typed `prop`s or `signal`s and no `script(src: ...)` React shim:
+/// lowers cleanly to a cross-target black-box host widget (`HtmlNode::MountedTarget { target: "host" }`).
+fn is_host_widget_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> bool {
+    comp.render.is_none()
+        && extract_external_react_binding(graph, file, comp).is_none()
+        && (!comp.all_props().is_empty() || !comp.signals.is_empty())
 }
 
 /// `script(target: "react" | "tsx" | "", src: "...", name: "...", ...)` declaration.
@@ -3069,6 +3157,73 @@ impl<'a> CssLowerCtx<'a> {
                         })
                     },
                     children: placeholder_children,
+                };
+            } else if is_host_widget_component(self.graph, &target_file, target_comp) {
+                let virt_id = make_virt_id(&el.id, &self.instance_stack);
+                let mount_class = scoped_class(&owner_comp.name, &target_comp.name, &el.id);
+                if emit_base_css {
+                    for st in &el.styles {
+                        self.emit_style_rule(file, owner_comp, root_class, &mount_class, None, st);
+                    }
+                }
+                let mut params = Map::new();
+                let mut bindings = BTreeMap::new();
+                for (_, p) in target_comp.all_props() {
+                    if let Some(ref def) = p.default {
+                        let resolved = self.graph.resolve_expr(&target_file, def);
+                        let val = expr_to_json_value(&resolved);
+                        params.insert(p.name.clone(), val.clone());
+                        bindings.insert(p.name.clone(), BindingSource::Literal { value: val });
+                    }
+                }
+                for (k, v) in &el.args {
+                    if let Some(pname) = match_component_prop_name(owner_comp, v) {
+                        let fallback = lookup_component_prop_default(owner_comp, &pname)
+                            .map(|d| expr_to_json_value(&self.graph.resolve_expr(file, d)))
+                            .unwrap_or(Value::Null);
+                        params.insert(k.clone(), fallback.clone());
+                        bindings.insert(
+                            k.clone(),
+                            BindingSource::HostProp {
+                                prop: pname,
+                                fallback,
+                            },
+                        );
+                    } else {
+                        let token_ref = match v {
+                            Expr::Var(rp) | Expr::Reference(rp) => {
+                                self.graph.resolve_token_canonical(file, rp).map(|(_, id, _)| id)
+                            }
+                            _ => None,
+                        };
+                        let resolved = self.graph.resolve_expr(file, v);
+                        let val = expr_to_json_value(&resolved);
+                        params.insert(k.clone(), val.clone());
+                        if let Some(canonical_id) = token_ref {
+                            bindings.insert(
+                                k.clone(),
+                                BindingSource::Token {
+                                    id: canonical_id,
+                                    fallback: val,
+                                },
+                            );
+                        } else {
+                            bindings.insert(k.clone(), BindingSource::Literal { value: val });
+                        }
+                    }
+                }
+                return HtmlNode::MountedTarget {
+                    virt_id,
+                    source_id: el.id.clone(),
+                    target: "host".to_string(),
+                    component_name: target_comp.name.clone(),
+                    source_file: target_file,
+                    class_name: mount_class,
+                    params,
+                    bindings,
+                    pins: BTreeMap::new(),
+                    variants: BTreeMap::new(),
+                    children: Vec::new(),
                 };
             }
         }
