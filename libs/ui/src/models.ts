@@ -1,8 +1,11 @@
 // Pure, zero-CSS, zero-React UI domain models (safe for Node.js tests, Tinkertank kernels, and SSR).
 import type {
+  InspectorControlDiagnostic,
+  InspectorControlProvenance,
   InspectorControlValue,
   InspectorSection,
   LayerNode,
+  PcAvailableModeOption,
 } from '@dotwork/stage-protocol';
 import type { SearchBucketId } from './views/modals/quickFindIndex.ts';
 
@@ -635,3 +638,291 @@ export type InspectorViewCallbacks = {
 export type InspectorViewProps = {
   sections: InspectorSection[];
 } & InspectorViewCallbacks;
+
+// ─── Wave 4B: PcProperties, StyleMixin, Chat Thread, Right Panel Models ──────
+
+export type PcInspectorStyleItem = {
+  property: string;
+  displayValue: string;
+  originKind: 'local' | 'inherited' | 'overridden' | 'token';
+  originSummary: string;
+  removable: boolean;
+  diagnostic?: InspectorControlDiagnostic | null;
+  provenanceDetail?: InspectorControlProvenance | null;
+};
+
+export type PcInspectorAttrItem = {
+  name: string;
+  displayValue: string;
+  originSummary: string;
+  diagnostic?: InspectorControlDiagnostic | null;
+};
+
+export type PcInspectorUsedByItem = {
+  file: string;
+  component?: string | null;
+  nodeId?: string | null;
+};
+
+export type PcInspectorFrameBounds = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type PcInspectorSlotInfo = {
+  slotName: string;
+  state: 'filled' | 'fallback' | 'empty' | 'unrendered';
+  ownerComponentName: string;
+  ownerInstanceSourceId: string;
+  explicitInsertId?: string | null;
+  canOverrideInInstance: boolean;
+  canClearSlot: boolean;
+};
+
+export type PcInspectorWarningItem = {
+  kind: string;
+  message: string;
+};
+
+export type PcInspectorDiagnosticItem = {
+  severity: 'error' | 'warning' | 'info';
+  code: string;
+  message: string;
+  hint?: string | null;
+  line?: number;
+};
+
+export type PcInspectorPseudoStyleGroup = {
+  pseudo: string;
+  styles: PcInspectorStyleItem[];
+};
+
+export type PcInspectorGlobalStyleGroup = {
+  target: string;
+  styles: PcInspectorStyleItem[];
+};
+
+export type PcPropertiesPanelMode = 'all' | 'design' | 'properties';
+
+export type PcTargetSibling = {
+  target: string;
+  label: string;
+  file: string;
+  componentName: string;
+  active: boolean;
+  errorCount?: number;
+};
+
+export type PcPropertiesPanelData = {
+  mode?: PcPropertiesPanelMode;
+  nodeId: string | null;
+  nodeName: string;
+  nodeTag?: string | null;
+  activeVariantCombo?: string[];
+  implementsContract?: string | null;
+  targetSiblings?: PcTargetSibling[];
+  modes?: string[];
+  availableModes?: PcAvailableModeOption[];
+  frameBounds?: PcInspectorFrameBounds | null;
+  styles: PcInspectorStyleItem[];
+  inheritedAndInactiveStyles?: PcInspectorStyleItem[];
+  pseudoStyles?: PcInspectorPseudoStyleGroup[];
+  globalStyles?: PcInspectorGlobalStyleGroup[];
+  globalTargetSuggestions?: string[];
+  attributes: PcInspectorAttrItem[];
+  usedBy: PcInspectorUsedByItem[];
+  tokenSuggestions?: string[];
+  isReadOnly?: boolean;
+  isFallbackPreview?: boolean;
+  externalInfo?: { source: string; editableStyleGroups?: string[] } | null;
+  slotInfo?: PcInspectorSlotInfo | null;
+  textValue?: string | null;
+  warnings?: PcInspectorWarningItem[];
+  diagnostics?: PcInspectorDiagnosticItem[];
+  suppressDiagnosticsCard?: boolean;
+  styleSectionTitle?: string;
+  defaultStyleCollapsed?: boolean;
+};
+
+export type PcPropertiesPanelCallbacks = {
+  onSwitchTarget?: (file: string, componentName: string) => void;
+  onSetModes?: (elementId: string, nextModes: string[]) => void;
+  onSetFrameBounds?: (nodeId: string, bounds: PcInspectorFrameBounds) => void;
+  onSetStyleDecl?: (nodeId: string, property: string, rawValue: string) => void;
+  onRemoveStyleDecl?: (nodeId: string, property: string) => void;
+  onSetPseudoStyleDecl?: (nodeId: string, pseudo: string, property: string, rawValue: string) => void;
+  onRemovePseudoStyleDecl?: (nodeId: string, pseudo: string, property: string) => void;
+  onSetGlobalStyleDecl?: (nodeId: string, target: string, property: string, rawValue: string) => void;
+  onRemoveGlobalStyleDecl?: (nodeId: string, target: string, property: string) => void;
+  onSetAttr?: (nodeId: string, name: string, rawValue: string) => void;
+  onRemoveAttr?: (nodeId: string, name: string) => void;
+  onSetTextValue?: (textId: string, nextText: string) => void;
+  onOverrideSlot?: (instanceId: string, slotName: string) => void;
+  onResetSlot?: (insertId: string, slotName: string) => void;
+  onJumpToUsedBy?: (item: PcInspectorUsedByItem) => void;
+  onActivateVariant?: (variantNames: string[]) => void;
+  onJumpToSource?: (file: string, component?: string | null) => void;
+};
+
+export type PcStyleMixinInspectorData = {
+  name: string;
+  sourceFile: string;
+  isPublic: boolean;
+  target?: string;
+  reuseCount?: number;
+  extendsList?: string[];
+  activeVariant: string | null;
+  nestedVariants: string[][];
+  availableStateOptions: string[];
+  styles: PcInspectorStyleItem[];
+  pseudoStyles: PcInspectorPseudoStyleGroup[];
+  globalStyles: PcInspectorGlobalStyleGroup[];
+  globalTargetSuggestions: string[];
+  tokenSuggestions: string[];
+  previewCss: Record<string, string | number>;
+  isReadOnly?: boolean;
+};
+
+export type PcStyleMixinInspectorCallbacks = {
+  onSelectVariant: (variant: string | null) => void;
+  onClose: () => void;
+  onSetDecl?: (property: string, rawValue: string) => void;
+  onRemoveDecl?: (property: string) => void;
+  onSetPseudoDecl?: (pseudo: string, property: string, rawValue: string) => void;
+  onRemovePseudoDecl?: (pseudo: string, property: string) => void;
+  onSetGlobalDecl?: (globalTarget: string, property: string, rawValue: string) => void;
+  onRemoveGlobalDecl?: (globalTarget: string, property: string) => void;
+};
+
+export type ChatAttachmentItem = {
+  id: string;
+  name: string;
+  url: string;
+  kind?: string;
+};
+
+export type ChatChoiceItem = {
+  id: string;
+  label: string;
+  url: string;
+};
+
+export type ChatQuickReplyItem = {
+  label: string;
+  prompt: string;
+};
+
+export type ChatAgentStepItem = {
+  step: number;
+  action: string;
+  label: string;
+  detail?: string;
+  ok: boolean;
+};
+
+export type QueuedMessageItem = {
+  id: string;
+  text: string;
+  attachmentCount?: number;
+};
+
+export type ThreadMessage = {
+  id: string;
+  text: string;
+  attachments?: ChatAttachmentItem[];
+  blobAttachments?: ThreadViewBlobRef[];
+  blocks?: ThreadViewBlock[];
+  reactions?: Record<string, string[]>;
+  replies: Array<{
+    id: string;
+    author: 'user' | 'designer';
+    text: string;
+    images?: Array<{ label: string; url: string }>;
+    choices?: ChatChoiceItem[];
+    selectedChoiceId?: string | null;
+    quickReplies?: ChatQuickReplyItem[];
+    attachments?: ThreadViewBlobRef[];
+    blocks?: ThreadViewBlock[];
+    reactions?: Record<string, string[]>;
+    agentSteps?: ChatAgentStepItem[];
+  }>;
+};
+
+export type ProjectSourceChip = {
+  id: string;
+  filename: string;
+  thumbUrl?: string | null;
+};
+
+export type LiveChatOptionItem = {
+  id: string;
+  label: string;
+  rationale?: string;
+  badges?: string[];
+};
+
+export type LiveChatOptionsProps = {
+  items: LiveChatOptionItem[];
+  activeId: string | null;
+  onToggle: (id: string | null) => void;
+  onKeep: (id: string) => void;
+  onDismiss: () => void;
+};
+
+export type SwarmRunModeView =
+  | 'auto'
+  | 'divide_and_conquer'
+  | 'separate_versions'
+  | 'explore_variations';
+
+export type SwarmVariationAxisView = 'layout' | 'style' | 'creative';
+
+export type SwarmRunSettingsView = {
+  mode: SwarmRunModeView;
+  count: number;
+  variationAxis: SwarmVariationAxisView;
+  workerModels: string[];
+  experimentBold: boolean;
+};
+
+export type SwarmModelOptionView = {
+  id: string;
+  provider: string;
+  model: string;
+  label: string;
+  tier: string;
+};
+
+export type ActiveSwarmWorkerView = {
+  workerId: string;
+  name: string;
+  model?: string | null;
+  status: 'running' | 'committed' | 'cancelled' | 'failed';
+  elapsedMs?: number;
+};
+
+export type ActiveSwarmView = {
+  runId: string;
+  mode: string;
+  workers: ActiveSwarmWorkerView[];
+};
+
+export type PageOverviewArtboardItem = {
+  id: string;
+  name: string;
+  width: number | null;
+  height: number | null;
+};
+
+export type PageOverviewSwatchItem = {
+  name: string;
+  value: string;
+};
+
+export type PageOverviewData = {
+  fileLabel: string;
+  artboards: readonly PageOverviewArtboardItem[];
+  swatches: readonly PageOverviewSwatchItem[];
+};

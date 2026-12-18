@@ -37,6 +37,8 @@ import { createDesignPopoverContext } from '../src/machines/contexts/designPopov
 import { designPopoverPure } from '../src/machines/contexts/designPopover.pure.ts';
 import { createStatesSectionContext } from '../src/machines/contexts/statesSection.gen.ts';
 import { statesSectionPure } from '../src/machines/contexts/statesSection.pure.ts';
+import { createRightPanelContext } from '../src/machines/contexts/rightPanel.gen.ts';
+import { rightPanelPure } from '../src/machines/contexts/rightPanel.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
 test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
@@ -948,6 +950,55 @@ test('Wave 4A right-section machines (multiSelection, transitionSection, trigger
   ss.in.lightModeClicked();
   assert.equal(emitted.at(-1)?.fact, 'statesSection/ssDocVariantToggled');
   assert.equal(emitted.at(-1)?.payload.emitDocVariant, 'dark');
+
+  // 6. rightPanel: tabs, composer draft -> send/queue/feedback, lightbox
+  const rp = createRightPanelContext({ pure: rightPanelPure, group, enforceProperties: true });
+  rp.in.synced({
+    width: 320,
+    activeTab: 'chat',
+    hideChat: false,
+    scopeTitle: 'HeroCard',
+    canStepBack: true,
+    designSections: [],
+    propertiesSections: [],
+    hasStatesSection: false,
+    hasMultiSelect: false,
+    hasPcDesignOrFooter: false,
+    hasTransitionSection: false,
+    hasPcPropsFooter: false,
+    hasTriggersSection: false,
+    hasDesignPopover: false,
+    hasPinnedThread: false,
+    messageCount: 0,
+    pendingAttachments: [],
+    liveAgentSteps: [],
+    workingPhase: null,
+    agentBusy: false,
+    queuedMessages: [],
+    activeSwarm: null,
+    runSettings: null,
+    availableModels: [],
+    responderMode: 'auto',
+    responderStatusLabel: 'Auto → Fast',
+    typingLabels: [],
+    seenBy: [],
+    selectedLayerLabel: 'HeroCard',
+    doodleStrokeCount: 2,
+    doodlesDimmed: false,
+    canSendFeedback: true,
+    slotRev: 1,
+  });
+  assert.equal(rp.views.ui().tabChat, true);
+  assert.equal(rp.views.ui().doodleLabel, '2 sketch strokes attached');
+  rp.in.composerDraftChanged({ value: 'Make it brighter' });
+  rp.in.sendBtnClicked();
+  assert.equal(emitted.at(-1)?.fact, 'rightPanel/rpMessageSent');
+  assert.equal(emitted.at(-1)?.payload.emitText, 'Make it brighter');
+  assert.equal(rp.views.ui().composerDraft, '');
+  rp.in.lightboxOpened({ url: 'https://example.com/a.png', label: 'Take A' });
+  assert.equal(rp.views.ui().lightboxOpen, true);
+  rp.in.closeLightboxClicked();
+  assert.equal(rp.views.ui().lightboxOpen, false);
 
   group.dispose();
 });

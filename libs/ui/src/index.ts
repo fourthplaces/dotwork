@@ -39,6 +39,17 @@ export { mountTransitionSectionView } from './mounts/transitionSection/index.ts'
 export { mountTriggersPlaybackView } from './mounts/triggersPlayback/index.ts';
 export { mountDesignPopoverView } from './mounts/designPopover/index.ts';
 export { mountStatesSectionView } from './mounts/statesSection/index.ts';
+export { mountRightPanelView } from './mounts/rightPanel/index.ts';
+export {
+  createPcPropertiesExtern,
+  type PcPropertiesSlotBundle,
+  type PcPropertiesSlotCallbacks,
+} from './widgets/pcPropertiesEditor.ts';
+export {
+  createChatThreadStreamExtern,
+  type ChatThreadStreamCallbacks,
+  type ChatThreadStreamData,
+} from './widgets/chatThreadStream.ts';
 export {
   createColorPickerWidget,
   mountColorPickerStandalone,
@@ -165,51 +176,53 @@ export {
   type AttentionNudgeSpec,
 } from './views/stage/AttentionOverlay.tsx';
 export {
-  RightDesignerPanel,
-  type RightPanelTab,
-  type RightDesignerPanelProps,
-  type LiveChatOptionItem,
-  type LiveChatOptionsProps,
-  type ThreadMessage,
+  type ActiveSwarmView,
+  type ActiveSwarmWorkerView,
+  type ChatAgentStepItem,
   type ChatAttachmentItem,
   type ChatChoiceItem,
-  type ChatAgentStepItem,
-  type QueuedMessageItem,
-} from './views/panels/RightDesignerPanel.tsx';
-export {
+  type ChatQuickReplyItem,
   type EntityStateOption,
   type EntityStatesScope,
   type EntityStatesScopeData,
   type InspectorViewCallbacks,
   type InspectorViewProps,
+  type LiveChatOptionItem,
+  type LiveChatOptionsProps,
   type MultiSelectionItem,
+  type PageOverviewArtboardItem,
+  type PageOverviewData,
+  type PageOverviewSwatchItem,
+  type PcInspectorAttrItem,
+  type PcInspectorDiagnosticItem,
+  type PcInspectorFrameBounds,
+  type PcInspectorGlobalStyleGroup,
+  type PcInspectorPseudoStyleGroup,
+  type PcInspectorSlotInfo,
+  type PcInspectorStyleItem,
+  type PcInspectorUsedByItem,
+  type PcInspectorWarningItem,
+  type PcPropertiesPanelCallbacks,
+  type PcPropertiesPanelData,
+  type PcPropertiesPanelMode,
+  type PcStyleMixinInspectorCallbacks,
+  type PcStyleMixinInspectorData,
+  type PcTargetSibling,
   type PlaybackCueItem,
   type PlaybackDriverItem,
   type PreviewEnvData,
   type PreviewEnvOption,
   type PreviewEnvProps,
+  type ProjectSourceChip,
+  type QueuedMessageItem,
   type SaveColorTokenRequest,
   type SaveColorTokenResult,
+  type SwarmModelOptionView,
+  type SwarmRunModeView,
+  type SwarmRunSettingsView,
+  type SwarmVariationAxisView,
+  type ThreadMessage,
 } from './models.ts';
-export {
-  PcPropertiesPanel,
-  type PcPropertiesPanelMode,
-  type PcPropertiesPanelProps,
-  type PcTargetSibling,
-  type PcInspectorStyleItem,
-  type PcInspectorAttrItem,
-  type PcInspectorUsedByItem,
-  type PcInspectorFrameBounds,
-  type PcInspectorSlotInfo,
-  type PcInspectorWarningItem,
-  type PcInspectorDiagnosticItem,
-  type PcInspectorPseudoStyleGroup,
-  type PcInspectorGlobalStyleGroup,
-} from './views/panels/PcPropertiesPanel.tsx';
-export {
-  PcStyleMixinInspector,
-  type PcStyleMixinInspectorProps,
-} from './views/panels/PcStyleMixinInspector.tsx';
 export {
   type HomeProjectCard,
   type HomeWorkspaceCard,

@@ -1,0 +1,279 @@
+context rightPanel (layer: ui) {
+  struct RpQueuedRowView {
+    id: string,
+    textVal: string,
+    badgeText: string,
+    rowTestId: string,
+    sendNowTestId: string,
+    hasBadge: bool,
+  }
+
+  struct RpSwarmWorkerRowView {
+    id: string,
+    runId: string,
+    workerId: string,
+    label: string,
+    statusText: string,
+    rowTestId: string,
+    stopTestId: string,
+    running: bool,
+  }
+
+  struct RpLiveStepRowView {
+    id: string,
+    label: string,
+    statusGlyph: string,
+  }
+
+  struct RpAttachmentChipView {
+    id: string,
+    name: string,
+  }
+
+  struct RpResponderBtnView {
+    id: string,
+    label: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct RpModelBtnView {
+    id: string,
+    label: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct RightPanelUiView {
+    panelWidth: string,
+    scopeTitle: string,
+    designEmptyTitle: string,
+    designEmptyHint: string,
+    workingTitle: string,
+    typingText: string,
+    seenByText: string,
+    selectedLayerLabel: string,
+    responderStatusLabel: string,
+    doodleLabel: string,
+    doodleDimLabel: string,
+    composerDraft: string,
+    composerPlaceholder: string,
+    sendBtnLabel: string,
+    feedbackNotice: string,
+    lightboxUrl: string,
+    lightboxLabel: string,
+
+    tabDesign: bool,
+    tabProperties: bool,
+    tabChat: bool,
+    showChatTab: bool,
+    canStepBack: bool,
+
+    hasStatesSection: bool,
+    hasDesignInspector: bool,
+    showDesignEmpty: bool,
+    designEmptyHasProps: bool,
+    hasMultiSelect: bool,
+    hasDesignPopover: bool,
+
+    hasTransitionSection: bool,
+    hasPropsInspector: bool,
+    hasTriggersSection: bool,
+    showPropsEmpty: bool,
+
+    showChatEmpty: bool,
+    hasPinnedThread: bool,
+    showLiveWorking: bool,
+    hasSwarmWorkers: bool,
+    hasTyping: bool,
+    hasSeenBy: bool,
+    feedbackMode: bool,
+    hasSelectedLayerChip: bool,
+    showResponderBar: bool,
+    hasDoodleContext: bool,
+    hasQueuedMessages: bool,
+    hasAttachments: bool,
+    runSettingsOpen: bool,
+    experimentBold: bool,
+    canSendFeedback: bool,
+    showRunSettingsBtn: bool,
+    lightboxOpen: bool,
+
+    panelWidthNum: u64,
+    designSections: InspectorSection[],
+    propertiesSections: InspectorSection[],
+    slotRev: u64,
+
+    queuedRows: RpQueuedRowView[],
+    swarmWorkers: RpSwarmWorkerRowView[],
+    liveSteps: RpLiveStepRowView[],
+    attachments: RpAttachmentChipView[],
+    responderModes: RpResponderBtnView[],
+    models: RpModelBtnView[],
+  }
+
+  in synced(
+    width: u64,
+    activeTab: RightPanelTab,
+    hideChat: bool,
+    scopeTitle: string,
+    canStepBack: bool,
+    designSections: InspectorSection[],
+    propertiesSections: InspectorSection[],
+    hasStatesSection: bool,
+    hasMultiSelect: bool,
+    hasPcDesignOrFooter: bool,
+    hasTransitionSection: bool,
+    hasPcPropsFooter: bool,
+    hasTriggersSection: bool,
+    hasDesignPopover: bool,
+    hasPinnedThread: bool,
+    messageCount: u64,
+    pendingAttachments: ChatAttachmentItem[],
+    liveAgentSteps: ChatAgentStepItem[],
+    workingPhase: string?,
+    agentBusy: bool,
+    queuedMessages: QueuedMessageItem[],
+    activeSwarm: ActiveSwarmView?,
+    runSettings: SwarmRunSettingsView?,
+    availableModels: SwarmModelOptionView[],
+    responderMode: ResponderMode?,
+    responderStatusLabel: string?,
+    typingLabels: string[],
+    seenBy: string[],
+    selectedLayerLabel: string?,
+    doodleStrokeCount: u64,
+    doodlesDimmed: bool,
+    canSendFeedback: bool,
+    slotRev: u64
+  )
+
+  in selectDesignTab
+  in selectPropertiesTab
+  in selectChatTab
+  in collapseClicked
+  in stepBackClicked
+  in openPropsFromEmpty
+  in stopTurnClicked
+  in clearSelectedLayerClicked
+  in toggleDoodlesDimmedClicked
+  in clearDoodlesClicked
+  in toggleRunSettingsClicked
+  in toggleExperimentBoldClicked
+  in toggleFeedbackModeClicked
+  in composerDraftChanged(value: string)
+  in composerSubmitted
+  in sendBtnClicked
+  in queuedSendNowClicked(id: string)
+  in queuedRemoveClicked(id: string)
+  in swarmStopWorkerClicked(runId: string, workerId: string)
+  in attachmentRemoveClicked(id: string)
+  in responderModeClicked(id: string)
+  in modelClicked(id: string)
+  in lightboxOpened(url: string, label: string)
+  in closeLightboxClicked
+
+  pub fact rpTabSelected(emitTab: RightPanelTab)
+  pub fact rpCollapseRequested
+  pub fact rpStepBackRequested
+  pub fact rpStopTurnRequested
+  pub fact rpClearSelectedLayerRequested
+  pub fact rpToggleDoodlesDimmedRequested
+  pub fact rpClearDoodlesRequested
+  pub fact rpMessageSent(emitText: string, emitAsQueue: bool, emitAsFeedback: bool)
+  pub fact rpQueuedSteerRequested(emitId: string)
+  pub fact rpQueuedRemoveRequested(emitId: string)
+  pub fact rpSwarmWorkerCancelled(emitRunId: string, emitWorkerId: string)
+  pub fact rpAttachmentRemoved(emitId: string)
+  pub fact rpResponderModeSelected(emitResponderMode: ResponderMode)
+  pub fact rpModelSelected(emitModelId: string)
+  pub fact rpExperimentBoldToggled(emitBold: bool)
+
+  machine flow {
+    data {
+      width: u64 = 300
+      activeTab: RightPanelTab? = null
+      hideChat: bool = false
+      scopeTitle: string = ""
+      canStepBack: bool = false
+      designSections: InspectorSection[] = []
+      propertiesSections: InspectorSection[] = []
+      hasStatesSection: bool = false
+      hasMultiSelect: bool = false
+      hasPcDesignOrFooter: bool = false
+      hasTransitionSection: bool = false
+      hasPcPropsFooter: bool = false
+      hasTriggersSection: bool = false
+      hasDesignPopover: bool = false
+      hasPinnedThread: bool = false
+      messageCount: u64 = 0
+      pendingAttachments: ChatAttachmentItem[] = []
+      liveAgentSteps: ChatAgentStepItem[] = []
+      workingPhase: string? = null
+      agentBusy: bool = false
+      queuedMessages: QueuedMessageItem[] = []
+      activeSwarm: ActiveSwarmView? = null
+      runSettings: SwarmRunSettingsView? = null
+      availableModels: SwarmModelOptionView[] = []
+      responderMode: ResponderMode? = null
+      responderStatusLabel: string? = null
+      typingLabels: string[] = []
+      seenBy: string[] = []
+      selectedLayerLabel: string? = null
+      doodleStrokeCount: u64 = 0
+      doodlesDimmed: bool = false
+      canSendFeedback: bool = false
+      slotRev: u64 = 0
+
+      composerDraft: string = ""
+      runSettingsOpen: bool = false
+      feedbackMode: bool = false
+      feedbackNotice: string = ""
+      lightboxUrl: string = ""
+      lightboxLabel: string = ""
+
+      emitTab: RightPanelTab? = null
+      emitText: string = ""
+      emitAsQueue: bool = false
+      emitAsFeedback: bool = false
+      emitId: string = ""
+      emitRunId: string = ""
+      emitWorkerId: string = ""
+      emitResponderMode: ResponderMode? = null
+      emitModelId: string = ""
+      emitBold: bool = false
+    }
+
+    states initial active {
+      active {
+        on synced
+        on selectDesignTab -> stay emit pub rpTabSelected(emitTab)
+        on selectPropertiesTab -> stay emit pub rpTabSelected(emitTab)
+        on selectChatTab -> stay emit pub rpTabSelected(emitTab)
+        on collapseClicked -> stay emit pub rpCollapseRequested
+        on stepBackClicked -> stay emit pub rpStepBackRequested
+        on openPropsFromEmpty -> stay emit pub rpTabSelected(emitTab)
+        on stopTurnClicked -> stay emit pub rpStopTurnRequested
+        on clearSelectedLayerClicked -> stay emit pub rpClearSelectedLayerRequested
+        on toggleDoodlesDimmedClicked -> stay emit pub rpToggleDoodlesDimmedRequested
+        on clearDoodlesClicked -> stay emit pub rpClearDoodlesRequested
+        on toggleRunSettingsClicked
+        on toggleExperimentBoldClicked -> stay emit pub rpExperimentBoldToggled(emitBold)
+        on toggleFeedbackModeClicked
+        on composerDraftChanged
+        on composerSubmitted -> stay emit pub rpMessageSent(emitText, emitAsQueue, emitAsFeedback)
+        on sendBtnClicked -> stay emit pub rpMessageSent(emitText, emitAsQueue, emitAsFeedback)
+        on queuedSendNowClicked -> stay emit pub rpQueuedSteerRequested(emitId)
+        on queuedRemoveClicked -> stay emit pub rpQueuedRemoveRequested(emitId)
+        on swarmStopWorkerClicked -> stay emit pub rpSwarmWorkerCancelled(emitRunId, emitWorkerId)
+        on attachmentRemoveClicked -> stay emit pub rpAttachmentRemoved(emitId)
+        on responderModeClicked -> stay emit pub rpResponderModeSelected(emitResponderMode)
+        on modelClicked -> stay emit pub rpModelSelected(emitModelId)
+        on lightboxOpened
+        on closeLightboxClicked
+      }
+    }
+  }
+
+  view ui: RightPanelUiView reads flow
+}

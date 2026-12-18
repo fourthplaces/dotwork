@@ -225,6 +225,18 @@ export const PANELS = [
     rail: 'libs/studio/rails/statesSection.rail',
     outDir: 'libs/ui/src/mounts/statesSection',
   },
+  {
+    name: 'rightPanel',
+    rootComponent: 'RightPanelView',
+    exportFn: 'mountRightPanelView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/right-panel-view.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/right-panel-view.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/right-panel-view.pc.css',
+    machines: ['libs/studio/machines/rightPanel.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/rightPanel.pcm',
+    rail: 'libs/studio/rails/rightPanel.rail',
+    outDir: 'libs/ui/src/mounts/rightPanel',
+  },
 ];
 
 function findRailBin() {

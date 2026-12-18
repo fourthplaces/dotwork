@@ -3,9 +3,6 @@ import {
   CanvasMinimap,
   IconButton,
   IconPanelRight,
-  PcPropertiesPanel,
-  PcStyleMixinInspector,
-  RightDesignerPanel,
   type CanvasMinimapFrame,
   type EntityStatesScope,
   type LiveChatOptionsProps,
@@ -14,6 +11,10 @@ import {
   type PcInspectorPseudoStyleGroup,
   type PcInspectorStyleItem,
   type PcInspectorUsedByItem,
+  type PcPropertiesPanelCallbacks,
+  type PcPropertiesPanelData,
+  type PcStyleMixinInspectorCallbacks,
+  type PcStyleMixinInspectorData,
   type PcTargetSibling,
   type PreviewEnvProps,
   type SaveColorTokenRequest,
@@ -22,12 +23,14 @@ import {
   type ThreadViewEntry,
 } from '@dotwork/ui';
 import {
-  DesignPopoverHost,
-  MultiSelectionHost,
-  StatesSectionHost,
-  TransitionSectionHost,
-  TriggersPlaybackHost,
-} from './RightSectionsHosts.tsx';
+  RightPanelMetalHost,
+  type RightPanelHostMultiSelectConfig,
+  type RightPanelHostPinnedThreadConfig,
+  type RightPanelHostPopoverConfig,
+  type RightPanelHostStatesConfig,
+  type RightPanelHostTransitionConfig,
+  type RightPanelHostTriggersConfig,
+} from './RightPanelHost.tsx';
 import type {
   InspectorControlValue,
   Point,
@@ -35,7 +38,6 @@ import type {
   VariantItem,
 } from '@dotwork/stage-protocol';
 import { isDomSurfaceProject } from '../session/peerSelection.ts';
-import { ThreadViewHost } from './StageBarsHosts.tsx';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
 import { resolveEditableBatchPcTargets } from '../session/pcActions.ts';
@@ -491,7 +493,7 @@ function RightPanelChat(props: RightPanelProps) {
         }
       : null;
 
-  const pinnedThreadView =
+  const pinnedThreadConfig: RightPanelHostPinnedThreadConfig | null =
     scope.kind === 'pin'
       ? (() => {
           const pin = scope.pin;
@@ -532,66 +534,44 @@ function RightPanelChat(props: RightPanelProps) {
             activePeers[0]?.label ??
             activePeers[0]?.status ??
             (turn?.pinId === pin.id ? (turn.phase === 'watching' ? 'Watching…' : 'Working…') : null);
-          return (
-            <ThreadViewHost
-              variant="panel"
-              threadId={pin.id}
-              title={pin.text}
-              rootText={pin.text}
-              rootAuthorName="You"
-              resolved={Boolean(pin.resolved)}
-              claimedBy={pin.activeClaim?.holder ?? null}
-              entries={entries}
-              activePeers={activePeers}
-              workingLabel={workingLabel}
-              resolveBlobUrl={props.resolveBlobUrl}
-              onReply={(text) =>
-                studio.actions.submitMessage({
-                  projectId: project.id,
-                  text,
-                  isRule: false,
-                  entityId: targetEntityId,
-                  pinId: pin.id,
-                  attachments: [],
-                })
-              }
-              onTypingChange={(typing) =>
-                studio.contexts.notes.in.typingChanged({ threadId: pin.id, typing })
-              }
-              onToggleResolve={() => studio.actions.resolvePin(pin.id, !pin.resolved)}
-              onCancelActive={() => {
-                studio.actions.cancelTurn();
-                studio.actions.cancelPin(pin.id);
-              }}
-              onRevertTx={(txId, txGroupId) => studio.actions.revertPin(txId, txGroupId)}
-              onAnswerPrompt={(entryId, promptId, answer) =>
-                studio.contexts.notes.in.promptAnswerRequested({
-                  entryId,
-                  promptId,
-                  selectedIds: answer.selectedIds ?? null,
-                  value: answer.value ?? null,
-                  note: answer.note ?? null,
-                })
-              }
-              onSelectGallery={(entryId, galleryId, itemId) =>
-                studio.contexts.notes.in.gallerySelectRequested({ entryId, galleryId, itemId })
-              }
-              onReact={(entryId, emoji) =>
-                studio.contexts.notes.in.entryReactRequested({ entryId, emoji })
-              }
-              seenBy={Object.keys(readCursorsByThread[pin.id] ?? {})
-                .map(
-                  (pid) =>
-                    collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
-                )
-                .filter((n): n is string => Boolean(n))}
-              onUploadFile={(file) =>
-                studio.contexts.notes.in.threadUploadRequested({ threadId: pin.id, file })
-              }
-            />
-          );
+          return {
+            threadId: pin.id,
+            title: pin.text,
+            rootText: pin.text,
+            rootAuthorName: 'You',
+            resolved: Boolean(pin.resolved),
+            claimedBy: pin.activeClaim?.holder ?? null,
+            entries,
+            activePeers,
+            workingLabel,
+            seenBy: Object.keys(readCursorsByThread[pin.id] ?? {})
+              .map(
+                (pid) =>
+                  collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
+              )
+              .filter((n): n is string => Boolean(n)),
+            onReply: (text) =>
+              studio.actions.submitMessage({
+                projectId: project.id,
+                text,
+                isRule: false,
+                entityId: targetEntityId,
+                pinId: pin.id,
+                attachments: [],
+              }),
+            onTypingChange: (typing) =>
+              studio.contexts.notes.in.typingChanged({ threadId: pin.id, typing }),
+            onToggleResolve: () => studio.actions.resolvePin(pin.id, !pin.resolved),
+            onCancelActive: () => {
+              studio.actions.cancelTurn();
+              studio.actions.cancelPin(pin.id);
+            },
+            onRevertTx: (txId, txGroupId) => studio.actions.revertPin(txId, txGroupId),
+            onUploadFile: (file) =>
+              studio.contexts.notes.in.threadUploadRequested({ threadId: pin.id, file }),
+          };
         })()
-      : undefined;
+      : null;
 
   const activeThreadTypingLabels = collaborators
     .filter((c) => c.typingThreadId === (pinId ?? 'main'))
@@ -604,214 +584,178 @@ function RightPanelChat(props: RightPanelProps) {
     .filter((n): n is string => Boolean(n));
 
   return (
-    <RightDesignerPanel
-      open
-      width={width}
-      onResize={(nextWidth) =>
-        studio.contexts.studioShell.in.panelResized({ side: 'right', width: nextWidth })
-      }
-      belowPanel={<RightRailMinimap engineRegistry={props.engineRegistry} />}
-      activeTab="chat"
-      hideChat={props.hideChat}
-      scopeTitle={isMultiSelect ? `${selectedEntityCount} items selected` : scopeTitle}
-      canStepBack={isMultiSelect || scope.kind !== 'project'}
-      messages={syncedNotes}
-      pinnedThreadView={pinnedThreadView}
-      typingLabels={activeThreadTypingLabels}
-      seenBy={activeThreadSeenBy}
-      onUploadFile={(file) =>
-        studio.contexts.notes.in.threadUploadRequested({ threadId: pinId ?? 'main', file })
-      }
-      onComposerTyping={(typing) =>
-        studio.contexts.notes.in.typingChanged({ threadId: pinId ?? 'main', typing })
-      }
-      doodleStrokeCount={filterDoodleStrokesForDoc(doodleStrokes, activePcPath).length}
-      doodleColor={doodleColor}
-      doodlesDimmed={doodlesDimmed}
-      selectedLayerLabel={
-        isMultiSelect
-          ? `${selectedEntityCount} items selected`
-          : scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
-            ? scopeTitle
-            : selectedDisplayLabel
-      }
-      onClearSelectedLayer={() => studio.actions.selectEntity(null)}
-      onClearDoodles={() => studio.actions.clearDoodle()}
-      onToggleDoodlesDimmed={() => studio.contexts.session.in.doodlesDimmedToggled({ dimmed: null })}
-      canUndoEdit={canUndoEdit}
-      onUndoEdit={() => studio.actions.undo()}
-      resolveBlobUrl={props.resolveBlobUrl}
-      onAnswerPrompt={(entryId, promptId, answer) =>
-        studio.contexts.notes.in.promptAnswerRequested({
-          entryId,
-          promptId,
-          selectedIds: answer.selectedIds ?? null,
-          value: answer.value ?? null,
-          note: answer.note ?? null,
-        })
-      }
-      onSelectGallery={(entryId, galleryId, itemId) =>
-        studio.contexts.notes.in.gallerySelectRequested({ entryId, galleryId, itemId })
-      }
-      onReact={(entryId, emoji) =>
-        studio.contexts.notes.in.entryReactRequested({ entryId, emoji })
-      }
-      pendingAttachments={attachments}
-      projectSources={sessionSources}
-      liveOptions={liveOptions}
-      liveAgentSteps={liveAgentSteps}
-      onSendFeedback={props.onSendFeedback}
-      workingPhase={turn?.phase ?? null}
-      agentBusy={
-        Boolean(turn) ||
-        collaborators.some(
-          (c) =>
-            c.kind === 'agent' &&
-            (c.activity?.status === 'thinking' || c.activity?.status === 'proposing'),
-        )
-      }
-      queuedMessages={queuedMessages
-        .filter((m) => m.projectId === project.id && m.pinId === pinId)
-        .map((m) => ({
-          id: m.id,
-          text: m.text,
-          attachmentCount: m.attachments.length,
-        }))}
-      onQueueMessage={(text) =>
-        studio.actions.queueMessage({
-          projectId: project.id,
-          entityId: targetEntityId,
-          pinId,
-          text,
-          attachments,
-        })
-      }
-      onRemoveQueuedMessage={(queueId) =>
-        studio.contexts.designer.in.queuedMessageRemoved({ id: queueId })
-      }
-      onSteerQueuedMessage={(queueId) => {
-        const item = queuedMessages.find((m) => m.id === queueId);
-        if (!item) return;
-        studio.actions.steerQueuedMessage({
-          queueId,
-          projectId: item.projectId,
-          entityId: item.entityId,
-          pinId: item.pinId,
-          text: item.text,
-          attachments: item.attachments,
-        });
-      }}
-      onCancelTurn={() => studio.actions.cancelTurn()}
-      activeSwarm={activeSwarm}
-      onCancelSwarmWorker={(runId, workerId) =>
-        studio.contexts.designer.in.swarmWorkerCancelled({ runId, workerId })
-      }
-      runSettings={runSettings}
-      availableModels={availableModels}
-      onUpdateRunSettings={(patch) =>
-        studio.contexts.designer.in.runSettingsPatched({ patch })
-      }
-      responderMode={responderMode}
-      responderStatusLabel={(() => {
-        const liveAgent = collaborators.find((c) => c.kind === 'agent');
-        if (responderMode === 'built-in') {
-          return designerReady ? 'Built-in Fast · ready' : 'Built-in Fast · offline';
+    <>
+      <RightPanelMetalHost
+        width={width}
+        onResize={(nextWidth) =>
+          studio.contexts.studioShell.in.panelResized({ side: 'right', width: nextWidth })
         }
-        if (responderMode === 'external-agent') {
-          return liveAgent ? `${liveAgent.name} · live-push` : 'External Agent · queued in Room';
+        activeTab="chat"
+        hideChat={props.hideChat}
+        scopeTitle={isMultiSelect ? `${selectedEntityCount} items selected` : scopeTitle}
+        canStepBack={isMultiSelect || scope.kind !== 'project'}
+        onSelectTab={(tab) => studio.contexts.studioShell.in.rightTabSelected({ tab })}
+        onToggleOpen={() => studio.contexts.studioShell.in.panelToggled({ side: 'right' })}
+        onStepBack={() => studio.contexts.selection.in.unwindRequested()}
+        designSections={EMPTY_INSPECTOR_SECTIONS}
+        propertiesSections={EMPTY_INSPECTOR_SECTIONS}
+        inspectorCallbacks={{ onChange: NOOP_INSPECTOR_CHANGE }}
+        messages={syncedNotes}
+        pinnedThread={pinnedThreadConfig}
+        typingLabels={activeThreadTypingLabels}
+        seenBy={activeThreadSeenBy}
+        onUploadFile={(file) =>
+          studio.contexts.notes.in.threadUploadRequested({ threadId: pinId ?? 'main', file })
         }
-        if (responderMode === 'room-only') {
-          return 'Room Thread · note only';
+        doodleStrokeCount={filterDoodleStrokesForDoc(doodleStrokes, activePcPath).length}
+        doodlesDimmed={doodlesDimmed}
+        selectedLayerLabel={
+          isMultiSelect
+            ? `${selectedEntityCount} items selected`
+            : scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
+              ? scopeTitle
+              : selectedDisplayLabel
         }
-        return liveAgent
-          ? `Auto → ${liveAgent.name} · live-push`
-          : designerReady
-            ? 'Auto → Built-in Fast'
-            : 'Auto → Room · queued';
-      })()}
-      onSelectResponderMode={(mode) =>
-        studio.contexts.designer.in.responderModeChanged({ mode })
-      }
-      inspectorSections={EMPTY_INSPECTOR_SECTIONS}
-      propertiesSections={EMPTY_INSPECTOR_SECTIONS}
-      diagnosticsBanner={null}
-      onSelectTab={(tab) => studio.contexts.studioShell.in.rightTabSelected({ tab })}
-      onInspectorChange={NOOP_INSPECTOR_CHANGE}
-      onToggleOpen={() => studio.contexts.studioShell.in.panelToggled({ side: 'right' })}
-      onStepBack={() => studio.contexts.selection.in.unwindRequested()}
-      pinResolveAction={
-        scope.kind === 'pin'
-          ? {
-              resolved: Boolean(scope.pin.resolved),
-              claimedBy: scope.pin.activeClaim?.holder ?? null,
-              onToggle: () => studio.actions.resolvePin(scope.pin.id, !scope.pin.resolved),
+        onClearSelectedLayer={() => studio.actions.selectEntity(null)}
+        onClearDoodles={() => studio.actions.clearDoodle()}
+        onToggleDoodlesDimmed={() => studio.contexts.session.in.doodlesDimmedToggled({ dimmed: null })}
+        canUndoEdit={canUndoEdit}
+        onUndoEdit={() => studio.actions.undo()}
+        threadBlockCallbacks={{
+          resolveBlobUrl: props.resolveBlobUrl,
+          onAnswerPrompt: (entryId, promptId, answer) =>
+            studio.contexts.notes.in.promptAnswerRequested({
+              entryId,
+              promptId,
+              selectedIds: answer.selectedIds ?? null,
+              value: answer.value ?? null,
+              note: answer.note ?? null,
+            }),
+          onSelectGallery: (entryId, galleryId, itemId) =>
+            studio.contexts.notes.in.gallerySelectRequested({ entryId, galleryId, itemId }),
+          onReact: (entryId, emoji) =>
+            studio.contexts.notes.in.entryReactRequested({ entryId, emoji }),
+        }}
+        pendingAttachments={attachments}
+        projectSources={sessionSources}
+        liveOptions={liveOptions}
+        liveAgentSteps={liveAgentSteps}
+        onSendFeedback={props.onSendFeedback}
+        workingPhase={turn?.phase ?? null}
+        agentBusy={
+          Boolean(turn) ||
+          collaborators.some(
+            (c) =>
+              c.kind === 'agent' &&
+              (c.activity?.status === 'thinking' || c.activity?.status === 'proposing'),
+          )
+        }
+        queuedMessages={queuedMessages
+          .filter((m) => m.projectId === project.id && m.pinId === pinId)
+          .map((m) => ({
+            id: m.id,
+            text: m.text,
+            attachmentCount: m.attachments.length,
+          }))}
+        onQueueMessage={(text) =>
+          studio.actions.queueMessage({
+            projectId: project.id,
+            entityId: targetEntityId,
+            pinId,
+            text,
+            attachments,
+          })
+        }
+        onRemoveQueuedMessage={(queueId) =>
+          studio.contexts.designer.in.queuedMessageRemoved({ id: queueId })
+        }
+        onSteerQueuedMessage={(queueId) => {
+          const item = queuedMessages.find((m) => m.id === queueId);
+          if (!item) return;
+          studio.actions.steerQueuedMessage({
+            queueId,
+            projectId: item.projectId,
+            entityId: item.entityId,
+            pinId: item.pinId,
+            text: item.text,
+            attachments: item.attachments,
+          });
+        }}
+        onCancelTurn={() => studio.actions.cancelTurn()}
+        activeSwarm={activeSwarm}
+        onCancelSwarmWorker={(runId, workerId) =>
+          studio.contexts.designer.in.swarmWorkerCancelled({ runId, workerId })
+        }
+        runSettings={runSettings}
+        availableModels={availableModels}
+        onUpdateRunSettings={(patch) =>
+          studio.contexts.designer.in.runSettingsPatched({ patch })
+        }
+        responderMode={responderMode}
+        responderStatusLabel={(() => {
+          const liveAgent = collaborators.find((c) => c.kind === 'agent');
+          if (responderMode === 'built-in') {
+            return designerReady ? 'Built-in Fast · ready' : 'Built-in Fast · offline';
+          }
+          if (responderMode === 'external-agent') {
+            return liveAgent ? `${liveAgent.name} · live-push` : 'External Agent · queued in Room';
+          }
+          if (responderMode === 'room-only') {
+            return 'Room Thread · note only';
+          }
+          return liveAgent
+            ? `Auto → ${liveAgent.name} · live-push`
+            : designerReady
+              ? 'Auto → Built-in Fast'
+              : 'Auto → Room · queued';
+        })()}
+        onSelectResponderMode={(mode) =>
+          studio.contexts.designer.in.responderModeChanged({ mode })
+        }
+        pinResolveAction={
+          scope.kind === 'pin'
+            ? {
+                resolved: Boolean(scope.pin.resolved),
+                claimedBy: scope.pin.activeClaim?.holder ?? null,
+                onToggle: () => studio.actions.resolvePin(scope.pin.id, !scope.pin.resolved),
+              }
+            : null
+        }
+        onSendMessage={(text) =>
+          studio.actions.submitMessage({
+            projectId: project.id,
+            text,
+            isRule: false,
+            entityId: targetEntityId,
+            pinId,
+            attachments,
+          })
+        }
+        onRemoveAttachment={(attachmentId) =>
+          studio.contexts.notes.in.attachmentRemoved({ attachmentId })
+        }
+        onPickChoice={(choiceId) => {
+          for (const note of notes) {
+            for (const reply of note.replies) {
+              const choice = reply.choices?.find((c) => c.id === choiceId);
+              if (choice) {
+                studio.actions.pickVariation({
+                  noteId: note.id,
+                  replyId: reply.id,
+                  choiceId,
+                  choiceLabel: choice.label,
+                  choiceUrl: choice.url,
+                });
+                return;
+              }
             }
-          : null
-      }
-      onSendMessage={(text) =>
-        studio.actions.submitMessage({
-          projectId: project.id,
-          text,
-          isRule: false,
-          entityId: targetEntityId,
-          pinId,
-          attachments,
-        })
-      }
-      onSendQuickReply={(text) =>
-        studio.actions.submitMessage({
-          projectId: project.id,
-          text,
-          isRule: false,
-          entityId: null,
-          pinId: null,
-          attachments,
-        })
-      }
-      onResynthesizeFromSources={(text) =>
-        studio.actions.submitMessage({
-          projectId: project.id,
-          text,
-          isRule: false,
-          entityId: null,
-          pinId: null,
-          attachments,
-        })
-      }
-      onAddAttachment={(file) =>
-        studio.contexts.notes.in.attachmentAdded({
-          id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-          name: file.name,
-          url: file.url,
-          kind: file.kind ?? null,
-        })
-      }
-      onRemoveAttachment={(attachmentId) =>
-        studio.contexts.notes.in.attachmentRemoved({ attachmentId })
-      }
-      onPickChoice={(noteId, replyId, choiceId) => {
-        const note = notes.find((n) => n.id === noteId);
-        const reply = note?.replies.find((r) => r.id === replyId);
-        const choice = reply?.choices?.find((c) => c.id === choiceId);
-        studio.actions.pickVariation({
-          noteId,
-          replyId,
-          choiceId,
-          choiceLabel: choice?.label ?? null,
-          choiceUrl: choice?.url ?? null,
-        });
-      }}
-      onFlagRefinement={(text) =>
-        studio.actions.flagRefinement({
-          projectId: project.id,
-          projectTitle: project.title,
-          entityId: targetEntityId,
-          title: text.slice(0, 80),
-          userRequest: text,
-          whyBlocked: `Flagged from ${scopeTitle}.`,
-        })
-      }
-    />
+          }
+        }}
+      />
+      <div className="dw-right-rail-minimap-float">
+        <RightRailMinimap engineRegistry={props.engineRegistry} />
+      </div>
+    </>
   );
 }
 
@@ -1357,223 +1301,207 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       }
     : null;
 
-  const statesSection = (
-    <StatesSectionHost
-      isEntityScope={isEntityScope && !selectedComponentInterface}
-      scopeLabel={selectedComponentInterface?.name ?? null}
-      previewEnv={previewEnv}
-      instanceComponent={
-        instanceComponent &&
-        !pcInspectedNode?.isExternal &&
-        bareComponentName(instanceComponent.name) !== selectedComponentInterface?.name
-          ? instanceComponent
-          : null
+  const statesConfig: RightPanelHostStatesConfig = {
+    isEntityScope: isEntityScope && !selectedComponentInterface,
+    scopeLabel: selectedComponentInterface?.name ?? null,
+    previewEnv,
+    instanceComponent:
+      instanceComponent &&
+      !pcInspectedNode?.isExternal &&
+      bareComponentName(instanceComponent.name) !== selectedComponentInterface?.name
+        ? instanceComponent
+        : null,
+    entityStates: selectedComponentInterface ? null : entityStates,
+    variants: mergedVariants,
+    variantCombos: selectedComponentInterface ? [] : (playtest?.variantCombos ?? []),
+    supportsExplore: selectedComponentInterface
+      ? false
+      : Boolean(playtest && (playtest.supportsRoll || playtest.supportsSweep)),
+    supportsSave: selectedComponentInterface
+      ? Boolean(props.onPcLayerMutate) && !selectedComponentInterface.readOnly
+      : Boolean(playtest?.supportsSaveVariant),
+    supportsMultiSurface: selectedComponentInterface
+      ? false
+      : Boolean(playtest?.supportsMultiSurface),
+    activePopover: designPopover,
+    onTogglePopover: (popover) =>
+      studio.contexts.studioShell.in.designPopoverToggled({ popover }),
+    onSelectVariant: (variantIndex) => studio.actions.tapScene(variantIndex),
+    onToggleVariant: (variantId, active, group) => {
+      if (variantId.startsWith('compVariant:') && selectedComponentInterface) {
+        const name = variantId.slice('compVariant:'.length);
+        const groupDecl = group
+          ? (selectedComponentInterface.variants ?? []).find(
+              (v) => v.kind === 'exclusive' && (v.group === group || v.name === group),
+            )
+          : undefined;
+        ensureComponentWorkshopEntered(
+          selectedComponentInterface.name,
+          selectedComponentNode?.sourceId ?? null,
+          selectedEntityId,
+        );
+        studio.contexts.selection.in.componentVariantToggled({
+          name,
+          exclusiveGroupStates: groupDecl?.states?.length ? groupDecl.states : null,
+          stack: false,
+        });
+        return;
       }
-      entityStates={selectedComponentInterface ? null : entityStates}
-      variants={mergedVariants}
-      variantCombos={selectedComponentInterface ? [] : (playtest?.variantCombos ?? [])}
-      supportsExplore={
-        selectedComponentInterface
-          ? false
-          : Boolean(playtest && (playtest.supportsRoll || playtest.supportsSweep))
+      if (variantId.startsWith('docVariant:')) {
+        studio.contexts.stage.in.docVariantToggled({
+          name: variantId.slice('docVariant:'.length),
+          exclusivePeers: null,
+        });
+        return;
       }
-      supportsSave={
-        selectedComponentInterface
-          ? Boolean(props.onPcLayerMutate) && !selectedComponentInterface.readOnly
-          : Boolean(playtest?.supportsSaveVariant)
-      }
-      supportsMultiSurface={
-        selectedComponentInterface ? false : Boolean(playtest?.supportsMultiSurface)
-      }
-      activePopover={designPopover}
-      onTogglePopover={(popover) =>
-        studio.contexts.studioShell.in.designPopoverToggled({ popover })
-      }
-      onSelectVariant={(variantIndex) => studio.actions.tapScene(variantIndex)}
-      onToggleVariant={(variantId, active, group) => {
-        if (variantId.startsWith('compVariant:') && selectedComponentInterface) {
-          const name = variantId.slice('compVariant:'.length);
-          const groupDecl = group
-            ? (selectedComponentInterface.variants ?? []).find(
-                (v) => v.kind === 'exclusive' && (v.group === group || v.name === group),
-              )
-            : undefined;
+      studio.actions.toggleVariant(variantId, active, group ?? undefined);
+    },
+    onSelectVariantCombo: (variantIds) => {
+      const compNames = variantIds
+        .filter((id) => id.startsWith('compVariant:'))
+        .map((id) => id.slice('compVariant:'.length));
+      const docNames = variantIds
+        .filter((id) => id.startsWith('docVariant:'))
+        .map((id) => id.slice('docVariant:'.length));
+      if (compNames.length > 0 || docNames.length > 0 || selectedComponentInterface) {
+        if (selectedComponentInterface) {
           ensureComponentWorkshopEntered(
             selectedComponentInterface.name,
             selectedComponentNode?.sourceId ?? null,
             selectedEntityId,
           );
-          studio.contexts.selection.in.componentVariantToggled({
-            name,
-            exclusiveGroupStates: groupDecl?.states?.length ? groupDecl.states : null,
-            stack: false,
-          });
-          return;
-        }
-        if (variantId.startsWith('docVariant:')) {
-          studio.contexts.stage.in.docVariantToggled({
-            name: variantId.slice('docVariant:'.length),
-            exclusivePeers: null,
-          });
-          return;
-        }
-        studio.actions.toggleVariant(variantId, active, group ?? undefined);
-      }}
-      onSelectVariantCombo={(variantIds) => {
-        const compNames = variantIds
-          .filter((id) => id.startsWith('compVariant:'))
-          .map((id) => id.slice('compVariant:'.length));
-        const docNames = variantIds
-          .filter((id) => id.startsWith('docVariant:'))
-          .map((id) => id.slice('docVariant:'.length));
-        if (compNames.length > 0 || docNames.length > 0 || selectedComponentInterface) {
-          if (selectedComponentInterface) {
-            ensureComponentWorkshopEntered(
-              selectedComponentInterface.name,
-              selectedComponentNode?.sourceId ?? null,
-              selectedEntityId,
-            );
-            studio.contexts.selection.in.componentVariantsReset();
-            for (const name of compNames) {
-              studio.contexts.selection.in.componentVariantToggled({
-                name,
-                exclusiveGroupStates: null,
-                stack: true,
-              });
-            }
-          }
-          if (docNames.length > 0) {
-            studio.actions.resetVariants();
-            for (const name of docNames) {
-              studio.contexts.stage.in.docVariantToggled({ name, exclusivePeers: null });
-            }
-          }
-          return;
-        }
-        studio.actions.selectVariantCombo(variantIds);
-      }}
-      onRemoveVariantCombo={(comboId) => studio.actions.removeVariantCombo(comboId)}
-      onResetVariants={() => {
-        if (activeCompScope) {
           studio.contexts.selection.in.componentVariantsReset();
-        }
-        studio.actions.resetVariants();
-      }}
-      onSaveCurrentVariant={(label) => {
-        if (selectedComponentInterface && props.onPcLayerMutate) {
-          const name = toVariantIdentifier(
-            label,
-            selectedComponentInterface.variants?.length ?? 0,
-          );
-          props.onPcLayerMutate(
-            { op: 'addVariant', component: selectedComponentInterface.name, name },
-            `Add variant ${name}`,
-          );
-          ensureComponentWorkshopEntered(
-            selectedComponentInterface.name,
-            selectedComponentNode?.sourceId ?? null,
-            selectedEntityId,
-          );
-          if (!activeCompVariants.includes(name)) {
+          for (const name of compNames) {
             studio.contexts.selection.in.componentVariantToggled({
               name,
               exclusiveGroupStates: null,
-              stack: false,
+              stack: true,
             });
           }
-          return;
         }
-        studio.actions.saveVariant(label);
-      }}
-      onRenameVariant={
-        selectedComponentInterface
-          ? undefined
-          : (variantId, label) => studio.actions.renameVariant(variantId, label)
-      }
-      onRemoveVariant={(variantId) => {
-        if (selectedComponentInterface && variantId.startsWith('compVariant:') && props.onPcLayerMutate) {
-          const clicked = variantId.slice('compVariant:'.length);
-          const ownerDecl = (selectedComponentInterface.variants ?? []).find(
-            (v) =>
-              v.name === clicked ||
-              (v.kind === 'exclusive' && Array.isArray(v.states) && v.states.includes(clicked)),
-          );
-          const declName = ownerDecl?.name ?? clicked;
-          props.onPcLayerMutate(
-            { op: 'removeVariant', component: selectedComponentInterface.name, name: declName },
-            `Remove variant ${declName}`,
-          );
-          const toDeactivate =
-            ownerDecl?.kind === 'exclusive' && Array.isArray(ownerDecl.states)
-              ? ownerDecl.states
-              : [declName];
-          for (const activeName of toDeactivate) {
-            if (activeCompVariants.includes(activeName)) {
-              studio.contexts.selection.in.componentVariantToggled({
-                name: activeName,
-                exclusiveGroupStates: null,
-                stack: true,
-              });
-            }
+        if (docNames.length > 0) {
+          studio.actions.resetVariants();
+          for (const name of docNames) {
+            studio.contexts.stage.in.docVariantToggled({ name, exclusivePeers: null });
           }
-          return;
         }
-        studio.actions.removeVariant(variantId);
-      }}
-      onOpenVariantAsCanvas={(variantId) => studio.actions.openVariantAsCanvas(variantId)}
-    />
-  );
-
-  const transitionSection =
-    transitionSections.length > 0 ? (
-      <TransitionSectionHost
-        title={transitionTitle}
-        summary={transitionSummary}
-        sections={transitionSections}
-        onChange={handleInspectorChange}
-      />
-    ) : null;
-
-  const dialsFooter =
-    playtest && hasPlaybackSection ? (
-      <TriggersPlaybackHost
-        stateSections={stateSections}
-        drivers={playbackDrivers}
-        cues={playbackCues}
-        crossingFlash={crossingFlash}
-        flashedCueId={lastCueFlash?.cueId ?? null}
-        onInspectorChange={handleInspectorChange}
-        onDriverChange={(driver, value) => studio.actions.changeDriver(driver, value)}
-        onFireCue={(cueId) => studio.actions.fireCue(cueId)}
-      />
-    ) : undefined;
-
-  const activePopoverNode =
-    designPopover &&
-    (designPopover === 'explore' || transitionSections.length > 0) ? (
-      <DesignPopoverHost
-        kind={designPopover}
-        playtest={playtest}
-        rollMode={rollMode}
-        morphAlpha={morphAlpha}
-        transitionSections={transitionSections}
-        transitionTitle={transitionTitle}
-        onClose={() => studio.contexts.studioShell.in.designPopoverToggled({ popover: null })}
-        onChangeRollMode={(mode) => studio.contexts.stage.in.rollModeChanged({ mode })}
-        onRoll={() => studio.actions.rollParams(rollMode)}
-        onSweep={(count, explore) => studio.actions.sweepCandidates(count, explore)}
-        onPreviewCandidate={(candidateId) => studio.actions.previewCandidate(candidateId)}
-        onApplyCandidate={(candidateId, subset) =>
-          studio.actions.applyCandidate(candidateId, subset)
+        return;
+      }
+      studio.actions.selectVariantCombo(variantIds);
+    },
+    onRemoveVariantCombo: (comboId) => studio.actions.removeVariantCombo(comboId),
+    onResetVariants: () => {
+      if (activeCompScope) {
+        studio.contexts.selection.in.componentVariantsReset();
+      }
+      studio.actions.resetVariants();
+    },
+    onSaveCurrentVariant: (label) => {
+      if (selectedComponentInterface && props.onPcLayerMutate) {
+        const name = toVariantIdentifier(
+          label,
+          selectedComponentInterface.variants?.length ?? 0,
+        );
+        props.onPcLayerMutate(
+          { op: 'addVariant', component: selectedComponentInterface.name, name },
+          `Add variant ${name}`,
+        );
+        ensureComponentWorkshopEntered(
+          selectedComponentInterface.name,
+          selectedComponentNode?.sourceId ?? null,
+          selectedEntityId,
+        );
+        if (!activeCompVariants.includes(name)) {
+          studio.contexts.selection.in.componentVariantToggled({
+            name,
+            exclusiveGroupStates: null,
+            stack: false,
+          });
         }
-        onPromoteCandidate={(candidateId, label) =>
-          studio.actions.promoteCandidate(candidateId, label)
+        return;
+      }
+      studio.actions.saveVariant(label);
+    },
+    onRenameVariant: selectedComponentInterface
+      ? undefined
+      : (variantId, label) => studio.actions.renameVariant(variantId, label),
+    onRemoveVariant: (variantId) => {
+      if (selectedComponentInterface && variantId.startsWith('compVariant:') && props.onPcLayerMutate) {
+        const clicked = variantId.slice('compVariant:'.length);
+        const ownerDecl = (selectedComponentInterface.variants ?? []).find(
+          (v) =>
+            v.name === clicked ||
+            (v.kind === 'exclusive' && Array.isArray(v.states) && v.states.includes(clicked)),
+        );
+        const declName = ownerDecl?.name ?? clicked;
+        props.onPcLayerMutate(
+          { op: 'removeVariant', component: selectedComponentInterface.name, name: declName },
+          `Remove variant ${declName}`,
+        );
+        const toDeactivate =
+          ownerDecl?.kind === 'exclusive' && Array.isArray(ownerDecl.states)
+            ? ownerDecl.states
+            : [declName];
+        for (const activeName of toDeactivate) {
+          if (activeCompVariants.includes(activeName)) {
+            studio.contexts.selection.in.componentVariantToggled({
+              name: activeName,
+              exclusiveGroupStates: null,
+              stack: true,
+            });
+          }
         }
-        onMorphCandidates={(fromId, toId, t) => studio.actions.morphCandidates(fromId, toId, t)}
-        onSaveCurrentVariant={(label) => studio.actions.saveVariant(label)}
-        onInspectorChange={handleInspectorChange}
-      />
-    ) : null;
+        return;
+      }
+      studio.actions.removeVariant(variantId);
+    },
+    onOpenVariantAsCanvas: (variantId) => studio.actions.openVariantAsCanvas(variantId),
+  };
+
+  const transitionConfig: RightPanelHostTransitionConfig | null =
+    transitionSections.length > 0
+      ? {
+          title: transitionTitle,
+          summary: transitionSummary,
+          sections: transitionSections,
+        }
+      : null;
+
+  const triggersConfig: RightPanelHostTriggersConfig | null =
+    playtest && hasPlaybackSection
+      ? {
+          stateSections,
+          drivers: playbackDrivers,
+          cues: playbackCues,
+          crossingFlash,
+          flashedCueId: lastCueFlash?.cueId ?? null,
+          onDriverChange: (driver, value) => studio.actions.changeDriver(driver, value),
+          onFireCue: (cueId) => studio.actions.fireCue(cueId),
+        }
+      : null;
+
+  const popoverConfig: RightPanelHostPopoverConfig | null =
+    designPopover && (designPopover === 'explore' || transitionSections.length > 0)
+      ? {
+          kind: designPopover,
+          playtest,
+          rollMode,
+          morphAlpha,
+          transitionSections,
+          transitionTitle,
+          onClose: () => studio.contexts.studioShell.in.designPopoverToggled({ popover: null }),
+          onChangeRollMode: (mode) => studio.contexts.stage.in.rollModeChanged({ mode }),
+          onRoll: () => studio.actions.rollParams(rollMode),
+          onSweep: (count, explore) => studio.actions.sweepCandidates(count, explore),
+          onPreviewCandidate: (candidateId) => studio.actions.previewCandidate(candidateId),
+          onApplyCandidate: (candidateId, subset) =>
+            studio.actions.applyCandidate(candidateId, subset),
+          onPromoteCandidate: (candidateId, label) =>
+            studio.actions.promoteCandidate(candidateId, label),
+          onMorphCandidates: (fromId, toId, t) => studio.actions.morphCandidates(fromId, toId, t),
+          onSaveCurrentVariant: (label) => studio.actions.saveVariant(label),
+        }
+      : null;
 
   const canonicalColorTarget = resolveCanonicalColorTokenTarget(
     pcInterface,
@@ -1973,14 +1901,38 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       : undefined,
   };
 
-  const pcDesignNode =
-    activePcNode ? <PcPropertiesPanel mode="design" {...pcPanelSharedProps} /> : null;
-  const pcPropertiesNode =
-    activePcNode || pcUsedBy.length > 0 ? (
-      <PcPropertiesPanel mode="properties" {...pcPanelSharedProps} />
-    ) : null;
+  const pcCallbacks: PcPropertiesPanelCallbacks = {
+    onSwitchTarget: pcPanelSharedProps.onSwitchTarget,
+    onSetModes: pcPanelSharedProps.onSetModes,
+    onSetFrameBounds: (pcPanelSharedProps as Record<string, unknown>).onSetFrameBounds as PcPropertiesPanelCallbacks['onSetFrameBounds'],
+    onSetStyleDecl: pcPanelSharedProps.onSetStyleDecl,
+    onRemoveStyleDecl: pcPanelSharedProps.onRemoveStyleDecl,
+    onSetPseudoStyleDecl: pcPanelSharedProps.onSetPseudoStyleDecl,
+    onRemovePseudoStyleDecl: pcPanelSharedProps.onRemovePseudoStyleDecl,
+    onSetGlobalStyleDecl: pcPanelSharedProps.onSetGlobalStyleDecl,
+    onRemoveGlobalStyleDecl: pcPanelSharedProps.onRemoveGlobalStyleDecl,
+    onSetAttr: pcPanelSharedProps.onSetAttr,
+    onRemoveAttr: pcPanelSharedProps.onRemoveAttr,
+    onSetTextValue: pcPanelSharedProps.onSetTextValue,
+    onOverrideSlot: pcPanelSharedProps.onOverrideSlot,
+    onResetSlot: pcPanelSharedProps.onResetSlot,
+    onJumpToUsedBy: pcPanelSharedProps.onJumpToUsage
+      ? (item) => pcPanelSharedProps.onJumpToUsage!(item.file, item.component, item.nodeId)
+      : undefined,
+    onActivateVariant: pcPanelSharedProps.onActivateVariant,
+    onJumpToSource: pcPanelSharedProps.onJumpToSource,
+  };
 
-  const styleMixinInspectorNode =
+  const pcDesignData: PcPropertiesPanelData | null = activePcNode
+    ? { ...pcPanelSharedProps, mode: 'design' }
+    : null;
+  const pcPropsData: PcPropertiesPanelData | null =
+    activePcNode || pcUsedBy.length > 0 ? { ...pcPanelSharedProps, mode: 'properties' } : null;
+
+  const styleMixinBundle: {
+    data: PcStyleMixinInspectorData;
+    callbacks: PcStyleMixinInspectorCallbacks;
+  } | null =
     selectedStyleMixin && pcInspectedStyleMixin
       ? (() => {
           const mixin = pcInspectedStyleMixin;
@@ -2028,7 +1980,6 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
           const docVariantNames = (pcInterface?.docVariants ?? []).map((v) => v.name);
           const availableStateOptions = Array.from(new Set([...portableTriggers, ...docVariantNames]));
 
-          // Build a live preview swatch CSS object from evaluated values
           const previewCss: Record<string, string | number> = {};
           const previewKeys: Record<string, string> = {
             background: 'background',
@@ -2069,132 +2020,113 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
             if (!previewCss.borderWidth) previewCss.borderWidth = '1px';
           }
 
-          return (
-            <PcStyleMixinInspector
-              name={mixin.name}
-              sourceFile={mixin.sourceFile}
-              isPublic={mixin.isPublic}
-              target={mixin.target}
-              reuseCount={mixin.reuseCount}
-              extendsList={mixin.extends}
-              activeVariant={activeVar}
-              nestedVariants={mixin.nestedVariants ?? []}
-              availableStateOptions={availableStateOptions}
-              styles={mixinStyles}
-              pseudoStyles={mixinPseudos}
-              globalStyles={mixinGlobals}
-              globalTargetSuggestions={mixinTargetSuggestions}
-              tokenSuggestions={pcTokenSuggestions}
-              previewCss={previewCss as React.CSSProperties}
-              onSelectVariant={(nextVar) =>
+          return {
+            data: {
+              name: mixin.name,
+              sourceFile: mixin.sourceFile,
+              isPublic: mixin.isPublic,
+              target: mixin.target,
+              reuseCount: mixin.reuseCount,
+              extendsList: mixin.extends,
+              activeVariant: activeVar,
+              nestedVariants: mixin.nestedVariants ?? [],
+              availableStateOptions,
+              styles: mixinStyles,
+              pseudoStyles: mixinPseudos,
+              globalStyles: mixinGlobals,
+              globalTargetSuggestions: mixinTargetSuggestions,
+              tokenSuggestions: pcTokenSuggestions,
+              previewCss,
+            },
+            callbacks: {
+              onSelectVariant: (nextVar) =>
                 studio.contexts.stage.in.styleMixinSelected({
                   mixin: { ...selectedStyleMixin, activeVariant: nextVar },
-                })
-              }
-              onClose={() => studio.contexts.stage.in.styleMixinSelected({ mixin: null })}
-              onSetDecl={
-                props.onPcLayerMutate
-                  ? (property, rawValue) =>
-                      props.onPcLayerMutate!(
-                        {
-                          op: 'setStyleMixinNestedDecl',
-                          mixinName: mixin.name,
-                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
-                          property,
-                          value: parseRawToPcExpr(rawValue),
-                        },
-                        `Set ${mixin.name}.${property}`,
-                      )
-                  : undefined
-              }
-              onRemoveDecl={
-                props.onPcLayerMutate
-                  ? (property) =>
-                      props.onPcLayerMutate!(
-                        {
-                          op: 'removeStyleMixinNestedDecl',
-                          mixinName: mixin.name,
-                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
-                          property,
-                        },
-                        `Remove ${mixin.name}.${property}`,
-                      )
-                  : undefined
-              }
-              onSetPseudoDecl={
-                props.onPcLayerMutate
-                  ? (pseudo, property, rawValue) =>
-                      props.onPcLayerMutate!(
-                        {
-                          op: 'setStyleMixinNestedDecl',
-                          mixinName: mixin.name,
-                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
-                          pseudo,
-                          property,
-                          value: parseRawToPcExpr(rawValue),
-                        },
-                        `Set ${mixin.name}${pseudo}.${property}`,
-                      )
-                  : undefined
-              }
-              onRemovePseudoDecl={
-                props.onPcLayerMutate
-                  ? (pseudo, property) =>
-                      props.onPcLayerMutate!(
-                        {
-                          op: 'removeStyleMixinNestedDecl',
-                          mixinName: mixin.name,
-                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
-                          pseudo,
-                          property,
-                        },
-                        `Remove ${mixin.name}${pseudo}.${property}`,
-                      )
-                  : undefined
-              }
-              onSetGlobalDecl={
-                props.onPcLayerMutate
-                  ? (globalTarget, property, rawValue) =>
-                      props.onPcLayerMutate!(
-                        {
-                          op: 'setStyleMixinNestedDecl',
-                          mixinName: mixin.name,
-                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
-                          globalTarget,
-                          property,
-                          value: parseRawToPcExpr(rawValue),
-                        },
-                        `Set ${mixin.name} global "${globalTarget}".${property}`,
-                      )
-                  : undefined
-              }
-              onRemoveGlobalDecl={
-                props.onPcLayerMutate
-                  ? (globalTarget, property) =>
-                      props.onPcLayerMutate!(
-                        {
-                          op: 'removeStyleMixinNestedDecl',
-                          mixinName: mixin.name,
-                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
-                          globalTarget,
-                          property,
-                        },
-                        `Remove ${mixin.name} global "${globalTarget}".${property}`,
-                      )
-                  : undefined
-              }
-            />
-          );
+                }),
+              onClose: () => studio.contexts.stage.in.styleMixinSelected({ mixin: null }),
+              onSetDecl: props.onPcLayerMutate
+                ? (property, rawValue) =>
+                    props.onPcLayerMutate!(
+                      {
+                        op: 'setStyleMixinNestedDecl',
+                        mixinName: mixin.name,
+                        ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                        property,
+                        value: parseRawToPcExpr(rawValue),
+                      },
+                      `Set ${mixin.name}.${property}`,
+                    )
+                : undefined,
+              onRemoveDecl: props.onPcLayerMutate
+                ? (property) =>
+                    props.onPcLayerMutate!(
+                      {
+                        op: 'removeStyleMixinNestedDecl',
+                        mixinName: mixin.name,
+                        ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                        property,
+                      },
+                      `Remove ${mixin.name}.${property}`,
+                    )
+                : undefined,
+              onSetPseudoDecl: props.onPcLayerMutate
+                ? (pseudo, property, rawValue) =>
+                    props.onPcLayerMutate!(
+                      {
+                        op: 'setStyleMixinNestedDecl',
+                        mixinName: mixin.name,
+                        ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                        pseudo,
+                        property,
+                        value: parseRawToPcExpr(rawValue),
+                      },
+                      `Set ${mixin.name}${pseudo}.${property}`,
+                    )
+                : undefined,
+              onRemovePseudoDecl: props.onPcLayerMutate
+                ? (pseudo, property) =>
+                    props.onPcLayerMutate!(
+                      {
+                        op: 'removeStyleMixinNestedDecl',
+                        mixinName: mixin.name,
+                        ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                        pseudo,
+                        property,
+                      },
+                      `Remove ${mixin.name}${pseudo}.${property}`,
+                    )
+                : undefined,
+              onSetGlobalDecl: props.onPcLayerMutate
+                ? (globalTarget, property, rawValue) =>
+                    props.onPcLayerMutate!(
+                      {
+                        op: 'setStyleMixinNestedDecl',
+                        mixinName: mixin.name,
+                        ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                        globalTarget,
+                        property,
+                        value: parseRawToPcExpr(rawValue),
+                      },
+                      `Set ${mixin.name} global "${globalTarget}".${property}`,
+                    )
+                : undefined,
+              onRemoveGlobalDecl: props.onPcLayerMutate
+                ? (globalTarget, property) =>
+                    props.onPcLayerMutate!(
+                      {
+                        op: 'removeStyleMixinNestedDecl',
+                        mixinName: mixin.name,
+                        ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                        globalTarget,
+                        property,
+                      },
+                      `Remove ${mixin.name} global "${globalTarget}".${property}`,
+                    )
+                : undefined,
+            },
+          };
         })()
       : null;
-
-  const combinedPropertiesFooter =
-    pcPropertiesNode || dialsFooter ? (
-      <>
-        {pcPropertiesNode}
-        {dialsFooter}
-      </>
-    ) : undefined;
 
   const batchSummary = isMultiSelect
     ? resolveEditableBatchPcTargets(pcTree, selectedEntityIds, activeSceneIndex)
@@ -2204,46 +2136,44 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
       ? selectedEntityIds.filter((id) => entityRows.some((e) => e.id === id))
       : [];
   const batchDeleteCount = batchSummary.targets.length || nonPcDeletableIds.length;
-  const multiSelectionCard = isMultiSelect ? (
-    <MultiSelectionHost
-      items={multiSelectedItems}
-      hideChat={props.hideChat}
-      duplicateCount={props.onPcLayerMutate ? batchSummary.targets.length : 0}
-      deleteCount={batchDeleteCount}
-      skippedCount={batchSummary.skippedCount}
-      onClear={() => studio.actions.selectEntity(null)}
-      onSoloSelect={(id) => studio.actions.selectEntity(id)}
-      onRemoveItem={(id) => studio.actions.removeEntitySelection(id)}
-      onAskAi={() => studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' })}
-      onDuplicate={
-        batchSummary.targets.length > 0 && props.onPcLayerMutate
-          ? () => {
-              props.onPcLayerMutate!(
-                batchSummary.targets.map((t) => ({ op: 'duplicateNode', nodeId: t.sourceId })),
-                `Duplicate ${batchSummary.targets.length} items`,
-              );
-            }
-          : undefined
-      }
-      onDelete={
-        batchDeleteCount > 0
-          ? () => {
-              if (batchSummary.targets.length > 0 && props.onPcLayerMutate) {
-                props.onPcLayerMutate(
-                  batchSummary.targets.map((t) => ({ op: 'deleteNode', nodeId: t.sourceId })),
-                  `Delete ${batchSummary.targets.length} items`,
+  const multiSelectConfig: RightPanelHostMultiSelectConfig | null = isMultiSelect
+    ? {
+        items: multiSelectedItems,
+        hideChat: props.hideChat,
+        duplicateCount: props.onPcLayerMutate ? batchSummary.targets.length : 0,
+        deleteCount: batchDeleteCount,
+        skippedCount: batchSummary.skippedCount,
+        onClear: () => studio.actions.selectEntity(null),
+        onSoloSelect: (id) => studio.actions.selectEntity(id),
+        onRemoveItem: (id) => studio.actions.removeEntitySelection(id),
+        onAskAi: () => studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' }),
+        onDuplicate:
+          batchSummary.targets.length > 0 && props.onPcLayerMutate
+            ? () => {
+                props.onPcLayerMutate!(
+                  batchSummary.targets.map((t) => ({ op: 'duplicateNode', nodeId: t.sourceId })),
+                  `Duplicate ${batchSummary.targets.length} items`,
                 );
-                studio.actions.selectEntity(null);
-              } else {
-                for (const id of nonPcDeletableIds) {
-                  studio.actions.deleteEntity(id);
+              }
+            : undefined,
+        onDelete:
+          batchDeleteCount > 0
+            ? () => {
+                if (batchSummary.targets.length > 0 && props.onPcLayerMutate) {
+                  props.onPcLayerMutate(
+                    batchSummary.targets.map((t) => ({ op: 'deleteNode', nodeId: t.sourceId })),
+                    `Delete ${batchSummary.targets.length} items`,
+                  );
+                  studio.actions.selectEntity(null);
+                } else {
+                  for (const id of nonPcDeletableIds) {
+                    studio.actions.deleteEntity(id);
+                  }
                 }
               }
-            }
-          : undefined
+            : undefined,
       }
-    />
-  ) : null;
+    : null;
 
   const pageArtboards = (() => {
     const comps = (pcInterface?.components ?? []).filter(
@@ -2264,145 +2194,92 @@ function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'p
 
   const pageColorTokens = extractColorTokenSwatches(pcInterface).slice(0, 18);
 
-  const pageOverviewNode =
+  const pageOverview =
     !isMultiSelect &&
-    !pcDesignNode &&
+    !pcDesignData &&
     designSections.length === 0 &&
-    (pageArtboards.length > 0 || pageColorTokens.length > 0) ? (
-      <div className="dw-page-overview" data-testid="right-page-overview">
-        <div className="dw-page-overview-head">
-          <div className="dw-page-overview-title-wrap">
-            <span className="dw-page-overview-kicker">Page</span>
-            <span className="dw-page-overview-file">
-              {(activeEntryFile ?? project.title).replace(/^pc\//, '')}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="dw-page-overview-fit"
-            title="Fit all artboards (⌘0)"
-            onClick={() => studio.actions.resetZoom()}
-          >
-            Fit all
-          </button>
-        </div>
+    (pageArtboards.length > 0 || pageColorTokens.length > 0)
+      ? {
+          fileLabel: (activeEntryFile ?? project.title).replace(/^pc\//, ''),
+          artboards: pageArtboards.map((a) => ({
+            id: a.id,
+            name: a.name,
+            width: a.width,
+            height: a.height,
+          })),
+          swatches: pageColorTokens.map((t) => ({ name: t.name, value: t.value })),
+        }
+      : null;
 
-        {pageArtboards.length > 0 ? (
-          <div className="dw-page-overview-section">
-            <div className="dw-page-overview-label">
-              <span>Artboards</span>
-              <span>{pageArtboards.length}</span>
-            </div>
-            <div className="dw-page-overview-list">
-              {pageArtboards.map((art) => (
-                <button
-                  key={art.id}
-                  type="button"
-                  className="dw-page-overview-row"
-                  onClick={() => {
-                    studio.actions.selectEntity(art.id);
-                    if (art.rect) {
-                      studio.actions.centerBox(art.rect, true);
-                    }
-                  }}
-                >
-                  <span className="dw-page-overview-row-name">{art.name}</span>
-                  {art.width && art.height ? (
-                    <span className="dw-page-overview-row-dims">
-                      {art.width} × {art.height}
-                    </span>
-                  ) : null}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {pageColorTokens.length > 0 ? (
-          <div className="dw-page-overview-section">
-            <div className="dw-page-overview-label">
-              <span>Palette Tokens</span>
-              <span>{pageColorTokens.length}</span>
-            </div>
-            <div className="dw-page-overview-swatches">
-              {pageColorTokens.map((tok) => (
-                <span
-                  key={tok.name}
-                  className="dw-page-overview-swatch"
-                  title={`${tok.name}: ${tok.value}`}
-                  style={{ background: tok.value }}
-                />
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </div>
-    ) : null;
+  const hideNormalInspector = isMultiSelect || Boolean(styleMixinBundle);
 
   return (
-    <RightDesignerPanel
-      open
-      width={width}
-      onResize={(nextWidth) =>
-        studio.contexts.studioShell.in.panelResized({ side: 'right', width: nextWidth })
-      }
-      belowPanel={<RightRailMinimap engineRegistry={props.engineRegistry} />}
-      activeTab={activeTab}
-      hideChat={props.hideChat}
-      scopeTitle={
-        isMultiSelect
-          ? `${selectedEntityIds.length} items selected`
-          : selectedStyleMixin
-            ? `style ${selectedStyleMixin.name}`
-            : scopeTitle
-      }
-      canStepBack={isMultiSelect || Boolean(selectedStyleMixin) || scope.kind !== 'project'}
-      messages={EMPTY_MESSAGES}
-      pendingAttachments={EMPTY_ATTACHMENTS}
-      workingPhase={null}
-      onSendFeedback={props.onSendFeedback}
-      inspectorSections={isMultiSelect || styleMixinInspectorNode ? [] : designSections}
-      propertiesSections={isMultiSelect || styleMixinInspectorNode ? [] : propertiesSections}
-      diagnosticsBanner={null}
-      statesSection={isMultiSelect || styleMixinInspectorNode ? undefined : statesSection}
-      transitionSection={isMultiSelect || styleMixinInspectorNode ? undefined : transitionSection}
-      designPopover={isMultiSelect || styleMixinInspectorNode ? null : activePopoverNode}
-      dialsFooter={
-        isMultiSelect
-          ? multiSelectionCard
-          : (styleMixinInspectorNode ?? pcDesignNode ?? pageOverviewNode ?? undefined)
-      }
-      propertiesFooter={isMultiSelect ? undefined : combinedPropertiesFooter}
-      onSaveColorToken={props.onSaveColorToken}
-      colorTokenTargetLabel={colorTokenTargetLabel}
-      onSelectTab={(tab) => studio.contexts.studioShell.in.rightTabSelected({ tab })}
-      onInspectorChange={handleInspectorChange}
-      onInspectorReset={(targetId, controlId) =>
-        studio.actions.resetInspectorControl(targetId, controlId)
-      }
-      onInspectorLockToggle={(_targetId, controlId, locked) =>
-        studio.actions.toggleInspectorLock(controlId, locked)
-      }
-      onActivateVariant={handleActivateVariant}
-      onJumpToSource={
-        props.onSelectPcPage
-          ? (file, comp) => props.onSelectPcPage!(file, comp ?? undefined)
-          : undefined
-      }
-      onToggleOpen={() => studio.contexts.studioShell.in.panelToggled({ side: 'right' })}
-      onControlDragStateChange={props.onControlDragStateChange}
-      onStepBack={() => {
-        if (selectedStyleMixin) {
-          studio.contexts.stage.in.styleMixinSelected({ mixin: null });
-        } else {
-          studio.contexts.selection.in.unwindRequested();
+    <>
+      <RightPanelMetalHost
+        width={width}
+        onResize={(nextWidth) =>
+          studio.contexts.studioShell.in.panelResized({ side: 'right', width: nextWidth })
         }
-      }}
-      onSendMessage={NOOP_INSPECTOR_CHANGE}
-      onAddAttachment={NOOP_INSPECTOR_CHANGE}
-      onRemoveAttachment={NOOP_INSPECTOR_CHANGE}
-      onPickChoice={NOOP_INSPECTOR_CHANGE}
-      onFlagRefinement={NOOP_INSPECTOR_CHANGE}
-    />
+        activeTab={activeTab}
+        hideChat={props.hideChat}
+        scopeTitle={
+          isMultiSelect
+            ? `${selectedEntityIds.length} items selected`
+            : selectedStyleMixin
+              ? `style ${selectedStyleMixin.name}`
+              : scopeTitle
+        }
+        canStepBack={isMultiSelect || Boolean(selectedStyleMixin) || scope.kind !== 'project'}
+        onSelectTab={(tab) => studio.contexts.studioShell.in.rightTabSelected({ tab })}
+        onToggleOpen={() => studio.contexts.studioShell.in.panelToggled({ side: 'right' })}
+        onStepBack={() => {
+          if (selectedStyleMixin) {
+            studio.contexts.stage.in.styleMixinSelected({ mixin: null });
+          } else {
+            studio.contexts.selection.in.unwindRequested();
+          }
+        }}
+        designSections={hideNormalInspector ? EMPTY_INSPECTOR_SECTIONS : designSections}
+        propertiesSections={hideNormalInspector ? EMPTY_INSPECTOR_SECTIONS : propertiesSections}
+        inspectorCallbacks={{
+          onChange: handleInspectorChange,
+          onReset: (targetId, controlId) =>
+            studio.actions.resetInspectorControl(targetId, controlId),
+          onToggleLock: (_targetId, controlId, locked) =>
+            studio.actions.toggleInspectorLock(controlId, locked),
+          onActivateVariant: handleActivateVariant,
+          onJumpToSource: props.onSelectPcPage
+            ? (file, comp) => props.onSelectPcPage!(file, comp ?? undefined)
+            : undefined,
+          onControlDragStateChange: props.onControlDragStateChange,
+          onSaveColorToken: props.onSaveColorToken,
+          colorTokenTargetLabel,
+        }}
+        statesConfig={hideNormalInspector ? null : statesConfig}
+        multiSelectConfig={multiSelectConfig}
+        transitionConfig={hideNormalInspector ? null : transitionConfig}
+        triggersConfig={isMultiSelect ? null : triggersConfig}
+        popoverConfig={hideNormalInspector ? null : popoverConfig}
+        pcDesignData={isMultiSelect ? null : pcDesignData}
+        pcPropsData={isMultiSelect ? null : pcPropsData}
+        pcCallbacks={pcCallbacks}
+        styleMixinData={isMultiSelect ? null : (styleMixinBundle?.data ?? null)}
+        styleMixinCallbacks={styleMixinBundle?.callbacks}
+        pageOverview={pageOverview}
+        onFitAll={() => studio.actions.resetZoom()}
+        onSelectArtboard={(id) => {
+          studio.actions.selectEntity(id);
+          const art = pageArtboards.find((a) => a.id === id);
+          if (art?.rect) studio.actions.centerBox(art.rect, true);
+        }}
+        messages={EMPTY_MESSAGES}
+        pendingAttachments={EMPTY_ATTACHMENTS}
+        workingPhase={null}
+        onSendFeedback={props.onSendFeedback}
+      />
+      <div className="dw-right-rail-minimap-float">
+        <RightRailMinimap engineRegistry={props.engineRegistry} />
+      </div>
+    </>
   );
 }

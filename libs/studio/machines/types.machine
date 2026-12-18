@@ -136,4 +136,10 @@ types studioTypes {
   value type PreviewEnvData from "@dotwork/ui"
   value type VariantItem from "@dotwork/stage-protocol"
   value type VariantComboItem from "@dotwork/stage-protocol"
+  value type ChatAttachmentItem from "@dotwork/ui"
+  value type ChatAgentStepItem from "@dotwork/ui"
+  value type QueuedMessageItem from "@dotwork/ui"
+  value type ActiveSwarmView from "@dotwork/ui"
+  value type SwarmRunSettingsView from "@dotwork/ui"
+  value type SwarmModelOptionView from "@dotwork/ui"
 }
