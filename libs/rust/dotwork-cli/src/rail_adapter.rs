@@ -291,6 +291,144 @@ fn build_comp_signal_index(lowered: &paperclip_html::HtmlCssOutput) -> CompSigna
     index
 }
 
+/// Standalone Paperclip Direct-DOM compiler (`dotwork pc-dom <file.pc> [--out <dir>] [--runtime <spec>] [--js]`).
+/// Compiles a `.pc` file and its full import graph into zero-React `.pc.dom.ts` (or `.pc.dom.mjs`) + `.pc.css`
+/// without requiring `.rail`.
+pub(crate) fn run_pc_dom_cli(args: &[String]) -> u8 {
+    let mut pc_path: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut runtime_spec = "@dotwork/pc-dom".to_string();
+    let mut emit_js = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                out_dir = args.get(i + 1).map(PathBuf::from);
+                i += 2;
+            }
+            "--runtime" => {
+                if let Some(v) = args.get(i + 1) {
+                    runtime_spec = v.clone();
+                }
+                i += 2;
+            }
+            "--js" | "--mjs" => {
+                emit_js = true;
+                i += 1;
+            }
+            other if !other.starts_with("--") => {
+                pc_path = Some(other.to_string());
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let Some(pc_file_str) = pc_path else {
+        eprintln!("Usage: dotwork pc-dom <file.pc> [--out <dir>] [--runtime <spec>] [--js]");
+        return exit::USAGE;
+    };
+    let pc_file = Path::new(&pc_file_str);
+    let graph = match paperclip::PcGraph::load_fs(pc_file) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("dotwork pc-dom: failed to load '{}': {e}", pc_file.display());
+            return exit::COMMAND_ERROR;
+        }
+    };
+    let dest_root = out_dir.unwrap_or_else(|| {
+        pc_file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
+    });
+    if let Err(e) = std::fs::create_dir_all(&dest_root) {
+        eprintln!("dotwork pc-dom: failed to create '{}': {e}", dest_root.display());
+        return exit::COMMAND_ERROR;
+    }
+
+    let doc_paths: Vec<&Path> = graph.documents.keys().map(|p| Path::new(p.as_str())).collect();
+    let common_root = common_parent_dir(&doc_paths);
+    let ext = if emit_js { ".pc.dom.mjs" } else { ".pc.dom.ts" };
+
+    let mut ordered_paths: Vec<String> = graph
+        .documents
+        .iter()
+        .filter(|(k, d)| {
+            *k != &graph.entry && matches!(d.effective_target(), "html" | "any")
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    ordered_paths.push(graph.entry.clone());
+
+    let mut css = String::new();
+    let mut emitted_count = 0usize;
+    for doc_path in ordered_paths {
+        let mut sub_graph = graph.clone();
+        sub_graph.entry = doc_path.clone();
+        let lowered = match paperclip_html::lower_html_css(&sub_graph) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("dotwork pc-dom: failed to lower '{doc_path}': {e}");
+                return exit::COMMAND_ERROR;
+            }
+        };
+        let mod_css = paperclip_html::render_output_css(&lowered);
+        if !mod_css.is_empty() {
+            if !css.is_empty() {
+                css.push('\n');
+            }
+            css.push_str(&mod_css);
+        }
+        let p = Path::new(&doc_path);
+        let rel = p
+            .strip_prefix(&common_root)
+            .unwrap_or_else(|_| Path::new(p.file_name().unwrap_or_default()));
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let dom_rel = rel_str
+            .strip_suffix(".pc")
+            .map(|stem| format!("{stem}{ext}"))
+            .unwrap_or_else(|| format!("{rel_str}{ext}"));
+        let depth = dom_rel.matches('/').count();
+        let opts = paperclip_html::DomCodegenOptions {
+            css_import_path: None,
+            runtime_import: adjust_relative_spec(&runtime_spec, depth),
+            emit_types: !emit_js,
+            import_ext: ext.to_string(),
+        };
+        let code = if emit_js {
+            paperclip_html::emit_dom_js(&lowered, &opts)
+        } else {
+            paperclip_html::emit_dom_ts(&lowered, &opts)
+        };
+        let dest = dest_root.join(&dom_rel);
+        if let Some(parent) = dest.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("dotwork pc-dom: failed creating '{}': {e}", parent.display());
+                return exit::COMMAND_ERROR;
+            }
+        }
+        if let Err(e) = std::fs::write(&dest, code) {
+            eprintln!("dotwork pc-dom: failed writing '{}': {e}", dest.display());
+            return exit::COMMAND_ERROR;
+        }
+        emitted_count += 1;
+    }
+
+    let entry_stem = pc_file.file_stem().and_then(|s| s.to_str()).unwrap_or("app");
+    let css_dest = dest_root.join(format!("{entry_stem}.pc.css"));
+    if let Err(e) = std::fs::write(&css_dest, css) {
+        eprintln!("dotwork pc-dom: failed writing '{}': {e}", css_dest.display());
+        return exit::COMMAND_ERROR;
+    }
+    println!(
+        "dotwork pc-dom: emitted {emitted_count} module(s) + {} to '{}'",
+        css_dest.file_name().unwrap_or_default().to_string_lossy(),
+        dest_root.display()
+    );
+    exit::DONE
+}
+
 // ── 1. `dotwork ui-manifest` (Pure Canonical `ports` Only) ───────────────────
 
 /// Export canonical `ui.manifest.v1` JSON for one or more `.pc` files (consumed by Air Rail `rail check`).
@@ -806,12 +944,15 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             }
         };
         let mut lowered_modules: Vec<(String, paperclip_html::HtmlCssOutput)> = Vec::new();
-        // Lower imported dependencies first, then the entry document.
+        // Lower imported HTML/any dependencies first (skip non-HTML engine targets like `dotwork/skin`),
+        // then the entry document.
         let mut ordered_paths: Vec<String> = graph
             .documents
-            .keys()
-            .filter(|k| *k != &graph.entry)
-            .cloned()
+            .iter()
+            .filter(|(k, d)| {
+                *k != &graph.entry && matches!(d.effective_target(), "html" | "any")
+            })
+            .map(|(k, _)| k.clone())
             .collect();
         ordered_paths.push(graph.entry.clone());
         for doc_path in ordered_paths {

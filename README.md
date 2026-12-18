@@ -79,10 +79,11 @@ public component MessageRow {
 ### 2. Export Manifests & Compile Multi-Target Bindings
 
 ```bash
-# Export canonical ui.manifest.v1 (resolves full cross-file .pc import graphs)
-dotwork ui-manifest pc/app/chat.pc > manifests/ui.manifest.v1.json
+# Compile standalone .pc -> zero-React Direct-DOM (.pc.dom.ts + .pc.css, no .rail required)
+dotwork pc-dom pc/app/chat.pc --out ./generated
 
-# Compile Direct-DOM (0 React), React (useSyncExternalStore), and SwiftUI from ONE topology.v1.json
+# Or export canonical ui.manifest.v1 & compile Direct-DOM, React, and SwiftUI from ONE topology.v1.json
+dotwork ui-manifest pc/app/chat.pc > manifests/ui.manifest.v1.json
 dotwork rail-mounts policy/topology.v1.json \
   --pc pc/app/chat.pc \
   --target all \

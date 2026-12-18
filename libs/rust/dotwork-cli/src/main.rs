@@ -127,6 +127,7 @@ fn main() -> ExitCode {
         Some("add") => agent_cmd::run_add_cli(rest),
         Some("new") => scaffold_cmd::run_new_cli(rest),
         Some("pc-compile") => run_pc_compile_cli(rest),
+        Some("pc-dom") => rail_adapter::run_pc_dom_cli(rest),
         Some("ui-manifest") => rail_adapter::run_ui_manifest_cli(rest),
         Some("rail-scaffold") => rail_adapter::run_rail_scaffold_cli(rest),
         Some("rail-mounts") => rail_adapter::run_rail_mounts_cli(rest),
