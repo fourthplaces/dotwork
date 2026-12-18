@@ -3410,6 +3410,11 @@ impl<'a> CssLowerCtx<'a> {
                 }
                 continue;
             }
+            if let Some(vname) = match_component_bool_variant_name(owner_comp, v) {
+                attr_props.insert(k.clone(), vname);
+                attrs.insert(k.clone(), "false".to_string());
+                continue;
+            }
             let resolved = self.graph.resolve_expr(file, v);
             let attr_val = self.resolve_html_attr_value(file, &el.tag, k, &resolved);
             attrs.insert(k.clone(), attr_val);
@@ -3420,6 +3425,11 @@ impl<'a> CssLowerCtx<'a> {
                 if let Some(bound) = prop_bindings.get(&pname) {
                     attrs.insert(k, bound.clone());
                 }
+                continue;
+            }
+            if let Some(vname) = match_component_bool_variant_name(owner_comp, &v) {
+                attr_props.insert(k.clone(), vname);
+                attrs.insert(k, "false".to_string());
                 continue;
             }
             let resolved = self.graph.resolve_expr(file, &v);
@@ -9515,7 +9525,11 @@ fn write_jsx_node(
                     if let Some(v) = attrs.get(k) {
                         let def_json =
                             serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string());
-                        out.push_str(&format!(" {k}={{props.{pname} ?? {def_json}}}"));
+                        if k.starts_with("aria-") && v == "false" {
+                            out.push_str(&format!(" {k}={{props.{pname} ? \"true\" : \"false\"}}"));
+                        } else {
+                            out.push_str(&format!(" {k}={{props.{pname} ?? {def_json}}}"));
+                        }
                     } else {
                         out.push_str(&format!(" {k}={{props.{pname}}}"));
                     }

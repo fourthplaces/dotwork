@@ -20,6 +20,7 @@ import {
   type LeftPcSearchSymbol,
   type LeftSidebarSection,
 } from '@dotwork/ui';
+import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
 import {
   createFilesNavContext,
   type FilesNavContextHandle,
@@ -81,6 +82,7 @@ type LeftPanelProps = {
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
   onOpenQuickFind?: () => void;
+  focusFilesSearchNonce?: number;
 };
 
 /**
@@ -319,10 +321,19 @@ function LeftPanelOpen(props: LeftPanelProps) {
     return t?.kind === 'layer' ? t.id : null;
   });
 
-  const filesNavCtx = useMemo<FilesNavContextHandle>(
-    () => createFilesNavContext({ pure: filesNavPure }),
-    [],
-  );
+  const filesNavGroupRef = useRef<MachineGroup | null>(null);
+  const createFilesNavRuntime = useCallback(() => {
+    const group = createMachineGroup();
+    const ctx = createFilesNavContext({ pure: filesNavPure, group });
+    filesNavGroupRef.current = group;
+    return {
+      ctx,
+      dispose: () => {
+        if (filesNavGroupRef.current === group) filesNavGroupRef.current = null;
+        group.dispose();
+      },
+    };
+  }, []);
   const filesNavHandlersRef = useRef({
     onSelectPcPage: props.onSelectPcPage,
     onCreatePcPage: props.onCreatePcPage,
@@ -337,6 +348,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
     activePath: effectiveActivePcPath,
     studio,
   };
+  const seenFocusSearchNonceRef = useRef(props.focusFilesSearchNonce ?? 0);
   const onSyncFilesNav = useCallback(
     (ctx: FilesNavContextHandle) => {
       ctx.in.synced({
@@ -348,31 +360,55 @@ function LeftPanelOpen(props: LeftPanelProps) {
         canRename: Boolean(props.onPcRefactor),
         canDelete: Boolean(props.onPcRefactor),
       });
+      const nextNonce = props.focusFilesSearchNonce ?? 0;
+      if (nextNonce !== seenFocusSearchNonceRef.current) {
+        seenFocusSearchNonceRef.current = nextNonce;
+        if (nextNonce > 0) ctx.in.focusSearchRequested();
+      }
     },
-    [effectiveActivePcPath, effectivePcPages, effectivePcSearchSymbols, props.onCreatePcPage, props.onPcRefactor],
+    [
+      effectiveActivePcPath,
+      effectivePcPages,
+      effectivePcSearchSymbols,
+      props.focusFilesSearchNonce,
+      props.onCreatePcPage,
+      props.onPcRefactor,
+    ],
   );
   const onConnectFilesNav = useCallback((ctx: FilesNavContextHandle) => {
-    let lastSeq = ctx.views.action().seq;
-    return ctx.subscribeView('action', () => {
-      const act = ctx.views.action();
-      if (act.seq === lastSeq || act.kind === 'none') return;
-      lastSeq = act.seq;
+    const group = filesNavGroupRef.current;
+    if (!group) return;
+    let alive = true;
+    const unsub = group.bus.subscribe((fact, payload) => {
       const h = filesNavHandlersRef.current;
-      if (act.kind === 'selectFile') {
-        h.onSelectPcPage?.(act.path, act.focusComponent ?? undefined);
-      } else if (act.kind === 'selectMixin' && act.mixinName) {
-        h.studio.contexts.stage.in.styleMixinSelected({
-          mixin: { file: act.path, name: act.mixinName, activeVariant: null },
-        });
-        h.studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
-      } else if (act.kind === 'createFile') {
-        h.onCreatePcPage?.(act.path);
-      } else if (act.kind === 'renameFile' && h.onPcRefactor) {
+      if (fact === 'filesNav/fnFileSelected') {
+        const path = String(payload.emitPath ?? '');
+        if (path) h.onSelectPcPage?.(path);
+      } else if (fact === 'filesNav/fnSearchSelected') {
+        const path = String(payload.emitPath ?? '');
+        const focusComponent = (payload.emitFocusComponent as string | null) ?? undefined;
+        const mixinName = (payload.emitMixinName as string | null) ?? undefined;
+        if (mixinName && path) {
+          h.studio.contexts.stage.in.styleMixinSelected({
+            mixin: { file: path, name: mixinName, activeVariant: null },
+          });
+          h.studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+        } else if (path) {
+          h.onSelectPcPage?.(path, focusComponent);
+        }
+      } else if (fact === 'filesNav/fnFileCreated') {
+        const path = String(payload.emitPath ?? '');
+        if (path) h.onCreatePcPage?.(path);
+      } else if (fact === 'filesNav/fnRenameRequested' && h.onPcRefactor) {
+        const fromFile = String(payload.emitPath ?? '');
+        const toFile = String(payload.emitTargetPath ?? '');
+        if (!fromFile || !toFile) return;
         void (async () => {
           const preview = await h.onPcRefactor!(
-            { op: 'renameFile', fromFile: act.path, toFile: act.targetPath },
+            { op: 'renameFile', fromFile, toFile },
             { dryRun: true },
           );
+          if (!alive) return;
           if (
             preview &&
             ((preview.impact?.sites?.length ?? 0) > 0 ||
@@ -381,50 +417,62 @@ function LeftPanelOpen(props: LeftPanelProps) {
           ) {
             ctx.in.refactorPreviewResolved({
               kind: 'rename',
-              fromFile: act.path,
-              toFile: act.targetPath,
+              fromFile,
+              toFile,
               impactCount: preview.impact?.sites?.length ?? 0,
               affectedFiles: preview.changedFiles?.length ?? 0,
               error: preview.error ?? null,
             });
             return;
           }
-          const res = await h.onPcRefactor!({
-            op: 'renameFile',
-            fromFile: act.path,
-            toFile: act.targetPath,
-          });
-          if (res?.ok && h.activePath === act.path) {
-            h.onSelectPcPage?.(act.targetPath);
+          const res = await h.onPcRefactor!({ op: 'renameFile', fromFile, toFile });
+          if (alive && res?.ok && h.activePath === fromFile) {
+            h.onSelectPcPage?.(toFile);
           }
         })();
-      } else if (act.kind === 'deleteFile' && h.onPcRefactor) {
+      } else if (fact === 'filesNav/fnDeleteRequested' && h.onPcRefactor) {
+        const file = String(payload.emitPath ?? '');
+        if (!file) return;
         void (async () => {
-          if (act.deletePolicy === 'refuseIfUsed') {
-            const preview = await h.onPcRefactor!(
-              { op: 'deleteFile', file: act.path, policy: 'detachAndInline' },
-              { dryRun: true },
-            );
-            if (preview && ((preview.impact?.sites?.length ?? 0) > 0 || preview.error)) {
-              ctx.in.refactorPreviewResolved({
-                kind: 'delete',
-                fromFile: act.path,
-                toFile: '',
-                impactCount: preview.impact?.sites?.length ?? 0,
-                affectedFiles: preview.changedFiles?.length ?? 0,
-                error: preview.error ?? null,
-              });
-              return;
-            }
+          const preview = await h.onPcRefactor!(
+            { op: 'deleteFile', file, policy: 'detachAndInline' },
+            { dryRun: true },
+          );
+          if (!alive) return;
+          if (preview && ((preview.impact?.sites?.length ?? 0) > 0 || preview.error)) {
+            ctx.in.refactorPreviewResolved({
+              kind: 'delete',
+              fromFile: file,
+              toFile: '',
+              impactCount: preview.impact?.sites?.length ?? 0,
+              affectedFiles: preview.changedFiles?.length ?? 0,
+              error: preview.error ?? null,
+            });
+            return;
           }
-          await h.onPcRefactor!({
-            op: 'deleteFile',
-            file: act.path,
-            policy: act.deletePolicy,
-          });
+          await h.onPcRefactor!({ op: 'deleteFile', file, policy: 'refuseIfUsed' });
+        })();
+      } else if (fact === 'filesNav/fnRefactorConfirmed' && h.onPcRefactor) {
+        const kind = payload.emitRefactorKind as 'rename' | 'delete';
+        const fromFile = String(payload.emitPath ?? '');
+        const toFile = String(payload.emitTargetPath ?? '');
+        const policy = (payload.emitDeletePolicy as LeftFileDeletePolicy) ?? 'detachAndInline';
+        void (async () => {
+          if (kind === 'rename' && fromFile && toFile) {
+            const res = await h.onPcRefactor!({ op: 'renameFile', fromFile, toFile });
+            if (alive && res?.ok && h.activePath === fromFile) {
+              h.onSelectPcPage?.(toFile);
+            }
+          } else if (kind === 'delete' && fromFile) {
+            await h.onPcRefactor!({ op: 'deleteFile', file: fromFile, policy });
+          }
         })();
       }
     });
+    return () => {
+      alive = false;
+      unsub();
+    };
   }, []);
 
   // In full Interactive Preview Mode, hide the Left sidebar completely (including reveal pills)
@@ -626,7 +674,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
       filesNavigatorSlot={
         <MetalMount
           mount={mountFilesNavPanel}
-          ctx={filesNavCtx}
+          createRuntime={createFilesNavRuntime}
           onSync={onSyncFilesNav}
           onConnect={onConnectFilesNav}
         />

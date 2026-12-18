@@ -21,28 +21,25 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
         title <- row.title
       }
       component => QfComponentRow {
-        name       <- row.name
-        subtitle   <- row.subtitle
-        activeAttr <- row.activeAttr
-        active     <- row.active
-        canUse     <- row.canUse
+        name     <- row.name
+        subtitle <- row.subtitle
+        active   <- row.active
+        canUse   <- row.canUse
         on selected -> selectedItem(row.id)
         on hovered  -> hoveredItem(row.id)
         on used     -> usedItem(row.id)
       }
       file => QfFileRow {
-        name       <- row.name
-        subtitle   <- row.subtitle
-        activeAttr <- row.activeAttr
-        active     <- row.active
+        name     <- row.name
+        subtitle <- row.subtitle
+        active   <- row.active
         on selected -> selectedItem(row.id)
         on hovered  -> hoveredItem(row.id)
       }
       folder => QfFolderRow {
-        name       <- row.name
-        subtitle   <- row.subtitle
-        activeAttr <- row.activeAttr
-        active     <- row.active
+        name     <- row.name
+        subtitle <- row.subtitle
+        active   <- row.active
         on selected -> selectedItem(row.id)
         on hovered  -> hoveredItem(row.id)
       }
@@ -50,7 +47,6 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
         name       <- row.name
         valueLabel <- row.valueLabel
         swatchBg   <- row.swatchBg
-        activeAttr <- row.activeAttr
         active     <- row.active
         hasColor   <- row.hasColor
         canUse     <- row.canUse
@@ -61,7 +57,6 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
       command => QfCommandRow {
         name         <- row.name
         statusBadge  <- row.statusBadge
-        activeAttr   <- row.activeAttr
         active       <- row.active
         hasBadge     <- row.hasBadge
         statusActive <- row.statusActive

@@ -2,6 +2,9 @@
 // Compiles (or drift-checks) Studio `.pc` + `.machine` + `.rail` Metal panels end-to-end:
 //   dotwork ui-manifest -> machine inspect --json -> rail build -> dotwork rail-mounts --target dom
 //
+// Emits thin, zero-duplication `.metal.{mjs,d.ts}` mounts importing directly from the shared
+// `pc:dom` / `pc:build` outputs in `libs/ui/src/studio-ui.dotproj/pc/` (no duplicated icon/CSS bloat).
+//
 // Usage:
 //   node scripts/rail-build.mjs           # compile and write generated mounts into libs/ui/src/mounts/*
 //   node scripts/rail-build.mjs --check   # verify committed mounts match freshly compiled output
@@ -20,6 +23,8 @@ const PANELS = [
   {
     name: 'quickFind',
     pc: 'libs/ui/src/studio-ui.dotproj/pc/quick-find.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/quick-find.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/quick-find.pc.css',
     machines: ['libs/studio/machines/quickFind.machine', 'libs/studio/machines/types.machine'],
     rail: 'libs/studio/rails/quickFind.rail',
     outDir: 'libs/ui/src/mounts/quickFind',
@@ -28,6 +33,8 @@ const PANELS = [
   {
     name: 'filesNav',
     pc: 'libs/ui/src/studio-ui.dotproj/pc/files-nav.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/files-nav.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/files-nav.pc.css',
     machines: ['libs/studio/machines/filesNav.machine', 'libs/studio/machines/types.machine'],
     rail: 'libs/studio/rails/filesNav.rail',
     outDir: 'libs/ui/src/mounts/filesNav',
@@ -44,6 +51,18 @@ function findRailBin() {
   const which = spawnSync('which', ['rail'], { encoding: 'utf8' });
   if (which.status === 0 && which.stdout?.trim()) return which.stdout.trim();
   return null;
+}
+
+function warnIfAirailRevDrifted() {
+  const revPath = join(ROOT, '.airail-rev');
+  const airailDir = resolve(ROOT, '../airail');
+  if (!existsSync(revPath) || !existsSync(airailDir) || process.env.RAIL_ALLOW_UNPINNED === '1') return;
+  const pinned = readFileSync(revPath, 'utf8').trim();
+  const res = spawnSync('git', ['-C', airailDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+  const actual = (res.stdout ?? '').trim();
+  if (pinned && actual && actual !== pinned) {
+    console.warn(`[rail-build] Warning: ../airail is at ${actual.slice(0, 12)}, but .airail-rev pins ${pinned.slice(0, 12)}.`);
+  }
 }
 
 function run(cmd, args, opts = {}) {
@@ -67,8 +86,7 @@ const dotworkBin = resolvePrebuiltBin(ROOT, 'dotwork');
 const railBin = findRailBin();
 
 if (!dotworkBin || !railBin) {
-  if (CHECK_MODE) {
-    // Verify committed mount artifacts exist even on hosts without sibling `../airail` or prebuilt `dotwork`.
+  if (CHECK_MODE && process.env.RAIL_ALLOW_SKIP === '1') {
     for (const panel of PANELS) {
       const outAbs = join(ROOT, panel.outDir);
       if (!existsSync(outAbs) || readdirSync(outAbs).length === 0) {
@@ -76,17 +94,16 @@ if (!dotworkBin || !railBin) {
         process.exit(1);
       }
     }
-    console.warn(
-      `[rail-check] skipping recompilation check (${!dotworkBin ? 'prebuilt dotwork' : 'rail'} binary not found); verified committed mount files exist.`,
-    );
+    console.warn('[rail-check] RAIL_ALLOW_SKIP=1: skipped recompilation check.');
     process.exit(0);
   }
   console.error(
-    `[rail-build] missing required binary: ${!dotworkBin ? 'dotwork (run cargo build --bin dotwork)' : 'rail (build ../airail or set RAIL_BIN)'}`,
+    `[rail-build] missing required binary: ${!dotworkBin ? 'dotwork (run cargo build --bin dotwork)' : 'rail (build ../airail or set RAIL_BIN; set RAIL_ALLOW_SKIP=1 to skip in offline CI)'}`,
   );
   process.exit(1);
 }
 
+warnIfAirailRevDrifted();
 const { bin: machineBin } = resolveMachineBinary(ROOT);
 
 const tmp = mkdtempSync(join(tmpdir(), 'dotwork-rail-build-'));
@@ -118,6 +135,9 @@ try {
 
     const committedDir = join(ROOT, panel.outDir);
     const targetDir = CHECK_MODE ? join(work, 'mount-out') : committedDir;
+    if (!CHECK_MODE && existsSync(targetDir)) {
+      rmSync(targetDir, { recursive: true, force: true });
+    }
     mkdirSync(targetDir, { recursive: true });
 
     const mountArgs = [
@@ -132,9 +152,9 @@ try {
       '--target',
       'dom',
     ];
-    if (panel.tokenPrefix) {
-      mountArgs.push('--token-prefix', panel.tokenPrefix);
-    }
+    if (panel.tokenPrefix) mountArgs.push('--token-prefix', panel.tokenPrefix);
+    if (panel.pcDomImport) mountArgs.push('--pc-dom-import', panel.pcDomImport);
+    if (panel.cssImport) mountArgs.push('--css-import', panel.cssImport);
     run(dotworkBin, mountArgs);
 
     if (CHECK_MODE) {

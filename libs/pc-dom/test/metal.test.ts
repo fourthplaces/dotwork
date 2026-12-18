@@ -1300,3 +1300,50 @@ test("pushTopLayer trapFocus ignores hidden elements and wraps Tab back to first
   assert.equal((globalThis as any).document.activeElement, firstInput);
   pop();
 });
+
+test("bindInput onBlur cancels cleanly on blur without firing onEnter", () => {
+  const input = new FakeElement("input");
+  input.value = "chat.pc";
+  const events: string[] = [];
+  const handle = bindInput(input as any, {
+    onEnter: (v) => events.push(`enter:${v}`),
+    onBlur: () => events.push("blur"),
+    onCancel: () => events.push("cancel"),
+  });
+
+  input.dispatchEvent({ type: "focus" });
+  input.value = "renamed";
+  input.dispatchEvent({ type: "blur" });
+  assert.deepEqual(events, ["blur"]);
+  handle.destroy();
+});
+
+test("pushTopLayer dismissOnOutsidePointer dismisses on backdrop pointerdown but ignores inside clicks", async () => {
+  const backdrop = new FakeElement("div");
+  const modal = new FakeElement("div");
+  const innerBtn = new FakeElement("button");
+  modal.appendChild(innerBtn);
+  backdrop.appendChild(modal);
+
+  let dismissed = 0;
+  const pop = pushTopLayer(modal as any, {
+    onDismiss: () => { dismissed += 1; },
+    dismissOnOutsidePointer: true,
+  });
+
+  // Immediately before microtask arming: opening pointerdown does NOT self-dismiss
+  (globalThis as any).document.dispatchEvent({ type: "pointerdown", target: backdrop });
+  assert.equal(dismissed, 0);
+
+  await Promise.resolve();
+
+  // Clicking inside modal does NOT dismiss
+  (globalThis as any).document.dispatchEvent({ type: "pointerdown", target: innerBtn });
+  assert.equal(dismissed, 0);
+
+  // Clicking backdrop outside modal cleanly dismisses
+  (globalThis as any).document.dispatchEvent({ type: "pointerdown", target: backdrop });
+  assert.equal(dismissed, 1);
+
+  pop();
+});

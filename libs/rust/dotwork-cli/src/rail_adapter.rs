@@ -384,12 +384,19 @@ fn build_comp_signal_index(lowered: &paperclip_html::HtmlCssOutput) -> CompSigna
                         fwd.event.as_str(),
                         "press" | "click" | "dblclick" | "doublePress" | "hover" | "pointerenter" | "pointerover" | "input" | "change" | "commit" | "cancel"
                     );
-                sig_map.entry(fwd.target.clone()).or_insert_with(|| SignalTargetMeta {
-                    event: fwd.event.clone(),
-                    source_id: source_id.clone(),
-                    params,
-                    is_dom_control: delegatable,
-                });
+                sig_map
+                    .entry(fwd.target.clone())
+                    .and_modify(|existing| {
+                        if !delegatable {
+                            existing.is_dom_control = false;
+                        }
+                    })
+                    .or_insert_with(|| SignalTargetMeta {
+                        event: fwd.event.clone(),
+                        source_id: source_id.clone(),
+                        params,
+                        is_dom_control: delegatable,
+                    });
             }
         }
         for s in &comp.signals {
@@ -979,6 +986,8 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
     let mut runtime_spec = "@dotwork/pc-dom".to_string();
     let mut external_css = false;
     let mut token_prefix: Option<String> = None;
+    let mut pc_dom_import: Option<String> = None;
+    let mut css_import: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1013,6 +1022,18 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             "--external-css" => {
                 external_css = true;
                 i += 1;
+            }
+            "--pc-dom-import" => {
+                if let Some(v) = args.get(i + 1) {
+                    pc_dom_import = Some(v.clone());
+                }
+                i += 2;
+            }
+            "--css-import" => {
+                if let Some(v) = args.get(i + 1) {
+                    css_import = Some(v.clone());
+                }
+                i += 2;
             }
             other if !other.starts_with("--") => {
                 topo_path = Some(other.to_string());
@@ -1129,7 +1150,9 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             modules,
             &comp_sigs,
             &runtime_spec,
-            external_css,
+            external_css || css_import.is_some(),
+            pc_dom_import.as_deref(),
+            css_import.as_deref(),
             &out_dir,
         ) {
             return code;
@@ -1435,6 +1458,8 @@ fn emit_compiled_dom_mounts(
     comp_sigs: &CompSignalIndex,
     runtime_spec: &str,
     external_css: bool,
+    pc_dom_import: Option<&str>,
+    css_import: Option<&str>,
     out_dir: &Path,
 ) -> Result<(), u8> {
     let mut row_comps = BTreeSet::new();
@@ -1451,18 +1476,31 @@ fn emit_compiled_dom_mounts(
 
     for (doc_path, lowered) in modules {
         let is_entry = doc_path == entry_path;
-        let mod_css = paperclip_html::render_output_css(lowered);
-        if !mod_css.is_empty() {
-            if !css.is_empty() {
-                css.push('\n');
+        if !external_css {
+            let mod_css = paperclip_html::render_output_css(lowered);
+            if !mod_css.is_empty() {
+                if !css.is_empty() {
+                    css.push('\n');
+                }
+                css.push_str(&mod_css);
             }
-            css.push_str(&mod_css);
+            for comp in &lowered.components {
+                if row_comps.contains(&comp.name) && !comp.root_class.is_empty() {
+                    css.push_str(&format!("\n.{} {{ contain: layout style; }}\n", comp.root_class));
+                }
+            }
         }
         for comp in &lowered.components {
-            if row_comps.contains(&comp.name) && !comp.root_class.is_empty() {
-                css.push_str(&format!("\n.{} {{ contain: layout style; }}\n", comp.root_class));
-            }
             comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(lowered, comp));
+        }
+
+        if let Some(shared_spec) = pc_dom_import {
+            if is_entry {
+                for comp in &lowered.components {
+                    comp_to_dom_spec.insert(comp.name.clone(), shared_spec.to_string());
+                }
+            }
+            continue;
         }
 
         let p = Path::new(doc_path.as_str());
@@ -1504,12 +1542,14 @@ fn emit_compiled_dom_mounts(
         }
     }
 
-    let pc_stem = pc_file.file_stem().and_then(|s| s.to_str()).unwrap_or(rail_name);
-    let css_filename = format!("{pc_stem}.pc.css");
-    std::fs::write(out_dir.join(&css_filename), &css).map_err(|e| {
-        eprintln!("dotwork rail-mounts: failed writing {css_filename}: {e}");
-        exit::COMMAND_ERROR
-    })?;
+    if pc_dom_import.is_none() {
+        let pc_stem = pc_file.file_stem().and_then(|s| s.to_str()).unwrap_or(rail_name);
+        let css_filename = format!("{pc_stem}.pc.css");
+        std::fs::write(out_dir.join(&css_filename), &css).map_err(|e| {
+            eprintln!("dotwork rail-mounts: failed writing {css_filename}: {e}");
+            exit::COMMAND_ERROR
+        })?;
+    }
 
     let mut used_comps = BTreeSet::new();
     for m in mounts {
@@ -1528,6 +1568,9 @@ fn emit_compiled_dom_mounts(
     let mut mjs = String::with_capacity(4096);
     mjs.push_str("// Auto-generated by `dotwork rail-mounts --target dom` (Paperclip Direct-DOM v0.2).\n");
     mjs.push_str("// Compiled fused Direct-DOM wiring: ZERO React, ZERO VDOM, ZERO DOM selector lookups, ZERO JSON interpreter.\n\n");
+    if let Some(css_spec) = css_import {
+        mjs.push_str(&format!("import {};\n", js_str(css_spec)));
+    }
     mjs.push_str(&format!(
         "import {{ createScheduler, faultBoundary, focusAutofocus, reconcileKeyed, reconcileVirtual, safeUrl, unmountWithExit }} from {};\n",
         js_str(runtime_spec)

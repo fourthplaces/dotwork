@@ -1130,7 +1130,7 @@ fn emit_component_class(
             child_sig_targets.push(st);
         } else if matches!(
             st.event.as_str(),
-            "input" | "change" | "commit" | "enter" | "altCommit" | "cancel" | "moveNext" | "movePrev" | "tab"
+            "input" | "change" | "commit" | "enter" | "altCommit" | "cancel" | "blur" | "moveNext" | "movePrev" | "tab"
         ) {
             let gi = if let Some(&existing) = path_to_input_group.get(&st.path) {
                 existing
@@ -1718,6 +1718,10 @@ fn emit_component_class(
                             "    const _va{ai} = v == null ? \"\" : String(v); if (_va{ai} !== this._da{ai}) {{ this._da{ai} = _va{ai}; if (this._a{ai}.value !== _va{ai}) this._a{ai}.value = _va{ai}; }}\n"
                         ));
                     }
+                } else if da.attr == "data-focus-seq" {
+                    out.push_str(&format!(
+                        "    const _fs{ai} = v == null ? null : String(v); if (_fs{ai} !== this._da{ai}) {{ this._da{ai} = _fs{ai}; if (_fs{ai} === null) this._a{ai}.removeAttribute({a}); else {{ this._a{ai}.setAttribute({a}, _fs{ai}); if (Number(_fs{ai}) > 0) this._a{ai}.focus?.(); }} }}\n"
+                    ));
                 } else {
                     out.push_str(&format!(
                         "    const _sa{ai} = v == null ? null : String(v); if (_sa{ai} !== this._da{ai}) {{ this._da{ai} = _sa{ai}; if (_sa{ai} === null) this._a{ai}.removeAttribute({a}); else this._a{ai}.setAttribute({a}, _sa{ai}); }}\n"
@@ -1900,6 +1904,10 @@ fn emit_component_class(
                     "    if ({acc} !== undefined) {{ const _s = {acc} === null ? \"\" : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (this._a{ai}.value !== _s) this._a{ai}.value = _s; }} }}\n"
                 ));
             }
+        } else if da.attr == "data-focus-seq" {
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _s = {acc} === null ? null : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (_s === null) this._a{ai}.removeAttribute({a}); else {{ this._a{ai}.setAttribute({a}, _s); if (Number(_s) > 0) this._a{ai}.focus?.(); }} }} }}\n"
+            ));
         } else {
             out.push_str(&format!(
                 "    if ({acc} !== undefined) {{ const _s = {acc} === null ? null : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (_s === null) this._a{ai}.removeAttribute({a}); else this._a{ai}.setAttribute({a}, _s); }} }}\n"
@@ -2019,6 +2027,10 @@ fn emit_component_class(
                             "onCancel: () => this._emitSig({}, {{}})",
                             js_str(sname)
                         )),
+                        "blur" => opts_parts.push(format!(
+                            "onBlur: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
                         "moveNext" => opts_parts.push(format!(
                             "onMoveNext: () => this._emitSig({}, {{}})",
                             js_str(sname)
@@ -2051,7 +2063,8 @@ fn emit_component_class(
                         "    if (name === {sname} && !this._sigWired.has({wkey})) {{\n\
                          \x20     this._sigWired.add({wkey});\n\
                          \x20     const _tl = this._se{si} ?? this.root;\n\
-                         \x20     this._sigClean.push(pushTopLayer(_tl, {{ onDismiss: () => this._emitSig({sname}, {{}}), trapFocus: _tl.getAttribute?.(\"aria-modal\") === \"true\" }}));\n\
+                         \x20     const _isModal = _tl.getAttribute?.(\"aria-modal\") === \"true\";\n\
+                         \x20     this._sigClean.push(pushTopLayer(_tl, {{ onDismiss: () => this._emitSig({sname}, {{}}), trapFocus: _isModal, dismissOnOutsidePointer: _isModal }}));\n\
                          \x20   }}\n"
                     ));
                 } else {

@@ -1387,6 +1387,8 @@ export interface BindInputOptions {
   /** Cmd+Enter / Ctrl+Enter secondary submit action. */
   onAltEnter?: (value: string, ev: Event) => void;
   onCancel?: (ev: Event) => void;
+  /** Blur without committing (ideal for cancel-on-blur inline rename inputs). */
+  onBlur?: (ev: Event) => void;
   /** ArrowDown list navigation (IME-safe, calls preventDefault). */
   onMoveNext?: (ev: Event) => void;
   /** ArrowUp list navigation (IME-safe, calls preventDefault). */
@@ -1479,6 +1481,10 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
       committedValue = field.value;
       opts.onCommit(field.value, ev);
       opts.flushSync?.();
+    } else if (opts.onBlur && !composing) {
+      dirty = false;
+      opts.onBlur(ev);
+      opts.flushSync?.();
     }
   };
 
@@ -1491,7 +1497,7 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
   if (opts.onInput || opts.onCommit) field.addEventListener("input", onInputEv);
   if (opts.onChange) field.addEventListener("change", onChangeEv);
   if (needsKeyDown) field.addEventListener("keydown", onKeyDown);
-  if (opts.onCommit) field.addEventListener("blur", onBlur);
+  if (opts.onCommit || opts.onBlur) field.addEventListener("blur", onBlur);
 
   return {
     syncValue(next: string) {
@@ -1511,7 +1517,7 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
       if (opts.onInput || opts.onCommit) field.removeEventListener("input", onInputEv);
       if (opts.onChange) field.removeEventListener("change", onChangeEv);
       if (needsKeyDown) field.removeEventListener("keydown", onKeyDown);
-      if (opts.onCommit) field.removeEventListener("blur", onBlur);
+      if (opts.onCommit || opts.onBlur) field.removeEventListener("blur", onBlur);
     },
   };
 }
@@ -1543,10 +1549,33 @@ interface TopLayerEntry {
   onDismiss: () => void;
   prevFocus: Element | null;
   trapFocus: boolean;
+  dismissOnOutsidePointer: boolean;
+  armed: boolean;
 }
 
 const topLayerStack: TopLayerEntry[] = [];
 let globalKeyListenerAttached = false;
+
+function nodeInside(container: Element, target: Node | null): boolean {
+  if (!target) return false;
+  if (typeof container.contains === "function") return container.contains(target);
+  let cur: Node | null = target;
+  while (cur) {
+    if (cur === container) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+function handleTopLayerPointerDown(ev: Event) {
+  if (topLayerStack.length === 0) return;
+  const top = topLayerStack[topLayerStack.length - 1];
+  if (!top.dismissOnOutsidePointer || !top.armed) return;
+  const target = (ev.target as Node | null) ?? null;
+  if (target && !nodeInside(top.el, target)) {
+    top.onDismiss();
+  }
+}
 
 function handleTopLayerKeyDown(ev: KeyboardEvent) {
   if (topLayerStack.length === 0) return;
@@ -1562,18 +1591,7 @@ function handleTopLayerKeyDown(ev: KeyboardEvent) {
     const firstEl = focusables[0];
     const lastEl = focusables[focusables.length - 1];
     const active = document.activeElement;
-    const inside = active
-      ? typeof top.el.contains === "function"
-        ? top.el.contains(active)
-        : (() => {
-            let cur: Node | null = active;
-            while (cur) {
-              if (cur === top.el) return true;
-              cur = cur.parentNode;
-            }
-            return false;
-          })()
-      : false;
+    const inside = nodeInside(top.el, active);
     if (!inside) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1629,7 +1647,7 @@ function collectFocusables(root: Element): HTMLElement[] {
 
 export function pushTopLayer(
   el: Element,
-  opts: { onDismiss: () => void; restoreFocus?: boolean; trapFocus?: boolean },
+  opts: { onDismiss: () => void; restoreFocus?: boolean; trapFocus?: boolean; dismissOnOutsidePointer?: boolean },
 ): () => void {
   const prevFocus = opts.restoreFocus !== false && typeof document !== "undefined" ? document.activeElement : null;
   const entry: TopLayerEntry = {
@@ -1637,18 +1655,26 @@ export function pushTopLayer(
     onDismiss: opts.onDismiss,
     prevFocus,
     trapFocus: Boolean(opts.trapFocus),
+    dismissOnOutsidePointer: Boolean(opts.dismissOnOutsidePointer),
+    armed: false,
   };
+  queueMicrotask(() => {
+    entry.armed = true;
+  });
   topLayerStack.push(entry);
   if (!globalKeyListenerAttached && typeof document !== "undefined") {
     document.addEventListener("keydown", handleTopLayerKeyDown, false);
+    document.addEventListener("pointerdown", handleTopLayerPointerDown, false);
     globalKeyListenerAttached = true;
   }
   return () => {
+    entry.armed = false;
     const idx = topLayerStack.indexOf(entry);
     const wasTop = idx === topLayerStack.length - 1;
     if (idx !== -1) topLayerStack.splice(idx, 1);
     if (topLayerStack.length === 0 && globalKeyListenerAttached && typeof document !== "undefined") {
       document.removeEventListener("keydown", handleTopLayerKeyDown, false);
+      document.removeEventListener("pointerdown", handleTopLayerPointerDown, false);
       globalKeyListenerAttached = false;
     }
     const prev = entry.prevFocus as HTMLElement | null;

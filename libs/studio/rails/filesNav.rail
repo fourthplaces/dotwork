@@ -2,6 +2,7 @@ rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
   mount FilesNavPanel to filesNav.flow {
     query          <- draft.query
     fileCountLabel <- ui.fileCountLabel
+    focusSeq       <- ui.focusSearchSeq
     canCreate      <- ui.canCreate
     hasQuery       <- ui.hasQuery
     embedded       <- ui.embedded
@@ -34,15 +35,14 @@ rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
     each rows <- tree.rows (key: id) match kind {
       folder => FnFolderRow {
         name     <- row.name
-        depthPx  <- row.depthPx
+        depth    <- row.depth
         expanded <- row.expanded
         on toggled -> toggleFolder(row.id)
       }
       file => FnFileRow {
         name        <- row.name
         targetBadge <- row.targetBadge
-        depthPx     <- row.depthPx
-        activeAttr  <- row.activeAttr
+        depth       <- row.depth
         active      <- row.active
         hasBadge    <- row.hasBadge
         canRename   <- row.canRename
@@ -53,8 +53,8 @@ rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
         on requestDelete -> requestDelete(row.id)
       }
       renaming => FnRenamingFileRow {
-        draft   <- row.draft
-        depthPx <- row.depthPx
+        draft <- row.draft
+        depth <- row.depth
         on draftChanged -> renameDraftChanged(row.id)
         on committed    -> renameSubmitted(row.id)
         on cancelled    -> renameCancelled
@@ -63,7 +63,6 @@ rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
         name        <- row.name
         pathLabel   <- row.pathLabel
         kindLabel   <- row.kindLabel
-        activeAttr  <- row.activeAttr
         active      <- row.active
         isComponent <- row.isComponent
         isToken     <- row.isToken

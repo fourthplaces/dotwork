@@ -1,8 +1,4 @@
-import type {
-  AiStandardSwitchKey,
-  AiStandardsConfig,
-  QuickFindItem,
-} from '@dotwork/ui';
+import type { AiStandardSwitchKey, AiStandardsConfig, QuickFindItem } from '@dotwork/ui/models';
 import type { QuickFindKernel } from '../kernels.ts';
 import {
   defineQuickFindPure,
@@ -15,7 +11,7 @@ import {
   type QuickFindFlowData,
 } from './quickFind.gen.ts';
 
-function isCssColor(value?: string): boolean {
+function isCssColor(value?: string | null): boolean {
   if (!value) return false;
   const v = value.trim().toLowerCase();
   return (
@@ -28,75 +24,70 @@ function isCssColor(value?: string): boolean {
   );
 }
 
-function clampByte(n: number): number {
-  return Math.max(0, Math.min(255, n));
-}
-
-function parseHexRgba(value?: string): { r: number; g: number; b: number; a: number } | null {
-  if (!value) return null;
-  const v = value.trim();
-  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(v);
-  if (hexMatch) {
-    const raw = hexMatch[1]!;
-    if (raw.length === 3 || raw.length === 4) {
-      const r = parseInt(`${raw[0]}${raw[0]}`, 16);
-      const g = parseInt(`${raw[1]}${raw[1]}`, 16);
-      const b = parseInt(`${raw[2]}${raw[2]}`, 16);
-      const a = raw.length === 4 ? parseInt(`${raw[3]}${raw[3]}`, 16) / 255 : 1;
+function parseHexOrRgb(raw: string): { r: number; g: number; b: number; a: number } | null {
+  const s = raw.trim().toLowerCase();
+  if (s.startsWith('#')) {
+    const h = s.slice(1);
+    if (h.length === 3 || h.length === 4) {
+      const r = parseInt(h[0]! + h[0]!, 16);
+      const g = parseInt(h[1]! + h[1]!, 16);
+      const b = parseInt(h[2]! + h[2]!, 16);
+      const a = h.length === 4 ? parseInt(h[3]! + h[3]!, 16) / 255 : 1;
       return { r, g, b, a };
     }
-    const r = parseInt(raw.slice(0, 2), 16);
-    const g = parseInt(raw.slice(2, 4), 16);
-    const b = parseInt(raw.slice(4, 6), 16);
-    const a = raw.length === 8 ? parseInt(raw.slice(6, 8), 16) / 255 : 1;
-    return { r, g, b, a };
-  }
-  const rgbMatch = /^rgba?\(\s*([^)]+)\s*\)$/i.exec(v);
-  if (rgbMatch) {
-    const inner = rgbMatch[1]!.replace(/\s*\/\s*/, ',');
-    const parts = inner.includes(',')
-      ? inner.split(',').map((s) => s.trim())
-      : inner.split(/\s+/).filter(Boolean);
-    if (parts.length >= 3) {
-      const r = clampByte(Number(parts[0]));
-      const g = clampByte(Number(parts[1]));
-      const b = clampByte(Number(parts[2]));
-      const a = parts[3] ? Math.max(0, Math.min(1, Number(parts[3]))) : 1;
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-        return { r, g, b, a: Number.isFinite(a) ? a : 1 };
-      }
+    if (h.length === 6 || h.length === 8) {
+      const r = parseInt(h.slice(0, 2), 16);
+      const g = parseInt(h.slice(2, 4), 16);
+      const b = parseInt(h.slice(4, 6), 16);
+      const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+      return { r, g, b, a };
     }
+  }
+  const m = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
+  if (m) {
+    const aRaw = m[4];
+    const a = aRaw ? (aRaw.endsWith('%') ? parseFloat(aRaw) / 100 : parseFloat(aRaw)) : 1;
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: Number.isFinite(a) ? a : 1 };
   }
   return null;
 }
 
-function relativeLuminance(r: number, g: number, b: number): number {
-  const toLinear = (c255: number) => {
-    const c = clampByte(c255) / 255;
-    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+function relLuminance(r: number, g: number, b: number): number {
+  const lin = (c: number) => {
+    const v = Math.max(0, Math.min(255, c)) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
   };
-  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
-function computeSwatchContrast(value?: string, isLightTheme = false) {
-  const backdrop = isLightTheme ? { r: 244, g: 246, b: 249 } : { r: 20, g: 23, b: 28 };
-  const parsed = parseHexRgba(value);
+function contrastRatio(l1: number, l2: number): number {
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function computeSwatchContrast(
+  rawColor: string | undefined,
+  isLightTheme: boolean,
+): { fg: string; fgMuted: string; badgeBg: string; contrastLabel: string } {
+  const parsed = rawColor ? parseHexOrRgb(rawColor) : null;
   if (!parsed) {
     return {
-      fg: isLightTheme ? '#11151a' : '#f4f7fb',
-      fgMuted: isLightTheme ? 'rgba(17, 21, 26, 0.72)' : 'rgba(244, 247, 251, 0.76)',
-      badgeBg: isLightTheme ? 'rgba(17, 21, 26, 0.08)' : 'rgba(255, 255, 255, 0.12)',
+      fg: '#ffffff',
+      fgMuted: 'rgba(255, 255, 255, 0.78)',
+      badgeBg: 'rgba(0, 0, 0, 0.22)',
       contrastLabel: 'AA',
     };
   }
-  const cr = parsed.r * parsed.a + backdrop.r * (1 - parsed.a);
-  const cg = parsed.g * parsed.a + backdrop.g * (1 - parsed.a);
-  const cb = parsed.b * parsed.a + backdrop.b * (1 - parsed.a);
-  const lum = relativeLuminance(cr, cg, cb);
-  const contrastWhite = 1.05 / (lum + 0.05);
-  const contrastDark = (lum + 0.05) / (relativeLuminance(17, 21, 26) + 0.05);
-  const useLightText = contrastWhite >= contrastDark;
-  const ratio = Math.max(contrastWhite, contrastDark);
+  const bg = isLightTheme ? { r: 245, g: 246, b: 248 } : { r: 20, g: 23, b: 28 };
+  const r = parsed.r * parsed.a + bg.r * (1 - parsed.a);
+  const g = parsed.g * parsed.a + bg.g * (1 - parsed.a);
+  const b = parsed.b * parsed.a + bg.b * (1 - parsed.a);
+  const lum = relLuminance(r, g, b);
+  const onWhite = contrastRatio(lum, 1);
+  const onInk = contrastRatio(lum, relLuminance(17, 21, 26));
+  const useLightText = onWhite >= onInk;
+  const ratio = Math.max(onWhite, onInk);
   const alphaPct = Math.round(parsed.a * 100);
   return {
     fg: useLightText ? '#ffffff' : '#11151a',
@@ -154,26 +145,40 @@ function resolveActiveItem(data: QuickFindFlowData, kernel: QuickFindKernel): {
   return { sections, flat, active: flat[idx] ?? null, activeIdx: idx };
 }
 
-function emitAction(
-  data: QuickFindFlowData,
-  kind: QuickFindFlowData['actionKind'],
-  patch: {
-    item?: QuickFindItem | null;
-    prompt?: string | null;
-    standards?: AiStandardsConfig | null;
-    keepOpen?: boolean;
-  } = {},
-) {
-  data.actionSeq += 1;
-  data.actionKind = kind;
-  data.actionItem = patch.item ?? null;
-  data.actionPrompt = patch.prompt ?? null;
-  data.actionStandards = patch.standards ?? null;
-  data.actionKeepOpen = Boolean(patch.keepOpen);
-}
-
 function canUseItemKind(item: QuickFindItem | null, hostCanUse: boolean): boolean {
   return Boolean(hostCanUse && item && (item.kind === 'component' || item.kind === 'token'));
+}
+
+function applySynced(
+  ev: {
+    readonly items: ReadonlyArray<QuickFindItem>;
+    readonly standards: AiStandardsConfig;
+    readonly tomlSnippet: string | null;
+    readonly saving: boolean;
+    readonly syncedToDisk: boolean;
+    readonly isLightTheme: boolean;
+    readonly canUse: boolean;
+    readonly initialQuery: string | null;
+  },
+  data: QuickFindFlowData,
+  kernel: QuickFindKernel,
+) {
+  data.items = ev.items;
+  data.standards = ev.standards;
+  data.tomlSnippet = ev.tomlSnippet;
+  data.saving = ev.saving;
+  data.syncedToDisk = ev.syncedToDisk;
+  data.isLightTheme = ev.isLightTheme;
+  data.canUse = ev.canUse;
+  if (!data.initialized) {
+    data.initialized = true;
+    data.query = ev.initialQuery ?? '';
+    const { flat } = resolveActiveItem(data, kernel);
+    data.activeItemId = flat[0]?.id ?? '';
+  } else {
+    const { active } = resolveActiveItem(data, kernel);
+    data.activeItemId = active?.id ?? '';
+  }
 }
 
 function patchStandards(
@@ -184,7 +189,7 @@ function patchStandards(
   const cur = data.standards ?? kernel.defaultStandards;
   const nextStandards: AiStandardsConfig = { ...cur, ...partial };
   data.standards = nextStandards;
-  emitAction(data, 'standardsChanged', { standards: nextStandards, keepOpen: true });
+  data.emitStandards = nextStandards;
 }
 
 function emptyPreview(kind: QfPreviewView['kind']): QfPreviewView {
@@ -224,11 +229,11 @@ function emptyPreview(kind: QfPreviewView['kind']): QfPreviewView {
     tomlText: '',
     tomlBtnLabel: 'View TOML',
     postureFreeform: false,
-    postureCrafted: false,
+    postureCrafted: true,
     postureStrict: false,
     readOff: false,
     readAa: false,
-    readAaPlus: false,
+    readAaPlus: true,
     readAaa: false,
     showToml: false,
     showPosture: true,
@@ -241,131 +246,111 @@ function emptyPreview(kind: QfPreviewView['kind']): QfPreviewView {
 export function createQuickFindPure(kernel: QuickFindKernel) {
   return defineQuickFindPure({
     flow: {
-      open: {
+      search: {
         synced(_st, ev, data) {
-          data.items = [...ev.items];
-          data.standards = ev.standards;
-          data.tomlSnippet = ev.tomlSnippet;
-          data.saving = ev.saving;
-          data.syncedToDisk = ev.syncedToDisk;
-          data.isLightTheme = ev.isLightTheme;
-          data.canUse = ev.canUse;
-          if (!data.initialized) {
-            data.initialized = true;
-            data.query = ev.initialQuery ?? '';
-            data.aiMode = false;
-            data.activeItemId = '';
-          }
+          applySynced(ev, data, kernel);
         },
         queryChanged(_st, ev, data) {
           data.query = ev.value;
-          data.activeItemId = '';
+          const { flat } = resolveActiveItem(data, kernel);
+          data.activeItemId = flat[0]?.id ?? '';
+        },
+        closed(_st, _ev, next) {
+          return next.stay();
         },
         movedNext(_st, _ev, data) {
           const { flat, activeIdx } = resolveActiveItem(data, kernel);
           if (flat.length === 0) return;
           const nextIdx = (activeIdx + 1) % flat.length;
-          data.activeItemId = flat[nextIdx]!.id;
+          data.activeItemId = flat[nextIdx]?.id ?? '';
         },
         movedPrev(_st, _ev, data) {
           const { flat, activeIdx } = resolveActiveItem(data, kernel);
           if (flat.length === 0) return;
           const prevIdx = (activeIdx - 1 + flat.length) % flat.length;
-          data.activeItemId = flat[prevIdx]!.id;
+          data.activeItemId = flat[prevIdx]?.id ?? '';
         },
         hoveredItem(_st, ev, data) {
-          if (data.activeItemId !== ev.id) {
-            data.activeItemId = ev.id;
-          }
+          data.activeItemId = ev.id;
         },
-        selectedItem(_st, ev, data) {
-          const found = data.items.find((i) => i.id === ev.id) ?? null;
-          if (!found) return;
-          data.activeItemId = found.id;
-          emitAction(data, 'goToSource', { item: found, keepOpen: Boolean(found.keepOpenOnSelect) });
+        selectedItem(_st, ev, next, data) {
+          const item = data.items.find((i) => i.id === ev.id) ?? null;
+          data.activeItemId = ev.id;
+          data.emitItem = item;
+          data.emitKeepOpen = Boolean(item?.keepOpenOnSelect);
+          return next.stay();
         },
-        usedItem(_st, ev, data) {
-          const found = data.items.find((i) => i.id === ev.id) ?? null;
-          if (!found || !canUseItemKind(found, data.canUse)) return;
-          emitAction(data, 'useItem', { item: found, keepOpen: false });
+        usedItem(_st, ev, next, data) {
+          const item = data.items.find((i) => i.id === ev.id) ?? null;
+          data.activeItemId = ev.id;
+          data.emitItem = item && canUseItemKind(item, data.canUse) ? item : null;
+          data.emitKeepOpen = false;
+          return next.stay();
         },
-        itemActivated(_st, _ev, data) {
-          if (data.aiMode && data.query.trim()) {
-            emitAction(data, 'askAi', { prompt: data.query.trim(), keepOpen: false });
-            return;
-          }
+        itemActivated(_st, _ev, next, data) {
           const { active } = resolveActiveItem(data, kernel);
-          if (active) {
-            emitAction(data, 'goToSource', {
-              item: active,
-              keepOpen: Boolean(active.keepOpenOnSelect),
-            });
-          } else if (data.query.trim()) {
-            emitAction(data, 'askAi', { prompt: data.query.trim(), keepOpen: false });
-          }
+          data.emitItem = active;
+          data.emitKeepOpen = Boolean(active?.keepOpenOnSelect);
+          return next.stay();
         },
-        itemUsed(_st, _ev, data) {
+        itemUsed(_st, _ev, next, data) {
           const { active } = resolveActiveItem(data, kernel);
-          if (active && canUseItemKind(active, data.canUse)) {
-            emitAction(data, 'useItem', { item: active, keepOpen: false });
-          }
+          data.emitItem = active && canUseItemKind(active, data.canUse) ? active : null;
+          data.emitKeepOpen = false;
+          return next.stay();
         },
-        askAiToggled(_st, _ev, data) {
-          const trimmed = data.query.trim();
-          if (data.aiMode && trimmed) {
-            emitAction(data, 'askAi', { prompt: trimmed, keepOpen: false });
-            return;
-          }
-          data.aiMode = !data.aiMode;
+        askAiToggled(_st, _ev, next) {
+          return next.askAi();
         },
-        sendAiPrompt(_st, _ev, data) {
-          const trimmed = data.query.trim();
-          if (trimmed) {
-            emitAction(data, 'askAi', { prompt: trimmed, keepOpen: false });
-          }
-        },
-        goToActiveSource(_st, _ev, data) {
+        goToActiveSource(_st, _ev, next, data) {
           const { active } = resolveActiveItem(data, kernel);
-          if (active) {
-            emitAction(data, 'goToSource', {
-              item: active,
-              keepOpen: Boolean(active.keepOpenOnSelect),
-            });
-          }
+          data.emitItem = active;
+          data.emitKeepOpen = Boolean(active?.keepOpenOnSelect);
+          return next.stay();
         },
-        useActiveItem(_st, _ev, data) {
+        useActiveItem(_st, _ev, next, data) {
           const { active } = resolveActiveItem(data, kernel);
-          if (active && canUseItemKind(active, data.canUse)) {
-            emitAction(data, 'useItem', { item: active, keepOpen: false });
-          }
+          data.emitItem = active && canUseItemKind(active, data.canUse) ? active : null;
+          data.emitKeepOpen = false;
+          return next.stay();
         },
-        selectFreeform(_st, _ev, data) {
+        selectFreeform(_st, _ev, next, data) {
           patchStandards(data, { posture: 'freeform' }, kernel);
+          return next.stay();
         },
-        selectCrafted(_st, _ev, data) {
+        selectCrafted(_st, _ev, next, data) {
           patchStandards(data, { posture: 'crafted' }, kernel);
+          return next.stay();
         },
-        selectStrict(_st, _ev, data) {
+        selectStrict(_st, _ev, next, data) {
           patchStandards(data, { posture: 'strict' }, kernel);
+          return next.stay();
         },
-        selectReadOff(_st, _ev, data) {
+        selectReadOff(_st, _ev, next, data) {
           patchStandards(data, { readability: 'off' }, kernel);
+          return next.stay();
         },
-        selectReadAa(_st, _ev, data) {
+        selectReadAa(_st, _ev, next, data) {
           patchStandards(data, { readability: 'wcag-aa' }, kernel);
+          return next.stay();
         },
-        selectReadAaPlus(_st, _ev, data) {
+        selectReadAaPlus(_st, _ev, next, data) {
           patchStandards(data, { readability: 'wcag-aa+apca' }, kernel);
+          return next.stay();
         },
-        selectReadAaa(_st, _ev, data) {
+        selectReadAaa(_st, _ev, next, data) {
           patchStandards(data, { readability: 'wcag-aaa' }, kernel);
+          return next.stay();
         },
-        standardSwitchToggled(_st, ev, data) {
+        standardSwitchToggled(_st, ev, next, data) {
           const cur = data.standards ?? kernel.defaultStandards;
           const key = ev.id as AiStandardSwitchKey;
           if (key in cur && typeof cur[key] === 'boolean') {
             patchStandards(data, { [key]: !cur[key] }, kernel);
+          } else {
+            data.emitStandards = null;
           }
+          return next.stay();
         },
         tomlToggled(_st, _ev, data) {
           data.showToml = !data.showToml;
@@ -374,15 +359,41 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           data.previewImageId = ev.id;
           data.previewImageUrl = ev.dataUrl;
         },
-        closed(_st, _ev, data) {
-          emitAction(data, 'close', { keepOpen: false });
+      },
+      askAi: {
+        synced(_st, ev, data) {
+          applySynced(ev, data, kernel);
+        },
+        queryChanged(_st, ev, data) {
+          data.query = ev.value;
+        },
+        closed(_st, _ev, next) {
+          return next.stay();
+        },
+        askAiToggled(_st, _ev, next) {
+          return next.search();
+        },
+        itemActivated(_st, ev, next, data) {
+          data.emitPrompt = (ev.value || data.query).trim();
+          return next.stay();
+        },
+        sendAiPrompt(_st, _ev, next, data) {
+          data.emitPrompt = data.query.trim();
+          return next.stay();
+        },
+      },
+      properties: {
+        'askAiToggled always flips between search and askAi'(before, after, ev) {
+          if (ev.type !== 'askAiToggled') return true;
+          return before.flow.state !== after.flow.state;
         },
       },
     },
     views: {
-      ui(_st, data) {
+      ui(st, data) {
+        const aiMode = st.state === 'askAi';
         const { active } = resolveActiveItem(data, kernel);
-        const primaryActionLabel = data.aiMode
+        const primaryActionLabel = aiMode
           ? 'Ask AI'
           : active?.kind === 'folder'
             ? 'Reveal folder'
@@ -392,17 +403,18 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
                 ? 'Go to token'
                 : active?.kind === 'command'
                   ? 'Run command'
-                  : 'Go to source';
-        const showSecondary = !data.aiMode && canUseItemKind(active, data.canUse);
+                  : 'Go to definition';
+        const showSecondary = !aiMode && canUseItemKind(active, data.canUse);
+        const secondaryActionLabel =
+          active?.kind === 'token' ? 'Apply to selection' : 'Insert instance';
         return {
-          placeholder: data.aiMode
-            ? 'Ask AI to design, refactor, or inspect anything…'
+          placeholder: aiMode
+            ? 'Ask AI to design, refactor, or explain…'
             : 'Search components, files, tokens, commands…',
           primaryActionLabel,
           secondaryKeyLabel: '⌘↵',
-          secondaryActionLabel:
-            active?.kind === 'component' ? 'Insert instance' : 'Apply to selection',
-          aiMode: data.aiMode,
+          secondaryActionLabel,
+          aiMode,
           showSecondary,
         };
       },
@@ -423,7 +435,6 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
             swatchBg: 'transparent',
             statusBadge: '',
             active: false,
-            activeAttr: 'false',
             hasColor: false,
             canUse: false,
             hasBadge: false,
@@ -442,7 +453,6 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
               swatchBg: isColor ? item.tokenValue! : 'transparent',
               statusBadge: item.statusBadge ?? '',
               active: isAct,
-              activeAttr: isAct ? 'true' : 'false',
               hasColor: isColor,
               canUse: canUseItemKind(item, data.canUse),
               hasBadge: Boolean(item.statusBadge),
@@ -452,8 +462,8 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         }
         return { rows };
       },
-      preview(_st, data) {
-        if (data.aiMode) {
+      preview(st, data) {
+        if (st.state === 'askAi') {
           const trimmed = data.query.trim();
           return {
             ...emptyPreview({ kind: 'ai' }),
@@ -616,16 +626,6 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           snippet: active.tokenValue ?? '',
           hasSnippet: Boolean(active.tokenValue),
           hintText: active.keepOpenOnSelect ? 'Press ↵ to cycle or toggle' : 'Press ↵ to run',
-        };
-      },
-      action(_st, d) {
-        return {
-          seq: d.actionSeq,
-          kind: d.actionKind,
-          item: d.actionItem,
-          prompt: d.actionPrompt,
-          standards: d.actionStandards,
-          keepOpen: d.actionKeepOpen,
         };
       },
     },

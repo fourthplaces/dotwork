@@ -1,7 +1,6 @@
 // Spotlight QuickFind (`⌘K` / `⌘/`) `.machine`:
-// Owns 100% of QuickFind search query, AI mode, active result cursor, standards/TOML toggle,
-// and derived view projections (`ui`, `draft`, `list`, `preview`) wired directly into
-// `quick-find.pc` via `libs/studio/rails/quickFind.rail` -> compiled Paperclip Metal DOM.
+// Real 2-state statechart (`search` | `askAi`) with typed `emit pub` domain facts.
+// Zero `actionSeq` view side-doors, zero HTML/ARIA string leaks.
 
 context quickFind (layer: ui, kernels: [quickFindKernel]) {
   enum QfRowKind { section, component, file, folder, token, command }
@@ -29,7 +28,6 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
     swatchBg: string,
     statusBadge: string,
     active: bool,
-    activeAttr: string,
     hasColor: bool,
     canUse: bool,
     hasBadge: bool,
@@ -128,15 +126,6 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
     propGroups: QfPropGroupRow[],
   }
 
-  struct QfHostActionView {
-    seq: u64,
-    kind: "none" | "goToSource" | "useItem" | "askAi" | "standardsChanged" | "close",
-    item: QuickFindItem?,
-    prompt: string?,
-    standards: AiStandardsConfig?,
-    keepOpen: bool,
-  }
-
   in synced(
     items: QuickFindItem[],
     standards: AiStandardsConfig,
@@ -171,6 +160,12 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
   in previewImageReady(id: string, dataUrl: string)
   in closed
 
+  pub fact qfClosed
+  pub fact qfNavigatedToSource(emitItem: QuickFindItem?, emitKeepOpen: bool)
+  pub fact qfItemUsed(emitItem: QuickFindItem?, emitKeepOpen: bool)
+  pub fact qfStandardsChanged(emitStandards: AiStandardsConfig?)
+  pub fact qfAiPromptSubmitted(emitPrompt: string)
+
   machine flow {
     data {
       items: QuickFindItem[] = []
@@ -181,53 +176,59 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
       isLightTheme: bool = false
       canUse: bool = false
       query: string = ""
-      aiMode: bool = false
       activeItemId: string = ""
       previewImageId: string = ""
       previewImageUrl: string = ""
       showToml: bool = false
       initialized: bool = false
-      actionSeq: u64 = 0
-      actionKind: "none" | "goToSource" | "useItem" | "askAi" | "standardsChanged" | "close" = "none"
-      actionItem: QuickFindItem? = null
-      actionPrompt: string? = null
-      actionStandards: AiStandardsConfig? = null
-      actionKeepOpen: bool = false
+      emitItem: QuickFindItem? = null
+      emitPrompt: string = ""
+      emitStandards: AiStandardsConfig? = null
+      emitKeepOpen: bool = false
     }
 
-    states initial open {
-      open {
+    states initial search {
+      search {
         on synced
         on queryChanged
+        on closed -> stay emit pub qfClosed
         on movedNext
         on movedPrev
         on hoveredItem
-        on selectedItem
-        on usedItem
-        on itemActivated
-        on itemUsed
-        on askAiToggled
-        on sendAiPrompt
-        on goToActiveSource
-        on useActiveItem
-        on selectFreeform
-        on selectCrafted
-        on selectStrict
-        on selectReadOff
-        on selectReadAa
-        on selectReadAaPlus
-        on selectReadAaa
-        on standardSwitchToggled
+        on selectedItem -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
+        on usedItem -> stay emit pub qfItemUsed(emitItem, emitKeepOpen)
+        on itemActivated -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
+        on itemUsed -> stay emit pub qfItemUsed(emitItem, emitKeepOpen)
+        on askAiToggled -> askAi
+        on goToActiveSource -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
+        on useActiveItem -> stay emit pub qfItemUsed(emitItem, emitKeepOpen)
+        on selectFreeform -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectCrafted -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectStrict -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectReadOff -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectReadAa -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectReadAaPlus -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectReadAaa -> stay emit pub qfStandardsChanged(emitStandards)
+        on standardSwitchToggled -> stay emit pub qfStandardsChanged(emitStandards)
         on tomlToggled
         on previewImageReady
-        on closed
+      }
+
+      askAi {
+        on synced
+        on queryChanged
+        on closed -> stay emit pub qfClosed
+        on askAiToggled -> search
+        on itemActivated -> stay emit pub qfAiPromptSubmitted(emitPrompt)
+        on sendAiPrompt -> stay emit pub qfAiPromptSubmitted(emitPrompt)
       }
     }
+
+    property "askAiToggled always flips between search and askAi"
   }
 
   pub view ui: QfUiView reads flow
   pub view draft: QfDraftView reads flow
   pub view list: QfListView reads flow
   pub view preview: QfPreviewView reads flow
-  pub view action: QfHostActionView reads flow
 }

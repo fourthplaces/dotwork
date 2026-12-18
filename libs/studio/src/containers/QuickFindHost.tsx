@@ -21,6 +21,7 @@ import {
   useStudio,
   useStudioShellView,
 } from '../app/hooks.ts';
+import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
 import {
   createQuickFindContext,
   type QuickFindContextHandle,
@@ -366,14 +367,23 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     [openProjectId, rightPanelOpen, selectedEntityId, studio],
   );
 
-  const qfCtx = useMemo<QuickFindContextHandle>(
-    () =>
-      createQuickFindContext({
-        pure: createQuickFindPure(studioQuickFindKernel),
-        kernels: { quickFindKernel: studioQuickFindKernel },
-      }),
-    [initialQuery],
-  );
+  const groupRef = useRef<MachineGroup | null>(null);
+  const createQuickFindRuntime = useCallback(() => {
+    const group = createMachineGroup();
+    const ctx = createQuickFindContext({
+      pure: createQuickFindPure(studioQuickFindKernel),
+      kernels: { quickFindKernel: studioQuickFindKernel },
+      group,
+    });
+    groupRef.current = group;
+    return {
+      ctx,
+      dispose: () => {
+        if (groupRef.current === group) groupRef.current = null;
+        group.dispose();
+      },
+    };
+  }, [initialQuery]);
 
   const handlersRef = useRef({
     onClose,
@@ -424,27 +434,38 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
   );
 
   const onConnect = useCallback((ctx: QuickFindContextHandle) => {
-    let lastSeq = ctx.views.action().seq;
-    const unsubAction = ctx.subscribeView('action', () => {
-      const act = ctx.views.action();
-      if (act.seq === lastSeq || act.kind === 'none') return;
-      lastSeq = act.seq;
-      const h = handlersRef.current;
-      if (act.kind === 'close') {
-        h.onClose();
-      } else if (act.kind === 'standardsChanged' && act.standards) {
-        h.onChangeStandards(act.standards);
-      } else if (act.kind === 'goToSource' && act.item) {
-        h.onGoToSource(act.item);
-        if (!act.keepOpen) h.onClose();
-      } else if (act.kind === 'useItem' && act.item) {
-        h.onUseItem(act.item);
-        if (!act.keepOpen) h.onClose();
-      } else if (act.kind === 'askAi' && act.prompt) {
-        h.onAskAi(act.prompt);
-        h.onClose();
-      }
-    });
+    const group = groupRef.current;
+    const unsubBus = group
+      ? group.bus.subscribe((fact, payload) => {
+          const h = handlersRef.current;
+          if (fact === 'quickFind/qfClosed') {
+            h.onClose();
+          } else if (fact === 'quickFind/qfStandardsChanged') {
+            const standards = payload.emitStandards as typeof aiStandards | null;
+            if (standards) h.onChangeStandards(standards);
+          } else if (fact === 'quickFind/qfNavigatedToSource') {
+            const item = payload.emitItem as QuickFindItem | null;
+            const keepOpen = Boolean(payload.emitKeepOpen);
+            if (item) {
+              h.onGoToSource(item);
+              if (!keepOpen) h.onClose();
+            }
+          } else if (fact === 'quickFind/qfItemUsed') {
+            const item = payload.emitItem as QuickFindItem | null;
+            const keepOpen = Boolean(payload.emitKeepOpen);
+            if (item) {
+              h.onUseItem(item);
+              if (!keepOpen) h.onClose();
+            }
+          } else if (fact === 'quickFind/qfAiPromptSubmitted') {
+            const prompt = String(payload.emitPrompt ?? '').trim();
+            if (prompt) {
+              h.onAskAi(prompt);
+              h.onClose();
+            }
+          }
+        })
+      : () => {};
 
     // Bounded live component thumbnail lease driven purely by the machine's `preview` view
     let activeKey = '';
@@ -494,7 +515,7 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     syncPreviewLease();
 
     return () => {
-      unsubAction();
+      unsubBus();
       unsubPreview();
       activeKey = '';
       clearLease();
@@ -505,7 +526,7 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     <MetalMount
       key={initialQuery}
       mount={mountQuickFindModalView}
-      ctx={qfCtx}
+      createRuntime={createQuickFindRuntime}
       onSync={onSync}
       onConnect={onConnect}
     />

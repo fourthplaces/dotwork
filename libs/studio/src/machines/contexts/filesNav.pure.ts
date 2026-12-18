@@ -1,4 +1,4 @@
-import type { LeftPcPageEntry, LeftPcSearchSymbol } from '@dotwork/ui';
+import type { LeftPcPageEntry, LeftPcSearchSymbol } from '@dotwork/ui/models';
 import {
   defineFilesNavPure,
   type FilesNavFlowData,
@@ -98,57 +98,83 @@ function computeSearchHits(data: FilesNavFlowData): SearchHit[] {
     }));
 }
 
-function emitAction(
-  data: FilesNavFlowData,
-  kind: FilesNavFlowData['actionKind'],
-  patch: {
-    path?: string;
-    targetPath?: string;
-    focusComponent?: string | null;
-    mixinName?: string | null;
-    deletePolicy?: FilesNavFlowData['actionDeletePolicy'];
-  } = {},
-) {
-  data.actionSeq += 1;
-  data.actionKind = kind;
-  data.actionPath = patch.path ?? '';
-  data.actionTargetPath = patch.targetPath ?? '';
-  data.actionFocusComponent = patch.focusComponent ?? null;
-  data.actionMixinName = patch.mixinName ?? null;
-  data.actionDeletePolicy = patch.deletePolicy ?? 'refuseIfUsed';
+function normalizePcPath(raw: string): string {
+  const clean = raw.trim().replace(/^\/+/, '');
+  if (!clean) return '';
+  return clean.endsWith('.pc') ? clean : `${clean}.pc`;
 }
 
-function emitSymbolSelect(data: FilesNavFlowData, sym: LeftPcSearchSymbol) {
-  if (sym.kind === 'mixin') {
-    emitAction(data, 'selectMixin', { path: sym.path, mixinName: sym.name });
-  } else if (sym.kind === 'component') {
-    emitAction(data, 'selectFile', { path: sym.path, focusComponent: sym.name });
+function applySynced(
+  ev: {
+    readonly entries: ReadonlyArray<LeftPcPageEntry>;
+    readonly activePath: string | null;
+    readonly symbols: ReadonlyArray<LeftPcSearchSymbol>;
+    readonly embedded: boolean;
+    readonly canCreate: boolean;
+    readonly canRename: boolean;
+    readonly canDelete: boolean;
+  },
+  data: FilesNavFlowData,
+) {
+  data.entries = ev.entries;
+  data.activePath = ev.activePath;
+  data.symbols = ev.symbols;
+  data.embedded = ev.embedded;
+  data.canCreate = ev.canCreate;
+  data.canRename = ev.canRename;
+  data.canDelete = ev.canDelete;
+}
+
+function stageSymbolSelection(item: LeftPcSearchSymbol | null, data: FilesNavFlowData) {
+  if (!item) {
+    data.emitPath = '';
+    data.emitFocusComponent = null;
+    data.emitMixinName = null;
+    return;
+  }
+  data.emitPath = item.path;
+  if (item.kind === 'mixin') {
+    data.emitFocusComponent = null;
+    data.emitMixinName = item.name;
   } else {
-    emitAction(data, 'selectFile', { path: sym.path });
+    data.emitFocusComponent = item.kind === 'component' ? item.name : null;
+    data.emitMixinName = null;
   }
 }
 
 export const filesNavPure = defineFilesNavPure({
   flow: {
-    ready: {
+    browsing: {
       synced(_st, ev, data) {
-        data.entries = [...ev.entries];
-        data.activePath = ev.activePath;
-        data.symbols = [...ev.symbols];
-        data.embedded = ev.embedded;
-        data.canCreate = ev.canCreate;
-        data.canRename = ev.canRename;
-        data.canDelete = ev.canDelete;
+        applySynced(ev, data);
+      },
+      focusSearchRequested(_st, _ev, data) {
+        data.focusSearchSeq += 1;
+      },
+      refactorPreviewResolved(_st, ev, next) {
+        return next.confirmingRefactor({
+          kind: ev.kind,
+          fromFile: ev.fromFile,
+          toFile: ev.toFile,
+          impactCount: ev.impactCount,
+          affectedFiles: ev.affectedFiles,
+          error: ev.error,
+        });
       },
       queryChanged(_st, ev, data) {
         data.query = ev.value;
-        data.preselectedSymbolId = '';
-      },
-      searchActivated(_st, _ev, data) {
         const hits = computeSearchHits(data);
-        if (hits.length === 0) return;
-        const selected = hits.find((h) => h.id === data.preselectedSymbolId) ?? hits[0]!;
-        emitSymbolSelect(data, selected.item);
+        data.preselectedSymbolId = hits[0]?.id ?? '';
+      },
+      searchActivated(_st, _ev, next, data) {
+        const hits = computeSearchHits(data);
+        const chosen = hits.find((h) => h.id === data.preselectedSymbolId) ?? hits[0];
+        stageSymbolSelection(chosen?.item ?? null, data);
+        if (chosen) {
+          data.query = '';
+          data.preselectedSymbolId = '';
+        }
+        return next.stay();
       },
       queryCleared(_st, _ev, data) {
         data.query = '';
@@ -159,266 +185,315 @@ export const filesNavPure = defineFilesNavPure({
         if (hits.length === 0) return;
         const idx = hits.findIndex((h) => h.id === data.preselectedSymbolId);
         const nextIdx = idx < 0 ? 0 : (idx + 1) % hits.length;
-        data.preselectedSymbolId = hits[nextIdx]!.id;
+        data.preselectedSymbolId = hits[nextIdx]?.id ?? '';
       },
       movedPrev(_st, _ev, data) {
         const hits = computeSearchHits(data);
         if (hits.length === 0) return;
         const idx = hits.findIndex((h) => h.id === data.preselectedSymbolId);
         const prevIdx = idx < 0 ? hits.length - 1 : (idx - 1 + hits.length) % hits.length;
-        data.preselectedSymbolId = hits[prevIdx]!.id;
+        data.preselectedSymbolId = hits[prevIdx]?.id ?? '';
       },
       toggleFolder(_st, ev, data) {
-        const key = ev.id.replace(/^dir:/, '');
-        data.collapsedFolders = {
-          ...data.collapsedFolders,
-          [key]: !data.collapsedFolders[key],
-        };
+        const key = ev.id.startsWith('dir:') ? ev.id.slice(4) : ev.id;
+        const nextMap = { ...data.collapsedFolders };
+        nextMap[key] = !nextMap[key];
+        data.collapsedFolders = nextMap;
       },
-      selectFile(_st, ev, data) {
-        emitAction(data, 'selectFile', { path: ev.id });
+      selectFile(_st, ev, next, data) {
+        data.emitPath = ev.id;
+        return next.stay();
       },
-      selectSymbol(_st, ev, data) {
+      selectSymbol(_st, ev, next, data) {
         const hits = computeSearchHits(data);
-        const found = hits.find((h) => h.id === ev.id);
-        if (found) emitSymbolSelect(data, found.item);
+        const hit = hits.find((h) => h.id === ev.id);
+        stageSymbolSelection(hit?.item ?? null, data);
+        if (hit) {
+          data.query = '';
+          data.preselectedSymbolId = '';
+        }
+        return next.stay();
       },
       hoverSymbol(_st, ev, data) {
         data.preselectedSymbolId = ev.id;
       },
-      startCreate(_st, _ev, data) {
-        if (!data.canCreate) return;
-        data.creating = !data.creating;
-        data.newFileDraft = '';
+      startCreate(_st, _ev, next) {
+        return next.creating({ draft: '' });
       },
-      newFileDraftChanged(_st, ev, data) {
-        data.newFileDraft = ev.value;
+      startRename(_st, ev, next) {
+        return next.renaming({ path: ev.id, draft: ev.id });
       },
-      newFileSubmitted(_st, ev, data) {
-        const raw = (ev.value || data.newFileDraft).trim().replace(/^\/+/, '').replace(/^pc\//, '');
-        data.creating = false;
-        data.newFileDraft = '';
-        if (!raw || !data.canCreate) return;
-        const normalized = raw.endsWith('.pc') ? raw : `${raw}.pc`;
-        emitAction(data, 'createFile', { path: normalized });
+      requestDelete(_st, ev, next, data) {
+        data.emitPath = ev.id;
+        return next.stay();
       },
-      createCancelled(_st, _ev, data) {
-        data.creating = false;
-        data.newFileDraft = '';
+    },
+
+    creating: {
+      synced(_st, ev, data) {
+        applySynced(ev, data);
       },
-      startRename(_st, ev, data) {
-        if (!data.canRename) return;
-        data.renamingPath = ev.id;
-        data.renameDraft = ev.id.replace(/^\/+/, '').replace(/^pc\//, '');
+      focusSearchRequested(_st, _ev, next, data) {
+        data.focusSearchSeq += 1;
+        return next.browsing();
       },
-      renameDraftChanged(_st, ev, data) {
-        data.renameDraft = ev.value;
+      refactorPreviewResolved(_st, ev, next) {
+        return next.confirmingRefactor({
+          kind: ev.kind,
+          fromFile: ev.fromFile,
+          toFile: ev.toFile,
+          impactCount: ev.impactCount,
+          affectedFiles: ev.affectedFiles,
+          error: ev.error,
+        });
       },
-      renameSubmitted(_st, ev, data) {
-        const fromFile = data.renamingPath || ev.id;
-        const raw = (ev.value || data.renameDraft).trim().replace(/^\/+/, '').replace(/^pc\//, '');
-        data.renamingPath = '';
-        data.renameDraft = '';
-        if (!fromFile || !raw || !data.canRename) return;
-        const toFile = raw.endsWith('.pc') ? raw : `${raw}.pc`;
-        if (toFile === fromFile || `pc/${toFile}` === fromFile) return;
-        emitAction(data, 'renameFile', { path: fromFile, targetPath: toFile });
+      newFileDraftChanged(_st, ev, next) {
+        return next.creating({ draft: ev.value });
       },
-      renameCancelled(_st, _ev, data) {
-        data.renamingPath = '';
-        data.renameDraft = '';
+      newFileSubmitted(st, ev, next, data) {
+        const rel = normalizePcPath(ev.value || st.draft);
+        data.emitPath = rel;
+        return next.browsing();
       },
-      requestDelete(_st, ev, data) {
-        if (!data.canDelete) return;
-        emitAction(data, 'deleteFile', { path: ev.id, deletePolicy: 'refuseIfUsed' });
+      createCancelled(_st, _ev, next) {
+        return next.browsing();
       },
-      refactorPreviewResolved(_st, ev, data) {
-        data.refactorKind = ev.kind;
-        data.refactorFrom = ev.fromFile;
-        data.refactorTo = ev.toFile;
-        data.refactorImpact = ev.impactCount;
-        data.refactorAffected = ev.affectedFiles;
-        data.refactorError = ev.error;
+      selectFile(_st, ev, next, data) {
+        data.emitPath = ev.id;
+        return next.browsing();
       },
-      confirmRefactorPrimary(_st, _ev, data) {
-        if (data.refactorKind === 'rename') {
-          const fromFile = data.refactorFrom;
-          const toFile = data.refactorTo;
-          data.refactorKind = 'none';
-          emitAction(data, 'renameFile', { path: fromFile, targetPath: toFile });
-        } else if (data.refactorKind === 'delete') {
-          const file = data.refactorFrom;
-          data.refactorKind = 'none';
-          emitAction(data, 'deleteFile', { path: file, deletePolicy: 'detachAndInline' });
+    },
+
+    renaming: {
+      synced(_st, ev, data) {
+        applySynced(ev, data);
+      },
+      focusSearchRequested(_st, _ev, next, data) {
+        data.focusSearchSeq += 1;
+        return next.browsing();
+      },
+      refactorPreviewResolved(_st, ev, next) {
+        return next.confirmingRefactor({
+          kind: ev.kind,
+          fromFile: ev.fromFile,
+          toFile: ev.toFile,
+          impactCount: ev.impactCount,
+          affectedFiles: ev.affectedFiles,
+          error: ev.error,
+        });
+      },
+      renameDraftChanged(st, ev, next) {
+        return next.renaming({ path: st.path, draft: ev.value });
+      },
+      renameSubmitted(st, ev, next, data) {
+        const fromFile = st.path || ev.id;
+        const toFile = normalizePcPath(ev.value || st.draft);
+        if (fromFile && toFile && toFile !== fromFile) {
+          data.emitPath = fromFile;
+          data.emitTargetPath = toFile;
+        } else {
+          data.emitPath = '';
+          data.emitTargetPath = '';
         }
+        return next.browsing();
       },
-      confirmRefactorCascade(_st, _ev, data) {
-        if (data.refactorKind !== 'delete') return;
-        const file = data.refactorFrom;
-        data.refactorKind = 'none';
-        emitAction(data, 'deleteFile', { path: file, deletePolicy: 'cascadeDelete' });
+      renameCancelled(_st, _ev, next) {
+        return next.browsing();
       },
-      cancelRefactor(_st, _ev, data) {
-        data.refactorKind = 'none';
-        data.refactorError = null;
+      selectFile(_st, ev, next, data) {
+        data.emitPath = ev.id;
+        return next.browsing();
+      },
+    },
+
+    confirmingRefactor: {
+      synced(_st, ev, data) {
+        applySynced(ev, data);
+      },
+      focusSearchRequested(_st, _ev, next, data) {
+        data.focusSearchSeq += 1;
+        return next.browsing();
+      },
+      refactorPreviewResolved(_st, ev, next) {
+        return next.confirmingRefactor({
+          kind: ev.kind,
+          fromFile: ev.fromFile,
+          toFile: ev.toFile,
+          impactCount: ev.impactCount,
+          affectedFiles: ev.affectedFiles,
+          error: ev.error,
+        });
+      },
+      confirmRefactorPrimary(st, _ev, next, data) {
+        data.emitRefactorKind = st.kind;
+        data.emitPath = st.fromFile;
+        data.emitTargetPath = st.toFile;
+        data.emitDeletePolicy = 'detachAndInline';
+        return next.browsing();
+      },
+      confirmRefactorCascade(st, _ev, next, data) {
+        data.emitRefactorKind = 'delete';
+        data.emitPath = st.fromFile;
+        data.emitTargetPath = '';
+        data.emitDeletePolicy = 'cascadeDelete';
+        return next.browsing();
+      },
+      cancelRefactor(_st, _ev, next) {
+        return next.browsing();
+      },
+    },
+
+    properties: {
+      'createCancelled always returns flow to browsing'(_before, after, ev) {
+        if (ev.type !== 'createCancelled') return true;
+        return after.flow.state === 'browsing';
+      },
+      'renameCancelled always returns flow to browsing'(_before, after, ev) {
+        if (ev.type !== 'renameCancelled') return true;
+        return after.flow.state === 'browsing';
+      },
+      'cancelRefactor always returns flow to browsing'(_before, after, ev) {
+        if (ev.type !== 'cancelRefactor') return true;
+        return after.flow.state === 'browsing';
       },
     },
   },
+
   views: {
-    ui(_st, data) {
-      const hasRefactor = data.refactorKind !== 'none';
-      const isDelete = data.refactorKind === 'delete';
-      const isError = Boolean(data.refactorError);
-      const refactorTitle = isError
+    ui(st, data) {
+      const isConfirm = st.state === 'confirmingRefactor';
+      const isErr = isConfirm && Boolean(st.error);
+      const isDel = isConfirm && st.kind === 'delete' && !isErr;
+      const title = isErr
         ? 'Refactor blocked'
-        : isDelete
-          ? `Delete ${data.refactorFrom}?`
-          : `Rename to ${data.refactorTo}?`;
-      const refactorSummary =
-        data.refactorError ||
-        `Affects ${data.refactorImpact} reference${data.refactorImpact === 1 ? '' : 's'} across ${data.refactorAffected} file${data.refactorAffected === 1 ? '' : 's'}.`;
+        : isConfirm && st.kind === 'rename'
+          ? `Rename ${st.fromFile.split('/').pop() ?? st.fromFile}?`
+          : isConfirm
+            ? `Delete ${st.fromFile.split('/').pop() ?? st.fromFile}?`
+            : '';
+      const summary = isErr
+        ? st.error ?? ''
+        : isConfirm && st.kind === 'rename'
+          ? st.impactCount > 0
+            ? `Updates ${st.impactCount} import${st.impactCount === 1 ? '' : 's'} across ${st.affectedFiles} file${st.affectedFiles === 1 ? '' : 's'} -> ${st.toFile}`
+            : `Rename to ${st.toFile}`
+          : isConfirm
+            ? st.impactCount > 0
+              ? `Referenced ${st.impactCount} time${st.impactCount === 1 ? '' : 's'} across ${st.affectedFiles} file${st.affectedFiles === 1 ? '' : 's'}.`
+              : 'No other files import this file.'
+            : '';
+      const primaryLabel = isConfirm && st.kind === 'rename' ? 'Rename' : 'Detach & Delete';
       return {
-        fileCountLabel: String(data.entries.length),
+        fileCountLabel: `${data.entries.length}`,
+        focusSearchSeq: data.focusSearchSeq,
         canCreate: data.canCreate,
         hasQuery: data.query.trim().length > 0,
         embedded: data.embedded,
-        creating: data.creating,
-        hasRefactor,
-        refactorTitle,
-        refactorSummary,
-        refactorPrimaryLabel: isDelete ? 'Detach & inline' : 'Update imports',
-        refactorIsDelete: isDelete && !isError,
-        refactorIsError: isError,
+        creating: st.state === 'creating',
+        hasRefactor: isConfirm,
+        refactorTitle: title,
+        refactorSummary: summary,
+        refactorPrimaryLabel: primaryLabel,
+        refactorIsDelete: isDel,
+        refactorIsError: isErr,
       };
     },
-    draft(_st, data) {
+    draft(st, data) {
       return {
         query: data.query,
-        newFileDraft: data.newFileDraft,
+        newFileDraft: st.state === 'creating' ? st.draft : '',
       };
     },
-    tree(_st, data) {
-      const rows: FnRow[] = [];
+    tree(st, data) {
       const q = data.query.trim();
       if (q) {
         const hits = computeSearchHits(data);
         const activeId = hits.some((h) => h.id === data.preselectedSymbolId)
           ? data.preselectedSymbolId
           : hits[0]?.id ?? '';
-        for (const h of hits) {
-          const isAct = h.id === activeId;
-          rows.push({
-            id: h.id,
+        const rows: FnRow[] = hits.map(({ id, item }) => {
+          const isAct = id === activeId;
+          return {
+            id,
             kind: { kind: 'symbol' },
-            name: h.item.name,
-            depthPx: '8px',
+            name: item.name,
+            depth: 0,
             targetBadge: '',
-            pathLabel: h.item.path.replace(/^\/+/, '').replace(/^pc\//, ''),
-            kindLabel: h.item.kind,
+            pathLabel: item.path.split('/').pop() ?? item.path,
+            kindLabel:
+              item.kind === 'component'
+                ? 'comp'
+                : item.kind === 'token'
+                  ? 'tok'
+                  : item.kind === 'mixin'
+                    ? 'style'
+                    : 'file',
             draft: '',
             expanded: false,
             active: isAct,
-            activeAttr: isAct ? 'true' : 'false',
             hasBadge: false,
             canRename: false,
             canDelete: false,
-            isComponent: h.item.kind === 'component' || h.item.kind === 'mixin',
-            isToken: h.item.kind === 'token',
-          });
-        }
+            isComponent: item.kind === 'component',
+            isToken: item.kind === 'token',
+          };
+        });
         return { rows };
       }
 
-      const distinctTargets = new Set(
-        data.entries.map((e) => e.target).filter((t) => Boolean(t) && t !== 'any'),
-      );
-      const showTargets = distinctTargets.size > 1;
-      const tree = buildFolderTree(data.entries);
-
+      const roots = buildFolderTree(data.entries);
+      const rows: FnRow[] = [];
+      const renamingPath = st.state === 'renaming' ? st.path : '';
+      const renameDraft = st.state === 'renaming' ? st.draft : '';
       const walk = (nodes: Array<FolderTreeNode | FileTreeNode>, depth: number) => {
-        const padPx = `${8 + depth * 14}px`;
-        for (const n of nodes) {
-          if (n.kind === 'folder') {
-            const expanded = !data.collapsedFolders[n.fullPath];
+        for (const node of nodes) {
+          if (node.kind === 'folder') {
+            const expanded = !data.collapsedFolders[node.fullPath];
             rows.push({
-              id: `dir:${n.fullPath}`,
+              id: `dir:${node.fullPath}`,
               kind: { kind: 'folder' },
-              name: n.name,
-              depthPx: padPx,
+              name: node.name,
+              depth,
               targetBadge: '',
               pathLabel: '',
               kindLabel: '',
               draft: '',
               expanded,
               active: false,
-              activeAttr: 'false',
               hasBadge: false,
               canRename: false,
               canDelete: false,
               isComponent: false,
               isToken: false,
             });
-            if (expanded) walk(n.children, depth + 1);
+            if (expanded) walk(node.children, depth + 1);
           } else {
-            const entry = n.entry;
-            if (data.renamingPath === entry.path) {
-              rows.push({
-                id: entry.path,
-                kind: { kind: 'renaming' },
-                name: n.name,
-                depthPx: padPx,
-                targetBadge: '',
-                pathLabel: '',
-                kindLabel: '',
-                draft: data.renameDraft,
-                expanded: false,
-                active: true,
-                activeAttr: 'true',
-                hasBadge: false,
-                canRename: false,
-                canDelete: false,
-                isComponent: false,
-                isToken: false,
-              });
-            } else {
-              const isAct = entry.path === data.activePath || (!data.activePath && entry.active);
-              const badge = showTargets && entry.target && entry.target !== 'any' ? entry.target : '';
-              rows.push({
-                id: entry.path,
-                kind: { kind: 'file' },
-                name: n.name.replace(/\.pc$/i, ''),
-                depthPx: padPx,
-                targetBadge: badge,
-                pathLabel: '',
-                kindLabel: '',
-                draft: '',
-                expanded: false,
-                active: isAct,
-                activeAttr: isAct ? 'true' : 'false',
-                hasBadge: Boolean(badge),
-                canRename: data.canRename,
-                canDelete: data.canDelete,
-                isComponent: false,
-                isToken: false,
-              });
-            }
+            const p = node.entry.path;
+            const isRenaming = renamingPath === p;
+            const isAct = p === data.activePath || node.entry.active;
+            const showBadge = Boolean(node.entry.target && node.entry.target !== 'any');
+            rows.push({
+              id: p,
+              kind: { kind: isRenaming ? 'renaming' : 'file' },
+              name: node.name.replace(/\.pc$/, ''),
+              depth,
+              targetBadge: showBadge ? node.entry.target : '',
+              pathLabel: p,
+              kindLabel: '',
+              draft: isRenaming ? renameDraft : '',
+              expanded: false,
+              active: isAct,
+              hasBadge: showBadge,
+              canRename: data.canRename,
+              canDelete: data.canDelete,
+              isComponent: false,
+              isToken: false,
+            });
           }
         }
       };
-
-      walk(tree, 0);
+      walk(roots, 0);
       return { rows };
-    },
-    action(_st, d) {
-      return {
-        seq: d.actionSeq,
-        kind: d.actionKind,
-        path: d.actionPath,
-        targetPath: d.actionTargetPath,
-        focusComponent: d.actionFocusComponent,
-        mixinName: d.actionMixinName,
-        deletePolicy: d.actionDeletePolicy,
-      };
     },
   },
 });

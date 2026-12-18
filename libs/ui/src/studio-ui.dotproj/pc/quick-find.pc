@@ -27,6 +27,7 @@ style qfRowBase {
   cursor: pointer
   userSelect: none
   flexShrink: 0
+  contain: layout style
 }
 
 style qfRowHover {
@@ -246,7 +247,6 @@ public component QfSectionRow {
 public component QfComponentRow {
   prop name: string = "Component"
   prop subtitle: string = ""
-  prop activeAttr: string = "false"
   variant active
   variant canUse
   variant hovered trigger { hovered }
@@ -254,7 +254,7 @@ public component QfComponentRow {
   signal hovered
   signal used
 
-  render div root(role: "option", aria-selected: activeAttr) {
+  render div root(role: "option", aria-selected: active) {
     on press -> selected
     on hover -> hovered
     style extends qfRowBase {}
@@ -292,13 +292,12 @@ public component QfComponentRow {
 public component QfFileRow {
   prop name: string = "page.pc"
   prop subtitle: string = ""
-  prop activeAttr: string = "false"
   variant active
   variant hovered trigger { hovered }
   signal selected
   signal hovered
 
-  render div root(role: "option", aria-selected: activeAttr) {
+  render div root(role: "option", aria-selected: active) {
     on press -> selected
     on hover -> hovered
     style extends qfRowBase {}
@@ -327,13 +326,12 @@ public component QfFileRow {
 public component QfFolderRow {
   prop name: string = "pc"
   prop subtitle: string = ""
-  prop activeAttr: string = "false"
   variant active
   variant hovered trigger { hovered }
   signal selected
   signal hovered
 
-  render div root(role: "option", aria-selected: activeAttr) {
+  render div root(role: "option", aria-selected: active) {
     on press -> selected
     on hover -> hovered
     style extends qfRowBase {}
@@ -363,7 +361,6 @@ public component QfTokenRow {
   prop name: string = "accent"
   prop valueLabel: string = "#85aed1"
   prop swatchBg: string = "transparent"
-  prop activeAttr: string = "false"
   variant active
   variant hasColor
   variant canUse
@@ -372,7 +369,7 @@ public component QfTokenRow {
   signal hovered
   signal used
 
-  render div root(role: "option", aria-selected: activeAttr) {
+  render div root(role: "option", aria-selected: active) {
     on press -> selected
     on hover -> hovered
     style extends qfRowBase {}
@@ -423,7 +420,6 @@ public component QfTokenRow {
 public component QfCommandRow {
   prop name: string = "AI Standards"
   prop statusBadge: string = ""
-  prop activeAttr: string = "false"
   variant active
   variant statusActive
   variant hasBadge
@@ -431,7 +427,7 @@ public component QfCommandRow {
   signal selected
   signal hovered
 
-  render div root(role: "option", aria-selected: activeAttr) {
+  render div root(role: "option", aria-selected: active) {
     on press -> selected
     on hover -> hovered
     style extends qfRowBase {}

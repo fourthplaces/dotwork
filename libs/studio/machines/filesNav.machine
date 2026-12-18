@@ -1,7 +1,7 @@
-// Files Navigator (`LeftFilesNavigator`) `.machine`:
-// Owns folder collapse state, symbol/file fuzzy search, inline file creation,
-// inline file rename, and refactor-impact confirmation — wired 100% declaratively
-// into `files-nav.pc` via `libs/studio/rails/filesNav.rail` -> Paperclip Metal DOM.
+// Files Navigator (`FilesNavPanel`) `.machine`:
+// Real 4-state statechart (`browsing` | `creating` | `renaming` | `confirmingRefactor`)
+// with typed `emit pub` domain facts, pure domain `depth: u32`, and declarative `focusSearchSeq`.
+// Zero `actionSeq` view side-doors, zero CSS pixel or HTML ARIA string leaks.
 
 context filesNav (layer: ui) {
   enum FnRowKind { folder, file, renaming, symbol }
@@ -10,14 +10,13 @@ context filesNav (layer: ui) {
     id: string,
     kind: FnRowKind,
     name: string,
-    depthPx: string,
+    depth: u64,
     targetBadge: string,
     pathLabel: string,
     kindLabel: string,
     draft: string,
     expanded: bool,
     active: bool,
-    activeAttr: string,
     hasBadge: bool,
     canRename: bool,
     canDelete: bool,
@@ -27,6 +26,7 @@ context filesNav (layer: ui) {
 
   struct FnUiView {
     fileCountLabel: string,
+    focusSearchSeq: u64,
     canCreate: bool,
     hasQuery: bool,
     embedded: bool,
@@ -48,16 +48,6 @@ context filesNav (layer: ui) {
     rows: FnRow[],
   }
 
-  struct FnHostActionView {
-    seq: u64,
-    kind: "none" | "selectFile" | "selectMixin" | "createFile" | "renameFile" | "deleteFile",
-    path: string,
-    targetPath: string,
-    focusComponent: string?,
-    mixinName: string?,
-    deletePolicy: "refuseIfUsed" | "detachAndInline" | "leaveBrokenRef" | "cascadeDelete",
-  }
-
   in synced(
     entries: LeftPcPageEntry[],
     activePath: string?,
@@ -67,6 +57,7 @@ context filesNav (layer: ui) {
     canRename: bool,
     canDelete: bool,
   )
+  in focusSearchRequested
   in queryChanged(value: string)
   in searchActivated(value: string)
   in queryCleared
@@ -97,6 +88,18 @@ context filesNav (layer: ui) {
   in confirmRefactorCascade
   in cancelRefactor
 
+  pub fact fnFileSelected(emitPath: string)
+  pub fact fnSearchSelected(emitPath: string, emitFocusComponent: string?, emitMixinName: string?)
+  pub fact fnFileCreated(emitPath: string)
+  pub fact fnRenameRequested(emitPath: string, emitTargetPath: string)
+  pub fact fnDeleteRequested(emitPath: string)
+  pub fact fnRefactorConfirmed(
+    emitRefactorKind: "rename" | "delete",
+    emitPath: string,
+    emitTargetPath: string,
+    emitDeletePolicy: "refuseIfUsed" | "detachAndInline" | "leaveBrokenRef" | "cascadeDelete",
+  )
+
   machine flow {
     data {
       entries: LeftPcPageEntry[] = []
@@ -107,58 +110,79 @@ context filesNav (layer: ui) {
       canRename: bool = false
       canDelete: bool = false
       query: string = ""
+      focusSearchSeq: u64 = 0
       collapsedFolders: Map<string, bool> = {}
       preselectedSymbolId: string = ""
-      creating: bool = false
-      newFileDraft: string = ""
-      renamingPath: string = ""
-      renameDraft: string = ""
-      refactorKind: "none" | "rename" | "delete" = "none"
-      refactorFrom: string = ""
-      refactorTo: string = ""
-      refactorImpact: u64 = 0
-      refactorAffected: u64 = 0
-      refactorError: string? = null
-      actionSeq: u64 = 0
-      actionKind: "none" | "selectFile" | "selectMixin" | "createFile" | "renameFile" | "deleteFile" = "none"
-      actionPath: string = ""
-      actionTargetPath: string = ""
-      actionFocusComponent: string? = null
-      actionMixinName: string? = null
-      actionDeletePolicy: "refuseIfUsed" | "detachAndInline" | "leaveBrokenRef" | "cascadeDelete" = "refuseIfUsed"
+      emitPath: string = ""
+      emitTargetPath: string = ""
+      emitFocusComponent: string? = null
+      emitMixinName: string? = null
+      emitRefactorKind: "rename" | "delete" = "delete"
+      emitDeletePolicy: "refuseIfUsed" | "detachAndInline" | "leaveBrokenRef" | "cascadeDelete" = "refuseIfUsed"
     }
 
-    states initial ready {
-      ready {
+    states initial browsing {
+      browsing {
         on synced
+        on focusSearchRequested
+        on refactorPreviewResolved -> confirmingRefactor
         on queryChanged
-        on searchActivated
+        on searchActivated -> stay emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
         on queryCleared
         on movedNext
         on movedPrev
         on toggleFolder
-        on selectFile
-        on selectSymbol
+        on selectFile -> stay emit pub fnFileSelected(emitPath)
+        on selectSymbol -> stay emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
         on hoverSymbol
-        on startCreate
-        on newFileDraftChanged
-        on newFileSubmitted
-        on createCancelled
-        on startRename
-        on renameDraftChanged
-        on renameSubmitted
-        on renameCancelled
-        on requestDelete
-        on refactorPreviewResolved
-        on confirmRefactorPrimary
-        on confirmRefactorCascade
-        on cancelRefactor
+        on startCreate -> creating
+        on startRename -> renaming
+        on requestDelete -> stay emit pub fnDeleteRequested(emitPath)
+      }
+
+      creating(draft: string = "") {
+        on synced
+        on focusSearchRequested -> browsing
+        on refactorPreviewResolved -> confirmingRefactor
+        on newFileDraftChanged -> creating
+        on newFileSubmitted -> browsing emit pub fnFileCreated(emitPath) | browsing
+        on createCancelled -> browsing
+        on selectFile -> browsing emit pub fnFileSelected(emitPath)
+      }
+
+      renaming(path: string = "", draft: string = "") {
+        on synced
+        on focusSearchRequested -> browsing
+        on refactorPreviewResolved -> confirmingRefactor
+        on renameDraftChanged -> renaming
+        on renameSubmitted -> browsing emit pub fnRenameRequested(emitPath, emitTargetPath) | browsing
+        on renameCancelled -> browsing
+        on selectFile -> browsing emit pub fnFileSelected(emitPath)
+      }
+
+      confirmingRefactor(
+        kind: "rename" | "delete" = "delete",
+        fromFile: string = "",
+        toFile: string = "",
+        impactCount: u64 = 0,
+        affectedFiles: u64 = 0,
+        error: string? = null,
+      ) {
+        on synced
+        on focusSearchRequested -> browsing
+        on refactorPreviewResolved -> confirmingRefactor
+        on confirmRefactorPrimary -> browsing emit pub fnRefactorConfirmed(emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | browsing
+        on confirmRefactorCascade -> browsing emit pub fnRefactorConfirmed(emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | browsing
+        on cancelRefactor -> browsing
       }
     }
+
+    property "createCancelled always returns flow to browsing"
+    property "renameCancelled always returns flow to browsing"
+    property "cancelRefactor always returns flow to browsing"
   }
 
   pub view ui: FnUiView reads flow
   pub view draft: FnDraftView reads flow
   pub view tree: FnTreeView reads flow
-  pub view action: FnHostActionView reads flow
 }
