@@ -1732,7 +1732,7 @@ fn emit_compiled_dom_mounts(
     dts.push_str(
         "export declare function mountApp(rootEl: Element, ctxOrMap: unknown, opts?: MetalMountOptions): MountedMetalHandle & { handles: unknown[] };\n",
     );
-    let dts_dest = out_dir.join(format!("{rail_name}.metal.d.ts"));
+    let dts_dest = out_dir.join(format!("{rail_name}.metal.d.mts"));
     std::fs::write(&dts_dest, dts).map_err(|e| {
         eprintln!("dotwork rail-mounts: failed to write {}: {e}", dts_dest.display());
         exit::COMMAND_ERROR

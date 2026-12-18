@@ -14,7 +14,6 @@ import {
   mountFilesNavPanel,
   type LeftEngineOption,
   type LeftFileDeletePolicy,
-  type LeftFileRefactorPreview,
   type LeftLayerTreeActions,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
@@ -379,6 +378,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
     const group = filesNavGroupRef.current;
     if (!group) return;
     let alive = true;
+    let refactorReqSeq = 0;
     const unsub = group.bus.subscribe((fact, payload) => {
       const h = filesNavHandlersRef.current;
       if (fact === 'filesNav/fnFileSelected') {
@@ -403,12 +403,13 @@ function LeftPanelOpen(props: LeftPanelProps) {
         const fromFile = String(payload.emitPath ?? '');
         const toFile = String(payload.emitTargetPath ?? '');
         if (!fromFile || !toFile) return;
+        const seq = ++refactorReqSeq;
         void (async () => {
           const preview = await h.onPcRefactor!(
             { op: 'renameFile', fromFile, toFile },
             { dryRun: true },
           );
-          if (!alive) return;
+          if (!alive || seq !== refactorReqSeq) return;
           if (
             preview &&
             ((preview.impact?.sites?.length ?? 0) > 0 ||
@@ -426,19 +427,20 @@ function LeftPanelOpen(props: LeftPanelProps) {
             return;
           }
           const res = await h.onPcRefactor!({ op: 'renameFile', fromFile, toFile });
-          if (alive && res?.ok && h.activePath === fromFile) {
-            h.onSelectPcPage?.(toFile);
+          if (alive && seq === refactorReqSeq && res?.ok && filesNavHandlersRef.current.activePath === fromFile) {
+            filesNavHandlersRef.current.onSelectPcPage?.(toFile);
           }
         })();
       } else if (fact === 'filesNav/fnDeleteRequested' && h.onPcRefactor) {
         const file = String(payload.emitPath ?? '');
         if (!file) return;
+        const seq = ++refactorReqSeq;
         void (async () => {
           const preview = await h.onPcRefactor!(
             { op: 'deleteFile', file, policy: 'detachAndInline' },
             { dryRun: true },
           );
-          if (!alive) return;
+          if (!alive || seq !== refactorReqSeq) return;
           if (preview && ((preview.impact?.sites?.length ?? 0) > 0 || preview.error)) {
             ctx.in.refactorPreviewResolved({
               kind: 'delete',
@@ -457,11 +459,12 @@ function LeftPanelOpen(props: LeftPanelProps) {
         const fromFile = String(payload.emitPath ?? '');
         const toFile = String(payload.emitTargetPath ?? '');
         const policy = (payload.emitDeletePolicy as LeftFileDeletePolicy) ?? 'detachAndInline';
+        const seq = ++refactorReqSeq;
         void (async () => {
           if (kind === 'rename' && fromFile && toFile) {
             const res = await h.onPcRefactor!({ op: 'renameFile', fromFile, toFile });
-            if (alive && res?.ok && h.activePath === fromFile) {
-              h.onSelectPcPage?.(toFile);
+            if (alive && seq === refactorReqSeq && res?.ok && filesNavHandlersRef.current.activePath === fromFile) {
+              filesNavHandlersRef.current.onSelectPcPage?.(toFile);
             }
           } else if (kind === 'delete' && fromFile) {
             await h.onPcRefactor!({ op: 'deleteFile', file: fromFile, policy });
@@ -471,6 +474,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
     });
     return () => {
       alive = false;
+      refactorReqSeq += 1;
       unsub();
     };
   }, []);
@@ -689,55 +693,6 @@ function LeftPanelOpen(props: LeftPanelProps) {
         })
       }
       onCreatePcPage={props.onCreatePcPage}
-      onPreviewRenamePcPage={
-        props.onPcRefactor
-          ? async (fromFile, toFile): Promise<LeftFileRefactorPreview | null> => {
-              const res = await props.onPcRefactor!(
-                { op: 'renameFile', fromFile, toFile },
-                { dryRun: true },
-              );
-              if (!res) return null;
-              return {
-                impactCount: res.impact?.sites?.length ?? 0,
-                affectedFiles: res.changedFiles?.length ?? 0,
-                error: res.error,
-              };
-            }
-          : undefined
-      }
-      onRenamePcPage={
-        props.onPcRefactor
-          ? async (fromFile, toFile) => {
-              const res = await props.onPcRefactor!({ op: 'renameFile', fromFile, toFile });
-              if (res?.ok && effectiveActivePcPath === fromFile) {
-                props.onSelectPcPage?.(toFile);
-              }
-            }
-          : undefined
-      }
-      onPreviewDeletePcPage={
-        props.onPcRefactor
-          ? async (file): Promise<LeftFileRefactorPreview | null> => {
-              const res = await props.onPcRefactor!(
-                { op: 'deleteFile', file, policy: 'detachAndInline' },
-                { dryRun: true },
-              );
-              if (!res) return null;
-              return {
-                impactCount: res.impact?.sites?.length ?? 0,
-                affectedFiles: res.changedFiles?.length ?? 0,
-                error: res.error,
-              };
-            }
-          : undefined
-      }
-      onDeletePcPage={
-        props.onPcRefactor
-          ? async (file, policy: LeftFileDeletePolicy) => {
-              await props.onPcRefactor!({ op: 'deleteFile', file, policy });
-            }
-          : undefined
-      }
       canvases={canvases}
       activeCanvasId={activeCanvasId}
       onAddCanvas={() => studio.actions.addCanvas()}

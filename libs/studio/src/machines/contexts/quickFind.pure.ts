@@ -6,6 +6,7 @@ import {
   type QfExportItem,
   type QfPreviewView,
   type QfPropGroupRow,
+  type QfPropTokenRow,
   type QfRow,
   type QfSwitchRow,
   type QuickFindFlowData,
@@ -24,68 +25,29 @@ function isCssColor(value?: string | null): boolean {
   );
 }
 
-function parseHexOrRgb(raw: string): { r: number; g: number; b: number; a: number } | null {
-  const s = raw.trim().toLowerCase();
-  if (s.startsWith('#')) {
-    const h = s.slice(1);
-    if (h.length === 3 || h.length === 4) {
-      const r = parseInt(h[0]! + h[0]!, 16);
-      const g = parseInt(h[1]! + h[1]!, 16);
-      const b = parseInt(h[2]! + h[2]!, 16);
-      const a = h.length === 4 ? parseInt(h[3]! + h[3]!, 16) / 255 : 1;
-      return { r, g, b, a };
-    }
-    if (h.length === 6 || h.length === 8) {
-      const r = parseInt(h.slice(0, 2), 16);
-      const g = parseInt(h.slice(2, 4), 16);
-      const b = parseInt(h.slice(4, 6), 16);
-      const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
-      return { r, g, b, a };
-    }
-  }
-  const m = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
-  if (m) {
-    const aRaw = m[4];
-    const a = aRaw ? (aRaw.endsWith('%') ? parseFloat(aRaw) / 100 : parseFloat(aRaw)) : 1;
-    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: Number.isFinite(a) ? a : 1 };
-  }
-  return null;
-}
-
-function relLuminance(r: number, g: number, b: number): number {
-  const lin = (c: number) => {
-    const v = Math.max(0, Math.min(255, c)) / 255;
-    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-function contrastRatio(l1: number, l2: number): number {
-  const hi = Math.max(l1, l2);
-  const lo = Math.min(l1, l2);
-  return (hi + 0.05) / (lo + 0.05);
-}
-
 function computeSwatchContrast(
   rawColor: string | undefined,
   isLightTheme: boolean,
+  kernel: QuickFindKernel,
 ): { fg: string; fgMuted: string; badgeBg: string; contrastLabel: string } {
-  const parsed = rawColor ? parseHexOrRgb(rawColor) : null;
+  const parsed = rawColor ? kernel.parseCssColor(rawColor) : null;
   if (!parsed) {
     return {
-      fg: '#ffffff',
-      fgMuted: 'rgba(255, 255, 255, 0.78)',
-      badgeBg: 'rgba(0, 0, 0, 0.22)',
-      contrastLabel: 'AA',
+      fg: isLightTheme ? '#11151a' : '#ffffff',
+      fgMuted: isLightTheme ? 'rgba(17, 21, 26, 0.72)' : 'rgba(255, 255, 255, 0.78)',
+      badgeBg: isLightTheme ? 'rgba(255, 255, 255, 0.36)' : 'rgba(0, 0, 0, 0.22)',
+      contrastLabel: '—',
     };
   }
-  const bg = isLightTheme ? { r: 245, g: 246, b: 248 } : { r: 20, g: 23, b: 28 };
-  const r = parsed.r * parsed.a + bg.r * (1 - parsed.a);
-  const g = parsed.g * parsed.a + bg.g * (1 - parsed.a);
-  const b = parsed.b * parsed.a + bg.b * (1 - parsed.a);
-  const lum = relLuminance(r, g, b);
-  const onWhite = contrastRatio(lum, 1);
-  const onInk = contrastRatio(lum, relLuminance(17, 21, 26));
+  const bg = isLightTheme ? { r: 245, g: 246, b: 248, a: 1 } : { r: 20, g: 23, b: 28, a: 1 };
+  const composited = {
+    r: parsed.r * parsed.a + bg.r * (1 - parsed.a),
+    g: parsed.g * parsed.a + bg.g * (1 - parsed.a),
+    b: parsed.b * parsed.a + bg.b * (1 - parsed.a),
+    a: 1,
+  };
+  const onWhite = kernel.wcagContrastRatio(composited, { r: 255, g: 255, b: 255, a: 1 });
+  const onInk = kernel.wcagContrastRatio(composited, { r: 17, g: 21, b: 26, a: 1 });
   const useLightText = onWhite >= onInk;
   const ratio = Math.max(onWhite, onInk);
   const alphaPct = Math.round(parsed.a * 100);
@@ -101,6 +63,13 @@ interface SectionBucket {
   id: string;
   title: string;
   items: QuickFindItem[];
+}
+
+interface RankedCache {
+  items: ReadonlyArray<QuickFindItem> | null;
+  query: string;
+  sections: SectionBucket[];
+  flat: QuickFindItem[];
 }
 
 function computeSections(
@@ -131,54 +100,8 @@ function computeSections(
   return out;
 }
 
-function resolveActiveItem(data: QuickFindFlowData, kernel: QuickFindKernel): {
-  sections: SectionBucket[];
-  flat: QuickFindItem[];
-  active: QuickFindItem | null;
-  activeIdx: number;
-} {
-  const sections = computeSections(data.items, data.query, kernel);
-  const flat = sections.flatMap((s) => s.items);
-  if (flat.length === 0) return { sections, flat, active: null, activeIdx: -1 };
-  let idx = data.activeItemId ? flat.findIndex((i) => i.id === data.activeItemId) : -1;
-  if (idx < 0) idx = 0;
-  return { sections, flat, active: flat[idx] ?? null, activeIdx: idx };
-}
-
 function canUseItemKind(item: QuickFindItem | null, hostCanUse: boolean): boolean {
   return Boolean(hostCanUse && item && (item.kind === 'component' || item.kind === 'token'));
-}
-
-function applySynced(
-  ev: {
-    readonly items: ReadonlyArray<QuickFindItem>;
-    readonly standards: AiStandardsConfig;
-    readonly tomlSnippet: string | null;
-    readonly saving: boolean;
-    readonly syncedToDisk: boolean;
-    readonly isLightTheme: boolean;
-    readonly canUse: boolean;
-    readonly initialQuery: string | null;
-  },
-  data: QuickFindFlowData,
-  kernel: QuickFindKernel,
-) {
-  data.items = ev.items;
-  data.standards = ev.standards;
-  data.tomlSnippet = ev.tomlSnippet;
-  data.saving = ev.saving;
-  data.syncedToDisk = ev.syncedToDisk;
-  data.isLightTheme = ev.isLightTheme;
-  data.canUse = ev.canUse;
-  if (!data.initialized) {
-    data.initialized = true;
-    data.query = ev.initialQuery ?? '';
-    const { flat } = resolveActiveItem(data, kernel);
-    data.activeItemId = flat[0]?.id ?? '';
-  } else {
-    const { active } = resolveActiveItem(data, kernel);
-    data.activeItemId = active?.id ?? '';
-  }
 }
 
 function patchStandards(
@@ -197,6 +120,7 @@ function emptyPreview(kind: QfPreviewView['kind']): QfPreviewView {
     kind,
     itemId: '',
     targetId: 'html',
+    previewKey: '',
     name: '',
     path: '',
     usageLabel: '',
@@ -237,35 +161,109 @@ function emptyPreview(kind: QfPreviewView['kind']): QfPreviewView {
     readAaa: false,
     showToml: false,
     showPosture: true,
+    hasHiddenStandards: false,
     switches: [],
     propHeading: 'Paperclip & CSS Properties',
     propGroups: [],
+    propTokens: [],
   };
 }
 
 export function createQuickFindPure(kernel: QuickFindKernel) {
+  // Memoize workspace-wide ranking per `(items, query)` so hovering/stepping never re-ranks!
+  const cache: RankedCache = { items: null, query: '', sections: [], flat: [] };
+
+  const resolveActiveItem = (
+    data: QuickFindFlowData,
+  ): {
+    sections: SectionBucket[];
+    flat: QuickFindItem[];
+    active: QuickFindItem | null;
+    activeIdx: number;
+  } => {
+    if (cache.items !== data.items || cache.query !== data.query) {
+      cache.items = data.items;
+      cache.query = data.query;
+      cache.sections = computeSections(data.items, data.query, kernel);
+      cache.flat = cache.sections.flatMap((s) => s.items);
+    }
+    const { sections, flat } = cache;
+    if (flat.length === 0) return { sections, flat, active: null, activeIdx: -1 };
+    let idx = data.activeItemId ? flat.findIndex((i) => i.id === data.activeItemId) : -1;
+    if (idx < 0) idx = 0;
+    return { sections, flat, active: flat[idx] ?? null, activeIdx: idx };
+  };
+
+  const applySynced = (
+    ev: {
+      readonly items: ReadonlyArray<QuickFindItem>;
+      readonly standards: AiStandardsConfig;
+      readonly tomlSnippet: string | null;
+      readonly saving: boolean;
+      readonly syncedToDisk: boolean;
+      readonly isLightTheme: boolean;
+      readonly canUse: boolean;
+      readonly initialQuery: string | null;
+      readonly previewRevision: number;
+      readonly defaultTargetId: string;
+    },
+    data: QuickFindFlowData,
+  ) => {
+    data.items = ev.items;
+    data.standards = ev.standards;
+    data.tomlSnippet = ev.tomlSnippet;
+    data.saving = ev.saving;
+    data.syncedToDisk = ev.syncedToDisk;
+    data.isLightTheme = ev.isLightTheme;
+    data.canUse = ev.canUse;
+    data.previewRevision = ev.previewRevision;
+    data.defaultTargetId = ev.defaultTargetId || 'html';
+    if (!data.initialized) {
+      data.initialized = true;
+      data.query = ev.initialQuery ?? '';
+      const { flat } = resolveActiveItem(data);
+      data.activeItemId = flat[0]?.id ?? '';
+    } else {
+      const { active } = resolveActiveItem(data);
+      data.activeItemId = active?.id ?? '';
+    }
+  };
+
+  const jumpToSettings = (data: QuickFindFlowData) => {
+    data.query = 'AI Standards';
+    const { flat } = resolveActiveItem(data);
+    const stdItem = flat.find((i) => i.id === 'cmd:project-settings');
+    data.activeItemId = stdItem?.id ?? flat[0]?.id ?? '';
+  };
+
   return defineQuickFindPure({
     flow: {
       search: {
         synced(_st, ev, data) {
-          applySynced(ev, data, kernel);
+          applySynced(ev, data);
         },
         queryChanged(_st, ev, data) {
           data.query = ev.value;
-          const { flat } = resolveActiveItem(data, kernel);
+          const { flat } = resolveActiveItem(data);
           data.activeItemId = flat[0]?.id ?? '';
         },
         closed(_st, _ev, next) {
           return next.stay();
         },
+        settingsShortcutPressed(_st, _ev, data) {
+          jumpToSettings(data);
+        },
+        dragStateChanged(_st, ev, data) {
+          data.dragging = ev.dragging;
+        },
         movedNext(_st, _ev, data) {
-          const { flat, activeIdx } = resolveActiveItem(data, kernel);
+          const { flat, activeIdx } = resolveActiveItem(data);
           if (flat.length === 0) return;
           const nextIdx = (activeIdx + 1) % flat.length;
           data.activeItemId = flat[nextIdx]?.id ?? '';
         },
         movedPrev(_st, _ev, data) {
-          const { flat, activeIdx } = resolveActiveItem(data, kernel);
+          const { flat, activeIdx } = resolveActiveItem(data);
           if (flat.length === 0) return;
           const prevIdx = (activeIdx - 1 + flat.length) % flat.length;
           data.activeItemId = flat[prevIdx]?.id ?? '';
@@ -283,35 +281,41 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         usedItem(_st, ev, next, data) {
           const item = data.items.find((i) => i.id === ev.id) ?? null;
           data.activeItemId = ev.id;
-          data.emitItem = item && canUseItemKind(item, data.canUse) ? item : null;
-          data.emitKeepOpen = false;
+          const usable = Boolean(item && canUseItemKind(item, data.canUse));
+          data.emitItem = item;
+          data.emitFallbackNav = !usable;
+          data.emitKeepOpen = usable ? false : Boolean(item?.keepOpenOnSelect);
           return next.stay();
         },
         itemActivated(_st, _ev, next, data) {
-          const { active } = resolveActiveItem(data, kernel);
+          const { active } = resolveActiveItem(data);
           data.emitItem = active;
           data.emitKeepOpen = Boolean(active?.keepOpenOnSelect);
           return next.stay();
         },
         itemUsed(_st, _ev, next, data) {
-          const { active } = resolveActiveItem(data, kernel);
-          data.emitItem = active && canUseItemKind(active, data.canUse) ? active : null;
-          data.emitKeepOpen = false;
+          const { active } = resolveActiveItem(data);
+          const usable = Boolean(active && canUseItemKind(active, data.canUse));
+          data.emitItem = active;
+          data.emitFallbackNav = !usable;
+          data.emitKeepOpen = usable ? false : Boolean(active?.keepOpenOnSelect);
           return next.stay();
         },
         askAiToggled(_st, _ev, next) {
           return next.askAi();
         },
         goToActiveSource(_st, _ev, next, data) {
-          const { active } = resolveActiveItem(data, kernel);
+          const { active } = resolveActiveItem(data);
           data.emitItem = active;
           data.emitKeepOpen = Boolean(active?.keepOpenOnSelect);
           return next.stay();
         },
         useActiveItem(_st, _ev, next, data) {
-          const { active } = resolveActiveItem(data, kernel);
-          data.emitItem = active && canUseItemKind(active, data.canUse) ? active : null;
-          data.emitKeepOpen = false;
+          const { active } = resolveActiveItem(data);
+          const usable = Boolean(active && canUseItemKind(active, data.canUse));
+          data.emitItem = active;
+          data.emitFallbackNav = !usable;
+          data.emitKeepOpen = usable ? false : Boolean(active?.keepOpenOnSelect);
           return next.stay();
         },
         selectFreeform(_st, _ev, next, data) {
@@ -352,17 +356,29 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           }
           return next.stay();
         },
+        showAllStandardsPressed(_st, _ev, data) {
+          data.showAllStandardsForQuery = data.query;
+        },
         tomlToggled(_st, _ev, data) {
           data.showToml = !data.showToml;
         },
+        openInspectorPressed(_st, _ev, next) {
+          return next.stay();
+        },
+        selectTokenItem(_st, ev, next, data) {
+          const item = data.items.find((i) => i.id === ev.id) ?? null;
+          data.emitItem = item;
+          data.emitKeepOpen = false;
+          return next.stay();
+        },
         previewImageReady(_st, ev, data) {
-          data.previewImageId = ev.id;
+          data.previewImageKey = ev.key;
           data.previewImageUrl = ev.dataUrl;
         },
       },
       askAi: {
         synced(_st, ev, data) {
-          applySynced(ev, data, kernel);
+          applySynced(ev, data);
         },
         queryChanged(_st, ev, data) {
           data.query = ev.value;
@@ -370,10 +386,21 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         closed(_st, _ev, next) {
           return next.stay();
         },
+        settingsShortcutPressed(_st, _ev, next, data) {
+          jumpToSettings(data);
+          return next.search();
+        },
+        dragStateChanged(_st, ev, data) {
+          data.dragging = ev.dragging;
+        },
         askAiToggled(_st, _ev, next) {
           return next.search();
         },
         itemActivated(_st, ev, next, data) {
+          data.emitPrompt = (ev.value || data.query).trim();
+          return next.stay();
+        },
+        itemUsed(_st, ev, next, data) {
           data.emitPrompt = (ev.value || data.query).trim();
           return next.stay();
         },
@@ -392,7 +419,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
     views: {
       ui(st, data) {
         const aiMode = st.state === 'askAi';
-        const { active } = resolveActiveItem(data, kernel);
+        const { active } = resolveActiveItem(data);
         const primaryActionLabel = aiMode
           ? 'Ask AI'
           : active?.kind === 'folder'
@@ -415,6 +442,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           secondaryKeyLabel: '⌘↵',
           secondaryActionLabel,
           aiMode,
+          dragging: data.dragging,
           showSecondary,
         };
       },
@@ -422,7 +450,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         return { query: data.query };
       },
       list(_st, data) {
-        const { sections, active } = resolveActiveItem(data, kernel);
+        const { sections, active } = resolveActiveItem(data);
         const rows: QfRow[] = [];
         for (const sec of sections) {
           rows.push({
@@ -473,16 +501,20 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
             buttonLabel: trimmed ? 'Send to AI Designer (↵)' : 'Type a prompt above…',
           };
         }
-        const { active } = resolveActiveItem(data, kernel);
+        const { active } = resolveActiveItem(data);
         if (!active) return emptyPreview({ kind: 'empty' });
 
         if (active.kind === 'component') {
           const usages = active.usageCount ?? 0;
-          const hasImg = Boolean(data.previewImageId === active.id && data.previewImageUrl);
+          const targetId = active.target || data.defaultTargetId || 'html';
+          const envKey = data.isLightTheme ? 'light' : 'dark';
+          const previewKey = `${active.id}::${data.previewRevision}::${envKey}::${targetId}`;
+          const hasImg = Boolean(data.previewImageKey === previewKey && data.previewImageUrl);
           return {
             ...emptyPreview({ kind: 'component' }),
             itemId: active.id,
-            targetId: active.target ?? 'html',
+            targetId,
+            previewKey,
             name: active.name,
             path: active.path,
             usageLabel:
@@ -530,7 +562,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
 
         if (active.kind === 'token') {
           if (isCssColor(active.tokenValue)) {
-            const sw = computeSwatchContrast(active.tokenValue, data.isLightTheme);
+            const sw = computeSwatchContrast(active.tokenValue, data.isLightTheme, kernel);
             return {
               ...emptyPreview({ kind: 'colorToken' }),
               name: active.name,
@@ -567,7 +599,10 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           const std = data.standards ?? kernel.defaultStandards;
           const scopedRows =
             scope === 'a11y' ? kernel.standardRows.filter((r) => r.isA11y) : kernel.standardRows;
-          const { rows: filteredRows } = kernel.filterStandardRows(scopedRows, data.query);
+          const showAllOverride = data.showAllStandardsForQuery === data.query;
+          const { rows: filteredRows, isFiltered } = showAllOverride
+            ? { rows: scopedRows, isFiltered: false }
+            : kernel.filterStandardRows(scopedRows, data.query);
           const switches: QfSwitchRow[] = filteredRows.map((r) => ({
             id: r.key,
             label: r.title,
@@ -590,29 +625,68 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
             readAaa: std.readability === 'wcag-aaa',
             showToml: data.showToml,
             showPosture: scope === 'all',
+            hasHiddenStandards: isFiltered && filteredRows.length < scopedRows.length,
             switches,
           };
         }
 
         if (active.id === 'cmd:toggle-properties') {
-          const q = data.query.trim().toLowerCase();
+          const terms = data.query
+            .trim()
+            .toLowerCase()
+            .split(/\s+/)
+            .filter(
+              (t) =>
+                t &&
+                t !== 'properties' &&
+                t !== 'property' &&
+                t !== 'props' &&
+                t !== 'prop' &&
+                t !== 'inspector' &&
+                t !== 'styles' &&
+                t !== 'style' &&
+                t !== 'css' &&
+                t !== 'tokens' &&
+                t !== 'token',
+            );
           const groups: QfPropGroupRow[] = kernel.propertyGroups
             .filter((g) => {
-              if (!q || q === 'properties' || q === 'property' || q === 'css') return true;
-              return (
-                g.title.toLowerCase().includes(q) ||
-                g.props.some((k) => k.toLowerCase().includes(q))
-              );
+              if (terms.length === 0) return true;
+              const hay = `${g.title} ${g.props.join(' ')}`.toLowerCase();
+              return terms.every((t) => hay.includes(t));
             })
             .map((g) => ({
               id: g.title,
               title: g.title,
               keywords: g.props.join(' · '),
             }));
+          const propTokens: QfPropTokenRow[] = data.items
+            .filter((i) => {
+              if (i.kind !== 'token') return false;
+              if (terms.length === 0) return true;
+              const hay = `${i.name} ${i.tokenValue ?? ''} ${i.path}`.toLowerCase();
+              return terms.every((t) => hay.includes(t));
+            })
+            .slice(0, 12)
+            .map((t) => {
+              const isColor = isCssColor(t.tokenValue);
+              return {
+                id: t.id,
+                name: t.name,
+                valueLabel: t.tokenValue ?? '',
+                swatchBg: isColor ? t.tokenValue! : 'transparent',
+                hasColor: isColor,
+              };
+            });
           return {
             ...emptyPreview({ kind: 'properties' }),
             propHeading: 'Paperclip & CSS Properties',
-            propGroups: groups,
+            propGroups: groups.length > 0 ? groups : kernel.propertyGroups.map((g) => ({
+              id: g.title,
+              title: g.title,
+              keywords: g.props.join(' · '),
+            })),
+            propTokens,
           };
         }
 

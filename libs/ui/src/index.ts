@@ -18,8 +18,10 @@ export { IconHistory, IconMinus, IconPlus } from './primitives/Icons.tsx';
 export { StatusToast } from './primitives/StatusToast.tsx';
 export {
   MetalMount,
+  type MetalDragSourceConfig,
   type MetalMountProps,
   type MetalMountedHandle,
+  type MetalRuntimeHandle,
 } from './primitives/MetalMount.tsx';
 export { mountQuickFindModalView } from './mounts/quickFind/quick_find.metal.mjs';
 export { mountFilesNavPanel } from './mounts/filesNav/files_nav.metal.mjs';

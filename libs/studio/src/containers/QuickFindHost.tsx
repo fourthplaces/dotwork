@@ -1,8 +1,10 @@
 import { useCallback, useMemo, useRef } from 'react';
 import {
+  DOTWORK_COMPONENT_DRAG_MIME,
   MetalMount,
   mountQuickFindModalView,
   type LeftPcPageEntry,
+  type MetalDragSourceConfig,
   type QuickFindItem,
 } from '@dotwork/ui';
 import type { ComponentPreviewProvider, DropSource } from '@dotwork/stage-protocol';
@@ -368,6 +370,8 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
   );
 
   const groupRef = useRef<MachineGroup | null>(null);
+  const ctxRef = useRef<QuickFindContextHandle | null>(null);
+  const syncPreviewLeaseRef = useRef<(() => void) | null>(null);
   const createQuickFindRuntime = useCallback(() => {
     const group = createMachineGroup();
     const ctx = createQuickFindContext({
@@ -376,10 +380,12 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
       group,
     });
     groupRef.current = group;
+    ctxRef.current = ctx;
     return {
       ctx,
       dispose: () => {
         if (groupRef.current === group) groupRef.current = null;
+        if (ctxRef.current === ctx) ctxRef.current = null;
         group.dispose();
       },
     };
@@ -391,6 +397,16 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     onGoToSource: handleQuickFindGoToSource,
     onUseItem: handleQuickFindUseItem,
     onAskAi: handleQuickFindAskAi,
+    onOpenInspector: () => {
+      studio.group.batch(() => {
+        if (!rightPanelOpen) studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+        studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+      });
+      onClose();
+    },
+    onComponentDragStart: props.onComponentDragStart,
+    onComponentDragEnd: props.onComponentDragEnd,
+    items: quickFindItems,
     previewProvider: props.previewProvider ?? null,
     previewRevision: effectivePreviewRevision,
     defaultTargetId: props.activeEngineId ?? 'html',
@@ -402,11 +418,60 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     onGoToSource: handleQuickFindGoToSource,
     onUseItem: handleQuickFindUseItem,
     onAskAi: handleQuickFindAskAi,
+    onOpenInspector: () => {
+      studio.group.batch(() => {
+        if (!rightPanelOpen) studio.contexts.studioShell.in.panelToggled({ side: 'right' });
+        studio.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+      });
+      onClose();
+    },
+    onComponentDragStart: props.onComponentDragStart,
+    onComponentDragEnd: props.onComponentDragEnd,
+    items: quickFindItems,
     previewProvider: props.previewProvider ?? null,
     previewRevision: effectivePreviewRevision,
     defaultTargetId: props.activeEngineId ?? 'html',
     isLightTheme: studioTheme === 'light',
   };
+
+  const dragSource = useMemo<MetalDragSourceConfig>(
+    () => ({
+      mime: DOTWORK_COMPONENT_DRAG_MIME,
+      resolve: (dragId) => {
+        const h = handlersRef.current;
+        const item = h.items.find((i) => i.id === dragId && i.kind === 'component');
+        if (!item) return null;
+        const src: DropSource = {
+          kind: 'component',
+          id: item.id,
+          file: item.path,
+          name: item.name,
+          target: item.target ?? h.defaultTargetId,
+          isPublic: true,
+        };
+        return JSON.stringify(src);
+      },
+      onStart: (dragId) => {
+        const h = handlersRef.current;
+        const item = h.items.find((i) => i.id === dragId && i.kind === 'component');
+        if (!item) return;
+        ctxRef.current?.in.dragStateChanged({ dragging: true });
+        h.onComponentDragStart?.({
+          kind: 'component',
+          id: item.id,
+          file: item.path,
+          name: item.name,
+          target: item.target ?? h.defaultTargetId,
+          isPublic: true,
+        });
+      },
+      onEnd: () => {
+        ctxRef.current?.in.dragStateChanged({ dragging: false });
+        handlersRef.current.onComponentDragEnd?.();
+      },
+    }),
+    [],
+  );
 
   const onSync = useCallback(
     (ctx: QuickFindContextHandle) => {
@@ -419,15 +484,21 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
         isLightTheme: studioTheme === 'light',
         canUse: Boolean(props.onPcLayerMutate),
         initialQuery: initialQuery || null,
+        previewRevision: effectivePreviewRevision,
+        defaultTargetId: props.activeEngineId ?? 'html',
       });
+      syncPreviewLeaseRef.current?.();
     },
     [
       aiStandards,
       aiStandardsState.saving,
       aiStandardsState.syncedToDisk,
       aiStandardsState.tomlSnippet,
+      effectivePreviewRevision,
       initialQuery,
+      props.activeEngineId,
       props.onPcLayerMutate,
+      props.previewProvider,
       quickFindItems,
       studioTheme,
     ],
@@ -440,6 +511,8 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
           const h = handlersRef.current;
           if (fact === 'quickFind/qfClosed') {
             h.onClose();
+          } else if (fact === 'quickFind/qfOpenInspector') {
+            h.onOpenInspector();
           } else if (fact === 'quickFind/qfStandardsChanged') {
             const standards = payload.emitStandards as typeof aiStandards | null;
             if (standards) h.onChangeStandards(standards);
@@ -453,8 +526,13 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
           } else if (fact === 'quickFind/qfItemUsed') {
             const item = payload.emitItem as QuickFindItem | null;
             const keepOpen = Boolean(payload.emitKeepOpen);
+            const fallbackNav = Boolean(payload.emitFallbackNav);
             if (item) {
-              h.onUseItem(item);
+              if (fallbackNav) {
+                h.onGoToSource(item);
+              } else {
+                h.onUseItem(item);
+              }
               if (!keepOpen) h.onClose();
             }
           } else if (fact === 'quickFind/qfAiPromptSubmitted') {
@@ -467,8 +545,9 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
         })
       : () => {};
 
-    // Bounded live component thumbnail lease driven purely by the machine's `preview` view
+    // Bounded live component thumbnail lease keyed by (provider, previewKey) so revision/theme/provider swaps never stale!
     let activeKey = '';
+    let activeProvider: ComponentPreviewProvider | null = null;
     let activeLease: { release(): void } | null = null;
     const clearLease = () => {
       activeLease?.release();
@@ -477,26 +556,28 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
     const syncPreviewLease = () => {
       const pv = ctx.views.preview();
       const h = handlersRef.current;
-      if (pv.kind.kind !== 'component' || !pv.itemId || !h.previewProvider) {
-        if (activeKey) {
+      const provider = h.previewProvider;
+      if (pv.kind.kind !== 'component' || !pv.itemId || !pv.previewKey || !provider) {
+        if (activeKey || activeProvider) {
           activeKey = '';
+          activeProvider = null;
           clearLease();
         }
         return;
       }
-      const envKey = h.isLightTheme ? 'light' : 'dark';
-      const targetId = pv.targetId || h.defaultTargetId;
-      const key = `${pv.itemId}::${h.previewRevision}::${envKey}::${targetId}`;
-      if (key === activeKey) return;
-      activeKey = key;
+      if (pv.previewKey === activeKey && provider === activeProvider) return;
+      activeKey = pv.previewKey;
+      activeProvider = provider;
       clearLease();
-      const capturedId = pv.itemId;
-      activeLease = h.previewProvider.acquire(
+      const capturedKey = pv.previewKey;
+      const capturedProvider = provider;
+      const envKey = h.isLightTheme ? 'light' : 'dark';
+      activeLease = provider.acquire(
         {
-          componentId: capturedId,
+          componentId: pv.itemId,
           file: pv.path,
           name: pv.name,
-          targetId,
+          targetId: pv.targetId || h.defaultTargetId,
           compiledRevision: h.previewRevision,
           environmentKey: envKey,
           width: 340,
@@ -505,19 +586,22 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
           mode: 'thumbnail',
         },
         (frame) => {
-          if (activeKey === key && frame?.dataUrl) {
-            ctx.in.previewImageReady({ id: capturedId, dataUrl: frame.dataUrl });
+          if (activeKey === capturedKey && activeProvider === capturedProvider && frame?.dataUrl) {
+            ctx.in.previewImageReady({ key: capturedKey, dataUrl: frame.dataUrl });
           }
         },
       );
     };
+    syncPreviewLeaseRef.current = syncPreviewLease;
     const unsubPreview = ctx.subscribeView('preview', syncPreviewLease);
     syncPreviewLease();
 
     return () => {
+      if (syncPreviewLeaseRef.current === syncPreviewLease) syncPreviewLeaseRef.current = null;
       unsubBus();
       unsubPreview();
       activeKey = '';
+      activeProvider = null;
       clearLease();
     };
   }, []);
@@ -529,6 +613,7 @@ function QuickFindOpenHost(props: QuickFindHostProps) {
       createRuntime={createQuickFindRuntime}
       onSync={onSync}
       onConnect={onConnect}
+      dragSource={dragSource}
     />
   );
 }

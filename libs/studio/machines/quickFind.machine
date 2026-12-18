@@ -1,6 +1,7 @@
 // Spotlight QuickFind (`⌘K` / `⌘/`) `.machine`:
-// Real 2-state statechart (`search` | `askAi`) with typed `emit pub` domain facts.
-// Zero `actionSeq` view side-doors, zero HTML/ARIA string leaks.
+// Real 2-state statechart (`search` | `askAi`) with typed `emit pub` domain facts,
+// revision-keyed component preview images, inline Properties token browsing,
+// Standards show-all override, drag-through fading, and Cmd+, shortcut.
 
 context quickFind (layer: ui, kernels: [quickFindKernel]) {
   enum QfRowKind { section, component, file, folder, token, command }
@@ -60,12 +61,21 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
     keywords: string,
   }
 
+  struct QfPropTokenRow {
+    id: string,
+    name: string,
+    valueLabel: string,
+    swatchBg: string,
+    hasColor: bool,
+  }
+
   struct QfUiView {
     placeholder: string,
     primaryActionLabel: string,
     secondaryKeyLabel: string,
     secondaryActionLabel: string,
     aiMode: bool,
+    dragging: bool,
     showSecondary: bool,
   }
 
@@ -81,6 +91,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
     kind: QfPreviewKind,
     itemId: string,
     targetId: string,
+    previewKey: string,
     name: string,
     path: string,
     usageLabel: string,
@@ -121,9 +132,11 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
     readAaa: bool,
     showToml: bool,
     showPosture: bool,
+    hasHiddenStandards: bool,
     switches: QfSwitchRow[],
     propHeading: string,
     propGroups: QfPropGroupRow[],
+    propTokens: QfPropTokenRow[],
   }
 
   in synced(
@@ -135,6 +148,8 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
     isLightTheme: bool,
     canUse: bool,
     initialQuery: string?,
+    previewRevision: u64,
+    defaultTargetId: string,
   )
   in queryChanged(value: string)
   in movedNext
@@ -145,6 +160,7 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
   in itemActivated(value: string)
   in itemUsed(value: string)
   in askAiToggled
+  in settingsShortcutPressed
   in sendAiPrompt
   in goToActiveSource
   in useActiveItem
@@ -156,15 +172,20 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
   in selectReadAaPlus
   in selectReadAaa
   in standardSwitchToggled(id: string)
+  in showAllStandardsPressed
   in tomlToggled
-  in previewImageReady(id: string, dataUrl: string)
+  in openInspectorPressed
+  in selectTokenItem(id: string)
+  in dragStateChanged(dragging: bool)
+  in previewImageReady(key: string, dataUrl: string)
   in closed
 
   pub fact qfClosed
   pub fact qfNavigatedToSource(emitItem: QuickFindItem?, emitKeepOpen: bool)
-  pub fact qfItemUsed(emitItem: QuickFindItem?, emitKeepOpen: bool)
+  pub fact qfItemUsed(emitItem: QuickFindItem?, emitKeepOpen: bool, emitFallbackNav: bool)
   pub fact qfStandardsChanged(emitStandards: AiStandardsConfig?)
   pub fact qfAiPromptSubmitted(emitPrompt: string)
+  pub fact qfOpenInspector
 
   machine flow {
     data {
@@ -175,16 +196,21 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
       syncedToDisk: bool = false
       isLightTheme: bool = false
       canUse: bool = false
+      previewRevision: u64 = 0
+      defaultTargetId: string = "html"
       query: string = ""
       activeItemId: string = ""
-      previewImageId: string = ""
+      previewImageKey: string = ""
       previewImageUrl: string = ""
       showToml: bool = false
+      showAllStandardsForQuery: string? = null
+      dragging: bool = false
       initialized: bool = false
       emitItem: QuickFindItem? = null
       emitPrompt: string = ""
       emitStandards: AiStandardsConfig? = null
       emitKeepOpen: bool = false
+      emitFallbackNav: bool = false
     }
 
     states initial search {
@@ -192,16 +218,18 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
         on synced
         on queryChanged
         on closed -> stay emit pub qfClosed
+        on settingsShortcutPressed
+        on dragStateChanged
         on movedNext
         on movedPrev
         on hoveredItem
         on selectedItem -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
-        on usedItem -> stay emit pub qfItemUsed(emitItem, emitKeepOpen)
+        on usedItem -> stay emit pub qfItemUsed(emitItem, emitKeepOpen, emitFallbackNav)
         on itemActivated -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
-        on itemUsed -> stay emit pub qfItemUsed(emitItem, emitKeepOpen)
+        on itemUsed -> stay emit pub qfItemUsed(emitItem, emitKeepOpen, emitFallbackNav)
         on askAiToggled -> askAi
         on goToActiveSource -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
-        on useActiveItem -> stay emit pub qfItemUsed(emitItem, emitKeepOpen)
+        on useActiveItem -> stay emit pub qfItemUsed(emitItem, emitKeepOpen, emitFallbackNav)
         on selectFreeform -> stay emit pub qfStandardsChanged(emitStandards)
         on selectCrafted -> stay emit pub qfStandardsChanged(emitStandards)
         on selectStrict -> stay emit pub qfStandardsChanged(emitStandards)
@@ -210,7 +238,10 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
         on selectReadAaPlus -> stay emit pub qfStandardsChanged(emitStandards)
         on selectReadAaa -> stay emit pub qfStandardsChanged(emitStandards)
         on standardSwitchToggled -> stay emit pub qfStandardsChanged(emitStandards)
+        on showAllStandardsPressed
         on tomlToggled
+        on openInspectorPressed -> stay emit pub qfOpenInspector
+        on selectTokenItem -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
         on previewImageReady
       }
 
@@ -218,8 +249,11 @@ context quickFind (layer: ui, kernels: [quickFindKernel]) {
         on synced
         on queryChanged
         on closed -> stay emit pub qfClosed
+        on settingsShortcutPressed -> search
+        on dragStateChanged
         on askAiToggled -> search
         on itemActivated -> stay emit pub qfAiPromptSubmitted(emitPrompt)
+        on itemUsed -> stay emit pub qfAiPromptSubmitted(emitPrompt)
         on sendAiPrompt -> stay emit pub qfAiPromptSubmitted(emitPrompt)
       }
     }

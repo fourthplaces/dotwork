@@ -6,21 +6,24 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
     secondaryKeyLabel    <- ui.secondaryKeyLabel
     secondaryActionLabel <- ui.secondaryActionLabel
     aiMode               <- ui.aiMode
+    dragging             <- ui.dragging
     showSecondary        <- ui.showSecondary
 
-    on queryChanged  -> queryChanged
-    on itemActivated -> itemActivated
-    on itemUsed      -> itemUsed
-    on movedNext     -> movedNext
-    on movedPrev     -> movedPrev
-    on askAiToggled  -> askAiToggled
-    on closed        -> closed
+    on queryChanged   -> queryChanged
+    on itemActivated  -> itemActivated
+    on itemUsed       -> itemUsed
+    on movedNext      -> movedNext
+    on movedPrev      -> movedPrev
+    on askAiToggled   -> askAiToggled
+    on settingsOpened -> settingsShortcutPressed
+    on closed         -> closed
 
     each results <- list.rows (key: id) match kind {
       section => QfSectionRow {
         title <- row.title
       }
       component => QfComponentRow {
+        itemId   <- row.id
         name     <- row.name
         subtitle <- row.subtitle
         active   <- row.active
@@ -73,6 +76,7 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
         on sendPrompt -> sendAiPrompt
       }
       component => mount QfPreviewComponent {
+        itemId          <- preview.itemId
         name            <- preview.name
         path            <- preview.path
         usageLabel      <- preview.usageLabel
@@ -138,19 +142,20 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
         on runCommand -> goToActiveSource
       }
       standards => mount QfPreviewStandards {
-        title           <- preview.standardsTitle
-        syncLabel       <- preview.syncLabel
-        tomlText        <- preview.tomlText
-        tomlBtnLabel    <- preview.tomlBtnLabel
-        postureFreeform <- preview.postureFreeform
-        postureCrafted  <- preview.postureCrafted
-        postureStrict   <- preview.postureStrict
-        readOff         <- preview.readOff
-        readAa          <- preview.readAa
-        readAaPlus      <- preview.readAaPlus
-        readAaa         <- preview.readAaa
-        showToml        <- preview.showToml
-        showPosture     <- preview.showPosture
+        title              <- preview.standardsTitle
+        syncLabel          <- preview.syncLabel
+        tomlText           <- preview.tomlText
+        tomlBtnLabel       <- preview.tomlBtnLabel
+        postureFreeform    <- preview.postureFreeform
+        postureCrafted     <- preview.postureCrafted
+        postureStrict      <- preview.postureStrict
+        readOff            <- preview.readOff
+        readAa             <- preview.readAa
+        readAaPlus         <- preview.readAaPlus
+        readAaa            <- preview.readAaa
+        showToml           <- preview.showToml
+        showPosture        <- preview.showPosture
+        hasHiddenStandards <- preview.hasHiddenStandards
         on selectFreeform   -> selectFreeform
         on selectCrafted    -> selectCrafted
         on selectStrict     -> selectStrict
@@ -158,6 +163,7 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
         on selectReadAa     -> selectReadAa
         on selectReadAaPlus -> selectReadAaPlus
         on selectReadAaa    -> selectReadAaa
+        on showAllPressed   -> showAllStandardsPressed
         on toggleToml       -> tomlToggled
         each switches <- preview.switches (key: id) as QfStandardSwitchRow {
           label   <- row.label
@@ -168,9 +174,17 @@ rail quick_find (version: v1, host: "dotwork/v1", mode: closed) {
       }
       properties => mount QfPreviewProperties {
         heading <- preview.propHeading
+        on openInspector -> openInspectorPressed
         each groups <- preview.propGroups (key: id) as QfPropertyGroupCard {
           title    <- row.title
           keywords <- row.keywords
+        }
+        each tokens <- preview.propTokens (key: id) as QfPropTokenRow {
+          name       <- row.name
+          valueLabel <- row.valueLabel
+          swatchBg   <- row.swatchBg
+          hasColor   <- row.hasColor
+          on selected -> selectTokenItem(row.id)
         }
       }
     }

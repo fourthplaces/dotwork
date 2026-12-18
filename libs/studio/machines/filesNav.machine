@@ -1,10 +1,10 @@
 // Files Navigator (`FilesNavPanel`) `.machine`:
-// Real 4-state statechart (`browsing` | `creating` | `renaming` | `confirmingRefactor`)
-// with typed `emit pub` domain facts, pure domain `depth: u32`, and declarative `focusSearchSeq`.
-// Zero `actionSeq` view side-doors, zero CSS pixel or HTML ARIA string leaks.
+// Real 5-state statechart (`browsing` | `creating` | `renaming` | `confirmingRefactor` | `refactorBlocked`)
+// with typed `emit pub` domain facts, last-file delete guard, non-confirmable error state,
+// per-file export outlines, pure domain `depth: u64`, and declarative `focusSearchSeq`.
 
 context filesNav (layer: ui) {
-  enum FnRowKind { folder, file, renaming, symbol }
+  enum FnRowKind { folder, file, renaming, outline, symbol }
 
   struct FnRow {
     id: string,
@@ -18,6 +18,8 @@ context filesNav (layer: ui) {
     expanded: bool,
     active: bool,
     hasBadge: bool,
+    hasOutline: bool,
+    outlineExpanded: bool,
     canRename: bool,
     canDelete: bool,
     isComponent: bool,
@@ -26,6 +28,7 @@ context filesNav (layer: ui) {
 
   struct FnUiView {
     fileCountLabel: string,
+    emptyText: string,
     focusSearchSeq: u64,
     canCreate: bool,
     hasQuery: bool,
@@ -64,7 +67,9 @@ context filesNav (layer: ui) {
   in movedNext
   in movedPrev
   in toggleFolder(id: string)
+  in toggleFileOutline(id: string)
   in selectFile(id: string)
+  in selectOutlineSymbol(id: string)
   in selectSymbol(id: string)
   in hoverSymbol(id: string)
   in startCreate
@@ -112,6 +117,7 @@ context filesNav (layer: ui) {
       query: string = ""
       focusSearchSeq: u64 = 0
       collapsedFolders: Map<string, bool> = {}
+      expandedFiles: Map<string, bool> = {}
       preselectedSymbolId: string = ""
       emitPath: string = ""
       emitTargetPath: string = ""
@@ -125,14 +131,16 @@ context filesNav (layer: ui) {
       browsing {
         on synced
         on focusSearchRequested
-        on refactorPreviewResolved -> confirmingRefactor
+        on refactorPreviewResolved -> confirmingRefactor | refactorBlocked
         on queryChanged
         on searchActivated -> stay emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
         on queryCleared
         on movedNext
         on movedPrev
         on toggleFolder
+        on toggleFileOutline
         on selectFile -> stay emit pub fnFileSelected(emitPath)
+        on selectOutlineSymbol -> stay emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
         on selectSymbol -> stay emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
         on hoverSymbol
         on startCreate -> creating
@@ -143,7 +151,7 @@ context filesNav (layer: ui) {
       creating(draft: string = "") {
         on synced
         on focusSearchRequested -> browsing
-        on refactorPreviewResolved -> confirmingRefactor
+        on refactorPreviewResolved -> confirmingRefactor | refactorBlocked
         on newFileDraftChanged -> creating
         on newFileSubmitted -> browsing emit pub fnFileCreated(emitPath) | browsing
         on createCancelled -> browsing
@@ -153,7 +161,7 @@ context filesNav (layer: ui) {
       renaming(path: string = "", draft: string = "") {
         on synced
         on focusSearchRequested -> browsing
-        on refactorPreviewResolved -> confirmingRefactor
+        on refactorPreviewResolved -> confirmingRefactor | refactorBlocked
         on renameDraftChanged -> renaming
         on renameSubmitted -> browsing emit pub fnRenameRequested(emitPath, emitTargetPath) | browsing
         on renameCancelled -> browsing
@@ -166,13 +174,22 @@ context filesNav (layer: ui) {
         toFile: string = "",
         impactCount: u64 = 0,
         affectedFiles: u64 = 0,
-        error: string? = null,
       ) {
         on synced
         on focusSearchRequested -> browsing
-        on refactorPreviewResolved -> confirmingRefactor
+        on refactorPreviewResolved -> confirmingRefactor | refactorBlocked
         on confirmRefactorPrimary -> browsing emit pub fnRefactorConfirmed(emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | browsing
         on confirmRefactorCascade -> browsing emit pub fnRefactorConfirmed(emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | browsing
+        on cancelRefactor -> browsing
+      }
+
+      refactorBlocked(
+        fromFile: string = "",
+        error: string = "",
+      ) {
+        on synced
+        on focusSearchRequested -> browsing
+        on refactorPreviewResolved -> confirmingRefactor | refactorBlocked
         on cancelRefactor -> browsing
       }
     }

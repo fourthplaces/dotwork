@@ -2,6 +2,12 @@
 import type { SearchBucketId } from './views/modals/quickFindIndex.ts';
 
 export {
+  parseCssColor,
+  srgbRelativeLuminance,
+  wcagContrastRatio,
+  type RgbaColor,
+} from './primitives/ColorMath.ts';
+export {
   AI_STANDARD_ROWS,
   DEFAULT_AI_STANDARDS,
   cycleReadabilityPolicy,

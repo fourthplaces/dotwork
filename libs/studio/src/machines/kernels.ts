@@ -9,11 +9,14 @@ import {
   buildQuickFindIndex,
   filterStandardRows,
   formatStandardsToml,
+  parseCssColor,
   searchQuickFindIndex,
+  wcagContrastRatio,
   type AiStandardRowMeta,
   type AiStandardsConfig,
+  type QuickFindItem,
+  type RgbaColor,
 } from '@dotwork/ui/models';
-import type { QuickFindItem } from '@dotwork/ui';
 import {
   createInitialEditSessionState,
   searchQuickFindCore,
@@ -195,6 +198,8 @@ export interface QuickFindKernel {
     query: string,
   ): { readonly rows: ReadonlyArray<AiStandardRowMeta>; readonly isFiltered: boolean };
   formatStandardsToml(config: AiStandardsConfig): string;
+  parseCssColor(raw: string): RgbaColor | null;
+  wcagContrastRatio(fg: RgbaColor, bg: RgbaColor): number;
 }
 
 export const studioQuickFindKernel: QuickFindKernel = {
@@ -233,4 +238,6 @@ export const studioQuickFindKernel: QuickFindKernel = {
   },
   filterStandardRows,
   formatStandardsToml,
+  parseCssColor,
+  wcagContrastRatio,
 };

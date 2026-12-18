@@ -3,7 +3,7 @@
 
 import "../../studio-ui.dotproj/pc/files-nav.pc.css";
 import { createScheduler, faultBoundary, focusAutofocus, reconcileKeyed, reconcileVirtual, safeUrl, unmountWithExit } from "@dotwork/pc-dom";
-import { createFilesNavPanel, createFnCreateBar, createFnFileRow, createFnFolderRow, createFnRefactorNotice, createFnRenamingFileRow, createFnSymbolRow } from "../../studio-ui.dotproj/pc/files-nav.pc.dom.ts";
+import { createFilesNavPanel, createFnCreateBar, createFnFileRow, createFnFolderRow, createFnOutlineRow, createFnRefactorNotice, createFnRenamingFileRow, createFnSymbolRow } from "../../studio-ui.dotproj/pc/files-nav.pc.dom.ts";
 
 export const RAIL_NAME = "files_nav";
 export const METAL_CSS = "";
@@ -179,6 +179,7 @@ function _mount_FilesNavPanel_0(ctxMap, parentCtx, scheduler, depth, opts) {
         case "folder": return createFnFolderRow();
         case "file": return createFnFileRow();
         case "renaming": return createFnRenamingFileRow();
+        case "outline": return createFnOutlineRow();
         case "symbol": return createFnSymbolRow();
         default: return createFnFolderRow();
       }
@@ -197,6 +198,8 @@ function _mount_FilesNavPanel_0(ctxMap, parentCtx, scheduler, depth, opts) {
           rh.set_depth(row?.depth);
           rh.set_active(row?.active);
           rh.set_hasBadge(row?.hasBadge);
+          rh.set_hasOutline(row?.hasOutline);
+          rh.set_outlineExpanded(row?.outlineExpanded);
           rh.set_canRename(row?.canRename);
           rh.set_canDelete(row?.canDelete);
           break;
@@ -204,6 +207,14 @@ function _mount_FilesNavPanel_0(ctxMap, parentCtx, scheduler, depth, opts) {
         case "renaming": {
           rh.set_draft(row?.draft);
           rh.set_depth(row?.depth);
+          break;
+        }
+        case "outline": {
+          rh.set_name(row?.name);
+          rh.set_kindLabel(row?.kindLabel);
+          rh.set_depth(row?.depth);
+          rh.set_isComponent(row?.isComponent);
+          rh.set_isToken(row?.isToken);
           break;
         }
         case "symbol": {
@@ -218,7 +229,7 @@ function _mount_FilesNavPanel_0(ctxMap, parentCtx, scheduler, depth, opts) {
       }
     },
     delegates: {
-      "click": [{ tag: "folder", port: "toggled", handler: (row, ev) => { _dispatch(ctx, "toggleFolder", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "file", port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectFile", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "file", port: "startRename", handler: (row, ev) => { _dispatch(ctx, "startRename", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "file", port: "requestDelete", handler: (row, ev) => { _dispatch(ctx, "requestDelete", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "symbol", port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectSymbol", { "id": row?.id }); scheduler.flushSync(); } }],
+      "click": [{ tag: "folder", port: "toggled", handler: (row, ev) => { _dispatch(ctx, "toggleFolder", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "file", port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectFile", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "file", port: "toggleOutline", handler: (row, ev) => { _dispatch(ctx, "toggleFileOutline", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "file", port: "startRename", handler: (row, ev) => { _dispatch(ctx, "startRename", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "file", port: "requestDelete", handler: (row, ev) => { _dispatch(ctx, "requestDelete", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "outline", port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectOutlineSymbol", { "id": row?.id }); scheduler.flushSync(); } }, { tag: "symbol", port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectSymbol", { "id": row?.id }); scheduler.flushSync(); } }],
       "dblclick": [{ tag: "file", port: "dblClicked", handler: (row, ev) => { _dispatch(ctx, "startRename", { "id": row?.id }); scheduler.flushSync(); } }],
       "input": [{ tag: "renaming", port: "draftChanged", handler: (row, ev) => { _dispatch(ctx, "renameDraftChanged", { "id": row?.id, "value": ev?.target?.value ?? "" }); scheduler.flushSync(); } }],
       "pointerover": [{ tag: "symbol", port: "hovered", handler: (row, ev) => { _dispatch(ctx, "hoverSymbol", { "id": row?.id }); scheduler.flushSync(); } }],
@@ -292,6 +303,7 @@ function _mount_FilesNavPanel_0(ctxMap, parentCtx, scheduler, depth, opts) {
         }
       }
       if (_dv & 1) _h.set_query(_v_draft?.query);
+      if (_dv & 4) _h.set_emptyText(_v_ui?.emptyText);
       if (_dv & 4) _h.set_focusSeq(_v_ui?.focusSearchSeq);
       if (_dv & 4) _h.set_canCreate(_v_ui?.canCreate);
       if (_dv & 4) _h.set_hasQuery(_v_ui?.hasQuery);

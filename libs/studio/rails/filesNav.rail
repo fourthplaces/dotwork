@@ -2,6 +2,7 @@ rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
   mount FilesNavPanel to filesNav.flow {
     query          <- draft.query
     fileCountLabel <- ui.fileCountLabel
+    emptyText      <- ui.emptyText
     focusSeq       <- ui.focusSearchSeq
     canCreate      <- ui.canCreate
     hasQuery       <- ui.hasQuery
@@ -40,15 +41,18 @@ rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
         on toggled -> toggleFolder(row.id)
       }
       file => FnFileRow {
-        name        <- row.name
-        targetBadge <- row.targetBadge
-        depth       <- row.depth
-        active      <- row.active
-        hasBadge    <- row.hasBadge
-        canRename   <- row.canRename
-        canDelete   <- row.canDelete
+        name            <- row.name
+        targetBadge     <- row.targetBadge
+        depth           <- row.depth
+        active          <- row.active
+        hasBadge        <- row.hasBadge
+        hasOutline      <- row.hasOutline
+        outlineExpanded <- row.outlineExpanded
+        canRename       <- row.canRename
+        canDelete       <- row.canDelete
         on selected      -> selectFile(row.id)
         on dblClicked    -> startRename(row.id)
+        on toggleOutline -> toggleFileOutline(row.id)
         on startRename   -> startRename(row.id)
         on requestDelete -> requestDelete(row.id)
       }
@@ -58,6 +62,14 @@ rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
         on draftChanged -> renameDraftChanged(row.id)
         on committed    -> renameSubmitted(row.id)
         on cancelled    -> renameCancelled
+      }
+      outline => FnOutlineRow {
+        name        <- row.name
+        kindLabel   <- row.kindLabel
+        depth       <- row.depth
+        isComponent <- row.isComponent
+        isToken     <- row.isToken
+        on selected -> selectOutlineSymbol(row.id)
       }
       symbol => FnSymbolRow {
         name        <- row.name

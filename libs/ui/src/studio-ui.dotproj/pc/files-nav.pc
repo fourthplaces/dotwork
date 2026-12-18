@@ -13,7 +13,7 @@ public component FnFolderRow {
   prop name: string = "folder"
   prop depth: number = 0
   variant expanded
-  variant hovered trigger { hovered }
+  variant hovered trigger { hover }
   signal toggled
 
   render button root(type: "button", aria-expanded: expanded) {
@@ -82,11 +82,14 @@ public component FnFileRow {
   prop depth: number = 0
   variant active
   variant hasBadge
+  variant hasOutline
+  variant outlineExpanded
   variant canRename
   variant canDelete
-  variant hovered trigger { hovered }
+  variant hovered trigger { hover }
   signal selected
   signal dblClicked
+  signal toggleOutline
   signal startRename
   signal requestDelete
 
@@ -128,6 +131,27 @@ public component FnFileRow {
         gap: theme.space02
         flex: 1
         minWidth: 0
+      }
+      button outlineBtn(type: "button", title: "Toggle file exports", aria-label: "Toggle file exports", aria-expanded: outlineExpanded) {
+        on press -> toggleOutline
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 14px
+          height: 14px
+          padding: 0
+          border: { width: 0, style: solid, color: transparent }
+          background: transparent
+          color: theme.inkFaint
+          cursor: pointer
+          transform: rotate(0deg)
+          transition: transform 110ms ease
+          flexShrink: 0
+        }
+        style variant hasOutline { display: inline-flex }
+        style variant outlineExpanded { transform: rotate(90deg) }
+        icons.IconChevronRight(size: "xs")
       }
       span fileIcon {
         style { display: inline-flex; color: theme.inkMuted; flexShrink: 0 }
@@ -247,6 +271,75 @@ public component FnRenamingFileRow {
   }
 }
 
+public component FnOutlineRow {
+  prop name: string = "Button"
+  prop kindLabel: string = "comp"
+  prop depth: number = 1
+  variant isComponent
+  variant isToken
+  variant hovered trigger { hover }
+  signal selected
+
+  render div root(role: "treeitem") {
+    on press -> selected
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      width: 100%
+      height: 24px
+      minHeight: 24px
+      padding: { top: 0, right: theme.space02, bottom: 0, left: calc(8px + depth * 14px) }
+      radius: theme.radiusRow
+      background: transparent
+      color: theme.inkMuted
+      font: { family: theme.fontSans, size: theme.text2xs, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+      contain: layout style
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+      color: theme.inkPrimary
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        flex: 1
+        minWidth: 0
+      }
+      span compIcon {
+        style { display: none; color: theme.prop; flexShrink: 0 }
+        style variant isComponent { display: inline-flex }
+        icons.IconComponent(size: "xs")
+      }
+      span tokIcon {
+        style { display: none; color: theme.accent; flexShrink: 0 }
+        style variant isToken { display: inline-flex }
+        icons.IconToken(size: "xs")
+      }
+      span lbl {
+        style { minWidth: 0; overflow: hidden; textOverflow: ellipsis; whiteSpace: nowrap }
+        text name
+      }
+    }
+
+    span kindTag {
+      style {
+        font: { family: theme.fontMono, size: 9px }
+        color: theme.inkFaint
+        flexShrink: 0
+      }
+      text kindLabel
+    }
+  }
+}
+
 public component FnSymbolRow {
   prop name: string = "Button"
   prop pathLabel: string = "buttons.pc"
@@ -254,7 +347,7 @@ public component FnSymbolRow {
   variant active
   variant isComponent
   variant isToken
-  variant hovered trigger { hovered }
+  variant hovered trigger { hover }
   signal selected
   signal hovered
 
@@ -445,6 +538,7 @@ public component FnRefactorNotice {
           font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
           cursor: pointer
         }
+        style variant isError { display: none }
         text primaryLabel
       }
       button cascadeBtn(type: "button") {
@@ -482,6 +576,7 @@ public component FnRefactorNotice {
 public component FilesNavPanel {
   prop query: string = ""
   prop fileCountLabel: string = "0"
+  prop emptyText: string = "Single-file workspace"
   prop focusSeq: number = 0
   variant canCreate
   variant hasQuery
@@ -618,7 +713,7 @@ public component FilesNavPanel {
             color: theme.inkMuted
             font: { family: theme.fontSans, size: theme.textXs }
           }
-          text "Single-file workspace"
+          text emptyText
         }
       }
     }

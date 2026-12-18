@@ -570,6 +570,7 @@ export type DelegateSpec<T> = Record<
 >;
 
 interface DelegateRecord<T> {
+  key?: string | number;
   tag: string;
   item: T;
   handle: PcDomHandle;
@@ -646,25 +647,32 @@ function attachDelegates<T>(
   for (const [eventType, handlers] of Object.entries(delegates)) {
     if (eventType === "commit" || eventType === "cancel") continue;
     if (eventType === "pointerover" || eventType === "mouseover") {
-      // Deduplicate row hover so moving across child spans inside the same row only fires once.
-      let lastHoveredRoot: Element | null = null;
+      // Deduplicate row hover by logical row identity (safe across virtual row recycling and list whitespace).
+      let lastHoveredId: unknown = null;
       const listener = (ev: Event) => {
         const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
-        let hitRoot: Element | null = null;
+        let hitId: unknown = null;
         for (let i = 0; i < path.length; i++) {
           const n = path[i];
-          if (n instanceof Element && lookup(n)) {
-            hitRoot = n;
-            break;
+          if (n instanceof Element) {
+            const rec = lookup(n);
+            if (rec) {
+              hitId = rec.key !== undefined ? rec.key : rec.item;
+              break;
+            }
           }
           if (n === parentEl) break;
         }
-        if (!hitRoot || hitRoot === lastHoveredRoot) return;
-        lastHoveredRoot = hitRoot;
+        if (hitId === null) {
+          lastHoveredId = null;
+          return;
+        }
+        if (hitId === lastHoveredId) return;
+        lastHoveredId = hitId;
         matchAndDispatchDelegate(ev, parentEl, handlers, lookup);
       };
       const onLeave = () => {
-        lastHoveredRoot = null;
+        lastHoveredId = null;
       };
       parentEl.addEventListener(eventType, listener);
       parentEl.addEventListener("pointerleave", onLeave);
@@ -857,6 +865,12 @@ export function reconcileKeyed<T>(
       records = nextRecs;
       for (let i = 0; i < nextRecs.length; i++) {
         if (focusAutofocus(nextRecs[i].handle.root)) break;
+      }
+      for (let i = 0; i < nextRecs.length; i++) {
+        if (nextRecs[i].handle.root.getAttribute?.("aria-selected") === "true") {
+          scrollIntoViewNearest(nextRecs[i].handle.root);
+          break;
+        }
       }
       return;
     }
@@ -1393,8 +1407,10 @@ export interface BindInputOptions {
   onMoveNext?: (ev: Event) => void;
   /** ArrowUp list navigation (IME-safe, calls preventDefault). */
   onMovePrev?: (ev: Event) => void;
-  /** Tab semantic action (IME-safe, calls preventDefault). */
+  /** Tab semantic action (IME-safe, calls preventDefault; ignores Shift+Tab so reverse focus trap works). */
   onTab?: (ev: Event) => void;
+  /** Cmd+, / Ctrl+, settings shortcut while input is focused. */
+  onSettings?: (ev: Event) => void;
   flushSync?: () => void;
 }
 
@@ -1435,14 +1451,16 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
   };
   const onKeyDown = (ev: Event) => {
     const kev = ev as KeyboardEvent;
-    if (composing) return;
+    if (composing || kev.isComposing) return;
     if (kev.key === "Enter" && field.tagName !== "TEXTAREA") {
       if ((kev.metaKey || kev.ctrlKey) && opts.onAltEnter) {
         kev.preventDefault();
+        kev.stopPropagation();
         opts.onAltEnter(field.value, ev);
         opts.flushSync?.();
       } else if (opts.onEnter) {
         kev.preventDefault();
+        kev.stopPropagation();
         opts.onEnter(field.value, ev);
         opts.flushSync?.();
       } else if (opts.onCommit) {
@@ -1452,6 +1470,11 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
         opts.onCommit(field.value, ev);
         opts.flushSync?.();
       }
+    } else if (kev.key === "," && (kev.metaKey || kev.ctrlKey) && opts.onSettings) {
+      kev.preventDefault();
+      kev.stopPropagation();
+      opts.onSettings(ev);
+      opts.flushSync?.();
     } else if (kev.key === "ArrowDown" && opts.onMoveNext) {
       kev.preventDefault();
       opts.onMoveNext(ev);
@@ -1460,13 +1483,15 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
       kev.preventDefault();
       opts.onMovePrev(ev);
       opts.flushSync?.();
-    } else if (kev.key === "Tab" && opts.onTab) {
+    } else if (kev.key === "Tab" && !kev.shiftKey && opts.onTab) {
       kev.preventDefault();
+      kev.stopPropagation();
       opts.onTab(ev);
       opts.flushSync?.();
     } else if (kev.key === "Escape") {
       if (opts.onCancel) {
         kev.preventDefault();
+        kev.stopPropagation();
         dirty = false;
         field.value = committedValue;
         opts.onCancel(ev);
@@ -1489,7 +1514,7 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
   };
 
   const needsKeyDown = Boolean(
-    opts.onCommit || opts.onEnter || opts.onAltEnter || opts.onCancel || opts.onMoveNext || opts.onMovePrev || opts.onTab,
+    opts.onCommit || opts.onEnter || opts.onAltEnter || opts.onCancel || opts.onMoveNext || opts.onMovePrev || opts.onTab || opts.onSettings,
   );
   field.addEventListener("focus", onFocus);
   field.addEventListener("compositionstart", onCompStart);
@@ -1590,7 +1615,10 @@ function handleTopLayerKeyDown(ev: KeyboardEvent) {
     if (focusables.length === 0) return;
     const firstEl = focusables[0];
     const lastEl = focusables[focusables.length - 1];
-    const active = document.activeElement;
+    const rootNode = typeof top.el.getRootNode === "function" ? top.el.getRootNode() : null;
+    const active = (rootNode && "activeElement" in rootNode
+      ? (rootNode as Document | ShadowRoot).activeElement
+      : null) ?? document.activeElement;
     const inside = nodeInside(top.el, active);
     if (!inside) {
       ev.preventDefault();

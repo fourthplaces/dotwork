@@ -98,6 +98,20 @@ function computeSearchHits(data: FilesNavFlowData): SearchHit[] {
     }));
 }
 
+function groupSymbolsByFile(symbols: ReadonlyArray<LeftPcSearchSymbol>): Map<string, LeftPcSearchSymbol[]> {
+  const map = new Map<string, LeftPcSearchSymbol[]>();
+  for (const sym of symbols) {
+    if (sym.kind === 'file') continue;
+    let list = map.get(sym.path);
+    if (!list) {
+      list = [];
+      map.set(sym.path, list);
+    }
+    if (list.length < 40) list.push(sym);
+  }
+  return map;
+}
+
 function normalizePcPath(raw: string): string {
   const clean = raw.trim().replace(/^\/+/, '');
   if (!clean) return '';
@@ -142,6 +156,41 @@ function stageSymbolSelection(item: LeftPcSearchSymbol | null, data: FilesNavFlo
   }
 }
 
+function routeRefactorPreview<TConfirm, TBlocked>(
+  ev: {
+    readonly kind: 'rename' | 'delete';
+    readonly fromFile: string;
+    readonly toFile: string;
+    readonly impactCount: number;
+    readonly affectedFiles: number;
+    readonly error: string | null;
+  },
+  next: {
+    readonly confirmingRefactor: (fields: {
+      readonly kind: 'rename' | 'delete';
+      readonly fromFile: string;
+      readonly toFile: string;
+      readonly impactCount: number;
+      readonly affectedFiles: number;
+    }) => TConfirm;
+    readonly refactorBlocked: (fields: {
+      readonly fromFile: string;
+      readonly error: string;
+    }) => TBlocked;
+  },
+): TConfirm | TBlocked {
+  if (ev.error && ev.error.trim().length > 0) {
+    return next.refactorBlocked({ fromFile: ev.fromFile, error: ev.error });
+  }
+  return next.confirmingRefactor({
+    kind: ev.kind,
+    fromFile: ev.fromFile,
+    toFile: ev.toFile,
+    impactCount: ev.impactCount,
+    affectedFiles: ev.affectedFiles,
+  });
+}
+
 export const filesNavPure = defineFilesNavPure({
   flow: {
     browsing: {
@@ -152,14 +201,7 @@ export const filesNavPure = defineFilesNavPure({
         data.focusSearchSeq += 1;
       },
       refactorPreviewResolved(_st, ev, next) {
-        return next.confirmingRefactor({
-          kind: ev.kind,
-          fromFile: ev.fromFile,
-          toFile: ev.toFile,
-          impactCount: ev.impactCount,
-          affectedFiles: ev.affectedFiles,
-          error: ev.error,
-        });
+        return routeRefactorPreview(ev, next);
       },
       queryChanged(_st, ev, data) {
         data.query = ev.value;
@@ -200,8 +242,18 @@ export const filesNavPure = defineFilesNavPure({
         nextMap[key] = !nextMap[key];
         data.collapsedFolders = nextMap;
       },
+      toggleFileOutline(_st, ev, data) {
+        const nextMap = { ...data.expandedFiles };
+        nextMap[ev.id] = !nextMap[ev.id];
+        data.expandedFiles = nextMap;
+      },
       selectFile(_st, ev, next, data) {
         data.emitPath = ev.id;
+        return next.stay();
+      },
+      selectOutlineSymbol(_st, ev, next, data) {
+        const hit = data.symbols.find((s) => `out:${s.path}:${s.kind}:${s.name}` === ev.id) ?? null;
+        stageSymbolSelection(hit, data);
         return next.stay();
       },
       selectSymbol(_st, ev, next, data) {
@@ -224,6 +276,11 @@ export const filesNavPure = defineFilesNavPure({
         return next.renaming({ path: ev.id, draft: ev.id });
       },
       requestDelete(_st, ev, next, data) {
+        // Hard last-file safeguard: never allow deleting the sole remaining document in a workspace.
+        if (!data.canDelete || data.entries.length <= 1) {
+          data.emitPath = '';
+          return next.stay();
+        }
         data.emitPath = ev.id;
         return next.stay();
       },
@@ -238,14 +295,7 @@ export const filesNavPure = defineFilesNavPure({
         return next.browsing();
       },
       refactorPreviewResolved(_st, ev, next) {
-        return next.confirmingRefactor({
-          kind: ev.kind,
-          fromFile: ev.fromFile,
-          toFile: ev.toFile,
-          impactCount: ev.impactCount,
-          affectedFiles: ev.affectedFiles,
-          error: ev.error,
-        });
+        return routeRefactorPreview(ev, next);
       },
       newFileDraftChanged(_st, ev, next) {
         return next.creating({ draft: ev.value });
@@ -273,14 +323,7 @@ export const filesNavPure = defineFilesNavPure({
         return next.browsing();
       },
       refactorPreviewResolved(_st, ev, next) {
-        return next.confirmingRefactor({
-          kind: ev.kind,
-          fromFile: ev.fromFile,
-          toFile: ev.toFile,
-          impactCount: ev.impactCount,
-          affectedFiles: ev.affectedFiles,
-          error: ev.error,
-        });
+        return routeRefactorPreview(ev, next);
       },
       renameDraftChanged(st, ev, next) {
         return next.renaming({ path: st.path, draft: ev.value });
@@ -315,16 +358,13 @@ export const filesNavPure = defineFilesNavPure({
         return next.browsing();
       },
       refactorPreviewResolved(_st, ev, next) {
-        return next.confirmingRefactor({
-          kind: ev.kind,
-          fromFile: ev.fromFile,
-          toFile: ev.toFile,
-          impactCount: ev.impactCount,
-          affectedFiles: ev.affectedFiles,
-          error: ev.error,
-        });
+        return routeRefactorPreview(ev, next);
       },
       confirmRefactorPrimary(st, _ev, next, data) {
+        if (st.kind === 'delete' && data.entries.length <= 1) {
+          data.emitPath = '';
+          return next.browsing();
+        }
         data.emitRefactorKind = st.kind;
         data.emitPath = st.fromFile;
         data.emitTargetPath = st.toFile;
@@ -332,11 +372,31 @@ export const filesNavPure = defineFilesNavPure({
         return next.browsing();
       },
       confirmRefactorCascade(st, _ev, next, data) {
+        if (data.entries.length <= 1) {
+          data.emitPath = '';
+          return next.browsing();
+        }
         data.emitRefactorKind = 'delete';
         data.emitPath = st.fromFile;
         data.emitTargetPath = '';
         data.emitDeletePolicy = 'cascadeDelete';
         return next.browsing();
+      },
+      cancelRefactor(_st, _ev, next) {
+        return next.browsing();
+      },
+    },
+
+    refactorBlocked: {
+      synced(_st, ev, data) {
+        applySynced(ev, data);
+      },
+      focusSearchRequested(_st, _ev, next, data) {
+        data.focusSearchSeq += 1;
+        return next.browsing();
+      },
+      refactorPreviewResolved(_st, ev, next) {
+        return routeRefactorPreview(ev, next);
       },
       cancelRefactor(_st, _ev, next) {
         return next.browsing();
@@ -362,8 +422,9 @@ export const filesNavPure = defineFilesNavPure({
   views: {
     ui(st, data) {
       const isConfirm = st.state === 'confirmingRefactor';
-      const isErr = isConfirm && Boolean(st.error);
-      const isDel = isConfirm && st.kind === 'delete' && !isErr;
+      const isErr = st.state === 'refactorBlocked';
+      const isDel = isConfirm && st.kind === 'delete';
+      const hasQuery = data.query.trim().length > 0;
       const title = isErr
         ? 'Refactor blocked'
         : isConfirm && st.kind === 'rename'
@@ -372,7 +433,7 @@ export const filesNavPure = defineFilesNavPure({
             ? `Delete ${st.fromFile.split('/').pop() ?? st.fromFile}?`
             : '';
       const summary = isErr
-        ? st.error ?? ''
+        ? st.error
         : isConfirm && st.kind === 'rename'
           ? st.impactCount > 0
             ? `Updates ${st.impactCount} import${st.impactCount === 1 ? '' : 's'} across ${st.affectedFiles} file${st.affectedFiles === 1 ? '' : 's'} -> ${st.toFile}`
@@ -385,12 +446,13 @@ export const filesNavPure = defineFilesNavPure({
       const primaryLabel = isConfirm && st.kind === 'rename' ? 'Rename' : 'Detach & Delete';
       return {
         fileCountLabel: `${data.entries.length}`,
+        emptyText: hasQuery ? 'No matching files or symbols' : 'Single-file workspace',
         focusSearchSeq: data.focusSearchSeq,
         canCreate: data.canCreate,
-        hasQuery: data.query.trim().length > 0,
+        hasQuery,
         embedded: data.embedded,
         creating: st.state === 'creating',
-        hasRefactor: isConfirm,
+        hasRefactor: isConfirm || isErr,
         refactorTitle: title,
         refactorSummary: summary,
         refactorPrimaryLabel: primaryLabel,
@@ -432,6 +494,8 @@ export const filesNavPure = defineFilesNavPure({
             expanded: false,
             active: isAct,
             hasBadge: false,
+            hasOutline: false,
+            outlineExpanded: false,
             canRename: false,
             canDelete: false,
             isComponent: item.kind === 'component',
@@ -442,9 +506,11 @@ export const filesNavPure = defineFilesNavPure({
       }
 
       const roots = buildFolderTree(data.entries);
+      const outlineByFile = groupSymbolsByFile(data.symbols);
       const rows: FnRow[] = [];
       const renamingPath = st.state === 'renaming' ? st.path : '';
       const renameDraft = st.state === 'renaming' ? st.draft : '';
+      const allowDelete = data.canDelete && data.entries.length > 1;
       const walk = (nodes: Array<FolderTreeNode | FileTreeNode>, depth: number) => {
         for (const node of nodes) {
           if (node.kind === 'folder') {
@@ -461,6 +527,8 @@ export const filesNavPure = defineFilesNavPure({
               expanded,
               active: false,
               hasBadge: false,
+              hasOutline: false,
+              outlineExpanded: false,
               canRename: false,
               canDelete: false,
               isComponent: false,
@@ -472,6 +540,9 @@ export const filesNavPure = defineFilesNavPure({
             const isRenaming = renamingPath === p;
             const isAct = p === data.activePath || node.entry.active;
             const showBadge = Boolean(node.entry.target && node.entry.target !== 'any');
+            const fileExports = outlineByFile.get(p) ?? [];
+            const hasOutline = fileExports.length > 0;
+            const outlineExpanded = hasOutline && Boolean(data.expandedFiles[p]);
             rows.push({
               id: p,
               kind: { kind: isRenaming ? 'renaming' : 'file' },
@@ -484,11 +555,37 @@ export const filesNavPure = defineFilesNavPure({
               expanded: false,
               active: isAct,
               hasBadge: showBadge,
+              hasOutline,
+              outlineExpanded,
               canRename: data.canRename,
-              canDelete: data.canDelete,
+              canDelete: allowDelete,
               isComponent: false,
               isToken: false,
             });
+            if (!isRenaming && outlineExpanded) {
+              for (const sym of fileExports) {
+                rows.push({
+                  id: `out:${p}:${sym.kind}:${sym.name}`,
+                  kind: { kind: 'outline' },
+                  name: sym.name,
+                  depth: depth + 1,
+                  targetBadge: '',
+                  pathLabel: p,
+                  kindLabel:
+                    sym.kind === 'component' ? 'comp' : sym.kind === 'token' ? 'tok' : 'style',
+                  draft: '',
+                  expanded: false,
+                  active: false,
+                  hasBadge: false,
+                  hasOutline: false,
+                  outlineExpanded: false,
+                  canRename: false,
+                  canDelete: false,
+                  isComponent: sym.kind === 'component',
+                  isToken: sym.kind === 'token',
+                });
+              }
+            }
           }
         }
       };

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type {
   BoardCanvasItem,
   ComponentPreviewProvider,
@@ -5,8 +6,6 @@ import type {
   LayerNode,
 } from '@dotwork/stage-protocol';
 import type {
-  LeftFileDeletePolicy,
-  LeftFileRefactorPreview,
   LeftPcPageEntry,
   LeftPcSearchSymbol,
 } from '../../../models.ts';
@@ -162,18 +161,14 @@ export type LeftEntitiesPanelProps = {
   sections?: LeftSidebarSection[];
   /** Multi-file Paperclip Pages / Files drawer entries & symbols. */
   pcPages?: LeftPcPageEntry[];
-  /** Optional compiled Paperclip Metal Files Navigator slot (zero-React `.pc` + `.machine` + `.rail`). */
-  filesNavigatorSlot?: unknown;
+  /** Compiled Paperclip Metal Files Navigator slot (zero-React `.pc` + `.machine` + `.rail`). */
+  filesNavigatorSlot?: ReactNode;
   activePcPagePath?: string | null;
   pcSearchSymbols?: LeftPcSearchSymbol[];
   focusFilesSearchNonce?: number;
   onSelectPcPage?: (path: string, focusComponent?: string) => void;
   onSelectStyleMixin?: (mixin: { file: string; name: string }) => void;
   onCreatePcPage?: (relPath: string) => void;
-  onPreviewRenamePcPage?: (fromFile: string, toFile: string) => Promise<LeftFileRefactorPreview | null>;
-  onRenamePcPage?: (fromFile: string, toFile: string) => void | Promise<void>;
-  onPreviewDeletePcPage?: (file: string) => Promise<LeftFileRefactorPreview | null>;
-  onDeletePcPage?: (file: string, policy: LeftFileDeletePolicy) => void | Promise<void>;
   canvases?: BoardCanvasItem[];
   activeCanvasId?: string | null;
   onAddCanvas?: () => void;

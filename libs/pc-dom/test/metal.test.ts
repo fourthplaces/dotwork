@@ -1347,3 +1347,48 @@ test("pushTopLayer dismissOnOutsidePointer dismisses on backdrop pointerdown but
 
   pop();
 });
+
+test("bindInput stops Escape propagation, ignores Shift+Tab on onTab, and handles Cmd+comma onSettings", () => {
+  const input = new FakeElement("input");
+  input.value = "query";
+  const events: string[] = [];
+  const handle = bindInput(input as any, {
+    onTab: () => events.push("tab"),
+    onCancel: () => events.push("cancel"),
+    onSettings: () => events.push("settings"),
+  });
+
+  // Shift+Tab MUST NOT trigger onTab (so modal focus trap can reverse-tab!)
+  input.dispatchEvent({ type: "keydown", key: "Tab", shiftKey: true });
+  assert.deepEqual(events, []);
+
+  // Plain Tab triggers onTab
+  let tabStopped = false;
+  input.dispatchEvent({
+    type: "keydown",
+    key: "Tab",
+    shiftKey: false,
+    stopPropagation() { tabStopped = true; },
+  });
+  assert.deepEqual(events, ["tab"]);
+  assert.equal(tabStopped, true);
+
+  // Cmd+, triggers onSettings
+  input.dispatchEvent({ type: "keydown", key: ",", metaKey: true });
+  assert.deepEqual(events, ["tab", "settings"]);
+
+  // Escape MUST call BOTH preventDefault and stopPropagation so Studio global Escape never double-fires!
+  let escPrevented = false;
+  let escStopped = false;
+  input.dispatchEvent({
+    type: "keydown",
+    key: "Escape",
+    preventDefault() { escPrevented = true; },
+    stopPropagation() { escStopped = true; },
+  });
+  assert.deepEqual(events, ["tab", "settings", "cancel"]);
+  assert.equal(escPrevented, true);
+  assert.equal(escStopped, true);
+
+  handle.destroy();
+});

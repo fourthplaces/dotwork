@@ -3,7 +3,7 @@
 
 import "../../studio-ui.dotproj/pc/quick-find.pc.css";
 import { createScheduler, faultBoundary, focusAutofocus, reconcileKeyed, reconcileVirtual, safeUrl, unmountWithExit } from "@dotwork/pc-dom";
-import { createQfChildFileRow, createQfCommandRow, createQfComponentRow, createQfExportRow, createQfFileRow, createQfFolderRow, createQfPreviewAi, createQfPreviewColorToken, createQfPreviewCommand, createQfPreviewComponent, createQfPreviewEmpty, createQfPreviewFile, createQfPreviewFolder, createQfPreviewProperties, createQfPreviewStandards, createQfPreviewValueToken, createQfPropertyGroupCard, createQfSectionRow, createQfStandardSwitchRow, createQfTokenRow, createQuickFindModalView } from "../../studio-ui.dotproj/pc/quick-find.pc.dom.ts";
+import { createQfChildFileRow, createQfCommandRow, createQfComponentRow, createQfExportRow, createQfFileRow, createQfFolderRow, createQfPreviewAi, createQfPreviewColorToken, createQfPreviewCommand, createQfPreviewComponent, createQfPreviewEmpty, createQfPreviewFile, createQfPreviewFolder, createQfPreviewProperties, createQfPreviewStandards, createQfPreviewValueToken, createQfPropTokenRow, createQfPropertyGroupCard, createQfSectionRow, createQfStandardSwitchRow, createQfTokenRow, createQuickFindModalView } from "../../studio-ui.dotproj/pc/quick-find.pc.dom.ts";
 
 export const RAIL_NAME = "quick_find";
 export const METAL_CSS = "";
@@ -133,6 +133,7 @@ function _mount_QfPreviewComponent_3(ctxMap, parentCtx, scheduler, depth, opts) 
     flush() {
       if (!_task.alive) return;
       const _v_preview = _readView(ctx, "preview");
+      _h.set_itemId(_v_preview?.itemId);
       _h.set_name(_v_preview?.name);
       _h.set_path(_v_preview?.path);
       _h.set_usageLabel(_v_preview?.usageLabel);
@@ -455,6 +456,9 @@ function _mount_QfPreviewStandards_9(ctxMap, parentCtx, scheduler, depth, opts) 
     _cleanups.push(_h.onSignal("selectReadAaa", (payload) => { _dispatch(ctx, "selectReadAaa", payload); scheduler.flushSync(); }));
   }
   if (typeof _h.onSignal === "function") {
+    _cleanups.push(_h.onSignal("showAllPressed", (payload) => { _dispatch(ctx, "showAllStandardsPressed", payload); scheduler.flushSync(); }));
+  }
+  if (typeof _h.onSignal === "function") {
     _cleanups.push(_h.onSignal("toggleToml", (payload) => { _dispatch(ctx, "tomlToggled", payload); scheduler.flushSync(); }));
   }
   const _vcfg_0 = opts?.virtual?.["switches"];
@@ -491,12 +495,14 @@ function _mount_QfPreviewStandards_9(ctxMap, parentCtx, scheduler, depth, opts) 
       _h.set_readAaa(_v_preview?.readAaa);
       _h.set_showToml(_v_preview?.showToml);
       _h.set_showPosture(_v_preview?.showPosture);
+      _h.set_hasHiddenStandards(_v_preview?.hasHiddenStandards);
       if (_list_0) _list_0.reconcile(_vcfg_0?.window ? undefined : (_v_preview?.switches ?? []));
       if (ctx && typeof ctx.canAccept === "function") {
         const _ep = typeof ctx.getStateEpoch === "function" ? ctx.getStateEpoch() : -2;
         if (_ep !== _lastEpoch || _ep === -2) {
           _lastEpoch = _ep;
           if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("selectCrafted", !ctx.canAccept("selectCrafted")); else if (_h.nodes["selectCrafted"]) _h.nodes["selectCrafted"].disabled = !ctx.canAccept("selectCrafted");
+          if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("showAllPressed", !ctx.canAccept("showAllStandardsPressed")); else if (_h.nodes["showAllPressed"]) _h.nodes["showAllPressed"].disabled = !ctx.canAccept("showAllStandardsPressed");
           if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("selectFreeform", !ctx.canAccept("selectFreeform")); else if (_h.nodes["selectFreeform"]) _h.nodes["selectFreeform"].disabled = !ctx.canAccept("selectFreeform");
           if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("selectStrict", !ctx.canAccept("selectStrict")); else if (_h.nodes["selectStrict"]) _h.nodes["selectStrict"].disabled = !ctx.canAccept("selectStrict");
           if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("toggleToml", !ctx.canAccept("tomlToggled")); else if (_h.nodes["toggleToml"]) _h.nodes["toggleToml"].disabled = !ctx.canAccept("tomlToggled");
@@ -530,6 +536,9 @@ function _mount_QfPreviewProperties_10(ctxMap, parentCtx, scheduler, depth, opts
   let _lastEpoch = -1;
   const _h = createQfPreviewProperties(undefined, undefined, opts);
   const _cleanups = [];
+  if (typeof _h.onSignal === "function") {
+    _cleanups.push(_h.onSignal("openInspector", (payload) => { _dispatch(ctx, "openInspectorPressed", payload); scheduler.flushSync(); }));
+  }
   const _vcfg_0 = opts?.virtual?.["groups"];
   const _lopts_0 = {
     key: (row) => row.id,
@@ -541,6 +550,22 @@ function _mount_QfPreviewProperties_10(ctxMap, parentCtx, scheduler, depth, opts
   };
   const _list_0 = _h.slots["groups"] ? (_vcfg_0 ? reconcileVirtual(_h.slots["groups"], { ..._lopts_0, scrollContainer: _vcfg_0.scrollContainer ?? _h.nodes[_vcfg_0.scrollPort] ?? _h.slots["groups"].parent, itemHeight: _vcfg_0.itemHeight, overscan: _vcfg_0.overscan, window: _vcfg_0.window }) : reconcileKeyed(_h.slots["groups"], _lopts_0)) : null;
   if (_list_0) _cleanups.push(() => _list_0.destroy());
+  const _vcfg_1 = opts?.virtual?.["tokens"];
+  const _lopts_1 = {
+    key: (row) => row.id,
+    create: () => createQfPropTokenRow(),
+    update: (rh, row) => {
+      rh.set_name(row?.name);
+      rh.set_valueLabel(row?.valueLabel);
+      rh.set_swatchBg(row?.swatchBg);
+      rh.set_hasColor(row?.hasColor);
+    },
+    delegates: {
+      "click": [{ port: "selected", handler: (row, ev) => { _dispatch(ctx, "selectTokenItem", { "id": row?.id }); scheduler.flushSync(); } }],
+    },
+  };
+  const _list_1 = _h.slots["tokens"] ? (_vcfg_1 ? reconcileVirtual(_h.slots["tokens"], { ..._lopts_1, scrollContainer: _vcfg_1.scrollContainer ?? _h.nodes[_vcfg_1.scrollPort] ?? _h.slots["tokens"].parent, itemHeight: _vcfg_1.itemHeight, overscan: _vcfg_1.overscan, window: _vcfg_1.window }) : reconcileKeyed(_h.slots["tokens"], _lopts_1)) : null;
+  if (_list_1) _cleanups.push(() => _list_1.destroy());
   const _task = {
     depth,
     alive: true,
@@ -549,6 +574,14 @@ function _mount_QfPreviewProperties_10(ctxMap, parentCtx, scheduler, depth, opts
       const _v_preview = _readView(ctx, "preview");
       _h.set_heading(_v_preview?.propHeading);
       if (_list_0) _list_0.reconcile(_vcfg_0?.window ? undefined : (_v_preview?.propGroups ?? []));
+      if (_list_1) _list_1.reconcile(_vcfg_1?.window ? undefined : (_v_preview?.propTokens ?? []));
+      if (ctx && typeof ctx.canAccept === "function") {
+        const _ep = typeof ctx.getStateEpoch === "function" ? ctx.getStateEpoch() : -2;
+        if (_ep !== _lastEpoch || _ep === -2) {
+          _lastEpoch = _ep;
+          if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("openInspector", !ctx.canAccept("openInspectorPressed")); else if (_h.nodes["openInspector"]) _h.nodes["openInspector"].disabled = !ctx.canAccept("openInspectorPressed");
+        }
+      }
     },
   };
   _cleanups.push(_subView(ctx, "preview", () => scheduler.schedule(_task)));
@@ -593,6 +626,9 @@ function _mount_QuickFindModalView_0(ctxMap, parentCtx, scheduler, depth, opts) 
     _cleanups.push(_h.onSignal("askAiToggled", (payload) => { _dispatch(ctx, "askAiToggled", payload); scheduler.flushSync(); }));
   }
   if (typeof _h.onSignal === "function") {
+    _cleanups.push(_h.onSignal("settingsOpened", (payload) => { _dispatch(ctx, "settingsShortcutPressed", payload); scheduler.flushSync(); }));
+  }
+  if (typeof _h.onSignal === "function") {
     _cleanups.push(_h.onSignal("closed", (payload) => { _dispatch(ctx, "closed", payload); scheduler.flushSync(); }));
   }
   const _vcfg_0 = opts?.virtual?.["results"];
@@ -617,6 +653,7 @@ function _mount_QuickFindModalView_0(ctxMap, parentCtx, scheduler, depth, opts) 
           break;
         }
         case "component": {
+          rh.set_itemId(row?.id);
           rh.set_name(row?.name);
           rh.set_subtitle(row?.subtitle);
           rh.set_active(row?.active);
@@ -794,6 +831,7 @@ function _mount_QuickFindModalView_0(ctxMap, parentCtx, scheduler, depth, opts) 
       if (_dv & 8) _h.set_secondaryKeyLabel(_v_ui?.secondaryKeyLabel);
       if (_dv & 8) _h.set_secondaryActionLabel(_v_ui?.secondaryActionLabel);
       if (_dv & 8) _h.set_aiMode(_v_ui?.aiMode);
+      if (_dv & 8) _h.set_dragging(_v_ui?.dragging);
       if (_dv & 8) _h.set_showSecondary(_v_ui?.showSecondary);
       if (_dv & 2) if (_list_0) _list_0.reconcile(_vcfg_0?.window ? undefined : (_v_list?.rows ?? []));
       if (ctx && typeof ctx.canAccept === "function") {
@@ -801,7 +839,7 @@ function _mount_QuickFindModalView_0(ctxMap, parentCtx, scheduler, depth, opts) 
         if (_ep !== _lastEpoch || _ep === -2) {
           _lastEpoch = _ep;
           if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("askAiToggled", !ctx.canAccept("askAiToggled")); else if (_h.nodes["askAiToggled"]) _h.nodes["askAiToggled"].disabled = !ctx.canAccept("askAiToggled");
-          if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("queryChanged", !(ctx.canAccept("queryChanged") || ctx.canAccept("itemActivated") || ctx.canAccept("itemUsed") || ctx.canAccept("movedNext") || ctx.canAccept("movedPrev") || ctx.canAccept("closed"))); else if (_h.nodes["queryChanged"]) _h.nodes["queryChanged"].disabled = !(ctx.canAccept("queryChanged") || ctx.canAccept("itemActivated") || ctx.canAccept("itemUsed") || ctx.canAccept("movedNext") || ctx.canAccept("movedPrev") || ctx.canAccept("closed"));
+          if (typeof _h.setSignalDisabled === "function") _h.setSignalDisabled("queryChanged", !(ctx.canAccept("queryChanged") || ctx.canAccept("itemActivated") || ctx.canAccept("itemUsed") || ctx.canAccept("movedNext") || ctx.canAccept("movedPrev") || ctx.canAccept("settingsShortcutPressed") || ctx.canAccept("closed"))); else if (_h.nodes["queryChanged"]) _h.nodes["queryChanged"].disabled = !(ctx.canAccept("queryChanged") || ctx.canAccept("itemActivated") || ctx.canAccept("itemUsed") || ctx.canAccept("movedNext") || ctx.canAccept("movedPrev") || ctx.canAccept("settingsShortcutPressed") || ctx.canAccept("closed"));
         }
       }
     },

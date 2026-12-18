@@ -1130,7 +1130,7 @@ fn emit_component_class(
             child_sig_targets.push(st);
         } else if matches!(
             st.event.as_str(),
-            "input" | "change" | "commit" | "enter" | "altCommit" | "cancel" | "blur" | "moveNext" | "movePrev" | "tab"
+            "input" | "change" | "commit" | "enter" | "altCommit" | "cancel" | "blur" | "moveNext" | "movePrev" | "tab" | "settings"
         ) {
             let gi = if let Some(&existing) = path_to_input_group.get(&st.path) {
                 existing
@@ -2041,6 +2041,10 @@ fn emit_component_class(
                         )),
                         "tab" => opts_parts.push(format!(
                             "onTab: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "settings" => opts_parts.push(format!(
+                            "onSettings: () => this._emitSig({}, {{}})",
                             js_str(sname)
                         )),
                         _ => {}

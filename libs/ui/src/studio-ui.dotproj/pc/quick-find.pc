@@ -245,16 +245,17 @@ public component QfSectionRow {
 }
 
 public component QfComponentRow {
+  prop itemId: string = ""
   prop name: string = "Component"
   prop subtitle: string = ""
   variant active
   variant canUse
-  variant hovered trigger { hovered }
+  variant hovered trigger { hover }
   signal selected
   signal hovered
   signal used
 
-  render div root(role: "option", aria-selected: active) {
+  render div root(role: "option", aria-selected: active, draggable: "true", data-dw-drag-id: itemId) {
     on press -> selected
     on hover -> hovered
     style extends qfRowBase {}
@@ -293,7 +294,7 @@ public component QfFileRow {
   prop name: string = "page.pc"
   prop subtitle: string = ""
   variant active
-  variant hovered trigger { hovered }
+  variant hovered trigger { hover }
   signal selected
   signal hovered
 
@@ -327,7 +328,7 @@ public component QfFolderRow {
   prop name: string = "pc"
   prop subtitle: string = ""
   variant active
-  variant hovered trigger { hovered }
+  variant hovered trigger { hover }
   signal selected
   signal hovered
 
@@ -364,7 +365,7 @@ public component QfTokenRow {
   variant active
   variant hasColor
   variant canUse
-  variant hovered trigger { hovered }
+  variant hovered trigger { hover }
   signal selected
   signal hovered
   signal used
@@ -423,7 +424,7 @@ public component QfCommandRow {
   variant active
   variant statusActive
   variant hasBadge
-  variant hovered trigger { hovered }
+  variant hovered trigger { hover }
   signal selected
   signal hovered
 
@@ -530,6 +531,7 @@ public component QfPreviewAi {
 }
 
 public component QfPreviewComponent {
+  prop itemId: string = ""
   prop name: string = "Component"
   prop path: string = ""
   prop usageLabel: string = ""
@@ -542,7 +544,7 @@ public component QfPreviewComponent {
   render div root {
     style extends qfPreviewCol {}
 
-    div stage {
+    div stage(draggable: "true", data-dw-drag-id: itemId) {
       style extends qfPreviewStage { padding: theme.space04 }
       img liveImg(src: previewImageUrl, alt: name, draggable: "false", data-testid: "quick-find-component-preview-img") {
         style {
@@ -1004,7 +1006,7 @@ public component QfStandardSwitchRow {
   variant enabled
   signal toggled
 
-  render button root(type: "button") {
+  render button root(type: "button", role: "switch", aria-checked: enabled) {
     on press -> toggled
     style extends qfSpreadRow {
       gap: 10px
@@ -1070,6 +1072,7 @@ public component QfPreviewStandards {
   variant readAaa
   variant showToml
   variant showPosture
+  variant hasHiddenStandards
   signal selectFreeform
   signal selectCrafted
   signal selectStrict
@@ -1077,6 +1080,7 @@ public component QfPreviewStandards {
   signal selectReadAa
   signal selectReadAaPlus
   signal selectReadAaa
+  signal showAllPressed
   signal toggleToml
 
   render div root(data-testid: "spotlight-standards-pane-all") {
@@ -1171,6 +1175,20 @@ public component QfPreviewStandards {
       slot switches
     }
 
+    button showAllBtn(type: "button", data-testid: "spotlight-standards-show-all") {
+      on press -> showAllPressed
+      style extends qfSmallBtn {
+        display: none
+        alignSelf: flex-start
+        height: auto
+        padding: { x: theme.space03, y: theme.space02 }
+        color: theme.accent
+        font: { family: theme.fontSans, size: theme.text2xs, weight: 500 }
+      }
+      style variant hasHiddenStandards { display: inline-flex }
+      text "Show all standards"
+    }
+
     div tomlFoot {
       style { display: flex; flexDirection: column; gap: theme.space3; marginTop: theme.space02 }
       button tomlBtn(type: "button") {
@@ -1220,18 +1238,81 @@ public component QfPropertyGroupCard {
   }
 }
 
+public component QfPropTokenRow {
+  prop name: string = "accent"
+  prop valueLabel: string = "#85aed1"
+  prop swatchBg: string = "transparent"
+  variant hasColor
+  variant hovered trigger { hover }
+  signal selected
+
+  render button root(type: "button") {
+    on press -> selected
+    style extends qfSpreadRow {
+      width: 100%
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusRow
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgPanel
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.text2xs }
+      cursor: pointer
+      textAlign: left
+      contain: layout style
+    }
+    style variant hovered { background: theme.tintSubtle; color: theme.inkPrimary }
+
+    div left {
+      style extends qfRowLeft { gap: theme.space3 }
+      span swatch {
+        style {
+          display: none
+          width: 12px
+          height: 12px
+          radius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.borderStrong }
+          background: swatchBg
+          flexShrink: 0
+        }
+        style variant hasColor { display: inline-block }
+      }
+      span n {
+        style extends qfRowName {}
+        text name
+      }
+    }
+    span v {
+      style extends qfRowSub {}
+      text valueLabel
+    }
+  }
+}
+
 public component QfPreviewProperties {
   prop heading: string = "Paperclip & CSS Properties"
+  signal openInspector
 
   render div root {
     style { display: flex; flexDirection: column; gap: theme.space03; height: 100%; overflowY: auto }
-    span title {
-      style { font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }; color: theme.inkPrimary }
-      text heading
+    div head {
+      style extends qfSpreadRow {}
+      span title {
+        style { font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }; color: theme.inkPrimary }
+        text heading
+      }
+      button inspectorBtn(type: "button", data-testid: "spotlight-open-inspector") {
+        on press -> openInspector
+        style extends qfSmallBtn { height: 24px; font: { family: theme.fontSans, size: theme.text2xs, weight: 500 } }
+        text "Open Inspector"
+      }
     }
     div groupsList {
       style { display: flex; flexDirection: column; gap: theme.space3 }
       slot groups
+    }
+    div tokensList {
+      style { display: flex; flexDirection: column; gap: theme.space02 }
+      slot tokens
     }
   }
 }
@@ -1245,6 +1326,7 @@ public component QuickFindModalView {
   prop secondaryKeyLabel: string = "⌘↵"
   prop secondaryActionLabel: string = "Insert instance"
   variant aiMode
+  variant dragging
   variant showSecondary
   signal queryChanged(value: string)
   signal itemActivated(value: string)
@@ -1252,6 +1334,7 @@ public component QuickFindModalView {
   signal movedNext
   signal movedPrev
   signal askAiToggled
+  signal settingsOpened
   signal closed
 
   render div backdrop(data-testid: "quick-find-backdrop") {
@@ -1264,6 +1347,12 @@ public component QuickFindModalView {
       alignItems: flex-start
       justifyContent: center
       paddingTop: 10vh
+      opacity: 1
+      transition: opacity 120ms ease
+    }
+    style variant dragging {
+      opacity: 0.16
+      pointerEvents: none
     }
 
     div modal(role: "dialog", aria-modal: "true", aria-label: "Quick Find", data-testid: "quick-find-modal") {
@@ -1312,6 +1401,7 @@ public component QuickFindModalView {
             on moveNext -> movedNext
             on movePrev -> movedPrev
             on tab -> askAiToggled
+            on settings -> settingsOpened
             style {
               flex: 1
               minWidth: 0

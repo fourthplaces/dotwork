@@ -38,7 +38,7 @@ jobs:
         with:
           workspaces: libs/rust -> target
           key: linux-nodebug-v1
-      - name: Build .machine compiler & generate contexts
+      - name: Build .machine & .rail compilers & generate contexts
         env:
           TINKERTANK_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
         run: |
@@ -54,6 +54,16 @@ jobs:
           echo "TINKERTANK_DIR=${TINKER_DIR}" >> "$GITHUB_ENV"
           echo "MACHINE_BIN_DIR=${TINKER_DIR}/target/release" >> "$GITHUB_ENV"
           TINKERTANK_DIR="${TINKER_DIR}" MACHINE_BIN_DIR="${TINKER_DIR}/target/release" node scripts/machine-build.mjs
+          AIRAIL_REV="$(tr -d '[:space:]' < .airail-rev)"
+          AIRAIL_DIR="${RUNNER_TEMP}/airail"
+          rm -rf "${AIRAIL_DIR}"
+          mkdir -p "${AIRAIL_DIR}"
+          git -C "${AIRAIL_DIR}" init -q
+          git -C "${AIRAIL_DIR}" remote add origin "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/airail.git"
+          git -C "${AIRAIL_DIR}" fetch --depth 1 origin "${AIRAIL_REV}"
+          git -C "${AIRAIL_DIR}" checkout -q FETCH_HEAD
+          (cd "${AIRAIL_DIR}" && cargo build --release --bin rail)
+          echo "RAIL_BIN=${AIRAIL_DIR}/target/release/rail" >> "$GITHUB_ENV"
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
       - name: Architecture walls, spec checks & generated runtime
@@ -72,8 +82,10 @@ jobs:
         run: |
           bash scripts/build-rust-wasm.sh
           node scripts/check-player-wasm.mjs
-          cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react
+          cargo build --manifest-path libs/rust/Cargo.toml --bin pc-react --bin pc-dom --bin dotwork
           pnpm pc:build
+          pnpm pc:dom
+          pnpm rail:check
           node scripts/build-live-bar.mjs --check
       - name: TypeScript & JS tests
         run: |
@@ -106,7 +118,7 @@ jobs:
           workspaces: |
             libs/rust -> target
             designers/dotwork-desktop/src-tauri -> target
-      - name: Build .machine compiler & generate contexts
+      - name: Build .machine & .rail compilers & generate contexts
         env:
           TINKERTANK_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
         run: |
@@ -122,13 +134,24 @@ jobs:
           echo "TINKERTANK_DIR=${TINKER_DIR}" >> "$GITHUB_ENV"
           echo "MACHINE_BIN_DIR=${TINKER_DIR}/target/release" >> "$GITHUB_ENV"
           TINKERTANK_DIR="${TINKER_DIR}" MACHINE_BIN_DIR="${TINKER_DIR}/target/release" node scripts/machine-build.mjs
+          AIRAIL_REV="$(tr -d '[:space:]' < .airail-rev)"
+          AIRAIL_DIR="${RUNNER_TEMP}/airail"
+          rm -rf "${AIRAIL_DIR}"
+          mkdir -p "${AIRAIL_DIR}"
+          git -C "${AIRAIL_DIR}" init -q
+          git -C "${AIRAIL_DIR}" remote add origin "https://x-access-token:${TINKER_TOKEN}@github.com/fourthplaces/airail.git"
+          git -C "${AIRAIL_DIR}" fetch --depth 1 origin "${AIRAIL_REV}"
+          git -C "${AIRAIL_DIR}" checkout -q FETCH_HEAD
+          (cd "${AIRAIL_DIR}" && cargo build --release --bin rail)
+          echo "RAIL_BIN=${AIRAIL_DIR}/target/release/rail" >> "$GITHUB_ENV"
       - name: Install JS dependencies & build generated web/WASM/Paperclip artifacts
         run: |
           pnpm install --frozen-lockfile
           node scripts/build-surface-runtime.mjs
           bash scripts/build-rust-wasm.sh
-          cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react
+          cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react --bin pc-dom
           pnpm pc:build
+          pnpm pc:dom
           pnpm --filter @dotwork/desktop build:embed
           pnpm --filter @dotwork/desktop build
       - name: Check Tauri desktop Rust crate
