@@ -1,4 +1,5 @@
 // Pure, zero-CSS, zero-React UI domain models (safe for Node.js tests, Tinkertank kernels, and SSR).
+import type { LayerNode } from '@dotwork/stage-protocol';
 import type { SearchBucketId } from './views/modals/quickFindIndex.ts';
 
 export {
@@ -414,4 +415,123 @@ export type ThreadRichBodyData = {
   attachments?: readonly ThreadViewBlobRef[];
   blocks?: readonly ThreadViewBlock[];
   reactions?: Readonly<Record<string, readonly string[]>>;
+};
+
+export type LeftEngineOption = {
+  id: string;
+  label: string;
+};
+
+export type LeftSidebarSectionItem = {
+  id: string;
+  label: string;
+  index?: number;
+  active: boolean;
+  modified?: boolean;
+};
+
+export type LeftSidebarSection = {
+  id: string;
+  title: string;
+  items: LeftSidebarSectionItem[];
+  onSelect: (item: LeftSidebarSectionItem) => void;
+  onSpawnAsCanvas?: (item: LeftSidebarSectionItem) => void;
+};
+
+export type LeftEntityItem = {
+  id: string;
+  name: string;
+  color: string;
+  dots?: number;
+  indent: number;
+  parentId?: string | null;
+  hasChildren?: boolean;
+  kind?: LayerNode['kind'];
+  badge?: string | null;
+  bodyShape?: string | null;
+  renderMode?: string;
+  hidden: boolean;
+  selected: boolean;
+  focused: boolean;
+};
+
+export type LeftAvailableComponent = {
+  name: string;
+  label: string;
+  propCount: number;
+  slotCount?: number;
+  sourceId?: string;
+  file?: string;
+  target?: string;
+};
+
+export type LeftComponentUsage = {
+  file: string;
+  inComponent?: string | null;
+  line: number;
+};
+
+export type LeftComponentDefinition = {
+  id: string;
+  name: string;
+  tagType?: string | null;
+  propCount: number;
+  slotNames: string[];
+  usageCount: number;
+  hasScript?: boolean;
+  isPublic?: boolean;
+  scope?: 'local' | 'global';
+  targetId?: string;
+  docText?: string;
+  file?: string;
+  packageName?: string;
+  readOnly?: boolean;
+  usedIn?: LeftComponentUsage[];
+  layers: LayerNode[];
+};
+
+export type LeftLayerTreeActions = {
+  availableComponents?: LeftAvailableComponent[];
+  activeSceneIndex?: number;
+  onCreateComponent?: (name: string, rootTag?: string) => void;
+  onConvertToComponent?: (nodeId: string, name: string) => void;
+  onDetachInstance?: (instanceId: string) => void;
+  onConvertToSlot?: (nodeId: string, name: string) => void;
+  onUnwrapSlot?: (slotId: string) => void;
+  onAddSlot?: (parentId: string, name: string) => void;
+  onInsertIntoSlot?: (
+    instanceId: string,
+    slotName: string,
+    componentName: string,
+    componentFile?: string,
+  ) => void;
+  onInsertComponent?: (
+    componentName: string,
+    targetParentId?: string,
+    componentFile?: string,
+  ) => void;
+  onInsertElement?: (tag: string, targetParentId?: string) => void;
+  onMoveLayerNode?: (
+    nodeId: string,
+    targetId: string,
+    position: 'before' | 'inside' | 'after',
+  ) => void;
+  onRenameLayerNode?: (nodeId: string, name: string) => void;
+  onDuplicateLayerNode?: (nodeId: string) => void;
+  onDeleteLayerNode?: (nodeId: string) => void;
+  onGoToMainComponent?: (
+    componentSourceId: string,
+    componentName: string,
+    componentFile?: string,
+  ) => void;
+  onCenterInCanvas?: (nodeId: string) => void;
+  onSelectSceneIndex?: (sceneIndex: number) => void;
+  onPreviewCanvas?: (sceneIndex: number) => void;
+};
+
+export type LeftSidebarSectionData = {
+  id: string;
+  title: string;
+  canSpawn: boolean;
+  items: readonly LeftSidebarSectionItem[];
 };

@@ -124,4 +124,9 @@ types studioTypes {
   value type ThreadViewEntry from "@dotwork/ui"
   value type ThreadViewActivePeer from "@dotwork/ui"
   value type ThreadRichBodyData from "@dotwork/ui"
+  value type LeftEngineOption from "@dotwork/ui"
+  value type LeftEntityItem from "@dotwork/ui"
+  value type LeftAvailableComponent from "@dotwork/ui"
+  value type LeftComponentDefinition from "@dotwork/ui"
+  value type LeftSidebarSectionData from "@dotwork/ui"
 }

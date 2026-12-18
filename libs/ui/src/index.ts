@@ -33,11 +33,18 @@ export { mountHistoryTopBannerView } from './mounts/historyTopBanner/index.ts';
 export { mountHistoryReelBarView } from './mounts/historyReelBar/index.ts';
 export { mountImpactGalleryView } from './mounts/impactGallery/index.ts';
 export { mountThreadViewRoot } from './mounts/threadView/index.ts';
+export { mountLeftSidebarView } from './mounts/leftSidebar/index.ts';
 export {
   createDoodleCanvasExtern,
   type DoodleCanvasController,
   type DoodleCanvasHandle,
 } from './widgets/doodleCanvas.ts';
+export {
+  createLayerTreeInteractionsExtern,
+  createNestedMountExtern,
+  createPanelResizeGripExtern,
+  type LayerTreeInteractionsHandlers,
+} from './widgets/panelChrome.ts';
 export {
   createThreadFileAttachExtern,
   createThreadRichBodyExtern,
@@ -107,17 +114,16 @@ export {
   type InspectorNoticeActionBtnProps,
 } from './studio-ui.dotproj/pc/right-panel.pc.tsx';
 export {
-  LeftEntitiesPanel,
   type LeftAvailableComponent,
   type LeftComponentDefinition,
   type LeftComponentUsage,
-  type LeftEntitiesPanelProps,
-  type LeftEntityItem,
   type LeftEngineOption,
+  type LeftEntityItem,
   type LeftLayerTreeActions,
   type LeftSidebarSection,
+  type LeftSidebarSectionData,
   type LeftSidebarSectionItem,
-} from './views/panels/LeftEntitiesPanel.tsx';
+} from './models.ts';
 export {
   type ThreadBlockActionCallbacks,
   type ThreadRichBodyData,

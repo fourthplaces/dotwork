@@ -6,12 +6,15 @@ import type {
   RenderEngineRegistry,
 } from '@dotwork/stage-protocol';
 import {
+  createLayerTreeInteractionsExtern,
+  createNestedMountExtern,
+  createPanelResizeGripExtern,
   IconButton,
   IconHome,
   IconPanelLeft,
-  LeftEntitiesPanel,
   MetalMount,
   mountFilesNavPanel,
+  mountLeftSidebarView,
   type LeftEngineOption,
   type LeftFileDeletePolicy,
   type LeftLayerTreeActions,
@@ -25,6 +28,11 @@ import {
   type FilesNavContextHandle,
 } from '../machines/contexts/filesNav.gen.ts';
 import { filesNavPure } from '../machines/contexts/filesNav.pure.ts';
+import {
+  createLeftSidebarContext,
+  type LeftSidebarContextHandle,
+} from '../machines/contexts/leftSidebar.gen.ts';
+import { leftSidebarPure } from '../machines/contexts/leftSidebar.pure.ts';
 import {
   useActiveComponentScope,
   useActiveProject,
@@ -660,104 +668,367 @@ function LeftPanelOpen(props: LeftPanelProps) {
       : {}),
   };
 
-  return (
-    <LeftEntitiesPanel
-      open={open}
-      width={width}
-      onResize={(nextWidth) =>
-        studio.contexts.studioShell.in.panelResized({ side: 'left', width: nextWidth })
-      }
-      projectTitle={project.title}
-      focusedEntityName={focused?.name ?? null}
-      entities={entities}
-      astLayers={split.canvasLayers}
-      componentDefinitions={split.components}
-      activeComponentId={
-        activeCompScope?.componentSourceId ??
-        activeCompScope?.componentVirtId ??
-        activeCompScope?.componentName ??
-        null
-      }
-      onExitComponentIsolation={() => studio.contexts.selection.in.scopePopped()}
-      revealedLayerId={revealedLayerId}
-      previewProvider={props.previewProvider}
-      previewRevision={effectivePreviewRevision}
-      previewEnvironmentKey={activeDocVariants.length > 0 ? activeDocVariants.join(' ') : 'dark'}
-      onComponentDragStart={props.onComponentDragStart}
-      onComponentDragEnd={props.onComponentDragEnd}
-      defaultCollapsedIds={split.defaultCollapsedIds}
-      layerActions={layerActions}
-      engines={props.engines}
-      activeEngineId={props.activeEngineId}
-      onSelectEngine={props.onSelectEngine}
-      pcPages={effectivePcPages}
-      filesNavigatorSlot={
-        <MetalMount
-          mount={mountFilesNavPanel}
-          createRuntime={createFilesNavRuntime}
-          onSync={onSyncFilesNav}
-          onConnect={onConnectFilesNav}
-        />
-      }
-      activePcPagePath={effectiveActivePcPath}
-      pcSearchSymbols={effectivePcSearchSymbols}
-      sections={styleSections.length > 0 ? styleSections : undefined}
-      onSelectPcPage={props.onSelectPcPage}
-      onSelectStyleMixin={(mixin) =>
-        studio.contexts.stage.in.styleMixinSelected({
-          mixin: mixin ? { file: mixin.file, name: mixin.name, activeVariant: null } : null,
-        })
-      }
-      onCreatePcPage={props.onCreatePcPage}
-      canvases={canvases}
-      activeCanvasId={activeCanvasId}
-      onAddCanvas={() => studio.actions.addCanvas()}
-      onDuplicateCanvas={(canvasId) => studio.actions.duplicateCanvas(canvasId)}
-      onSelectCanvas={(canvasId) => studio.actions.selectCanvas(canvasId)}
-      onRemoveCanvas={(canvasId) => studio.actions.removeCanvas(canvasId)}
-      onToggleCanvasLayer={(canvasId, layerId) =>
-        studio.actions.toggleCanvasLayer(canvasId, layerId)
-      }
-      onActivateCanvasLayer={(canvasId, layerId) =>
-        studio.actions.activateCanvasLayer(canvasId, layerId)
-      }
-      onToggleOpen={() => studio.contexts.studioShell.in.panelToggled({ side: 'left' })}
-      onOpenQuickFind={props.onOpenQuickFind}
-      onBackHome={backHome}
-      onExitFocus={() => studio.contexts.selection.in.entityFocusExited()}
-      onSelectEntity={(entityId, opts) => {
-        const mode = opts?.additive ? 'toggle' : 'replace';
-        const parsedMountChild = parseMountedChildLayerId(entityId);
-        if (parsedMountChild) {
-          const mountNode = resolvePcNodeByRuntimeId(pcTree, parsedMountChild.mountVirtId);
-          const compName = mountNode?.componentRef ?? mountNode?.tagType ?? null;
-          const matchedArt = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
-          const layerRow = split.canvasLayers?.find((l) => l.id === entityId) ?? null;
-          // Select the exact scoped row (`<mount>::scene:N:hold:her`), not the bare runtime id,
-          // so repeated runtime ids across scenes/mounts never alias. The engine still gets
-          // `runtimeId`/`mountPath` via the ref.
-          studio.actions.selectEntity(entityId, {
-            ref: {
-              targetId: matchedArt?.targetId ?? 'unknown',
-              surfaceId: 'main',
-              mountPath: [parsedMountChild.mountVirtId],
-              runtimeId: parsedMountChild.childRuntimeId,
-              virtId: entityId,
-              sourceId: layerRow?.sourceId ?? parsedMountChild.childRuntimeId,
+  const leftGroupRef = useRef<MachineGroup | null>(null);
+  const leftCtxRef = useRef<LeftSidebarContextHandle | null>(null);
+  const activeFilesNavCtxRef = useRef<FilesNavContextHandle | null>(null);
+  const onSyncFilesNavRef = useRef(onSyncFilesNav);
+  onSyncFilesNavRef.current = onSyncFilesNav;
+  const onConnectFilesNavRef = useRef(onConnectFilesNav);
+  onConnectFilesNavRef.current = onConnectFilesNav;
+
+  const leftHandlersRef = useRef<{
+    width: number;
+    backHome?: () => void;
+    layerActions: LeftLayerTreeActions;
+    styleSections: LeftSidebarSection[];
+    selectEntity: (entityId: string, opts?: { additive?: boolean }) => void;
+    onOpenQuickFind?: () => void;
+    onSelectEngine?: (engineId: string) => void;
+    onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
+  }>({
+    width,
+    backHome,
+    layerActions,
+    styleSections,
+    selectEntity: () => {},
+    onOpenQuickFind: props.onOpenQuickFind,
+    onSelectEngine: props.onSelectEngine,
+    onSelectPcPage: props.onSelectPcPage,
+  });
+
+  const selectEntity = (entityId: string, opts?: { additive?: boolean }) => {
+    const mode = opts?.additive ? 'toggle' : 'replace';
+    const parsedMountChild = parseMountedChildLayerId(entityId);
+    if (parsedMountChild) {
+      const mountNode = resolvePcNodeByRuntimeId(pcTree, parsedMountChild.mountVirtId);
+      const compName = mountNode?.componentRef ?? mountNode?.tagType ?? null;
+      const matchedArt = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
+      const layerRow = split.canvasLayers?.find((l) => l.id === entityId) ?? null;
+      studio.actions.selectEntity(entityId, {
+        ref: {
+          targetId: matchedArt?.targetId ?? 'unknown',
+          surfaceId: 'main',
+          mountPath: [parsedMountChild.mountVirtId],
+          runtimeId: parsedMountChild.childRuntimeId,
+          virtId: entityId,
+          sourceId: layerRow?.sourceId ?? parsedMountChild.childRuntimeId,
+        },
+        mode,
+      });
+      return;
+    }
+    studio.actions.selectEntity(entityId, { mode });
+  };
+
+  leftHandlersRef.current = {
+    width,
+    backHome,
+    layerActions,
+    styleSections,
+    selectEntity,
+    onOpenQuickFind: props.onOpenQuickFind,
+    onSelectEngine: props.onSelectEngine,
+    onSelectPcPage: props.onSelectPcPage,
+  };
+
+  const createLeftRuntime = useCallback(() => {
+    const group = createMachineGroup();
+    const ctx = createLeftSidebarContext({ pure: leftSidebarPure, group });
+    leftGroupRef.current = group;
+    leftCtxRef.current = ctx;
+    return {
+      ctx,
+      dispose: () => {
+        if (leftGroupRef.current === group) leftGroupRef.current = null;
+        if (leftCtxRef.current === ctx) leftCtxRef.current = null;
+        group.dispose();
+      },
+    };
+  }, []);
+
+  const leftMountOpts = useMemo(
+    () => ({
+      externs: {
+        '@dotwork/ui/LeftResizeGrip': createPanelResizeGripExtern('left', () => ({
+          width: leftHandlersRef.current.width,
+          minWidth: 200,
+          maxWidth: 460,
+          onResize: (nextWidth) =>
+            studio.contexts.studioShell.in.panelResized({ side: 'left', width: nextWidth }),
+        })),
+        '@dotwork/ui/FilesNavSlot': createNestedMountExtern((hostEl) => {
+          const rt = createFilesNavRuntime();
+          activeFilesNavCtxRef.current = rt.ctx;
+          onSyncFilesNavRef.current(rt.ctx);
+          const unsub = onConnectFilesNavRef.current(rt.ctx);
+          const mounted = mountFilesNavPanel(hostEl, rt.ctx);
+          return {
+            destroy() {
+              mounted.destroy();
+              if (typeof unsub === 'function') unsub();
+              if (activeFilesNavCtxRef.current === rt.ctx) activeFilesNavCtxRef.current = null;
+              rt.dispose();
             },
-            mode,
-          });
-          return;
-        }
-        studio.actions.selectEntity(entityId, { mode });
-      }}
-      onDeselectEntity={() => studio.actions.selectEntity(null)}
-      onHoverEntity={(entityId) => studio.contexts.selection.in.entityHovered({ entityId })}
-      onToggleFocus={(entityId) =>
-        studio.contexts.selection.in.entityFocusToggled({ entityId, preserveSelection: false })
+          };
+        }),
+        '@dotwork/ui/LayerTreeInteractions': createLayerTreeInteractionsExtern(() => ({
+          onContextMenu: (frameId, layerId, x, y) =>
+            leftCtxRef.current?.in.layerContextMenuOpened({ frameId, layerId, x, y }),
+          onShiftSelect: (frameId, layerId) =>
+            leftCtxRef.current?.in.layerShiftClicked({ frameId, layerId }),
+          onSlotFillAnchor: (instanceId, slotName, x, y) =>
+            leftCtxRef.current?.in.slotFillMenuOpened({ instanceId, slotName, x, y }),
+          onDragStart: (frameId, layerId, sourceId) =>
+            leftCtxRef.current?.in.layerDragStarted({ frameId, layerId, sourceId }),
+          onDragOver: (frameId, targetId, position) =>
+            leftCtxRef.current?.in.layerDragOver({ frameId, targetId, position }),
+          onDragLeave: (targetId) =>
+            leftCtxRef.current?.in.layerDragLeft({ targetId }),
+          onDrop: (frameId, targetId) =>
+            leftCtxRef.current?.in.layerDropped({ frameId, targetId }),
+          onDragEnd: () => leftCtxRef.current?.in.layerDragEnded(),
+        })),
+      },
+    }),
+    [createFilesNavRuntime, studio],
+  );
+
+  const activeComponentId =
+    activeCompScope?.componentSourceId ??
+    activeCompScope?.componentVirtId ??
+    activeCompScope?.componentName ??
+    null;
+
+  const onSyncLeft = useCallback(
+    (ctx: LeftSidebarContextHandle) => {
+      const la = leftHandlersRef.current.layerActions;
+      ctx.in.synced({
+        width,
+        projectTitle: project.title,
+        focusedEntityName: focused?.name ?? null,
+        entities,
+        astLayers: split.canvasLayers ?? null,
+        componentDefinitions: split.components,
+        activeComponentId,
+        revealedLayerId,
+        defaultCollapsedIds: split.defaultCollapsedIds,
+        availableComponents: la.availableComponents ?? [],
+        activeSceneIndex: la.activeSceneIndex ?? null,
+        engines: props.engines ?? [],
+        activeEngineId: props.activeEngineId ?? null,
+        sections: styleSections.map((s) => ({
+          id: s.id,
+          title: s.title,
+          canSpawn: Boolean(s.onSpawnAsCanvas),
+          items: s.items,
+        })),
+        canvases,
+        activeCanvasId,
+        activePcPagePath: effectiveActivePcPath ?? null,
+        pcPageCount: effectivePcPages?.length ?? 0,
+        focusFilesSearchNonce: props.focusFilesSearchNonce ?? 0,
+        canBackHome: Boolean(backHome),
+        canQuickFind: Boolean(props.onOpenQuickFind),
+        canAddCanvas: true,
+        canDuplicateCanvas: true,
+        canRemoveCanvas: true,
+        canCreateComponent: Boolean(la.onCreateComponent),
+        canConvertToComponent: Boolean(la.onConvertToComponent),
+        canDetachInstance: Boolean(la.onDetachInstance),
+        canConvertToSlot: Boolean(la.onConvertToSlot),
+        canUnwrapSlot: Boolean(la.onUnwrapSlot),
+        canAddSlot: Boolean(la.onAddSlot),
+        canInsertIntoSlot: Boolean(la.onInsertIntoSlot),
+        canInsertComponent: Boolean(la.onInsertComponent),
+        canInsertElement: Boolean(la.onInsertElement),
+        canMoveLayerNode: Boolean(la.onMoveLayerNode),
+        canRenameLayerNode: Boolean(la.onRenameLayerNode),
+        canDuplicateLayerNode: Boolean(la.onDuplicateLayerNode),
+        canDeleteLayerNode: Boolean(la.onDeleteLayerNode),
+        canGoToMainComponent: Boolean(la.onGoToMainComponent),
+        canCenterInCanvas: Boolean(la.onCenterInCanvas),
+        canSelectSceneIndex: Boolean(la.onSelectSceneIndex),
+        canPreviewCanvas: Boolean(la.onPreviewCanvas),
+        canSelectPcPage: Boolean(props.onSelectPcPage),
+      });
+      if (activeFilesNavCtxRef.current) {
+        onSyncFilesNav(activeFilesNavCtxRef.current);
       }
-      onToggleVisibility={(entityId) => studio.actions.toggleEntityVisibility(entityId)}
-      onDeleteEntity={(entityId) => studio.actions.deleteEntity(entityId)}
+    },
+    [
+      activeCanvasId,
+      activeComponentId,
+      backHome,
+      canvases,
+      effectiveActivePcPath,
+      effectivePcPages,
+      entities,
+      focused?.name,
+      onSyncFilesNav,
+      project.title,
+      props.activeEngineId,
+      props.engines,
+      props.focusFilesSearchNonce,
+      props.onOpenQuickFind,
+      props.onSelectPcPage,
+      revealedLayerId,
+      split.canvasLayers,
+      split.components,
+      split.defaultCollapsedIds,
+      styleSections,
+      width,
+    ],
+  );
+
+  const onConnectLeft = useCallback(() => {
+    const group = leftGroupRef.current;
+    if (!group) return;
+    return group.bus.subscribe((fact, payload) => {
+      if (fact === 'leftSidebar/lsHoverChanged') {
+        studio.contexts.selection.in.entityHovered({
+          entityId: (payload.emitHoverId as string | null) ?? null,
+        });
+        return;
+      }
+      if (fact !== 'leftSidebar/lsCommand') return;
+      const cmd = String(payload.emitCmd ?? '');
+      const a = String(payload.emitA ?? '');
+      const b = String(payload.emitB ?? '');
+      const c = String(payload.emitC ?? '');
+      if (!cmd) return;
+      const h = leftHandlersRef.current;
+      const la = h.layerActions;
+      switch (cmd) {
+        case 'backHome':
+          h.backHome?.();
+          break;
+        case 'openQuickFind':
+          h.onOpenQuickFind?.();
+          break;
+        case 'toggleOpen':
+          studio.contexts.studioShell.in.panelToggled({ side: 'left' });
+          break;
+        case 'exitFocus':
+          studio.contexts.selection.in.entityFocusExited();
+          break;
+        case 'addCanvas':
+          studio.actions.addCanvas();
+          break;
+        case 'duplicateCanvas':
+          studio.actions.duplicateCanvas(a);
+          break;
+        case 'removeCanvas':
+          studio.actions.removeCanvas(a);
+          break;
+        case 'selectCanvas':
+          studio.actions.selectCanvas(a);
+          break;
+        case 'createComponent':
+          la.onCreateComponent?.(a);
+          break;
+        case 'addSlot':
+          la.onAddSlot?.(a, b || 'children');
+          break;
+        case 'insertElement':
+          la.onInsertElement?.(a, b || undefined);
+          break;
+        case 'insertComponent':
+          la.onInsertComponent?.(a, b || undefined, c || undefined);
+          break;
+        case 'insertIntoSlot': {
+          const [compName, compFile] = c.split('\0');
+          if (compName) la.onInsertIntoSlot?.(a, b, compName, compFile || undefined);
+          break;
+        }
+        case 'exitComponentIsolation':
+          studio.contexts.selection.in.scopePopped();
+          break;
+        case 'selectPcPage':
+          h.onSelectPcPage?.(a);
+          break;
+        case 'sectionSelect': {
+          const sec = h.styleSections.find((s) => s.id === a);
+          const item = sec?.items.find((i) => i.id === b);
+          if (sec && item) sec.onSelect(item);
+          break;
+        }
+        case 'sectionSpawn': {
+          const sec = h.styleSections.find((s) => s.id === a);
+          const item = sec?.items.find((i) => i.id === b);
+          if (sec && item) sec.onSpawnAsCanvas?.(item);
+          break;
+        }
+        case 'selectLayer': {
+          const [isRealStr, kind, sceneIdxStr, addStr] = c.split(':');
+          const isReal = isRealStr === '1';
+          const additive = addStr === '1';
+          if (isReal) studio.actions.selectCanvas(a);
+          if (!additive && kind === 'scene' && sceneIdxStr !== '') {
+            la.onSelectSceneIndex?.(Number(sceneIdxStr));
+          }
+          if (kind === 'state') {
+            studio.actions.activateCanvasLayer(a, b);
+          } else {
+            h.selectEntity(b, { additive });
+          }
+          break;
+        }
+        case 'goToMainComponent':
+          la.onGoToMainComponent?.(a, b, c || undefined);
+          break;
+        case 'previewCanvas':
+          if (a !== '') la.onPreviewCanvas?.(Number(a));
+          break;
+        case 'toggleVisibility':
+          studio.actions.toggleEntityVisibility(a);
+          break;
+        case 'toggleCanvasLayer':
+          studio.actions.toggleCanvasLayer(a, b);
+          break;
+        case 'deleteLayerNode':
+          la.onDeleteLayerNode?.(a);
+          break;
+        case 'deleteEntity':
+          studio.actions.deleteEntity(a);
+          break;
+        case 'renameLayerNode':
+          la.onRenameLayerNode?.(a, b);
+          break;
+        case 'moveLayerNode':
+          la.onMoveLayerNode?.(a, b, (c as 'before' | 'inside' | 'after') || 'inside');
+          break;
+        case 'selectEngine':
+          h.onSelectEngine?.(a);
+          break;
+        case 'centerInCanvas':
+          la.onCenterInCanvas?.(a);
+          break;
+        case 'convertToComponent':
+          la.onConvertToComponent?.(a, b);
+          break;
+        case 'convertToSlot':
+          la.onConvertToSlot?.(a, b);
+          break;
+        case 'unwrapSlot':
+          la.onUnwrapSlot?.(a);
+          break;
+        case 'detachInstance':
+          la.onDetachInstance?.(a);
+          break;
+        case 'duplicateLayerNode':
+          la.onDuplicateLayerNode?.(a);
+          break;
+      }
+    });
+  }, [studio]);
+
+  return (
+    <MetalMount
+      mount={mountLeftSidebarView}
+      createRuntime={createLeftRuntime}
+      opts={leftMountOpts}
+      onSync={onSyncLeft}
+      onConnect={onConnectLeft}
     />
   );
 }

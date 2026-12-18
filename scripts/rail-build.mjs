@@ -153,6 +153,18 @@ export const PANELS = [
     rail: 'libs/studio/rails/threadView.rail',
     outDir: 'libs/ui/src/mounts/threadView',
   },
+  {
+    name: 'leftSidebar',
+    rootComponent: 'LeftSidebarView',
+    exportFn: 'mountLeftSidebarView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/left-sidebar-panel.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/left-sidebar-panel.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/left-sidebar-panel.pc.css',
+    machines: ['libs/studio/machines/leftSidebar.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/leftSidebar.pcm',
+    rail: 'libs/studio/rails/leftSidebar.rail',
+    outDir: 'libs/ui/src/mounts/leftSidebar',
+  },
 ];
 
 function findRailBin() {

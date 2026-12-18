@@ -1,0 +1,436 @@
+// Left Sidebar (`LeftSidebarView`) `.machine`:
+// Owns Layers|Files tab switching, tree collapse/expand, inline rename, add-menu (main|component|slot),
+// engine switcher, right-click AST context menu, slot-fill popover, and drag-to-reorder state.
+
+context leftSidebar (layer: ui) {
+  enum LsTreeRowKind { frame, layer }
+
+  struct LsMenuOptionView {
+    id: string,
+    label: string,
+    metaText: string,
+    testId: string,
+    hasMeta: bool,
+    danger: bool,
+    file: string,
+  }
+
+  struct LsEngineOptionView {
+    id: string,
+    label: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct LsSectionItemView {
+    id: string,
+    sectionId: string,
+    itemId: string,
+    indexLabel: string,
+    label: string,
+    testId: string,
+    spawnTestId: string,
+    active: bool,
+    modified: bool,
+    canSpawn: bool,
+  }
+
+  struct LsSectionView {
+    id: string,
+    title: string,
+    testId: string,
+    listTestId: string,
+    collapsed: bool,
+    items: LsSectionItemView[],
+  }
+
+  struct LsUsedInView {
+    id: string,
+    label: string,
+    file: string,
+  }
+
+  struct LsTreeRowView {
+    id: string,
+    rowKind: LsTreeRowKind,
+    frameId: string,
+    layerId: string,
+    depth: f64,
+    name: string,
+    titleText: string,
+    kindGlyph: string,
+    badgeText: string,
+    renameDraft: string,
+    testId: string,
+    layerIdAttr: string,
+    frameIdAttr: string,
+    sourceIdAttr: string,
+    layerKindAttr: string,
+    canDragAttr: string,
+    ariaSelectedAttr: string,
+    previewTestId: string,
+    fillSlotTestId: string,
+    fillSlotInstanceAttr: string,
+    fillSlotNameAttr: string,
+    toggleVisTestId: string,
+    deleteTestId: string,
+    canRemoveTestId: string,
+    selected: bool,
+    active: bool,
+    collapsed: bool,
+    canDuplicate: bool,
+    canRemove: bool,
+    activeCanvas: bool,
+    emptySlot: bool,
+    dim: bool,
+    fallbackPreview: bool,
+    topGap: bool,
+    dropBefore: bool,
+    dropInside: bool,
+    dropAfter: bool,
+    hasAnyNested: bool,
+    hasChildren: bool,
+    expanded: bool,
+    isComponent: bool,
+    isSlot: bool,
+    hasScript: bool,
+    modified: bool,
+    hasBadge: bool,
+    canPreview: bool,
+    canFillSlot: bool,
+    toggleable: bool,
+    hiddenLayer: bool,
+    deletable: bool,
+    renaming: bool,
+  }
+
+  struct LsUiView {
+    panelWidth: f64,
+    projectTitle: string,
+    focusedText: string,
+    drillTitle: string,
+    drillDocText: string,
+    addCompDraft: string,
+    addSlotDraft: string,
+    insertCompHeading: string,
+    activeEngineLabel: string,
+    footerPath: string,
+    footerCount: string,
+    slotFillHeading: string,
+    menuX: f64,
+    menuY: f64,
+    ctxGoToMainLabel: string,
+    ctxInsertHeading: string,
+    selectedSig: string,
+    filesTabActive: bool,
+    showHome: bool,
+    showQuickFind: bool,
+    tabLayers: bool,
+    tabFiles: bool,
+    hasFilesNav: bool,
+    hasFocusBanner: bool,
+    showLayersHeader: bool,
+    hasAstAddMenu: bool,
+    showSimpleAddCanvas: bool,
+    addMenuOpen: bool,
+    addModeMain: bool,
+    addModeComponent: bool,
+    addModeSlot: bool,
+    canCreateComp: bool,
+    canAddSlot: bool,
+    canInsertElement: bool,
+    canAddCanvas: bool,
+    hasAddInsertComps: bool,
+    isDrilling: bool,
+    drillCanAddSlot: bool,
+    hasDrillDocCard: bool,
+    hasDrillDocText: bool,
+    hasDrillUsedIn: bool,
+    hasEngines: bool,
+    engineMenuOpen: bool,
+    hasFooterCount: bool,
+    slotFillOpen: bool,
+    contextMenuOpen: bool,
+    ctxCanCenter: bool,
+    ctxCanCreateComp: bool,
+    ctxCanConvertSlot: bool,
+    ctxCanAddSlot: bool,
+    ctxCanUnwrapSlot: bool,
+    ctxCanGoToMain: bool,
+    ctxCanDetach: bool,
+    ctxHasInsertComps: bool,
+    ctxCanDuplicate: bool,
+    ctxCanRename: bool,
+    ctxCanDelete: bool,
+    sections: LsSectionView[],
+    addMenuComps: LsMenuOptionView[],
+    drillUsedIn: LsUsedInView[],
+    treeRows: LsTreeRowView[],
+    engines: LsEngineOptionView[],
+    slotFillOptions: LsMenuOptionView[],
+    ctxInsertComps: LsMenuOptionView[],
+  }
+
+  in synced(
+    width: f64,
+    projectTitle: string,
+    focusedEntityName: string?,
+    entities: LeftEntityItem[],
+    astLayers: LayerNode[]?,
+    componentDefinitions: LeftComponentDefinition[],
+    activeComponentId: string?,
+    revealedLayerId: string?,
+    defaultCollapsedIds: string[],
+    availableComponents: LeftAvailableComponent[],
+    activeSceneIndex: f64?,
+    engines: LeftEngineOption[],
+    activeEngineId: string?,
+    sections: LeftSidebarSectionData[],
+    canvases: BoardCanvasItem[],
+    activeCanvasId: string?,
+    activePcPagePath: string?,
+    pcPageCount: u64,
+    focusFilesSearchNonce: u64,
+    canBackHome: bool,
+    canQuickFind: bool,
+    canAddCanvas: bool,
+    canDuplicateCanvas: bool,
+    canRemoveCanvas: bool,
+    canCreateComponent: bool,
+    canConvertToComponent: bool,
+    canDetachInstance: bool,
+    canConvertToSlot: bool,
+    canUnwrapSlot: bool,
+    canAddSlot: bool,
+    canInsertIntoSlot: bool,
+    canInsertComponent: bool,
+    canInsertElement: bool,
+    canMoveLayerNode: bool,
+    canRenameLayerNode: bool,
+    canDuplicateLayerNode: bool,
+    canDeleteLayerNode: bool,
+    canGoToMainComponent: bool,
+    canCenterInCanvas: bool,
+    canSelectSceneIndex: bool,
+    canPreviewCanvas: bool,
+    canSelectPcPage: bool,
+  )
+
+  in homeClicked
+  in quickFindClicked
+  in collapseClicked
+  in layersTabClicked
+  in filesTabClicked
+  in exitFocusClicked
+  in toggleAddMenuClicked
+  in closeMenusClicked
+  in addCanvasClicked
+  in openAddCompMode
+  in openAddSlotMode
+  in backToAddMainMode
+  in addCompDraftChanged(value: string)
+  in addCompSubmitted(value: string)
+  in addCompConfirmClicked
+  in addSlotDraftChanged(value: string)
+  in addSlotSubmitted(value: string)
+  in addSlotConfirmClicked
+  in addElementClicked
+  in addMenuCompClicked(id: string)
+  in drillBackClicked
+  in drillAddSlotClicked
+  in drillUsedInClicked(file: string)
+  in sectionToggled(id: string)
+  in sectionItemClicked(sectionId: string, itemId: string)
+  in sectionItemSpawned(sectionId: string, itemId: string)
+  in frameSelected(frameId: string)
+  in frameCollapseToggled(frameId: string)
+  in frameDuplicateClicked(frameId: string)
+  in frameRemoveClicked(frameId: string)
+  in layerClicked(frameId: string, layerId: string)
+  in layerShiftClicked(frameId: string, layerId: string)
+  in layerDoubleClicked(frameId: string, layerId: string)
+  in layerHovered(layerId: string)
+  in layerHoverLeft
+  in layerCollapseToggled(frameId: string, layerId: string)
+  in layerPreviewClicked(frameId: string, layerId: string)
+  in layerVisibilityToggled(frameId: string, layerId: string)
+  in layerDeleteClicked(frameId: string, layerId: string)
+  in layerRenameDraftChanged(value: string)
+  in layerRenameSubmitted(frameId: string, layerId: string, value: string)
+  in layerRenameBlurred(frameId: string, layerId: string)
+  in layerRenameCancelled
+  in layerContextMenuOpened(frameId: string, layerId: string, x: f64, y: f64)
+  in slotFillMenuOpened(instanceId: string, slotName: string, x: f64, y: f64)
+  in slotFillOptionClicked(id: string)
+  in layerDragStarted(frameId: string, layerId: string, sourceId: string)
+  in layerDragOver(frameId: string, targetId: string, position: "before" | "inside" | "after")
+  in layerDragLeft(targetId: string)
+  in layerDropped(frameId: string, targetId: string)
+  in layerDragEnded
+  in engineTriggerClicked
+  in engineSelected(id: string)
+  in ctxCenterClicked
+  in ctxCreateCompClicked
+  in ctxConvertSlotClicked
+  in ctxAddSlotClicked
+  in ctxUnwrapSlotClicked
+  in ctxGoToMainClicked
+  in ctxDetachClicked
+  in ctxInsertCompClicked(id: string)
+  in ctxDuplicateClicked
+  in ctxRenameClicked
+  in ctxDeleteClicked
+
+  pub fact lsCommand(emitCmd: string, emitA: string, emitB: string, emitC: string)
+  pub fact lsHoverChanged(emitHoverId: string?)
+
+  machine flow {
+    data {
+      width: f64 = 252.0
+      projectTitle: string = "Project"
+      focusedEntityName: string? = null
+      entities: LeftEntityItem[] = []
+      astLayers: LayerNode[]? = null
+      componentDefinitions: LeftComponentDefinition[] = []
+      activeComponentId: string? = null
+      revealedLayerId: string? = null
+      defaultCollapsedIds: string[] = []
+      availableComponents: LeftAvailableComponent[] = []
+      activeSceneIndex: f64? = null
+      engines: LeftEngineOption[] = []
+      activeEngineId: string? = null
+      sections: LeftSidebarSectionData[] = []
+      canvases: BoardCanvasItem[] = []
+      activeCanvasId: string? = null
+      activePcPagePath: string? = null
+      pcPageCount: u64 = 0
+      seenFilesNonce: u64 = 0
+
+      canBackHome: bool = false
+      canQuickFind: bool = false
+      canAddCanvas: bool = false
+      canDuplicateCanvas: bool = false
+      canRemoveCanvas: bool = false
+      canCreateComponent: bool = false
+      canConvertToComponent: bool = false
+      canDetachInstance: bool = false
+      canConvertToSlot: bool = false
+      canUnwrapSlot: bool = false
+      canAddSlot: bool = false
+      canInsertIntoSlot: bool = false
+      canInsertComponent: bool = false
+      canInsertElement: bool = false
+      canMoveLayerNode: bool = false
+      canRenameLayerNode: bool = false
+      canDuplicateLayerNode: bool = false
+      canDeleteLayerNode: bool = false
+      canGoToMainComponent: bool = false
+      canCenterInCanvas: bool = false
+      canSelectSceneIndex: bool = false
+      canPreviewCanvas: bool = false
+      canSelectPcPage: bool = false
+
+      activeTab: "layers" | "files" = "layers"
+      editingComponentId: string? = null
+      collapsedKeys: string[] = []
+      expandedKeys: string[] = []
+      collapsedSections: string[] = []
+      renamingKey: string? = null
+      renameDraft: string = ""
+      addMenuMode: "closed" | "main" | "component" | "slot" = "closed"
+      addCompDraft: string = ""
+      addSlotDraft: string = "children"
+      engineMenuOpen: bool = false
+      slotFillInstanceId: string? = null
+      slotFillName: string? = null
+      ctxFrameId: string? = null
+      ctxLayerId: string? = null
+      menuX: f64 = 20.0
+      menuY: f64 = 20.0
+      dragFrameId: string? = null
+      dragLayerId: string? = null
+      dragSourceId: string? = null
+      dropFrameId: string? = null
+      dropTargetId: string? = null
+      dropPosition: "before" | "inside" | "after" = "inside"
+
+      emitCmd: string = ""
+      emitA: string = ""
+      emitB: string = ""
+      emitC: string = ""
+      emitHoverId: string? = null
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on homeClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on quickFindClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on collapseClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layersTabClicked
+        on filesTabClicked
+        on exitFocusClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on toggleAddMenuClicked
+        on closeMenusClicked
+        on addCanvasClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on openAddCompMode
+        on openAddSlotMode
+        on backToAddMainMode
+        on addCompDraftChanged
+        on addCompSubmitted -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on addCompConfirmClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on addSlotDraftChanged
+        on addSlotSubmitted -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on addSlotConfirmClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on addElementClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on addMenuCompClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on drillBackClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on drillAddSlotClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on drillUsedInClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on sectionToggled
+        on sectionItemClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on sectionItemSpawned -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on frameSelected -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on frameCollapseToggled
+        on frameDuplicateClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on frameRemoveClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerShiftClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerDoubleClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerHovered -> stay emit pub lsHoverChanged(emitHoverId)
+        on layerHoverLeft -> stay emit pub lsHoverChanged(emitHoverId)
+        on layerCollapseToggled
+        on layerPreviewClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerVisibilityToggled -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerDeleteClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerRenameDraftChanged
+        on layerRenameSubmitted -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerRenameBlurred -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerRenameCancelled
+        on layerContextMenuOpened
+        on slotFillMenuOpened
+        on slotFillOptionClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerDragStarted
+        on layerDragOver
+        on layerDragLeft
+        on layerDropped -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerDragEnded
+        on engineTriggerClicked
+        on engineSelected -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxCenterClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxCreateCompClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxConvertSlotClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxAddSlotClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxUnwrapSlotClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxGoToMainClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxDetachClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxInsertCompClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxDuplicateClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on ctxRenameClicked
+        on ctxDeleteClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+      }
+    }
+  }
+
+  pub view ui: LsUiView reads flow
+}

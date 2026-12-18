@@ -25,6 +25,8 @@ import { createImpactGalleryContext } from '../src/machines/contexts/impactGalle
 import { impactGalleryPure } from '../src/machines/contexts/impactGallery.pure.ts';
 import { createThreadViewContext } from '../src/machines/contexts/threadView.gen.ts';
 import { threadViewPure } from '../src/machines/contexts/threadView.pure.ts';
+import { createLeftSidebarContext } from '../src/machines/contexts/leftSidebar.gen.ts';
+import { leftSidebarPure } from '../src/machines/contexts/leftSidebar.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
 test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
@@ -746,6 +748,69 @@ test('Wave 2B stage-bar machines (previewHud, workshopBar, pipelineUi, history, 
   assert.equal(tv.views.ui().draft, '');
   assert.equal(emitted.at(-1)?.fact, 'threadView/tvReplySubmitted');
   assert.equal(emitted.at(-1)?.payload.emitText, 'Looks great');
+
+  // 7. leftSidebar: tab switching, tree flattening + collapse, add-component flow, context menu
+  const ls = createLeftSidebarContext({ pure: leftSidebarPure, group, enforceProperties: true });
+  ls.in.synced({
+    width: 260,
+    projectTitle: 'Atelier',
+    focusedEntityName: null,
+    entities: [],
+    astLayers: [
+      { id: 'c0', sourceId: 's0', name: 'Hero', kind: 'scene', indent: 0, hasChildren: true, selected: false, hidden: false, toggleable: true, deletable: true, sceneIndex: 0 },
+      { id: 'n1', sourceId: 's1', name: 'Title', kind: 'text', indent: 1, parentId: 'c0', selected: true, hidden: false, toggleable: true, deletable: true },
+    ],
+    componentDefinitions: [],
+    activeComponentId: null,
+    revealedLayerId: null,
+    defaultCollapsedIds: [],
+    availableComponents: [{ name: 'PrimaryButton', label: 'PrimaryButton', propCount: 2 }],
+    activeSceneIndex: 0,
+    engines: [{ id: 'html', label: 'HTML' }, { id: 'skin', label: 'Skin' }],
+    activeEngineId: 'html',
+    sections: [],
+    canvases: [],
+    activeCanvasId: null,
+    activePcPagePath: 'pc/home.pc',
+    pcPageCount: 3,
+    focusFilesSearchNonce: 0,
+    canBackHome: true,
+    canQuickFind: true,
+    canAddCanvas: false,
+    canDuplicateCanvas: false,
+    canRemoveCanvas: false,
+    canCreateComponent: true,
+    canConvertToComponent: true,
+    canDetachInstance: true,
+    canConvertToSlot: true,
+    canUnwrapSlot: true,
+    canAddSlot: true,
+    canInsertIntoSlot: true,
+    canInsertComponent: true,
+    canInsertElement: true,
+    canMoveLayerNode: true,
+    canRenameLayerNode: true,
+    canDuplicateLayerNode: true,
+    canDeleteLayerNode: true,
+    canGoToMainComponent: true,
+    canCenterInCanvas: true,
+    canSelectSceneIndex: true,
+    canPreviewCanvas: true,
+    canSelectPcPage: true,
+  });
+  const lsUi = ls.views.ui();
+  assert.equal(lsUi.treeRows.length, 2);
+  assert.equal(lsUi.footerPath, 'home.pc');
+  assert.equal(lsUi.footerCount, '3 files');
+  ls.in.toggleAddMenuClicked();
+  ls.in.openAddCompMode();
+  ls.in.addCompDraftChanged({ value: 'glow orb' });
+  ls.in.addCompConfirmClicked();
+  assert.equal(emitted.at(-1)?.fact, 'leftSidebar/lsCommand');
+  assert.equal(emitted.at(-1)?.payload.emitCmd, 'createComponent');
+  assert.equal(emitted.at(-1)?.payload.emitA, 'GlowOrb');
+  ls.in.filesTabClicked();
+  assert.equal(ls.views.ui().filesTabActive, true);
 
   group.dispose();
 });

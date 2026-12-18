@@ -1,0 +1,228 @@
+mount LeftSidebarView to leftSidebar.flow {
+  panelWidth        <- ui.panelWidth
+  projectTitle      <- ui.projectTitle
+  focusedText       <- ui.focusedText
+  drillTitle        <- ui.drillTitle
+  drillDocText      <- ui.drillDocText
+  addCompDraft      <- ui.addCompDraft
+  addSlotDraft      <- ui.addSlotDraft
+  insertCompHeading <- ui.insertCompHeading
+  activeEngineLabel <- ui.activeEngineLabel
+  footerPath        <- ui.footerPath
+  footerCount       <- ui.footerCount
+  slotFillHeading   <- ui.slotFillHeading
+  menuX             <- ui.menuX
+  menuY             <- ui.menuY
+  ctxGoToMainLabel  <- ui.ctxGoToMainLabel
+  ctxInsertHeading  <- ui.ctxInsertHeading
+
+  showHome            <- ui.showHome
+  showQuickFind       <- ui.showQuickFind
+  tabLayers           <- ui.tabLayers
+  tabFiles            <- ui.tabFiles
+  hasFilesNav         <- ui.hasFilesNav
+  hasFocusBanner      <- ui.hasFocusBanner
+  showLayersHeader    <- ui.showLayersHeader
+  hasAstAddMenu       <- ui.hasAstAddMenu
+  showSimpleAddCanvas <- ui.showSimpleAddCanvas
+  addMenuOpen         <- ui.addMenuOpen
+  addModeMain         <- ui.addModeMain
+  addModeComponent    <- ui.addModeComponent
+  addModeSlot         <- ui.addModeSlot
+  canCreateComp       <- ui.canCreateComp
+  canAddSlot          <- ui.canAddSlot
+  canInsertElement    <- ui.canInsertElement
+  canAddCanvas        <- ui.canAddCanvas
+  hasAddInsertComps   <- ui.hasAddInsertComps
+  isDrilling          <- ui.isDrilling
+  drillCanAddSlot     <- ui.drillCanAddSlot
+  hasDrillDocCard     <- ui.hasDrillDocCard
+  hasDrillDocText     <- ui.hasDrillDocText
+  hasDrillUsedIn      <- ui.hasDrillUsedIn
+  hasEngines          <- ui.hasEngines
+  engineMenuOpen      <- ui.engineMenuOpen
+  hasFooterCount      <- ui.hasFooterCount
+  slotFillOpen        <- ui.slotFillOpen
+  contextMenuOpen     <- ui.contextMenuOpen
+  ctxCanCenter        <- ui.ctxCanCenter
+  ctxCanCreateComp    <- ui.ctxCanCreateComp
+  ctxCanConvertSlot   <- ui.ctxCanConvertSlot
+  ctxCanAddSlot       <- ui.ctxCanAddSlot
+  ctxCanUnwrapSlot    <- ui.ctxCanUnwrapSlot
+  ctxCanGoToMain      <- ui.ctxCanGoToMain
+  ctxCanDetach        <- ui.ctxCanDetach
+  ctxHasInsertComps   <- ui.ctxHasInsertComps
+  ctxCanDuplicate     <- ui.ctxCanDuplicate
+  ctxCanRename        <- ui.ctxCanRename
+  ctxCanDelete        <- ui.ctxCanDelete
+
+  on homeClicked           -> homeClicked
+  on quickFindClicked      -> quickFindClicked
+  on collapseClicked       -> collapseClicked
+  on layersTabClicked      -> layersTabClicked
+  on filesTabClicked       -> filesTabClicked
+  on exitFocusClicked      -> exitFocusClicked
+  on toggleAddMenuClicked  -> toggleAddMenuClicked
+  on closeMenusClicked     -> closeMenusClicked
+  on addCanvasClicked      -> addCanvasClicked
+  on openAddCompMode       -> openAddCompMode
+  on openAddSlotMode       -> openAddSlotMode
+  on backToAddMainMode     -> backToAddMainMode
+  on addCompDraftChanged   -> addCompDraftChanged
+  on addCompSubmitted      -> addCompSubmitted
+  on addCompConfirmClicked -> addCompConfirmClicked
+  on addSlotDraftChanged   -> addSlotDraftChanged
+  on addSlotSubmitted      -> addSlotSubmitted
+  on addSlotConfirmClicked -> addSlotConfirmClicked
+  on addElementClicked     -> addElementClicked
+  on drillBackClicked      -> drillBackClicked
+  on drillAddSlotClicked   -> drillAddSlotClicked
+  on engineTriggerClicked  -> engineTriggerClicked
+  on ctxCenterClicked      -> ctxCenterClicked
+  on ctxCreateCompClicked  -> ctxCreateCompClicked
+  on ctxConvertSlotClicked -> ctxConvertSlotClicked
+  on ctxAddSlotClicked     -> ctxAddSlotClicked
+  on ctxUnwrapSlotClicked  -> ctxUnwrapSlotClicked
+  on ctxGoToMainClicked    -> ctxGoToMainClicked
+  on ctxDetachClicked      -> ctxDetachClicked
+  on ctxDuplicateClicked   -> ctxDuplicateClicked
+  on ctxRenameClicked      -> ctxRenameClicked
+  on ctxDeleteClicked      -> ctxDeleteClicked
+
+  slot resizeGripSlot extern "@dotwork/ui/LeftResizeGrip" (from: ui.panelWidth)
+  slot filesNavSlot extern "@dotwork/ui/FilesNavSlot" (from: ui.filesTabActive)
+  slot layerInteractionsSlot extern "@dotwork/ui/LayerTreeInteractions" (from: ui.selectedSig)
+
+  each sectionsSlot <- ui.sections (key: id) as LsSectionGroup {
+    title      <- row.title
+    testId     <- row.testId
+    listTestId <- row.listTestId
+    collapsed  <- row.collapsed
+    on toggled -> sectionToggled(id: row.id)
+
+    each itemsSlot <- row.items (key: id) as LsSectionItemRow {
+      indexLabel  <- row.indexLabel
+      label       <- row.label
+      testId      <- row.testId
+      spawnTestId <- row.spawnTestId
+      active      <- row.active
+      modified    <- row.modified
+      canSpawn    <- row.canSpawn
+      on selected     -> sectionItemClicked(sectionId: row.sectionId, itemId: row.itemId)
+      on spawnClicked -> sectionItemSpawned(sectionId: row.sectionId, itemId: row.itemId)
+    }
+  }
+
+  each addMenuCompsSlot <- ui.addMenuComps (key: id) as LsMenuOption {
+    label    <- row.label
+    metaText <- row.metaText
+    testId   <- row.testId
+    hasMeta  <- row.hasMeta
+    danger   <- row.danger
+    on selected -> addMenuCompClicked(id: row.id)
+  }
+
+  each drillUsedInSlot <- ui.drillUsedIn (key: id) as LsUsedInChip {
+    label <- row.label
+    on clicked -> drillUsedInClicked(file: row.file)
+  }
+
+  each treeRowsSlot <- ui.treeRows (key: id) match rowKind {
+    frame => LsCanvasFrameRow {
+      title           <- row.name
+      testId          <- row.testId
+      canRemoveTestId <- row.canRemoveTestId
+      active          <- row.active
+      collapsed       <- row.collapsed
+      canDuplicate    <- row.canDuplicate
+      canRemove       <- row.canRemove
+      on selected         -> frameSelected(frameId: row.frameId)
+      on collapseToggled  -> frameCollapseToggled(frameId: row.frameId)
+      on duplicateClicked -> frameDuplicateClicked(frameId: row.frameId)
+      on removeClicked    -> frameRemoveClicked(frameId: row.frameId)
+    }
+    layer => LsLayerRow {
+      depth                <- row.depth
+      name                 <- row.name
+      titleText            <- row.titleText
+      kindGlyph            <- row.kindGlyph
+      badgeText            <- row.badgeText
+      renameDraft          <- row.renameDraft
+      testId               <- row.testId
+      layerIdAttr          <- row.layerIdAttr
+      frameIdAttr          <- row.frameIdAttr
+      sourceIdAttr         <- row.sourceIdAttr
+      layerKindAttr        <- row.layerKindAttr
+      canDragAttr          <- row.canDragAttr
+      ariaSelectedAttr     <- row.ariaSelectedAttr
+      previewTestId        <- row.previewTestId
+      fillSlotTestId       <- row.fillSlotTestId
+      fillSlotInstanceAttr <- row.fillSlotInstanceAttr
+      fillSlotNameAttr     <- row.fillSlotNameAttr
+      toggleVisTestId      <- row.toggleVisTestId
+      deleteTestId         <- row.deleteTestId
+
+      selected        <- row.selected
+      activeCanvas    <- row.activeCanvas
+      emptySlot       <- row.emptySlot
+      dim             <- row.dim
+      fallbackPreview <- row.fallbackPreview
+      topGap          <- row.topGap
+      dropBefore      <- row.dropBefore
+      dropInside      <- row.dropInside
+      dropAfter       <- row.dropAfter
+      hasAnyNested    <- row.hasAnyNested
+      hasChildren     <- row.hasChildren
+      expanded        <- row.expanded
+      isComponent     <- row.isComponent
+      isSlot          <- row.isSlot
+      hasScript       <- row.hasScript
+      modified        <- row.modified
+      hasBadge        <- row.hasBadge
+      canPreview      <- row.canPreview
+      canFillSlot     <- row.canFillSlot
+      toggleable      <- row.toggleable
+      hiddenLayer     <- row.hiddenLayer
+      deletable       <- row.deletable
+      renaming        <- row.renaming
+
+      on clicked            -> layerClicked(frameId: row.frameId, layerId: row.layerId)
+      on doubleClicked      -> layerDoubleClicked(frameId: row.frameId, layerId: row.layerId)
+      on hoverEntered       -> layerHovered(layerId: row.layerId)
+      on hoverLeft          -> layerHoverLeft
+      on collapseToggled    -> layerCollapseToggled(frameId: row.frameId, layerId: row.layerId)
+      on previewClicked     -> layerPreviewClicked(frameId: row.frameId, layerId: row.layerId)
+      on visibilityToggled  -> layerVisibilityToggled(frameId: row.frameId, layerId: row.layerId)
+      on deleteClicked      -> layerDeleteClicked(frameId: row.frameId, layerId: row.layerId)
+      on renameDraftChanged -> layerRenameDraftChanged
+      on renameSubmitted    -> layerRenameSubmitted(frameId: row.frameId, layerId: row.layerId)
+      on renameCancelled    -> layerRenameCancelled
+      on renameBlurred      -> layerRenameBlurred(frameId: row.frameId, layerId: row.layerId)
+    }
+  }
+
+  each enginesSlot <- ui.engines (key: id) as LsEngineOption {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on selected -> engineSelected(id: row.id)
+  }
+
+  each slotFillOptionsSlot <- ui.slotFillOptions (key: id) as LsMenuOption {
+    label    <- row.label
+    metaText <- row.metaText
+    testId   <- row.testId
+    hasMeta  <- row.hasMeta
+    danger   <- row.danger
+    on selected -> slotFillOptionClicked(id: row.id)
+  }
+
+  each ctxInsertCompsSlot <- ui.ctxInsertComps (key: id) as LsMenuOption {
+    label    <- row.label
+    metaText <- row.metaText
+    testId   <- row.testId
+    hasMeta  <- row.hasMeta
+    danger   <- row.danger
+    on selected -> ctxInsertCompClicked(id: row.id)
+  }
+}
