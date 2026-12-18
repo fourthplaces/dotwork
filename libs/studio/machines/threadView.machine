@@ -1,0 +1,148 @@
+// Shared ThreadView (`ThreadViewRoot`) `.machine`:
+// Owns step-group expansion, reply composer draft, typing presence, and thread actions.
+
+context threadView (layer: ui) {
+  enum TvRowKind { revision, designer, user }
+
+  struct TvStepView {
+    id: string,
+    summary: string,
+    detail: string,
+    running: bool,
+    isError: bool,
+    hasDetail: bool,
+  }
+
+  struct TvQuickReplyView {
+    id: string,
+    label: string,
+    prompt: string,
+  }
+
+  struct TvMessageView {
+    id: string,
+    rowKind: TvRowKind,
+    textVal: string,
+    canUndo: bool,
+    txId: string,
+    txGroupId: string,
+    avatar: string,
+    author: string,
+    status: string,
+    bodyText: string,
+    hasAuthor: bool,
+    hasQuickReplies: bool,
+    richBody: ThreadRichBodyData,
+    quickReplies: TvQuickReplyView[],
+  }
+
+  struct TvUiView {
+    testId: string,
+    rootAuthorName: string,
+    rootText: string,
+    stepSummary: string,
+    activeStatusLine: string,
+    draft: string,
+    seenByText: string,
+    resolveStateLabel: string,
+    resolveBtnLabel: string,
+    canUploadFile: bool,
+    isPopover: bool,
+    hasRootAuthor: bool,
+    hasSteps: bool,
+    stepsOpen: bool,
+    stepsRunning: bool,
+    stepsHasError: bool,
+    canCancelSteps: bool,
+    hasMessages: bool,
+    hasActiveStatus: bool,
+    canCancelActive: bool,
+    canSend: bool,
+    hasSeenBy: bool,
+    canToggleResolve: bool,
+    resolved: bool,
+    steps: TvStepView[],
+    messages: TvMessageView[],
+  }
+
+  in synced(
+    variant: "popover" | "panel",
+    threadId: string,
+    rootText: string,
+    rootAuthorName: string?,
+    entries: ThreadViewEntry[],
+    activePeers: ThreadViewActivePeer[],
+    claimedBy: string?,
+    workingLabel: string?,
+    resolved: bool,
+    seenBy: string[],
+    canUploadFile: bool,
+    canToggleResolve: bool,
+    canCancelActive: bool,
+    canRevertTx: bool,
+    canQuickReply: bool,
+  )
+  in stepsToggled
+  in cancelClicked
+  in draftChanged(value: string)
+  in replySubmitted(value: string)
+  in sendClicked
+  in composerBlurred
+  in closeRequested
+  in undoClicked(txId: string, txGroupId: string)
+  in quickReplyClicked(prompt: string)
+  in resolveToggled
+
+  pub fact tvReplySubmitted(emitText: string)
+  pub fact tvTypingChanged(emitTyping: bool)
+  pub fact tvCancelRequested
+  pub fact tvRevertRequested(emitTxId: string, emitTxGroupId: string?)
+  pub fact tvQuickReplySelected(emitPrompt: string)
+  pub fact tvResolveToggled
+  pub fact tvCloseRequested
+
+  machine flow {
+    data {
+      variant: "popover" | "panel" = "popover"
+      threadId: string = ""
+      rootText: string = ""
+      rootAuthorName: string? = null
+      entries: ThreadViewEntry[] = []
+      activePeers: ThreadViewActivePeer[] = []
+      claimedBy: string? = null
+      workingLabel: string? = null
+      resolved: bool = false
+      seenBy: string[] = []
+      canUploadFile: bool = false
+      canToggleResolve: bool = false
+      canCancelActive: bool = false
+      canRevertTx: bool = false
+      canQuickReply: bool = false
+      stepsExpanded: bool = false
+      draft: string = ""
+      emitText: string = ""
+      emitTyping: bool = false
+      emitTxId: string = ""
+      emitTxGroupId: string? = null
+      emitPrompt: string = ""
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on stepsToggled
+        on cancelClicked -> stay emit pub tvCancelRequested
+        on draftChanged -> stay emit pub tvTypingChanged(emitTyping)
+        on replySubmitted -> stay emit pub tvReplySubmitted(emitText)
+        on sendClicked -> stay emit pub tvReplySubmitted(emitText)
+        on composerBlurred -> stay emit pub tvTypingChanged(emitTyping)
+        on closeRequested -> stay emit pub tvCloseRequested
+        on undoClicked -> stay emit pub tvRevertRequested(emitTxId, emitTxGroupId)
+        on quickReplyClicked -> stay emit pub tvQuickReplySelected(emitPrompt)
+        on resolveToggled -> stay emit pub tvResolveToggled
+      }
+    }
+  }
+
+  pub view ui: TvUiView reads flow
+}

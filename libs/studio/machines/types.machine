@@ -121,4 +121,7 @@ types studioTypes {
   value type ImpactGraftStrategy from "@dotwork/ui"
   value type ImpactGalleryCardItem from "@dotwork/ui"
   value type ImpactGateBanner from "@dotwork/ui"
+  value type ThreadViewEntry from "@dotwork/ui"
+  value type ThreadViewActivePeer from "@dotwork/ui"
+  value type ThreadRichBodyData from "@dotwork/ui"
 }

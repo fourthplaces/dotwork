@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent, MutableRefObject, ReactNode } from 'react';
 import { useTypingPresence } from '../../primitives/useTypingPresence.ts';
 import type {
@@ -44,12 +44,16 @@ import {
   RoomActionBtn,
   RoomThreadBar,
 } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
+import { MetalMount } from '../../primitives/MetalMount.tsx';
 import {
-  EntryRichBody,
-  type ThreadBlockActionCallbacks,
-  type ThreadViewBlobRef,
-  type ThreadViewBlock,
-} from '../room/ThreadBlocks.tsx';
+  mountThreadRichBodyStandalone,
+  type ThreadRichBodyStandaloneCtx,
+} from '../../widgets/threadRichBody.ts';
+import type {
+  ThreadBlockActionCallbacks,
+  ThreadViewBlobRef,
+  ThreadViewBlock,
+} from '../../models.ts';
 
 export type ChatAttachmentItem = {
   id: string;
@@ -1252,7 +1256,7 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
                 }
               >
                 {m.text ? <div className="dw-msg-user-text">{m.text}</div> : null}
-                <EntryRichBody
+                <EntryRichBodyMetal
                   entryId={m.id}
                   attachments={m.blobAttachments}
                   blocks={m.blocks}
@@ -1310,7 +1314,7 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
                   }
                 >
                   {r.text ? <div className="dw-msg-ai-text">{renderCleanProse(r.text)}</div> : null}
-                  <EntryRichBody
+                  <EntryRichBodyMetal
                     entryId={r.id}
                     attachments={r.attachments}
                     blocks={r.blocks}
@@ -1978,3 +1982,54 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
 }
 
 export const RightDesignerPanel = memo(RightDesignerPanelInner);
+
+function EntryRichBodyMetal(
+  props: {
+    entryId: string;
+    attachments?: ThreadViewBlobRef[];
+    blocks?: ThreadViewBlock[];
+    reactions?: Record<string, string[]>;
+  } & ThreadBlockActionCallbacks,
+) {
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const createRuntime = useCallback(() => {
+    const listeners = new Set<() => void>();
+    const ctx: ThreadRichBodyStandaloneCtx & { notify(): void } = {
+      getData: () => ({
+        entryId: propsRef.current.entryId,
+        attachments: propsRef.current.attachments,
+        blocks: propsRef.current.blocks,
+        reactions: propsRef.current.reactions,
+      }),
+      getCallbacks: () => ({
+        resolveBlobUrl: propsRef.current.resolveBlobUrl,
+        onAnswerPrompt: propsRef.current.onAnswerPrompt,
+        onSelectGallery: propsRef.current.onSelectGallery,
+        onReact: propsRef.current.onReact,
+      }),
+      subscribe: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      notify: () => {
+        for (const fn of listeners) fn();
+      },
+    };
+    return { ctx };
+  }, []);
+  const onSync = useCallback((ctx: { notify(): void }) => ctx.notify(), [props]);
+  const hasAny =
+    Boolean(props.attachments?.length) ||
+    Boolean(props.blocks?.length) ||
+    Boolean(props.reactions && Object.values(props.reactions).some((v) => v.length > 0)) ||
+    Boolean(props.onReact);
+  if (!hasAny) return null;
+  return (
+    <MetalMount
+      mount={mountThreadRichBodyStandalone}
+      createRuntime={createRuntime}
+      onSync={onSync}
+    />
+  );
+}

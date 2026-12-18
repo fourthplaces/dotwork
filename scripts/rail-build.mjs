@@ -141,6 +141,18 @@ export const PANELS = [
     rail: 'libs/studio/rails/impactGallery.rail',
     outDir: 'libs/ui/src/mounts/impactGallery',
   },
+  {
+    name: 'threadView',
+    rootComponent: 'ThreadViewRoot',
+    exportFn: 'mountThreadViewRoot',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/thread-view.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/thread-view.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/thread-view.pc.css',
+    machines: ['libs/studio/machines/threadView.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/threadView.pcm',
+    rail: 'libs/studio/rails/threadView.rail',
+    outDir: 'libs/ui/src/mounts/threadView',
+  },
 ];
 
 function findRailBin() {

@@ -1,5 +1,16 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Box, Size, Transform } from '@dotwork/stage-protocol';
+import { MetalMount } from '../../primitives/MetalMount.tsx';
+import { mountThreadViewRoot } from '../../mounts/threadView/index.ts';
+import {
+  createThreadFileAttachExtern,
+  createThreadRichBodyExtern,
+} from '../../widgets/threadRichBody.ts';
+import type {
+  ThreadBlockActionCallbacks,
+  ThreadViewActivePeer,
+  ThreadViewEntry,
+} from '../../models.ts';
 import {
   CanvasPinActivityPill,
   CanvasPinComposer,
@@ -17,11 +28,6 @@ import {
   IconClose,
   IconSend,
 } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
-import {
-  ThreadView,
-  type ThreadViewActivePeer,
-  type ThreadViewEntry,
-} from '../room/ThreadView.tsx';
 
 export type StagePinItem = {
   id: string;
@@ -425,8 +431,7 @@ function PinOverlayLayerInner(props: PinOverlayLayerProps) {
                   </>
                 }
                 body={
-                  <ThreadView
-                    variant="popover"
+                  <PinThreadViewMetal
                     threadId={pin.id}
                     rootText={pin.label}
                     entries={pin.entries ?? []}
@@ -487,3 +492,222 @@ function PinOverlayLayerInner(props: PinOverlayLayerProps) {
 }
 
 export const PinOverlayLayer = memo(PinOverlayLayerInner);
+
+function pinInitialsFor(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'P';
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ''}${parts[1]![0] ?? ''}`.toUpperCase();
+}
+
+function PinThreadViewMetal(
+  props: {
+    threadId: string;
+    rootText: string;
+    entries: ThreadViewEntry[];
+    activePeers: ThreadViewActivePeer[];
+    claimedBy?: string | null;
+    workingLabel?: string | null;
+    resolved?: boolean;
+    seenBy?: string[];
+    onReply: (text: string) => void;
+    onUploadFile?: (file: File) => void;
+    onTypingChange?: (typing: boolean) => void;
+    onToggleResolve?: () => void;
+    onCancelActive?: () => void;
+    onRevertTx?: (txId: string, txGroupId?: string | null) => void;
+    onQuickReply?: (prompt: string) => void;
+    onClose?: () => void;
+  } & ThreadBlockActionCallbacks,
+) {
+  const propsRef = useRef(props);
+  propsRef.current = props;
+
+  const mountOpts = useMemo(
+    () => ({
+      externs: {
+        '@dotwork/ui/ThreadRichBody': createThreadRichBodyExtern(() => ({
+          resolveBlobUrl: propsRef.current.resolveBlobUrl,
+          onAnswerPrompt: propsRef.current.onAnswerPrompt,
+          onSelectGallery: propsRef.current.onSelectGallery,
+          onReact: propsRef.current.onReact,
+        })),
+        '@dotwork/ui/ThreadFileAttach': createThreadFileAttachExtern(
+          () => propsRef.current.onUploadFile,
+        ),
+      },
+    }),
+    [],
+  );
+
+  const createRuntime = useCallback(() => {
+    let draft = '';
+    let stepsExpanded = false;
+    const listeners = new Set<() => void>();
+    const notify = () => {
+      for (const fn of listeners) fn();
+    };
+    const buildUi = () => {
+      const p = propsRef.current;
+      const steps: Array<{ id: string; summary: string; detail: string; running: boolean; isError: boolean; hasDetail: boolean }> = [];
+      const messages: Array<Record<string, unknown>> = [];
+      for (const e of p.entries) {
+        if (e.kind === 'step' && e.step) {
+          steps.push({
+            id: e.id,
+            summary: e.step.summary,
+            detail: e.step.detail ?? '',
+            running: e.step.status === 'running',
+            isError: e.step.status === 'error',
+            hasDetail: Boolean(e.step.detail),
+          });
+        } else if (e.kind === 'revision') {
+          messages.push({
+            id: e.id,
+            rowKind: { kind: 'revision' },
+            textVal: e.text,
+            canUndo: Boolean(p.onRevertTx) && Boolean(e.txId || e.txGroupId),
+            txId: e.txId ?? e.id,
+            txGroupId: e.txGroupId ?? '',
+          });
+        } else if (e.author === 'designer') {
+          const name = e.authorName || 'Designer';
+          const displayBody =
+            e.authorName && e.text.startsWith(`${e.authorName}: `)
+              ? e.text.slice(e.authorName.length + 2)
+              : e.text;
+          const qrs =
+            p.onQuickReply && e.quickReplies?.length
+              ? e.quickReplies.map((qr, idx) => ({ id: `${e.id}-qr-${idx}`, label: qr.label, prompt: qr.prompt }))
+              : [];
+          messages.push({
+            id: e.id,
+            rowKind: { kind: 'designer' },
+            avatar: pinInitialsFor(name),
+            author: name,
+            status: e.streaming ? 'Streaming…' : e.rev != null ? `rev ${e.rev}` : 'Replied',
+            bodyText: displayBody,
+            hasQuickReplies: qrs.length > 0,
+            richBody: { entryId: e.id, attachments: e.attachments, blocks: e.blocks, reactions: e.reactions },
+            quickReplies: qrs,
+          });
+        } else {
+          messages.push({
+            id: e.id,
+            rowKind: { kind: 'user' },
+            author: e.authorName ?? '',
+            bodyText: e.text,
+            hasAuthor: Boolean(e.authorName),
+            richBody: { entryId: e.id, attachments: e.attachments, blocks: e.blocks, reactions: e.reactions },
+          });
+        }
+      }
+      const stepsRunning = steps.some((s) => s.running);
+      const errCount = steps.filter((s) => s.isError).length;
+      const okCount = steps.filter((s) => !s.running && !s.isError).length;
+      const latestStep = steps[steps.length - 1];
+      const stepSummary = stepsRunning
+        ? latestStep?.summary || 'Working…'
+        : errCount > 0
+          ? `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} · ${errCount} error`
+          : `${okCount} ${okCount === 1 ? 'step' : 'steps'} · ${latestStep?.summary ?? 'Completed'}`;
+      const isWorking = Boolean(p.workingLabel || p.activePeers.length > 0);
+      const activeStatusLine =
+        p.workingLabel ??
+        (p.activePeers.length > 0
+          ? p.activePeers.map((ap) => `${ap.name} · ${ap.label || (ap.status === 'typing' ? 'Typing…' : ap.status)}`).join(', ')
+          : p.claimedBy
+            ? `Claimed by ${p.claimedBy}`
+            : '');
+      return {
+        testId: `thread-view-${p.threadId}`,
+        rootAuthorName: '',
+        rootText: p.rootText,
+        stepSummary,
+        activeStatusLine,
+        draft,
+        seenByText: p.seenBy?.length ? `Seen by ${p.seenBy.join(', ')}` : '',
+        resolveStateLabel: p.resolved ? 'Resolved' : 'Open thread',
+        resolveBtnLabel: p.resolved ? 'Reopen' : 'Resolve',
+        canUploadFile: Boolean(p.onUploadFile),
+        isPopover: true,
+        hasRootAuthor: false,
+        hasSteps: steps.length > 0,
+        stepsOpen: stepsRunning || stepsExpanded,
+        stepsRunning,
+        stepsHasError: errCount > 0,
+        canCancelSteps: stepsRunning && Boolean(p.onCancelActive),
+        hasMessages: messages.length > 0,
+        hasActiveStatus: Boolean(activeStatusLine),
+        canCancelActive: isWorking && Boolean(p.onCancelActive),
+        canSend: draft.trim().length > 0,
+        hasSeenBy: Boolean(p.seenBy?.length),
+        canToggleResolve: Boolean(p.onToggleResolve),
+        resolved: Boolean(p.resolved),
+        steps,
+        messages,
+      };
+    };
+    return {
+      ctx: {
+        views: { ui: buildUi },
+        in: {
+          stepsToggled: () => {
+            stepsExpanded = !stepsExpanded;
+            notify();
+          },
+          cancelClicked: () => propsRef.current.onCancelActive?.(),
+          draftChanged: (ev: { value: string }) => {
+            draft = ev.value;
+            propsRef.current.onTypingChange?.(draft.trim().length > 0);
+            notify();
+          },
+          replySubmitted: (ev: { value: string }) => {
+            const clean = (ev.value || draft).trim();
+            if (!clean) return;
+            draft = '';
+            propsRef.current.onTypingChange?.(false);
+            propsRef.current.onReply(clean);
+            notify();
+          },
+          sendClicked: () => {
+            const clean = draft.trim();
+            if (!clean) return;
+            draft = '';
+            propsRef.current.onTypingChange?.(false);
+            propsRef.current.onReply(clean);
+            notify();
+          },
+          composerBlurred: () => propsRef.current.onTypingChange?.(false),
+          closeRequested: () => propsRef.current.onClose?.(),
+          undoClicked: (ev: { txId: string; txGroupId: string }) =>
+            propsRef.current.onRevertTx?.(ev.txId, ev.txGroupId || null),
+          quickReplyClicked: (ev: { prompt: string }) =>
+            propsRef.current.onQuickReply?.(ev.prompt),
+          resolveToggled: () => propsRef.current.onToggleResolve?.(),
+        },
+        notify,
+        subscribe: (fn: () => void) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      },
+    };
+  }, []);
+
+  const onSync = useCallback(
+    (ctx: { notify: () => void }) => {
+      ctx.notify();
+    },
+    [props],
+  );
+
+  return (
+    <MetalMount
+      mount={mountThreadViewRoot}
+      createRuntime={createRuntime}
+      opts={mountOpts}
+      onSync={onSync}
+    />
+  );
+}

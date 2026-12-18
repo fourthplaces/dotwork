@@ -9,7 +9,6 @@ import {
   PcStyleMixinInspector,
   RightDesignerPanel,
   StatesSection,
-  ThreadView,
   TransitionSection,
   TriggersPlaybackSection,
   type CanvasMinimapFrame,
@@ -34,6 +33,7 @@ import type {
   VariantItem,
 } from '@dotwork/stage-protocol';
 import { isDomSurfaceProject } from '../session/peerSelection.ts';
+import { ThreadViewHost } from './StageBarsHosts.tsx';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
 import { resolveEditableBatchPcTargets } from '../session/pcActions.ts';
@@ -531,7 +531,7 @@ function RightPanelChat(props: RightPanelProps) {
             activePeers[0]?.status ??
             (turn?.pinId === pin.id ? (turn.phase === 'watching' ? 'Watching…' : 'Working…') : null);
           return (
-            <ThreadView
+            <ThreadViewHost
               variant="panel"
               threadId={pin.id}
               title={pin.text}

@@ -259,3 +259,159 @@ export interface ImpactGateBanner {
   touchedSharedTokens?: string[];
   recommendedResolutions?: string[];
 }
+
+export type ThreadViewBlobRef = {
+  sha256: string;
+  mediaType: string;
+  name: string;
+  size: number;
+};
+
+export type ThreadViewPromptKind =
+  | 'singleSelect'
+  | 'multiSelect'
+  | 'confirm'
+  | 'slider'
+  | 'palette';
+
+export type ThreadViewPromptOption = {
+  id: string;
+  label: string;
+  detail?: string | null;
+  swatch?: string | null;
+  palette?: string[];
+  blob?: ThreadViewBlobRef | null;
+};
+
+export type ThreadViewPromptSliderSpec = {
+  min: number;
+  max: number;
+  step?: number;
+  defaultValue: number;
+  minLabel?: string | null;
+  maxLabel?: string | null;
+};
+
+export type ThreadViewPromptAnswer = {
+  answeredBy: string;
+  actorName: string;
+  selectedIds?: string[];
+  value?: number | null;
+  note?: string | null;
+  atMs: number;
+};
+
+export type ThreadViewGalleryItem = {
+  id: string;
+  label: string;
+  detail?: string | null;
+  blob?: ThreadViewBlobRef | null;
+  url?: string | null;
+  previewRef?: string | null;
+};
+
+export type ThreadViewDoodleStroke = {
+  id: string;
+  kind: 'stroke' | 'arrow' | 'callout';
+  authorId: string;
+  authorName: string;
+  color: string;
+  width: number;
+  points: Array<[number, number]>;
+  label?: string | null;
+  document?: string | null;
+};
+
+export type ThreadViewBlock =
+  | { type: 'attachment'; blob: ThreadViewBlobRef; intent?: string | null }
+  | {
+      type: 'prompt';
+      promptId: string;
+      kind?: ThreadViewPromptKind;
+      question: string;
+      subtitle?: string | null;
+      multiSelect?: boolean;
+      options?: ThreadViewPromptOption[];
+      slider?: ThreadViewPromptSliderSpec | null;
+      allowCustom?: boolean;
+      defaultIds?: string[];
+      answer?: ThreadViewPromptAnswer | null;
+      superseded?: boolean;
+    }
+  | {
+      type: 'gallery';
+      galleryId: string;
+      title?: string | null;
+      items: ThreadViewGalleryItem[];
+      selectable?: boolean;
+      selectedId?: string | null;
+    }
+  | {
+      type: 'filmstrip';
+      title?: string | null;
+      frames: ThreadViewBlobRef[];
+      durationMs?: number | null;
+    }
+  | {
+      type: 'doodle';
+      doodleId: string;
+      title?: string | null;
+      strokes: ThreadViewDoodleStroke[];
+      blob?: ThreadViewBlobRef | null;
+      document?: string | null;
+    };
+
+export type ThreadBlockActionCallbacks = {
+  resolveBlobUrl?: (sha256: string) => string;
+  onAnswerPrompt?: (
+    entryId: string,
+    promptId: string,
+    answer: { selectedIds?: string[]; value?: number | null; note?: string | null },
+  ) => void;
+  onSelectGallery?: (entryId: string, galleryId: string, itemId: string) => void;
+  onReact?: (entryId: string, emoji: string) => void;
+};
+
+export type ThreadViewStep = {
+  id: string;
+  action: string;
+  summary: string;
+  detail?: string | null;
+  status: 'running' | 'ok' | 'error';
+  durationMs?: number | null;
+};
+
+export type ThreadViewEntry = {
+  id: string;
+  author: 'user' | 'designer';
+  authorName?: string;
+  authorColor?: string;
+  kind?: 'message' | 'step' | 'revision' | 'system';
+  text: string;
+  at?: string;
+  txId?: string | null;
+  txGroupId?: string | null;
+  rev?: number | null;
+  step?: ThreadViewStep | null;
+  streaming?: boolean;
+  pcFilesTouched?: string[];
+  quickReplies?: Array<{ label: string; prompt: string }>;
+  attachments?: ThreadViewBlobRef[];
+  blocks?: ThreadViewBlock[];
+  reactions?: Record<string, string[]>;
+};
+
+export type ThreadViewActivePeer = {
+  id: string;
+  name: string;
+  color?: string;
+  status: string;
+  label?: string | null;
+};
+
+export type ThreadRichBodyData = {
+  entryId: string;
+  attachments?: readonly ThreadViewBlobRef[];
+  blocks?: readonly ThreadViewBlock[];
+  reactions?: Readonly<Record<string, readonly string[]>>;
+};

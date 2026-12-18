@@ -1,11 +1,14 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import {
+  createThreadFileAttachExtern,
+  createThreadRichBodyExtern,
   MetalMount,
   mountHistoryReelBarView,
   mountHistoryTopBannerView,
   mountImpactGalleryView,
   mountPipelineUiView,
   mountPreviewHudView,
+  mountThreadViewRoot,
   mountWorkshopBarView,
   type HistoryReelBeatItem,
   type HistoryReelPlaybackSpeed,
@@ -17,6 +20,9 @@ import {
   type PipelineStudyOption,
   type PreviewCanvasOption,
   type PreviewViewportOption,
+  type ThreadBlockActionCallbacks,
+  type ThreadViewActivePeer,
+  type ThreadViewEntry,
   type WorkshopExclusiveGroup,
   type WorkshopFlagVariant,
 } from '@dotwork/ui';
@@ -51,6 +57,11 @@ import {
   type ImpactGalleryContextHandle,
 } from '../machines/contexts/impactGallery.gen.ts';
 import { impactGalleryPure } from '../machines/contexts/impactGallery.pure.ts';
+import {
+  createThreadViewContext,
+  type ThreadViewContextHandle,
+} from '../machines/contexts/threadView.gen.ts';
+import { threadViewPure } from '../machines/contexts/threadView.pure.ts';
 
 export function PreviewHudHost(props: {
   projectTitle: string;
@@ -649,6 +660,140 @@ export function ImpactGalleryHost(props: {
     <MetalMount
       mount={mountImpactGalleryView}
       createRuntime={createRuntime}
+      onSync={onSync}
+      onConnect={onConnect}
+    />
+  );
+}
+
+export function ThreadViewHost(
+  props: {
+    variant?: 'popover' | 'panel';
+    threadId: string;
+    title?: string;
+    rootText: string;
+    rootAuthorName?: string;
+    entries: ThreadViewEntry[];
+    activePeers?: ThreadViewActivePeer[];
+    claimedBy?: string | null;
+    workingLabel?: string | null;
+    resolved?: boolean;
+    seenBy?: string[];
+    onReply: (text: string) => void;
+    onUploadFile?: (file: File) => void;
+    onTypingChange?: (typing: boolean) => void;
+    onToggleResolve?: () => void;
+    onCancelActive?: () => void;
+    onRevertTx?: (txId: string, txGroupId?: string | null) => void;
+    onQuickReply?: (prompt: string) => void;
+    onClose?: () => void;
+  } & ThreadBlockActionCallbacks,
+) {
+  const groupRef = useRef<MachineGroup | null>(null);
+  const propsRef = useRef(props);
+  propsRef.current = props;
+
+  const createRuntime = useCallback(() => {
+    const group = createMachineGroup();
+    const ctx = createThreadViewContext({ pure: threadViewPure, group });
+    groupRef.current = group;
+    return {
+      ctx,
+      dispose: () => {
+        if (groupRef.current === group) groupRef.current = null;
+        group.dispose();
+      },
+    };
+  }, []);
+
+  const mountOpts = useMemo(
+    () => ({
+      externs: {
+        '@dotwork/ui/ThreadRichBody': createThreadRichBodyExtern(() => ({
+          resolveBlobUrl: propsRef.current.resolveBlobUrl,
+          onAnswerPrompt: propsRef.current.onAnswerPrompt,
+          onSelectGallery: propsRef.current.onSelectGallery,
+          onReact: propsRef.current.onReact,
+        })),
+        '@dotwork/ui/ThreadFileAttach': createThreadFileAttachExtern(
+          () => propsRef.current.onUploadFile,
+        ),
+      },
+    }),
+    [],
+  );
+
+  const onSync = useCallback(
+    (ctx: ThreadViewContextHandle) => {
+      ctx.in.synced({
+        variant: props.variant ?? 'popover',
+        threadId: props.threadId,
+        rootText: props.rootText,
+        rootAuthorName: props.rootAuthorName ?? null,
+        entries: props.entries,
+        activePeers: props.activePeers ?? [],
+        claimedBy: props.claimedBy ?? null,
+        workingLabel: props.workingLabel ?? null,
+        resolved: Boolean(props.resolved),
+        seenBy: props.seenBy ?? [],
+        canUploadFile: Boolean(props.onUploadFile),
+        canToggleResolve: Boolean(props.onToggleResolve),
+        canCancelActive: Boolean(props.onCancelActive),
+        canRevertTx: Boolean(props.onRevertTx),
+        canQuickReply: Boolean(props.onQuickReply),
+      });
+    },
+    [
+      props.activePeers,
+      props.claimedBy,
+      props.entries,
+      props.onCancelActive,
+      props.onQuickReply,
+      props.onRevertTx,
+      props.onToggleResolve,
+      props.onUploadFile,
+      props.resolved,
+      props.rootAuthorName,
+      props.rootText,
+      props.seenBy,
+      props.threadId,
+      props.variant,
+      props.workingLabel,
+    ],
+  );
+
+  const onConnect = useCallback(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    return group.bus.subscribe((fact, payload) => {
+      const p = propsRef.current;
+      if (fact === 'threadView/tvReplySubmitted') {
+        const text = String(payload.emitText ?? '').trim();
+        if (text) {
+          p.onTypingChange?.(false);
+          p.onReply(text);
+        }
+      } else if (fact === 'threadView/tvTypingChanged') {
+        p.onTypingChange?.(Boolean(payload.emitTyping));
+      } else if (fact === 'threadView/tvCancelRequested') {
+        p.onCancelActive?.();
+      } else if (fact === 'threadView/tvRevertRequested') {
+        p.onRevertTx?.(String(payload.emitTxId ?? ''), (payload.emitTxGroupId as string | null) ?? null);
+      } else if (fact === 'threadView/tvQuickReplySelected') {
+        p.onQuickReply?.(String(payload.emitPrompt ?? ''));
+      } else if (fact === 'threadView/tvResolveToggled') {
+        p.onToggleResolve?.();
+      } else if (fact === 'threadView/tvCloseRequested') {
+        p.onClose?.();
+      }
+    });
+  }, []);
+
+  return (
+    <MetalMount
+      mount={mountThreadViewRoot}
+      createRuntime={createRuntime}
+      opts={mountOpts}
       onSync={onSync}
       onConnect={onConnect}
     />

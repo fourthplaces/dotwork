@@ -32,11 +32,18 @@ export { mountPipelineUiView } from './mounts/pipelineUi/index.ts';
 export { mountHistoryTopBannerView } from './mounts/historyTopBanner/index.ts';
 export { mountHistoryReelBarView } from './mounts/historyReelBar/index.ts';
 export { mountImpactGalleryView } from './mounts/impactGallery/index.ts';
+export { mountThreadViewRoot } from './mounts/threadView/index.ts';
 export {
   createDoodleCanvasExtern,
   type DoodleCanvasController,
   type DoodleCanvasHandle,
 } from './widgets/doodleCanvas.ts';
+export {
+  createThreadFileAttachExtern,
+  createThreadRichBodyExtern,
+  mountThreadRichBodyStandalone,
+  type ThreadRichBodyStandaloneCtx,
+} from './widgets/threadRichBody.ts';
 
 export {
   StageShell,
@@ -112,21 +119,20 @@ export {
   type LeftSidebarSectionItem,
 } from './views/panels/LeftEntitiesPanel.tsx';
 export {
-  ThreadView,
-  type ThreadViewProps,
-  type ThreadViewEntry,
-  type ThreadViewStep,
-  type ThreadViewActivePeer,
   type ThreadBlockActionCallbacks,
+  type ThreadRichBodyData,
+  type ThreadViewActivePeer,
   type ThreadViewBlobRef,
   type ThreadViewBlock,
+  type ThreadViewDoodleStroke,
+  type ThreadViewEntry,
+  type ThreadViewGalleryItem,
+  type ThreadViewPromptAnswer,
   type ThreadViewPromptKind,
   type ThreadViewPromptOption,
   type ThreadViewPromptSliderSpec,
-  type ThreadViewPromptAnswer,
-  type ThreadViewGalleryItem,
-} from './views/room/ThreadView.tsx';
-export { EntryRichBody, AttachmentBlockChip } from './views/room/ThreadBlocks.tsx';
+  type ThreadViewStep,
+} from './models.ts';
 export {
   AttentionOverlay,
   type AttentionOverlayProps,

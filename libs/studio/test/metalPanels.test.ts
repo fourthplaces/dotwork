@@ -23,6 +23,8 @@ import { createHistoryReelBarContext } from '../src/machines/contexts/historyRee
 import { historyReelBarPure } from '../src/machines/contexts/historyReelBar.pure.ts';
 import { createImpactGalleryContext } from '../src/machines/contexts/impactGallery.gen.ts';
 import { impactGalleryPure } from '../src/machines/contexts/impactGallery.pure.ts';
+import { createThreadViewContext } from '../src/machines/contexts/threadView.gen.ts';
+import { threadViewPure } from '../src/machines/contexts/threadView.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
 test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
@@ -708,6 +710,42 @@ test('Wave 2B stage-bar machines (previewHud, workshopBar, pipelineUi, history, 
   ig.in.commitClicked();
   assert.equal(emitted.length, 0, 'blockedByLock must refuse commit');
   assert.equal(ig.views.ui().disableCommit, true);
+
+  // 6. threadView: step grouping, reply draft/submit, quick-reply, undo revision
+  const tv = createThreadViewContext({ pure: threadViewPure, group, enforceProperties: true });
+  tv.in.synced({
+    variant: 'panel',
+    threadId: 'pin-42',
+    rootText: 'Tighten padding',
+    rootAuthorName: 'Craig',
+    entries: [
+      { id: 's1', author: 'designer', kind: 'step', text: '', step: { id: 's1', action: 'edit', summary: 'Updated button.pc', status: 'ok' } },
+      { id: 'r1', author: 'designer', kind: 'revision', text: 'rev 9', txId: 'tx-9', txGroupId: 'grp-9' },
+      { id: 'm1', author: 'designer', authorName: 'Atelier', text: 'Atelier: Done!', quickReplies: [{ label: 'Smaller', prompt: 'Make it smaller' }] },
+    ],
+    activePeers: [],
+    claimedBy: null,
+    workingLabel: null,
+    resolved: false,
+    seenBy: ['Alice'],
+    canUploadFile: true,
+    canToggleResolve: true,
+    canCancelActive: true,
+    canRevertTx: true,
+    canQuickReply: true,
+  });
+  const tvUi = tv.views.ui();
+  assert.equal(tvUi.steps.length, 1);
+  assert.equal(tvUi.messages.length, 2);
+  assert.equal(tvUi.messages[0]?.rowKind.kind, 'revision');
+  assert.equal(tvUi.messages[1]?.rowKind.kind, 'designer');
+  assert.equal(tvUi.messages[1]?.bodyText, 'Done!');
+  tv.in.draftChanged({ value: 'Looks great' });
+  assert.equal(tv.views.ui().canSend, true);
+  tv.in.sendClicked();
+  assert.equal(tv.views.ui().draft, '');
+  assert.equal(emitted.at(-1)?.fact, 'threadView/tvReplySubmitted');
+  assert.equal(emitted.at(-1)?.payload.emitText, 'Looks great');
 
   group.dispose();
 });
