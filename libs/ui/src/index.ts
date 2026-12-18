@@ -13,7 +13,6 @@ export {
 export { IconButton, type IconButtonProps } from './primitives/IconButton.tsx';
 export { SegmentedControl, type SegmentedOption } from './primitives/SegmentedControl.tsx';
 export { MotesSpinner } from './primitives/MotesSpinner.tsx';
-export { Modal } from './primitives/Modal.tsx';
 export { IconHistory, IconMinus, IconPlus } from './primitives/Icons.tsx';
 export { StatusToast } from './primitives/StatusToast.tsx';
 export {
@@ -25,6 +24,13 @@ export {
 } from './primitives/MetalMount.tsx';
 export { mountQuickFindModalView } from './mounts/quickFind/index.ts';
 export { mountFilesNavPanel } from './mounts/filesNav/index.ts';
+export { mountHomeLibraryView } from './mounts/homeLibrary/index.ts';
+export { mountStudioModalsView } from './mounts/studioModals/index.ts';
+export {
+  createDoodleCanvasExtern,
+  type DoodleCanvasController,
+  type DoodleCanvasHandle,
+} from './widgets/doodleCanvas.ts';
 
 export {
   StageShell,
@@ -210,21 +216,14 @@ export {
   type TriggersPlaybackSectionProps,
 } from './views/panels/TriggersPlaybackSection.tsx';
 export {
-  InspectorDiagnosticsBar,
-  type InspectorDiagnosticEntry,
-  type InspectorDiagnosticsBarProps,
-} from './views/panels/InspectorDiagnosticsBar.tsx';
-export { DesignPopover, type DesignPopoverProps } from './views/panels/DesignPopover.tsx';
-export {
-  HomeLibrary,
   type HomeProjectCard,
   type HomeWorkspaceCard,
   type HomeWorkspaceKind,
-} from './views/panels/HomeLibrary.tsx';
-
-export { ColoursModal } from './views/modals/ColoursModal.tsx';
-export { DoodleOverlay } from './views/modals/DoodleOverlay.tsx';
-export { NewProjectModal } from './views/modals/NewProjectModal.tsx';
+  type InspectorDiagnosticEntry,
+  type RefinementItem,
+  type ShortcutDisplayItem,
+} from './models.ts';
+export { DesignPopover, type DesignPopoverProps } from './views/panels/DesignPopover.tsx';
 export {
   PinOverlayLayer,
   type PinOverlayLayerProps,
@@ -260,12 +259,6 @@ export {
   type SearchBucketId,
   type SearchableQuickFindItem,
 } from './views/modals/quickFindIndex.ts';
-export { RefinementsModal, type RefinementItem } from './views/modals/RefinementsModal.tsx';
-export {
-  ShortcutsModal,
-  type ShortcutsModalProps,
-  type ShortcutDisplayItem,
-} from './views/modals/ShortcutsModal.tsx';
 export {
   PresenceCluster,
   PresenceAvatar,

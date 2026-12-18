@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import {
   HistoryReelBar,
   HistoryTopBanner,
-  HomeLibrary,
   ImpactGalleryDrawer,
+  MetalMount,
+  mountHomeLibraryView,
   StudioWorkspace,
   type HistoryReelBeatItem,
   type LeftEngineOption,
@@ -12,6 +13,12 @@ import {
   type SaveColorTokenRequest,
   type SaveColorTokenResult,
 } from '@dotwork/ui';
+import { createMachineGroup, type MachineGroup } from '../machines/runtime.ts';
+import {
+  createHomeLibraryContext,
+  type HomeLibraryContextHandle,
+} from '../machines/contexts/homeLibrary.gen.ts';
+import { homeLibraryPure } from '../machines/contexts/homeLibrary.pure.ts';
 import type {
   ComponentPreviewProvider,
   DropSource,
@@ -48,28 +55,66 @@ function HomeLibraryHost() {
   const studio = useStudio();
   const projects = useStudioShellView((v) => v.projects);
   const thumbnails = useStudioShellView((v) => v.thumbnails);
+  const groupRef = useRef<MachineGroup | null>(null);
+
+  const createRuntime = useCallback(() => {
+    const group = createMachineGroup();
+    const ctx = createHomeLibraryContext({ pure: homeLibraryPure, group });
+    groupRef.current = group;
+    return {
+      ctx,
+      dispose: () => {
+        if (groupRef.current === group) groupRef.current = null;
+        group.dispose();
+      },
+    };
+  }, []);
+
+  const onSync = useCallback(
+    (ctx: HomeLibraryContextHandle) => {
+      ctx.in.synced({
+        projects: projects.map((p) => {
+          const thumb = thumbnails[p.id] ?? null;
+          const ill = p.pipeline?.illustration ?? null;
+          const sketch = p.pipeline?.sketch ?? null;
+          const previewUrl = thumb ?? ill ?? sketch;
+          const isSketchPreview = !thumb && !ill && Boolean(sketch);
+          return {
+            id: p.id,
+            title: p.title,
+            collectionTitle: p.collectionTitle,
+            previewUrl,
+            isSketchPreview,
+            engineBadge: p.engineBadge,
+          };
+        }),
+        workspace: [],
+        workspaceOpening: null,
+      });
+    },
+    [projects, thumbnails],
+  );
+
+  const onConnect = useCallback(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    return group.bus.subscribe((fact, payload) => {
+      if (fact === 'homeLibrary/hlProjectOpened') {
+        studio.actions.openProject(String(payload.emitId ?? ''));
+      } else if (fact === 'homeLibrary/hlWorkspaceOpened') {
+        // Workspace card opening is wired for desktop/workspace hosts.
+      } else if (fact === 'homeLibrary/hlNewProjectRequested') {
+        studio.contexts.studioShell.in.modalOpened({ modal: 'newProject' });
+      }
+    });
+  }, [studio]);
+
   return (
-    <HomeLibrary
-      projects={projects.map((p) => {
-        const thumb = thumbnails[p.id] ?? null;
-        const ill = p.pipeline?.illustration ?? null;
-        const sketch = p.pipeline?.sketch ?? null;
-        const previewUrl = thumb ?? ill ?? sketch;
-        const isSketchPreview = !thumb && !ill && Boolean(sketch);
-        return {
-          id: p.id,
-          title: p.title,
-          collectionTitle: p.collectionTitle,
-          previewUrl,
-          isSketchPreview,
-          engineBadge: p.engineBadge,
-        };
-      })}
-      workspace={[]}
-      workspaceOpening={null}
-      onOpenProject={(projectId) => studio.actions.openProject(projectId)}
-      onOpenWorkspaceCard={() => {}}
-      onNewProject={() => studio.contexts.studioShell.in.modalOpened({ modal: 'newProject' })}
+    <MetalMount
+      mount={mountHomeLibraryView}
+      createRuntime={createRuntime}
+      onSync={onSync}
+      onConnect={onConnect}
     />
   );
 }

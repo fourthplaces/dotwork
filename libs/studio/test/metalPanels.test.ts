@@ -7,6 +7,10 @@ import { createQuickFindContext } from '../src/machines/contexts/quickFind.gen.t
 import { createQuickFindPure } from '../src/machines/contexts/quickFind.pure.ts';
 import { createFilesNavContext } from '../src/machines/contexts/filesNav.gen.ts';
 import { filesNavPure } from '../src/machines/contexts/filesNav.pure.ts';
+import { createHomeLibraryContext } from '../src/machines/contexts/homeLibrary.gen.ts';
+import { homeLibraryPure } from '../src/machines/contexts/homeLibrary.pure.ts';
+import { createStudioModalsContext } from '../src/machines/contexts/studioModals.gen.ts';
+import { studioModalsPure } from '../src/machines/contexts/studioModals.pure.ts';
 import { studioQuickFindKernel, type QuickFindKernel } from '../src/machines/kernels.ts';
 
 test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, provider/revision preview invalidation, Cmd+, toggle, and Properties tokens', () => {
@@ -452,6 +456,102 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
   ctx.in.queryChanged({ value: 'zzz_nonexistent_zzz' });
   assert.equal(ctx.views.tree().rows.length, 0);
   assert.equal(ctx.views.ui().emptyText, 'No matching files or symbols');
+
+  group.dispose();
+});
+
+test('homeLibrary.machine filters workspace kinds and emits open/new-study facts cleanly', () => {
+  const group = createMachineGroup();
+  const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
+  group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
+
+  const ctx = createHomeLibraryContext({ pure: homeLibraryPure, group, enforceProperties: true });
+  ctx.in.synced({
+    projects: [
+      { id: 'p1', title: 'Landing', collectionTitle: 'Web', previewUrl: null, engineBadge: 'Paperclip' },
+    ],
+    workspace: [
+      { path: 'a.dw', kind: 'board', title: 'Moodboard', subtitle: '4 frames', tags: ['hero'], previewUrl: null },
+      { path: 'b.dw', kind: 'look', title: 'Dark Tokens', subtitle: '12 tokens', tags: [], previewUrl: null },
+    ],
+    workspaceOpening: 'a.dw',
+  });
+
+  const ui0 = ctx.views.ui();
+  assert.equal(ui0.hasWorkspace, true);
+  assert.equal(ui0.filters.length, 3);
+  assert.equal(ui0.workspaceCards.length, 2);
+  assert.equal(ui0.workspaceCards[0]?.opening, true);
+  assert.equal(ui0.projectCards.length, 1);
+
+  ctx.in.filterSelected({ id: 'look' });
+  const ui1 = ctx.views.ui();
+  assert.equal(ui1.workspaceCards.length, 1);
+  assert.equal(ui1.workspaceCards[0]?.path, 'b.dw');
+
+  ctx.in.workspaceOpened({ path: 'b.dw' });
+  ctx.in.projectOpened({ id: 'p1' });
+  ctx.in.newProjectRequested();
+  assert.equal(emitted.find((e) => e.fact === 'homeLibrary/hlWorkspaceOpened')?.payload.emitPath, 'b.dw');
+  assert.equal(emitted.find((e) => e.fact === 'homeLibrary/hlProjectOpened')?.payload.emitId, 'p1');
+  assert.ok(emitted.some((e) => e.fact === 'homeLibrary/hlNewProjectRequested'));
+  group.dispose();
+});
+
+test('studioModals.machine owns newProject, shortcuts grouping, and doodle clearSeq transitions', () => {
+  const group = createMachineGroup();
+  const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
+  group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
+
+  const ctx = createStudioModalsContext({ pure: studioModalsPure, group, enforceProperties: true });
+  assert.equal(ctx.getSnapshot().flow.state, 'closed');
+  assert.equal(ctx.views.ui().activeKind.kind, 'none');
+
+  // 1. New Study modal: empty draft stays open; non-empty draft submits & closes
+  ctx.in.synced({ doodleOpen: false, newProjectOpen: true, shortcutsOpen: false, commands: [] });
+  assert.equal(ctx.getSnapshot().flow.state, 'newProject');
+  assert.equal(ctx.views.ui().canCreateProject, false);
+  ctx.in.newProjectCreateClicked();
+  assert.equal(ctx.getSnapshot().flow.state, 'newProject');
+  assert.equal(emitted.length, 0);
+
+  ctx.in.newProjectDraftChanged({ value: '  Atelier Hero  ' });
+  assert.equal(ctx.views.ui().canCreateProject, true);
+  ctx.in.newProjectCreateClicked();
+  assert.equal(ctx.getSnapshot().flow.state, 'closed');
+  assert.equal(emitted.at(-1)?.fact, 'studioModals/smNewProjectSubmitted');
+  assert.equal(emitted.at(-1)?.payload.emitTitle, 'Atelier Hero');
+
+  // 2. Shortcuts modal: groups by category and preserves contextual badges
+  ctx.in.synced({
+    doodleOpen: false,
+    newProjectOpen: false,
+    shortcutsOpen: true,
+    commands: [
+      { id: 'c1', label: 'Quick Find', category: 'Navigation', displayShortcut: '⌘K' },
+      { id: 'c2', label: 'Duplicate', category: 'Selection', displayShortcut: '⌘D', whenLabel: 'When selected', activeInContext: false },
+    ],
+  });
+  assert.equal(ctx.getSnapshot().flow.state, 'shortcuts');
+  const scUi = ctx.views.ui();
+  assert.equal(scUi.shortcutGroups.length, 2);
+  assert.equal(scUi.shortcutGroups[1]?.items[0]?.contextual, true);
+  assert.equal(scUi.shortcutGroups[1]?.items[0]?.hasWhen, true);
+  ctx.in.modalClosed();
+  assert.equal(emitted.at(-1)?.fact, 'studioModals/smModalClosed');
+  assert.equal(emitted.at(-1)?.payload.emitModal, 'shortcuts');
+
+  // 3. Doodle modal: clearSeq bumps on open & clear; save emits trimmed title
+  ctx.in.synced({ doodleOpen: true, newProjectOpen: false, shortcutsOpen: false, commands: [] });
+  assert.equal(ctx.getSnapshot().flow.state, 'doodle');
+  const seq0 = ctx.views.ui().doodleClearSeq;
+  ctx.in.doodleClearPressed();
+  assert.equal(ctx.views.ui().doodleClearSeq, seq0 + 1);
+  ctx.in.doodleTitleChanged({ value: 'Wireframe v2' });
+  ctx.in.doodleSavePressed();
+  assert.equal(ctx.getSnapshot().flow.state, 'closed');
+  assert.equal(emitted.at(-1)?.fact, 'studioModals/smDoodleSaveRequested');
+  assert.equal(emitted.at(-1)?.payload.emitTitle, 'Wireframe v2');
 
   group.dispose();
 });

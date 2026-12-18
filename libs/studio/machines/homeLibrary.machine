@@ -1,0 +1,86 @@
+// Home Library (`HomeLibraryView`) `.machine`:
+// Pure declarative statechart owning workspace kind filtering and gallery launch actions.
+
+context homeLibrary (layer: ui) {
+  struct HlFilterItem {
+    id: string,
+    label: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct HlTagItem {
+    id: string,
+    label: string,
+  }
+
+  struct HlWorkspaceCardView {
+    id: string,
+    path: string,
+    kind: string,
+    title: string,
+    subtitle: string,
+    badgeLabel: string,
+    previewUrl: string,
+    opening: bool,
+    hasPreview: bool,
+    hasTags: bool,
+    tags: HlTagItem[],
+  }
+
+  struct HlProjectCardView {
+    id: string,
+    projectId: string,
+    title: string,
+    subtitle: string,
+    badgeLabel: string,
+    previewUrl: string,
+    sketch: bool,
+    hasPreview: bool,
+    hasBadge: bool,
+  }
+
+  struct HlUiView {
+    hasWorkspace: bool,
+    filters: HlFilterItem[],
+    workspaceCards: HlWorkspaceCardView[],
+    projectCards: HlProjectCardView[],
+  }
+
+  in synced(
+    projects: HomeProjectCard[],
+    workspace: HomeWorkspaceCard[],
+    workspaceOpening: string?,
+  )
+  in filterSelected(id: string)
+  in workspaceOpened(path: string)
+  in projectOpened(id: string)
+  in newProjectRequested
+
+  pub fact hlProjectOpened(emitId: string)
+  pub fact hlWorkspaceOpened(emitPath: string)
+  pub fact hlNewProjectRequested
+
+  machine flow {
+    data {
+      projects: HomeProjectCard[] = []
+      workspace: HomeWorkspaceCard[] = []
+      workspaceOpening: string? = null
+      activeFilter: string = "all"
+      emitId: string = ""
+      emitPath: string = ""
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on filterSelected
+        on workspaceOpened -> stay emit pub hlWorkspaceOpened(emitPath)
+        on projectOpened -> stay emit pub hlProjectOpened(emitId)
+        on newProjectRequested -> stay emit pub hlNewProjectRequested
+      }
+    }
+  }
+
+  pub view ui: HlUiView reads flow
+}

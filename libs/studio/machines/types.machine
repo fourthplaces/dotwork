@@ -106,4 +106,7 @@ types studioTypes {
   value type AiStandardsConfig from "@dotwork/ui"
   value type LeftPcPageEntry from "@dotwork/ui"
   value type LeftPcSearchSymbol from "@dotwork/ui"
+  value type HomeProjectCard from "@dotwork/ui"
+  value type HomeWorkspaceCard from "@dotwork/ui"
+  value type ShortcutDisplayItem from "@dotwork/ui"
 }

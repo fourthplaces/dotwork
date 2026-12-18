@@ -45,6 +45,30 @@ export const PANELS = [
     rail: 'libs/studio/rails/filesNav.rail',
     outDir: 'libs/ui/src/mounts/filesNav',
   },
+  {
+    name: 'homeLibrary',
+    rootComponent: 'HomeLibraryView',
+    exportFn: 'mountHomeLibraryView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/home-library.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/home-library.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/home-library.pc.css',
+    machines: ['libs/studio/machines/homeLibrary.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/homeLibrary.pcm',
+    rail: 'libs/studio/rails/homeLibrary.rail',
+    outDir: 'libs/ui/src/mounts/homeLibrary',
+  },
+  {
+    name: 'studioModals',
+    rootComponent: 'StudioModalsView',
+    exportFn: 'mountStudioModalsView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/studio-modals.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/studio-modals.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/studio-modals.pc.css',
+    machines: ['libs/studio/machines/studioModals.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/studioModals.pcm',
+    rail: 'libs/studio/rails/studioModals.rail',
+    outDir: 'libs/ui/src/mounts/studioModals',
+  },
 ];
 
 function findRailBin() {

@@ -118,3 +118,58 @@ export const SPOTLIGHT_PROPERTY_GROUPS: ReadonlyArray<{
 
 export const ALL_SPOTLIGHT_PROPERTY_KEYWORDS: readonly string[] =
   SPOTLIGHT_PROPERTY_GROUPS.flatMap((g) => g.props.map((p) => p.toLowerCase()));
+
+export type HomeProjectCard = {
+  id: string;
+  title: string;
+  collectionTitle: string;
+  previewUrl: string | null;
+  isSketchPreview?: boolean;
+  engineBadge?: string;
+};
+
+export type HomeWorkspaceKind = string;
+
+export type HomeWorkspaceCard = {
+  path: string;
+  title: string;
+  kind: HomeWorkspaceKind;
+  kindLabel?: string;
+  pluralLabel?: string;
+  subtitle: string;
+  tags: string[];
+  previewUrl: string | null;
+};
+
+export type ShortcutDisplayItem = {
+  id: string;
+  label: string;
+  category: string;
+  displayShortcut: string;
+  whenLabel?: string;
+  activeInContext?: boolean;
+};
+
+export type InspectorDiagnosticEntry = {
+  id: string;
+  severity: 'error' | 'warning' | 'info';
+  file: string;
+  rawFile?: string;
+  line: number;
+  col?: number;
+  code: string;
+  message: string;
+  hint?: string | null;
+  isNodeScoped?: boolean;
+  property?: string | null;
+};
+
+export type RefinementItem = {
+  id: string;
+  title: string;
+  projectTitle?: string;
+  entityId?: string | null;
+  userRequest?: string;
+  whyBlocked?: string;
+  status: 'open' | 'resolved' | 'dismissed';
+};

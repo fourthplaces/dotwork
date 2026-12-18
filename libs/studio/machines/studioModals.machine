@@ -1,0 +1,89 @@
+// Studio Modals (`StudioModalsView`) `.machine`:
+// Owns New Study draft/submission, Keyboard Shortcuts category grouping, and Freehand Doodle modal
+// (with extern canvas clear sequence). Zero React `useState` in modals.
+
+context studioModals (layer: ui) {
+  enum SmModalKind { none, newProject, shortcuts, doodle }
+
+  struct SmShortcutRowView {
+    id: string,
+    label: string,
+    whenLabel: string,
+    shortcut: string,
+    contextual: bool,
+    hasWhen: bool,
+  }
+
+  struct SmShortcutGroupView {
+    id: string,
+    category: string,
+    items: SmShortcutRowView[],
+  }
+
+  struct SmUiView {
+    activeKind: SmModalKind,
+    newProjectDraft: string,
+    canCreateProject: bool,
+    doodleTitle: string,
+    doodleClearSeq: u64,
+    shortcutGroups: SmShortcutGroupView[],
+  }
+
+  in synced(
+    doodleOpen: bool,
+    newProjectOpen: bool,
+    shortcutsOpen: bool,
+    commands: ShortcutDisplayItem[],
+  )
+  in newProjectDraftChanged(value: string)
+  in newProjectSubmitted(value: string)
+  in newProjectCreateClicked
+  in doodleTitleChanged(value: string)
+  in doodleClearPressed
+  in doodleSavePressed
+  in modalClosed
+
+  pub fact smModalClosed(emitModal: "doodle" | "newProject" | "shortcuts")
+  pub fact smNewProjectSubmitted(emitTitle: string)
+  pub fact smDoodleSaveRequested(emitTitle: string)
+
+  machine flow {
+    data {
+      commands: ShortcutDisplayItem[] = []
+      newProjectDraft: string = ""
+      doodleTitle: string = "Quick Sketch"
+      doodleClearSeq: u64 = 0
+      emitModal: "doodle" | "newProject" | "shortcuts" = "newProject"
+      emitTitle: string = ""
+    }
+
+    states initial closed {
+      closed {
+        on synced -> closed | newProject | shortcuts | doodle
+      }
+
+      newProject {
+        on synced -> closed | newProject | shortcuts | doodle
+        on newProjectDraftChanged
+        on newProjectSubmitted -> closed emit pub smNewProjectSubmitted(emitTitle) | stay
+        on newProjectCreateClicked -> closed emit pub smNewProjectSubmitted(emitTitle) | stay
+        on modalClosed -> closed emit pub smModalClosed(emitModal)
+      }
+
+      shortcuts {
+        on synced -> closed | newProject | shortcuts | doodle
+        on modalClosed -> closed emit pub smModalClosed(emitModal)
+      }
+
+      doodle {
+        on synced -> closed | newProject | shortcuts | doodle
+        on doodleTitleChanged
+        on doodleClearPressed
+        on doodleSavePressed -> closed emit pub smDoodleSaveRequested(emitTitle)
+        on modalClosed -> closed emit pub smModalClosed(emitModal)
+      }
+    }
+  }
+
+  pub view ui: SmUiView reads flow
+}

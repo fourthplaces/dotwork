@@ -1,0 +1,458 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+/**
+ * Pure Paperclip Studio Modals (`StudioModalsView`):
+ * New Study modal, Keyboard Shortcuts modal, and Freehand Doodle modal (with `extern` canvas).
+ * Compiled directly to Direct-DOM via `pc-dom` + `paperclip-mount` (`.pcm`) with zero React.
+ */
+
+public component SmEmpty {
+  render div root {
+    style { display: none }
+  }
+}
+
+public component SmShortcutRow {
+  prop label = ""
+  prop whenLabel = ""
+  prop shortcut = ""
+  variant contextual
+  variant hasWhen
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space04
+      padding: { x: theme.space04, y: theme.space03 }
+      radius: theme.radiusInput
+      background: theme.tintSubtle
+      font: { size: theme.textXs }
+      color: theme.prose
+    }
+    style variant contextual {
+      opacity: 0.48
+    }
+
+    span labelWrap {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space3
+        minWidth: 0
+      }
+
+      span labelEl {
+        text label
+      }
+
+      span whenEl {
+        style {
+          display: none
+          font: { size: theme.text2xs }
+          color: theme.faint
+        }
+        style variant hasWhen {
+          display: inline
+        }
+        text whenLabel
+      }
+    }
+
+    kbd shortcutKey {
+      style {
+        padding: { x: theme.space3, y: theme.space01 }
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        background: theme.tintSubtle
+        color: theme.ink
+        font: { size: theme.textMicro, weight: 500 }
+        flexShrink: 0
+      }
+      text shortcut
+    }
+  }
+}
+
+public component SmShortcutGroup {
+  prop category = ""
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space3
+    }
+
+    span heading {
+      style {
+        font: { size: theme.textMicro, weight: 600, letterSpacing: 0.06em }
+        textTransform: uppercase
+        color: theme.faint
+      }
+      text category
+    }
+
+    div list {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space02
+      }
+      slot items
+    }
+  }
+}
+
+public component SmNewProjectModal {
+  prop draft = ""
+  variant canSubmit
+  signal draftChanged(value: string)
+  signal submitted(value: string)
+  signal createClicked
+  signal closed
+
+  render div backdrop {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 80
+      background: theme.bgBackdrop
+      backdropFilter: blur(8px)
+      display: flex
+      alignItems: center
+      justifyContent: center
+    }
+
+    div dialog(role: "dialog", aria-modal: "true", aria-label: "New Study") {
+      on dismiss -> closed
+      style {
+        width: min(460px, 92vw)
+        maxHeight: 84vh
+        overflowY: auto
+        background: theme.bgSidecar
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        radius: theme.radiusLg
+        padding: theme.space06
+        color: theme.inkPrimary
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        gap: theme.space05
+      }
+
+      div header {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space04
+        }
+
+        strong titleEl {
+          style {
+            font: { size: theme.textBody, weight: 550 }
+            color: theme.ink
+          }
+          text "New Study"
+        }
+
+        button closeBtn(type: "button", aria-label: "Close") {
+          on press -> closed
+          style {
+            width: 24px
+            height: 24px
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            background: transparent
+            border: none
+            radius: theme.radiusRow
+            color: theme.muted
+            cursor: pointer
+          }
+          icons.IconClose(size: "xs")
+        }
+      }
+
+      input titleInput(type: "text", autofocus: "true", placeholder: "Study title…", value: draft) {
+        on input -> draftChanged
+        on enter -> submitted
+        on cancel -> closed
+        style {
+          height: 32px
+          padding: { x: 10px }
+          radius: theme.radiusInput
+          background: theme.bgWell
+          border: { width: 1px, style: solid, color: theme.border }
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textCaption }
+          outline: none
+        }
+      }
+
+      div footer {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: flex-end
+          gap: theme.space03
+        }
+
+        button cancelBtn(type: "button") {
+          on press -> closed
+          style {
+            height: 28px
+            padding: { x: theme.space04 }
+            radius: theme.radiusRow
+            border: none
+            background: transparent
+            color: theme.muted
+            font: { family: inherit, size: theme.textSm, weight: 500 }
+            cursor: pointer
+          }
+          text "Cancel"
+        }
+
+        button createBtn(type: "button") {
+          on press -> createClicked
+          style {
+            height: 28px
+            padding: { x: theme.space04 }
+            radius: theme.radiusRow
+            border: { width: 1px, style: solid, color: theme.ivory }
+            background: theme.ivory
+            color: theme.ivoryInk
+            font: { family: inherit, size: theme.textSm, weight: 550 }
+            opacity: 0.4
+            cursor: default
+          }
+          style variant canSubmit {
+            opacity: 1
+            cursor: pointer
+          }
+          text "Create"
+        }
+      }
+    }
+  }
+}
+
+public component SmShortcutsModal {
+  signal closed
+
+  render div backdrop {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 80
+      background: theme.bgBackdrop
+      backdropFilter: blur(8px)
+      display: flex
+      alignItems: center
+      justifyContent: center
+    }
+
+    div dialog(role: "dialog", aria-modal: "true", aria-label: "Keyboard Shortcuts") {
+      on dismiss -> closed
+      style {
+        width: min(560px, 92vw)
+        maxHeight: 84vh
+        overflowY: auto
+        background: theme.bgSidecar
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        radius: theme.radiusLg
+        padding: theme.space06
+        color: theme.inkPrimary
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        gap: theme.space05
+      }
+
+      div header {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space04
+        }
+
+        strong titleEl {
+          style {
+            font: { size: theme.textBody, weight: 550 }
+            color: theme.ink
+          }
+          text "Keyboard Shortcuts"
+        }
+
+        button closeBtn(type: "button", aria-label: "Close") {
+          on press -> closed
+          style {
+            width: 24px
+            height: 24px
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            background: transparent
+            border: none
+            radius: theme.radiusRow
+            color: theme.muted
+            cursor: pointer
+          }
+          icons.IconClose(size: "xs")
+        }
+      }
+
+      div body(data-testid: "shortcuts-modal-body") {
+        style {
+          display: grid
+          gridTemplateColumns: repeat(auto-fit, minmax(220px, 1fr))
+          gap: theme.space05
+        }
+        slot groups
+      }
+    }
+  }
+}
+
+public component SmDoodleModal {
+  prop title = "Quick Sketch"
+  signal titleChanged(value: string)
+  signal clearPressed
+  signal savePressed
+  signal closed
+
+  render div backdrop {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 80
+      background: theme.bgBackdrop
+      backdropFilter: blur(8px)
+      display: flex
+      alignItems: center
+      justifyContent: center
+    }
+
+    div dialog(role: "dialog", aria-modal: "true", aria-label: "Doodle") {
+      on dismiss -> closed
+      style {
+        width: min(520px, 92vw)
+        maxHeight: 84vh
+        overflowY: auto
+        background: theme.bgSidecar
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        radius: theme.radiusLg
+        padding: theme.space06
+        color: theme.inkPrimary
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        gap: theme.space04
+      }
+
+      div header {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space04
+        }
+
+        strong titleEl {
+          style {
+            font: { size: theme.textBody, weight: 550 }
+            color: theme.ink
+          }
+          text "Doodle"
+        }
+
+        button closeBtn(type: "button", aria-label: "Close") {
+          on press -> closed
+          style {
+            width: 24px
+            height: 24px
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            background: transparent
+            border: none
+            radius: theme.radiusRow
+            color: theme.muted
+            cursor: pointer
+          }
+          icons.IconClose(size: "xs")
+        }
+      }
+
+      div canvasWrap {
+        slot canvasSlot
+      }
+
+      div actions {
+        style {
+          display: flex
+          gap: theme.space03
+          alignItems: center
+        }
+
+        input titleInput(type: "text", value: title, placeholder: "Sketch title…") {
+          on input -> titleChanged
+          on cancel -> closed
+          style {
+            flex: 1
+            height: 28px
+            padding: { x: 10px }
+            radius: theme.radiusInput
+            background: theme.bgWell
+            border: { width: 1px, style: solid, color: theme.border }
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textCaption }
+            outline: none
+          }
+        }
+
+        button clearBtn(type: "button") {
+          on press -> clearPressed
+          style {
+            height: 28px
+            padding: { x: 10px }
+            radius: theme.radiusRow
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.tintSubtle
+            color: theme.ink
+            font: { family: inherit, size: theme.textSm, weight: 500 }
+            cursor: pointer
+          }
+          text "Clear"
+        }
+
+        button saveBtn(type: "button") {
+          on press -> savePressed
+          style {
+            height: 28px
+            padding: { x: theme.space04 }
+            radius: theme.radiusRow
+            border: { width: 1px, style: solid, color: theme.ivory }
+            background: theme.ivory
+            color: theme.ivoryInk
+            font: { family: inherit, size: theme.textSm, weight: 550 }
+            cursor: pointer
+          }
+          text "Attach to chat"
+        }
+      }
+    }
+  }
+}
+
+public component StudioModalsView {
+  render div root {
+    slot activeModal
+  }
+}
