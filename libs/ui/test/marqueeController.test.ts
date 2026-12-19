@@ -12,7 +12,7 @@ import {
   type MarqueePointerLike,
   type MarqueeSelectEmission,
   type MarqueeSurfaceTarget,
-} from '../src/views/stage/marqueeController.ts';
+} from '../src/widgets/marqueeController.ts';
 import type { LiveMarqueeState } from '../src/views/stage/MarqueeOverlay.tsx';
 
 function createFakeEnv() {

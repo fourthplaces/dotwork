@@ -1,0 +1,20 @@
+mount AttentionOverlayView to attentionOverlay.flow {
+  arrowX               <- ui.arrowX
+  arrowY               <- ui.arrowY
+  arrowText            <- ui.arrowText
+  haloX                <- ui.haloX
+  haloY                <- ui.haloY
+  haloW                <- ui.haloW
+  haloH                <- ui.haloH
+  haloAuthor           <- ui.haloAuthor
+  haloLabel            <- ui.haloLabel
+  instanceText         <- ui.instanceText
+  showEdgeArrow        <- ui.showEdgeArrow
+  showHalo             <- ui.showHalo
+  isGhost              <- ui.isGhost
+  hasMultipleInstances <- ui.hasMultipleInstances
+
+  on centerClicked  -> centerClicked
+  on cycleClicked   -> cycleClicked
+  on dismissClicked -> dismissClicked
+}

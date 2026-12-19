@@ -1,0 +1,279 @@
+// Spotlight QuickFind (`⌘K` / `⌘/`) `.machine`:
+// Real 2-state statechart (`search` | `askAi`) with typed `emit pub` domain facts,
+// revision-keyed component preview images, inline Properties token browsing,
+// Standards show-all override, drag-through fading, and Cmd+, shortcut.
+
+context quickFind (layer: ui, kernels: [quickFindKernel]) {
+  enum QfRowKind { section, component, file, folder, token, command }
+
+  enum QfPreviewKind {
+    empty,
+    ai,
+    component,
+    file,
+    folder,
+    colorToken,
+    valueToken,
+    command,
+    standards,
+    properties,
+  }
+
+  struct QfRow {
+    id: string,
+    kind: QfRowKind,
+    title: string,
+    name: string,
+    subtitle: string,
+    valueLabel: string,
+    swatchBg: string,
+    statusBadge: string,
+    active: bool,
+    hasColor: bool,
+    canUse: bool,
+    hasBadge: bool,
+    statusActive: bool,
+  }
+
+  struct QfExportItem {
+    id: string,
+    name: string,
+    detail: string,
+    isComponent: bool,
+  }
+
+  struct QfChildFileItem {
+    id: string,
+    name: string,
+    countLabel: string,
+  }
+
+  struct QfSwitchRow {
+    id: string,
+    label: string,
+    detail: string,
+    enabled: bool,
+  }
+
+  struct QfPropGroupRow {
+    id: string,
+    title: string,
+    keywords: string,
+  }
+
+  struct QfPropTokenRow {
+    id: string,
+    name: string,
+    valueLabel: string,
+    swatchBg: string,
+    hasColor: bool,
+  }
+
+  struct QfUiView {
+    placeholder: string,
+    primaryActionLabel: string,
+    secondaryKeyLabel: string,
+    secondaryActionLabel: string,
+    aiMode: bool,
+    dragging: bool,
+    showSecondary: bool,
+  }
+
+  struct QfDraftView {
+    query: string,
+  }
+
+  struct QfListView {
+    rows: QfRow[],
+  }
+
+  struct QfPreviewView {
+    kind: QfPreviewKind,
+    itemId: string,
+    targetId: string,
+    previewKey: string,
+    name: string,
+    path: string,
+    usageLabel: string,
+    previewImageUrl: string,
+    hasPreviewImage: bool,
+    canUse: bool,
+    targetBadge: string,
+    hasTarget: bool,
+    exportsHeading: string,
+    exports: QfExportItem[],
+    countBadge: string,
+    children: QfChildFileItem[],
+    tokenValue: string,
+    contrastLabel: string,
+    swatchBg: string,
+    swatchFg: string,
+    swatchFgMuted: string,
+    swatchBadgeBg: string,
+    statusBadge: string,
+    hasBadge: bool,
+    statusActive: bool,
+    description: string,
+    snippet: string,
+    hasSnippet: bool,
+    hintText: string,
+    promptText: string,
+    buttonLabel: string,
+    standardsTitle: string,
+    syncLabel: string,
+    tomlText: string,
+    tomlBtnLabel: string,
+    postureFreeform: bool,
+    postureCrafted: bool,
+    postureStrict: bool,
+    readOff: bool,
+    readAa: bool,
+    readAaPlus: bool,
+    readAaa: bool,
+    showToml: bool,
+    showPosture: bool,
+    hasHiddenStandards: bool,
+    switches: QfSwitchRow[],
+    propHeading: string,
+    propGroups: QfPropGroupRow[],
+    propTokens: QfPropTokenRow[],
+  }
+
+  in synced(
+    items: QuickFindItem[],
+    standards: AiStandardsConfig,
+    tomlSnippet: string?,
+    saving: bool,
+    syncedToDisk: bool,
+    isLightTheme: bool,
+    canUse: bool,
+    initialQuery: string?,
+    previewRevision: u64,
+    previewProviderEpoch: u64,
+    defaultTargetId: string,
+  )
+  in queryChanged(value: string)
+  in movedNext
+  in movedPrev
+  in hoveredItem(id: string)
+  in selectedItem(id: string)
+  in usedItem(id: string)
+  in itemActivated(value: string)
+  in itemUsed(value: string)
+  in askAiToggled
+  in settingsShortcutPressed
+  in sendAiPrompt
+  in goToActiveSource
+  in useActiveItem
+  in selectFreeform
+  in selectCrafted
+  in selectStrict
+  in selectReadOff
+  in selectReadAa
+  in selectReadAaPlus
+  in selectReadAaa
+  in standardSwitchToggled(id: string)
+  in showAllStandardsPressed
+  in tomlToggled
+  in openInspectorPressed
+  in selectTokenItem(id: string)
+  in dragStateChanged(dragging: bool)
+  in dragEnded
+  in previewImageReady(key: string, dataUrl: string)
+  in closed
+
+  pub fact qfClosed
+  pub fact qfNavigatedToSource(emitItem: QuickFindItem?, emitKeepOpen: bool)
+  pub fact qfItemUsed(emitItem: QuickFindItem?, emitKeepOpen: bool, emitFallbackNav: bool)
+  pub fact qfStandardsChanged(emitStandards: AiStandardsConfig?)
+  pub fact qfAiPromptSubmitted(emitPrompt: string)
+  pub fact qfOpenInspector
+
+  machine flow {
+    data {
+      items: QuickFindItem[] = []
+      standards: AiStandardsConfig? = null
+      tomlSnippet: string? = null
+      saving: bool = false
+      syncedToDisk: bool = false
+      isLightTheme: bool = false
+      canUse: bool = false
+      previewRevision: u64 = 0
+      previewProviderEpoch: u64 = 0
+      defaultTargetId: string = "html"
+      query: string = ""
+      activeItemId: string = ""
+      previewImageKey: string = ""
+      previewImageUrl: string = ""
+      showToml: bool = false
+      showAllStandardsForQuery: string? = null
+      dragging: bool = false
+      initialized: bool = false
+      emitItem: QuickFindItem? = null
+      emitPrompt: string = ""
+      emitStandards: AiStandardsConfig? = null
+      emitKeepOpen: bool = false
+      emitFallbackNav: bool = false
+    }
+
+    states initial search {
+      search {
+        on synced
+        on queryChanged
+        on closed -> stay emit pub qfClosed
+        on settingsShortcutPressed -> closing emit pub qfClosed | stay
+        on dragStateChanged
+        on dragEnded -> closing emit pub qfClosed
+        on movedNext
+        on movedPrev
+        on hoveredItem
+        on selectedItem -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
+        on usedItem -> stay emit pub qfItemUsed(emitItem, emitKeepOpen, emitFallbackNav)
+        on itemActivated -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
+        on itemUsed -> stay emit pub qfItemUsed(emitItem, emitKeepOpen, emitFallbackNav)
+        on askAiToggled -> askAi
+        on goToActiveSource -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
+        on useActiveItem -> stay emit pub qfItemUsed(emitItem, emitKeepOpen, emitFallbackNav)
+        on selectFreeform -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectCrafted -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectStrict -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectReadOff -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectReadAa -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectReadAaPlus -> stay emit pub qfStandardsChanged(emitStandards)
+        on selectReadAaa -> stay emit pub qfStandardsChanged(emitStandards)
+        on standardSwitchToggled -> stay emit pub qfStandardsChanged(emitStandards)
+        on showAllStandardsPressed
+        on tomlToggled
+        on openInspectorPressed -> stay emit pub qfOpenInspector
+        on selectTokenItem -> stay emit pub qfNavigatedToSource(emitItem, emitKeepOpen)
+        on previewImageReady
+      }
+
+      askAi {
+        on synced
+        on queryChanged
+        on closed -> stay emit pub qfClosed
+        on settingsShortcutPressed -> search
+        on dragStateChanged
+        on dragEnded -> closing emit pub qfClosed
+        on askAiToggled -> search
+        on itemActivated -> stay emit pub qfAiPromptSubmitted(emitPrompt)
+        on itemUsed -> stay emit pub qfAiPromptSubmitted(emitPrompt)
+        on sendAiPrompt -> stay emit pub qfAiPromptSubmitted(emitPrompt)
+      }
+
+      closing {
+        on synced
+        on dragEnded
+        on closed
+      }
+    }
+
+    property "askAiToggled always flips between search and askAi"
+  }
+
+  pub view ui: QfUiView reads flow
+  pub view draft: QfDraftView reads flow
+  pub view list: QfListView reads flow
+  pub view preview: QfPreviewView reads flow
+}

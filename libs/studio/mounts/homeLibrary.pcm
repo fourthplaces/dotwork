@@ -1,0 +1,40 @@
+mount HomeLibraryView to homeLibrary.flow {
+  hasWorkspace <- ui.hasWorkspace
+  on newProject -> newProjectRequested
+
+  each filters <- ui.filters (key: id) as HlFilterBtn {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on selected -> filterSelected(id: row.id)
+  }
+
+  each workspaceCards <- ui.workspaceCards (key: id) as HlWorkspaceCard {
+    path       <- row.path
+    kind       <- row.kind
+    title      <- row.title
+    subtitle   <- row.subtitle
+    badgeLabel <- row.badgeLabel
+    previewUrl <- row.previewUrl
+    opening    <- row.opening
+    hasPreview <- row.hasPreview
+    hasTags    <- row.hasTags
+    on opened -> workspaceOpened(path: row.path)
+
+    each tags <- row.tags (key: id) as HlTagChip {
+      label <- row.label
+    }
+  }
+
+  each projectCards <- ui.projectCards (key: id) as HlProjectCard {
+    projectId  <- row.projectId
+    title      <- row.title
+    subtitle   <- row.subtitle
+    badgeLabel <- row.badgeLabel
+    previewUrl <- row.previewUrl
+    sketch     <- row.sketch
+    hasPreview <- row.hasPreview
+    hasBadge   <- row.hasBadge
+    on opened -> projectOpened(id: row.projectId)
+  }
+}

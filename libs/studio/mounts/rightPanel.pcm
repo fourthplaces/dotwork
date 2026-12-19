@@ -1,0 +1,131 @@
+mount RightPanelView to rightPanel.flow {
+  panelWidth           <- ui.panelWidth
+  scopeTitle           <- ui.scopeTitle
+  designEmptyTitle     <- ui.designEmptyTitle
+  designEmptyHint      <- ui.designEmptyHint
+  workingTitle         <- ui.workingTitle
+  typingText           <- ui.typingText
+  seenByText           <- ui.seenByText
+  selectedLayerLabel   <- ui.selectedLayerLabel
+  responderStatusLabel <- ui.responderStatusLabel
+  doodleLabel          <- ui.doodleLabel
+  doodleDimLabel       <- ui.doodleDimLabel
+  composerDraft        <- ui.composerDraft
+  composerPlaceholder  <- ui.composerPlaceholder
+  sendBtnLabel         <- ui.sendBtnLabel
+  feedbackNotice       <- ui.feedbackNotice
+  lightboxUrl          <- ui.lightboxUrl
+  lightboxLabel        <- ui.lightboxLabel
+
+  tabDesign            <- ui.tabDesign
+  tabProperties        <- ui.tabProperties
+  tabChat              <- ui.tabChat
+  showChatTab          <- ui.showChatTab
+  canStepBack          <- ui.canStepBack
+
+  hasStatesSection     <- ui.hasStatesSection
+  hasDesignInspector   <- ui.hasDesignInspector
+  showDesignEmpty      <- ui.showDesignEmpty
+  designEmptyHasProps  <- ui.designEmptyHasProps
+  hasMultiSelect       <- ui.hasMultiSelect
+  hasDesignPopover     <- ui.hasDesignPopover
+
+  hasTransitionSection <- ui.hasTransitionSection
+  hasPropsInspector    <- ui.hasPropsInspector
+  hasTriggersSection   <- ui.hasTriggersSection
+  showPropsEmpty       <- ui.showPropsEmpty
+
+  showChatEmpty        <- ui.showChatEmpty
+  hasPinnedThread      <- ui.hasPinnedThread
+  showLiveWorking      <- ui.showLiveWorking
+  hasSwarmWorkers      <- ui.hasSwarmWorkers
+  hasTyping            <- ui.hasTyping
+  hasSeenBy            <- ui.hasSeenBy
+  feedbackMode         <- ui.feedbackMode
+  hasSelectedLayerChip <- ui.hasSelectedLayerChip
+  showResponderBar     <- ui.showResponderBar
+  hasDoodleContext     <- ui.hasDoodleContext
+  hasQueuedMessages    <- ui.hasQueuedMessages
+  hasAttachments       <- ui.hasAttachments
+  runSettingsOpen      <- ui.runSettingsOpen
+  experimentBold       <- ui.experimentBold
+  canSendFeedback      <- ui.canSendFeedback
+  showRunSettingsBtn   <- ui.showRunSettingsBtn
+  lightboxOpen         <- ui.lightboxOpen
+
+  on selectDesignTab             -> selectDesignTab
+  on selectPropertiesTab         -> selectPropertiesTab
+  on selectChatTab               -> selectChatTab
+  on collapseClicked             -> collapseClicked
+  on stepBackClicked             -> stepBackClicked
+  on openPropsFromEmpty          -> openPropsFromEmpty
+  on stopTurnClicked             -> stopTurnClicked
+  on clearSelectedLayerClicked   -> clearSelectedLayerClicked
+  on toggleDoodlesDimmedClicked  -> toggleDoodlesDimmedClicked
+  on clearDoodlesClicked         -> clearDoodlesClicked
+  on toggleRunSettingsClicked    -> toggleRunSettingsClicked
+  on toggleExperimentBoldClicked -> toggleExperimentBoldClicked
+  on toggleFeedbackModeClicked   -> toggleFeedbackModeClicked
+  on composerDraftChanged        -> composerDraftChanged
+  on composerSubmitted           -> composerSubmitted
+  on sendBtnClicked              -> sendBtnClicked
+  on closeLightboxClicked        -> closeLightboxClicked
+
+  slot resizeGripSlot          extern "@dotwork/ui/RightResizeGrip"      (from: ui.panelWidthNum)
+  slot statesSlot              extern "@dotwork/ui/StatesSlot"           (from: ui.slotRev)
+  slot inspectorSlot           extern "@dotwork/ui/InspectorEngine"      (from: ui.designSections)
+  slot multiSelectSlot         extern "@dotwork/ui/MultiSelectSlot"      (from: ui.slotRev)
+  slot pcDesignSlot            extern "@dotwork/ui/PcDesignSlot"         (from: ui.slotRev)
+  slot transitionSlot          extern "@dotwork/ui/TransitionSlot"       (from: ui.slotRev)
+  slot propertiesInspectorSlot extern "@dotwork/ui/PropsInspectorEngine" (from: ui.propertiesSections)
+  slot pcPropertiesSlot        extern "@dotwork/ui/PcPropsSlot"          (from: ui.slotRev)
+  slot triggersSlot            extern "@dotwork/ui/TriggersSlot"         (from: ui.slotRev)
+  slot pinnedThreadSlot        extern "@dotwork/ui/PinnedThreadSlot"     (from: ui.slotRev)
+  slot chatStreamSlot          extern "@dotwork/ui/ChatThreadStream"     (from: ui.slotRev)
+  slot fileAttachSlot          extern "@dotwork/ui/ThreadFileAttach"     (from: ui.slotRev)
+  slot designPopoverSlot       extern "@dotwork/ui/DesignPopoverSlot"    (from: ui.slotRev)
+  slot belowPanelSlot          extern "@dotwork/ui/BelowPanelSlot"       (from: ui.slotRev)
+
+  each liveStepsSlot <- ui.liveSteps (key: id) as RpLiveStepRow {
+    label       <- row.label
+    statusGlyph <- row.statusGlyph
+  }
+
+  each swarmWorkersSlot <- ui.swarmWorkers (key: id) as RpSwarmWorkerRow {
+    label      <- row.label
+    statusText <- row.statusText
+    rowTestId  <- row.rowTestId
+    stopTestId <- row.stopTestId
+    running    <- row.running
+    on stopClicked -> swarmStopWorkerClicked(runId: row.runId, workerId: row.workerId)
+  }
+
+  each responderModesSlot <- ui.responderModes (key: id) as RpResponderBtn {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on clicked -> responderModeClicked(id: row.id)
+  }
+
+  each queuedSlot <- ui.queuedRows (key: id) as RpQueuedRow {
+    textVal       <- row.textVal
+    badgeText     <- row.badgeText
+    rowTestId     <- row.rowTestId
+    sendNowTestId <- row.sendNowTestId
+    hasBadge      <- row.hasBadge
+    on sendNowClicked -> queuedSendNowClicked(id: row.id)
+    on removeClicked  -> queuedRemoveClicked(id: row.id)
+  }
+
+  each modelsSlot <- ui.models (key: id) as RpModelBtn {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on clicked -> modelClicked(id: row.id)
+  }
+
+  each attachmentsSlot <- ui.attachments (key: id) as RpAttachmentChip {
+    name <- row.name
+    on removeClicked -> attachmentRemoveClicked(id: row.id)
+  }
+}

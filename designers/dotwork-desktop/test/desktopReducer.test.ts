@@ -562,9 +562,37 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
   });
 
   it('passes non-vacuous autoVerifyContext chaos fuzzing with strict requiredStates across all 4 Desktop contexts', async () => {
+    const DESKTOP_OPAQUE_SAMPLES: Record<string, readonly unknown[]> = {
+      BrowserFile: [{ name: 'ref.png', size: 128, type: 'image/png' }],
+      ContextMenuState: [{ x: 10, y: 20, projectId: 'p1' }],
+      DesktopInfo: [{ version: '0.1.0', platform: 'macos', serverUrl: 'http://127.0.0.1:8651' }],
+      ExportDotworkResult: [{ ok: true, path: '/tmp/out.dotwork', bytes: 1024 }],
+      ExportFormState: [{ format: 'dotwork', includeAssets: true }],
+      GalleryProjectCard: [{ id: 'p1', name: 'Demo', kind: 'pc', sessionId: 's1', updatedAtMs: 1 }],
+      OpenedTab: [{ sessionId: 's1', projectId: 'p1', title: 'Demo', kind: 'pc' }],
+      RenderEnginePlugin: [{ id: 'html', name: 'HTML', version: '1.0.0' }],
+      StudioExportProgress: [{ phase: 'running', percent: 50 }],
+      StudioSessionSnapshot: [{ sessionId: 's1', rev: 1 }],
+      CreatedFromMediaReply: [{ sessionId: 's2', projectId: 'p2', title: 'Imported' }],
+      DropActionSpec: [{ kind: 'import', label: 'Import' }],
+      PendingDropAction: [{ files: [], x: 0, y: 0 }],
+      SynthesisProgressState: [{ phase: 'running', step: 1, total: 3 }],
+      ConversationMessage: [{ id: 'm1', role: 'user', text: 'Hi', atMs: 1 }],
+      HistoryCheckpointItem: [{ id: 'h1', label: 'Checkpoint', atMs: 1 }],
+      NodeRect: [{ id: 'n1', x: 0, y: 0, width: 100, height: 50 }],
+      PcDiagnostic: [{ severity: 'warning', message: 'ok', file: 'app.pc', line: 1 }],
+      PcEntrypoint: [{ path: 'app.pc', active: true }],
+      PcIndexSummary: [{ components: [], tokens: [] }],
+      ProjectSourceItem: [{ id: 'src1', name: 'ref.png', url: '/ref.png' }],
+      StyleSuggestionSet: [{ items: [] }],
+      EmbedResolvedSession: [{ sessionId: 's1', serverBase: 'http://127.0.0.1:8651' }],
+      EmbedSessionListItem: [{ sessionId: 's1', title: 'Demo' }],
+    };
+
     const desktopReport = await autoVerifyContext(DesktopSpec, desktopPure, {
       steps: 1000,
       seed: 101,
+      valueSamples: DESKTOP_OPAQUE_SAMPLES,
       requiredStates: [
         'lifecycle.active',
         'gallery.loading',
@@ -599,6 +627,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     const mediaReport = await autoVerifyContext(DesktopMediaSpec, desktopMediaPure, {
       steps: 2000,
       seed: 202,
+      valueSamples: DESKTOP_OPAQUE_SAMPLES,
       requiredStates: [
         'pipeline.idle.ready',
         'pipeline.ingesting',
@@ -618,6 +647,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     const drawerReport = await autoVerifyContext(ProjectDrawerSpec, projectDrawerPure, {
       steps: 600,
       seed: 303,
+      valueSamples: DESKTOP_OPAQUE_SAMPLES,
       requiredStates: [
         'drawer.idle',
         'drawer.loading',
@@ -635,6 +665,7 @@ describe('Dotwork Desktop pure `.machine` contexts (zero escape hatches)', () =>
     const embedReport = await autoVerifyContext(EmbedSessionSpec, embedSessionPure, {
       steps: 800,
       seed: 404,
+      valueSamples: DESKTOP_OPAQUE_SAMPLES,
       requiredStates: [
         'session.idle',
         'session.launcher',

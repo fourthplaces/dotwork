@@ -1,0 +1,460 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+/**
+ * Pure Paperclip Home Library Gallery (`HomeLibraryView`) — compiled directly to
+ * Direct-DOM via `pc-dom` + `paperclip-mount` (`.pcm`) with zero React.
+ */
+
+public component HlFilterBtn {
+  prop label = "All"
+  prop testId = ""
+  variant active
+  variant hovered trigger { hover }
+  signal selected
+
+  render button root(type: "button", role: "tab", aria-selected: active, data-testid: testId) {
+    on press -> selected
+    style {
+      padding: { x: 13px, y: theme.space3 }
+      radius: theme.radiusPill
+      border: none
+      background: transparent
+      font: { family: inherit, size: theme.textSm, weight: 500 }
+      color: theme.muted
+      cursor: pointer
+      transition: background 140ms ease, color 140ms ease
+    }
+    style variant hovered {
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.ink
+      color: theme.bg
+    }
+    text label
+  }
+}
+
+public component HlTagChip {
+  prop label = ""
+
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      padding: { x: theme.space3, y: theme.space01 }
+      radius: theme.radiusSm
+      background: theme.tintSubtle
+      border: { width: 1px, style: solid, color: theme.border }
+      font: { size: theme.textMicro }
+      color: theme.muted
+    }
+    text label
+  }
+}
+
+public component HlWorkspaceCard {
+  prop path = ""
+  prop kind = ""
+  prop title = ""
+  prop subtitle = ""
+  prop badgeLabel = ""
+  prop previewUrl = ""
+  variant opening
+  variant hasPreview
+  variant hasTags
+  variant hovered trigger { hover }
+  signal opened
+
+  render button root(type: "button", data-workspace-path: path, data-kind: kind, title: path) {
+    on press -> opened
+    style {
+      textAlign: left
+      padding: 0
+      radius: 11px
+      background: theme.surface
+      border: { width: 1px, style: solid, color: theme.border }
+      overflow: hidden
+      display: flex
+      flexDirection: column
+      cursor: pointer
+      color: theme.ink
+      font: { family: inherit }
+      transition: border-color 140ms ease, transform 140ms ease, background 140ms ease
+    }
+    style variant hovered {
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.surfaceHover
+      transform: { x: 0, y: -2px }
+    }
+    style variant opening {
+      opacity: 0.65
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+    }
+
+    div media {
+      style {
+        position: relative
+        width: 100%
+        aspectRatio: "16 / 10"
+        background: theme.tintSubtle
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        overflow: hidden
+      }
+
+      img previewImg(src: previewUrl, alt: title, loading: "lazy") {
+        style {
+          display: none
+          width: 100%
+          height: 100%
+          objectFit: cover
+        }
+        style variant hasPreview {
+          display: block
+        }
+      }
+
+      span glyphFallback(aria-hidden: "true") {
+        style {
+          display: block
+          width: 100%
+          height: 100%
+        }
+        style variant hasPreview {
+          display: none
+        }
+      }
+
+      span badge {
+        style {
+          position: absolute
+          top: 8px
+          right: 8px
+          display: inline-flex
+          alignItems: center
+          padding: { x: 7px, y: theme.space01 }
+          radius: theme.radiusPill
+          background: theme.bgSidecar
+          border: { width: 1px, style: solid, color: theme.border }
+          font: { size: theme.textMicro, weight: 500 }
+          color: theme.ink
+        }
+        text badgeLabel
+      }
+    }
+
+    div body {
+      style {
+        padding: theme.space05
+        display: flex
+        flexDirection: column
+        gap: theme.space02
+      }
+
+      span titleEl {
+        style {
+          font: { size: theme.textBody, weight: 500, letterSpacing: -0.012em }
+          color: theme.ink
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text title
+      }
+
+      span subtitleEl {
+        style {
+          font: { size: theme.textSmall }
+          color: theme.muted
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text subtitle
+      }
+
+      div tagsRow {
+        style {
+          display: none
+          gap: theme.space02
+          flexWrap: wrap
+          margin: { top: theme.space02 }
+        }
+        style variant hasTags {
+          display: flex
+        }
+        slot tags
+      }
+    }
+  }
+}
+
+public component HlProjectCard {
+  prop projectId = ""
+  prop title = ""
+  prop subtitle = ""
+  prop badgeLabel = ""
+  prop previewUrl = ""
+  variant sketch
+  variant hasPreview
+  variant hasBadge
+  variant hovered trigger { hover }
+  signal opened
+
+  render button root(type: "button", data-project-id: projectId) {
+    on press -> opened
+    style {
+      textAlign: left
+      padding: 0
+      radius: 11px
+      background: theme.surface
+      border: { width: 1px, style: solid, color: theme.border }
+      overflow: hidden
+      display: flex
+      flexDirection: column
+      cursor: pointer
+      color: theme.ink
+      font: { family: inherit }
+      transition: border-color 140ms ease, transform 140ms ease, background 140ms ease
+    }
+    style variant hovered {
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.surfaceHover
+      transform: { x: 0, y: -2px }
+    }
+
+    div media {
+      style {
+        position: relative
+        width: 100%
+        aspectRatio: "16 / 10"
+        background: theme.tintSubtle
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        overflow: hidden
+      }
+      style variant sketch {
+        background: #f5f4f0
+      }
+
+      img previewImg(src: previewUrl, alt: title) {
+        style {
+          display: none
+          width: 100%
+          height: 100%
+          objectFit: cover
+        }
+        style variant hasPreview {
+          display: block
+        }
+        style variant sketch {
+          objectFit: contain
+          padding: theme.space3
+        }
+      }
+
+      span placeholder(aria-hidden: "true") {
+        style {
+          display: block
+          width: 100%
+          height: 100%
+        }
+        style variant hasPreview {
+          display: none
+        }
+      }
+
+      span badge {
+        style {
+          position: absolute
+          top: 8px
+          right: 8px
+          display: none
+          alignItems: center
+          padding: { x: 7px, y: theme.space01 }
+          radius: theme.radiusPill
+          background: theme.bgSidecar
+          border: { width: 1px, style: solid, color: theme.border }
+          font: { size: theme.textMicro, weight: 500 }
+          color: theme.ink
+        }
+        style variant hasBadge {
+          display: inline-flex
+        }
+        text badgeLabel
+      }
+    }
+
+    div body {
+      style {
+        padding: theme.space05
+        display: flex
+        flexDirection: column
+        gap: theme.space02
+      }
+
+      span titleEl {
+        style {
+          font: { size: theme.textBody, weight: 500, letterSpacing: -0.012em }
+          color: theme.ink
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text title
+      }
+
+      span subtitleEl {
+        style {
+          font: { size: theme.textSmall }
+          color: theme.muted
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text subtitle
+      }
+    }
+  }
+}
+
+public component HomeLibraryView {
+  variant hasWorkspace
+  signal newProject
+
+  render div root {
+    style {
+      position: fixed
+      inset: 0
+      overflowY: auto
+      background: theme.bg
+      color: theme.ink
+      padding: { top: 36px, right: 44px, bottom: 64px, left: 44px }
+    }
+
+    header head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        margin: { bottom: 28px }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        padding: { bottom: theme.space05 }
+      }
+
+      h1 title {
+        style {
+          font: { size: theme.textDisplay, weight: 600, letterSpacing: -0.025em }
+          margin: 0
+          color: theme.ink
+        }
+        text "Dotwork"
+      }
+
+      button newBtn(type: "button") {
+        on press -> newProject
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          height: 30px
+          padding: { x: theme.space04 }
+          radius: theme.radiusInput
+          border: { width: 1px, style: solid, color: theme.ivory }
+          background: theme.ivory
+          color: theme.ivoryInk
+          font: { family: inherit, size: theme.textSm, weight: 550 }
+          cursor: pointer
+        }
+        icons.IconPlus(size: "xs")
+        span { text "New" }
+      }
+    }
+
+    section wsSection(data-testid: "workspace-gallery") {
+      style {
+        display: none
+        margin: { bottom: 36px }
+      }
+      style variant hasWorkspace {
+        display: block
+      }
+
+      div wsHead {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space04
+          margin: { bottom: theme.space05 }
+        }
+
+        h2 wsTitle {
+          style {
+            font: { size: theme.textBody, weight: 550 }
+            margin: 0
+            color: theme.ink
+          }
+          text "Workspace"
+        }
+
+        div filterGroup(role: "tablist", aria-label: "Kinds") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space01
+            padding: theme.space02
+            radius: theme.radiusPill
+            background: theme.surface
+            backdropFilter: blur(18px)
+            border: { width: 1px, style: solid, color: theme.border }
+          }
+          slot filters
+        }
+      }
+
+      div wsGrid {
+        style {
+          display: grid
+          gridTemplateColumns: repeat(auto-fill, minmax(248px, 1fr))
+          gap: 18px
+        }
+        slot workspaceCards
+      }
+    }
+
+    section studiesSection {
+      div studiesHead {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: space-between
+          margin: { bottom: theme.space05 }
+        }
+        style variant hasWorkspace {
+          display: flex
+        }
+
+        h2 studiesTitle {
+          style {
+            font: { size: theme.textBody, weight: 550 }
+            margin: 0
+            color: theme.ink
+          }
+          text "Studies"
+        }
+      }
+
+      div grid(data-testid: "home-grid") {
+        style {
+          display: grid
+          gridTemplateColumns: repeat(auto-fill, minmax(248px, 1fr))
+          gap: 18px
+        }
+        slot projectCards
+      }
+    }
+  }
+}

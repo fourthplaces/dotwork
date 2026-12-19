@@ -30,8 +30,9 @@ test('both designers may use shared libraries including @dotwork/ui and @dotwork
     'libs/stage-protocol/package.json': '{"name":"@dotwork/stage-protocol"}',
     'libs/ui/package.json': '{"name":"@dotwork/ui"}',
     'libs/ui/src/index.ts': "export { view } from './view.ts';",
+    'libs/ui/src/metal.ts': "export { view } from './view.ts';",
     'libs/ui/src/view.ts': 'export const view = 1;',
-    'designers/dotwork-web/app/src/main.tsx': "import { view } from '@dotwork/ui';",
+    'designers/dotwork-web/app/src/main.ts': "import { view } from '@dotwork/ui/metal';",
     'designers/dotwork-desktop/src/App.tsx': "import { view } from '@dotwork/ui';",
     'designers/native-studio/host.js': "import '@dotwork/stage-protocol';",
   });
@@ -568,4 +569,32 @@ test('comment stripper handles regex literals and ignores commented-out imports'
       '// import { x } from "../../designers/dotwork-web/app/src/main.tsx";\nexport const ok = 1;\n',
   });
   assert.equal(commentedImport.status, 0, commentedImport.output);
+});
+
+test('wall 25 enforces zero-React pc-dom purity and zero-sidecar MountedTarget boundaries', () => {
+  const bad = check({
+    'libs/pc-dom/src/bad.ts': "import React from 'react';\nimport { x } from '@dotwork/ui';\nexport const v = [React, x];\n",
+    'libs/ui/src/surfaces/BadTools.ts': "import React from 'react';\nexport const x = (bus: unknown) => telemetryBus;\n",
+    'libs/ui/src/widgets/BadPicker.ts': "import { stage } from '../../../studio/src/machines/contexts/stage.gen.ts';\nexport const y = stage;\n",
+    'libs/ui/src/dom/badHelper.ts': "import { createRoot } from 'react-dom/client';\nexport const r = createRoot;\n",
+    'libs/studio/src/runtime/badIsland.ts': "import { createMachineGroup } from '../machines/runtime.ts';\nexport const g = createMachineGroup();\n",
+    'libs/studio/src/runtime/badUiDom.ts': "export const b = () => document.createElement('button');\n",
+    'designers/dotwork-web/app/src/badReact.ts': "import React from 'react';\nexport const r = React;\n",
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/pc-dom\/src\/bad\.ts.*react/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/pc-dom\/src\/bad\.ts.*@dotwork\/ui/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/ui\/src\/surfaces\/BadTools\.ts.*react/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/ui\/src\/surfaces\/BadTools\.ts.*telemetryBus/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/ui\/src\/widgets\/BadPicker\.ts.*stage\.gen\.ts/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/ui\/src\/dom\/badHelper\.ts.*react-dom\/client/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/studio\/src\/runtime\/badIsland\.ts.*createMachineGroup/, bad.output);
+  assert.match(bad.output, /wall 25 .*libs\/studio\/src\/runtime\/badUiDom\.ts.*raw UI DOM/, bad.output);
+  assert.match(bad.output, /wall 25 .*designers\/dotwork-web\/app\/src\/badReact\.ts.*react/, bad.output);
+
+  const good = check({
+    'libs/pc-dom/src/ok.ts': 'export const ok = () => document.createElement("div");\n',
+    'libs/ui/src/surfaces/GoodSurface.ts': "import type { MountedTarget } from '@dotwork/pc-dom';\nexport const make: () => MountedTarget = () => ({ update() {}, destroy() {} });\n",
+  });
+  assert.equal(good.status, 0, good.output);
 });

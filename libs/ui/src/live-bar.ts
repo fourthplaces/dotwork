@@ -1,6 +1,14 @@
 // Narrow `@dotwork/ui/live-bar` entry point so `@dotwork/live-bar` bundles only
 // the UI primitives and overlays it renders instead of the full Studio IDE surface.
 export { StatusToast, type StatusToastProps } from './primitives/StatusToast.tsx';
+export { MetalMount } from './primitives/MetalMount.tsx';
+export { mountImpactGalleryView } from './mounts/impactGallery/index.ts';
+export { mountAttentionOverlayView } from './mounts/attentionOverlay/index.ts';
+export {
+  mountPinOverlayStandalone,
+  type PinOverlayStandaloneCtx,
+  type PinOverlayWidgetOptions,
+} from './widgets/pinOverlay.ts';
 export {
   KitButton,
   KitDot,
@@ -17,20 +25,11 @@ export {
   IconUndo,
 } from './studio-ui.dotproj/pc/kit-icons.pc.tsx';
 export {
-  AttentionOverlay,
   type AttentionHaloSpec,
-  type AttentionOverlayProps,
-} from './views/stage/AttentionOverlay.tsx';
-export {
-  ImpactGalleryDrawer,
   type ImpactGalleryCardItem,
-  type ImpactGalleryDrawerProps,
   type ImpactGateBanner,
   type ImpactGraftStrategy,
-} from './views/stage/ImpactGalleryDrawer.tsx';
-export {
-  PinOverlayLayer,
-  type PinOverlayLayerProps,
+  type PinOverlayData,
   type StageDraftPin,
   type StagePinItem,
-} from './views/stage/PinOverlayLayer.tsx';
+} from './models.ts';

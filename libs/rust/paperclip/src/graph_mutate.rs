@@ -804,6 +804,12 @@ fn apply_graph_op_inner(
             if !staged.documents.contains_key(&target) {
                 return Err(err("pc.file_not_found", format!("File `{target}` not found")));
             }
+            if staged.documents.len() <= 1 {
+                return Err(err(
+                    "pc.last_file",
+                    format!("Cannot delete `{target}`: workspace must keep at least one file"),
+                ));
+            }
             let importers = collect_file_importers(before, &target);
             for site in &importers {
                 impact.sites.push(site.clone());

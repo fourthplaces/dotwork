@@ -3426,6 +3426,11 @@ impl<'a> CssLowerCtx<'a> {
                 }
                 continue;
             }
+            if let Some(vname) = match_component_bool_variant_name(owner_comp, v) {
+                attr_props.insert(k.clone(), vname);
+                attrs.insert(k.clone(), "false".to_string());
+                continue;
+            }
             let resolved = self.graph.resolve_expr(file, v);
             let attr_val = self.resolve_html_attr_value(file, &el.tag, k, &resolved);
             attrs.insert(k.clone(), attr_val);
@@ -3436,6 +3441,11 @@ impl<'a> CssLowerCtx<'a> {
                 if let Some(bound) = prop_bindings.get(&pname) {
                     attrs.insert(k, bound.clone());
                 }
+                continue;
+            }
+            if let Some(vname) = match_component_bool_variant_name(owner_comp, &v) {
+                attr_props.insert(k.clone(), vname);
+                attrs.insert(k, "false".to_string());
                 continue;
             }
             let resolved = self.graph.resolve_expr(file, &v);
@@ -9982,7 +9992,11 @@ fn write_jsx_node(
                     } else if let Some(v) = attrs.get(k) {
                         let def_json =
                             serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string());
-                        out.push_str(&format!(" {k}={{props.{pname} ?? {def_json}}}"));
+                        if k.starts_with("aria-") && v == "false" {
+                            out.push_str(&format!(" {k}={{props.{pname} ? \"true\" : \"false\"}}"));
+                        } else {
+                            out.push_str(&format!(" {k}={{props.{pname} ?? {def_json}}}"));
+                        }
                     } else {
                         out.push_str(&format!(" {k}={{props.{pname}}}"));
                     }
@@ -10008,6 +10022,7 @@ fn write_jsx_node(
             }
             if let Some(fwds) = meta.signal_forwards.get(source_id) {
                 let mut click_sigs: Vec<(String, String)> = Vec::new();
+                let mut dblclick_sigs: Vec<(String, String)> = Vec::new();
                 let mut change_sigs: Vec<(String, String)> = Vec::new();
                 let mut submit_sigs: Vec<(String, String)> = Vec::new();
                 let mut commit_sigs: Vec<(String, String)> = Vec::new();
@@ -10026,6 +10041,7 @@ fn write_jsx_node(
                     let pair = (f.target.clone(), pascal);
                     match f.event.as_str() {
                         "press" | "click" => click_sigs.push(pair),
+                        "dblclick" | "doublePress" => dblclick_sigs.push(pair),
                         "input" | "change" => change_sigs.push(pair),
                         "submit" => submit_sigs.push(pair),
                         "commit" => commit_sigs.push(pair),
@@ -10040,19 +10056,26 @@ fn write_jsx_node(
                         .collect();
                     out.push_str(&format!(" onClick={{() => {{ {}; }}}}", calls.join("; ")));
                 }
+                if !dblclick_sigs.is_empty() {
+                    let calls: Vec<String> = dblclick_sigs
+                        .iter()
+                        .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
+                        .collect();
+                    out.push_str(&format!(" onDoubleClick={{() => {{ {}; }}}}", calls.join("; ")));
+                }
                 if !change_sigs.is_empty() {
                     let calls: Vec<String> = change_sigs
                         .iter()
                         .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.(e.currentTarget.value)"))
                         .collect();
-                    out.push_str(&format!(" onChange={{(e) => {{ {}; }}}}", calls.join("; ")));
+                    out.push_str(&format!(" onChange={{(e: React.ChangeEvent<HTMLInputElement>) => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !submit_sigs.is_empty() {
                     let calls: Vec<String> = submit_sigs
                         .iter()
                         .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
                         .collect();
-                    out.push_str(&format!(" onSubmit={{(e) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
+                    out.push_str(&format!(" onSubmit={{(e: React.FormEvent<HTMLFormElement>) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
                 }
                 if !commit_sigs.is_empty() || !cancel_sigs.is_empty() {
                     let mut branches = Vec::new();
@@ -10070,13 +10093,13 @@ fn write_jsx_node(
                             .collect();
                         branches.push(format!("if (e.key === \"Escape\") {{ {}; }}", calls.join("; ")));
                     }
-                    out.push_str(&format!(" onKeyDown={{(e) => {{ {} }}}}", branches.join(" ")));
+                    out.push_str(&format!(" onKeyDown={{(e: React.KeyboardEvent<HTMLInputElement>) => {{ {} }}}}", branches.join(" ")));
                     if !commit_sigs.is_empty() {
                         let calls: Vec<String> = commit_sigs
                             .iter()
                             .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.(e.currentTarget.value)"))
                             .collect();
-                        out.push_str(&format!(" onBlur={{(e) => {{ {}; }}}}", calls.join("; ")));
+                        out.push_str(&format!(" onBlur={{(e: React.FocusEvent<HTMLInputElement>) => {{ {}; }}}}", calls.join("; ")));
                     }
                 }
                 if !dis_props.is_empty()

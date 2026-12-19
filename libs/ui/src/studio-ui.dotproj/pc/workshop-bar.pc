@@ -1,0 +1,407 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+public component WorkshopExclBtn {
+  prop label: string = "state"
+  prop titleText: string = ""
+  prop testId: string = ""
+
+  variant active
+  variant derived
+
+  signal clicked
+
+  render button root(type: "button", role: "radio", title: titleText, data-testid: testId) {
+    style {
+      height: 22px
+      padding: { x: theme.space03, y: 0 }
+      radius: theme.radiusPill
+      border: none
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.accent
+      font: { weight: 600 }
+    }
+    style variant derived {
+      opacity: 0.55
+      cursor: default
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component WorkshopExclGroup {
+  prop testId: string = ""
+
+  render div root(role: "radiogroup", data-testid: testId) {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space01
+      padding: theme.space01
+      radius: theme.radiusPill
+      background: theme.tintSubtle
+    }
+    slot statesSlot
+  }
+}
+
+public component WorkshopFlagBtn {
+  prop label: string = "hover"
+  prop titleText: string = ""
+  prop testId: string = ""
+
+  variant active
+  variant derived
+
+  signal clicked
+
+  render button root(type: "button", role: "tab", title: titleText, data-testid: testId) {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space01
+      height: 24px
+      padding: { x: theme.space03, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: transparent }
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant active {
+      background: theme.accentSoft
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      color: theme.accent
+      font: { weight: 600 }
+    }
+    style variant derived {
+      opacity: 0.55
+      cursor: default
+    }
+    on click -> clicked
+
+    span nameText {
+      text label
+    }
+    span autoTag {
+      style {
+        display: none
+      }
+      style variant derived {
+        display: inline
+        font: { size: 9px }
+        opacity: 0.75
+      }
+      text "auto"
+    }
+  }
+}
+
+public component WorkshopBarView {
+  prop rootLabel: string = "Scene"
+  prop componentName: string = "Component"
+  prop usageBadge: string = ""
+  prop variantDraft: string = ""
+
+  variant inline
+  variant hasUsage
+  variant baseActive
+  variant canAddVariant
+  variant addingVariant
+  variant supportsViewToggle
+  variant contextActive
+  variant isolatedActive
+
+  signal backClicked
+  signal resetVariantsClicked
+  signal openAddVariantClicked
+  signal variantDraftChanged(value: string)
+  signal variantSubmitted(value: string)
+  signal variantCancelled
+  signal variantConfirmClicked
+  signal contextModeClicked
+  signal isolateModeClicked
+
+  render div shell {
+    style {
+      display: contents
+    }
+
+    div bar(data-testid: "component-workshop-bar") {
+      style {
+        pointerEvents: auto
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        height: theme.controlLg
+        padding: { x: theme.space04, y: 0 }
+        radius: theme.radiusPill
+        background: theme.bgPill
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+        shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
+        color: theme.inkPrimary
+      }
+
+      button backBtn(type: "button", title: "Return to Scene (Esc)", data-testid: "workshop-back-btn") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          height: 26px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          border: none
+          background: theme.tintSubtle
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 550 }
+          cursor: pointer
+        }
+        on click -> backClicked
+        icons.IconArrowLeft(size: "xs")
+        span backLabel {
+          text rootLabel
+        }
+      }
+
+      span sepChevron(aria-hidden: "true") {
+        style {
+          display: inline-flex
+          color: theme.inkMuted
+        }
+        icons.IconChevronRight(size: "xs")
+      }
+
+      span titleWrap(data-testid: "workshop-component-title") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.inkPrimary
+        }
+        span glyph(aria-hidden: "true") {
+          style {
+            display: inline-flex
+            color: theme.accent
+          }
+          icons.IconComponent(size: "xs")
+        }
+        span compName {
+          text componentName
+        }
+        span usagePill {
+          style {
+            display: none
+          }
+          style variant hasUsage {
+            display: inline-flex
+            padding: { x: theme.space02, y: 1px }
+            radius: theme.radiusPill
+            background: theme.tintSubtle
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: theme.textMicro }
+          }
+          text usageBadge
+        }
+      }
+
+      span sep1(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 18px
+          margin: { x: theme.space01, y: 0 }
+          background: theme.border
+          flexShrink: 0
+        }
+      }
+
+      div variantsStrip(role: "tablist", data-testid: "workshop-variant-strip") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+        }
+
+        button baseBtn(type: "button", role: "tab", data-testid: "workshop-variant-base") {
+          style {
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            radius: theme.radiusPill
+            border: { width: 1px, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant baseActive {
+            background: theme.accentSoft
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            color: theme.accent
+            font: { weight: 600 }
+          }
+          on click -> resetVariantsClicked
+          text "Base"
+        }
+
+        slot exclGroupsSlot
+        slot flagsSlot
+
+        button addBtn(type: "button", data-testid: "workshop-add-variant-btn") {
+          style {
+            display: none
+          }
+          style variant canAddVariant {
+            display: inline-flex
+            alignItems: center
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            radius: theme.radiusPill
+            border: { width: 1px, style: dashed, color: theme.borderStrong }
+            background: transparent
+            color: theme.inkMuted
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant addingVariant {
+            display: none
+          }
+          on click -> openAddVariantClicked
+          text "+ Variant"
+        }
+
+        div addForm {
+          style {
+            display: none
+          }
+          style variant addingVariant {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space01
+          }
+
+          input addInput(
+            type: "text",
+            placeholder: "stormy…",
+            autofocus: "true",
+            value: variantDraft,
+            data-testid: "workshop-add-variant-input"
+          ) {
+            style {
+              width: 108px
+              height: 24px
+              padding: { x: theme.space03, y: 0 }
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textMicro }
+              outline: none
+            }
+            on input -> variantDraftChanged
+            on enter -> variantSubmitted
+            on cancel -> variantCancelled
+          }
+
+          button addConfirmBtn(type: "button", data-testid: "workshop-add-variant-confirm") {
+            style {
+              height: 24px
+              padding: { x: theme.space03, y: 0 }
+              radius: theme.radiusPill
+              border: none
+              background: theme.accent
+              color: theme.ivoryInk
+              font: { family: inherit, size: theme.textMicro, weight: 600 }
+              cursor: pointer
+            }
+            on click -> variantConfirmClicked
+            text "Add"
+          }
+        }
+      }
+
+      div viewToggleWrap {
+        style {
+          display: none
+        }
+        style variant supportsViewToggle {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+        }
+
+        span sep2(aria-hidden: "true") {
+          style {
+            width: 1px
+            height: 18px
+            margin: { x: theme.space01, y: 0 }
+            background: theme.border
+            flexShrink: 0
+          }
+        }
+
+        div modeGroup(role: "radiogroup", aria-label: "Workshop view mode", data-testid: "workshop-mode-toggle") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space01
+            padding: theme.space01
+            radius: theme.radiusPill
+            background: theme.tintSubtle
+          }
+
+          button contextBtn(type: "button", role: "radio", data-testid: "workshop-mode-context") {
+            style {
+              height: 22px
+              padding: { x: theme.space03, y: 0 }
+              radius: theme.radiusPill
+              border: none
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: theme.textMicro, weight: 500 }
+              cursor: pointer
+            }
+            style variant contextActive {
+              background: theme.bgWellActive
+              color: theme.inkPrimary
+              font: { weight: 600 }
+            }
+            on click -> contextModeClicked
+            text "In Context"
+          }
+
+          button isolateBtn(type: "button", role: "radio", data-testid: "workshop-mode-isolate") {
+            style {
+              height: 22px
+              padding: { x: theme.space03, y: 0 }
+              radius: theme.radiusPill
+              border: none
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: theme.textMicro, weight: 500 }
+              cursor: pointer
+            }
+            style variant isolatedActive {
+              background: theme.accentSoft
+              color: theme.accent
+              font: { weight: 600 }
+            }
+            on click -> isolateModeClicked
+            text "Isolate"
+          }
+        }
+      }
+    }
+  }
+}

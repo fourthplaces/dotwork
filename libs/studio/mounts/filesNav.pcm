@@ -1,0 +1,84 @@
+mount FilesNavPanel to filesNav.flow {
+  query          <- draft.query
+  fileCountLabel <- ui.fileCountLabel
+  emptyText      <- ui.emptyText
+  focusSeq       <- ui.focusSearchSeq
+  canCreate      <- ui.canCreate
+  hasQuery       <- ui.hasQuery
+  embedded       <- ui.embedded
+
+  on queryChanged    -> queryChanged
+  on searchActivated -> searchActivated
+  on queryCleared    -> queryCleared
+  on movedNext       -> movedNext
+  on movedPrev       -> movedPrev
+  on startCreate     -> startCreate
+
+  when ui.creating mount FnCreateBar at createSlot {
+    draft <- draft.newFileDraft
+    on draftChanged -> newFileDraftChanged
+    on submitted    -> newFileSubmitted
+    on cancelled    -> createCancelled
+  }
+
+  when ui.hasRefactor mount FnRefactorNotice at noticeSlot {
+    title        <- ui.refactorTitle
+    summary      <- ui.refactorSummary
+    primaryLabel <- ui.refactorPrimaryLabel
+    isDelete     <- ui.refactorIsDelete
+    isError      <- ui.refactorIsError
+    on confirmPrimary -> confirmRefactorPrimary
+    on confirmCascade -> confirmRefactorCascade
+    on cancelled      -> cancelRefactor
+  }
+
+  each rows <- tree.rows (key: id) match kind {
+    folder => FnFolderRow {
+      name     <- row.name
+      depth    <- row.depth
+      expanded <- row.expanded
+      on toggled -> toggleFolder(id: row.id)
+    }
+    file => FnFileRow {
+      name            <- row.name
+      targetBadge     <- row.targetBadge
+      depth           <- row.depth
+      active          <- row.active
+      hasBadge        <- row.hasBadge
+      hasOutline      <- row.hasOutline
+      outlineExpanded <- row.outlineExpanded
+      canRename       <- row.canRename
+      canDelete       <- row.canDelete
+      on selected      -> selectFile(id: row.id)
+      on dblClicked    -> startRename(id: row.id)
+      on toggleOutline -> toggleFileOutline(id: row.id)
+      on startRename   -> startRename(id: row.id)
+      on requestDelete -> requestDelete(id: row.id)
+    }
+    renaming => FnRenamingFileRow {
+      draft <- row.draft
+      depth <- row.depth
+      on draftChanged -> renameDraftChanged(id: row.id)
+      on committed    -> renameSubmitted(id: row.id)
+      on cancelled    -> renameCancelled
+    }
+    outline => FnOutlineRow {
+      name        <- row.name
+      kindLabel   <- row.kindLabel
+      depth       <- row.depth
+      isComponent <- row.isComponent
+      isToken     <- row.isToken
+      on selected -> selectOutlineSymbol(id: row.id)
+    }
+    symbol => FnSymbolRow {
+      name        <- row.name
+      pathLabel   <- row.pathLabel
+      kindLabel   <- row.kindLabel
+      active      <- row.active
+      isComponent <- row.isComponent
+      isToken     <- row.isToken
+      on selected -> selectSymbol(id: row.id)
+      on hovered  -> hoverSymbol(id: row.id)
+    }
+  }
+}

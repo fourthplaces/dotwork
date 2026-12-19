@@ -1,0 +1,33 @@
+mount PreviewHudView to previewHud.flow {
+  currentLabel        <- ui.currentLabel
+  indexBadge          <- ui.indexBadge
+  dimmed              <- ui.dimmed
+  hasCanvases         <- ui.hasCanvases
+  hasMultipleCanvases <- ui.hasMultipleCanvases
+  menuOpen            <- ui.menuOpen
+  vpFill              <- ui.vpFill
+  vpWide              <- ui.vpWide
+  vpMobile            <- ui.vpMobile
+  showComment         <- ui.showComment
+  placingComment      <- ui.placingComment
+  showRestart         <- ui.showRestart
+
+  on hoverEntered    -> pointerActivity
+  on prevClicked     -> prevCanvasClicked
+  on nextClicked     -> nextCanvasClicked
+  on menuToggled     -> menuToggled
+  on backdropClicked -> menuDismissed
+  on vpFillClicked   -> vpFillSelected
+  on vpWideClicked   -> vpWideSelected
+  on vpMobileClicked -> vpMobileSelected
+  on commentToggled  -> commentClicked
+  on restartClicked  -> restartClicked
+  on exitClicked     -> exitClicked
+
+  each canvasOptionsSlot <- ui.canvasOptions (key: id) as PreviewCanvasOptionRow {
+    indexLabel <- row.indexLabel
+    label      <- row.label
+    active     <- row.active
+    on selected -> canvasOptionSelected(id: row.id)
+  }
+}

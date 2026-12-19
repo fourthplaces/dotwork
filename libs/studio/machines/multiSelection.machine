@@ -1,0 +1,74 @@
+context multiSelection (layer: ui) {
+  struct MsChipRow {
+    id: string,
+    label: string,
+    badge: string,
+    hasBadge: bool,
+    soloTitle: string,
+    removeAria: string,
+  }
+
+  struct MultiSelectionUiView {
+    countText: string,
+    askAiLabel: string,
+    duplicateLabel: string,
+    deleteLabel: string,
+    hintText: string,
+    showAskAi: bool,
+    showBatchRow: bool,
+    showDuplicate: bool,
+    showDelete: bool,
+    chips: MsChipRow[],
+  }
+
+  in synced(
+    items: MultiSelectionItem[],
+    hideChat: bool,
+    duplicateCount: u64,
+    deleteCount: u64,
+    skippedCount: u64,
+    canDuplicate: bool,
+    canDelete: bool
+  )
+
+  in clearClicked
+  in soloClicked(id: string)
+  in removeClicked(id: string)
+  in askAiClicked
+  in duplicateClicked
+  in deleteClicked
+
+  pub fact msClearRequested
+  pub fact msSoloRequested(emitId: string)
+  pub fact msRemoveRequested(emitId: string)
+  pub fact msAskAiRequested
+  pub fact msDuplicateRequested
+  pub fact msDeleteRequested
+
+  machine flow {
+    data {
+      items: MultiSelectionItem[] = []
+      hideChat: bool = false
+      duplicateCount: u64 = 0
+      deleteCount: u64 = 0
+      skippedCount: u64 = 0
+      canDuplicate: bool = false
+      canDelete: bool = false
+      emitId: string = ""
+    }
+
+    states initial active {
+      active {
+        on synced
+        on clearClicked -> stay emit pub msClearRequested
+        on soloClicked -> stay emit pub msSoloRequested(emitId)
+        on removeClicked -> stay emit pub msRemoveRequested(emitId)
+        on askAiClicked -> stay emit pub msAskAiRequested
+        on duplicateClicked -> stay emit pub msDuplicateRequested
+        on deleteClicked -> stay emit pub msDeleteRequested
+      }
+    }
+  }
+
+  view ui: MultiSelectionUiView reads flow
+}

@@ -7,6 +7,8 @@
   "sideEffects": ["**/*.css"],
   "exports": {
     ".": "./src/index.ts",
+    "./metal": "./src/metal.ts",
+    "./models": "./src/models.ts",
     "./live-bar": "./src/live-bar.ts",
     "./live-bar.css": "./src/live-bar.css",
     "./styles.css": "./src/styles.css",
@@ -20,6 +22,7 @@
     "react-dom": "^19.0.0"
   },
   "dependencies": {
+    "@dotwork/pc-dom": "workspace:*",
     "@dotwork/stage-protocol": "workspace:*"
   },
   "devDependencies": {

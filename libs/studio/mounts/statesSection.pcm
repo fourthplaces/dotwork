@@ -1,0 +1,152 @@
+mount StatesSectionView to statesSection.flow {
+  entityTitle          <- ui.entityTitle
+  entityScopeLabel     <- ui.entityScopeLabel
+  entityCurrentLabel   <- ui.entityCurrentLabel
+  instanceCompName     <- ui.instanceCompName
+  instanceCompBtnLabel <- ui.instanceCompBtnLabel
+  instanceCompMeta     <- ui.instanceCompMeta
+  scopeTitleAttr       <- ui.scopeTitleAttr
+  triggerTitleAttr     <- ui.triggerTitleAttr
+  comboOverrideSuffix  <- ui.comboOverrideSuffix
+  comboBadgeText       <- ui.comboBadgeText
+  variantQuery         <- ui.variantQuery
+  addDraftName         <- ui.addDraftName
+  activePageId         <- ui.activePageId
+  activeAccentId       <- ui.activeAccentId
+
+  showEntityOnlyInstance <- ui.showEntityOnlyInstance
+  showEntityForms        <- ui.showEntityForms
+  entityHasInstanceBtn   <- ui.entityHasInstanceBtn
+  entityUsePills         <- ui.entityUsePills
+  entityUseDropdown      <- ui.entityUseDropdown
+  entityMenuOpen         <- ui.entityMenuOpen
+
+  showInstanceCard       <- ui.showInstanceCard
+  showVariantBar         <- ui.showVariantBar
+  isBaseActive           <- ui.isBaseActive
+  isNotBase              <- ui.isNotBase
+  isComboActive          <- ui.isComboActive
+  hasComboOverrideCount  <- ui.hasComboOverrideCount
+  variantMenuOpen        <- ui.variantMenuOpen
+  showResetBtn           <- ui.showResetBtn
+  showVariantFilter      <- ui.showVariantFilter
+  hasVariantGroups       <- ui.hasVariantGroups
+  hasVariantCombos       <- ui.hasVariantCombos
+  supportsSave           <- ui.supportsSave
+  addingVariant          <- ui.addingVariant
+  notAddingVariant       <- ui.notAddingVariant
+  supportsExplore        <- ui.supportsExplore
+  exploreActive          <- ui.exploreActive
+
+  showPreviewEnv         <- ui.showPreviewEnv
+  envHasDark             <- ui.envHasDark
+  envIsLight             <- ui.envIsLight
+  envIsDark              <- ui.envIsDark
+  envHasPages            <- ui.envHasPages
+  envHasAccents          <- ui.envHasAccents
+
+  on goToComponentClicked -> goToComponentClicked
+  on entityMenuToggled    -> entityMenuToggled
+  on closeMenusClicked    -> closeMenusClicked
+  on variantMenuToggled   -> variantMenuToggled
+  on resetVariantsClicked -> resetVariantsClicked
+  on variantQueryChanged  -> variantQueryChanged
+  on baseRowClicked       -> baseRowClicked
+  on toggleAddingClicked  -> toggleAddingClicked
+  on addDraftChanged      -> addDraftChanged
+  on addVariantSubmitted  -> addVariantSubmitted
+  on addVariantCancelled  -> addVariantCancelled
+  on exploreToggled       -> exploreToggled
+  on lightModeClicked     -> lightModeClicked
+  on darkModeClicked      -> darkModeClicked
+  on pageEnvChanged       -> pageEnvChanged
+  on accentEnvChanged     -> accentEnvChanged
+
+  each entityPillsSlot <- ui.entityOptions (key: id) as SsEntityOptionBtn {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on clicked -> entityOptionClicked(id: row.id)
+  }
+
+  each entityMenuSlot <- ui.entityOptions (key: id) as SsEntityMenuItem {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on clicked -> entityOptionClicked(id: row.id)
+  }
+
+  each activePillsSlot <- ui.activePills (key: id) as SsActiveLabelPill {
+    label <- row.label
+  }
+
+  each variantGroupsSlot <- ui.variantGroups (key: id) as SsGroupRow {
+    groupName <- row.groupName
+    testId    <- row.testId
+    each optionsSlot <- row.options (key: id) as SsGroupOptionBtn {
+      label  <- row.label
+      testId <- row.testId
+      active <- row.active
+      on clicked -> groupOptionClicked(id: row.id, groupName: row.groupName)
+    }
+  }
+
+  each variantRowsSlot <- ui.variantRows (key: id) as SsVariantRow {
+    label               <- row.label
+    titleText           <- row.titleText
+    rowTestId           <- row.rowTestId
+    flagTestId          <- row.flagTestId
+    renameTestId        <- row.renameTestId
+    triggerTestId       <- row.triggerTestId
+    triggerDetailTestId <- row.triggerDetailTestId
+    stackTestId         <- row.stackTestId
+    spawnTestId         <- row.spawnTestId
+    removeTestId        <- row.removeTestId
+    renameDraft         <- row.renameDraft
+    triggerTitle        <- row.triggerTitle
+    triggerSummary      <- row.triggerSummary
+    stackTitle          <- row.stackTitle
+    stackGlyph          <- row.stackGlyph
+    checkMark           <- row.checkMark
+    active              <- row.active
+    modified            <- row.modified
+    isRenaming          <- row.isRenaming
+    hasTriggers         <- row.hasTriggers
+    showingTrigger      <- row.showingTrigger
+    showStackBtn        <- row.showStackBtn
+    showSoloCheck       <- row.showSoloCheck
+    canSpawn            <- row.canSpawn
+    canRemove           <- row.canRemove
+
+    on rowClicked      -> variantRowClicked(id: row.id)
+    on rowDblClicked   -> variantRowDblClicked(id: row.id)
+    on renameChanged   -> variantRenameChanged
+    on renameCommitted -> variantRenameCommitted(id: row.id)
+    on renameCancelled -> variantRenameCancelled
+    on triggerClicked  -> variantTriggerClicked(id: row.id)
+    on stackClicked    -> variantStackClicked(id: row.id)
+    on spawnClicked    -> variantSpawnClicked(id: row.id)
+    on removeClicked   -> variantRemoveClicked(id: row.id)
+  }
+
+  each variantCombosSlot <- ui.variantCombos (key: id) as SsComboPill {
+    label        <- row.label
+    countText    <- row.countText
+    pillTestId   <- row.pillTestId
+    removeTestId <- row.removeTestId
+    active       <- row.active
+    canRemove    <- row.canRemove
+    on selectClicked -> comboSelectClicked(id: row.id)
+    on removeClicked -> comboRemoveClicked(id: row.id)
+  }
+
+  each pageOptionsSlot <- ui.pageOptions (key: id) as SsEnvOption {
+    value <- row.value
+    label <- row.label
+  }
+
+  each accentOptionsSlot <- ui.accentOptions (key: id) as SsEnvOption {
+    value <- row.value
+    label <- row.label
+  }
+}

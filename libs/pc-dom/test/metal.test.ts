@@ -8,11 +8,13 @@ import {
   createSlotProjector,
   createWasmContextBridge,
   mountTarget,
+  pcmSafeUrl,
   pushTopLayer,
   reconcileKeyed,
   reconcileVirtual,
   registerTargetAdapter,
   safeUrl,
+  scrollIntoViewNearest,
   setControlDisabled,
   type PcDomHandle,
 } from "../src/index.ts";
@@ -225,6 +227,13 @@ test("safeUrl blocks javascript/vbscript/data:text/html and control-char smuggli
   assert.equal(safeUrl("vbscript:msgbox(1)"), "about:blank");
   assert.equal(safeUrl("data:text/html,<script>alert(1)</script>"), "about:blank");
   assert.equal(safeUrl("data:image/png;base64,iVBORw0KGgo="), "data:image/png;base64,iVBORw0KGgo=");
+  assert.equal(safeUrl("//evil.example/a"), "about:blank");
+  assert.equal(safeUrl("/\\evil.example/a"), "about:blank");
+  assert.equal(safeUrl("\\\\evil.example/a"), "about:blank");
+  assert.equal(pcmSafeUrl("//evil.example/a"), "about:blank");
+  assert.equal(pcmSafeUrl("/\\evil.example/a"), "about:blank");
+  assert.equal(pcmSafeUrl(123), "about:blank");
+  assert.equal(pcmSafeUrl("/relative/path"), "/relative/path");
 });
 
 test("createSlot captures and restores .pc default fallback without wrapper elements", () => {
@@ -898,6 +907,7 @@ test("reconcileKeyed delegates IME-safe Enter/blur commit and Escape revert for 
         update(next: any) {
           if (next?.val !== undefined) inp.value = next.val;
         },
+        setVar() {},
         destroy() {
           root.remove();
         },
@@ -1137,4 +1147,272 @@ test("unified WidgetContext: createSlotProjector, adaptBackingComponent (renderM
   assert.equal(btn.disabled, false);
   assert.equal(btn.getAttribute("aria-disabled"), null);
   assert.equal(btn.getAttribute("data-disabled"), null);
+});
+
+test("bindInput handles semantic Enter/AltEnter/Arrow/Tab without blur-commit and respects IME", () => {
+  const input = new FakeElement("input") as any;
+  input.value = "btn";
+  const events: string[] = [];
+  const handle = bindInput(input, {
+    onInput: (v) => events.push(`input:${v}`),
+    onEnter: (v) => events.push(`enter:${v}`),
+    onAltEnter: (v) => events.push(`altEnter:${v}`),
+    onMoveNext: () => events.push("next"),
+    onMovePrev: () => events.push("prev"),
+    onTab: () => events.push("tab"),
+    onCancel: () => events.push("cancel"),
+  });
+
+  input.dispatchEvent({ type: "keydown", key: "ArrowDown", preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "ArrowUp", preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "Tab", preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "Enter", metaKey: true, preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+  // Blur MUST NOT fire onEnter (clicking a search result row must not double-submit!)
+  input.dispatchEvent({ type: "blur" });
+
+  // IME composition suppresses nav/submit keys
+  input.dispatchEvent({ type: "compositionstart" });
+  input.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+  input.dispatchEvent({ type: "keydown", key: "ArrowDown", preventDefault() {} });
+  input.dispatchEvent({ type: "compositionend" });
+
+  assert.deepEqual(events, ["next", "prev", "tab", "altEnter:btn", "enter:btn", "input:btn"]);
+  handle.destroy();
+});
+
+test("reconcileKeyed dispatches innermost matching port only and deduplicates row pointerover hover", () => {
+  const host = new FakeElement("div");
+  const start = new FakeComment("s:nested");
+  const end = new FakeComment("/s:nested");
+  host.appendChild(start);
+  host.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+
+  const log: string[] = [];
+  const list = reconcileKeyed<{ id: string }>(slot, {
+    key: (r) => r.id,
+    create: () => {
+      const row = new FakeElement("div");
+      const label = new FakeElement("span");
+      const useBtn = new FakeElement("button");
+      row.appendChild(label);
+      row.appendChild(useBtn);
+      return {
+        root: row as any,
+        nodes: { selected: row as any, used: useBtn as any, hovered: row as any },
+        slots: {},
+        setVar() {},
+        update() {},
+        destroy() { row.remove(); },
+      };
+    },
+    update() {},
+    delegates: {
+      click: [
+        { port: "selected", handler: (r) => log.push(`select:${r.id}`) },
+        { port: "used", handler: (r) => log.push(`use:${r.id}`) },
+      ],
+      pointerover: [
+        { port: "hovered", handler: (r) => log.push(`hover:${r.id}`) },
+      ],
+    },
+  });
+
+  list.reconcile([{ id: "a" }, { id: "b" }]);
+  const rowA = host.childNodes[1] as FakeElement;
+  const labelA = rowA.childNodes[0] as FakeElement;
+  const useBtnA = rowA.childNodes[1] as FakeElement;
+  const rowB = host.childNodes[2] as FakeElement;
+
+  // Clicking nested `+` button fires ONLY `use:a`, NEVER `select:a`!
+  useBtnA.dispatchEvent({ type: "click" });
+  // Clicking label fires `select:a`
+  labelA.dispatchEvent({ type: "click" });
+  // Hovering label then button inside rowA fires `hover:a` ONCE, then hovering rowB fires `hover:b`
+  labelA.dispatchEvent({ type: "pointerover" });
+  useBtnA.dispatchEvent({ type: "pointerover" });
+  rowB.dispatchEvent({ type: "pointerover" });
+
+  assert.deepEqual(log, ["use:a", "select:a", "hover:a", "hover:b"]);
+  list.destroy();
+});
+
+test("reconcileKeyed autofocuses newly swapped polymorphic editor row", () => {
+  const host = new FakeElement("div");
+  const start = new FakeComment("s");
+  const end = new FakeComment("e");
+  host.appendChild(start);
+  host.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+
+  type Row = { id: string; kind: "file" | "renaming" };
+  let renameInput: FakeElement | null = null;
+  const list = reconcileKeyed<Row>(slot, {
+    key: (r) => r.id,
+    tag: (r) => r.kind,
+    create: (r) => {
+      const row = new FakeElement("div");
+      if (r.kind === "renaming") {
+        const inp = new FakeElement("input");
+        inp.setAttribute("autofocus", "true");
+        row.appendChild(inp);
+        renameInput = inp;
+      }
+      return {
+        root: row as any,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update() {},
+        destroy() { row.remove(); },
+      };
+    },
+    update() {},
+  });
+
+  list.reconcile([{ id: "chat.pc", kind: "file" }]);
+  assert.equal(renameInput, null);
+
+  // Polymorphic arm swap from `file` -> `renaming` MUST automatically focus the `[autofocus]` input
+  list.reconcile([{ id: "chat.pc", kind: "renaming" }]);
+  assert.ok(renameInput !== null);
+  assert.equal((globalThis as any).document.activeElement, renameInput);
+  list.destroy();
+});
+
+test("pushTopLayer trapFocus ignores hidden elements and wraps Tab back to first visible control", () => {
+  const modal = new FakeElement("div");
+  const firstInput = new FakeElement("input");
+  const visibleBtn = new FakeElement("button");
+  const hiddenBtn = new FakeElement("button");
+  hiddenBtn.style.display = "none";
+  modal.appendChild(firstInput);
+  modal.appendChild(visibleBtn);
+  modal.appendChild(hiddenBtn);
+
+  const pop = pushTopLayer(modal as any, { onDismiss() {}, trapFocus: true });
+  visibleBtn.focus();
+
+  let prevented = false;
+  let stopped = false;
+  (globalThis as any).document.dispatchEvent({
+    type: "keydown",
+    key: "Tab",
+    shiftKey: false,
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal((globalThis as any).document.activeElement, firstInput);
+  pop();
+});
+
+test("bindInput onBlur cancels cleanly on blur without firing onEnter", () => {
+  const input = new FakeElement("input");
+  input.value = "chat.pc";
+  const events: string[] = [];
+  const handle = bindInput(input as any, {
+    onEnter: (v) => events.push(`enter:${v}`),
+    onBlur: () => events.push("blur"),
+    onCancel: () => events.push("cancel"),
+  });
+
+  input.dispatchEvent({ type: "focus" });
+  input.value = "renamed";
+  input.dispatchEvent({ type: "blur" });
+  assert.deepEqual(events, ["blur"]);
+  handle.destroy();
+});
+
+test("pushTopLayer dismissOnOutsidePointer dismisses on backdrop pointerdown but ignores inside clicks", async () => {
+  const backdrop = new FakeElement("div");
+  const modal = new FakeElement("div");
+  const innerBtn = new FakeElement("button");
+  modal.appendChild(innerBtn);
+  backdrop.appendChild(modal);
+
+  let dismissed = 0;
+  const pop = pushTopLayer(modal as any, {
+    onDismiss: () => { dismissed += 1; },
+    dismissOnOutsidePointer: true,
+  });
+
+  // Immediately before microtask arming: opening pointerdown does NOT self-dismiss
+  (globalThis as any).document.dispatchEvent({ type: "pointerdown", target: backdrop });
+  assert.equal(dismissed, 0);
+
+  await Promise.resolve();
+
+  // Clicking inside modal does NOT dismiss
+  (globalThis as any).document.dispatchEvent({ type: "pointerdown", target: innerBtn });
+  assert.equal(dismissed, 0);
+
+  // Clicking backdrop outside modal cleanly dismisses
+  (globalThis as any).document.dispatchEvent({ type: "pointerdown", target: backdrop });
+  assert.equal(dismissed, 1);
+
+  pop();
+});
+
+test("bindInput stops Escape propagation, ignores Shift+Tab on onTab, and handles Cmd+comma onSettings", () => {
+  const input = new FakeElement("input");
+  input.value = "query";
+  const events: string[] = [];
+  const handle = bindInput(input as any, {
+    onTab: () => events.push("tab"),
+    onCancel: () => events.push("cancel"),
+    onSettings: () => events.push("settings"),
+  });
+
+  // Shift+Tab MUST NOT trigger onTab (so modal focus trap can reverse-tab!)
+  input.dispatchEvent({ type: "keydown", key: "Tab", shiftKey: true });
+  assert.deepEqual(events, []);
+
+  // Plain Tab triggers onTab
+  let tabStopped = false;
+  input.dispatchEvent({
+    type: "keydown",
+    key: "Tab",
+    shiftKey: false,
+    stopPropagation() { tabStopped = true; },
+  });
+  assert.deepEqual(events, ["tab"]);
+  assert.equal(tabStopped, true);
+
+  // Cmd+, triggers onSettings
+  input.dispatchEvent({ type: "keydown", key: ",", metaKey: true });
+  assert.deepEqual(events, ["tab", "settings"]);
+
+  // Escape MUST call BOTH preventDefault and stopPropagation so Studio global Escape never double-fires!
+  let escPrevented = false;
+  let escStopped = false;
+  input.dispatchEvent({
+    type: "keydown",
+    key: "Escape",
+    preventDefault() { escPrevented = true; },
+    stopPropagation() { escStopped = true; },
+  });
+  assert.deepEqual(events, ["tab", "settings", "cancel"]);
+  assert.equal(escPrevented, true);
+  assert.equal(escStopped, true);
+
+  handle.destroy();
+});
+
+test("scrollIntoViewNearest defers scrolling detached elements until connected in microtask", async () => {
+  let scrollCalls = 0;
+  const el: any = {
+    isConnected: false,
+    scrollIntoView() {
+      scrollCalls += 1;
+    },
+  };
+  scrollIntoViewNearest(el);
+  assert.equal(scrollCalls, 0, "must not scroll before attachment");
+  el.isConnected = true;
+  await Promise.resolve();
+  assert.equal(scrollCalls, 1, "must scroll once connected after mount attaches root");
 });

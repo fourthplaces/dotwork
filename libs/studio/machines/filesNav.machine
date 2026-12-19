@@ -1,0 +1,267 @@
+// Files Navigator (`FilesNavPanel`) `.machine`:
+// Authoritative 8-state statechart:
+//   `browsing` | `creating` | `renaming` | `awaitingRenamePreview` | `awaitingDeletePreview`
+//   | `confirmingRename` | `confirmingDelete` | `refactorBlocked`
+// Owns refactor request correlation (`reqId`), preview-to-commit revalidation (including last-file
+// safeguard), separate rename vs delete confirmation states, non-confirmable error state,
+// per-file export outlines, pure domain `depth: u64`, and declarative `focusSearchSeq`.
+
+context filesNav (layer: ui) {
+  enum FnRowKind { folder, file, renaming, outline, symbol }
+
+  struct FnRow {
+    id: string,
+    kind: FnRowKind,
+    name: string,
+    depth: u64,
+    targetBadge: string,
+    pathLabel: string,
+    kindLabel: string,
+    draft: string,
+    expanded: bool,
+    active: bool,
+    hasBadge: bool,
+    hasOutline: bool,
+    outlineExpanded: bool,
+    canRename: bool,
+    canDelete: bool,
+    isComponent: bool,
+    isToken: bool,
+  }
+
+  struct FnUiView {
+    fileCountLabel: string,
+    emptyText: string,
+    focusSearchSeq: u64,
+    canCreate: bool,
+    hasQuery: bool,
+    embedded: bool,
+    creating: bool,
+    hasRefactor: bool,
+    refactorTitle: string,
+    refactorSummary: string,
+    refactorPrimaryLabel: string,
+    refactorIsDelete: bool,
+    refactorIsError: bool,
+  }
+
+  struct FnDraftView {
+    query: string,
+    newFileDraft: string,
+  }
+
+  struct FnTreeView {
+    rows: FnRow[],
+  }
+
+  in synced(
+    entries: LeftPcPageEntry[],
+    activePath: string?,
+    symbols: LeftPcSearchSymbol[],
+    embedded: bool,
+    canCreate: bool,
+    canRename: bool,
+    canDelete: bool,
+  )
+  in focusSearchRequested
+  in queryChanged(value: string)
+  in searchActivated(value: string)
+  in queryCleared
+  in movedNext
+  in movedPrev
+  in toggleFolder(id: string)
+  in toggleFileOutline(id: string)
+  in selectFile(id: string)
+  in selectOutlineSymbol(id: string)
+  in selectSymbol(id: string)
+  in hoverSymbol(id: string)
+  in startCreate
+  in newFileDraftChanged(value: string)
+  in newFileSubmitted(value: string)
+  in createCancelled
+  in startRename(id: string)
+  in renameDraftChanged(id: string, value: string)
+  in renameSubmitted(id: string, value: string)
+  in renameCancelled
+  in requestDelete(id: string)
+  in refactorPreviewResolved(
+    reqId: u64,
+    ok: bool,
+    impactCount: u64,
+    affectedFiles: u64,
+    error: string?,
+  )
+  in refactorCommitResolved(reqId: u64, ok: bool, error: string?)
+  in confirmRefactorPrimary
+  in confirmRefactorCascade
+  in cancelRefactor
+
+  pub fact fnFileSelected(emitPath: string)
+  pub fact fnSearchSelected(emitPath: string, emitFocusComponent: string?, emitMixinName: string?)
+  pub fact fnFileCreated(emitPath: string)
+  pub fact fnRenameRequested(emitReqId: u64, emitPath: string, emitTargetPath: string)
+  pub fact fnDeleteRequested(emitReqId: u64, emitPath: string)
+  pub fact fnRefactorConfirmed(
+    emitReqId: u64,
+    emitRefactorKind: "rename" | "delete",
+    emitPath: string,
+    emitTargetPath: string,
+    emitDeletePolicy: "refuseIfUsed" | "detachAndInline" | "leaveBrokenRef" | "cascadeDelete",
+  )
+
+  machine flow {
+    data {
+      entries: LeftPcPageEntry[] = []
+      activePath: string? = null
+      symbols: LeftPcSearchSymbol[] = []
+      embedded: bool = true
+      canCreate: bool = false
+      canRename: bool = false
+      canDelete: bool = false
+      query: string = ""
+      focusSearchSeq: u64 = 0
+      collapsedFolders: Map<string, bool> = {}
+      expandedFiles: Map<string, bool> = {}
+      preselectedSymbolId: string = ""
+      nextRefactorReqId: u64 = 0
+      emitReqId: u64 = 0
+      emitPath: string = ""
+      emitTargetPath: string = ""
+      emitFocusComponent: string? = null
+      emitMixinName: string? = null
+      emitRefactorKind: "rename" | "delete" = "delete"
+      emitDeletePolicy: "refuseIfUsed" | "detachAndInline" | "leaveBrokenRef" | "cascadeDelete" = "refuseIfUsed"
+    }
+
+    states initial browsing {
+      browsing {
+        on synced
+        on focusSearchRequested
+        on queryChanged
+        on searchActivated -> stay emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
+        on queryCleared
+        on movedNext
+        on movedPrev
+        on toggleFolder
+        on toggleFileOutline
+        on selectFile -> stay emit pub fnFileSelected(emitPath)
+        on selectOutlineSymbol -> stay emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
+        on selectSymbol -> stay emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
+        on hoverSymbol
+        on startCreate -> creating
+        on startRename -> renaming
+        on requestDelete -> awaitingDeletePreview emit pub fnDeleteRequested(emitReqId, emitPath) | stay
+      }
+
+      creating(draft: string = "") {
+        on synced
+        on focusSearchRequested -> browsing
+        on newFileDraftChanged -> creating
+        on newFileSubmitted -> browsing emit pub fnFileCreated(emitPath) | browsing
+        on createCancelled -> browsing
+        on selectFile -> browsing emit pub fnFileSelected(emitPath)
+      }
+
+      renaming(path: string = "", draft: string = "") {
+        on synced
+        on focusSearchRequested -> browsing
+        on renameDraftChanged -> renaming
+        on renameSubmitted -> awaitingRenamePreview emit pub fnRenameRequested(emitReqId, emitPath, emitTargetPath) | browsing
+        on renameCancelled -> browsing
+        on selectFile -> browsing emit pub fnFileSelected(emitPath)
+      }
+
+      awaitingRenamePreview(
+        reqId: u64 = 0,
+        fromFile: string = "",
+        toFile: string = "",
+      ) {
+        on synced -> awaitingRenamePreview | browsing
+        on focusSearchRequested -> browsing
+        on queryChanged -> browsing
+        on toggleFolder -> browsing
+        on toggleFileOutline -> browsing
+        on selectFile -> browsing emit pub fnFileSelected(emitPath)
+        on selectOutlineSymbol -> browsing emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
+        on startCreate -> creating
+        on startRename -> renaming
+        on requestDelete -> awaitingDeletePreview emit pub fnDeleteRequested(emitReqId, emitPath) | browsing
+        on cancelRefactor -> browsing
+        on refactorPreviewResolved -> confirmingRename | refactorBlocked | committing emit pub fnRefactorConfirmed(emitReqId, emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | stay
+      }
+
+      awaitingDeletePreview(
+        reqId: u64 = 0,
+        fromFile: string = "",
+      ) {
+        on synced -> awaitingDeletePreview | browsing
+        on focusSearchRequested -> browsing
+        on queryChanged -> browsing
+        on toggleFolder -> browsing
+        on toggleFileOutline -> browsing
+        on selectFile -> browsing emit pub fnFileSelected(emitPath)
+        on selectOutlineSymbol -> browsing emit pub fnSearchSelected(emitPath, emitFocusComponent, emitMixinName)
+        on startCreate -> creating
+        on startRename -> renaming
+        on requestDelete -> awaitingDeletePreview emit pub fnDeleteRequested(emitReqId, emitPath) | browsing
+        on cancelRefactor -> browsing
+        on refactorPreviewResolved -> confirmingDelete | refactorBlocked | committing emit pub fnRefactorConfirmed(emitReqId, emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | stay
+      }
+
+      confirmingRename(
+        fromFile: string = "",
+        toFile: string = "",
+        impactCount: u64 = 0,
+        affectedFiles: u64 = 0,
+      ) {
+        on synced -> confirmingRename | browsing
+        on focusSearchRequested -> browsing
+        on confirmRefactorPrimary -> committing emit pub fnRefactorConfirmed(emitReqId, emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | refactorBlocked
+        on cancelRefactor -> browsing
+      }
+
+      confirmingDelete(
+        fromFile: string = "",
+        impactCount: u64 = 0,
+        affectedFiles: u64 = 0,
+      ) {
+        on synced -> confirmingDelete | browsing
+        on focusSearchRequested -> browsing
+        on confirmRefactorPrimary -> committing emit pub fnRefactorConfirmed(emitReqId, emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | refactorBlocked
+        on confirmRefactorCascade -> committing emit pub fnRefactorConfirmed(emitReqId, emitRefactorKind, emitPath, emitTargetPath, emitDeletePolicy) | refactorBlocked
+        on cancelRefactor -> browsing
+      }
+
+      committing(
+        reqId: u64 = 0,
+        kind: "rename" | "delete" = "delete",
+        fromFile: string = "",
+        toFile: string = "",
+      ) {
+        on synced
+        on refactorCommitResolved -> browsing emit pub fnFileSelected(emitPath) | refactorBlocked | stay
+        on cancelRefactor -> browsing
+      }
+
+      refactorBlocked(
+        fromFile: string = "",
+        error: string = "",
+      ) {
+        on synced
+        on focusSearchRequested -> browsing
+        on startCreate -> creating
+        on startRename -> renaming
+        on requestDelete -> awaitingDeletePreview emit pub fnDeleteRequested(emitReqId, emitPath) | browsing
+        on cancelRefactor -> browsing
+      }
+    }
+
+    property "createCancelled always returns flow to browsing"
+    property "renameCancelled always returns flow to browsing"
+    property "cancelRefactor always returns flow to browsing"
+  }
+
+  pub view ui: FnUiView reads flow
+  pub view draft: FnDraftView reads flow
+  pub view tree: FnTreeView reads flow
+}

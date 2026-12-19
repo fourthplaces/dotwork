@@ -1,0 +1,2677 @@
+target html
+
+import "./tokens.pc" as theme
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. Multi-Selection Panel
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component MsChip {
+  prop label = ""
+  prop badge = ""
+  prop soloTitle = ""
+  prop removeAria = ""
+
+  variant hasBadge
+
+  signal soloClicked
+  signal removeClicked
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      maxWidth: 100%
+      padding: { top: theme.space01, right: theme.space02, bottom: theme.space01, left: 7px }
+      borderRadius: theme.radiusSm
+      background: theme.bgWell
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+    }
+
+    button labelBtn(type: "button", title: soloTitle) {
+      style {
+        border: none
+        background: transparent
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textMicro, weight: 500 }
+        cursor: pointer
+        padding: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      on click -> soloClicked
+      text label
+    }
+
+    span badgeEl {
+      style {
+        display: none
+        font: { size: theme.textBody, weight: 600 }
+        color: theme.inkMuted
+        padding: { x: theme.space02, y: 1px }
+        borderRadius: theme.radiusXs
+        background: theme.bgPanelSubtle
+      }
+      style variant hasBadge {
+        display: inline-flex
+      }
+      text badge
+    }
+
+    button removeBtn(type: "button", aria-label: removeAria) {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 16px
+        height: 16px
+        border: none
+        borderRadius: theme.radiusXs
+        background: transparent
+        color: theme.inkMuted
+        font: { size: theme.textSmall }
+        cursor: pointer
+        padding: 0
+      }
+      on click -> removeClicked
+      text "×"
+    }
+  }
+}
+
+public component MultiSelectionView {
+  prop countText = "0 items selected"
+  prop askAiLabel = "Ask AI"
+  prop duplicateLabel = "Duplicate"
+  prop deleteLabel = "Delete"
+  prop hintText = ""
+
+  variant showAskAi
+  variant showBatchRow
+  variant showDuplicate
+  variant showDelete
+
+  signal clearClicked
+  signal askAiClicked
+  signal duplicateClicked
+  signal deleteClicked
+
+  render div root(data-testid: "multi-selection-panel") {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space04
+      padding: theme.space04
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+      }
+
+      span title {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.inkPrimary
+        }
+        text countText
+      }
+
+      button clearBtn(type: "button") {
+        style {
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textMicro, weight: 500 }
+          cursor: pointer
+          padding: { x: theme.space3, y: theme.space01 }
+          borderRadius: theme.radiusSm
+        }
+        on click -> clearClicked
+        text "Clear"
+      }
+    }
+
+    div chips {
+      style {
+        display: flex
+        flexWrap: wrap
+        gap: 5px
+      }
+      slot chipsSlot
+    }
+
+    div actions {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space03
+      }
+
+      button askAiBtn(type: "button", data-testid: "multi-select-ask-ai") {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          gap: theme.space3
+          width: 100%
+          height: 28px
+          borderRadius: theme.radiusMd
+          border: { width: 1px, style: solid, color: theme.accent }
+          background: theme.accentSoft
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 600 }
+          cursor: pointer
+        }
+        style variant showAskAi {
+          display: inline-flex
+        }
+        on click -> askAiClicked
+        text askAiLabel
+      }
+
+      div batchRow {
+        style {
+          display: none
+          alignItems: center
+          gap: theme.space02
+        }
+        style variant showBatchRow {
+          display: flex
+        }
+
+        button dupBtn(type: "button", data-testid: "multi-select-duplicate") {
+          style {
+            display: none
+            flex: 1
+            height: 26px
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant showDuplicate {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          on click -> duplicateClicked
+          text duplicateLabel
+        }
+
+        button delBtn(type: "button", data-testid: "multi-select-delete") {
+          style {
+            display: none
+            flex: 1
+            height: 26px
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.danger }
+            background: theme.dangerSoft
+            color: theme.danger
+            font: { family: inherit, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          style variant showDelete {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          on click -> deleteClicked
+          text deleteLabel
+        }
+      }
+
+      span hint {
+        style {
+          font: { size: theme.textMicro }
+          color: theme.inkFaint
+          lineHeight: 1.4
+        }
+        text hintText
+      }
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. Transition Section
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component TransitionSectionView {
+  prop title = "Transition"
+  prop summary = ""
+  prop chevronText = "▸"
+
+  variant visible
+  variant open
+  variant hasSummary
+  variant inherited
+  variant singleSection
+
+  signal toggleClicked
+
+  render section root(data-testid: "transition-section") {
+    style {
+      display: none
+      flexDirection: column
+      borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+    }
+    style variant visible {
+      display: flex
+    }
+
+    button toggleBtn(type: "button", data-testid: "toggle-transition-section") {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        width: 100%
+        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        border: none
+        background: transparent
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textXs, weight: 600 }
+        cursor: pointer
+        textAlign: left
+      }
+      on click -> toggleClicked
+
+      div left {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          minWidth: 0
+        }
+        span chev {
+          style {
+            font: { size: 10px }
+            color: theme.inkMuted
+          }
+          text chevronText
+        }
+        span titleEl {
+          text title
+        }
+      }
+
+      span summaryEl {
+        style {
+          display: none
+          font: { size: theme.textMicro, weight: 500 }
+          color: theme.inkMuted
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        style variant hasSummary {
+          display: inline
+        }
+        style variant inherited {
+          color: theme.inkFaint
+        }
+        text summary
+      }
+    }
+
+    div body(data-testid: "transition-section-content") {
+      style {
+        display: none
+        padding: { top: 0, right: 10px, bottom: 10px, left: 10px }
+      }
+      style variant open {
+        display: block
+      }
+      style variant singleSection {
+        padding: { top: 0, right: theme.space03, bottom: theme.space03, left: theme.space03 }
+      }
+      slot inspectorSlot
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. Triggers & Playback Section
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component TpDriverRow {
+  prop label = ""
+  prop pctText = "0%"
+  prop valueStr = "0"
+  prop testId = ""
+
+  variant crossingFlash
+
+  signal valueInput(value: string)
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+    }
+
+    div labelRow {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space3
+      }
+
+      div labelWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 5px
+        }
+        span lbl {
+          style {
+            font: { size: theme.textMicro, weight: 500 }
+            color: theme.inkMuted
+          }
+          text label
+        }
+        span dot(title: "Driver threshold crossed") {
+          style {
+            display: none
+            width: 6px
+            height: 6px
+            borderRadius: theme.radiusPill
+            background: theme.accent
+          }
+          style variant crossingFlash {
+            display: inline-block
+          }
+        }
+      }
+
+      span val {
+        style {
+          font: { family: theme.fontMono, size: theme.textMicro }
+          color: theme.inkPrimary
+        }
+        text pctText
+      }
+    }
+
+    input slider(
+      type: "range",
+      min: "0",
+      max: "1",
+      step: "0.01",
+      value: valueStr,
+      aria-label: label,
+      data-testid: testId
+    ) {
+      style {
+        width: 100%
+        accentColor: theme.accent
+        cursor: pointer
+      }
+      on input -> valueInput
+    }
+  }
+}
+
+public component TpCueBtn {
+  prop label = ""
+  prop testId = ""
+
+  variant flashed
+
+  signal clicked
+
+  render button root(type: "button", data-testid: testId) {
+    style {
+      height: 24px
+      padding: { x: theme.space03, y: 0 }
+      borderRadius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+    }
+    style variant flashed {
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component TriggersPlaybackView {
+  prop countText = "0"
+  prop chevronText = "▾"
+
+  variant visible
+  variant open
+  variant hasStateSections
+  variant hasDriversOrCues
+  variant hasCues
+
+  signal toggleClicked
+
+  render section root(data-testid: "design-triggers-section") {
+    style {
+      display: none
+      flexDirection: column
+      borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+    }
+    style variant visible {
+      display: flex
+    }
+
+    button toggleBtn(type: "button", data-testid: "toggle-triggers-section") {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        width: 100%
+        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        border: none
+        background: transparent
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textXs, weight: 600 }
+        cursor: pointer
+      }
+      on click -> toggleClicked
+
+      div left {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+        }
+        span chev {
+          style {
+            font: { size: 10px }
+            color: theme.inkMuted
+          }
+          text chevronText
+        }
+        span titleEl {
+          text "Triggers & Playback"
+        }
+      }
+
+      span badge {
+        style {
+          font: { family: theme.fontMono, size: theme.textBody, weight: 600 }
+          color: theme.inkMuted
+          padding: { x: 5px, y: 1px }
+          borderRadius: theme.radiusPill
+          background: theme.bgWell
+        }
+        text countText
+      }
+    }
+
+    div body {
+      style {
+        display: none
+        flexDirection: column
+        gap: theme.space03
+        padding: { top: theme.space02, right: 10px, bottom: 10px, left: 10px }
+      }
+      style variant open {
+        display: flex
+      }
+
+      div stateWrap {
+        style {
+          display: none
+        }
+        style variant hasStateSections {
+          display: block
+        }
+        slot inspectorSlot
+      }
+
+      div controlsWrap {
+        style {
+          display: none
+          flexDirection: column
+          gap: theme.space03
+        }
+        style variant hasDriversOrCues {
+          display: flex
+        }
+
+        div driversList {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space03
+          }
+          slot driversSlot
+        }
+
+        div cuesRow {
+          style {
+            display: none
+            flexWrap: wrap
+            gap: 5px
+          }
+          style variant hasCues {
+            display: flex
+          }
+          slot cuesSlot
+        }
+      }
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. Design Popover (Explore + Transition)
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component DpRollModeBtn {
+  prop label = ""
+  prop titleText = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button root(type: "button", role: "radio", title: titleText, data-testid: testId) {
+    style {
+      height: 22px
+      padding: { x: theme.space03, y: 0 }
+      borderRadius: theme.radiusXs
+      border: none
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+    }
+    style variant active {
+      background: theme.surfaceHover
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component DpCandRow {
+  prop badge = "A"
+  prop takeLabel = "Take 1"
+  prop titleText = ""
+  prop previewTestId = ""
+  prop pickTestId = ""
+  prop applyTestId = ""
+  prop saveTestId = ""
+
+  variant active
+  variant picking
+  variant hasPatches
+  variant canSave
+
+  signal previewClicked
+  signal pickClicked
+  signal applyClicked
+  signal saveClicked
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space3
+      padding: { x: theme.space3, y: theme.space02 }
+      borderRadius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+    }
+
+    button previewBtn(type: "button", title: titleText, data-testid: previewTestId) {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space3
+        flex: 1
+        minWidth: 0
+        border: none
+        background: transparent
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textMicro, weight: 500 }
+        cursor: pointer
+        textAlign: left
+        padding: 0
+      }
+      on click -> previewClicked
+
+      span badgeEl {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 18px
+          height: 18px
+          borderRadius: theme.radiusXs
+          background: theme.bgPanelSubtle
+          font: { family: theme.fontMono, size: theme.textBody, weight: 700 }
+          color: theme.inkPrimary
+          flexShrink: 0
+        }
+        text badge
+      }
+
+      span lbl {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text takeLabel
+      }
+    }
+
+    div actions {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        flexShrink: 0
+      }
+
+      button pickBtn(type: "button", data-testid: pickTestId) {
+        style {
+          display: none
+          height: 20px
+          padding: { x: theme.space3, y: 0 }
+          borderRadius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textBody, weight: 500 }
+          cursor: pointer
+        }
+        style variant hasPatches {
+          display: inline-flex
+          alignItems: center
+        }
+        style variant picking {
+          border: { width: 1px, style: solid, color: theme.accent }
+          color: theme.inkPrimary
+        }
+        on click -> pickClicked
+        text "Pick"
+      }
+
+      button applyBtn(type: "button", data-testid: applyTestId) {
+        style {
+          height: 20px
+          padding: { x: theme.space3, y: 0 }
+          borderRadius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textBody, weight: 500 }
+          cursor: pointer
+        }
+        on click -> applyClicked
+        text "Apply"
+      }
+
+      button saveBtn(type: "button", title: "Save as permanent State", data-testid: saveTestId) {
+        style {
+          display: none
+          height: 20px
+          padding: { x: theme.space3, y: 0 }
+          borderRadius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textBody, weight: 500 }
+          cursor: pointer
+        }
+        style variant canSave {
+          display: inline-flex
+          alignItems: center
+        }
+        on click -> saveClicked
+        text "Save"
+      }
+    }
+  }
+}
+
+public component DpPickParamRow {
+  prop label = ""
+  prop valueText = ""
+  prop testId = ""
+  prop checkMark = ""
+
+  variant checked
+
+  signal clicked
+
+  render button root(type: "button", role: "checkbox", data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space3
+      width: 100%
+      padding: { x: theme.space02, y: 3px }
+      border: none
+      borderRadius: theme.radiusXs
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textMicro }
+      textAlign: left
+      cursor: pointer
+    }
+    on click -> clicked
+
+    span box {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 14px
+        height: 14px
+        borderRadius: 3px
+        border: { width: 1px, style: solid, color: theme.border }
+        font: { size: 10px, weight: 700 }
+        flexShrink: 0
+      }
+      style variant checked {
+        border: { width: 1px, style: solid, color: theme.accent }
+        background: theme.accentSoft
+        color: theme.accent
+      }
+      text checkMark
+    }
+
+    span lbl {
+      style {
+        flex: 1
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+
+    span val {
+      style {
+        font: { family: theme.fontMono, size: theme.textBody }
+        color: theme.inkMuted
+      }
+      text valueText
+    }
+  }
+}
+
+public component DesignPopoverView {
+  prop kindAttr = "explore"
+  prop ariaLabel = "Explore variations"
+  prop title = "Explore"
+  prop pickTitle = ""
+  prop pickApplyLabel = "Apply (0)"
+  prop morphPctText = "0%"
+  prop morphValueStr = "0"
+
+  variant isTransition
+  variant isExplore
+  variant supportsRoll
+  variant hasCandidates
+  variant showEmptyHint
+  variant showPickBox
+  variant pickApplyDisabled
+  variant hasMorphPair
+  variant hasPreviewing
+  variant supportsSave
+
+  signal closeClicked
+  signal rollClicked
+  signal sweepClicked
+  signal pickAllClicked
+  signal pickNoneClicked
+  signal pickApplyClicked
+  signal morphInput(value: string)
+  signal exitPreviewClicked
+  signal saveCurrentClicked
+
+  render aside root(
+    role: "dialog",
+    aria-label: ariaLabel,
+    data-testid: "design-popover",
+    data-popover-kind: kindAttr
+  ) {
+    style {
+      display: flex
+      flexDirection: column
+      width: 268px
+      maxHeight: 480px
+      borderRadius: theme.radiusLg
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgPanel
+      boxShadow: 0 14px 40px theme.shadowPanel
+      color: theme.inkPrimary
+      overflow: hidden
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: theme.space04 }
+        borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+
+      span titleEl {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.inkPrimary
+        }
+        text title
+      }
+
+      button closeBtn(
+        type: "button",
+        title: "Close (Esc)",
+        aria-label: "Close popover",
+        data-testid: "close-design-popover"
+      ) {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 22px
+          height: 22px
+          border: none
+          borderRadius: theme.radiusSm
+          background: transparent
+          color: theme.inkMuted
+          font: { size: theme.textBody }
+          cursor: pointer
+        }
+        on click -> closeClicked
+        text "×"
+      }
+    }
+
+    div body {
+      style {
+        padding: 10px
+        overflowY: auto
+        display: flex
+        flexDirection: column
+        gap: 10px
+      }
+
+      div transitionWrap(data-testid: "popover-transition-content") {
+        style {
+          display: none
+        }
+        style variant isTransition {
+          display: block
+        }
+        slot inspectorSlot
+      }
+
+      div exploreWrap(data-testid: "popover-explore-content") {
+        style {
+          display: none
+          flexDirection: column
+          gap: 10px
+        }
+        style variant isExplore {
+          display: flex
+        }
+
+        div modeRow {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space03
+          }
+
+          span rangeLbl {
+            style {
+              font: { size: theme.textMicro }
+              color: theme.inkMuted
+            }
+            text "Range"
+          }
+
+          div segBar(role: "radiogroup", aria-label: "Roll tightness") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space01
+              padding: theme.space01
+              borderRadius: theme.radiusSm
+              background: theme.bgWell
+            }
+            slot rollModesSlot
+          }
+        }
+
+        div btnRow {
+          style {
+            display: flex
+            alignItems: center
+            gap: theme.space3
+          }
+
+          button rollBtn(
+            type: "button",
+            data-testid: "design-roll",
+            title: "Roll unlocked dials (respects locked controls)"
+          ) {
+            style {
+              display: none
+              flex: 1
+              height: 28px
+              borderRadius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textXs, weight: 500 }
+              cursor: pointer
+            }
+            style variant supportsRoll {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+            }
+            on click -> rollClicked
+            text "Roll"
+          }
+
+          button sweepBtn(
+            type: "button",
+            data-testid: "design-sweep",
+            title: "Generate 4 bounded look candidates"
+          ) {
+            style {
+              flex: 1
+              height: 28px
+              borderRadius: theme.radiusSm
+              border: none
+              background: theme.inkPrimary
+              color: theme.bgCanvas
+              font: { family: inherit, size: theme.textXs, weight: 600 }
+              cursor: pointer
+            }
+            on click -> sweepClicked
+            text "Sweep 4"
+          }
+        }
+
+        div candsWrap(data-testid: "design-candidates") {
+          style {
+            display: none
+            flexDirection: column
+            gap: theme.space03
+          }
+          style variant hasCandidates {
+            display: flex
+          }
+
+          div candList {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 5px
+            }
+            slot candidatesSlot
+          }
+
+          div pickBox(data-testid: "candidate-pick-popover") {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space3
+              padding: theme.space03
+              borderRadius: theme.radiusMd
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: theme.bgPanelSubtle
+            }
+            style variant showPickBox {
+              display: flex
+            }
+
+            div pickHead {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+                gap: theme.space3
+              }
+              span pickTitleEl {
+                style {
+                  font: { size: theme.textMicro, weight: 600 }
+                  color: theme.inkPrimary
+                }
+                text pickTitle
+              }
+              div pickLinks {
+                style {
+                  display: inline-flex
+                  gap: theme.space3
+                }
+                button allBtn(type: "button") {
+                  style {
+                    border: none
+                    background: transparent
+                    color: theme.accent
+                    font: { family: inherit, size: theme.textBody, weight: 500 }
+                    cursor: pointer
+                    padding: 0
+                  }
+                  on click -> pickAllClicked
+                  text "All"
+                }
+                button noneBtn(type: "button") {
+                  style {
+                    border: none
+                    background: transparent
+                    color: theme.inkMuted
+                    font: { family: inherit, size: theme.textBody, weight: 500 }
+                    cursor: pointer
+                    padding: 0
+                  }
+                  on click -> pickNoneClicked
+                  text "None"
+                }
+              }
+            }
+
+            div pickList {
+              style {
+                display: flex
+                flexDirection: column
+                gap: theme.space01
+                maxHeight: 140px
+                overflowY: auto
+              }
+              slot pickParamsSlot
+            }
+
+            button pickApplyBtn(type: "button", data-testid: "candidate-pick-apply") {
+              style {
+                height: 26px
+                borderRadius: theme.radiusSm
+                border: { width: 1px, style: solid, color: theme.accent }
+                background: theme.accentSoft
+                color: theme.inkPrimary
+                font: { family: inherit, size: theme.textMicro, weight: 600 }
+                cursor: pointer
+              }
+              style variant pickApplyDisabled {
+                opacity: 0.45
+              }
+              on click -> pickApplyClicked
+              text pickApplyLabel
+            }
+          }
+
+          div morphRow {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space02
+            }
+            style variant hasMorphPair {
+              display: flex
+            }
+
+            div morphHead {
+              style {
+                display: flex
+                justifyContent: space-between
+                font: { size: theme.textMicro }
+                color: theme.inkMuted
+              }
+              span morphLbl {
+                text "Morph A ↔ B"
+              }
+              span morphVal {
+                style {
+                  font: { family: theme.fontMono }
+                  color: theme.inkPrimary
+                }
+                text morphPctText
+              }
+            }
+
+            input morphSlider(
+              type: "range",
+              min: "0",
+              max: "1",
+              step: "0.005",
+              value: morphValueStr,
+              aria-label: "Morph between candidate A and B",
+              data-testid: "candidate-morph-slider"
+            ) {
+              style {
+                width: 100%
+                accentColor: theme.accent
+                cursor: pointer
+              }
+              on input -> morphInput
+            }
+          }
+
+          button exitPreviewBtn(type: "button", data-testid: "candidate-exit-preview") {
+            style {
+              display: none
+              height: 26px
+              borderRadius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textMicro, weight: 500 }
+              cursor: pointer
+            }
+            style variant hasPreviewing {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+            }
+            on click -> exitPreviewClicked
+            text "Exit Preview"
+          }
+        }
+
+        p hintEl {
+          style {
+            display: none
+            margin: 0
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+            lineHeight: 1.45
+          }
+          style variant showEmptyHint {
+            display: block
+          }
+          text "Roll unlocked dials live, or Sweep 4 to compare, pick individual dials, and morph between takes."
+        }
+
+        button saveStateBtn(type: "button", data-testid: "popover-save-state") {
+          style {
+            display: none
+            height: 28px
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant supportsSave {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          on click -> saveCurrentClicked
+          text "+ Save Current as State"
+        }
+      }
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. States & Variants Section (Entity Forms + Canvas Variants + Preview Env)
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component SsEntityOptionBtn {
+  prop label = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button root(type: "button", role: "radio", data-testid: testId) {
+    style {
+      flex: 1
+      height: 24px
+      padding: { x: theme.space03, y: 0 }
+      borderRadius: theme.radiusXs
+      border: none
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant active {
+      background: theme.surfaceHover
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component SsEntityMenuItem {
+  prop label = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button root(type: "button", role: "option", data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      width: 100%
+      padding: { x: theme.space03, y: 5px }
+      border: none
+      borderRadius: theme.radiusSm
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textXs }
+      cursor: pointer
+      textAlign: left
+    }
+    style variant active {
+      background: theme.accentSoft
+      font: { weight: 600 }
+    }
+    on click -> clicked
+
+    span lbl {
+      text label
+    }
+
+    span chk {
+      style {
+        display: none
+        color: theme.accent
+        font: { size: theme.text2xs, weight: 700 }
+      }
+      style variant active {
+        display: inline
+      }
+      text "✓"
+    }
+  }
+}
+
+public component SsActiveLabelPill {
+  prop label = ""
+
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      padding: { x: 5px, y: 1px }
+      borderRadius: theme.radiusXs
+      background: theme.accentSoft
+      color: theme.accent
+      font: { size: theme.textBody, weight: 600 }
+    }
+    text label
+  }
+}
+
+public component SsGroupOptionBtn {
+  prop label = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button root(type: "button", role: "radio", data-testid: testId) {
+    style {
+      height: 22px
+      padding: { x: 7px, y: 0 }
+      borderRadius: theme.radiusXs
+      border: none
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+    }
+    style variant active {
+      background: theme.surfaceHover
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component SsGroupRow {
+  prop groupName = ""
+  prop testId = ""
+
+  render div root(data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space3
+    }
+    span lbl {
+      style {
+        font: { size: theme.textMicro }
+        color: theme.inkMuted
+      }
+      text groupName
+    }
+    div opts(role: "radiogroup", aria-label: groupName) {
+      style {
+        display: inline-flex
+        gap: theme.space01
+        padding: theme.space01
+        borderRadius: theme.radiusSm
+        background: theme.bgWell
+      }
+      slot optionsSlot
+    }
+  }
+}
+
+public component SsVariantRow {
+  prop label = ""
+  prop titleText = ""
+  prop rowTestId = ""
+  prop flagTestId = ""
+  prop renameTestId = ""
+  prop triggerTestId = ""
+  prop triggerDetailTestId = ""
+  prop stackTestId = ""
+  prop spawnTestId = ""
+  prop removeTestId = ""
+  prop renameDraft = ""
+  prop triggerTitle = ""
+  prop triggerSummary = "Manual toggle (no automatic trigger)"
+  prop stackTitle = ""
+  prop stackGlyph = "+"
+  prop checkMark = ""
+
+  variant active
+  variant modified
+  variant isRenaming
+  variant hasTriggers
+  variant showingTrigger
+  variant showStackBtn
+  variant showSoloCheck
+  variant canSpawn
+  variant canRemove
+
+  signal rowClicked
+  signal rowDblClicked
+  signal renameChanged(value: string)
+  signal renameCommitted
+  signal renameCancelled
+  signal triggerClicked
+  signal stackClicked
+  signal spawnClicked
+  signal removeClicked
+
+  render div wrap {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 3px
+    }
+
+    div row(data-testid: rowTestId) {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        padding: { x: theme.space02, y: theme.space01 }
+        borderRadius: theme.radiusSm
+      }
+      style variant active {
+        background: theme.accentSoft
+      }
+
+      input renameIn(
+        type: "text",
+        value: renameDraft,
+        data-testid: renameTestId
+      ) {
+        style {
+          display: none
+          flex: 1
+          minWidth: 0
+          height: 22px
+          padding: { x: theme.space3, y: 0 }
+          borderRadius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.accent }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs }
+          outline: none
+        }
+        style variant isRenaming {
+          display: block
+        }
+        on input -> renameChanged
+        on enter -> renameCommitted
+        on blur -> renameCommitted
+        on cancel -> renameCancelled
+      }
+
+      button flagBtn(type: "button", role: "option", title: titleText, data-testid: flagTestId) {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space3
+          flex: 1
+          minWidth: 0
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs }
+          cursor: pointer
+          textAlign: left
+          padding: { x: theme.space01, y: theme.space01 }
+        }
+        style variant isRenaming {
+          display: none
+        }
+        on click -> rowClicked
+        on dblclick -> rowDblClicked
+
+        span chkBox {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 13px
+            height: 13px
+            borderRadius: 3px
+            border: { width: 1px, style: solid, color: theme.border }
+            font: { size: 9px, weight: 700 }
+            flexShrink: 0
+          }
+          style variant active {
+            border: { width: 1px, style: solid, color: theme.accent }
+            background: theme.accentSoft
+            color: theme.accent
+          }
+          text checkMark
+        }
+
+        span lbl {
+          style {
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text label
+        }
+
+        span modDot(title: "Has custom overrides") {
+          style {
+            display: none
+            width: 6px
+            height: 6px
+            borderRadius: theme.radiusPill
+            background: theme.accent
+            flexShrink: 0
+          }
+          style variant modified {
+            display: inline-block
+          }
+        }
+      }
+
+      div actions {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+          flexShrink: 0
+        }
+
+        button trigBtn(type: "button", title: triggerTitle, data-testid: triggerTestId) {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 20px
+            height: 20px
+            border: none
+            borderRadius: theme.radiusXs
+            background: transparent
+            color: theme.inkMuted
+            opacity: 0.45
+            font: { size: theme.text2xs }
+            cursor: pointer
+          }
+          style variant hasTriggers {
+            color: theme.accent
+            opacity: 1
+          }
+          style variant showingTrigger {
+            color: theme.accent
+            opacity: 1
+          }
+          on click -> triggerClicked
+          text "⚡"
+        }
+
+        button stackBtn(type: "button", title: stackTitle, data-testid: stackTestId) {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 20px
+            height: 20px
+            border: none
+            borderRadius: theme.radiusXs
+            background: transparent
+            color: theme.inkMuted
+            font: { size: theme.text2xs, weight: 700 }
+            cursor: pointer
+          }
+          style variant showStackBtn {
+            display: inline-flex
+          }
+          style variant active {
+            color: theme.accent
+          }
+          on click -> stackClicked
+          text stackGlyph
+        }
+
+        span soloChk {
+          style {
+            display: none
+            color: theme.accent
+            font: { size: theme.text2xs, weight: 700 }
+            padding: { x: theme.space02, y: 0 }
+          }
+          style variant showSoloCheck {
+            display: inline
+          }
+          text "✓"
+        }
+
+        button spawnBtn(type: "button", data-testid: spawnTestId) {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 20px
+            height: 20px
+            border: none
+            borderRadius: theme.radiusXs
+            background: transparent
+            color: theme.inkMuted
+            font: { size: theme.text2xs }
+            cursor: pointer
+          }
+          style variant canSpawn {
+            display: inline-flex
+          }
+          on click -> spawnClicked
+          text "❐"
+        }
+
+        button remBtn(type: "button", data-testid: removeTestId) {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 20px
+            height: 20px
+            border: none
+            borderRadius: theme.radiusXs
+            background: transparent
+            color: theme.danger
+            font: { size: theme.text2xs }
+            cursor: pointer
+          }
+          style variant canRemove {
+            display: inline-flex
+          }
+          on click -> removeClicked
+          text "✕"
+        }
+      }
+    }
+
+    div trigDetail(data-testid: triggerDetailTestId) {
+      style {
+        display: none
+        flexDirection: column
+        gap: 3px
+        marginLeft: 18px
+        padding: { x: theme.space03, y: theme.space3 }
+        borderRadius: theme.radiusSm
+        background: theme.bgWell
+        border: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+      style variant showingTrigger {
+        display: flex
+      }
+
+      span trigKicker {
+        style {
+          font: { size: theme.textBody, weight: 600 }
+          color: theme.inkFaint
+        }
+        text "TRIGGER RULE"
+      }
+
+      span trigText {
+        style {
+          font: { family: theme.fontMono, size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        style variant hasTriggers {
+          color: theme.accent
+        }
+        text triggerSummary
+      }
+    }
+  }
+}
+
+public component SsComboPill {
+  prop label = ""
+  prop countText = "0"
+  prop pillTestId = ""
+  prop removeTestId = ""
+
+  variant active
+  variant canRemove
+
+  signal selectClicked
+  signal removeClicked
+
+  render div root(data-testid: pillTestId) {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { top: theme.space01, right: 5px, bottom: theme.space01, left: 7px }
+      borderRadius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+    }
+
+    button selectBtn(type: "button") {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        border: none
+        background: transparent
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textMicro, weight: 500 }
+        cursor: pointer
+        padding: 0
+      }
+      on click -> selectClicked
+
+      span lbl {
+        text label
+      }
+      span cnt {
+        style {
+          font: { family: theme.fontMono, size: theme.textBody }
+          color: theme.inkMuted
+        }
+        text countText
+      }
+    }
+
+    button remBtn(type: "button", data-testid: removeTestId) {
+      style {
+        display: none
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        font: { size: theme.textSmall }
+        cursor: pointer
+        padding: 0
+      }
+      style variant canRemove {
+        display: inline
+      }
+      on click -> removeClicked
+      text "×"
+    }
+  }
+}
+
+public component SsEnvOption {
+  prop value = ""
+  prop label = ""
+
+  render option root(value: value) {
+    text label
+  }
+}
+
+public component StatesSectionView {
+  prop entityTitle = "State"
+  prop entityScopeLabel = ""
+  prop entityCurrentLabel = "Default"
+  prop instanceCompName = ""
+  prop instanceCompBtnLabel = ""
+  prop instanceCompMeta = ""
+  prop scopeTitleAttr = "Variant"
+  prop triggerTitleAttr = "Switch or combine variants"
+  prop comboOverrideSuffix = ""
+  prop comboBadgeText = ""
+  prop variantQuery = ""
+  prop addDraftName = ""
+  prop activePageId = ""
+  prop activeAccentId = ""
+
+  variant showEntityOnlyInstance
+  variant showEntityForms
+  variant entityHasInstanceBtn
+  variant entityUsePills
+  variant entityUseDropdown
+  variant entityMenuOpen
+
+  variant showInstanceCard
+  variant showVariantBar
+  variant isBaseActive
+  variant isNotBase
+  variant isComboActive
+  variant hasComboOverrideCount
+  variant variantMenuOpen
+  variant showResetBtn
+  variant showVariantFilter
+  variant hasVariantGroups
+  variant hasVariantCombos
+  variant supportsSave
+  variant addingVariant
+  variant notAddingVariant
+  variant supportsExplore
+  variant exploreActive
+
+  variant showPreviewEnv
+  variant envHasDark
+  variant envIsLight
+  variant envIsDark
+  variant envHasPages
+  variant envHasAccents
+
+  signal goToComponentClicked
+  signal entityMenuToggled
+  signal closeMenusClicked
+  signal variantMenuToggled
+  signal resetVariantsClicked
+  signal variantQueryChanged(value: string)
+  signal baseRowClicked
+  signal toggleAddingClicked
+  signal addDraftChanged(value: string)
+  signal addVariantSubmitted
+  signal addVariantCancelled
+  signal exploreToggled
+  signal lightModeClicked
+  signal darkModeClicked
+  signal pageEnvChanged(value: string)
+  signal accentEnvChanged(value: string)
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+    }
+
+    // Mode 1a: Entity scope with only instance component jump button
+    section entityOnlySec(data-testid: "states-section") {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: space-between
+        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+      style variant showEntityOnlyInstance {
+        display: flex
+      }
+
+      span lbl {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.inkPrimary
+        }
+        text "Component"
+      }
+
+      button goBtn(type: "button", data-testid: "instance-go-to-component-btn") {
+        style {
+          cursor: pointer
+          background: transparent
+          border: { width: 1px, style: solid, color: theme.border }
+          borderRadius: theme.radiusSm
+          padding: { x: 7px, y: theme.space01 }
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 500 }
+        }
+        on click -> goToComponentClicked
+        text instanceCompBtnLabel
+      }
+    }
+
+    // Mode 1b: Entity-scoped Form switcher
+    section entityFormsSec(data-testid: "states-section") {
+      style {
+        display: none
+        flexDirection: column
+        gap: theme.space3
+        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+      style variant showEntityForms {
+        display: flex
+      }
+
+      div head {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space3
+        }
+        span titleEl {
+          style {
+            font: { size: theme.textXs, weight: 600 }
+            color: theme.inkPrimary
+          }
+          text entityTitle
+        }
+        button instBtn(type: "button", data-testid: "instance-go-to-component-btn") {
+          style {
+            display: none
+            cursor: pointer
+            background: transparent
+            border: { width: 1px, style: solid, color: theme.border }
+            borderRadius: theme.radiusSm
+            padding: { x: 7px, y: theme.space01 }
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro }
+          }
+          style variant entityHasInstanceBtn {
+            display: inline-flex
+          }
+          on click -> goToComponentClicked
+          text instanceCompBtnLabel
+        }
+        span scopeTag {
+          style {
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          style variant entityHasInstanceBtn {
+            display: none
+          }
+          text entityScopeLabel
+        }
+      }
+
+      div pills(role: "radiogroup", data-testid: "entity-states-list") {
+        style {
+          display: none
+          gap: theme.space01
+          padding: theme.space01
+          borderRadius: theme.radiusSm
+          background: theme.bgWell
+        }
+        style variant entityUsePills {
+          display: flex
+        }
+        slot entityPillsSlot
+      }
+
+      div dropdownWrap {
+        style {
+          display: none
+          position: relative
+        }
+        style variant entityUseDropdown {
+          display: block
+        }
+
+        div backdrop {
+          style {
+            display: none
+            position: fixed
+            inset: 0
+            zIndex: 18
+          }
+          style variant entityMenuOpen {
+            display: block
+          }
+          on click -> closeMenusClicked
+        }
+
+        button trigger(type: "button", data-testid: "states-dropdown-trigger") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 28px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          on click -> entityMenuToggled
+          span curLbl {
+            text entityCurrentLabel
+          }
+          span chev {
+            text "▾"
+          }
+        }
+
+        div menu(role: "listbox", data-testid: "entity-states-list") {
+          style {
+            display: none
+            flexDirection: column
+            gap: theme.space01
+            position: relative
+            zIndex: 19
+            marginTop: theme.space02
+            padding: theme.space02
+            borderRadius: theme.radiusMd
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgPanel
+          }
+          style variant entityMenuOpen {
+            display: flex
+          }
+          slot entityMenuSlot
+        }
+      }
+    }
+
+    // Mode 2a: Instance Component Link Card
+    section instCardSec(data-testid: "instance-component-section") {
+      style {
+        display: none
+        flexDirection: column
+        gap: theme.space3
+        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+      style variant showInstanceCard {
+        display: flex
+      }
+
+      span kicker {
+        style {
+          font: { size: theme.textMicro, weight: 600 }
+          color: theme.inkMuted
+        }
+        text "Component"
+      }
+
+      div card {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space03
+          padding: { x: theme.space03, y: theme.space3 }
+          borderRadius: theme.radiusMd
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgWell
+        }
+
+        span glyph {
+          style {
+            color: theme.accent
+            font: { size: theme.textBody }
+          }
+          text "◇"
+        }
+
+        div info {
+          style {
+            flex: 1
+            minWidth: 0
+            display: flex
+            flexDirection: column
+            gap: 1px
+          }
+          span nameEl {
+            style {
+              font: { size: theme.textXs, weight: 600 }
+              color: theme.inkPrimary
+              overflow: hidden
+              textOverflow: ellipsis
+              whiteSpace: nowrap
+            }
+            text instanceCompName
+          }
+          span metaEl {
+            style {
+              font: { size: theme.textBody }
+              color: theme.inkMuted
+              overflow: hidden
+              textOverflow: ellipsis
+              whiteSpace: nowrap
+            }
+            text instanceCompMeta
+          }
+        }
+
+        button mainBtn(type: "button", data-testid: "instance-go-to-component-btn") {
+          style {
+            height: 22px
+            padding: { x: 7px, y: 0 }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          on click -> goToComponentClicked
+          text "Main ↗"
+        }
+      }
+    }
+
+    // Mode 2b: Canvas-scoped Variants Bar + Popover
+    section variantBarSec(data-testid: "states-section") {
+      style {
+        display: none
+        alignItems: center
+        gap: theme.space3
+        position: relative
+        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+      style variant showVariantBar {
+        display: flex
+      }
+
+      span lbl(title: scopeTitleAttr) {
+        style {
+          font: { size: theme.textMicro, weight: 500 }
+          color: theme.inkMuted
+          flexShrink: 0
+        }
+        text "Variant"
+      }
+
+      div dropWrap {
+        style {
+          flex: 1
+          minWidth: 0
+          position: relative
+        }
+
+        div vBackdrop {
+          style {
+            display: none
+            position: fixed
+            inset: 0
+            zIndex: 18
+          }
+          style variant variantMenuOpen {
+            display: block
+          }
+          on click -> closeMenusClicked
+        }
+
+        button vTrigger(
+          type: "button",
+          aria-haspopup: "listbox",
+          title: triggerTitleAttr,
+          data-testid: "variants-dropdown-trigger"
+        ) {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space3
+            width: 100%
+            minHeight: 26px
+            padding: { x: theme.space03, y: 3px }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          style variant isNotBase {
+            border: { width: 1px, style: solid, color: theme.accent }
+          }
+          on click -> variantMenuToggled
+
+          div triggerLeft {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: 5px
+              flexWrap: wrap
+              minWidth: 0
+            }
+
+            span dot {
+              style {
+                width: 6px
+                height: 6px
+                borderRadius: theme.radiusPill
+                background: theme.inkMuted
+                flexShrink: 0
+              }
+              style variant isNotBase {
+                background: theme.accent
+              }
+            }
+
+            span baseLbl {
+              style {
+                display: none
+              }
+              style variant isBaseActive {
+                display: inline
+              }
+              text "Base"
+            }
+
+            div activePills {
+              style {
+                display: none
+                alignItems: center
+                gap: theme.space02
+                flexWrap: wrap
+              }
+              style variant isNotBase {
+                display: inline-flex
+              }
+              slot activePillsSlot
+            }
+
+            span comboCnt {
+              style {
+                display: none
+                font: { family: theme.fontMono, size: theme.textBody }
+                color: theme.inkMuted
+              }
+              style variant hasComboOverrideCount {
+                display: inline
+              }
+              text comboOverrideSuffix
+            }
+          }
+
+          span chev {
+            style {
+              font: { size: 10px }
+              color: theme.inkMuted
+            }
+            text "▾"
+          }
+        }
+
+        div popover(role: "dialog", aria-label: "Variants", data-testid: "variant-flags-list") {
+          style {
+            display: none
+            flexDirection: column
+            gap: theme.space03
+            position: absolute
+            top: 32px
+            left: 0
+            right: 0
+            zIndex: 20
+            padding: theme.space03
+            borderRadius: theme.radiusMd
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgPanel
+            boxShadow: 0 12px 32px theme.shadowPanel
+          }
+          style variant variantMenuOpen {
+            display: flex
+          }
+
+          div popHead {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+            }
+            span popTitle {
+              style {
+                font: { size: theme.textMicro, weight: 600 }
+                color: theme.inkMuted
+              }
+              text "Variants"
+            }
+            button resetBtn(type: "button", data-testid: "variants-reset-btn") {
+              style {
+                display: none
+                border: none
+                background: transparent
+                color: theme.accent
+                font: { family: inherit, size: theme.textMicro, weight: 500 }
+                cursor: pointer
+                padding: 0
+              }
+              style variant showResetBtn {
+                display: inline
+              }
+              on click -> resetVariantsClicked
+              text "Reset"
+            }
+          }
+
+          div filterWrap {
+            style {
+              display: none
+              alignItems: center
+              gap: theme.space3
+              height: 26px
+              padding: { x: theme.space03, y: 0 }
+              borderRadius: theme.radiusSm
+              background: theme.bgWell
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+            }
+            style variant showVariantFilter {
+              display: flex
+            }
+            input filterIn(
+              type: "text",
+              value: variantQuery,
+              placeholder: "Filter variants…",
+              aria-label: "Filter variants",
+              data-testid: "variant-filter-input"
+            ) {
+              style {
+                flex: 1
+                minWidth: 0
+                border: none
+                outline: none
+                background: transparent
+                color: theme.inkPrimary
+                font: { family: inherit, size: theme.textXs }
+              }
+              on input -> variantQueryChanged
+            }
+          }
+
+          div groupsWrap(data-testid: "variant-groups") {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space02
+            }
+            style variant hasVariantGroups {
+              display: flex
+            }
+            slot variantGroupsSlot
+          }
+
+          div listWrap(role: "listbox", aria-label: "Variants") {
+            style {
+              display: flex
+              flexDirection: column
+              gap: theme.space01
+              maxHeight: 240px
+              overflowY: auto
+            }
+
+            button baseBtn(type: "button", role: "option", data-testid: "variant-base-row") {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+                width: 100%
+                padding: { x: theme.space3, y: theme.space02 }
+                border: none
+                borderRadius: theme.radiusSm
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textXs }
+                cursor: pointer
+                textAlign: left
+              }
+              style variant isBaseActive {
+                background: theme.accentSoft
+                color: theme.inkPrimary
+                font: { weight: 600 }
+              }
+              on click -> baseRowClicked
+
+              span baseText {
+                text "Base (Default)"
+              }
+              span baseChk {
+                style {
+                  display: none
+                  color: theme.accent
+                  font: { size: theme.text2xs, weight: 700 }
+                }
+                style variant isBaseActive {
+                  display: inline
+                }
+                text "✓"
+              }
+            }
+
+            div rowsSlotWrap {
+              style {
+                display: flex
+                flexDirection: column
+                gap: theme.space01
+              }
+              slot variantRowsSlot
+            }
+          }
+
+          div combosWrap(data-testid: "variant-combos-list") {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space02
+              paddingTop: theme.space3
+              borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+            }
+            style variant hasVariantCombos {
+              display: flex
+            }
+            span combosHead {
+              style {
+                font: { size: theme.textMicro, weight: 600 }
+                color: theme.inkMuted
+              }
+              text "Saved combinations"
+            }
+            div combosList {
+              style {
+                display: flex
+                flexWrap: wrap
+                gap: theme.space02
+              }
+              slot variantCombosSlot
+            }
+          }
+
+          div saveWrap {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space02
+              paddingTop: theme.space3
+              borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+            }
+            style variant supportsSave {
+              display: flex
+            }
+
+            div addForm(data-testid: "save-variant-form") {
+              style {
+                display: none
+                alignItems: center
+                gap: theme.space02
+              }
+              style variant addingVariant {
+                display: flex
+              }
+              input addIn(
+                type: "text",
+                value: addDraftName,
+                placeholder: "Variant name (e.g. Dusk, Storm)…",
+                data-testid: "save-variant-input"
+              ) {
+                style {
+                  flex: 1
+                  minWidth: 0
+                  height: 24px
+                  padding: { x: theme.space3, y: 0 }
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.border }
+                  background: theme.bgWell
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textXs }
+                  outline: none
+                }
+                on input -> addDraftChanged
+                on enter -> addVariantSubmitted
+                on cancel -> addVariantCancelled
+              }
+              button addConfirmBtn(type: "button", data-testid: "save-variant-confirm") {
+                style {
+                  height: 24px
+                  padding: { x: theme.space03, y: 0 }
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  background: theme.accentSoft
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textMicro, weight: 600 }
+                  cursor: pointer
+                }
+                on click -> addVariantSubmitted
+                text "Add"
+              }
+            }
+
+            button addOpenBtn(type: "button", data-testid: "save-current-variant") {
+              style {
+                display: none
+                alignItems: center
+                gap: 5px
+                height: 24px
+                padding: { x: theme.space3, y: 0 }
+                border: none
+                borderRadius: theme.radiusSm
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textMicro, weight: 500 }
+                cursor: pointer
+                textAlign: left
+              }
+              style variant notAddingVariant {
+                display: inline-flex
+              }
+              on click -> toggleAddingClicked
+              text "+ New variant…"
+            }
+          }
+        }
+      }
+
+      button exploreBtn(
+        type: "button",
+        title: "Explore variations (Roll, Sweep, Morph)",
+        aria-label: "Explore variations",
+        data-testid: "toggle-explore-popover"
+      ) {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 26px
+          height: 26px
+          borderRadius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgWell
+          color: theme.inkMuted
+          font: { size: theme.textSmall }
+          cursor: pointer
+          flexShrink: 0
+        }
+        style variant supportsExplore {
+          display: inline-flex
+        }
+        style variant exploreActive {
+          border: { width: 1px, style: solid, color: theme.accent }
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> exploreToggled
+        text "✦"
+      }
+
+      span srComboBadge(data-testid: "variants-combo-badge") {
+        style {
+          display: none
+          position: absolute
+          width: 1px
+          height: 1px
+          overflow: hidden
+        }
+        style variant isComboActive {
+          display: inline
+        }
+        text comboBadgeText
+      }
+    }
+
+    // Mode 2c: Preview Environment Bar (Light/Dark + Page Color + Accent Color)
+    div envBar(data-testid: "preview-environment-bar") {
+      style {
+        display: none
+        alignItems: center
+        gap: 5px
+        flexWrap: wrap
+        padding: { top: theme.space3, right: 10px, bottom: theme.space03, left: 10px }
+        borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+      style variant showPreviewEnv {
+        display: flex
+      }
+
+      div modeGroup(role: "group", aria-label: "Appearance") {
+        style {
+          display: none
+          gap: theme.space01
+        }
+        style variant envHasDark {
+          display: inline-flex
+        }
+
+        button lightBtn(type: "button", data-testid: "preview-mode-light") {
+          style {
+            height: 22px
+            padding: { x: theme.space3, y: 0 }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant envIsLight {
+            border: { width: 1px, style: solid, color: theme.accent }
+            background: theme.accentSoft
+            font: { weight: 600 }
+          }
+          on click -> lightModeClicked
+          text "Light"
+        }
+
+        button darkBtn(type: "button", data-testid: "preview-mode-dark") {
+          style {
+            height: 22px
+            padding: { x: theme.space3, y: 0 }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant envIsDark {
+            border: { width: 1px, style: solid, color: theme.accent }
+            background: theme.accentSoft
+            font: { weight: 600 }
+          }
+          on click -> darkModeClicked
+          text "Dark"
+        }
+      }
+
+      select pageSelect(
+        aria-label: "Page Color",
+        data-testid: "preview-page-color",
+        value: activePageId
+      ) {
+        style {
+          display: none
+          flex: 1
+          minWidth: 0
+          height: 22px
+          padding: { x: 5px, y: 0 }
+          borderRadius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro }
+          cursor: pointer
+        }
+        style variant envHasPages {
+          display: block
+        }
+        on change -> pageEnvChanged
+        slot pageOptionsSlot
+      }
+
+      select accentSelect(
+        aria-label: "Accent Color",
+        data-testid: "preview-accent-color",
+        value: activeAccentId
+      ) {
+        style {
+          display: none
+          flex: 1
+          minWidth: 0
+          height: 22px
+          padding: { x: 5px, y: 0 }
+          borderRadius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro }
+          cursor: pointer
+        }
+        style variant envHasAccents {
+          display: block
+        }
+        on change -> accentEnvChanged
+        slot accentOptionsSlot
+      }
+    }
+  }
+}

@@ -1,0 +1,126 @@
+// Component Workshop Bar (`WorkshopBarView`) `.machine`:
+// Owns exclusive variant group switching, flag toggles, inline "+ Variant" draft/commit, and view mode.
+
+context workshopBar (layer: ui) {
+  struct WbExclStateView {
+    id: string,
+    label: string,
+    titleText: string,
+    testId: string,
+    active: bool,
+    derived: bool,
+  }
+
+  struct WbExclGroupView {
+    id: string,
+    testId: string,
+    states: WbExclStateView[],
+  }
+
+  struct WbFlagView {
+    id: string,
+    label: string,
+    titleText: string,
+    testId: string,
+    active: bool,
+    derived: bool,
+  }
+
+  struct WbUiView {
+    rootLabel: string,
+    componentName: string,
+    usageBadge: string,
+    variantDraft: string,
+    inline: bool,
+    hasUsage: bool,
+    baseActive: bool,
+    canAddVariant: bool,
+    addingVariant: bool,
+    supportsViewToggle: bool,
+    contextActive: bool,
+    isolatedActive: bool,
+    exclusiveGroups: WbExclGroupView[],
+    flags: WbFlagView[],
+  }
+
+  in synced(
+    inline: bool,
+    rootLabel: string,
+    componentName: string,
+    usageCount: u64,
+    readOnly: bool,
+    exclusiveGroups: WorkshopExclusiveGroup[],
+    flags: WorkshopFlagVariant[],
+    activeVariants: string[],
+    viewMode: "context" | "isolated",
+    supportsViewToggle: bool,
+    canAddVariant: bool,
+  )
+  in backClicked
+  in resetVariantsClicked
+  in exclStateClicked(id: string)
+  in flagClicked(id: string)
+  in openAddVariant
+  in variantDraftChanged(value: string)
+  in variantSubmitted(value: string)
+  in variantConfirmClicked
+  in variantCancelled
+  in contextModeSelected
+  in isolateModeSelected
+
+  pub fact wbBackRequested
+  pub fact wbVariantsReset
+  pub fact wbVariantToggled(emitName: string, emitExclusiveStates: string[]?)
+  pub fact wbVariantAdded(emitLabel: string)
+  pub fact wbViewModeChanged(emitViewMode: "context" | "isolated")
+
+  machine flow {
+    data {
+      inline: bool = true
+      rootLabel: string = "Scene"
+      componentName: string = ""
+      usageCount: u64 = 0
+      readOnly: bool = false
+      exclusiveGroups: WorkshopExclusiveGroup[] = []
+      flags: WorkshopFlagVariant[] = []
+      activeVariants: string[] = []
+      viewMode: "context" | "isolated" = "context"
+      supportsViewToggle: bool = false
+      canAddVariant: bool = false
+      variantDraft: string = ""
+      emitName: string = ""
+      emitExclusiveStates: string[]? = null
+      emitLabel: string = ""
+      emitViewMode: "context" | "isolated" = "context"
+    }
+
+    states initial browsing {
+      browsing {
+        on synced
+        on backClicked -> stay emit pub wbBackRequested
+        on resetVariantsClicked -> stay emit pub wbVariantsReset
+        on exclStateClicked -> stay emit pub wbVariantToggled(emitName, emitExclusiveStates)
+        on flagClicked -> stay emit pub wbVariantToggled(emitName, emitExclusiveStates)
+        on openAddVariant -> addingVariant | stay
+        on contextModeSelected -> stay emit pub wbViewModeChanged(emitViewMode)
+        on isolateModeSelected -> stay emit pub wbViewModeChanged(emitViewMode)
+      }
+
+      addingVariant {
+        on synced -> addingVariant | browsing
+        on backClicked -> browsing emit pub wbBackRequested
+        on resetVariantsClicked -> browsing emit pub wbVariantsReset
+        on exclStateClicked -> browsing emit pub wbVariantToggled(emitName, emitExclusiveStates)
+        on flagClicked -> browsing emit pub wbVariantToggled(emitName, emitExclusiveStates)
+        on variantDraftChanged
+        on variantSubmitted -> browsing emit pub wbVariantAdded(emitLabel) | stay
+        on variantConfirmClicked -> browsing emit pub wbVariantAdded(emitLabel) | stay
+        on variantCancelled -> browsing
+        on contextModeSelected -> browsing emit pub wbViewModeChanged(emitViewMode)
+        on isolateModeSelected -> browsing emit pub wbViewModeChanged(emitViewMode)
+      }
+    }
+  }
+
+  pub view ui: WbUiView reads flow
+}

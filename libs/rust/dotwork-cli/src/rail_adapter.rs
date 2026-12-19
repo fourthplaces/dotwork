@@ -382,14 +382,21 @@ fn build_comp_signal_index(lowered: &paperclip_html::HtmlCssOutput) -> CompSigna
                 let delegatable = is_dom
                     && matches!(
                         fwd.event.as_str(),
-                        "press" | "click" | "input" | "change" | "commit" | "cancel"
+                        "press" | "click" | "dblclick" | "doublePress" | "hover" | "pointerenter" | "pointerover" | "input" | "change" | "commit" | "cancel"
                     );
-                sig_map.entry(fwd.target.clone()).or_insert_with(|| SignalTargetMeta {
-                    event: fwd.event.clone(),
-                    source_id: source_id.clone(),
-                    params,
-                    is_dom_control: delegatable,
-                });
+                sig_map
+                    .entry(fwd.target.clone())
+                    .and_modify(|existing| {
+                        if !delegatable {
+                            existing.is_dom_control = false;
+                        }
+                    })
+                    .or_insert_with(|| SignalTargetMeta {
+                        event: fwd.event.clone(),
+                        source_id: source_id.clone(),
+                        params,
+                        is_dom_control: delegatable,
+                    });
             }
         }
         for s in &comp.signals {
@@ -981,6 +988,9 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
     let mut target = "all".to_string();
     let mut runtime_spec = "@dotwork/pc-dom".to_string();
     let mut external_css = false;
+    let mut token_prefix: Option<String> = None;
+    let mut pc_dom_import: Option<String> = None;
+    let mut css_import: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1006,9 +1016,27 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
                 }
                 i += 2;
             }
+            "--token-prefix" => {
+                if let Some(v) = args.get(i + 1) {
+                    token_prefix = Some(v.clone());
+                }
+                i += 2;
+            }
             "--external-css" => {
                 external_css = true;
                 i += 1;
+            }
+            "--pc-dom-import" => {
+                if let Some(v) = args.get(i + 1) {
+                    pc_dom_import = Some(v.clone());
+                }
+                i += 2;
+            }
+            "--css-import" => {
+                if let Some(v) = args.get(i + 1) {
+                    css_import = Some(v.clone());
+                }
+                i += 2;
             }
             other if !other.starts_with("--") => {
                 topo_path = Some(other.to_string());
@@ -1072,10 +1100,16 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             .map(|(k, _)| k.clone())
             .collect();
         ordered_paths.push(graph.entry.clone());
+        let lower_opts = paperclip_html::HtmlLowerOptions {
+            token_prefix: token_prefix.as_deref(),
+            emit_imported_tokens: false,
+            emit_imported_component_css: false,
+            ..Default::default()
+        };
         for doc_path in ordered_paths {
             let mut sub_graph = graph.clone();
             sub_graph.entry = doc_path.clone();
-            match paperclip_html::lower_html_css(&sub_graph) {
+            match paperclip_html::lower_html_css_with_options(&sub_graph, &lower_opts) {
                 Ok(l) => lowered_modules.push((doc_path, l)),
                 Err(e) => {
                     eprintln!("dotwork rail-mounts: failed to lower '{doc_path}': {e}");
@@ -1119,7 +1153,9 @@ pub(crate) fn run_rail_mounts_cli(args: &[String]) -> u8 {
             modules,
             &comp_sigs,
             &runtime_spec,
-            external_css,
+            external_css || css_import.is_some(),
+            pc_dom_import.as_deref(),
+            css_import.as_deref(),
             &out_dir,
         ) {
             return code;
@@ -1375,6 +1411,8 @@ fn emit_compiled_dom_mounts(
     comp_sigs: &CompSignalIndex,
     runtime_spec: &str,
     external_css: bool,
+    pc_dom_import: Option<&str>,
+    css_import: Option<&str>,
     out_dir: &Path,
 ) -> Result<(), u8> {
     let mut row_comps = BTreeSet::new();
@@ -1391,18 +1429,31 @@ fn emit_compiled_dom_mounts(
 
     for (doc_path, lowered) in modules {
         let is_entry = doc_path == entry_path;
-        let mod_css = paperclip_html::render_output_css(lowered);
-        if !mod_css.is_empty() {
-            if !css.is_empty() {
-                css.push('\n');
+        if !external_css {
+            let mod_css = paperclip_html::render_output_css(lowered);
+            if !mod_css.is_empty() {
+                if !css.is_empty() {
+                    css.push('\n');
+                }
+                css.push_str(&mod_css);
             }
-            css.push_str(&mod_css);
+            for comp in &lowered.components {
+                if row_comps.contains(&comp.name) && !comp.root_class.is_empty() {
+                    css.push_str(&format!("\n.{} {{ contain: layout style; }}\n", comp.root_class));
+                }
+            }
         }
         for comp in &lowered.components {
-            if row_comps.contains(&comp.name) && !comp.root_class.is_empty() {
-                css.push_str(&format!("\n.{} {{ contain: layout style; }}\n", comp.root_class));
-            }
             comp_setters.insert(comp.name.clone(), paperclip_html::dom_direct_setters(lowered, comp));
+        }
+
+        if let Some(shared_spec) = pc_dom_import {
+            if is_entry {
+                for comp in &lowered.components {
+                    comp_to_dom_spec.insert(comp.name.clone(), shared_spec.to_string());
+                }
+            }
+            continue;
         }
 
         let p = Path::new(doc_path.as_str());
@@ -1444,12 +1495,14 @@ fn emit_compiled_dom_mounts(
         }
     }
 
-    let pc_stem = pc_file.file_stem().and_then(|s| s.to_str()).unwrap_or(rail_name);
-    let css_filename = format!("{pc_stem}.pc.css");
-    std::fs::write(out_dir.join(&css_filename), &css).map_err(|e| {
-        eprintln!("dotwork rail-mounts: failed writing {css_filename}: {e}");
-        exit::COMMAND_ERROR
-    })?;
+    if pc_dom_import.is_none() {
+        let pc_stem = pc_file.file_stem().and_then(|s| s.to_str()).unwrap_or(rail_name);
+        let css_filename = format!("{pc_stem}.pc.css");
+        std::fs::write(out_dir.join(&css_filename), &css).map_err(|e| {
+            eprintln!("dotwork rail-mounts: failed writing {css_filename}: {e}");
+            exit::COMMAND_ERROR
+        })?;
+    }
 
     let mut used_comps = BTreeSet::new();
     for m in mounts {
@@ -1468,6 +1521,9 @@ fn emit_compiled_dom_mounts(
     let mut mjs = String::with_capacity(4096);
     mjs.push_str("// Auto-generated by `dotwork rail-mounts --target dom` (Paperclip Direct-DOM v0.2).\n");
     mjs.push_str("// Compiled fused Direct-DOM wiring: ZERO React, ZERO VDOM, ZERO DOM selector lookups, ZERO JSON interpreter.\n\n");
+    if let Some(css_spec) = css_import {
+        mjs.push_str(&format!("import {};\n", js_str(css_spec)));
+    }
     mjs.push_str(&format!(
         "import {{ createScheduler, faultBoundary, focusAutofocus, reconcileKeyed, reconcileVirtual, safeUrl, unmountWithExit }} from {};\n",
         js_str(runtime_spec)
@@ -1532,6 +1588,9 @@ fn emit_compiled_dom_mounts(
          \x20 if (inObj && typeof inObj[fact] === \"function\") { (inObj[fact] as (payload: Record<string, unknown>) => void)(p); return; }\n\
          \x20 if (typeof ctx.dispatch === \"function\") { ctx.dispatch(fact, p); return; }\n\
          \x20 if (typeof ctx.send === \"function\") { ctx.send(fact, p); }\n\
+         }\n\n\
+         function _tagOf(v) {\n\
+         \x20 return v && typeof v === \"object\" && \"kind\" in v ? String(v.kind) : String(v ?? \"\");\n\
          }\n\n",
     );
 
@@ -1598,6 +1657,38 @@ fn emit_compiled_dom_mounts(
     let dest = out_dir.join(format!("{rail_name}.metal.mjs"));
     std::fs::write(&dest, mjs).map_err(|e| {
         eprintln!("dotwork rail-mounts: failed to write {}: {e}", dest.display());
+        exit::COMMAND_ERROR
+    })?;
+
+    // Emit companion TypeScript declaration file so strict `tsc` apps can import compiled Metal mounts cleanly.
+    let mut dts = String::from(
+        "// Auto-generated by `dotwork rail-mounts --target dom`.\n\
+         export interface MetalMountOptions {\n\
+           injectCss?: boolean;\n\
+           scheduler?: unknown;\n\
+           virtual?: Record<string, unknown>;\n\
+           [key: string]: unknown;\n\
+         }\n\
+         export interface MountedMetalHandle {\n\
+           root: Element | null;\n\
+           nodes: Record<string, Element>;\n\
+           flushSync(): void;\n\
+           destroy(): void;\n\
+         }\n\
+         export declare const RAIL_NAME: string;\n\
+         export declare const METAL_CSS: string;\n",
+    );
+    for (comp, _) in &root_fns {
+        dts.push_str(&format!(
+            "export declare function mount{comp}(rootEl: Element, ctxOrMap: unknown, opts?: MetalMountOptions): MountedMetalHandle;\n"
+        ));
+    }
+    dts.push_str(
+        "export declare function mountApp(rootEl: Element, ctxOrMap: unknown, opts?: MetalMountOptions): MountedMetalHandle & { handles: unknown[] };\n",
+    );
+    let dts_dest = out_dir.join(format!("{rail_name}.metal.d.mts"));
+    std::fs::write(&dts_dest, dts).map_err(|e| {
+        eprintln!("dotwork rail-mounts: failed to write {}: {e}", dts_dest.display());
         exit::COMMAND_ERROR
     })
 }
@@ -1723,7 +1814,7 @@ fn emit_compiled_mount_fn(
         ));
         out.push_str(&format!("    key: (row) => row.{},\n", e.key));
         if let Some(ref mf) = e.match_field {
-            out.push_str(&format!("    tag: (row) => String(row.{mf}),\n"));
+            out.push_str(&format!("    tag: (row) => _tagOf(row.{mf}),\n"));
         }
         if e.arms.len() == 1 && e.arms[0].tag.is_none() {
             out.push_str(&format!("    create: () => create{}(),\n", e.arms[0].target));
@@ -1741,7 +1832,7 @@ fn emit_compiled_mount_fn(
         if e.arms.len() == 1 && e.arms[0].tag.is_none() {
             emit_arm_update_body(&e.arms[0], &scope, comp_setters, "      ", out);
         } else if let Some(ref mf) = e.match_field {
-            out.push_str(&format!("      switch (String(row.{mf})) {{\n"));
+            out.push_str(&format!("      switch (_tagOf(row.{mf})) {{\n"));
             for arm in &e.arms {
                 let tag = arm.tag.as_deref().unwrap_or("");
                 out.push_str(&format!("        case {}: {{\n", js_str(tag)));
@@ -1772,6 +1863,8 @@ fn emit_compiled_mount_fn(
                     // O(1) list-container DOM delegation (zero per-row listeners, zero double-firing!)
                     let delegate_ev = match prim_ev {
                         "press" | "click" => "click",
+                        "dblclick" | "doublePress" => "dblclick",
+                        "hover" | "pointerenter" => "pointerover",
                         other => other,
                     };
                     let takes_val = matches!(prim_ev, "commit" | "input" | "change");
@@ -1938,13 +2031,13 @@ fn emit_compiled_mount_fn(
         } else if sub.kind == "match" {
             out.push_str(&format!(
                 "{guard_open}\
-                 \x20       const _tag = {cond_expr};\n\
+                 \x20       const _tag = _tagOf({cond_expr});\n\
                  \x20       if (_tag !== _matchTag_{si}) {{\n\
                  \x20         _matchTag_{si} = _tag;\n\
                  \x20         if (_matchCur_{si}) {{ _matchCur_{si}.destroy(); _matchCur_{si} = null; }}\n\
                  \x20         const _slot = _h.slots[{}];\n\
                  \x20         if (_slot) {{\n\
-                 \x20           switch (String(_tag)) {{\n",
+                 \x20           switch (_tag) {{\n",
                 js_str(port)
             ));
             for (tag_opt, child_fn) in &sub_case_fns[si] {

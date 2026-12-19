@@ -1,0 +1,160 @@
+target html
+
+import "./tokens.pc" as theme
+
+public component AttentionOverlayView {
+  prop arrowX = 0px
+  prop arrowY = 0px
+  prop arrowText = ""
+  prop haloX = 0px
+  prop haloY = 0px
+  prop haloW = 0px
+  prop haloH = 0px
+  prop haloAuthor = ""
+  prop haloLabel = ""
+  prop instanceText = ""
+
+  variant showEdgeArrow
+  variant showHalo
+  variant isGhost
+  variant hasMultipleInstances
+
+  signal centerClicked
+  signal cycleClicked
+  signal dismissClicked
+
+  render div root {
+    style {
+      position: fixed
+      inset: 0
+      pointerEvents: none
+      zIndex: 60
+    }
+
+    button edgeBtn(type: "button", data-testid: "attention-edge-arrow") {
+      style {
+        display: none
+        position: fixed
+        left: arrowX
+        top: arrowY
+        alignItems: center
+        gap: theme.space3
+        height: 28px
+        padding: { x: 10px, y: 0 }
+        borderRadius: theme.radiusPill
+        border: { width: 1px, style: solid, color: theme.accent }
+        background: theme.bgPanel
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textMicro, weight: 600 }
+        boxShadow: 0 8px 24px theme.shadowPanel
+        cursor: pointer
+        pointerEvents: auto
+      }
+      style variant showEdgeArrow {
+        display: inline-flex
+      }
+      on click -> centerClicked
+      span arrowGlyph {
+        text "▶"
+      }
+      span arrowLbl {
+        text arrowText
+      }
+    }
+
+    div haloBox(data-testid: "attention-canvas-beacon") {
+      style {
+        display: none
+        position: fixed
+        left: haloX
+        top: haloY
+        width: haloW
+        height: haloH
+        borderRadius: theme.radiusMd
+        border: { width: 2px, style: solid, color: theme.accent }
+        boxShadow: 0 0 0 4px theme.accentSoft
+        pointerEvents: none
+      }
+      style variant showHalo {
+        display: block
+      }
+      style variant isGhost {
+        border: { width: 2px, style: dashed, color: theme.accent }
+      }
+
+      div pill(data-testid: "attention-caption-pill") {
+        style {
+          position: absolute
+          top: -32px
+          left: 0
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          borderRadius: theme.radiusPill
+          background: theme.bgPanel
+          border: { width: 1px, style: solid, color: theme.accent }
+          color: theme.inkPrimary
+          font: { size: theme.textMicro }
+          whiteSpace: nowrap
+          pointerEvents: auto
+        }
+
+        span dot {
+          style {
+            width: 6px
+            height: 6px
+            borderRadius: theme.radiusPill
+            background: theme.accent
+          }
+        }
+
+        span authorEl {
+          style {
+            font: { weight: 600 }
+          }
+          text haloAuthor
+        }
+
+        span labelEl {
+          style {
+            color: theme.inkMuted
+          }
+          text haloLabel
+        }
+
+        button nextInstBtn(type: "button", data-testid: "attention-next-instance-btn") {
+          style {
+            display: none
+            border: none
+            background: theme.bgWell
+            color: theme.inkPrimary
+            borderRadius: theme.radiusXs
+            padding: { x: 5px, y: 1px }
+            font: { family: inherit, size: theme.textBody }
+            cursor: pointer
+          }
+          style variant hasMultipleInstances {
+            display: inline-flex
+          }
+          on click -> cycleClicked
+          text instanceText
+        }
+
+        button dismissBtn(type: "button", aria-label: "Dismiss pointer") {
+          style {
+            border: none
+            background: transparent
+            color: theme.inkMuted
+            font: { size: theme.textSmall }
+            cursor: pointer
+            padding: 0
+          }
+          on click -> dismissClicked
+          text "×"
+        }
+      }
+    }
+  }
+}

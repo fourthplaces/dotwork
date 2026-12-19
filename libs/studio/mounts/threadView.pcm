@@ -1,0 +1,71 @@
+mount ThreadViewRoot to threadView.flow {
+  testId            <- ui.testId
+  rootAuthorName    <- ui.rootAuthorName
+  rootText          <- ui.rootText
+  stepSummary       <- ui.stepSummary
+  activeStatusLine  <- ui.activeStatusLine
+  draft             <- ui.draft
+  seenByText        <- ui.seenByText
+  resolveStateLabel <- ui.resolveStateLabel
+  resolveBtnLabel   <- ui.resolveBtnLabel
+
+  isPopover         <- ui.isPopover
+  hasRootAuthor     <- ui.hasRootAuthor
+  hasSteps          <- ui.hasSteps
+  stepsOpen         <- ui.stepsOpen
+  stepsRunning      <- ui.stepsRunning
+  stepsHasError     <- ui.stepsHasError
+  canCancelSteps    <- ui.canCancelSteps
+  hasMessages       <- ui.hasMessages
+  hasActiveStatus   <- ui.hasActiveStatus
+  canCancelActive   <- ui.canCancelActive
+  canSend           <- ui.canSend
+  hasSeenBy         <- ui.hasSeenBy
+  canToggleResolve  <- ui.canToggleResolve
+  resolved          <- ui.resolved
+
+  on stepsToggled    -> stepsToggled
+  on cancelClicked   -> cancelClicked
+  on draftChanged    -> draftChanged
+  on replySubmitted  -> replySubmitted
+  on composerBlurred -> composerBlurred
+  on closeRequested  -> closeRequested
+  on sendClicked     -> sendClicked
+  on resolveToggled  -> resolveToggled
+
+  slot fileAttachSlot extern "@dotwork/ui/ThreadFileAttach" (from: ui.canUploadFile)
+
+  each stepsSlot <- ui.steps (key: id) as ThreadStepRow {
+    summary   <- row.summary
+    detail    <- row.detail
+    running   <- row.running
+    isError   <- row.isError
+    hasDetail <- row.hasDetail
+  }
+
+  each messagesSlot <- ui.messages (key: id) match rowKind {
+    revision => ThreadRevisionRow {
+      textVal <- row.textVal
+      canUndo <- row.canUndo
+      on undoClicked -> undoClicked(txId: row.txId, txGroupId: row.txGroupId)
+    }
+    designer => ThreadDesignerRow {
+      avatar          <- row.avatar
+      author          <- row.author
+      status          <- row.status
+      bodyText        <- row.bodyText
+      hasQuickReplies <- row.hasQuickReplies
+      slot richBodySlot extern "@dotwork/ui/ThreadRichBody" (from: row.richBody)
+      each quickRepliesSlot <- row.quickReplies (key: id) as ThreadQuickReplyBtn {
+        label <- row.label
+        on clicked -> quickReplyClicked(prompt: row.prompt)
+      }
+    }
+    user => ThreadUserRow {
+      authorName <- row.author
+      bodyText   <- row.bodyText
+      hasAuthor  <- row.hasAuthor
+      slot richBodySlot extern "@dotwork/ui/ThreadRichBody" (from: row.richBody)
+    }
+  }
+}

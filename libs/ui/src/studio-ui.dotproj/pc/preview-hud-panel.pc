@@ -1,0 +1,477 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+public component PreviewCanvasOptionRow {
+  prop indexLabel: string = "1"
+  prop label: string = "Canvas"
+  variant active
+  variant hovered trigger { hover }
+
+  signal selected
+
+  render button root(type: "button", role: "option") {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space03
+      width: 100%
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusSm
+      border: none
+      background: transparent
+      color: theme.ink
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      textAlign: left
+      cursor: pointer
+      transition: background 100ms ease
+    }
+    style variant hovered {
+      background: theme.tintHover
+    }
+    style variant active {
+      background: theme.tintActive
+    }
+    on click -> selected
+
+    span idxBadge {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        minWidth: 18px
+        height: 16px
+        padding: { x: theme.space01, y: 0 }
+        radius: theme.radiusPill
+        background: theme.tintSubtle
+        color: theme.muted
+        font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+      }
+      style variant active {
+        background: theme.accentSoft
+        color: theme.accent
+      }
+      text indexLabel
+    }
+
+    span titleText {
+      style {
+        flex: 1
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+
+    span checkWrap {
+      style {
+        display: none
+        color: theme.accent
+      }
+      style variant active {
+        display: inline-flex
+      }
+      icons.IconCheck(size: "xs")
+    }
+  }
+}
+
+public component PreviewHudView {
+  prop currentLabel: string = "Preview"
+  prop indexBadge: string = "1/1"
+
+  variant dimmed
+  variant hovered trigger { hover }
+  variant hasCanvases
+  variant hasMultipleCanvases
+  variant menuOpen
+  variant vpFill
+  variant vpWide
+  variant vpMobile
+  variant showComment
+  variant placingComment
+  variant showRestart
+
+  signal hoverEntered
+  signal prevClicked
+  signal nextClicked
+  signal menuToggled
+  signal backdropClicked
+  signal vpFillClicked
+  signal vpWideClicked
+  signal vpMobileClicked
+  signal commentToggled
+  signal restartClicked
+  signal exitClicked
+
+  render div shell {
+    style {
+      display: contents
+    }
+
+    div menuBackdrop {
+      style {
+        display: none
+      }
+      style variant menuOpen {
+        display: block
+        position: fixed
+        inset: 0
+        zIndex: 59
+        background: transparent
+        pointerEvents: auto
+      }
+      on click -> backdropClicked
+    }
+
+    div root(role: "region", aria-label: "Interactive Preview Controls", data-testid: "preview-hud") {
+      style {
+        position: fixed
+        top: 14px
+        left: 50%
+        transform: { x: -50%, y: 0 }
+        zIndex: 60
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        height: theme.controlLg
+        padding: { x: theme.space03, y: 0 }
+        radius: theme.radiusPill
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgPill
+        backdropFilter: blur(20px)
+        shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
+        color: theme.inkPrimary
+        font: { size: theme.textXs }
+        transition: opacity 240ms ease
+        pointerEvents: auto
+      }
+      style variant dimmed {
+        opacity: 0.34
+      }
+      style variant hovered {
+        opacity: 1
+      }
+      on hover -> hoverEntered
+
+      span liveBadge(title: "Live interactive preview — all input goes to the engine") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          padding: { right: theme.space02, left: theme.space01 }
+          font: { size: theme.textSmall, weight: 550 }
+          color: theme.inkPrimary
+        }
+        span dot(aria-hidden: "true") {
+          style {
+            width: 6px
+            height: 6px
+            radius: theme.radiusPill
+            background: theme.live
+          }
+        }
+        span liveText {
+          text "Preview"
+        }
+      }
+
+      div stepperWrap {
+        style {
+          display: none
+        }
+        style variant hasCanvases {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          position: relative
+        }
+
+        span sep1(aria-hidden: "true") {
+          style {
+            width: 1px
+            height: 14px
+            background: theme.border
+            flexShrink: 0
+          }
+        }
+
+        button prevBtn(type: "button", title: "Previous Canvas (⌘←)", aria-label: "Previous Canvas", data-testid: "preview-prev-canvas") {
+          style {
+            display: none
+          }
+          style variant hasMultipleCanvases {
+            width: 22px
+            height: 22px
+            radius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.prose
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            cursor: pointer
+          }
+          on click -> prevClicked
+          icons.IconChevronLeft(size: "xs")
+        }
+
+        button canvasTrigger(type: "button", aria-haspopup: "listbox", data-testid: "preview-canvas-switcher") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space02
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            radius: theme.radiusPill
+            border: none
+            background: theme.tintSubtle
+            color: theme.ink
+            font: { family: inherit, size: theme.textXs, weight: 500 }
+            cursor: pointer
+            maxWidth: 240px
+          }
+          on click -> menuToggled
+
+          span idxPill {
+            style {
+              display: none
+            }
+            style variant hasMultipleCanvases {
+              display: inline-flex
+              alignItems: center
+              padding: { x: theme.space02, y: 1px }
+              radius: theme.radiusPill
+              background: theme.tintHover
+              color: theme.muted
+              font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+            }
+            text indexBadge
+          }
+
+          span curLabel {
+            style {
+              overflow: hidden
+              textOverflow: ellipsis
+              whiteSpace: nowrap
+            }
+            text currentLabel
+          }
+
+          span caretWrap(aria-hidden: "true") {
+            style {
+              display: none
+            }
+            style variant hasMultipleCanvases {
+              display: inline-flex
+              opacity: 0.65
+            }
+            icons.IconChevronDown(size: "xs")
+          }
+        }
+
+        button nextBtn(type: "button", title: "Next Canvas (⌘→)", aria-label: "Next Canvas", data-testid: "preview-next-canvas") {
+          style {
+            display: none
+          }
+          style variant hasMultipleCanvases {
+            width: 22px
+            height: 22px
+            radius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.prose
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            cursor: pointer
+          }
+          on click -> nextClicked
+          icons.IconChevronRight(size: "xs")
+        }
+
+        div menuPopover(role: "listbox", data-testid: "preview-canvas-menu") {
+          style {
+            display: none
+          }
+          style variant menuOpen {
+            position: absolute
+            top: 34px
+            left: 50%
+            transform: { x: -50%, y: 0 }
+            minWidth: 210px
+            maxHeight: 280px
+            overflowY: auto
+            padding: theme.space02
+            radius: theme.radiusMd
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgPanel
+            shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+            display: flex
+            flexDirection: column
+            gap: theme.space01
+            zIndex: 62
+          }
+          slot canvasOptionsSlot
+        }
+      }
+
+      span sep2(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 14px
+          background: theme.border
+          flexShrink: 0
+        }
+      }
+
+      div vpGroup(role: "group", aria-label: "Preview viewport") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+          padding: theme.space01
+          radius: theme.radiusPill
+          background: theme.tintSubtle
+        }
+
+        button vpFillBtn(type: "button", title: "Fill viewport", aria-label: "Fill", data-testid: "preview-vp-fill") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            height: 24px
+            padding: { x: theme.space02, y: 0 }
+            radius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.muted
+            cursor: pointer
+          }
+          style variant vpFill {
+            background: theme.tintActive
+            color: theme.ink
+          }
+          on click -> vpFillClicked
+          icons.IconMonitor(size: "xs")
+        }
+
+        button vpWideBtn(type: "button", title: "16:9 widescreen frame", aria-label: "16:9", data-testid: "preview-vp-16:9") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            radius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.muted
+            font: { family: theme.fontMono, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant vpWide {
+            background: theme.tintActive
+            color: theme.ink
+          }
+          on click -> vpWideClicked
+          text "16:9"
+        }
+
+        button vpMobileBtn(type: "button", title: "Mobile frame (390px)", aria-label: "Mobile", data-testid: "preview-vp-mobile") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            height: 24px
+            padding: { x: theme.space02, y: 0 }
+            radius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.muted
+            cursor: pointer
+          }
+          style variant vpMobile {
+            background: theme.tintActive
+            color: theme.ink
+          }
+          on click -> vpMobileClicked
+          icons.IconSmartphone(size: "xs")
+        }
+      }
+
+      button commentBtn(type: "button", title: "Comment on Preview", aria-label: "Comment on Preview", data-testid: "preview-comment-btn") {
+        style {
+          display: none
+        }
+        style variant showComment {
+          width: 26px
+          height: 26px
+          radius: theme.radiusPill
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          cursor: pointer
+        }
+        style variant placingComment {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> commentToggled
+        icons.IconComment(size: "sm")
+      }
+
+      button restartBtn(type: "button", title: "Restart Preview", aria-label: "Restart Preview", data-testid: "preview-restart") {
+        style {
+          display: none
+        }
+        style variant showRestart {
+          width: 26px
+          height: 26px
+          radius: theme.radiusPill
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          cursor: pointer
+        }
+        on click -> restartClicked
+        icons.IconUndo(size: "sm")
+      }
+
+      span sep3(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 14px
+          background: theme.border
+          flexShrink: 0
+        }
+      }
+
+      button exitBtn(type: "button", title: "Exit Preview (Esc or ⌘P)", data-testid: "preview-exit-btn") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          height: 26px
+          padding: { x: theme.space04, y: 0 }
+          radius: theme.radiusPill
+          border: none
+          background: theme.ivory
+          color: theme.ivoryInk
+          font: { family: inherit, size: theme.textSmall, weight: 600 }
+          cursor: pointer
+        }
+        on click -> exitClicked
+        text "Done"
+      }
+    }
+  }
+}

@@ -52,10 +52,20 @@ pub enum MountItem {
     /// Wildcard signal binding: `on * -> *` (expanded against ui signals + machine in_facts;
     /// privileged targets are marked `privileged: true` so Air Rail rejects wildcard privilege escalation!)
     WildcardSignal { span: Span },
+    /// Unconditional nested submount: `mount Sidebar at sidebarSlot { ... }`
+    SubMount { mount: MountDecl, span: Span },
     /// Conditional submount: `when ui.creating mount CreateBar at createSlot { ... }`
     WhenMount {
         cond: String,
         mount: MountDecl,
+        span: Span,
+    },
+    /// Discriminated union submount:
+    /// `match preview.kind at previewSlot { component => mount QfPreviewComponent { ... } }`
+    MatchMount {
+        discriminant: String,
+        slot: String,
+        arms: Vec<MatchMountArm>,
         span: Span,
     },
     /// Collection binding supporting BOTH nested editorial hierarchies (`each ... { ... }`)
@@ -91,6 +101,13 @@ pub enum EachBody {
         discriminant: String,
         arms: Vec<MatchArm>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchMountArm {
+    pub variant: String,
+    pub mount: MountDecl,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

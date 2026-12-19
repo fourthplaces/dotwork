@@ -1,0 +1,721 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+// ============================================================================
+// PAPERCLIP METAL FILES NAVIGATOR (`LeftFilesNavigator`)
+// Zero imperative DOM, zero manual teardown — 100% compiled via
+// `pc-dom` + `dotwork ui-manifest` + `airail` + `dotwork rail-mounts --target dom`.
+// ============================================================================
+
+public component FnFolderRow {
+  prop name: string = "folder"
+  prop depth: number = 0
+  variant expanded
+  variant hovered trigger { hover }
+  signal toggled
+
+  render button root(type: "button", aria-expanded: expanded) {
+    on press -> toggled
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space02
+      width: 100%
+      height: 28px
+      minHeight: 28px
+      padding: { top: 0, right: theme.space03, bottom: 0, left: calc(8px + depth * 14px) }
+      radius: theme.radiusRow
+      border: { width: 0, style: solid, color: transparent }
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+      textAlign: left
+      cursor: pointer
+      flexShrink: 0
+      contain: layout style
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+      color: theme.inkPrimary
+    }
+
+    span chev {
+      style {
+        display: inline-flex
+        alignItems: center
+        color: theme.inkFaint
+        transform: rotate(0deg)
+        transition: transform 110ms ease
+        flexShrink: 0
+      }
+      style variant expanded {
+        transform: rotate(90deg)
+      }
+      icons.IconChevronRight(size: "xs")
+    }
+    span closedIcon {
+      style { display: inline-flex; color: theme.inkMuted; flexShrink: 0 }
+      style variant expanded { display: none }
+      icons.IconFolder(size: "xs")
+    }
+    span openIcon {
+      style { display: none; color: theme.inkMuted; flexShrink: 0 }
+      style variant expanded { display: inline-flex }
+      icons.IconFolderOpen(size: "xs")
+    }
+    span lbl {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text name
+    }
+  }
+}
+
+public component FnFileRow {
+  prop name: string = "page.pc"
+  prop targetBadge: string = ""
+  prop depth: number = 0
+  variant active
+  variant hasBadge
+  variant hasOutline
+  variant outlineExpanded
+  variant canRename
+  variant canDelete
+  variant hovered trigger { hover }
+  signal selected
+  signal dblClicked
+  signal toggleOutline
+  signal startRename
+  signal requestDelete
+
+  render div root(role: "treeitem", aria-selected: active) {
+    on press -> selected
+    on dblclick -> dblClicked
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      width: 100%
+      height: 28px
+      minHeight: 28px
+      padding: { top: 0, right: theme.space02, bottom: 0, left: calc(8px + depth * 14px) }
+      radius: theme.radiusRow
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textXs, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+      contain: layout style
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+      color: theme.inkPrimary
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        flex: 1
+        minWidth: 0
+      }
+      button outlineBtn(type: "button", title: "Toggle file exports", aria-label: "Toggle file exports", aria-expanded: outlineExpanded) {
+        on press -> toggleOutline
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 14px
+          height: 14px
+          padding: 0
+          border: { width: 0, style: solid, color: transparent }
+          background: transparent
+          color: theme.inkFaint
+          cursor: pointer
+          transform: rotate(0deg)
+          transition: transform 110ms ease
+          flexShrink: 0
+        }
+        style variant hasOutline { display: inline-flex }
+        style variant outlineExpanded { transform: rotate(90deg) }
+        icons.IconChevronRight(size: "xs")
+      }
+      span fileIcon {
+        style { display: inline-flex; color: theme.inkMuted; flexShrink: 0 }
+        style variant active { color: theme.accent }
+        icons.IconFile(size: "xs")
+      }
+      span lbl {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text name
+      }
+    }
+
+    div right {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space01
+        flexShrink: 0
+      }
+      span badge {
+        style {
+          display: none
+          padding: { x: theme.space02, y: 1px }
+          radius: theme.radiusPill
+          background: theme.bgWell
+          color: theme.inkFaint
+          font: { family: theme.fontMono, size: theme.textMicro }
+        }
+        style variant hasBadge { display: inline-flex }
+        text targetBadge
+      }
+      button renameBtn(type: "button", title: "Rename file", aria-label: "Rename file") {
+        on press -> startRename
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          radius: theme.radiusXs
+          border: { width: 0, style: solid, color: transparent }
+          background: transparent
+          color: theme.inkFaint
+          cursor: pointer
+        }
+        style variant hovered + canRename { display: inline-flex }
+        style variant active + canRename { display: inline-flex }
+        icons.IconPencil(size: "xs")
+      }
+      button deleteBtn(type: "button", title: "Delete file", aria-label: "Delete file") {
+        on press -> requestDelete
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          radius: theme.radiusXs
+          border: { width: 0, style: solid, color: transparent }
+          background: transparent
+          color: theme.inkFaint
+          cursor: pointer
+        }
+        style variant hovered + canDelete { display: inline-flex }
+        style variant active + canDelete { display: inline-flex }
+        icons.IconTrash(size: "xs")
+      }
+    }
+  }
+}
+
+public component FnRenamingFileRow {
+  prop draft: string = ""
+  prop depth: number = 0
+  signal draftChanged(value: string)
+  signal committed(value: string)
+  signal cancelled
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space02
+      width: 100%
+      height: 28px
+      minHeight: 28px
+      padding: { top: 0, right: theme.space02, bottom: 0, left: calc(8px + depth * 14px) }
+      flexShrink: 0
+      contain: layout style
+    }
+    span fileIcon {
+      style { display: inline-flex; color: theme.accent; flexShrink: 0 }
+      icons.IconFile(size: "xs")
+    }
+    input renameInput(type: "text", autofocus: "true", aria-label: "Rename file", value: draft) {
+      on input -> draftChanged
+      on enter -> committed
+      on blur -> cancelled
+      on cancel -> cancelled
+      style {
+        flex: 1
+        minWidth: 0
+        height: 24px
+        padding: { x: theme.space02, y: 0 }
+        radius: theme.radiusXs
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+        background: theme.bgCanvas
+        color: theme.inkPrimary
+        font: { family: theme.fontMono, size: theme.textXs }
+        outline: none
+      }
+    }
+  }
+}
+
+public component FnOutlineRow {
+  prop name: string = "Button"
+  prop kindLabel: string = "comp"
+  prop depth: number = 1
+  variant isComponent
+  variant isToken
+  variant hovered trigger { hover }
+  signal selected
+
+  render div root(role: "treeitem") {
+    on press -> selected
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      width: 100%
+      height: 24px
+      minHeight: 24px
+      padding: { top: 0, right: theme.space02, bottom: 0, left: calc(8px + depth * 14px) }
+      radius: theme.radiusRow
+      background: transparent
+      color: theme.inkMuted
+      font: { family: theme.fontSans, size: theme.text2xs, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+      contain: layout style
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+      color: theme.inkPrimary
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        flex: 1
+        minWidth: 0
+      }
+      span compIcon {
+        style { display: none; color: theme.prop; flexShrink: 0 }
+        style variant isComponent { display: inline-flex }
+        icons.IconComponent(size: "xs")
+      }
+      span tokIcon {
+        style { display: none; color: theme.accent; flexShrink: 0 }
+        style variant isToken { display: inline-flex }
+        icons.IconToken(size: "xs")
+      }
+      span lbl {
+        style { minWidth: 0; overflow: hidden; textOverflow: ellipsis; whiteSpace: nowrap }
+        text name
+      }
+    }
+
+    span kindTag {
+      style {
+        font: { family: theme.fontMono, size: 9px }
+        color: theme.inkFaint
+        flexShrink: 0
+      }
+      text kindLabel
+    }
+  }
+}
+
+public component FnSymbolRow {
+  prop name: string = "Button"
+  prop pathLabel: string = "buttons.pc"
+  prop kindLabel: string = "comp"
+  variant active
+  variant isComponent
+  variant isToken
+  variant hovered trigger { hover }
+  signal selected
+  signal hovered
+
+  render div root(role: "option", aria-selected: active) {
+    on press -> selected
+    on hover -> hovered
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      width: 100%
+      height: 30px
+      minHeight: 30px
+      padding: { x: theme.space03, y: 0 }
+      radius: theme.radiusRow
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textXs, weight: 450 }
+      cursor: pointer
+      userSelect: none
+      flexShrink: 0
+      contain: layout style
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+      color: theme.inkPrimary
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
+    }
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        flex: 1
+        minWidth: 0
+      }
+      span compIcon {
+        style { display: none; color: theme.prop; flexShrink: 0 }
+        style variant isComponent { display: inline-flex }
+        icons.IconComponent(size: "xs")
+      }
+      span tokIcon {
+        style { display: none; color: theme.accent; flexShrink: 0 }
+        style variant isToken { display: inline-flex }
+        icons.IconToken(size: "xs")
+      }
+      span fileIcon {
+        style { display: inline-flex; color: theme.inkMuted; flexShrink: 0 }
+        style variant isComponent { display: none }
+        style variant isToken { display: none }
+        icons.IconFile(size: "xs")
+      }
+      span lbl {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text name
+      }
+    }
+
+    span pathText {
+      style {
+        font: { family: theme.fontMono, size: theme.textMicro }
+        color: theme.inkFaint
+        maxWidth: 108px
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+        flexShrink: 0
+      }
+      text pathLabel
+    }
+  }
+}
+
+public component FnCreateBar {
+  prop draft: string = ""
+  signal draftChanged(value: string)
+  signal submitted(value: string)
+  signal cancelled
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space02, y: theme.space02 }
+      radius: theme.radiusRow
+      background: theme.bgWell
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+    }
+    span icon {
+      style { display: inline-flex; color: theme.accent; flexShrink: 0 }
+      icons.IconFilePlus(size: "xs")
+    }
+    input nameInput(
+      type: "text",
+      autofocus: "true",
+      placeholder: "components/card.pc",
+      aria-label: "New Paperclip file path",
+      value: draft
+    ) {
+      on input -> draftChanged
+      on enter -> submitted
+      on cancel -> cancelled
+      style {
+        flex: 1
+        minWidth: 0
+        background: transparent
+        border: { width: 0, style: solid, color: transparent }
+        color: theme.inkPrimary
+        font: { family: theme.fontMono, size: theme.textXs }
+        outline: none
+      }
+    }
+    button cancelBtn(type: "button", aria-label: "Cancel new file") {
+      on press -> cancelled
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 20px
+        height: 20px
+        radius: theme.radiusXs
+        border: { width: 0, style: solid, color: transparent }
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+      }
+      icons.IconClose(size: "xs")
+    }
+  }
+}
+
+public component FnRefactorNotice {
+  prop title: string = "Refactor impact"
+  prop summary: string = ""
+  prop primaryLabel: string = "Confirm"
+  variant isDelete
+  variant isError
+  signal confirmPrimary
+  signal confirmCascade
+  signal cancelled
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      padding: theme.space03
+      radius: theme.radiusRow
+      background: theme.warnSoft
+      border: { width: 1px, style: solid, color: theme.warnBorder }
+      color: theme.inkPrimary
+      font: { family: theme.fontSans, size: theme.textXs }
+    }
+    style variant isError {
+      background: theme.dangerSoft
+      border: { width: 1px, style: solid, color: theme.dangerBorder }
+    }
+
+    span heading {
+      style { font: { weight: 600 }; color: theme.inkPrimary }
+      text title
+    }
+    span body {
+      style { color: theme.inkSecondary; lineHeight: 1.4 }
+      text summary
+    }
+    div actions {
+      style { display: flex; flexWrap: wrap; gap: theme.space02; marginTop: theme.space01 }
+      button primaryBtn(type: "button") {
+        on press -> confirmPrimary
+        style {
+          padding: { x: theme.space03, y: theme.space01 }
+          radius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.borderStrong }
+          background: theme.bgSidecar
+          color: theme.inkPrimary
+          font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        style variant isError { display: none }
+        text primaryLabel
+      }
+      button cascadeBtn(type: "button") {
+        on press -> confirmCascade
+        style {
+          display: none
+          padding: { x: theme.space03, y: theme.space01 }
+          radius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.dangerBorder }
+          background: theme.dangerSoft
+          color: theme.dangerInk
+          font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        style variant isDelete { display: inline-flex }
+        text "Delete usages"
+      }
+      button cancelBtn(type: "button") {
+        on press -> cancelled
+        style {
+          padding: { x: theme.space03, y: theme.space01 }
+          radius: theme.radiusXs
+          border: { width: 0, style: solid, color: transparent }
+          background: transparent
+          color: theme.inkMuted
+          font: { family: theme.fontSans, size: theme.textMicro }
+          cursor: pointer
+        }
+        text "Cancel"
+      }
+    }
+  }
+}
+
+public component FilesNavPanel {
+  prop query: string = ""
+  prop fileCountLabel: string = "0"
+  prop emptyText: string = "Single-file workspace"
+  prop focusSeq: number = 0
+  variant canCreate
+  variant hasQuery
+  variant embedded
+  signal queryChanged(value: string)
+  signal searchActivated(value: string)
+  signal queryCleared
+  signal movedNext
+  signal movedPrev
+  signal startCreate
+
+  render div root(data-testid: "left-files-navigator") {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      width: 100%
+      height: 100%
+      minHeight: 0
+      padding: theme.space03
+      color: theme.inkPrimary
+    }
+
+    div topBar {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        flexShrink: 0
+      }
+
+      div searchBox {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space02
+          flex: 1
+          minWidth: 0
+          height: 28px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusInput
+          background: theme.bgWell
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+        span searchIcon {
+          style { display: inline-flex; color: theme.inkFaint; flexShrink: 0 }
+          icons.IconSearch(size: "xs")
+        }
+        input searchInput(
+          type: "text",
+          placeholder: "Filter files & symbols…",
+          aria-label: "Filter files and symbols",
+          value: query,
+          data-focus-seq: focusSeq,
+          data-testid: "files-nav-search"
+        ) {
+          on input -> queryChanged
+          on enter -> searchActivated
+          on cancel -> queryCleared
+          on moveNext -> movedNext
+          on movePrev -> movedPrev
+          style {
+            flex: 1
+            minWidth: 0
+            background: transparent
+            border: { width: 0, style: solid, color: transparent }
+            color: theme.inkPrimary
+            font: { family: theme.fontSans, size: theme.textXs }
+            outline: none
+          }
+        }
+        button clearBtn(type: "button", aria-label: "Clear search") {
+          on press -> queryCleared
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 16px
+            height: 16px
+            border: { width: 0, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+          }
+          style variant hasQuery { display: inline-flex }
+          icons.IconClose(size: "xs")
+        }
+      }
+
+      button newFileBtn(type: "button", title: "New Paperclip file", aria-label: "New Paperclip file", data-testid: "files-nav-new-btn") {
+        on press -> startCreate
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 28px
+          height: 28px
+          radius: theme.radiusInput
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgWell
+          color: theme.inkSecondary
+          cursor: pointer
+          flexShrink: 0
+        }
+        style variant canCreate { display: inline-flex }
+        icons.IconPlus(size: "xs")
+      }
+    }
+
+    div createSlotWrap {
+      style { flexShrink: 0 }
+      slot createSlot
+    }
+
+    div noticeSlotWrap {
+      style { flexShrink: 0 }
+      slot noticeSlot
+    }
+
+    div treeScroll(role: "tree", aria-label: "Project files", data-testid: "files-nav-tree") {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space01
+        flex: 1
+        minHeight: 0
+        overflowY: auto
+      }
+      slot rows {
+        div empty {
+          style {
+            padding: theme.space04
+            textAlign: center
+            color: theme.inkMuted
+            font: { family: theme.fontSans, size: theme.textXs }
+          }
+          text emptyText
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,131 @@
+mount StageTopBarView to stageTopBar.flow {
+  hidden <- ui.hidden
+  hasOpenPopover <- ui.hasOpenPopover
+  showFollow <- ui.showFollow
+  followPaused <- ui.followPaused
+  hasFollowFile <- ui.hasFollowFile
+  showWorkshop <- ui.showWorkshop
+  showDrill <- ui.showDrill
+  showDrillOpenSource <- ui.showDrillOpenSource
+  showTour <- ui.showTour
+  showDefault <- ui.showDefault
+  showBack <- ui.showBack
+  showBreadcrumb <- ui.showBreadcrumb
+  hasActivePage <- ui.hasActivePage
+  showModes <- ui.showModes
+  showPlaytest <- ui.showPlaytest
+  playtestOpen <- ui.playtestOpen
+  playtestFlashing <- ui.playtestFlashing
+  showHistory <- ui.showHistory
+  historyOpen <- ui.historyOpen
+  historyAtOriginal <- ui.historyAtOriginal
+  showTakes <- ui.showTakes
+  selfMenuOpen <- ui.selfMenuOpen
+  themeDark <- ui.themeDark
+  themeLight <- ui.themeLight
+  themeAtelier <- ui.themeAtelier
+  densityDefault <- ui.densityDefault
+  densityCompact <- ui.densityCompact
+
+  followPrefix <- ui.followPrefix
+  followName <- ui.followName
+  followFile <- ui.followFile
+  followInitials <- ui.followInitials
+  followAvatarBg <- ui.followAvatarBg
+  followAvatarInk <- ui.followAvatarInk
+  followAvatarBorder <- ui.followAvatarBorder
+  followStopLabel <- ui.followStopLabel
+
+  drillText <- ui.drillText
+  drillOpenLabel <- ui.drillOpenLabel
+
+  tourProgress <- ui.tourProgress
+  tourLabel <- ui.tourLabel
+
+  backLabel <- ui.backLabel
+  projectTitle <- ui.projectTitle
+  activePageLabel <- ui.activePageLabel
+  breadcrumbTitle <- ui.breadcrumbTitle
+
+  playtestActiveLabel <- ui.playtestActiveLabel
+  historyTitle <- ui.historyTitle
+  historyCountText <- ui.historyCountText
+  historyCursorStr <- ui.historyCursorStr
+  historyMaxStr <- ui.historyMaxStr
+  takesLabel <- ui.takesLabel
+  takesTitle <- ui.takesTitle
+
+  on scrimClicked -> scrimClicked
+  on followResumeClicked -> followResumeClicked
+  on followStopClicked -> followStopClicked
+  on drillExitClicked -> drillExitClicked
+  on drillOpenSourceClicked -> drillOpenSourceClicked
+  on tourPrevClicked -> tourPrevClicked
+  on tourNextClicked -> tourNextClicked
+  on tourDoneClicked -> tourDoneClicked
+  on backClicked -> backClicked
+  on playtestTriggerClicked -> playtestTriggerClicked
+  on historyToggleClicked -> historyToggleClicked
+  on historySliderInput -> historySliderInput
+  on historyOriginalClicked -> historyOriginalClicked
+  on takesClicked -> takesClicked
+  on selfAvatarClicked -> selfAvatarClicked
+  on themeDarkClicked -> themeDarkClicked
+  on themeLightClicked -> themeLightClicked
+  on themeAtelierClicked -> themeAtelierClicked
+  on densityDefaultClicked -> densityDefaultClicked
+  on densityCompactClicked -> densityCompactClicked
+
+  slot workshopSlot extern "@dotwork/ui/WorkshopSlot" (from: ui.showWorkshop)
+
+  each modesSlot <- ui.modes (key: id) as StageTopModeRow {
+    label <- row.label
+    titleText <- row.titleText
+    testId <- row.testId
+    active <- row.active
+    isDesign <- row.isDesign
+    isPreview <- row.isPreview
+    isCustom <- row.isCustom
+    on clicked -> modeClicked(id: row.id)
+  }
+
+  each playtestSlot <- ui.playtestPills (key: id) as StageTopPlaytestRow {
+    label <- row.label
+    testId <- row.testId
+    active <- row.active
+    on clicked -> playtestPillClicked(id: row.id)
+  }
+
+  each historyItemsSlot <- ui.historyItems (key: id) as StageTopHistoryRow {
+    stepText <- row.stepText
+    label <- row.label
+    active <- row.active
+    future <- row.future
+    on clicked -> historyRowClicked(id: row.id)
+  }
+
+  each peersSlot <- ui.peers (key: id) as StageTopPeerRow {
+    name <- row.name
+    initials <- row.initials
+    kindLabel <- row.kindLabel
+    statusText <- row.statusText
+    fileText <- row.fileText
+    scopeText <- row.scopeText
+    followBtnLabel <- row.followBtnLabel
+    avatarTitle <- row.avatarTitle
+    avatarTestId <- row.avatarTestId
+    popoverTestId <- row.popoverTestId
+    followTestId <- row.followTestId
+    bgColor <- row.bgColor
+    inkColor <- row.inkColor
+    borderColor <- row.borderColor
+    isAgent <- row.isAgent
+    isFollowing <- row.isFollowing
+    menuOpen <- row.menuOpen
+    hasFile <- row.hasFile
+    hasScope <- row.hasScope
+    hasMeta <- row.hasMeta
+    on avatarClicked -> peerAvatarClicked(id: row.id)
+    on followClicked -> peerFollowClicked(id: row.id)
+  }
+}

@@ -1,0 +1,3 @@
+rail files_nav (version: v1, host: "dotwork/v1", mode: closed) {
+  mount FilesNavPanel to filesNav.flow {}
+}

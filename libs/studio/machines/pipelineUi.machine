@@ -1,0 +1,138 @@
+// Creation Pipeline Strip + Multiplane Layers Drawer (`PipelineUiView`) `.machine`:
+// Pure declarative statechart replacing PipelineStrip.tsx and LayersDrawer.tsx.
+
+context pipelineUi (layer: ui) {
+  struct PipeStageView {
+    id: string,
+    label: string,
+    countBadge: string,
+    testId: string,
+    showSep: bool,
+    active: bool,
+    disabled: bool,
+    hasCount: bool,
+  }
+
+  struct PipeStudyView {
+    id: string,
+    label: string,
+    imgUrl: string,
+    active: bool,
+  }
+
+  struct PipeLayerView {
+    id: string,
+    label: string,
+    roleLabel: string,
+    imgUrl: string,
+    starGlyph: string,
+    starTitle: string,
+    depthValue: string,
+    depthReadout: string,
+    notes: string,
+    soloLabel: string,
+    hideLabel: string,
+    cardTestId: string,
+    starTestId: string,
+    planeTestId: string,
+    particlesTestId: string,
+    hasImg: bool,
+    focused: bool,
+    hiddenLayer: bool,
+    savedToPlaybook: bool,
+    canSwitchMode: bool,
+    modePlane: bool,
+    modeParticles: bool,
+    hasNotes: bool,
+  }
+
+  struct PipeUiView {
+    providerMeta: string,
+    doodleUrl: string,
+    layersSubLabel: string,
+    redirectBtnLabel: string,
+    showStrip: bool,
+    hasProviderMeta: bool,
+    showDoodleCard: bool,
+    hasDoodleUrl: bool,
+    showStudyCard: bool,
+    showLayersDrawer: bool,
+    rechoreographing: bool,
+    stages: PipeStageView[],
+    studies: PipeStudyView[],
+    layers: PipeLayerView[],
+  }
+
+  in synced(
+    showStrip: bool,
+    activeStage: "doodle" | "study" | "layers" | "canvas",
+    hasDoodle: bool,
+    providerLabel: string,
+    playbookCount: u64,
+    doodleUrl: string?,
+    studies: PipelineStudyOption[],
+    layers: PipelineLayerCardItem[],
+    rechoreographing: bool,
+  )
+  in stageClicked(id: string)
+  in openDoodleClicked
+  in backToCanvasClicked
+  in studySelected(id: string)
+  in layerSavePlaybook(id: string)
+  in layerModePlane(id: string)
+  in layerModeParticles(id: string)
+  in layerDepthChanged(id: string, value: string)
+  in layerFocusToggled(id: string)
+  in layerVisibilityToggled(id: string)
+  in rechoreographClicked
+  in closeLayersClicked
+
+  pub fact puStageSelected(emitStage: string?)
+  pub fact puOpenDoodleRequested
+  pub fact puStudySelected(emitStudy: PipelineStudyOption?)
+  pub fact puLayerModeChanged(emitLayerId: string, emitMode: "plane" | "particles")
+  pub fact puLayerDepthChanged(emitLayerId: string, emitDepth: f64)
+  pub fact puLayerFocusToggled(emitLayerId: string)
+  pub fact puLayerVisibilityToggled(emitLayerId: string)
+  pub fact puLayerSavePlaybook(emitLayerId: string?)
+  pub fact puRechoreographRequested
+
+  machine flow {
+    data {
+      showStrip: bool = false
+      activeStage: "doodle" | "study" | "layers" | "canvas" = "canvas"
+      hasDoodle: bool = false
+      providerLabel: string = ""
+      playbookCount: u64 = 0
+      doodleUrl: string? = null
+      studies: PipelineStudyOption[] = []
+      layers: PipelineLayerCardItem[] = []
+      rechoreographing: bool = false
+      emitStage: string? = null
+      emitStudy: PipelineStudyOption? = null
+      emitLayerId: string? = null
+      emitMode: "plane" | "particles" = "plane"
+      emitDepth: f64 = 0
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on stageClicked -> stay emit pub puStageSelected(emitStage)
+        on openDoodleClicked -> stay emit pub puOpenDoodleRequested
+        on backToCanvasClicked -> stay emit pub puStageSelected(emitStage)
+        on studySelected -> stay emit pub puStudySelected(emitStudy)
+        on layerSavePlaybook -> stay emit pub puLayerSavePlaybook(emitLayerId)
+        on layerModePlane -> stay emit pub puLayerModeChanged(emitLayerId, emitMode)
+        on layerModeParticles -> stay emit pub puLayerModeChanged(emitLayerId, emitMode)
+        on layerDepthChanged -> stay emit pub puLayerDepthChanged(emitLayerId, emitDepth)
+        on layerFocusToggled -> stay emit pub puLayerFocusToggled(emitLayerId)
+        on layerVisibilityToggled -> stay emit pub puLayerVisibilityToggled(emitLayerId)
+        on rechoreographClicked -> stay emit pub puRechoreographRequested
+        on closeLayersClicked -> stay emit pub puStageSelected(emitStage)
+      }
+    }
+  }
+
+  pub view ui: PipeUiView reads flow
+}

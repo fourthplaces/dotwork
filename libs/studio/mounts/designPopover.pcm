@@ -1,0 +1,67 @@
+mount DesignPopoverView to designPopover.flow {
+  kindAttr       <- ui.kindAttr
+  ariaLabel      <- ui.ariaLabel
+  title          <- ui.title
+  pickTitle      <- ui.pickTitle
+  pickApplyLabel <- ui.pickApplyLabel
+  morphPctText   <- ui.morphPctText
+  morphValueStr  <- ui.morphValueStr
+
+  isTransition      <- ui.isTransition
+  isExplore         <- ui.isExplore
+  supportsRoll      <- ui.supportsRoll
+  hasCandidates     <- ui.hasCandidates
+  showEmptyHint     <- ui.showEmptyHint
+  showPickBox       <- ui.showPickBox
+  pickApplyDisabled <- ui.pickApplyDisabled
+  hasMorphPair      <- ui.hasMorphPair
+  hasPreviewing     <- ui.hasPreviewing
+  supportsSave      <- ui.supportsSave
+
+  on closeClicked       -> closeClicked
+  on rollClicked        -> rollClicked
+  on sweepClicked       -> sweepClicked
+  on pickAllClicked     -> pickAllClicked
+  on pickNoneClicked    -> pickNoneClicked
+  on pickApplyClicked   -> pickApplyClicked
+  on morphInput         -> morphInput
+  on exitPreviewClicked -> exitPreviewClicked
+  on saveCurrentClicked -> saveCurrentClicked
+
+  slot inspectorSlot extern "@dotwork/ui/InspectorEngine" (from: ui.transitionSections)
+
+  each rollModesSlot <- ui.rollModes (key: id) as DpRollModeBtn {
+    label     <- row.label
+    titleText <- row.titleText
+    testId    <- row.testId
+    active    <- row.active
+    on clicked -> rollModeClicked(id: row.id)
+  }
+
+  each candidatesSlot <- ui.candidates (key: id) as DpCandRow {
+    badge         <- row.badge
+    takeLabel     <- row.takeLabel
+    titleText     <- row.titleText
+    previewTestId <- row.previewTestId
+    pickTestId    <- row.pickTestId
+    applyTestId   <- row.applyTestId
+    saveTestId    <- row.saveTestId
+    active        <- row.active
+    picking       <- row.picking
+    hasPatches    <- row.hasPatches
+    canSave       <- row.canSave
+    on previewClicked -> candPreviewClicked(id: row.id)
+    on pickClicked    -> candPickClicked(id: row.id)
+    on applyClicked   -> candApplyClicked(id: row.id)
+    on saveClicked    -> candSaveClicked(id: row.id)
+  }
+
+  each pickParamsSlot <- ui.pickParams (key: id) as DpPickParamRow {
+    label     <- row.label
+    valueText <- row.valueText
+    testId    <- row.testId
+    checkMark <- row.checkMark
+    checked   <- row.checked
+    on clicked -> pickParamToggled(id: row.id)
+  }
+}

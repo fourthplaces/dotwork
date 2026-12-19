@@ -1,0 +1,190 @@
+mount QuickFindModalView to quickFind.flow {
+  query                <- draft.query
+  placeholder          <- ui.placeholder
+  primaryActionLabel   <- ui.primaryActionLabel
+  secondaryKeyLabel    <- ui.secondaryKeyLabel
+  secondaryActionLabel <- ui.secondaryActionLabel
+  aiMode               <- ui.aiMode
+  dragging             <- ui.dragging
+  showSecondary        <- ui.showSecondary
+
+  on queryChanged   -> queryChanged
+  on itemActivated  -> itemActivated
+  on itemUsed       -> itemUsed
+  on movedNext      -> movedNext
+  on movedPrev      -> movedPrev
+  on askAiToggled   -> askAiToggled
+  on settingsOpened -> settingsShortcutPressed
+  on closed         -> closed
+
+  each results <- list.rows (key: id) match kind {
+    section => QfSectionRow {
+      title <- row.title
+    }
+    component => QfComponentRow {
+      itemId   <- row.id
+      name     <- row.name
+      subtitle <- row.subtitle
+      active   <- row.active
+      canUse   <- row.canUse
+      on selected -> selectedItem(id: row.id)
+      on hovered  -> hoveredItem(id: row.id)
+      on used     -> usedItem(id: row.id)
+    }
+    file => QfFileRow {
+      name     <- row.name
+      subtitle <- row.subtitle
+      active   <- row.active
+      on selected -> selectedItem(id: row.id)
+      on hovered  -> hoveredItem(id: row.id)
+    }
+    folder => QfFolderRow {
+      name     <- row.name
+      subtitle <- row.subtitle
+      active   <- row.active
+      on selected -> selectedItem(id: row.id)
+      on hovered  -> hoveredItem(id: row.id)
+    }
+    token => QfTokenRow {
+      name       <- row.name
+      valueLabel <- row.valueLabel
+      swatchBg   <- row.swatchBg
+      active     <- row.active
+      hasColor   <- row.hasColor
+      canUse     <- row.canUse
+      on selected -> selectedItem(id: row.id)
+      on hovered  -> hoveredItem(id: row.id)
+      on used     -> usedItem(id: row.id)
+    }
+    command => QfCommandRow {
+      name         <- row.name
+      statusBadge  <- row.statusBadge
+      active       <- row.active
+      hasBadge     <- row.hasBadge
+      statusActive <- row.statusActive
+      on selected -> selectedItem(id: row.id)
+      on hovered  -> hoveredItem(id: row.id)
+    }
+  }
+
+  match preview.kind at preview {
+    empty => mount QfPreviewEmpty
+    ai => mount QfPreviewAi {
+      promptText  <- preview.promptText
+      buttonLabel <- preview.buttonLabel
+      on sendPrompt -> sendAiPrompt
+    }
+    component => mount QfPreviewComponent {
+      itemId          <- preview.itemId
+      name            <- preview.name
+      path            <- preview.path
+      usageLabel      <- preview.usageLabel
+      previewImageUrl <- preview.previewImageUrl
+      hasPreviewImage <- preview.hasPreviewImage
+      canUse          <- preview.canUse
+      on goToSource     -> goToActiveSource
+      on insertInstance -> useActiveItem
+    }
+    file => mount QfPreviewFile {
+      name           <- preview.name
+      path           <- preview.path
+      targetBadge    <- preview.targetBadge
+      hasTarget      <- preview.hasTarget
+      exportsHeading <- preview.exportsHeading
+      on goToSource -> goToActiveSource
+      each exports <- preview.exports (key: id) as QfExportRow {
+        name        <- row.name
+        detail      <- row.detail
+        isComponent <- row.isComponent
+      }
+    }
+    folder => mount QfPreviewFolder {
+      name       <- preview.name
+      path       <- preview.path
+      countBadge <- preview.countBadge
+      on goToSource -> goToActiveSource
+      each children <- preview.children (key: id) as QfChildFileRow {
+        name       <- row.name
+        countLabel <- row.countLabel
+      }
+    }
+    colorToken => mount QfPreviewColorToken {
+      name          <- preview.name
+      path          <- preview.path
+      tokenValue    <- preview.tokenValue
+      contrastLabel <- preview.contrastLabel
+      swatchBg      <- preview.swatchBg
+      swatchFg      <- preview.swatchFg
+      swatchFgMuted <- preview.swatchFgMuted
+      swatchBadgeBg <- preview.swatchBadgeBg
+      canUse        <- preview.canUse
+      on goToSource -> goToActiveSource
+      on applyToken -> useActiveItem
+    }
+    valueToken => mount QfPreviewValueToken {
+      name       <- preview.name
+      path       <- preview.path
+      tokenValue <- preview.tokenValue
+      canUse     <- preview.canUse
+      on goToSource -> goToActiveSource
+      on applyToken -> useActiveItem
+    }
+    command => mount QfPreviewCommand {
+      name         <- preview.name
+      statusBadge  <- preview.statusBadge
+      hasBadge     <- preview.hasBadge
+      statusActive <- preview.statusActive
+      description  <- preview.description
+      snippet      <- preview.snippet
+      hasSnippet   <- preview.hasSnippet
+      hintText     <- preview.hintText
+      on runCommand -> goToActiveSource
+    }
+    standards => mount QfPreviewStandards {
+      title              <- preview.standardsTitle
+      syncLabel          <- preview.syncLabel
+      tomlText           <- preview.tomlText
+      tomlBtnLabel       <- preview.tomlBtnLabel
+      postureFreeform    <- preview.postureFreeform
+      postureCrafted     <- preview.postureCrafted
+      postureStrict      <- preview.postureStrict
+      readOff            <- preview.readOff
+      readAa             <- preview.readAa
+      readAaPlus         <- preview.readAaPlus
+      readAaa            <- preview.readAaa
+      showToml           <- preview.showToml
+      showPosture        <- preview.showPosture
+      hasHiddenStandards <- preview.hasHiddenStandards
+      on selectFreeform   -> selectFreeform
+      on selectCrafted    -> selectCrafted
+      on selectStrict     -> selectStrict
+      on selectReadOff    -> selectReadOff
+      on selectReadAa     -> selectReadAa
+      on selectReadAaPlus -> selectReadAaPlus
+      on selectReadAaa    -> selectReadAaa
+      on showAllPressed   -> showAllStandardsPressed
+      on toggleToml       -> tomlToggled
+      each switches <- preview.switches (key: id) as QfStandardSwitchRow {
+        label   <- row.label
+        detail  <- row.detail
+        enabled <- row.enabled
+        on toggled -> standardSwitchToggled(id: row.id)
+      }
+    }
+    properties => mount QfPreviewProperties {
+      heading <- preview.propHeading
+      on openInspector -> openInspectorPressed
+      each groups <- preview.propGroups (key: id) as QfPropertyGroupCard {
+        title    <- row.title
+        keywords <- row.keywords
+      }
+      each tokens <- preview.propTokens (key: id) as QfPropTokenRow {
+        name       <- row.name
+        valueLabel <- row.valueLabel
+        swatchBg   <- row.swatchBg
+        hasColor   <- row.hasColor
+        on selected -> selectTokenItem(id: row.id)
+      }
+    }
+  }
+}

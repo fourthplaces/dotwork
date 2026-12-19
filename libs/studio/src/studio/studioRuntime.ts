@@ -1955,14 +1955,35 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     group.deferNotify(flushBookLoad);
   });
 
-  // 7. External `studio.subscribe(listener)` bridge: ZERO `assembleState()` when `listeners.size === 0`!
-  const unsubGroup = group.subscribe(() => {
+  // 7. External `studio.subscribe(listener)` bridge:
+  // Subscribes ONLY to the 9 core/domain contexts (NOT `layer: ui` panel contexts sharing `group`),
+  // so UI-local transitions inside the unified `StudioMachineGroup` never trigger redundant
+  // `assembleState()` cycles or feedback loops, while keeping atomic `group.deferNotify` batching.
+  const flushExternalListeners = () => {
     if (disposed || listeners.size === 0) return;
     const settled = assembleState();
     for (const listener of Array.from(listeners)) {
       listener(settled);
     }
-  });
+  };
+  const scheduleExternalListeners = () => {
+    if (disposed || listeners.size === 0) return;
+    group.deferNotify(flushExternalListeners);
+  };
+  const coreExternalUnsubs = [
+    studioShell.subscribe(scheduleExternalListeners),
+    catalog.subscribe(scheduleExternalListeners),
+    pipeline.subscribe(scheduleExternalListeners),
+    designer.subscribe(scheduleExternalListeners),
+    session.subscribe(scheduleExternalListeners),
+    notes.subscribe(scheduleExternalListeners),
+    stage.subscribe(scheduleExternalListeners),
+    selection.subscribe(scheduleExternalListeners),
+    canvas.subscribe(scheduleExternalListeners),
+  ];
+  const unsubGroup = () => {
+    for (const u of coreExternalUnsubs) u();
+  };
 
   // ── Atomic multi-context actions & direct StageHost commands ─────────────────────────
 
@@ -2087,6 +2108,10 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
     },
     escapePressed() {
       if (disposed) return;
+      if (studioShell.views.ui().topBarPopover !== "none") {
+        studioShell.in.topBarPopoverClosed();
+        return;
+      }
       const prev = assembleState();
       const decision: EscapeDecision = decideEscapeCore(buildEscapeContext(prev));
       group.batch(() => {

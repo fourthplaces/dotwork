@@ -11,20 +11,21 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use paperclip_mount::{
-    compile_pcm_verified, render_binding_evidence_json, ManifestSource, TargetKind,
+    compile_pcm_verified_with_runtime, render_binding_evidence_json, ManifestSource, TargetKind,
 };
 
 use crate::exit;
 
 const MOUNT_USAGE: &str = "\
 Usage:
-  dotwork mount <file.pcm> [--ui <ui.manifest.v1.json>]* [--machine <machine.manifest.v1.json>]* [--target react|dom] [--out <dir>]
+  dotwork mount <file.pcm> [--ui <ui.manifest.v1.json>]* [--machine <machine.manifest.v1.json>]* [--target react|dom] [--dom-runtime-import <spec>] [--out <dir>]
 
 Options:
-  --ui <path>        Path to a ui.manifest.v1 JSON file (repeatable)
-  --machine <path>   Path to a machine.manifest.v1 JSON file (repeatable)
-  --target <kind>    Output target: react (default) | dom
-  --out <dir>        Output directory for generated mounts & binding.evidence.v1 JSON (default: .)
+  --ui <path>                  Path to a ui.manifest.v1 JSON file (repeatable)
+  --machine <path>             Path to a machine.manifest.v1 JSON file (repeatable)
+  --target <kind>              Output target: react (default) | dom
+  --dom-runtime-import <spec>  Import shared DOM runtime helpers from <spec> (for --target dom)
+  --out <dir>                  Output directory for generated mounts & binding.evidence.v1 JSON (default: .)
 ";
 
 /// Stages all output files to temporary sibling paths first, backs up any existing destination
@@ -137,6 +138,7 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
     let mut ui_paths: Vec<PathBuf> = Vec::new();
     let mut machine_paths: Vec<PathBuf> = Vec::new();
     let mut target = TargetKind::React;
+    let mut dom_runtime_import: Option<String> = None;
     let mut out_dir = PathBuf::from(".");
 
     let mut i = 0usize;
@@ -173,6 +175,14 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
                         return exit::USAGE;
                     }
                 };
+                i += 2;
+            }
+            "--dom-runtime-import" => {
+                let Some(spec) = args.get(i + 1) else {
+                    eprintln!("dotwork mount: --dom-runtime-import requires a module specifier");
+                    return exit::USAGE;
+                };
+                dom_runtime_import = Some(spec.clone());
                 i += 2;
             }
             "--out" => {
@@ -251,12 +261,13 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
         machine_sources.push(ManifestSource::new(p.to_string_lossy().into_owned(), bytes));
     }
 
-    let mut compiled = match compile_pcm_verified(
+    let mut compiled = match compile_pcm_verified_with_runtime(
         &pcm_src,
         &pcm_path.to_string_lossy(),
         &ui_sources,
         &machine_sources,
         target,
+        dom_runtime_import.as_deref(),
     ) {
         Ok(c) => c,
         Err(e) => {

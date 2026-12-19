@@ -1,0 +1,34 @@
+mount StudioModalsView to studioModals.flow {
+  match ui.activeKind at activeModal {
+    none => mount SmEmpty
+    newProject => mount SmNewProjectModal {
+      draft     <- ui.newProjectDraft
+      canSubmit <- ui.canCreateProject
+      on draftChanged  -> newProjectDraftChanged
+      on submitted     -> newProjectSubmitted
+      on createClicked -> newProjectCreateClicked
+      on closed        -> modalClosed
+    }
+    shortcuts => mount SmShortcutsModal {
+      on closed -> modalClosed
+      each groups <- ui.shortcutGroups (key: id) as SmShortcutGroup {
+        category <- row.category
+        each items <- row.items (key: id) as SmShortcutRow {
+          label      <- row.label
+          whenLabel  <- row.whenLabel
+          shortcut   <- row.shortcut
+          contextual <- row.contextual
+          hasWhen    <- row.hasWhen
+        }
+      }
+    }
+    doodle => mount SmDoodleModal {
+      title <- ui.doodleTitle
+      slot canvasSlot extern "@dotwork/ui/DoodleCanvas" (from: ui.doodleClearSeq)
+      on titleChanged -> doodleTitleChanged
+      on clearPressed -> doodleClearPressed
+      on savePressed  -> doodleSavePressed
+      on closed       -> modalClosed
+    }
+  }
+}

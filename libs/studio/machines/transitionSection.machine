@@ -1,0 +1,41 @@
+context transitionSection (layer: ui) {
+  struct TransitionUiView {
+    title: string,
+    summary: string,
+    chevronText: string,
+    visible: bool,
+    open: bool,
+    hasSummary: bool,
+    inherited: bool,
+    singleSection: bool,
+    sections: InspectorSection[],
+  }
+
+  in synced(
+    title: string,
+    summary: string?,
+    sections: InspectorSection[],
+    defaultOpen: bool
+  )
+
+  in toggleClicked
+
+  machine flow {
+    data {
+      title: string = "Transition"
+      summary: string? = null
+      sections: InspectorSection[] = []
+      open: bool = false
+      initialized: bool = false
+    }
+
+    states initial active {
+      active {
+        on synced
+        on toggleClicked
+      }
+    }
+  }
+
+  view ui: TransitionUiView reads flow
+}

@@ -23,7 +23,7 @@ import {
   type GpuBundleLike,
   type PassGraph,
 } from './gpu/index.ts';
-import { buildRenderInspectorSections } from './inspector.ts';
+import { buildRenderInspectorSections, translateRenderControlChange } from './inspector.ts';
 import {
   buildDefaultRenderDocument,
   loadStarterRenderModule,
@@ -493,7 +493,32 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
   };
 
   const setControl: NonNullable<StageHost['setControl']> = (controlId, value) => {
-    if (controlId.startsWith('param.')) {
+    const translated = translateRenderControlChange(
+      controlId,
+      value as Parameters<typeof translateRenderControlChange>[1],
+    );
+    if (translated) {
+      switch (translated.kind) {
+        case 'param':
+          applyParamValue(translated.paramId, translated.value);
+          break;
+        case 'preset':
+          authoring.applyPreset?.(translated.presetId);
+          return;
+        case 'state':
+          activeSceneId = translated.stateId;
+          artwork?.goToScene(translated.stateId);
+          break;
+        case 'demoSample':
+          authoring.setDemoSample?.(translated.sampleId);
+          return;
+        case 'transitionPreview':
+          renderOnce(0);
+          return;
+        default:
+          break;
+      }
+    } else if (controlId.startsWith('param.')) {
       applyParamValue(controlId.slice('param.'.length), value);
     } else if (controlId === 'source.sample' && typeof value === 'string') {
       activeSample = value as DemoSourceSample;
@@ -659,6 +684,10 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
           artwork?.fireCue(cueId);
           renderOnce(0);
         }
+        break;
+      }
+      case 'setControl': {
+        setControl(command.controlId, command.value);
         break;
       }
       case 'goToScene': {

@@ -19,6 +19,7 @@ use paperclip::ast::{Expr, TriggerAtom, VariantKind};
 use paperclip::engine::BindingSource;
 
 use crate::css::{HtmlCssOutput, HtmlNode, LoweredComponent, ReactComponentCall};
+use paperclip::SlotState;
 
 /// Options controlling compiled `pc-dom` ES module emission.
 #[derive(Debug, Clone)]
@@ -368,8 +369,7 @@ struct CompiledTemplate {
     signal_targets: Vec<SignalTargetBinding>,
     child_comps: Vec<ChildCompBinding>,
     mounted_targets: Vec<MountedTargetBinding>,
-    primary_control_path: Option<Vec<usize>>,
-    interactive_count: usize,
+    controls: Vec<Vec<usize>>,
 }
 
 struct CompileCtx<'a> {
@@ -480,45 +480,27 @@ impl<'a> CompileCtx<'a> {
                     }
                 }
 
+                let first_signal = self.tpl.signal_targets.len();
                 if let Some(fwds) = self.signal_forwards.get(source_id) {
-                    let target_path = if !is_interactive_tag(tag) && react_instance.is_some() {
-                        find_single_interactive_descendant(children, path)
-                            .unwrap_or_else(|| path.to_vec())
-                    } else {
-                        path.to_vec()
-                    };
                     for fwd in fwds {
                         self.tpl.signal_targets.push(SignalTargetBinding {
                             signal_name: fwd.target.clone(),
                             event: fwd.event.clone(),
-                            path: target_path.clone(),
+                            path: path.to_vec(),
                             child_idx: None,
                         });
                     }
                 }
+                let end_signal = self.tpl.signal_targets.len();
 
                 if is_interactive_tag(tag) {
-                    self.tpl.interactive_count += 1;
-                    if self.tpl.interactive_count == 1 {
-                        self.tpl.primary_control_path = Some(path.to_vec());
-                    } else {
-                        self.tpl.primary_control_path = None;
-                    }
+                    self.tpl.controls.push(path.to_vec());
                 }
-
+                let node_index = self.tpl.named_nodes.len();
                 if let Some(n) = name {
-                    // If this named element is a non-interactive wrapper around a single interactive
-                    // child (e.g. a kit.PrimaryButton wrapper), find that inner interactive child
-                    // so `nodes[n]` forwards seamlessly to the real control!
-                    let target_path = if !is_interactive_tag(tag) && react_instance.is_some() {
-                        find_single_interactive_descendant(children, path)
-                            .unwrap_or_else(|| path.to_vec())
-                    } else {
-                        path.to_vec()
-                    };
                     self.tpl.named_nodes.push(NamedNodeBinding {
                         name: n.clone(),
-                        path: target_path,
+                        path: path.to_vec(),
                     });
                 }
 
@@ -582,7 +564,21 @@ impl<'a> CompileCtx<'a> {
                     return;
                 }
 
+                let first_control = self.tpl.controls.len();
                 self.emit_children(children, path);
+
+                // Forward a wrapper's own name and events to its only control.
+                // Use the emitted path: filled slots have no DOM anchor nodes.
+                if react_instance.is_some() && !is_interactive_tag(tag) {
+                    if let [target] = &self.tpl.controls[first_control..] {
+                        if name.is_some() {
+                            self.tpl.named_nodes[node_index].path.clone_from(target);
+                        }
+                        for signal in &mut self.tpl.signal_targets[first_signal..end_signal] {
+                            signal.path.clone_from(target);
+                        }
+                    }
+                }
 
                 self.tpl.html.push_str("</");
                 self.tpl.html.push_str(tag);
@@ -663,7 +659,7 @@ impl<'a> CompileCtx<'a> {
     fn emit_children(&mut self, children: &[HtmlNode], parent_path: &[usize]) {
         let mut child_idx = 0usize;
         let mut prev_was_text = false;
-        let mut open_slots: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut open_slots: Vec<(String, Option<Vec<usize>>)> = Vec::new();
         let mut outside_slot_nodes = 0usize;
         let mut completed_slots_in_parent: Vec<usize> = Vec::new();
 
@@ -682,25 +678,33 @@ impl<'a> CompileCtx<'a> {
                     let mut p = parent_path.to_vec();
                     p.push(child_idx);
                     self.emit_node(child, &p, false, &[]);
-                    if open_slots.is_empty() {
+                    if open_slots.iter().all(|(_, sp)| sp.is_none()) {
                         outside_slot_nodes += 1;
                     }
                     child_idx += 1;
                     prev_was_text = true;
                 }
-                HtmlNode::SlotStart { name, .. } => {
-                    let mut p = parent_path.to_vec();
-                    p.push(child_idx);
-                    self.emit_node(child, &p, false, &[]);
-                    open_slots.push((name.clone(), p));
-                    child_idx += 1;
-                    prev_was_text = false;
+                HtmlNode::SlotStart { name, owner_virt_id, state, .. } => {
+                    let is_public_slot = owner_virt_id.is_none()
+                        && !matches!(state, SlotState::Filled)
+                        && !self.tpl.slots.iter().any(|s| s.name == *name)
+                        && !open_slots.iter().any(|(n, sp)| sp.is_some() && n == name);
+                    if is_public_slot {
+                        let mut p = parent_path.to_vec();
+                        p.push(child_idx);
+                        self.emit_node(child, &p, false, &[]);
+                        open_slots.push((name.clone(), Some(p)));
+                        child_idx += 1;
+                        prev_was_text = false;
+                    } else {
+                        open_slots.push((name.clone(), None));
+                    }
                 }
                 HtmlNode::SlotEnd { name, .. } => {
-                    let mut p = parent_path.to_vec();
-                    p.push(child_idx);
-                    self.emit_node(child, &p, false, &[]);
-                    if let Some((open_name, start_path)) = open_slots.pop() {
+                    if let Some((open_name, Some(start_path))) = open_slots.pop() {
+                        let mut p = parent_path.to_vec();
+                        p.push(child_idx);
+                        self.emit_node(child, &p, false, &[]);
                         let slot_name = if open_name.is_empty() {
                             name.clone()
                         } else {
@@ -717,18 +721,18 @@ impl<'a> CompileCtx<'a> {
                             has_fallback,
                             sole_child: false,
                         });
-                        if open_slots.is_empty() {
+                        if open_slots.iter().all(|(_, sp)| sp.is_none()) {
                             completed_slots_in_parent.push(slot_vec_idx);
                         }
+                        child_idx += 1;
+                        prev_was_text = false;
                     }
-                    child_idx += 1;
-                    prev_was_text = false;
                 }
                 other => {
                     let mut p = parent_path.to_vec();
                     p.push(child_idx);
                     self.emit_node(other, &p, false, &[]);
-                    if open_slots.is_empty() {
+                    if open_slots.iter().all(|(_, sp)| sp.is_none()) {
                         outside_slot_nodes += 1;
                     }
                     child_idx += 1;
@@ -738,58 +742,6 @@ impl<'a> CompileCtx<'a> {
         }
         if outside_slot_nodes == 0 && completed_slots_in_parent.len() == 1 {
             self.tpl.slots[completed_slots_in_parent[0]].sole_child = true;
-        }
-    }
-}
-
-fn find_single_interactive_descendant(children: &[HtmlNode], parent_path: &[usize]) -> Option<Vec<usize>> {
-    let mut found: Option<Vec<usize>> = None;
-    let mut count = 0usize;
-    walk_interactive(children, parent_path, &mut found, &mut count);
-    if count == 1 {
-        found
-    } else {
-        None
-    }
-}
-
-fn walk_interactive(
-    children: &[HtmlNode],
-    parent_path: &[usize],
-    found: &mut Option<Vec<usize>>,
-    count: &mut usize,
-) {
-    let mut child_idx = 0usize;
-    let mut prev_was_text = false;
-    for child in children {
-        match child {
-            HtmlNode::Text { value, prop_name, .. } => {
-                if prop_name.is_none() && value.is_empty() {
-                    continue;
-                }
-                if prev_was_text {
-                    child_idx += 1;
-                }
-                child_idx += 1;
-                prev_was_text = true;
-            }
-            HtmlNode::Element { tag, children: grand, .. } => {
-                let mut p = parent_path.to_vec();
-                p.push(child_idx);
-                if is_interactive_tag(tag) {
-                    *count += 1;
-                    if *count == 1 {
-                        *found = Some(p.clone());
-                    }
-                }
-                walk_interactive(grand, &p, found, count);
-                child_idx += 1;
-                prev_was_text = false;
-            }
-            _ => {
-                child_idx += 1;
-                prev_was_text = false;
-            }
         }
     }
 }
@@ -938,6 +890,25 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
     header.push_str("// Auto-generated by Paperclip Metal (`paperclip-html` pc-dom). Do not edit.\n");
 
     if let Some(css_path) = &opts.css_import_path {
+        // Emit transitive CSS imports for imported `.pc` token/component modules BEFORE this
+        // module's own CSS so consumer overrides win the cascade (mirrors `emit_react_tsx`).
+        // Critical when imported components (e.g. `kit-icons.pc`) are statically inlined into
+        // the caller's `<template>` without importing their `.pc.dom.ts` JS module.
+        let mut emitted_css: BTreeSet<String> = BTreeSet::new();
+        emitted_css.insert(css_path.clone());
+        for imp in &output.imports {
+            if imp.has_tokens || imp.has_html_components {
+                let imp_css = imp
+                    .css_import
+                    .clone()
+                    .or_else(|| imp.path.ends_with(".pc").then(|| format!("{}.css", imp.path)));
+                if let Some(spec) = imp_css {
+                    if emitted_css.insert(spec.clone()) {
+                        header.push_str(&format!("import {};\n", js_str(&spec)));
+                    }
+                }
+            }
+        }
         header.push_str(&format!("import {};\n", js_str(css_path)));
     }
 
@@ -1176,7 +1147,10 @@ fn emit_component_class(
     for st in &tpl.signal_targets {
         if st.child_idx.is_some() {
             child_sig_targets.push(st);
-        } else if matches!(st.event.as_str(), "input" | "change" | "commit" | "cancel") {
+        } else if matches!(
+            st.event.as_str(),
+            "input" | "change" | "commit" | "enter" | "altCommit" | "cancel" | "blur" | "moveNext" | "movePrev" | "tab" | "settings"
+        ) {
             let gi = if let Some(&existing) = path_to_input_group.get(&st.path) {
                 existing
             } else {
@@ -1256,7 +1230,7 @@ fn emit_component_class(
         for ci in 0..control_sig_targets.len() {
             out.push_str(&format!("  _se{ci}: any;\n"));
         }
-        if tpl.primary_control_path.is_some() {
+        if tpl.controls.len() == 1 {
             out.push_str("  readonly primaryControl: Element;\n");
         }
         for ti in 0..tpl.dyn_texts.len() {
@@ -1334,7 +1308,7 @@ fn emit_component_class(
     for mt in &tpl.mounted_targets {
         trie.insert(&mt.path);
     }
-    if let Some(pcp) = &tpl.primary_control_path {
+    if let [pcp] = tpl.controls.as_slice() {
         trie.insert(pcp);
     }
 
@@ -1573,7 +1547,7 @@ fn emit_component_class(
         out.push_str("    };\n");
     }
 
-    if let Some(pcp) = &tpl.primary_control_path {
+    if let [pcp] = tpl.controls.as_slice() {
         out.push_str(&format!("    this.primaryControl = {};\n", &var_map[pcp]));
     }
 
@@ -1763,6 +1737,10 @@ fn emit_component_class(
                             "    const _va{ai} = v == null ? \"\" : String(v); if (_va{ai} !== this._da{ai}) {{ this._da{ai} = _va{ai}; if (this._a{ai}.value !== _va{ai}) this._a{ai}.value = _va{ai}; }}\n"
                         ));
                     }
+                } else if da.attr == "data-focus-seq" {
+                    out.push_str(&format!(
+                        "    const _fs{ai} = v == null ? null : String(v); if (_fs{ai} !== this._da{ai}) {{ this._da{ai} = _fs{ai}; if (_fs{ai} === null) this._a{ai}.removeAttribute({a}); else {{ this._a{ai}.setAttribute({a}, _fs{ai}); if (Number(_fs{ai}) > 0) this._a{ai}.focus?.(); }} }}\n"
+                    ));
                 } else {
                     out.push_str(&format!(
                         "    const _sa{ai} = v == null ? null : String(v); if (_sa{ai} !== this._da{ai}) {{ this._da{ai} = _sa{ai}; if (_sa{ai} === null) this._a{ai}.removeAttribute({a}); else this._a{ai}.setAttribute({a}, _sa{ai}); }}\n"
@@ -1945,6 +1923,10 @@ fn emit_component_class(
                     "    if ({acc} !== undefined) {{ const _s = {acc} === null ? \"\" : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (this._a{ai}.value !== _s) this._a{ai}.value = _s; }} }}\n"
                 ));
             }
+        } else if da.attr == "data-focus-seq" {
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _s = {acc} === null ? null : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (_s === null) this._a{ai}.removeAttribute({a}); else {{ this._a{ai}.setAttribute({a}, _s); if (Number(_s) > 0) this._a{ai}.focus?.(); }} }} }}\n"
+            ));
         } else {
             out.push_str(&format!(
                 "    if ({acc} !== undefined) {{ const _s = {acc} === null ? null : String({acc}); if (_s !== this._da{ai}) {{ this._da{ai} = _s; if (_s === null) this._a{ai}.removeAttribute({a}); else this._a{ai}.setAttribute({a}, _s); }} }}\n"
@@ -2050,8 +2032,38 @@ fn emit_component_class(
                             js_str(sname),
                             js_str(pname)
                         )),
+                        "enter" => opts_parts.push(format!(
+                            "onEnter: ({v_arg}) => this._emitSig({}, {{ {}: v }})",
+                            js_str(sname),
+                            js_str(pname)
+                        )),
+                        "altCommit" => opts_parts.push(format!(
+                            "onAltEnter: ({v_arg}) => this._emitSig({}, {{ {}: v }})",
+                            js_str(sname),
+                            js_str(pname)
+                        )),
                         "cancel" => opts_parts.push(format!(
                             "onCancel: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "blur" => opts_parts.push(format!(
+                            "onBlur: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "moveNext" => opts_parts.push(format!(
+                            "onMoveNext: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "movePrev" => opts_parts.push(format!(
+                            "onMovePrev: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "tab" => opts_parts.push(format!(
+                            "onTab: () => this._emitSig({}, {{}})",
+                            js_str(sname)
+                        )),
+                        "settings" => opts_parts.push(format!(
+                            "onSettings: () => this._emitSig({}, {{}})",
                             js_str(sname)
                         )),
                         _ => {}
@@ -2073,16 +2085,27 @@ fn emit_component_class(
                     out.push_str(&format!(
                         "    if (name === {sname} && !this._sigWired.has({wkey})) {{\n\
                          \x20     this._sigWired.add({wkey});\n\
-                         \x20     this._sigClean.push(pushTopLayer(this._se{si} ?? this.root, {{ onDismiss: () => this._emitSig({sname}, {{}}) }}));\n\
+                         \x20     const _tl = this._se{si} ?? this.root;\n\
+                         \x20     const _isModal = _tl.getAttribute?.(\"aria-modal\") === \"true\";\n\
+                         \x20     this._sigClean.push(pushTopLayer(_tl, {{ onDismiss: () => this._emitSig({sname}, {{}}), trapFocus: _isModal, dismissOnOutsidePointer: _isModal }}));\n\
                          \x20   }}\n"
                     ));
                 } else {
                     let dom_ev = match st.event.as_str() {
                         "press" | "click" => "click",
+                        "dblclick" | "doublePress" => "dblclick",
+                        "hover" | "pointerEnter" | "mouseEnter" => "pointerenter",
+                        "hoverEnd" | "pointerLeave" | "mouseLeave" => "pointerleave",
                         "submit" => "submit",
                         other => other,
                     };
-                    let prevent = if dom_ev == "submit" { "ev.preventDefault(); " } else { "" };
+                    let prevent = if dom_ev == "submit" {
+                        "ev.preventDefault(); "
+                    } else if !st.path.is_empty() && matches!(dom_ev, "click" | "dblclick") {
+                        "ev.stopPropagation(); "
+                    } else {
+                        ""
+                    };
                     let ev_arg = if emit_types { "ev: Event" } else { "ev" };
                     out.push_str(&format!(
                         "    if (name === {sname} && !this._sigWired.has({wkey}) && this._se{si}) {{\n\
@@ -2611,5 +2634,76 @@ public component ConfirmDialog {
         assert!(ts.contains("this._sigWired.has(\"ch0\")"), "child component signal key missing:\n{ts}");
         assert!(ts.contains("this._c0.onSignal(\"closeClicked\""), "transitive child onSignal missing:\n{ts}");
         assert!(ts.contains("this._c0.setSignalDisabled?.(\"closeClicked\", disabled)"), "transitive child disable missing:\n{ts}");
+    }
+
+    #[test]
+    fn forwarded_control_uses_emitted_indices_after_inlined_slots() {
+        let out = lower_single(r#"
+public component Picker {
+  render div picker {
+    slot heading
+    div { slot children }
+    input choice(type: "radio")
+  }
+}
+public component Shell {
+  render div {
+    Picker picker {
+      insert heading { span { text "Models" } }
+      span { text "Model" }
+    }
+  }
+}
+"#);
+        let comp = out.components.iter().find(|comp| comp.name == "Shell").unwrap();
+        let mut ctx = CompileCtx {
+            local_components: &BTreeSet::new(),
+            imported_namespaces: &BTreeSet::new(),
+            signal_forwards: &comp.signal_forwards,
+            tpl: CompiledTemplate::default(),
+        };
+        ctx.compile_root(comp);
+        let named = |key| &ctx.tpl.named_nodes.iter().find(|n| n.name == key).unwrap().path;
+        assert_eq!(named("choice"), &[0, 2]);
+        assert_eq!(named("picker"), named("choice"));
+    }
+
+    #[test]
+    fn skips_inlined_child_slot_anchors_to_prevent_duplicate_slot_keys() {
+        let src = r##"
+public component Box {
+  render div box {
+    slot children {
+      span { text "default" }
+    }
+  }
+}
+
+public component Shell {
+  render div shell {
+    Box {
+      span { text "one" }
+    }
+    Box {
+      span { text "two" }
+    }
+    slot body
+  }
+}
+"##;
+        let out = lower_single(src);
+        let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+        assert!(ts.contains("export function createShell"), "missing Shell factory:\n{ts}");
+        let shell_block = ts.split("class _H_Shell").nth(1).expect("missing _H_Shell");
+        assert_eq!(
+            shell_block.matches("\"children\": createSlot(").count(),
+            0,
+            "inlined filled child slots must not register on parent _H_Shell:\n{shell_block}"
+        );
+        assert_eq!(
+            shell_block.matches("\"body\": createSlot(").count(),
+            1,
+            "parent open slot must register exactly once:\n{shell_block}"
+        );
     }
 }

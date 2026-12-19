@@ -1,0 +1,1256 @@
+target html
+
+import "./tokens.pc" as theme
+
+public component RpQueuedRow {
+  prop textVal = ""
+  prop badgeText = ""
+  prop rowTestId = ""
+  prop sendNowTestId = ""
+
+  variant hasBadge
+
+  signal sendNowClicked
+  signal removeClicked
+
+  render div root(data-testid: rowTestId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space3
+      padding: { x: theme.space03, y: 5px }
+      borderRadius: theme.radiusSm
+      background: theme.bgWell
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+    }
+
+    span txt {
+      style {
+        flex: 1
+        minWidth: 0
+        font: { size: theme.textMicro }
+        color: theme.inkPrimary
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text textVal
+    }
+
+    span bdg {
+      style {
+        display: none
+        font: { size: theme.textBody }
+        color: theme.inkMuted
+      }
+      style variant hasBadge {
+        display: inline
+      }
+      text badgeText
+    }
+
+    button sendBtn(type: "button", data-testid: sendNowTestId) {
+      style {
+        height: 20px
+        padding: { x: theme.space3, y: 0 }
+        borderRadius: theme.radiusXs
+        border: { width: 1px, style: solid, color: theme.accent }
+        background: theme.accentSoft
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textBody, weight: 600 }
+        cursor: pointer
+      }
+      on click -> sendNowClicked
+      text "Send now"
+    }
+
+    button remBtn(type: "button", aria-label: "Remove queued message") {
+      style {
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        font: { size: theme.textSmall }
+        cursor: pointer
+        padding: 0
+      }
+      on click -> removeClicked
+      text "×"
+    }
+  }
+}
+
+public component RpSwarmWorkerRow {
+  prop label = ""
+  prop statusText = ""
+  prop rowTestId = ""
+  prop stopTestId = ""
+
+  variant running
+
+  signal stopClicked
+
+  render div root(data-testid: rowTestId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space3
+      padding: { x: theme.space3, y: 3px }
+      borderRadius: theme.radiusXs
+      background: theme.bgPanelSubtle
+      font: { size: theme.textBody }
+    }
+
+    span lbl {
+      style {
+        color: theme.inkPrimary
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+
+    div right {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space3
+        flexShrink: 0
+      }
+      span st {
+        style {
+          color: theme.inkMuted
+        }
+        text statusText
+      }
+      button stopBtn(type: "button", data-testid: stopTestId) {
+        style {
+          display: none
+          height: 18px
+          padding: { x: 5px, y: 0 }
+          borderRadius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.border }
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textBody }
+          cursor: pointer
+        }
+        style variant running {
+          display: inline-flex
+          alignItems: center
+        }
+        on click -> stopClicked
+        text "Stop"
+      }
+    }
+  }
+}
+
+public component RpLiveStepRow {
+  prop label = ""
+  prop statusGlyph = "✓"
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: 5px
+      font: { size: theme.textBody }
+      color: theme.inkMuted
+    }
+    span g {
+      text statusGlyph
+    }
+    span lbl {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+  }
+}
+
+public component RpAttachmentChip {
+  prop name = ""
+
+  signal removeClicked
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space3, y: theme.space01 }
+      borderRadius: theme.radiusSm
+      background: theme.bgWell
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      font: { size: theme.textBody }
+      color: theme.inkPrimary
+    }
+    span lbl {
+      text name
+    }
+    button remBtn(type: "button", aria-label: "Remove attachment") {
+      style {
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+        padding: 0
+      }
+      on click -> removeClicked
+      text "×"
+    }
+  }
+}
+
+public component RpResponderBtn {
+  prop label = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button root(type: "button", data-testid: testId) {
+    style {
+      height: 20px
+      padding: { x: theme.space3, y: 0 }
+      borderRadius: theme.radiusXs
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textBody, weight: 500 }
+      cursor: pointer
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+      color: theme.inkPrimary
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component RpModelBtn {
+  prop label = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button root(type: "button", data-testid: testId) {
+    style {
+      height: 22px
+      padding: { x: 7px, y: 0 }
+      borderRadius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textBody, weight: 500 }
+      cursor: pointer
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+      color: theme.inkPrimary
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component RightPanelView {
+  prop panelWidth = 300px
+  prop scopeTitle = ""
+  prop designEmptyTitle = "No visual styles"
+  prop designEmptyHint = "Select a layer on the canvas or in Layers to edit its visual styles."
+  prop workingTitle = "Working…"
+  prop typingText = ""
+  prop seenByText = ""
+  prop selectedLayerLabel = ""
+  prop responderStatusLabel = ""
+  prop doodleLabel = ""
+  prop doodleDimLabel = "Dim"
+  prop composerDraft = ""
+  prop composerPlaceholder = "Ask Designer to edit or explore…"
+  prop sendBtnLabel = "Send"
+  prop feedbackNotice = ""
+  prop lightboxUrl = ""
+  prop lightboxLabel = ""
+
+  variant tabDesign
+  variant tabProperties
+  variant tabChat
+  variant showChatTab
+  variant canStepBack
+
+  variant hasStatesSection
+  variant hasDesignInspector
+  variant showDesignEmpty
+  variant designEmptyHasProps
+  variant hasMultiSelect
+  variant hasDesignPopover
+
+  variant hasTransitionSection
+  variant hasPropsInspector
+  variant hasTriggersSection
+  variant showPropsEmpty
+
+  variant showChatEmpty
+  variant hasPinnedThread
+  variant showLiveWorking
+  variant hasSwarmWorkers
+  variant hasTyping
+  variant hasSeenBy
+  variant feedbackMode
+  variant hasSelectedLayerChip
+  variant showResponderBar
+  variant hasDoodleContext
+  variant hasQueuedMessages
+  variant hasAttachments
+  variant runSettingsOpen
+  variant experimentBold
+  variant canSendFeedback
+  variant showRunSettingsBtn
+  variant lightboxOpen
+
+  signal selectDesignTab
+  signal selectPropertiesTab
+  signal selectChatTab
+  signal collapseClicked
+  signal stepBackClicked
+  signal openPropsFromEmpty
+  signal stopTurnClicked
+  signal clearSelectedLayerClicked
+  signal toggleDoodlesDimmedClicked
+  signal clearDoodlesClicked
+  signal toggleRunSettingsClicked
+  signal toggleExperimentBoldClicked
+  signal toggleFeedbackModeClicked
+  signal composerDraftChanged(value: string)
+  signal composerSubmitted
+  signal sendBtnClicked
+  signal closeLightboxClicked
+
+  render div shell {
+    style {
+      position: fixed
+      top: 12px
+      right: 12px
+      bottom: 12px
+      width: panelWidth
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+      zIndex: 35
+      pointerEvents: none
+    }
+
+    aside panel(data-floating-panel: "right") {
+      style {
+        position: relative
+        flex: 1
+        minHeight: 0
+        display: flex
+        flexDirection: column
+        borderRadius: theme.radiusLg
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgPanel
+        boxShadow: 0 14px 40px theme.shadowPanel
+        color: theme.inkPrimary
+        overflow: hidden
+        pointerEvents: auto
+      }
+
+      div resizeSlotWrap {
+        slot resizeGripSlot
+      }
+
+      // Header Tabs
+      header head {
+        style {
+          height: 44px
+          padding: { top: 0, right: 10px, bottom: 0, left: theme.space04 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space03
+          flexShrink: 0
+        }
+
+        div tabs {
+          style {
+            display: flex
+            alignItems: stretch
+            gap: theme.space04
+            height: 100%
+          }
+
+          button designTabBtn(type: "button", data-testid: "tab-design") {
+            style {
+              border: none
+              borderBottom: { width: 2px, style: solid, color: transparent }
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: theme.textXs, weight: 500 }
+              cursor: pointer
+              padding: { x: theme.space01, y: 0 }
+            }
+            style variant tabDesign {
+              color: theme.inkPrimary
+              borderBottom: { width: 2px, style: solid, color: theme.inkPrimary }
+            }
+            on click -> selectDesignTab
+            text "Design"
+          }
+
+          button propsTabBtn(type: "button", data-testid: "tab-properties") {
+            style {
+              border: none
+              borderBottom: { width: 2px, style: solid, color: transparent }
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: theme.textXs, weight: 500 }
+              cursor: pointer
+              padding: { x: theme.space01, y: 0 }
+            }
+            style variant tabProperties {
+              color: theme.inkPrimary
+              borderBottom: { width: 2px, style: solid, color: theme.inkPrimary }
+            }
+            on click -> selectPropertiesTab
+            text "Properties"
+          }
+
+          button chatTabBtn(type: "button", data-testid: "tab-chat") {
+            style {
+              display: none
+              border: none
+              borderBottom: { width: 2px, style: solid, color: transparent }
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: theme.textXs, weight: 500 }
+              cursor: pointer
+              padding: { x: theme.space01, y: 0 }
+            }
+            style variant showChatTab {
+              display: inline-flex
+              alignItems: center
+            }
+            style variant tabChat {
+              color: theme.inkPrimary
+              borderBottom: { width: 2px, style: solid, color: theme.inkPrimary }
+            }
+            on click -> selectChatTab
+            text "Chat"
+          }
+        }
+
+        button toggleBtn(
+          type: "button",
+          title: "Hide panel (⌘])",
+          aria-label: "Hide right panel",
+          data-testid: "toggle-right-panel"
+        ) {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 26px
+            height: 26px
+            border: none
+            borderRadius: theme.radiusSm
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+          }
+          on click -> collapseClicked
+          text "⇥"
+        }
+      }
+
+      // Scope subheader
+      div scopeBar {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space3
+          padding: { x: 10px, y: theme.space3 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          flexShrink: 0
+        }
+
+        button backBtn(type: "button", title: "Step back (Esc)") {
+          style {
+            display: none
+            width: 22px
+            height: 22px
+            border: none
+            borderRadius: theme.radiusSm
+            background: theme.bgWell
+            color: theme.inkPrimary
+            cursor: pointer
+            flexShrink: 0
+          }
+          style variant canStepBack {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          on click -> stepBackClicked
+          text "←"
+        }
+
+        span scopeTitleEl {
+          style {
+            font: { size: theme.textXs, weight: 600 }
+            color: theme.inkPrimary
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text scopeTitle
+        }
+      }
+
+      // ─── Tab 1: Design ─────────────────────────────────────────────────────
+      div designBody {
+        style {
+          display: none
+          flex: 1
+          minHeight: 0
+          flexDirection: column
+        }
+        style variant tabDesign {
+          display: flex
+        }
+
+        div statesWrap {
+          style {
+            display: none
+            flexShrink: 0
+            position: relative
+            zIndex: 12
+          }
+          style variant hasStatesSection {
+            display: block
+          }
+          slot statesSlot
+        }
+
+        div designScroll {
+          style {
+            flex: 1
+            minHeight: 0
+            overflowY: auto
+            display: flex
+            flexDirection: column
+          }
+
+          div designInspWrap {
+            style {
+              display: none
+              padding: 10px
+            }
+            style variant hasDesignInspector {
+              display: block
+            }
+            slot inspectorSlot
+          }
+
+          div designEmpty(data-testid: "design-tab-empty") {
+            style {
+              display: none
+              flexDirection: column
+              alignItems: center
+              justifyContent: center
+              gap: theme.space3
+              padding: 28px
+              textAlign: center
+            }
+            style variant showDesignEmpty {
+              display: flex
+            }
+            span eTitle {
+              style {
+                font: { size: theme.textXs, weight: 600 }
+                color: theme.inkPrimary
+              }
+              text designEmptyTitle
+            }
+            span eHint {
+              style {
+                font: { size: theme.textMicro }
+                color: theme.inkMuted
+                lineHeight: 1.45
+              }
+              text designEmptyHint
+            }
+            button openPropsBtn(type: "button", data-testid: "design-empty-open-properties") {
+              style {
+                display: none
+                height: 26px
+                padding: { x: 10px, y: 0 }
+                borderRadius: theme.radiusSm
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { family: inherit, size: theme.textMicro, weight: 500 }
+                cursor: pointer
+              }
+              style variant designEmptyHasProps {
+                display: inline-flex
+                alignItems: center
+              }
+              on click -> openPropsFromEmpty
+              text "Open Properties"
+            }
+          }
+
+          div multiSelectWrap {
+            style {
+              display: none
+            }
+            style variant hasMultiSelect {
+              display: block
+            }
+            slot multiSelectSlot
+          }
+
+          div pcDesignWrap {
+            slot pcDesignSlot
+          }
+        }
+      }
+
+      // ─── Tab 2: Properties ─────────────────────────────────────────────────
+      div propsBody(data-testid: "properties-tab-body") {
+        style {
+          display: none
+          flex: 1
+          minHeight: 0
+          flexDirection: column
+        }
+        style variant tabProperties {
+          display: flex
+        }
+
+        div propsScroll {
+          style {
+            flex: 1
+            minHeight: 0
+            overflowY: auto
+            display: flex
+            flexDirection: column
+          }
+
+          div transWrap {
+            style {
+              display: none
+            }
+            style variant hasTransitionSection {
+              display: block
+            }
+            slot transitionSlot
+          }
+
+          div propsInspWrap {
+            style {
+              display: none
+              padding: 10px
+            }
+            style variant hasPropsInspector {
+              display: block
+            }
+            slot propertiesInspectorSlot
+          }
+
+          div pcPropsWrap {
+            slot pcPropertiesSlot
+          }
+
+          div trigWrap {
+            style {
+              display: none
+            }
+            style variant hasTriggersSection {
+              display: block
+            }
+            slot triggersSlot
+          }
+
+          div propsEmpty(data-testid: "properties-tab-empty") {
+            style {
+              display: none
+              flexDirection: column
+              alignItems: center
+              justifyContent: center
+              gap: theme.space3
+              padding: 28px
+              textAlign: center
+            }
+            style variant showPropsEmpty {
+              display: flex
+            }
+            span peTitle {
+              style {
+                font: { size: theme.textXs, weight: 600 }
+                color: theme.inkPrimary
+              }
+              text "No properties"
+            }
+            span peHint {
+              style {
+                font: { size: theme.textMicro }
+                color: theme.inkMuted
+              }
+              text "Select a component or element to inspect its properties."
+            }
+          }
+        }
+      }
+
+      // ─── Tab 3: Chat ───────────────────────────────────────────────────────
+      div chatBody {
+        style {
+          display: none
+          flex: 1
+          minHeight: 0
+          flexDirection: column
+        }
+        style variant tabChat {
+          display: flex
+        }
+
+        div threadScroll(data-testid: "chat-thread") {
+          style {
+            flex: 1
+            minHeight: 0
+            overflowY: auto
+            padding: 10px
+            display: flex
+            flexDirection: column
+            gap: 10px
+          }
+
+          div chatEmpty(data-testid: "chat-empty-state") {
+            style {
+              display: none
+              flexDirection: column
+              alignItems: center
+              justifyContent: center
+              gap: theme.space3
+              padding: theme.space06
+              textAlign: center
+              color: theme.inkMuted
+              font: { size: theme.textXs }
+            }
+            style variant showChatEmpty {
+              display: flex
+            }
+            text "Describe what you want to design, adjust, or explore."
+          }
+
+          div pinnedWrap(data-testid: "sidebar-pinned-thread-view") {
+            style {
+              display: none
+            }
+            style variant hasPinnedThread {
+              display: block
+            }
+            slot pinnedThreadSlot
+          }
+
+          div streamWrap {
+            slot chatStreamSlot
+          }
+
+          div liveWork(data-testid: "live-agent-steps") {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space3
+              padding: theme.space03
+              borderRadius: theme.radiusMd
+              background: theme.bgWell
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+            }
+            style variant showLiveWorking {
+              display: flex
+            }
+
+            div lwHead {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+              }
+              span lwTitle {
+                style {
+                  font: { size: theme.textMicro, weight: 600 }
+                  color: theme.accent
+                }
+                text workingTitle
+              }
+              button stopBtn(type: "button", data-testid: "chat-stop-turn") {
+                style {
+                  height: 20px
+                  padding: { x: 7px, y: 0 }
+                  borderRadius: theme.radiusXs
+                  border: { width: 1px, style: solid, color: theme.border }
+                  background: transparent
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textBody, weight: 500 }
+                  cursor: pointer
+                }
+                on click -> stopTurnClicked
+                text "Stop"
+              }
+            }
+
+            div stepsList {
+              style {
+                display: flex
+                flexDirection: column
+                gap: 3px
+              }
+              slot liveStepsSlot
+            }
+
+            div workersList(data-testid: "live-swarm-workers") {
+              style {
+                display: none
+                flexDirection: column
+                gap: theme.space02
+              }
+              style variant hasSwarmWorkers {
+                display: flex
+              }
+              slot swarmWorkersSlot
+            }
+          }
+
+          div typingEl(data-testid: "chat-typing-indicator", role: "status") {
+            style {
+              display: none
+              font: { size: theme.textBody }
+              color: theme.inkMuted
+            }
+            style variant hasTyping {
+              display: block
+            }
+            text typingText
+          }
+
+          div seenByEl(data-testid: "chat-seen-by") {
+            style {
+              display: none
+              font: { size: theme.textBody }
+              color: theme.inkFaint
+            }
+            style variant hasSeenBy {
+              display: block
+            }
+            text seenByText
+          }
+        }
+
+        // Composer dock
+        div composerDock {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space3
+            padding: theme.space03
+            borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+            flexShrink: 0
+          }
+
+          div fbBar(data-testid: "chat-feedback-mode") {
+            style {
+              display: none
+              alignItems: center
+              justifyContent: space-between
+              padding: { x: theme.space03, y: theme.space02 }
+              borderRadius: theme.radiusSm
+              background: theme.accentSoft
+              font: { size: theme.textBody }
+              color: theme.inkPrimary
+            }
+            style variant feedbackMode {
+              display: flex
+            }
+            span fbLbl {
+              text "Sending product feedback"
+            }
+            span fbMsg {
+              text feedbackNotice
+            }
+          }
+
+          div selChip(data-testid: "chat-selected-layer-chip") {
+            style {
+              display: none
+              alignItems: center
+              justifyContent: space-between
+              padding: { x: theme.space03, y: 3px }
+              borderRadius: theme.radiusSm
+              background: theme.bgWell
+              font: { size: theme.textBody }
+              color: theme.inkPrimary
+            }
+            style variant hasSelectedLayerChip {
+              display: flex
+            }
+            span selLbl {
+              text selectedLayerLabel
+            }
+            button clearSelBtn(type: "button", data-testid: "chat-clear-layer-btn") {
+              style {
+                border: none
+                background: transparent
+                color: theme.inkMuted
+                cursor: pointer
+                padding: 0
+              }
+              on click -> clearSelectedLayerClicked
+              text "×"
+            }
+          }
+
+          div doodleBar(data-testid: "chat-doodle-context") {
+            style {
+              display: none
+              alignItems: center
+              justifyContent: space-between
+              padding: { x: theme.space03, y: theme.space02 }
+              borderRadius: theme.radiusSm
+              background: theme.bgWell
+              font: { size: theme.textBody }
+              color: theme.inkPrimary
+            }
+            style variant hasDoodleContext {
+              display: flex
+            }
+            span dLbl {
+              text doodleLabel
+            }
+            div dActs {
+              style {
+                display: inline-flex
+                gap: theme.space3
+              }
+              button dimBtn(type: "button", data-testid: "chat-doodle-dim-btn") {
+                style {
+                  border: none
+                  background: transparent
+                  color: theme.inkMuted
+                  font: { family: inherit, size: theme.textBody }
+                  cursor: pointer
+                }
+                on click -> toggleDoodlesDimmedClicked
+                text doodleDimLabel
+              }
+              button clrBtn(type: "button", data-testid: "chat-doodle-clear-btn") {
+                style {
+                  border: none
+                  background: transparent
+                  color: theme.danger
+                  font: { family: inherit, size: theme.textBody }
+                  cursor: pointer
+                }
+                on click -> clearDoodlesClicked
+                text "Clear"
+              }
+            }
+          }
+
+          div respBar(data-testid: "chat-responder-bar") {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space02
+            }
+            style variant showResponderBar {
+              display: flex
+            }
+            span respStatus(data-testid: "chat-responder-status") {
+              style {
+                font: { size: theme.textBody }
+                color: theme.inkMuted
+              }
+              text responderStatusLabel
+            }
+            div respBtns {
+              style {
+                display: flex
+                flexWrap: wrap
+                gap: 3px
+              }
+              slot responderModesSlot
+            }
+          }
+
+          div queuedTray(data-testid: "chat-queued-tray") {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space02
+            }
+            style variant hasQueuedMessages {
+              display: flex
+            }
+            slot queuedSlot
+          }
+
+          div runTray {
+            style {
+              display: none
+              flexDirection: column
+              gap: theme.space3
+              padding: theme.space03
+              borderRadius: theme.radiusSm
+              background: theme.bgWell
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+            }
+            style variant runSettingsOpen {
+              display: flex
+            }
+            div modelsRow {
+              style {
+                display: flex
+                flexWrap: wrap
+                gap: theme.space02
+              }
+              slot modelsSlot
+            }
+            button boldBtn(type: "button", data-testid: "run-experiment-bold") {
+              style {
+                alignSelf: flex-start
+                height: 22px
+                padding: { x: theme.space03, y: 0 }
+                borderRadius: theme.radiusSm
+                border: { width: 1px, style: solid, color: theme.border }
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textBody }
+                cursor: pointer
+              }
+              style variant experimentBold {
+                border: { width: 1px, style: solid, color: theme.accent }
+                background: theme.accentSoft
+                color: theme.inkPrimary
+              }
+              on click -> toggleExperimentBoldClicked
+              text "Bold exploration"
+            }
+          }
+
+          div attRow {
+            style {
+              display: none
+              flexWrap: wrap
+              gap: theme.space02
+            }
+            style variant hasAttachments {
+              display: flex
+            }
+            slot attachmentsSlot
+          }
+
+          textarea compInput(
+            value: composerDraft,
+            placeholder: composerPlaceholder,
+            rows: "2"
+          ) {
+            style {
+              width: 100%
+              minHeight: 46px
+              maxHeight: 140px
+              padding: theme.space03
+              borderRadius: theme.radiusMd
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textXs }
+              outline: none
+              resize: vertical
+            }
+            on input -> composerDraftChanged
+            on enter -> composerSubmitted
+          }
+
+          div compFoot {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+              gap: theme.space3
+            }
+
+            div leftTools {
+              style {
+                display: inline-flex
+                alignItems: center
+                gap: theme.space02
+              }
+
+              div attachWrap {
+                slot fileAttachSlot
+              }
+
+              button runToggle(
+                type: "button",
+                title: "Run settings",
+                data-testid: "chat-run-settings-toggle"
+              ) {
+                style {
+                  display: none
+                  height: 24px
+                  padding: { x: 7px, y: 0 }
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.borderHairline }
+                  background: transparent
+                  color: theme.inkMuted
+                  font: { family: inherit, size: theme.textBody }
+                  cursor: pointer
+                }
+                style variant showRunSettingsBtn {
+                  display: inline-flex
+                  alignItems: center
+                }
+                on click -> toggleRunSettingsClicked
+                text "⚙"
+              }
+
+              button fbToggle(
+                type: "button",
+                title: "Toggle feedback mode",
+                data-testid: "chat-feedback-toggle"
+              ) {
+                style {
+                  display: none
+                  height: 24px
+                  padding: { x: 7px, y: 0 }
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.borderHairline }
+                  background: transparent
+                  color: theme.inkMuted
+                  font: { family: inherit, size: theme.textBody }
+                  cursor: pointer
+                }
+                style variant canSendFeedback {
+                  display: inline-flex
+                  alignItems: center
+                }
+                style variant feedbackMode {
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  background: theme.accentSoft
+                  color: theme.inkPrimary
+                }
+                on click -> toggleFeedbackModeClicked
+                text "Feedback"
+              }
+            }
+
+            button sendBtn(type: "button") {
+              style {
+                height: 26px
+                padding: { x: theme.space04, y: 0 }
+                borderRadius: theme.radiusSm
+                border: none
+                background: theme.accent
+                color: theme.bgCanvas
+                font: { family: inherit, size: theme.textMicro, weight: 600 }
+                cursor: pointer
+              }
+              on click -> sendBtnClicked
+              text sendBtnLabel
+            }
+          }
+        }
+      }
+    }
+
+    // Popover anchored to the left of the right rail
+    div popoverAnchor {
+      style {
+        display: none
+        position: fixed
+        top: 64px
+        right: 324px
+        zIndex: 45
+        pointerEvents: auto
+      }
+      style variant hasDesignPopover {
+        display: block
+      }
+      slot designPopoverSlot
+    }
+
+    // Below-panel slot (CanvasMinimap)
+    div belowWrap {
+      style {
+        flexShrink: 0
+        pointerEvents: auto
+      }
+      slot belowPanelSlot
+    }
+
+    // Lightbox modal
+    div lightbox(data-testid: "image-lightbox") {
+      style {
+        display: none
+        position: fixed
+        inset: 0
+        zIndex: 180
+        background: theme.bgBackdrop
+        alignItems: center
+        justifyContent: center
+        padding: theme.space06
+        pointerEvents: auto
+      }
+      style variant lightboxOpen {
+        display: flex
+      }
+      on click -> closeLightboxClicked
+
+      div lbCard {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space03
+          maxWidth: 85vw
+          maxHeight: 85vh
+          padding: theme.space04
+          borderRadius: theme.radiusLg
+          background: theme.bgPanel
+          border: { width: 1px, style: solid, color: theme.border }
+        }
+        img lbImg(src: lightboxUrl, alt: lightboxLabel) {
+          style {
+            maxWidth: 80vw
+            maxHeight: 75vh
+            borderRadius: theme.radiusMd
+          }
+        }
+        span lbCap {
+          style {
+            font: { size: theme.textXs }
+            color: theme.inkPrimary
+            textAlign: center
+          }
+          text lightboxLabel
+        }
+      }
+    }
+  }
+}

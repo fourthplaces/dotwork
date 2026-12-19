@@ -1,0 +1,697 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+public component ThreadStepRow {
+  prop summary: string = ""
+  prop detail: string = ""
+
+  variant running
+  variant isError
+  variant hasDetail
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      font: { size: theme.textSmall }
+      color: theme.inkSecondary
+      padding: { top: theme.space01 }
+    }
+
+    span left {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+
+      span runDot {
+        style {
+          display: none
+        }
+        style variant running {
+          display: inline-block
+          width: 6px
+          height: 6px
+          radius: theme.radiusPill
+          background: theme.accent
+          flexShrink: 0
+        }
+      }
+
+      span errIcon {
+        style {
+          display: none
+        }
+        style variant isError {
+          display: inline-flex
+          color: theme.inkMuted
+        }
+        icons.IconClose(size: "xs")
+      }
+
+      span okIcon {
+        style {
+          display: inline-flex
+          color: theme.live
+        }
+        style variant running {
+          display: none
+        }
+        style variant isError {
+          display: none
+        }
+        icons.IconCheck(size: "xs")
+      }
+
+      span summaryEl {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+        }
+        text summary
+      }
+    }
+
+    span detailEl {
+      style {
+        display: none
+      }
+      style variant hasDetail {
+        display: inline
+        flexShrink: 0
+        font: { size: theme.textSmall }
+        color: theme.inkMuted
+      }
+      text detail
+    }
+  }
+}
+
+public component ThreadQuickReplyBtn {
+  prop label: string = "Reply"
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      height: 22px
+      padding: { x: theme.space03, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component ThreadRevisionRow {
+  prop textVal: string = ""
+  variant canUndo
+
+  signal undoClicked
+
+  render div root(data-testid: "thread-revision-chip") {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWell
+      font: { size: theme.textSmall }
+      color: theme.inkPrimary
+    }
+
+    span revText {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text textVal
+    }
+
+    button undoBtn(type: "button") {
+      style {
+        display: none
+      }
+      style variant canUndo {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space01
+        height: 22px
+        padding: { x: theme.space02, y: 0 }
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: theme.border }
+        background: transparent
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textMicro, weight: 500 }
+        cursor: pointer
+        flexShrink: 0
+      }
+      on click -> undoClicked
+      icons.IconUndo(size: "xs")
+      span undoLbl {
+        text "Undo"
+      }
+    }
+  }
+}
+
+public component ThreadDesignerRow {
+  prop avatar: string = "D"
+  prop author: string = "Designer"
+  prop status: string = "Replied"
+  prop bodyText: string = ""
+
+  variant hasQuickReplies
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { size: theme.textCaption, lineHeight: 1.45 }
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+      }
+
+      span av {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 18px
+          height: 18px
+          radius: theme.radiusPill
+          background: theme.accentSoft
+          color: theme.accent
+          font: { size: 9px, weight: 700 }
+          flexShrink: 0
+        }
+        text avatar
+      }
+
+      span nameEl {
+        style {
+          font: { size: theme.textSmall, weight: 600 }
+          color: theme.inkPrimary
+        }
+        text author
+      }
+
+      span statusEl {
+        style {
+          margin: { left: auto }
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        text status
+      }
+    }
+
+    div body {
+      style {
+        whiteSpace: pre-wrap
+        wordBreak: break-word
+      }
+      text bodyText
+    }
+
+    slot richBodySlot
+
+    div quickRepliesWrap {
+      style {
+        display: none
+      }
+      style variant hasQuickReplies {
+        display: flex
+        flexWrap: wrap
+        gap: theme.space01
+        margin: { top: theme.space01 }
+      }
+      slot quickRepliesSlot
+    }
+  }
+}
+
+public component ThreadUserRow {
+  prop authorName: string = ""
+  prop bodyText: string = ""
+
+  variant hasAuthor
+
+  render div root {
+    style {
+      font: { size: theme.textCaption, lineHeight: 1.45 }
+      color: theme.inkPrimary
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusMd
+      background: theme.accentSoft
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      whiteSpace: pre-wrap
+      wordBreak: break-word
+    }
+
+    span authorEl {
+      style {
+        display: none
+      }
+      style variant hasAuthor {
+        display: block
+        margin: { bottom: theme.space01 }
+        font: { size: theme.textSmall, weight: 600 }
+        color: theme.accent
+      }
+      text authorName
+    }
+
+    div body {
+      text bodyText
+    }
+
+    slot richBodySlot
+  }
+}
+
+public component ThreadViewRoot {
+  prop testId: string = "thread-view"
+  prop rootAuthorName: string = ""
+  prop rootText: string = ""
+  prop stepSummary: string = ""
+  prop activeStatusLine: string = ""
+  prop draft: string = ""
+  prop seenByText: string = ""
+  prop resolveStateLabel: string = "Open thread"
+  prop resolveBtnLabel: string = "Resolve"
+
+  variant isPopover
+  variant hasRootAuthor
+  variant hasSteps
+  variant stepsOpen
+  variant stepsRunning
+  variant stepsHasError
+  variant canCancelSteps
+  variant hasMessages
+  variant hasActiveStatus
+  variant canCancelActive
+  variant canSend
+  variant hasSeenBy
+  variant canToggleResolve
+  variant resolved
+
+  signal stepsToggled
+  signal cancelClicked
+  signal draftChanged(value: string)
+  signal replySubmitted(value: string)
+  signal composerBlurred
+  signal closeRequested
+  signal sendClicked
+  signal resolveToggled
+
+  render div root(data-testid: testId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+      minWidth: 0
+    }
+
+    div rootCard {
+      style {
+        font: { size: theme.textCaption, lineHeight: 1.5 }
+        color: theme.inkPrimary
+        whiteSpace: pre-wrap
+        wordBreak: break-word
+        padding: { x: theme.space03, y: theme.space02 }
+        radius: theme.radiusMd
+        background: theme.accentSoft
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+      }
+
+      span rootAuthor {
+        style {
+          display: none
+        }
+        style variant hasRootAuthor {
+          display: block
+          margin: { bottom: theme.space01 }
+          font: { size: theme.textSmall, weight: 600 }
+          color: theme.accent
+        }
+        text rootAuthorName
+      }
+
+      div rootBody {
+        text rootText
+      }
+    }
+
+    div stepCard(data-testid: "thread-step-group") {
+      style {
+        display: none
+      }
+      style variant hasSteps {
+        display: block
+        radius: theme.radiusMd
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        overflow: hidden
+      }
+
+      div stepHead {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space02
+          padding: { x: theme.space03, y: theme.space02 }
+        }
+
+        button stepToggleBtn(type: "button") {
+          style {
+            display: flex
+            alignItems: center
+            gap: theme.space02
+            flex: 1
+            minWidth: 0
+            border: none
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textSmall, weight: 550 }
+            cursor: pointer
+            padding: 0
+            textAlign: left
+          }
+          on click -> stepsToggled
+
+          span stepDot {
+            style {
+              width: 6px
+              height: 6px
+              radius: theme.radiusPill
+              background: theme.live
+              flexShrink: 0
+            }
+            style variant stepsRunning {
+              background: theme.accent
+            }
+            style variant stepsHasError {
+              background: theme.inkMuted
+            }
+          }
+
+          span stepSummaryEl {
+            style {
+              overflow: hidden
+              textOverflow: ellipsis
+              whiteSpace: nowrap
+            }
+            text stepSummary
+          }
+
+          span chevronDown {
+            style {
+              display: none
+            }
+            style variant stepsOpen {
+              display: inline-flex
+              margin: { left: auto }
+              color: theme.inkMuted
+            }
+            icons.IconChevronDown(size: "xs")
+          }
+
+          span chevronRight {
+            style {
+              display: inline-flex
+              margin: { left: auto }
+              color: theme.inkMuted
+            }
+            style variant stepsOpen {
+              display: none
+            }
+            icons.IconChevronRight(size: "xs")
+          }
+        }
+
+        button stepStopBtn(type: "button") {
+          style {
+            display: none
+          }
+          style variant canCancelSteps {
+            display: inline-flex
+            alignItems: center
+            height: 22px
+            padding: { x: theme.space02, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          on click -> cancelClicked
+          text "Stop"
+        }
+      }
+
+      div stepsBody {
+        style {
+          display: none
+        }
+        style variant stepsOpen {
+          display: flex
+          flexDirection: column
+          gap: theme.space01
+          padding: { top: theme.space01, right: theme.space03, bottom: theme.space02, left: theme.space03 }
+          borderTop: { width: 1px, style: solid, color: theme.border }
+        }
+        slot stepsSlot
+      }
+    }
+
+    div messagesList {
+      style {
+        display: none
+      }
+      style variant hasMessages {
+        display: flex
+        flexDirection: column
+        gap: theme.space02
+      }
+      style variant isPopover {
+        maxHeight: 260px
+        overflowY: auto
+        padding: { right: theme.space01 }
+      }
+      slot messagesSlot
+    }
+
+    div liveActivity(data-testid: "thread-live-activity") {
+      style {
+        display: none
+      }
+      style variant hasActiveStatus {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        padding: { x: theme.space03, y: theme.space02 }
+        radius: theme.radiusSm
+        background: theme.accentSoft
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+        font: { size: theme.textSmall, weight: 550 }
+        color: theme.accent
+      }
+
+      span statusLeft {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        span statusDot {
+          style {
+            width: 6px
+            height: 6px
+            radius: theme.radiusPill
+            background: theme.accent
+            flexShrink: 0
+          }
+        }
+        span statusText {
+          style {
+            overflow: hidden
+            textOverflow: ellipsis
+          }
+          text activeStatusLine
+        }
+      }
+
+      button activeStopBtn(type: "button") {
+        style {
+          display: none
+        }
+        style variant canCancelActive {
+          display: inline-flex
+          alignItems: center
+          height: 22px
+          padding: { x: theme.space02, y: 0 }
+          radius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          background: transparent
+          color: theme.accent
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        on click -> cancelClicked
+        text "Stop"
+      }
+    }
+
+    div composerRow {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+      }
+
+      slot fileAttachSlot
+
+      input replyInput(
+        type: "text",
+        placeholder: "Reply…",
+        value: draft,
+        data-testid: "thread-reply-input"
+      ) {
+        style {
+          flex: 1
+          minWidth: 0
+          height: 28px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textCaption }
+          outline: none
+        }
+        on input -> draftChanged
+        on enter -> replySubmitted
+        on blur -> composerBlurred
+        on cancel -> closeRequested
+      }
+
+      button sendBtn(type: "button", aria-label: "Send reply", title: "Send reply", data-testid: "thread-reply-send") {
+        style {
+          width: 26px
+          height: 26px
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          opacity: 0.35
+          cursor: default
+        }
+        style variant canSend {
+          background: theme.accentSoft
+          color: theme.accent
+          opacity: 1
+          cursor: pointer
+        }
+        on click -> sendClicked
+        icons.IconSend(size: "xs")
+      }
+    }
+
+    div seenByRow(data-testid: "thread-seen-by") {
+      style {
+        display: none
+      }
+      style variant hasSeenBy {
+        display: block
+        font: { size: theme.textSmall }
+        color: theme.inkMuted
+      }
+      text seenByText
+    }
+
+    div resolveFooter {
+      style {
+        display: none
+      }
+      style variant canToggleResolve {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        padding: { top: theme.space02 }
+        borderTop: { width: 1px, style: solid, color: theme.border }
+      }
+
+      span resolveState {
+        style {
+          font: { size: theme.textSmall }
+          color: theme.inkMuted
+        }
+        text resolveStateLabel
+      }
+
+      button resolveBtn(type: "button", data-testid: "stage-pin-resolve-btn") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          border: none
+          background: theme.accentSoft
+          color: theme.accent
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        style variant resolved {
+          background: theme.bgWell
+          color: theme.inkPrimary
+        }
+        on click -> resolveToggled
+        icons.IconCheck(size: "xs")
+        span resolveBtnText {
+          text resolveBtnLabel
+        }
+      }
+    }
+  }
+}

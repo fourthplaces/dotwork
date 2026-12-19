@@ -1,0 +1,72 @@
+context triggersPlayback (layer: ui) {
+  struct TpDriverRowView {
+    id: string,
+    label: string,
+    pctText: string,
+    valueStr: string,
+    testId: string,
+    crossingFlash: bool,
+  }
+
+  struct TpCueRowView {
+    id: string,
+    label: string,
+    testId: string,
+    flashed: bool,
+  }
+
+  struct TriggersPlaybackUiView {
+    countText: string,
+    chevronText: string,
+    visible: bool,
+    open: bool,
+    hasStateSections: bool,
+    hasDriversOrCues: bool,
+    hasCues: bool,
+    stateSections: InspectorSection[],
+    drivers: TpDriverRowView[],
+    cues: TpCueRowView[],
+  }
+
+  in synced(
+    stateSections: InspectorSection[],
+    drivers: PlaybackDriverItem[],
+    cues: PlaybackCueItem[],
+    crossingFlash: bool,
+    flashedCueId: string?,
+    defaultOpen: bool
+  )
+
+  in toggleClicked
+  in driverChanged(id: string, value: string)
+  in cueClicked(id: string)
+
+  pub fact tpDriverChanged(emitDriverId: string, emitDriverValue: f64)
+  pub fact tpCueFired(emitCueId: string)
+
+  machine flow {
+    data {
+      stateSections: InspectorSection[] = []
+      drivers: PlaybackDriverItem[] = []
+      cues: PlaybackCueItem[] = []
+      crossingFlash: bool = false
+      flashedCueId: string? = null
+      open: bool = true
+      initialized: bool = false
+      emitDriverId: string = ""
+      emitDriverValue: f64 = 0.0
+      emitCueId: string = ""
+    }
+
+    states initial active {
+      active {
+        on synced
+        on toggleClicked
+        on driverChanged -> stay emit pub tpDriverChanged(emitDriverId, emitDriverValue)
+        on cueClicked -> stay emit pub tpCueFired(emitCueId)
+      }
+    }
+  }
+
+  view ui: TriggersPlaybackUiView reads flow
+}

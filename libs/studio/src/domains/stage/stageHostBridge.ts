@@ -1201,6 +1201,8 @@ export function createStageHostBridge(args: {
       }
       if (host.authoring?.setControl) {
         host.authoring.setControl(req.controlId, req.value, req.targetId);
+      } else if (host.setControl) {
+        host.setControl(req.controlId, req.value, { targetId: req.targetId });
       } else {
         host.send({ kind: 'setControl', controlId: req.controlId, value: req.value });
       }

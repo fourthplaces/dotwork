@@ -1,0 +1,30 @@
+mount TriggersPlaybackView to triggersPlayback.flow {
+  countText   <- ui.countText
+  chevronText <- ui.chevronText
+
+  visible          <- ui.visible
+  open             <- ui.open
+  hasStateSections <- ui.hasStateSections
+  hasDriversOrCues <- ui.hasDriversOrCues
+  hasCues          <- ui.hasCues
+
+  on toggleClicked -> toggleClicked
+
+  slot inspectorSlot extern "@dotwork/ui/InspectorEngine" (from: ui.stateSections)
+
+  each driversSlot <- ui.drivers (key: id) as TpDriverRow {
+    label         <- row.label
+    pctText       <- row.pctText
+    valueStr      <- row.valueStr
+    testId        <- row.testId
+    crossingFlash <- row.crossingFlash
+    on valueInput -> driverChanged(id: row.id)
+  }
+
+  each cuesSlot <- ui.cues (key: id) as TpCueBtn {
+    label   <- row.label
+    testId  <- row.testId
+    flashed <- row.flashed
+    on clicked -> cueClicked(id: row.id)
+  }
+}

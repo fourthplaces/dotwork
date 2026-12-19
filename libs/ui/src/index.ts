@@ -1,102 +1,144 @@
 // Single public front door for @dotwork/ui (enforced by scripts/check-walls.mjs).
 
-export { FloatingPanel, type FloatingPanelProps } from './primitives/FloatingPanel.tsx';
-export {
-  AnchoredPopover,
-  type AnchoredPopoverProps,
-  type AnchoredPopoverPlacement,
-} from './primitives/AnchoredPopover.tsx';
-export {
-  TokenAutocompleteMenu,
-  type TokenAutocompleteMenuProps,
-} from './primitives/TokenAutocompleteMenu.tsx';
 export { IconButton, type IconButtonProps } from './primitives/IconButton.tsx';
-export { SegmentedControl, type SegmentedOption } from './primitives/SegmentedControl.tsx';
 export { MotesSpinner } from './primitives/MotesSpinner.tsx';
-export { Modal } from './primitives/Modal.tsx';
 export { IconHistory, IconMinus, IconPlus } from './primitives/Icons.tsx';
 export { StatusToast } from './primitives/StatusToast.tsx';
+export {
+  MetalMount,
+  type MetalDragSourceConfig,
+  type MetalMountProps,
+  type MetalMountedHandle,
+  type MetalRuntimeHandle,
+} from './primitives/MetalMount.tsx';
+export { mountQuickFindModalView } from './mounts/quickFind/index.ts';
+export { mountFilesNavPanel } from './mounts/filesNav/index.ts';
+export { mountHomeLibraryView } from './mounts/homeLibrary/index.ts';
+export { mountStudioModalsView } from './mounts/studioModals/index.ts';
+export { mountPreviewHudView } from './mounts/previewHud/index.ts';
+export { mountWorkshopBarView } from './mounts/workshopBar/index.ts';
+export { mountPipelineUiView } from './mounts/pipelineUi/index.ts';
+export { mountHistoryTopBannerView } from './mounts/historyTopBanner/index.ts';
+export { mountHistoryReelBarView } from './mounts/historyReelBar/index.ts';
+export { mountImpactGalleryView } from './mounts/impactGallery/index.ts';
+export { mountThreadViewRoot } from './mounts/threadView/index.ts';
+export { mountLeftSidebarView } from './mounts/leftSidebar/index.ts';
+export { mountMultiSelectionView } from './mounts/multiSelection/index.ts';
+export { mountTransitionSectionView } from './mounts/transitionSection/index.ts';
+export { mountTriggersPlaybackView } from './mounts/triggersPlayback/index.ts';
+export { mountDesignPopoverView } from './mounts/designPopover/index.ts';
+export { mountStatesSectionView } from './mounts/statesSection/index.ts';
+export { mountRightPanelView } from './mounts/rightPanel/index.ts';
+export { mountAttentionOverlayView } from './mounts/attentionOverlay/index.ts';
+export { mountStageChromeView } from './mounts/stageChrome/index.ts';
+export { mountStageTopBarView } from './mounts/stageTopBar/index.ts';
+export {
+  createCanvasMinimapWidget,
+  mountCanvasMinimapStandalone,
+  type CanvasMinimapStandaloneCtx,
+} from './widgets/canvasMinimap.ts';
+export {
+  createPinOverlayWidget,
+  mountPinOverlayStandalone,
+  type MountPinThreadFn,
+  type PinOverlayStandaloneCtx,
+  type PinOverlayWidgetOptions,
+} from './widgets/pinOverlay.ts';
+export {
+  createStageViewportWidget,
+  mountStageViewportStandalone,
+  type StageViewportData,
+  type StageViewportStandaloneCtx,
+} from './widgets/stageViewport.ts';
+export {
+  createPcPropertiesExtern,
+  type PcPropertiesSlotBundle,
+  type PcPropertiesSlotCallbacks,
+} from './widgets/pcPropertiesEditor.ts';
+export {
+  createChatThreadStreamExtern,
+  type ChatThreadStreamCallbacks,
+  type ChatThreadStreamData,
+} from './widgets/chatThreadStream.ts';
+export {
+  createColorPickerWidget,
+  mountColorPickerStandalone,
+  type ColorPickerStandaloneCtx,
+  type ColorPickerWidgetOptions,
+} from './widgets/colorPicker.ts';
+export {
+  createInspectorEngineExtern,
+  mountInspectorEngineStandalone,
+  type InspectorEngineData,
+  type InspectorEngineStandaloneCtx,
+} from './widgets/inspectorEngine.ts';
+export {
+  createDoodleCanvasExtern,
+  type DoodleCanvasController,
+  type DoodleCanvasHandle,
+} from './widgets/doodleCanvas.ts';
+export {
+  createLayerTreeInteractionsExtern,
+  createNestedMountExtern,
+  createPanelResizeGripExtern,
+  type LayerTreeInteractionsHandlers,
+} from './widgets/panelChrome.ts';
+export {
+  createThreadFileAttachExtern,
+  createThreadRichBodyExtern,
+  mountThreadRichBodyStandalone,
+  type ThreadRichBodyStandaloneCtx,
+} from './widgets/threadRichBody.ts';
 
 export {
-  StageShell,
-  type StagePixelGridSpec,
-  type StageWheelPayload,
-} from './views/stage/StageShell.tsx';
-export {
-  CanvasMinimap,
+  DOTWORK_COMPONENT_DRAG_MIME,
+  type AttentionEdgeArrowSpec,
+  type AttentionHaloSpec,
+  type AttentionNudgeSpec,
+  type AttentionTourSpec,
+  type CanvasBoardLayerData,
+  type CanvasClickTarget,
   type CanvasMinimapFrame,
   type CanvasMinimapProps,
-} from './views/stage/CanvasMinimap.tsx';
-export {
-  ToolsLayer,
-  DOTWORK_COMPONENT_DRAG_MIME,
-  type ToolsLayerProps,
-  type StagePinItem,
-  type StageDraftPin,
+  type CanvasToolGestureContext,
+  type HistoryStepItem,
+  type PinOverlayData,
+  type SelectableAccentColor,
+  type StageChromeCallbacks,
+  type StageChromeData,
   type StageDoodleStroke,
+  type StageDraftPin,
+  type StageDraftPinBreadcrumb,
+  type StageFilmstripFrame,
   type StageFrameHeader,
   type StageMarqueeSelectPayload,
-} from './views/stage/ToolsLayer.tsx';
-export {
-  Selectable,
-  type SelectableProps,
-  type SelectableAccentColor,
-} from './views/stage/Selectable.tsx';
-export {
-  StageChrome,
-  StageZoomGroup,
-  type StageChromeProps,
-  type HistoryStepItem,
-  type StageFilmstripFrame,
+  type StagePinItem,
+  type StagePixelGridSpec,
   type StagePlaytestPill,
-} from './views/stage/StageChrome.tsx';
+  type StageWheelPayload,
+  type ToolsLayerData,
+} from './models.ts';
 export {
-  ComponentWorkshopBar,
-  type ComponentWorkshopBarProps,
-  type WorkshopExclusiveGroup,
-  type WorkshopFlagVariant,
-} from './views/stage/ComponentWorkshopBar.tsx';
-export {
-  HistoryTopBanner,
-  HistoryReelBar,
-  type HistoryTopBannerProps,
-  type HistoryReelBarProps,
   type HistoryReelBeatItem,
-} from './views/stage/HistoryReelBar.tsx';
-export {
-  ImpactGalleryDrawer,
-  type ImpactGalleryDrawerProps,
+  type HistoryReelPlaybackSpeed,
   type ImpactGalleryCardItem,
   type ImpactGateBanner,
   type ImpactGraftStrategy,
-} from './views/stage/ImpactGalleryDrawer.tsx';
-export {
-  PreviewHud,
-  type PreviewHudProps,
-  type PreviewCanvasOption,
-  type PreviewViewportOption,
-} from './views/stage/PreviewHud.tsx';
-export { CanvasBoardLayer, type CanvasBoardLayerProps } from './views/stage/CanvasBoardLayer.tsx';
-export {
-  PipelineStrip,
-  type PipelineStripProps,
+  type PipelineLayerCardItem,
   type PipelineStageId,
   type PipelineStudyOption,
-} from './views/stage/PipelineStrip.tsx';
-export {
-  LayersDrawer,
-  type LayersDrawerProps,
-  type PipelineLayerCardItem,
-} from './views/stage/LayersDrawer.tsx';
+  type PreviewCanvasOption,
+  type PreviewViewportOption,
+  type WorkshopExclusiveGroup,
+  type WorkshopFlagVariant,
+} from './models.ts';
 
 export {
-  LeftFilesNavigator,
   type LeftFileDeletePolicy,
   type LeftFileRefactorPreview,
-  type LeftFilesNavigatorProps,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
-} from './views/panels/LeftFilesNavigator.tsx';
+} from './models.ts';
 export {
   InspectorNoticeCard,
   InspectorNoticeActionBtn,
@@ -104,125 +146,89 @@ export {
   type InspectorNoticeActionBtnProps,
 } from './studio-ui.dotproj/pc/right-panel.pc.tsx';
 export {
-  LeftEntitiesPanel,
   type LeftAvailableComponent,
   type LeftComponentDefinition,
   type LeftComponentUsage,
-  type LeftEntitiesPanelProps,
-  type LeftEntityItem,
   type LeftEngineOption,
+  type LeftEntityItem,
   type LeftLayerTreeActions,
   type LeftSidebarSection,
+  type LeftSidebarSectionData,
   type LeftSidebarSectionItem,
-} from './views/panels/LeftEntitiesPanel.tsx';
+} from './models.ts';
 export {
-  ThreadView,
-  type ThreadViewProps,
-  type ThreadViewEntry,
-  type ThreadViewStep,
-  type ThreadViewActivePeer,
   type ThreadBlockActionCallbacks,
+  type ThreadRichBodyData,
+  type ThreadViewActivePeer,
   type ThreadViewBlobRef,
   type ThreadViewBlock,
+  type ThreadViewDoodleStroke,
+  type ThreadViewEntry,
+  type ThreadViewGalleryItem,
+  type ThreadViewPromptAnswer,
   type ThreadViewPromptKind,
   type ThreadViewPromptOption,
   type ThreadViewPromptSliderSpec,
-  type ThreadViewPromptAnswer,
-  type ThreadViewGalleryItem,
-} from './views/room/ThreadView.tsx';
-export { EntryRichBody, AttachmentBlockChip } from './views/room/ThreadBlocks.tsx';
+  type ThreadViewStep,
+} from './models.ts';
+
 export {
-  AttentionOverlay,
-  type AttentionOverlayProps,
-  type AttentionHaloSpec,
-  type AttentionEdgeArrowSpec,
-  type AttentionTourSpec,
-  type AttentionNudgeSpec,
-} from './views/stage/AttentionOverlay.tsx';
-export {
-  RightDesignerPanel,
-  type RightPanelTab,
-  type RightDesignerPanelProps,
-  type LiveChatOptionItem,
-  type LiveChatOptionsProps,
-  type ThreadMessage,
+  type ActiveSwarmView,
+  type ActiveSwarmWorkerView,
+  type ChatAgentStepItem,
   type ChatAttachmentItem,
   type ChatChoiceItem,
-  type ChatAgentStepItem,
-  type QueuedMessageItem,
-} from './views/panels/RightDesignerPanel.tsx';
-export { InspectorView, type InspectorViewProps } from './views/panels/InspectorView.tsx';
-export {
-  MultiSelectionPanel,
-  type MultiSelectionItem,
-  type MultiSelectionPanelProps,
-} from './views/panels/MultiSelectionPanel.tsx';
-export {
-  ColorPickerControl,
-  type ColorPickerControlProps,
-  type SaveColorTokenRequest,
-  type SaveColorTokenResult,
-} from './views/panels/ColorPickerControl.tsx';
-export {
-  PcPropertiesPanel,
-  type PcPropertiesPanelMode,
-  type PcPropertiesPanelProps,
-  type PcTargetSibling,
-  type PcInspectorStyleItem,
-  type PcInspectorAttrItem,
-  type PcInspectorUsedByItem,
-  type PcInspectorFrameBounds,
-  type PcInspectorSlotInfo,
-  type PcInspectorWarningItem,
-  type PcInspectorDiagnosticItem,
-  type PcInspectorPseudoStyleGroup,
-  type PcInspectorGlobalStyleGroup,
-} from './views/panels/PcPropertiesPanel.tsx';
-export {
-  PcStyleMixinInspector,
-  type PcStyleMixinInspectorProps,
-} from './views/panels/PcStyleMixinInspector.tsx';
-export {
-  StatesSection,
-  StatesSection as VariantsSection,
-  type StatesSectionProps,
-  type StatesSectionProps as VariantsSectionProps,
-  type EntityStatesScope,
+  type ChatQuickReplyItem,
   type EntityStateOption,
-  type PreviewEnvOption,
-  type PreviewEnvProps,
-} from './views/panels/StatesSection.tsx';
-export {
-  TransitionSection,
-  type TransitionSectionProps,
-} from './views/panels/TransitionSection.tsx';
-export {
-  TriggersPlaybackSection,
+  type EntityStatesScope,
+  type EntityStatesScopeData,
+  type InspectorViewCallbacks,
+  type InspectorViewProps,
+  type LiveChatOptionItem,
+  type LiveChatOptionsProps,
+  type MultiSelectionItem,
+  type PageOverviewArtboardItem,
+  type PageOverviewData,
+  type PageOverviewSwatchItem,
+  type PcInspectorAttrItem,
+  type PcInspectorDiagnosticItem,
+  type PcInspectorFrameBounds,
+  type PcInspectorGlobalStyleGroup,
+  type PcInspectorPseudoStyleGroup,
+  type PcInspectorSlotInfo,
+  type PcInspectorStyleItem,
+  type PcInspectorUsedByItem,
+  type PcInspectorWarningItem,
+  type PcPropertiesPanelCallbacks,
+  type PcPropertiesPanelData,
+  type PcPropertiesPanelMode,
+  type PcStyleMixinInspectorCallbacks,
+  type PcStyleMixinInspectorData,
+  type PcTargetSibling,
   type PlaybackCueItem,
   type PlaybackDriverItem,
-  type TriggersPlaybackSectionProps,
-} from './views/panels/TriggersPlaybackSection.tsx';
+  type PreviewEnvData,
+  type PreviewEnvOption,
+  type PreviewEnvProps,
+  type ProjectSourceChip,
+  type QueuedMessageItem,
+  type SaveColorTokenRequest,
+  type SaveColorTokenResult,
+  type SwarmModelOptionView,
+  type SwarmRunModeView,
+  type SwarmRunSettingsView,
+  type SwarmVariationAxisView,
+  type ThreadMessage,
+} from './models.ts';
 export {
-  InspectorDiagnosticsBar,
-  type InspectorDiagnosticEntry,
-  type InspectorDiagnosticsBarProps,
-} from './views/panels/InspectorDiagnosticsBar.tsx';
-export { DesignPopover, type DesignPopoverProps } from './views/panels/DesignPopover.tsx';
-export {
-  HomeLibrary,
   type HomeProjectCard,
   type HomeWorkspaceCard,
   type HomeWorkspaceKind,
-} from './views/panels/HomeLibrary.tsx';
+  type InspectorDiagnosticEntry,
+  type RefinementItem,
+  type ShortcutDisplayItem,
+} from './models.ts';
 
-export { ColoursModal } from './views/modals/ColoursModal.tsx';
-export { DoodleOverlay } from './views/modals/DoodleOverlay.tsx';
-export { NewProjectModal } from './views/modals/NewProjectModal.tsx';
-export {
-  PinOverlayLayer,
-  type PinOverlayLayerProps,
-  type StageDraftPinBreadcrumb,
-} from './views/stage/PinOverlayLayer.tsx';
 export {
   AI_STANDARD_ROWS,
   DEFAULT_AI_STANDARDS,
@@ -239,18 +245,9 @@ export {
 export {
   ALL_SPOTLIGHT_PROPERTY_KEYWORDS,
   SPOTLIGHT_PROPERTY_GROUPS,
-  SpotlightStandardsPane,
-  SpotlightPropertiesPane,
-  type SpotlightStandardsPaneProps,
-  type SpotlightPropertiesPaneProps,
-  type StandardsPaneScope,
-} from './views/modals/SpotlightDetailPanes.tsx';
-export {
-  QuickFindModal,
   type QuickFindItem,
   type QuickFindItemKind,
-  type QuickFindModalProps,
-} from './views/modals/QuickFindModal.tsx';
+} from './models.ts';
 export {
   SEARCH_BUCKETS,
   buildQuickFindIndex,
@@ -262,12 +259,6 @@ export {
   type SearchBucketId,
   type SearchableQuickFindItem,
 } from './views/modals/quickFindIndex.ts';
-export { RefinementsModal, type RefinementItem } from './views/modals/RefinementsModal.tsx';
-export {
-  ShortcutsModal,
-  type ShortcutsModalProps,
-  type ShortcutDisplayItem,
-} from './views/modals/ShortcutsModal.tsx';
 export {
   PresenceCluster,
   PresenceAvatar,

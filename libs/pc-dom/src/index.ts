@@ -269,13 +269,13 @@ export function next(node: Node | null, count = 1): Node | null {
 // ---------------------------------------------------------------------------
 
 const SAFE_DATA_IMG_RE = /^data:image\/(png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=\s]+$/i;
-const SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\/|#|\.\.?\/)/i;
+const SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\/(?![/\\])|#|\.\.?\/)/i;
 
 export function safeUrl(raw: unknown): string {
   if (raw == null) return "about:blank";
   // Strip ASCII control characters & leading/trailing whitespace to block obfuscated schemes
   const cleaned = String(raw).replace(/[\u0000-\u001F\u007F]+/g, "").trim();
-  if (!cleaned) return "about:blank";
+  if (!cleaned || /^(?:\/\/|\/\\|\\)/.test(cleaned)) return "about:blank";
   if (SAFE_SCHEME_RE.test(cleaned) || SAFE_DATA_IMG_RE.test(cleaned)) {
     return cleaned;
   }
@@ -570,6 +570,7 @@ export type DelegateSpec<T> = Record<
 >;
 
 interface DelegateRecord<T> {
+  key?: string | number;
   tag: string;
   item: T;
   handle: PcDomHandle;
@@ -597,26 +598,40 @@ function matchAndDispatchDelegate<T>(
     if (n === parentEl) break;
   }
   if (!matchedRec) return false;
-  let dispatched = false;
+  // Innermost-first dispatch: when a nested control (e.g. a `+` action button) sits inside a
+  // clickable row, only dispatch the closest matching port(s) so clicking `+` never also fires
+  // the outer row click!
+  let bestDepth = hitIdx + 1;
+  const matched: Array<{ handler: (item: T, event: Event, handle: PcDomHandle) => void }> = [];
   for (let h = 0; h < handlers.length; h++) {
     const spec = handlers[h];
     if (spec.tag && spec.tag !== matchedRec.tag) continue;
+    let depth = -1;
     if (!spec.port) {
-      spec.handler(matchedRec.item, ev, matchedRec.handle);
-      dispatched = true;
+      depth = hitIdx;
     } else {
       const portEl = matchedRec.handle.nodes[spec.port];
       if (!portEl) continue;
       for (let i = 0; i <= hitIdx; i++) {
         if (path[i] === portEl) {
-          spec.handler(matchedRec.item, ev, matchedRec.handle);
-          dispatched = true;
+          depth = i;
           break;
         }
       }
     }
+    if (depth === -1) continue;
+    if (depth < bestDepth) {
+      bestDepth = depth;
+      matched.length = 0;
+      matched.push(spec);
+    } else if (depth === bestDepth) {
+      matched.push(spec);
+    }
   }
-  return dispatched;
+  for (let i = 0; i < matched.length; i++) {
+    matched[i].handler(matchedRec.item, ev, matchedRec.handle);
+  }
+  return matched.length > 0;
 }
 
 function attachDelegates<T>(
@@ -631,6 +646,42 @@ function attachDelegates<T>(
 
   for (const [eventType, handlers] of Object.entries(delegates)) {
     if (eventType === "commit" || eventType === "cancel") continue;
+    if (eventType === "pointerover" || eventType === "mouseover") {
+      // Deduplicate row hover by logical row identity (safe across virtual row recycling and list whitespace).
+      let lastHoveredId: unknown = null;
+      const listener = (ev: Event) => {
+        const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
+        let hitId: unknown = null;
+        for (let i = 0; i < path.length; i++) {
+          const n = path[i];
+          if (n instanceof Element) {
+            const rec = lookup(n);
+            if (rec) {
+              hitId = rec.key !== undefined ? rec.key : rec.item;
+              break;
+            }
+          }
+          if (n === parentEl) break;
+        }
+        if (hitId === null) {
+          lastHoveredId = null;
+          return;
+        }
+        if (hitId === lastHoveredId) return;
+        lastHoveredId = hitId;
+        matchAndDispatchDelegate(ev, parentEl, handlers, lookup);
+      };
+      const onLeave = () => {
+        lastHoveredId = null;
+      };
+      parentEl.addEventListener(eventType, listener);
+      parentEl.addEventListener("pointerleave", onLeave);
+      cleanups.push(() => {
+        parentEl.removeEventListener(eventType, listener);
+        parentEl.removeEventListener("pointerleave", onLeave);
+      });
+      continue;
+    }
     const listener = (ev: Event) => {
       matchAndDispatchDelegate(ev, parentEl, handlers, lookup);
     };
@@ -759,6 +810,15 @@ export function reconcileKeyed<T>(
     rec.handle.destroy();
   }
 
+  function updateRow(rec: RowRecord<T>, nextItem: T) {
+    const wasSelected = rec.handle.root.getAttribute?.("aria-selected") === "true";
+    opts.update(rec.handle, nextItem, rec.item);
+    rec.item = nextItem;
+    if (!wasSelected && rec.handle.root.getAttribute?.("aria-selected") === "true") {
+      scrollIntoViewNearest(rec.handle.root);
+    }
+  }
+
   function reconcile(items: readonly T[]) {
     const nextLen = items.length;
     const prevLen = records.length;
@@ -803,6 +863,15 @@ export function reconcileKeyed<T>(
       }
       parent.insertBefore(frag, slot.end);
       records = nextRecs;
+      for (let i = 0; i < nextRecs.length; i++) {
+        if (focusAutofocus(nextRecs[i].handle.root)) break;
+      }
+      for (let i = 0; i < nextRecs.length; i++) {
+        if (nextRecs[i].handle.root.getAttribute?.("aria-selected") === "true") {
+          scrollIntoViewNearest(nextRecs[i].handle.root);
+          break;
+        }
+      }
       return;
     }
 
@@ -818,8 +887,7 @@ export function reconcileKeyed<T>(
       const nextTag = opts.tag ? opts.tag(nextItem) : "";
       if (prevRec.key !== nextKey || prevRec.tag !== nextTag) break;
       if (prevRec.item !== nextItem) {
-        opts.update(prevRec.handle, nextItem, prevRec.item);
-        prevRec.item = nextItem;
+        updateRow(prevRec, nextItem);
       }
       start++;
     }
@@ -832,8 +900,7 @@ export function reconcileKeyed<T>(
       const nextTag = opts.tag ? opts.tag(nextItem) : "";
       if (prevRec.key !== nextKey || prevRec.tag !== nextTag) break;
       if (prevRec.item !== nextItem) {
-        opts.update(prevRec.handle, nextItem, prevRec.item);
-        prevRec.item = nextItem;
+        updateRow(prevRec, nextItem);
       }
       prevEnd--;
       nextEnd--;
@@ -856,6 +923,9 @@ export function reconcileKeyed<T>(
         }
         parent.insertBefore(frag, anchor);
         records.splice(start, 0, ...inserted);
+        for (let i = 0; i < inserted.length; i++) {
+          if (focusAutofocus(inserted[i].handle.root)) break;
+        }
       }
       return;
     }
@@ -892,8 +962,7 @@ export function reconcileKeyed<T>(
           destroyRow(oldRec);
         } else {
           if (oldRec.item !== nextItem) {
-            opts.update(oldRec.handle, nextItem, oldRec.item);
-            oldRec.item = nextItem;
+            updateRow(oldRec, nextItem);
           }
           const rel = newIdx - start;
           nextMid[rel] = oldRec;
@@ -912,6 +981,7 @@ export function reconcileKeyed<T>(
       prevEnd + 1 < prevLen ? records[prevEnd + 1].handle.root : slot.end;
 
     const finalMid = new Array<RowRecord<T>>(midLen);
+    let newlyFocused = false;
     for (let rel = midLen - 1; rel >= 0; rel--) {
       const item = items[start + rel];
       let rec = nextMid[rel];
@@ -919,6 +989,9 @@ export function reconcileKeyed<T>(
         const tag = opts.tag ? opts.tag(item) : "";
         rec = mountRow(item, tag);
         parent.insertBefore(rec.handle.root, nextSiblingAnchor);
+        if (!newlyFocused && focusAutofocus(rec.handle.root)) {
+          newlyFocused = true;
+        }
       } else if (moved) {
         if (lisPtr >= 0 && lis[lisPtr] === rel) {
           lisPtr--;
@@ -1323,7 +1396,21 @@ export interface BindInputOptions {
   onInput?: (value: string, ev: Event) => void;
   onChange?: (value: string, ev: Event) => void;
   onCommit?: (value: string, ev: Event) => void;
+  /** Enter key without blur-commit (ideal for search/command boxes). */
+  onEnter?: (value: string, ev: Event) => void;
+  /** Cmd+Enter / Ctrl+Enter secondary submit action. */
+  onAltEnter?: (value: string, ev: Event) => void;
   onCancel?: (ev: Event) => void;
+  /** Blur without committing (ideal for cancel-on-blur inline rename inputs). */
+  onBlur?: (ev: Event) => void;
+  /** ArrowDown list navigation (IME-safe, calls preventDefault). */
+  onMoveNext?: (ev: Event) => void;
+  /** ArrowUp list navigation (IME-safe, calls preventDefault). */
+  onMovePrev?: (ev: Event) => void;
+  /** Tab semantic action (IME-safe, calls preventDefault; ignores Shift+Tab so reverse focus trap works). */
+  onTab?: (ev: Event) => void;
+  /** Cmd+, / Ctrl+, settings shortcut while input is focused. */
+  onSettings?: (ev: Event) => void;
   flushSync?: () => void;
 }
 
@@ -1364,18 +1451,47 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
   };
   const onKeyDown = (ev: Event) => {
     const kev = ev as KeyboardEvent;
-    if (composing) return;
+    if (composing || kev.isComposing) return;
     if (kev.key === "Enter" && field.tagName !== "TEXTAREA") {
-      if (opts.onCommit) {
+      if ((kev.metaKey || kev.ctrlKey) && opts.onAltEnter) {
+        kev.preventDefault();
+        kev.stopPropagation();
+        opts.onAltEnter(field.value, ev);
+        opts.flushSync?.();
+      } else if (opts.onEnter) {
+        kev.preventDefault();
+        kev.stopPropagation();
+        opts.onEnter(field.value, ev);
+        opts.flushSync?.();
+      } else if (opts.onCommit) {
         kev.preventDefault();
         dirty = false;
         committedValue = field.value;
         opts.onCommit(field.value, ev);
         opts.flushSync?.();
       }
+    } else if (kev.key === "," && (kev.metaKey || kev.ctrlKey) && opts.onSettings) {
+      kev.preventDefault();
+      kev.stopPropagation();
+      opts.onSettings(ev);
+      opts.flushSync?.();
+    } else if (kev.key === "ArrowDown" && opts.onMoveNext) {
+      kev.preventDefault();
+      opts.onMoveNext(ev);
+      opts.flushSync?.();
+    } else if (kev.key === "ArrowUp" && opts.onMovePrev) {
+      kev.preventDefault();
+      opts.onMovePrev(ev);
+      opts.flushSync?.();
+    } else if (kev.key === "Tab" && !kev.shiftKey && opts.onTab) {
+      kev.preventDefault();
+      kev.stopPropagation();
+      opts.onTab(ev);
+      opts.flushSync?.();
     } else if (kev.key === "Escape") {
       if (opts.onCancel) {
         kev.preventDefault();
+        kev.stopPropagation();
         dirty = false;
         field.value = committedValue;
         opts.onCancel(ev);
@@ -1390,16 +1506,23 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
       committedValue = field.value;
       opts.onCommit(field.value, ev);
       opts.flushSync?.();
+    } else if (opts.onBlur && !composing) {
+      dirty = false;
+      opts.onBlur(ev);
+      opts.flushSync?.();
     }
   };
 
+  const needsKeyDown = Boolean(
+    opts.onCommit || opts.onEnter || opts.onAltEnter || opts.onCancel || opts.onMoveNext || opts.onMovePrev || opts.onTab || opts.onSettings,
+  );
   field.addEventListener("focus", onFocus);
   field.addEventListener("compositionstart", onCompStart);
   field.addEventListener("compositionend", onCompEnd);
   if (opts.onInput || opts.onCommit) field.addEventListener("input", onInputEv);
   if (opts.onChange) field.addEventListener("change", onChangeEv);
-  if (opts.onCommit || opts.onCancel) field.addEventListener("keydown", onKeyDown);
-  if (opts.onCommit) field.addEventListener("blur", onBlur);
+  if (needsKeyDown) field.addEventListener("keydown", onKeyDown);
+  if (opts.onCommit || opts.onBlur) field.addEventListener("blur", onBlur);
 
   return {
     syncValue(next: string) {
@@ -1418,27 +1541,28 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
       field.removeEventListener("compositionend", onCompEnd);
       if (opts.onInput || opts.onCommit) field.removeEventListener("input", onInputEv);
       if (opts.onChange) field.removeEventListener("change", onChangeEv);
-      if (opts.onCommit || opts.onCancel) field.removeEventListener("keydown", onKeyDown);
-      if (opts.onCommit) field.removeEventListener("blur", onBlur);
+      if (needsKeyDown) field.removeEventListener("keydown", onKeyDown);
+      if (opts.onCommit || opts.onBlur) field.removeEventListener("blur", onBlur);
     },
   };
 }
 
 /** Focus any `[autofocus]` element inside a freshly mounted subtree (browsers ignore autofocus on dynamic clones). */
-export function focusAutofocus(root: Element): void {
+export function focusAutofocus(root: Element): boolean {
   const stack: Node[] = [root];
   while (stack.length > 0) {
     const cur = stack.pop()!;
     if (cur instanceof Element) {
       if (cur.hasAttribute("autofocus") && typeof (cur as HTMLElement).focus === "function") {
         (cur as HTMLElement).focus({ preventScroll: true });
-        return;
+        return true;
       }
       for (let c = cur.lastChild; c; c = c.previousSibling) {
         stack.push(c);
       }
     }
   }
+  return false;
 }
 
 /**
@@ -1450,10 +1574,33 @@ interface TopLayerEntry {
   onDismiss: () => void;
   prevFocus: Element | null;
   trapFocus: boolean;
+  dismissOnOutsidePointer: boolean;
+  armed: boolean;
 }
 
 const topLayerStack: TopLayerEntry[] = [];
 let globalKeyListenerAttached = false;
+
+function nodeInside(container: Element, target: Node | null): boolean {
+  if (!target) return false;
+  if (typeof container.contains === "function") return container.contains(target);
+  let cur: Node | null = target;
+  while (cur) {
+    if (cur === container) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+function handleTopLayerPointerDown(ev: Event) {
+  if (topLayerStack.length === 0) return;
+  const top = topLayerStack[topLayerStack.length - 1];
+  if (!top.dismissOnOutsidePointer || !top.armed) return;
+  const target = (ev.target as Node | null) ?? null;
+  if (target && !nodeInside(top.el, target)) {
+    top.onDismiss();
+  }
+}
 
 function handleTopLayerKeyDown(ev: KeyboardEvent) {
   if (topLayerStack.length === 0) return;
@@ -1468,20 +1615,44 @@ function handleTopLayerKeyDown(ev: KeyboardEvent) {
     if (focusables.length === 0) return;
     const firstEl = focusables[0];
     const lastEl = focusables[focusables.length - 1];
-    if (ev.shiftKey && document.activeElement === firstEl) {
+    const rootNode = typeof top.el.getRootNode === "function" ? top.el.getRootNode() : null;
+    const active = (rootNode && "activeElement" in rootNode
+      ? (rootNode as Document | ShadowRoot).activeElement
+      : null) ?? document.activeElement;
+    const inside = nodeInside(top.el, active);
+    if (!inside) {
       ev.preventDefault();
+      ev.stopPropagation();
+      (ev.shiftKey ? lastEl : firstEl).focus();
+    } else if (ev.shiftKey && active === firstEl) {
+      ev.preventDefault();
+      ev.stopPropagation();
       lastEl.focus();
-    } else if (!ev.shiftKey && document.activeElement === lastEl) {
+    } else if (!ev.shiftKey && active === lastEl) {
       ev.preventDefault();
+      ev.stopPropagation();
       firstEl.focus();
+    } else {
+      ev.stopPropagation();
     }
   }
+}
+
+function isHiddenNode(el: HTMLElement): boolean {
+  if (el.hidden || el.hasAttribute("inert")) return true;
+  if (el.style?.display === "none" || el.style?.visibility === "hidden") return true;
+  if (typeof getComputedStyle === "function") {
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden") return true;
+  }
+  return false;
 }
 
 function collectFocusables(root: Element): HTMLElement[] {
   const out: HTMLElement[] = [];
   const walk = (node: Node) => {
     if (node instanceof HTMLElement) {
+      if (isHiddenNode(node)) return;
       const tag = node.tagName;
       const disabled = (node as HTMLButtonElement).disabled;
       if (
@@ -1504,7 +1675,7 @@ function collectFocusables(root: Element): HTMLElement[] {
 
 export function pushTopLayer(
   el: Element,
-  opts: { onDismiss: () => void; restoreFocus?: boolean; trapFocus?: boolean },
+  opts: { onDismiss: () => void; restoreFocus?: boolean; trapFocus?: boolean; dismissOnOutsidePointer?: boolean },
 ): () => void {
   const prevFocus = opts.restoreFocus !== false && typeof document !== "undefined" ? document.activeElement : null;
   const entry: TopLayerEntry = {
@@ -1512,18 +1683,26 @@ export function pushTopLayer(
     onDismiss: opts.onDismiss,
     prevFocus,
     trapFocus: Boolean(opts.trapFocus),
+    dismissOnOutsidePointer: Boolean(opts.dismissOnOutsidePointer),
+    armed: false,
   };
+  queueMicrotask(() => {
+    entry.armed = true;
+  });
   topLayerStack.push(entry);
   if (!globalKeyListenerAttached && typeof document !== "undefined") {
     document.addEventListener("keydown", handleTopLayerKeyDown, false);
+    document.addEventListener("pointerdown", handleTopLayerPointerDown, false);
     globalKeyListenerAttached = true;
   }
   return () => {
+    entry.armed = false;
     const idx = topLayerStack.indexOf(entry);
     const wasTop = idx === topLayerStack.length - 1;
     if (idx !== -1) topLayerStack.splice(idx, 1);
     if (topLayerStack.length === 0 && globalKeyListenerAttached && typeof document !== "undefined") {
       document.removeEventListener("keydown", handleTopLayerKeyDown, false);
+      document.removeEventListener("pointerdown", handleTopLayerPointerDown, false);
       globalKeyListenerAttached = false;
     }
     const prev = entry.prevFocus as HTMLElement | null;
@@ -1560,7 +1739,549 @@ export function positionPopover(popoverEl: HTMLElement, anchorEl: Element, gap =
 }
 
 export function scrollIntoViewNearest(el: Element | null | undefined): void {
-  if (el && typeof (el as HTMLElement).scrollIntoView === "function") {
-    (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (!el || typeof (el as HTMLElement).scrollIntoView !== "function") return;
+  if (el.isConnected === false) {
+    queueMicrotask(() => {
+      if (el.isConnected) {
+        (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    });
+    return;
   }
+  (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// ── Generic `.pcm` (`paperclip-mount`) <-> Tinkertank Direct-DOM Bridge ──────
+
+export interface PcmMachineCtxLike {
+  readonly views?: object;
+  readonly in?: object;
+  dispatch?(fact: string, payload?: unknown): void;
+  send?(fact: string, payload?: unknown): void;
+  canAccept?(fact: never): boolean;
+  subscribeView?(view: never, listener: () => void): () => void;
+  subscribe?(listener: () => void): () => void;
+}
+
+export interface PcmDomExternHandleLike {
+  readonly root: unknown;
+  update(data: unknown): void;
+  destroy(): void;
+}
+
+export interface PcmDomRuntimeLike {
+  getViews(): Readonly<Record<string, unknown>>;
+  send(fact: string, payload?: Readonly<Record<string, unknown>>): void;
+  canAccept(fact: string): boolean;
+  subscribe(listener: () => void): () => void;
+  subscribeView?(view: string, listener: () => void): () => void;
+  readonly scheduler?: FlushScheduler;
+  readonly components?: Readonly<Record<string, () => PcDomHandle>>;
+  readonly externs?: Readonly<Record<string, (data: unknown) => PcmDomExternHandleLike>>;
+  readonly transforms?: Readonly<Record<string, (value: unknown) => unknown>>;
+}
+
+export interface PcmPanelMountOptions {
+  readonly scheduler?: FlushScheduler;
+  readonly externs?: Readonly<Record<string, (data: unknown) => PcmDomExternHandleLike>>;
+  readonly transforms?: Readonly<Record<string, (value: unknown) => unknown>>;
+  readonly injectCss?: boolean;
+  readonly cssText?: string;
+  readonly cssId?: string;
+}
+
+function isSingleMachineCtx(v: unknown): v is PcmMachineCtxLike {
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  return (
+    (typeof o.views === "object" && o.views !== null) ||
+    typeof o.dispatch === "function" ||
+    typeof o.send === "function" ||
+    typeof o.subscribeView === "function"
+  );
+}
+
+/**
+ * Adapts a Tinkertank `.machine` context (or multi-context map) + `.pc.dom.ts` component factories
+ * into a high-performance `PcmDomRuntime` backed by per-view caching, `subscribeView`, and
+ * `@dotwork/pc-dom`'s top-down `FlushScheduler`.
+ */
+export function createPcmDomRuntime(
+  ctxOrMap: PcmMachineCtxLike | Readonly<Record<string, PcmMachineCtxLike>>,
+  components: Readonly<Record<string, () => PcDomHandle>>,
+  opts?: PcmPanelMountOptions,
+): PcmDomRuntimeLike {
+  const single = isSingleMachineCtx(ctxOrMap);
+  const singleCtx = single ? ctxOrMap : null;
+  const ctxMap = single ? null : (ctxOrMap as Readonly<Record<string, PcmMachineCtxLike>>);
+  const scheduler = opts?.scheduler ?? createScheduler();
+
+  // Per-view snapshot cache so untouched views are not re-evaluated on unrelated dirty notifications.
+  const viewCache: Record<string, unknown> = {};
+  const dirtySet = new Set<string>();
+  let allDirty = true;
+
+  const evalSingleView = (ctx: PcmMachineCtxLike, viewName: string): unknown => {
+    const viewsRec = ctx.views as Readonly<Record<string, () => unknown>> | undefined;
+    const fn = viewsRec?.[viewName];
+    return typeof fn === "function" ? fn() : undefined;
+  };
+
+  const getViews = (): Readonly<Record<string, unknown>> => {
+    if (singleCtx) {
+      const viewsObj = singleCtx.views ?? {};
+      if (allDirty) {
+        for (const k of Object.keys(viewsObj)) {
+          viewCache[k] = evalSingleView(singleCtx, k);
+        }
+        allDirty = false;
+        dirtySet.clear();
+      } else if (dirtySet.size > 0) {
+        for (const k of dirtySet) {
+          viewCache[k] = evalSingleView(singleCtx, k);
+        }
+        dirtySet.clear();
+      }
+      return viewCache;
+    }
+    if (ctxMap) {
+      if (allDirty) {
+        for (const [ctxName, ctx] of Object.entries(ctxMap)) {
+          const bag: Record<string, unknown> = {};
+          for (const k of Object.keys(ctx.views ?? {})) {
+            bag[k] = evalSingleView(ctx, k);
+          }
+          viewCache[ctxName] = bag;
+        }
+        allDirty = false;
+        dirtySet.clear();
+      } else if (dirtySet.size > 0) {
+        for (const full of dirtySet) {
+          const dot = full.indexOf(".");
+          if (dot > 0) {
+            const ctxName = full.slice(0, dot);
+            const viewName = full.slice(dot + 1);
+            const ctx = ctxMap[ctxName];
+            if (ctx) {
+              const bag = (viewCache[ctxName] as Record<string, unknown> | undefined) ?? {};
+              bag[viewName] = evalSingleView(ctx, viewName);
+              viewCache[ctxName] = bag;
+            }
+          }
+        }
+        dirtySet.clear();
+      }
+    }
+    return viewCache;
+  };
+
+  const resolveCtxAndFact = (fact: string): { ctx: PcmMachineCtxLike | null; name: string } => {
+    if (singleCtx) {
+      const dot = fact.indexOf(".");
+      return { ctx: singleCtx, name: dot > 0 ? fact.slice(dot + 1) : fact };
+    }
+    const dot = fact.indexOf(".");
+    if (dot > 0 && ctxMap) {
+      const ctxName = fact.slice(0, dot);
+      return { ctx: ctxMap[ctxName] ?? null, name: fact.slice(dot + 1) };
+    }
+    return { ctx: null, name: fact };
+  };
+
+  const send = (fact: string, payload?: Readonly<Record<string, unknown>>): void => {
+    const { ctx, name } = resolveCtxAndFact(fact);
+    if (!ctx) return;
+    const inRec = ctx.in as Readonly<Record<string, (p?: unknown) => void>> | undefined;
+    const inputFn = inRec?.[name];
+    if (typeof inputFn === "function") {
+      inputFn(payload);
+    } else if (typeof ctx.dispatch === "function") {
+      ctx.dispatch(name, payload);
+    } else if (typeof ctx.send === "function") {
+      ctx.send(name, payload);
+    }
+  };
+
+  const canAccept = (fact: string): boolean => {
+    const { ctx, name } = resolveCtxAndFact(fact);
+    if (!ctx || typeof ctx.canAccept !== "function") return true;
+    return (ctx.canAccept as (f: string) => boolean)(name);
+  };
+
+  const subscribeView = (viewKey: string, listener: () => void): (() => void) => {
+    if (singleCtx) {
+      const onDirty = () => {
+        dirtySet.add(viewKey);
+        listener();
+      };
+      if (typeof singleCtx.subscribeView === "function") {
+        return (singleCtx.subscribeView as (v: string, l: () => void) => () => void)(viewKey, onDirty);
+      }
+      if (typeof singleCtx.subscribe === "function") {
+        return singleCtx.subscribe(() => {
+          allDirty = true;
+          listener();
+        });
+      }
+      return () => {};
+    }
+    const dot = viewKey.indexOf(".");
+    if (dot > 0 && ctxMap) {
+      const ctxName = viewKey.slice(0, dot);
+      const viewName = viewKey.slice(dot + 1);
+      const ctx = ctxMap[ctxName];
+      if (!ctx) return () => {};
+      const onDirty = () => {
+        dirtySet.add(viewKey);
+        listener();
+      };
+      if (typeof ctx.subscribeView === "function") {
+        return (ctx.subscribeView as (v: string, l: () => void) => () => void)(viewName, onDirty);
+      }
+      if (typeof ctx.subscribe === "function") {
+        return ctx.subscribe(() => {
+          allDirty = true;
+          listener();
+        });
+      }
+    }
+    return () => {};
+  };
+
+  const subscribe = (listener: () => void): (() => void) => {
+    const onAny = () => {
+      allDirty = true;
+      listener();
+    };
+    if (singleCtx) {
+      return typeof singleCtx.subscribe === "function" ? singleCtx.subscribe(onAny) : () => {};
+    }
+    const unsubs: Array<() => void> = [];
+    if (ctxMap) {
+      for (const ctx of Object.values(ctxMap)) {
+        if (typeof ctx.subscribe === "function") unsubs.push(ctx.subscribe(onAny));
+      }
+    }
+    return () => {
+      for (const u of unsubs) u();
+    };
+  };
+
+  return {
+    getViews,
+    send,
+    canAccept,
+    subscribe,
+    subscribeView,
+    scheduler,
+    components,
+    externs: opts?.externs,
+    transforms: opts?.transforms,
+  };
+}
+
+/**
+ * Mounts any `paperclip-mount` (`.pcm`) Direct-DOM panel cleanly onto a container element
+ * with deduplicated CSS injection, shared scheduler, autofocus, and deterministic teardown.
+ */
+export function mountPcmPanel(
+  rootEl: Element,
+  mountDomFn: (handle: PcDomHandle, rt: PcmDomRuntimeLike) => () => void,
+  rootFactory: () => PcDomHandle,
+  ctxOrMap: PcmMachineCtxLike | Readonly<Record<string, PcmMachineCtxLike>>,
+  components: Readonly<Record<string, () => PcDomHandle>>,
+  opts?: PcmPanelMountOptions,
+): {
+  readonly root: Element;
+  readonly nodes: Record<string, Element>;
+  readonly flushSync: () => void;
+  destroy(): void;
+} {
+  if (opts?.cssText && opts.injectCss !== false) {
+    const doc = rootEl.ownerDocument ?? document;
+    const rootNode = typeof rootEl.getRootNode === "function" ? rootEl.getRootNode() : doc;
+    const target = (rootNode as ShadowRoot).host ? (rootNode as ShadowRoot) : doc.head;
+    if (target) {
+      const id = opts.cssId ?? "pc-dom-css-pcm";
+      let exists = false;
+      for (let c = target.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 1 && (c as Element).getAttribute("data-pc-dom") === id) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) {
+        const st = doc.createElement("style");
+        st.setAttribute("data-pc-dom", id);
+        st.textContent = opts.cssText;
+        target.appendChild(st);
+      }
+    }
+  }
+  const scheduler = opts?.scheduler ?? createScheduler();
+  const rt = createPcmDomRuntime(ctxOrMap, components, { ...opts, scheduler });
+  const handle = rootFactory();
+  const dispose = mountDomFn(handle, rt);
+  rootEl.appendChild(handle.root);
+  focusAutofocus(handle.root);
+  return {
+    root: handle.root,
+    nodes: handle.nodes,
+    flushSync: scheduler.flushSync,
+    destroy() {
+      dispose();
+    },
+  };
+}
+
+// ── Shared `paperclip-mount` (`.pcm`) Direct-DOM Runtime Helpers ─────────────
+// Imported by generated `*.mount.dom.ts` files compiled with `--dom-runtime-import @dotwork/pc-dom`
+// so every panel shares one canonical copy instead of duplicating ~270 lines of preamble.
+
+export type PcmTransformFn = (value: unknown) => unknown;
+export type PcmTransformRegistry = Readonly<Record<string, PcmTransformFn>>;
+
+export interface PcmDomSlot {
+  readonly start?: unknown;
+  readonly end?: unknown;
+  readonly parent?: unknown;
+  readonly soleChild?: boolean;
+  set(value: unknown): void;
+  clear(): void;
+  clearRaw?(): void;
+}
+
+export interface PcmDomHandle {
+  readonly root: unknown;
+  readonly slots?: Readonly<Record<string, PcmDomSlot>>;
+  update(patch: Readonly<Record<string, unknown>>): void;
+  destroy(): void;
+  onSignal?(signal: string, handler: (payload?: unknown) => void): () => void;
+  setSignalDisabled?(signal: string, disabled: boolean): void;
+}
+
+export interface PcmDomExternHandle {
+  readonly root: unknown;
+  update(data: unknown): void;
+  destroy(): void;
+}
+
+export interface PcmDomFlushTask {
+  readonly depth: number;
+  alive: boolean;
+  flush(): void;
+}
+
+export interface PcmDomScheduler {
+  schedule(task: PcmDomFlushTask): void;
+  flushSync(): void;
+}
+
+export type PcmDomComponentFactory = () => PcmDomHandle;
+export type PcmDomExternFactory = (data: unknown) => PcmDomExternHandle;
+
+export interface PcmDomRuntime {
+  getViews(): Readonly<Record<string, unknown>>;
+  send(fact: string, payload?: Readonly<Record<string, unknown>>): void;
+  canAccept(fact: string): boolean;
+  subscribe(listener: () => void): () => void;
+  subscribeView?(view: string, listener: () => void): () => void;
+  readonly scheduler?: PcmDomScheduler;
+  readonly components?: Readonly<Record<string, PcmDomComponentFactory>>;
+  readonly externs?: Readonly<Record<string, PcmDomExternFactory>>;
+  readonly transforms?: PcmTransformRegistry;
+}
+
+interface PcmDomNodeLike {
+  readonly parentNode?: unknown;
+  readonly nextSibling?: unknown;
+  getAttribute?(name: string): string | null;
+  hasAttribute?(name: string): boolean;
+  querySelector?(sel: string): unknown;
+  focus?(): void;
+  select?(): void;
+  scrollIntoView?(opts?: Readonly<Record<string, unknown>>): void;
+  readonly isConnected?: boolean;
+}
+
+interface PcmDomParentLike {
+  insertBefore(node: unknown, ref: unknown): unknown;
+}
+
+export function pcmGetPath(root: unknown, segs: readonly string[]): unknown {
+  let cur: unknown = root;
+  for (let i = 0; i < segs.length; i += 1) {
+    if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+    cur = (cur as Readonly<Record<string, unknown>>)[segs[i]];
+  }
+  return cur;
+}
+
+export function pcmApplyTransforms(
+  value: unknown,
+  names: readonly string[],
+  transforms: PcmTransformRegistry,
+): unknown {
+  let cur: unknown = value;
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i];
+    const fn = transforms[name];
+    if (typeof fn !== "function") {
+      throw new Error(`pcm: missing required transform "${name}"`);
+    }
+    cur = fn(cur);
+  }
+  return cur;
+}
+
+export function pcmSafeUrl(raw: unknown): string {
+  if (typeof raw !== "string") return "about:blank";
+  return safeUrl(raw);
+}
+
+export function pcmAsCollection(raw: unknown, slot: string): ReadonlyArray<Readonly<Record<string, unknown>>> {
+  if (raw === null || raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error(`pcm: expected array collection for slot "${slot}"`);
+  }
+  return raw as ReadonlyArray<Readonly<Record<string, unknown>>>;
+}
+
+export function pcmCheckedKey(
+  item: Readonly<Record<string, unknown>>,
+  keyField: string,
+  slot: string,
+  seen: Set<string>,
+): string {
+  const raw = item[keyField];
+  if (raw === null || raw === undefined || raw === "") {
+    throw new Error(`pcm: missing collection key "${keyField}" in slot "${slot}"`);
+  }
+  const k = String(raw);
+  if (seen.has(k)) {
+    throw new Error(`pcm: duplicate collection key "${k}" in slot "${slot}"`);
+  }
+  seen.add(k);
+  return k;
+}
+
+export function pcmDiscriminant(raw: unknown): string {
+  if (raw !== null && typeof raw === "object" && "kind" in raw) {
+    return String((raw as Readonly<Record<string, unknown>>).kind ?? "");
+  }
+  return String(raw ?? "");
+}
+
+export function pcmReadPayloadField(payload: unknown, key: string): unknown {
+  if (payload !== null && typeof payload === "object") {
+    return (payload as Readonly<Record<string, unknown>>)[key];
+  }
+  return payload;
+}
+
+export function pcmCreateDomComp(rt: PcmDomRuntime, name: string): PcmDomHandle {
+  const factory = rt.components?.[name];
+  if (typeof factory !== "function") {
+    throw new Error(`pcm: missing registered DOM component factory "${name}"`);
+  }
+  return factory();
+}
+
+export function pcmCreateDomExtern(rt: PcmDomRuntime, adapter: string, data: unknown): PcmDomExternHandle {
+  const factory = rt.externs?.[adapter];
+  if (typeof factory !== "function") {
+    throw new Error(`pcm: missing registered DOM extern adapter "${adapter}"`);
+  }
+  return factory(data);
+}
+
+export function pcmFocusAutofocus(root: unknown): boolean {
+  const n = root as PcmDomNodeLike | null | undefined;
+  if (!n) return false;
+  const target = (
+    n.hasAttribute?.("autofocus") ? n : n.querySelector?.("[autofocus]")
+  ) as PcmDomNodeLike | null | undefined;
+  if (target && typeof target.focus === "function") {
+    target.focus();
+    if (typeof target.select === "function") target.select();
+    return true;
+  }
+  return false;
+}
+
+export function pcmScrollNearest(root: unknown): void {
+  const n = root as PcmDomNodeLike | null | undefined;
+  if (!n || typeof n.scrollIntoView !== "function") return;
+  if (n.isConnected === false) {
+    queueMicrotask(() => {
+      if (n.isConnected) n.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    });
+    return;
+  }
+  n.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+export function pcmIsSelected(root: unknown): boolean {
+  const n = root as PcmDomNodeLike | null | undefined;
+  return n?.getAttribute?.("aria-selected") === "true";
+}
+
+export function pcmCommitSlot(
+  handle: PcmDomHandle,
+  slot: string,
+  value: unknown,
+  patch: Record<string, unknown>,
+  changed = true,
+): void {
+  const sh = handle.slots?.[slot];
+  if (sh) {
+    if (!changed) return;
+    if (value === null || value === undefined || (Array.isArray(value) && value.length === 0)) {
+      sh.clear();
+    } else {
+      sh.set(value);
+    }
+  } else {
+    patch[slot] = value;
+  }
+}
+
+export function pcmCommitSlotList(
+  handle: PcmDomHandle,
+  slot: string,
+  roots: readonly unknown[],
+  patch: Record<string, unknown>,
+  wasMounted: boolean,
+): boolean {
+  const sh = handle.slots?.[slot];
+  if (!sh) {
+    patch[slot] = roots;
+    return roots.length > 0;
+  }
+  if (roots.length === 0) {
+    sh.clear();
+    return false;
+  }
+  const parent = sh.parent as PcmDomParentLike | null | undefined;
+  if (parent && typeof parent.insertBefore === "function" && sh.end && typeof sh.clearRaw === "function") {
+    if (!wasMounted) {
+      sh.clearRaw();
+    }
+    let anchor: unknown = sh.end;
+    for (let i = roots.length - 1; i >= 0; i -= 1) {
+      const node = roots[i] as PcmDomNodeLike;
+      if (node.parentNode !== parent || node.nextSibling !== anchor) {
+        parent.insertBefore(node, anchor);
+      }
+      anchor = node;
+    }
+    return true;
+  }
+  sh.set(roots);
+  return true;
+}
+
+export function pcmClearSlot(handle: PcmDomHandle, slot: string): void {
+  const sh = handle.slots?.[slot];
+  if (sh) sh.clear();
 }

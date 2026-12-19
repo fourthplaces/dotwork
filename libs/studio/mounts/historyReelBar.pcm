@@ -1,0 +1,47 @@
+mount HistoryReelBarView to historyReelBar.flow {
+  errorText       <- ui.errorText
+  counterText     <- ui.counterText
+  beatLabel       <- ui.beatLabel
+  authorText      <- ui.authorText
+  changedText     <- ui.changedText
+  bookmarkGlyph   <- ui.bookmarkGlyph
+  bookmarkTitle   <- ui.bookmarkTitle
+  blinkLabel      <- ui.blinkLabel
+  prepareLabel    <- ui.prepareLabel
+  prepareTitle    <- ui.prepareTitle
+  speedText       <- ui.speedText
+  sliderMax       <- ui.sliderMax
+  sliderValue     <- ui.sliderValue
+  hasError        <- ui.hasError
+  hasActiveBeat   <- ui.hasActiveBeat
+  hasChanged      <- ui.hasChanged
+  bookmarked      <- ui.bookmarked
+  blinkCommitted  <- ui.blinkCommitted
+  playing         <- ui.playing
+  disableBookmark <- ui.disableBookmark
+  disableBlink    <- ui.disableBlink
+  disablePrepare  <- ui.disablePrepare
+  disablePrev     <- ui.disablePrev
+  disablePlay     <- ui.disablePlay
+  disableNext     <- ui.disableNext
+  disableSpeed    <- ui.disableSpeed
+  disableSlider   <- ui.disableSlider
+
+  on bookmarkClicked -> bookmarkClicked
+  on blinkClicked    -> blinkClicked
+  on prepareClicked  -> prepareClicked
+  on prevClicked     -> prevClicked
+  on playToggled     -> playToggled
+  on nextClicked     -> nextClicked
+  on speedCycled     -> speedCycled
+  on sliderChanged   -> sliderChanged
+
+  each ticksSlot <- ui.ticks (key: id) as HistoryTickBtn {
+    heightPct  <- row.heightPct
+    titleText  <- row.titleText
+    current    <- row.current
+    bookmarked <- row.bookmarked
+    live       <- row.live
+    on clicked -> tickClicked(seekIndex: row.seekIndex)
+  }
+}

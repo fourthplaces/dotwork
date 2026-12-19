@@ -1,0 +1,80 @@
+// History Top Banner (`HistoryTopBannerView`) `.machine`:
+// Pure declarative statechart replacing HistoryTopBanner in HistoryReelBar.tsx.
+
+context historyTopBanner (layer: ui) {
+  struct HtbRefItem {
+    id: string,
+    label: string,
+    value: string,
+  }
+
+  struct HtbUiView {
+    activeRef: string,
+    scopeChipText: string,
+    isolateBtnText: string,
+    isolateTitle: string,
+    liveBehindText: string,
+    hasMultipleRefs: bool,
+    hasElementScope: bool,
+    canClearScope: bool,
+    canIsolate: bool,
+    hasLiveBehind: bool,
+    showComment: bool,
+    placingComment: bool,
+    refs: HtbRefItem[],
+  }
+
+  in synced(
+    activeRef: string,
+    availableRefs: string[],
+    elementScopeLabel: string?,
+    canClearElementScope: bool,
+    selectedTargetLabel: string?,
+    canStartElementScope: bool,
+    liveUpdatesBehind: u64,
+    placingComment: bool,
+    canComment: bool,
+  )
+  in refSelected(value: string)
+  in clearScopeClicked
+  in startScopeClicked
+  in refreshLiveClicked
+  in commentClicked
+  in exitClicked
+
+  pub fact htbRefSelected(emitRef: string)
+  pub fact htbClearScopeRequested
+  pub fact htbStartScopeRequested
+  pub fact htbRefreshLiveRequested
+  pub fact htbCommentToggled
+  pub fact htbExitRequested
+
+  machine flow {
+    data {
+      activeRef: string = "main"
+      availableRefs: string[] = []
+      elementScopeLabel: string? = null
+      canClearElementScope: bool = false
+      selectedTargetLabel: string? = null
+      canStartElementScope: bool = false
+      liveUpdatesBehind: u64 = 0
+      placingComment: bool = false
+      canComment: bool = false
+      emitRef: string = "main"
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on refSelected -> stay emit pub htbRefSelected(emitRef)
+        on clearScopeClicked -> stay emit pub htbClearScopeRequested
+        on startScopeClicked -> stay emit pub htbStartScopeRequested
+        on refreshLiveClicked -> stay emit pub htbRefreshLiveRequested
+        on commentClicked -> stay emit pub htbCommentToggled
+        on exitClicked -> stay emit pub htbExitRequested
+      }
+    }
+  }
+
+  pub view ui: HtbUiView reads flow
+}

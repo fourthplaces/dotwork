@@ -1089,3 +1089,19 @@ public component Page {
         "expected tokens.pc import removed:\n{page_final}"
     );
 }
+
+#[test]
+fn delete_sole_file_is_refused_at_graph_mutation_boundary() {
+    let mut g = build_graph(&[("sole.pc", "public component App {\n  render div {}\n}\n")], "sole.pc");
+    let res = apply_graph_op(
+        &mut g,
+        &GraphMutationOp::DeleteFile {
+            file: "sole.pc".into(),
+            policy: DeletePolicy::RefuseIfUsed,
+        },
+    );
+    let err = res.expect_err("deleting the sole remaining file must be refused");
+    assert_eq!(err.code, "pc.last_file");
+    assert_eq!(g.documents.len(), 1);
+    assert!(g.documents.contains_key("sole.pc"));
+}

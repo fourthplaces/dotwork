@@ -1,0 +1,2098 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+public component LsMenuOption {
+  prop label: string = "Item"
+  prop metaText: string = ""
+  prop testId: string = ""
+
+  variant hasMeta
+  variant danger
+
+  signal selected
+
+  render button root(type: "button", role: "menuitem", data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      width: 100%
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusSm
+      border: none
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      textAlign: left
+      cursor: pointer
+    }
+    style variant danger {
+      color: theme.inkMuted
+    }
+    on click -> selected
+
+    span lbl {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+    span meta {
+      style {
+        display: none
+      }
+      style variant hasMeta {
+        display: inline-flex
+        padding: { x: theme.space02, y: 1px }
+        radius: theme.radiusPill
+        background: theme.tintSubtle
+        color: theme.inkMuted
+        font: { family: theme.fontMono, size: theme.textMicro }
+        flexShrink: 0
+      }
+      text metaText
+    }
+  }
+}
+
+public component LsEngineOption {
+  prop label: string = "Engine"
+  prop testId: string = ""
+
+  variant active
+
+  signal selected
+
+  render button root(type: "button", role: "option", data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      width: 100%
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusSm
+      border: none
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      textAlign: left
+      cursor: pointer
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.accent
+    }
+    on click -> selected
+
+    span left {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+      }
+      span dot {
+        style {
+          width: 6px
+          height: 6px
+          radius: theme.radiusPill
+          background: theme.accent
+        }
+      }
+      span lbl {
+        text label
+      }
+    }
+    span check {
+      style {
+        display: none
+      }
+      style variant active {
+        display: inline-flex
+        color: theme.accent
+      }
+      icons.IconCheck(size: "xs")
+    }
+  }
+}
+
+public component LsSectionItemRow {
+  prop indexLabel: string = "1"
+  prop label: string = "Item"
+  prop testId: string = ""
+  prop spawnTestId: string = ""
+
+  variant active
+  variant modified
+  variant canSpawn
+
+  signal selected
+  signal spawnClicked
+
+  render div root(role: "option", tabindex: "0", data-testid: testId, title: label) {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space02
+      height: 28px
+      padding: { x: theme.space03, y: 0 }
+      radius: theme.radiusSm
+      color: theme.inkSecondary
+      font: { size: theme.textXs }
+      cursor: pointer
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    on click -> selected
+
+    span idx {
+      style {
+        width: 16px
+        font: { family: theme.fontMono, size: theme.textMicro }
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      text indexLabel
+    }
+    span nameEl {
+      style {
+        flex: 1
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+    span modDot {
+      style {
+        display: none
+      }
+      style variant modified {
+        display: inline-block
+        width: 6px
+        height: 6px
+        radius: theme.radiusPill
+        background: theme.accent
+        flexShrink: 0
+      }
+    }
+    button spawnBtn(type: "button", title: "Open as sibling canvas", data-testid: spawnTestId) {
+      style {
+        display: none
+      }
+      style variant canSpawn {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 20px
+        height: 20px
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+        flexShrink: 0
+      }
+      on click -> spawnClicked
+      icons.IconCopy(size: "xs")
+    }
+  }
+}
+
+public component LsSectionGroup {
+  prop title: string = "Section"
+  prop testId: string = ""
+  prop listTestId: string = ""
+
+  variant collapsed
+
+  signal toggled
+
+  render section root(data-testid: testId, aria-label: title) {
+    style {
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      flexShrink: 0
+    }
+
+    button headBtn(type: "button") {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        width: 100%
+        height: 30px
+        padding: { x: theme.space03, y: 0 }
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        font: { family: inherit, size: theme.textMicro, weight: 600 }
+        textTransform: uppercase
+        cursor: pointer
+      }
+      on click -> toggled
+
+      span chevOpen {
+        style {
+          display: inline-flex
+        }
+        style variant collapsed {
+          display: none
+        }
+        icons.IconChevronDown(size: "xs")
+      }
+      span chevClosed {
+        style {
+          display: none
+        }
+        style variant collapsed {
+          display: inline-flex
+        }
+        icons.IconChevronRight(size: "xs")
+      }
+      span titleEl {
+        text title
+      }
+    }
+
+    div list(role: "listbox", aria-label: title, data-testid: listTestId) {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 1px
+        padding: { top: 0, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+      }
+      style variant collapsed {
+        display: none
+      }
+      slot itemsSlot
+    }
+  }
+}
+
+public component LsUsedInChip {
+  prop label: string = ""
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      height: 20px
+      padding: { x: theme.space02, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: theme.fontMono, size: theme.textMicro }
+      cursor: pointer
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component LsCanvasFrameRow {
+  prop title: string = "Canvas"
+  prop testId: string = ""
+  prop canRemoveTestId: string = ""
+
+  variant active
+  variant collapsed
+  variant canDuplicate
+  variant canRemove
+
+  signal selected
+  signal collapseToggled
+  signal duplicateClicked
+  signal removeClicked
+
+  render div root(role: "button", tabindex: "0", data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space02
+      height: 28px
+      padding: { x: theme.space02, y: 0 }
+      radius: theme.radiusSm
+      color: theme.inkPrimary
+      font: { size: theme.textXs, weight: 600 }
+      cursor: pointer
+      margin: { top: theme.space02 }
+    }
+    style variant active {
+      background: theme.tintSubtle
+    }
+    on click -> selected
+
+    button chevBtn(type: "button", aria-label: "Toggle canvas layers") {
+      style {
+        width: 18px
+        height: 18px
+        padding: 0
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        cursor: pointer
+      }
+      on click -> collapseToggled
+      span chevOpen {
+        style {
+          display: inline-flex
+        }
+        style variant collapsed {
+          display: none
+        }
+        icons.IconChevronDown(size: "xs")
+      }
+      span chevClosed {
+        style {
+          display: none
+        }
+        style variant collapsed {
+          display: inline-flex
+        }
+        icons.IconChevronRight(size: "xs")
+      }
+    }
+
+    span frameIcon {
+      style {
+        display: inline-flex
+        color: theme.accent
+      }
+      icons.IconFrame(size: "xs")
+    }
+
+    span titleEl {
+      style {
+        flex: 1
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text title
+    }
+
+    button dupBtn(type: "button", title: "Duplicate canvas") {
+      style {
+        display: none
+      }
+      style variant canDuplicate {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 20px
+        height: 20px
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+      }
+      on click -> duplicateClicked
+      icons.IconCopy(size: "xs")
+    }
+
+    button rmBtn(type: "button", title: "Remove canvas", data-testid: canRemoveTestId) {
+      style {
+        display: none
+      }
+      style variant canRemove {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 20px
+        height: 20px
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+      }
+      on click -> removeClicked
+      icons.IconTrash(size: "xs")
+    }
+  }
+}
+
+public component LsLayerRow {
+  prop depth: number = 0
+  prop name: string = "Layer"
+  prop titleText: string = ""
+  prop kindGlyph: string = "□"
+  prop badgeText: string = ""
+  prop renameDraft: string = ""
+  prop testId: string = ""
+  prop layerIdAttr: string = ""
+  prop frameIdAttr: string = ""
+  prop sourceIdAttr: string = ""
+  prop layerKindAttr: string = "element"
+  prop canDragAttr: string = "false"
+  prop ariaSelectedAttr: string = "false"
+  prop previewTestId: string = ""
+  prop fillSlotTestId: string = ""
+  prop fillSlotInstanceAttr: string = ""
+  prop fillSlotNameAttr: string = ""
+  prop toggleVisTestId: string = ""
+  prop deleteTestId: string = ""
+
+  variant selected
+  variant activeCanvas
+  variant emptySlot
+  variant dim
+  variant fallbackPreview
+  variant topGap
+  variant dropBefore
+  variant dropInside
+  variant dropAfter
+  variant hasAnyNested
+  variant hasChildren
+  variant expanded
+  variant isComponent
+  variant isSlot
+  variant hasScript
+  variant modified
+  variant hasBadge
+  variant canPreview
+  variant canFillSlot
+  variant toggleable
+  variant hiddenLayer
+  variant deletable
+  variant renaming
+  variant hovered trigger { hover }
+
+  signal clicked
+  signal doubleClicked
+  signal hoverEntered
+  signal hoverLeft
+  signal collapseToggled
+  signal previewClicked
+  signal visibilityToggled
+  signal deleteClicked
+  signal renameDraftChanged(value: string)
+  signal renameSubmitted(value: string)
+  signal renameCancelled
+  signal renameBlurred
+
+  render div root(
+    role: "button",
+    tabindex: "0",
+    draggable: canDragAttr,
+    title: titleText,
+    data-testid: testId,
+    data-layer-id: layerIdAttr,
+    data-frame-id: frameIdAttr,
+    data-source-id: sourceIdAttr,
+    data-layer-kind: layerKindAttr,
+    data-can-drag: canDragAttr,
+    aria-selected: ariaSelectedAttr
+  ) {
+    style {
+      position: relative
+      display: flex
+      alignItems: center
+      gap: theme.space01
+      height: 28px
+      padding: { top: 0, right: theme.space02, bottom: 0, left: calc(8px + depth * 14px) }
+      radius: theme.radiusSm
+      color: theme.inkSecondary
+      font: { size: theme.textXs }
+      cursor: pointer
+      userSelect: none
+    }
+    style variant hovered {
+      background: theme.tintHover
+      color: theme.inkPrimary
+    }
+    style variant selected {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 550 }
+    }
+    style variant activeCanvas {
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    style variant dim {
+      opacity: 0.45
+    }
+    style variant fallbackPreview {
+      opacity: 0.62
+      fontStyle: italic
+    }
+    style variant topGap {
+      margin: { top: theme.space3 }
+    }
+    style variant dropBefore {
+      boxShadow: "inset 0 2px 0 0 var(--dw-accent, #85aed1)"
+    }
+    style variant dropInside {
+      boxShadow: "inset 0 0 0 1px var(--dw-accent, #85aed1)"
+    }
+    style variant dropAfter {
+      boxShadow: "inset 0 -2px 0 0 var(--dw-accent, #85aed1)"
+    }
+    on click -> clicked
+    on dblclick -> doubleClicked
+    on hover -> hoverEntered
+    on hoverEnd -> hoverLeft
+
+    button chevBtn(type: "button", aria-label: "Toggle children") {
+      style {
+        display: none
+      }
+      style variant hasChildren {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 16px
+        height: 16px
+        padding: 0
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+        flexShrink: 0
+      }
+      on click -> collapseToggled
+      span chevDown {
+        style {
+          display: none
+        }
+        style variant expanded {
+          display: inline-flex
+        }
+        icons.IconChevronDown(size: "xs")
+      }
+      span chevRight {
+        style {
+          display: inline-flex
+        }
+        style variant expanded {
+          display: none
+        }
+        icons.IconChevronRight(size: "xs")
+      }
+    }
+
+    span chevSpacer(aria-hidden: "true") {
+      style {
+        display: none
+      }
+      style variant hasAnyNested {
+        display: inline-block
+        width: 16px
+        flexShrink: 0
+      }
+      style variant hasChildren {
+        display: none
+      }
+    }
+
+    span kindIcon(aria-hidden: "true") {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 14px
+        font: { size: theme.textMicro }
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      style variant isComponent {
+        color: theme.accent
+      }
+      style variant isSlot {
+        color: theme.accent
+      }
+      text kindGlyph
+    }
+
+    span nameText {
+      style {
+        flex: 1
+        minWidth: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      style variant renaming {
+        display: none
+      }
+      text name
+    }
+
+    input renameInput(
+      type: "text",
+      autofocus: "true",
+      value: renameDraft
+    ) {
+      style {
+        display: none
+      }
+      style variant renaming {
+        display: block
+        flex: 1
+        minWidth: 0
+        height: 22px
+        padding: { x: theme.space02, y: 0 }
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+        background: theme.bgWell
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textXs }
+        outline: none
+      }
+      on input -> renameDraftChanged
+      on enter -> renameSubmitted
+      on cancel -> renameCancelled
+      on blur -> renameBlurred
+    }
+
+    span scriptBadge(title: "Has attached script") {
+      style {
+        display: none
+      }
+      style variant hasScript {
+        display: inline
+        font: { size: theme.textMicro }
+        color: theme.accent
+        flexShrink: 0
+      }
+      text "⚡"
+    }
+
+    span activeDot(title: "Active Canvas") {
+      style {
+        display: none
+      }
+      style variant activeCanvas {
+        display: inline-block
+        width: 6px
+        height: 6px
+        radius: theme.radiusPill
+        background: theme.live
+        flexShrink: 0
+      }
+    }
+
+    span modDot(data-testid: "layer-modified-dot", title: "Has declarative .pc overrides") {
+      style {
+        display: none
+      }
+      style variant modified {
+        display: inline-block
+        width: 5px
+        height: 5px
+        radius: theme.radiusPill
+        background: theme.accent
+        flexShrink: 0
+      }
+    }
+
+    span badgePill {
+      style {
+        display: none
+      }
+      style variant hasBadge {
+        display: inline-flex
+        padding: { x: theme.space02, y: 1px }
+        radius: theme.radiusPill
+        background: theme.tintSubtle
+        color: theme.inkMuted
+        font: { size: 10px }
+        flexShrink: 0
+      }
+      text badgeText
+    }
+
+    div rowActions {
+      style {
+        display: none
+        alignItems: center
+        gap: theme.space01
+        flexShrink: 0
+      }
+      style variant hovered {
+        display: inline-flex
+      }
+      style variant selected {
+        display: inline-flex
+      }
+
+      button previewBtn(type: "button", title: "Preview Canvas (⌘P)", data-testid: previewTestId) {
+        style {
+          display: none
+        }
+        style variant canPreview {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          border: none
+          radius: theme.radiusSm
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+        }
+        on click -> previewClicked
+        icons.IconPlay(size: "xs")
+      }
+
+      button fillSlotBtn(
+        type: "button",
+        title: "Insert into slot",
+        data-testid: fillSlotTestId,
+        data-slot-fill-instance: fillSlotInstanceAttr,
+        data-slot-fill-name: fillSlotNameAttr
+      ) {
+        style {
+          display: none
+        }
+        style variant canFillSlot {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          border: none
+          radius: theme.radiusSm
+          background: transparent
+          color: theme.accent
+          cursor: pointer
+        }
+        text "+"
+      }
+
+      button visBtn(type: "button", title: "Toggle visibility", data-testid: toggleVisTestId) {
+        style {
+          display: none
+        }
+        style variant toggleable {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          border: none
+          radius: theme.radiusSm
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+        }
+        on click -> visibilityToggled
+        span eyeOn {
+          style {
+            display: inline-flex
+          }
+          style variant hiddenLayer {
+            display: none
+          }
+          icons.IconEye(size: "xs")
+        }
+        span eyeOff {
+          style {
+            display: none
+          }
+          style variant hiddenLayer {
+            display: inline-flex
+          }
+          icons.IconEyeOff(size: "xs")
+        }
+      }
+
+      button delBtn(type: "button", title: "Delete layer", data-testid: deleteTestId) {
+        style {
+          display: none
+        }
+        style variant deletable {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          border: none
+          radius: theme.radiusSm
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+        }
+        on click -> deleteClicked
+        icons.IconTrash(size: "xs")
+      }
+    }
+  }
+}
+
+public component LeftSidebarView {
+  prop panelWidth: number = 252
+  prop projectTitle: string = "Project"
+  prop focusedText: string = ""
+  prop drillTitle: string = ""
+  prop drillDocText: string = ""
+  prop addCompDraft: string = ""
+  prop addSlotDraft: string = ""
+  prop insertCompHeading: string = "Insert Component"
+  prop activeEngineLabel: string = "Engine"
+  prop footerPath: string = ""
+  prop footerCount: string = ""
+  prop slotFillHeading: string = "Fill slot"
+  prop menuX: number = 20
+  prop menuY: number = 20
+  prop ctxGoToMainLabel: string = "Go to Component"
+  prop ctxInsertHeading: string = "Insert Component"
+
+  variant showHome
+  variant showQuickFind
+  variant tabLayers
+  variant tabFiles
+  variant hasFilesNav
+  variant hasFocusBanner
+  variant showLayersHeader
+  variant hasAstAddMenu
+  variant showSimpleAddCanvas
+  variant addMenuOpen
+  variant addModeMain
+  variant addModeComponent
+  variant addModeSlot
+  variant canCreateComp
+  variant canAddSlot
+  variant canInsertElement
+  variant canAddCanvas
+  variant hasAddInsertComps
+  variant isDrilling
+  variant drillCanAddSlot
+  variant hasDrillDocCard
+  variant hasDrillDocText
+  variant hasDrillUsedIn
+  variant hasEngines
+  variant engineMenuOpen
+  variant hasFooterCount
+  variant slotFillOpen
+  variant contextMenuOpen
+  variant ctxCanCenter
+  variant ctxCanCreateComp
+  variant ctxCanConvertSlot
+  variant ctxCanAddSlot
+  variant ctxCanUnwrapSlot
+  variant ctxCanGoToMain
+  variant ctxCanDetach
+  variant ctxHasInsertComps
+  variant ctxCanDuplicate
+  variant ctxCanRename
+  variant ctxCanDelete
+
+  signal homeClicked
+  signal quickFindClicked
+  signal collapseClicked
+  signal layersTabClicked
+  signal filesTabClicked
+  signal exitFocusClicked
+  signal toggleAddMenuClicked
+  signal closeMenusClicked
+  signal addCanvasClicked
+  signal openAddCompMode
+  signal openAddSlotMode
+  signal backToAddMainMode
+  signal addCompDraftChanged(value: string)
+  signal addCompSubmitted(value: string)
+  signal addCompConfirmClicked
+  signal addSlotDraftChanged(value: string)
+  signal addSlotSubmitted(value: string)
+  signal addSlotConfirmClicked
+  signal addElementClicked
+  signal drillBackClicked
+  signal drillAddSlotClicked
+  signal engineTriggerClicked
+  signal ctxCenterClicked
+  signal ctxCreateCompClicked
+  signal ctxConvertSlotClicked
+  signal ctxAddSlotClicked
+  signal ctxUnwrapSlotClicked
+  signal ctxGoToMainClicked
+  signal ctxDetachClicked
+  signal ctxDuplicateClicked
+  signal ctxRenameClicked
+  signal ctxDeleteClicked
+
+  render aside root(aria-label: "Layers", data-floating-panel: "left") {
+    style {
+      position: relative
+      width: calc(panelWidth * 1px)
+      height: 100%
+      display: flex
+      flexDirection: column
+      background: theme.bgPanel
+      border: { width: 1px, style: solid, color: theme.border }
+      radius: theme.radiusLg
+      shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+      overflow: hidden
+      pointerEvents: auto
+      color: theme.inkPrimary
+    }
+
+    slot resizeGripSlot
+
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        height: 40px
+        padding: { x: theme.space03, y: 0 }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        flexShrink: 0
+      }
+
+      div headLeft {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space02
+          minWidth: 0
+          flex: 1
+        }
+
+        button homeBtn(type: "button", title: "Home", aria-label: "Home", data-testid: "home-btn") {
+          style {
+            display: none
+          }
+          style variant showHome {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 24px
+            height: 24px
+            border: none
+            radius: theme.radiusSm
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+            flexShrink: 0
+          }
+          on click -> homeClicked
+          icons.IconHome(size: "xs")
+        }
+
+        span projTitle {
+          style {
+            font: { size: theme.textSmall, weight: 600 }
+            color: theme.inkPrimary
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text projectTitle
+        }
+      }
+
+      div headRight {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space01
+          flexShrink: 0
+        }
+
+        button qfBtn(type: "button", title: "Quick Find (⌘/)", aria-label: "Quick Find", data-testid: "left-panel-quick-find-btn") {
+          style {
+            display: none
+          }
+          style variant showQuickFind {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 24px
+            height: 24px
+            border: none
+            radius: theme.radiusSm
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+          }
+          on click -> quickFindClicked
+          icons.IconSearch(size: "xs")
+        }
+
+        button hideBtn(type: "button", title: "Hide layers (⌘[)", aria-label: "Hide layers", data-testid: "toggle-left-panel") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 24px
+            height: 24px
+            border: none
+            radius: theme.radiusSm
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+          }
+          on click -> collapseClicked
+          icons.IconPanelLeft(size: "xs")
+        }
+      }
+    }
+
+    div tabBar(role: "tablist", aria-label: "Project navigator", data-testid: "left-panel-tabs") {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space01
+        padding: { x: theme.space03, y: theme.space02 }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        flexShrink: 0
+      }
+
+      button layersTab(type: "button", role: "tab", data-testid: "left-panel-tab-layers") {
+        style {
+          flex: 1
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          gap: theme.space02
+          height: 26px
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          cursor: pointer
+        }
+        style variant tabLayers {
+          background: theme.bgWellActive
+          color: theme.inkPrimary
+          font: { weight: 600 }
+        }
+        on click -> layersTabClicked
+        icons.IconLayers(size: "xs")
+        span layersLbl {
+          text "Layers"
+        }
+      }
+
+      button filesTab(type: "button", role: "tab", data-testid: "left-panel-tab-files") {
+        style {
+          flex: 1
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          gap: theme.space02
+          height: 26px
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          cursor: pointer
+        }
+        style variant tabFiles {
+          background: theme.bgWellActive
+          color: theme.inkPrimary
+          font: { weight: 600 }
+        }
+        on click -> filesTabClicked
+        icons.IconFolder(size: "xs")
+        span filesLbl {
+          text "Files"
+        }
+      }
+    }
+
+    div focusBanner(title: "Release I to return to the full scene") {
+      style {
+        display: none
+      }
+      style variant hasFocusBanner {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        padding: { x: theme.space03, y: theme.space02 }
+        background: theme.accentSoft
+        borderBottom: { width: 1px, style: solid, color: theme.accentBorder }
+        font: { size: theme.textXs }
+        color: theme.accent
+        flexShrink: 0
+      }
+      span focusLbl {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text focusedText
+      }
+      button focusExitBtn(type: "button") {
+        style {
+          height: 22px
+          padding: { x: theme.space02, y: 0 }
+          radius: theme.radiusPill
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          background: transparent
+          color: theme.accent
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        on click -> exitFocusClicked
+        text "Exit"
+      }
+    }
+
+    div filesBody {
+      style {
+        display: none
+      }
+      style variant tabFiles {
+        flex: 1
+        minHeight: 0
+        display: flex
+        flexDirection: column
+        overflow: hidden
+      }
+
+      slot filesNavSlot
+
+      div singleFileEmpty {
+        style {
+          flex: 1
+          padding: theme.space04
+          color: theme.inkMuted
+          font: { size: theme.textCaption }
+        }
+        style variant hasFilesNav {
+          display: none
+        }
+        text "Single-file workspace"
+      }
+    }
+
+    div layersBody {
+      style {
+        display: none
+      }
+      style variant tabLayers {
+        flex: 1
+        minHeight: 0
+        display: flex
+        flexDirection: column
+        overflow: hidden
+      }
+
+      slot sectionsSlot
+
+      div layersSection(data-testid: "left-layers-section") {
+        style {
+          flex: 1
+          minHeight: 0
+          display: flex
+          flexDirection: column
+          overflow: hidden
+        }
+
+        div layersSubhead {
+          style {
+            display: none
+          }
+          style variant showLayersHeader {
+            position: relative
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            height: 32px
+            padding: { top: 0, right: theme.space02, bottom: 0, left: theme.space03 }
+            flexShrink: 0
+          }
+
+          span layersTag {
+            style {
+              font: { size: theme.textMicro, weight: 600 }
+              color: theme.inkMuted
+              letterSpacing: 0.04em
+            }
+            text "LAYERS"
+          }
+
+          button addLayerBtn(type: "button", title: "Add component, slot, or element", aria-label: "Add layer", data-testid: "add-layer-btn") {
+            style {
+              display: none
+            }
+            style variant hasAstAddMenu {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 22px
+              height: 22px
+              border: none
+              radius: theme.radiusSm
+              background: transparent
+              color: theme.inkMuted
+              cursor: pointer
+            }
+            on click -> toggleAddMenuClicked
+            text "+"
+          }
+
+          button simpleAddCanvasBtn(type: "button", title: "Add canvas", aria-label: "Add canvas", data-testid: "add-canvas-btn") {
+            style {
+              display: none
+            }
+            style variant showSimpleAddCanvas {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 22px
+              height: 22px
+              border: none
+              radius: theme.radiusSm
+              background: transparent
+              color: theme.inkMuted
+              cursor: pointer
+            }
+            on click -> addCanvasClicked
+            text "+"
+          }
+
+          div addMenuBackdrop {
+            style {
+              display: none
+            }
+            style variant addMenuOpen {
+              display: block
+              position: fixed
+              inset: 0
+              zIndex: 59
+            }
+            on click -> closeMenusClicked
+          }
+
+          div addMenuPopover(role: "menu", data-testid: "add-layer-menu") {
+            style {
+              display: none
+            }
+            style variant addMenuOpen {
+              position: absolute
+              top: 30px
+              right: 8px
+              zIndex: 60
+              width: 210px
+              padding: theme.space02
+              radius: theme.radiusMd
+              background: theme.bgPanel
+              border: { width: 1px, style: solid, color: theme.border }
+              shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+              display: flex
+              flexDirection: column
+              gap: theme.space01
+            }
+
+            div addMainPane {
+              style {
+                display: none
+              }
+              style variant addModeMain {
+                display: flex
+                flexDirection: column
+                gap: theme.space01
+              }
+
+              button newCompBtn(type: "button", role: "menuitem", data-testid: "add-menu-new-component") {
+                style {
+                  display: none
+                }
+                style variant canCreateComp {
+                  display: flex
+                  alignItems: center
+                  width: 100%
+                  padding: { x: theme.space03, y: theme.space02 }
+                  radius: theme.radiusSm
+                  border: none
+                  background: transparent
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textXs, weight: 500 }
+                  textAlign: left
+                  cursor: pointer
+                }
+                on click -> openAddCompMode
+                text "New Component…"
+              }
+
+              button addSlotBtn(type: "button", role: "menuitem", data-testid: "add-menu-add-slot") {
+                style {
+                  display: none
+                }
+                style variant canAddSlot {
+                  display: flex
+                  alignItems: center
+                  width: 100%
+                  padding: { x: theme.space03, y: theme.space02 }
+                  radius: theme.radiusSm
+                  border: none
+                  background: transparent
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textXs, weight: 500 }
+                  textAlign: left
+                  cursor: pointer
+                }
+                on click -> openAddSlotMode
+                text "Add Slot…"
+              }
+
+              button addElBtn(type: "button", role: "menuitem", data-testid: "add-menu-add-element") {
+                style {
+                  display: none
+                }
+                style variant canInsertElement {
+                  display: flex
+                  alignItems: center
+                  width: 100%
+                  padding: { x: theme.space03, y: theme.space02 }
+                  radius: theme.radiusSm
+                  border: none
+                  background: transparent
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textXs, weight: 500 }
+                  textAlign: left
+                  cursor: pointer
+                }
+                on click -> addElementClicked
+                text "Add Element"
+              }
+
+              button addCvsMenuBtn(type: "button", role: "menuitem", data-testid: "add-canvas-btn") {
+                style {
+                  display: none
+                }
+                style variant canAddCanvas {
+                  display: flex
+                  alignItems: center
+                  width: 100%
+                  padding: { x: theme.space03, y: theme.space02 }
+                  radius: theme.radiusSm
+                  border: none
+                  background: transparent
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textXs, weight: 500 }
+                  textAlign: left
+                  cursor: pointer
+                }
+                on click -> addCanvasClicked
+                text "Add Canvas"
+              }
+
+              div addInsertSection {
+                style {
+                  display: none
+                }
+                style variant hasAddInsertComps {
+                  display: flex
+                  flexDirection: column
+                  gap: theme.space01
+                  padding: { top: theme.space02 }
+                  borderTop: { width: 1px, style: solid, color: theme.border }
+                }
+                div addInsertHeading {
+                  style {
+                    padding: { x: theme.space03, y: theme.space01 }
+                    font: { size: theme.textMicro, weight: 600 }
+                    color: theme.inkMuted
+                  }
+                  text insertCompHeading
+                }
+                slot addMenuCompsSlot
+              }
+            }
+
+            div addCompPane {
+              style {
+                display: none
+              }
+              style variant addModeComponent {
+                display: flex
+                flexDirection: column
+                gap: theme.space02
+                padding: theme.space02
+              }
+              div addCompLbl {
+                style {
+                  font: { size: theme.textMicro, weight: 600 }
+                  color: theme.inkMuted
+                }
+                text "New Component"
+              }
+              input addCompInput(
+                type: "text",
+                placeholder: "e.g. GlowOrb",
+                autofocus: "true",
+                value: addCompDraft,
+                data-testid: "new-component-name-input"
+              ) {
+                style {
+                  height: 28px
+                  padding: { x: theme.space02, y: 0 }
+                  radius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.border }
+                  background: theme.bgWell
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textXs }
+                  outline: none
+                }
+                on input -> addCompDraftChanged
+                on enter -> addCompSubmitted
+                on cancel -> closeMenusClicked
+              }
+              div addCompActions {
+                style {
+                  display: flex
+                  justifyContent: flex-end
+                  gap: theme.space02
+                }
+                button addCompBack(type: "button") {
+                  style {
+                    height: 24px
+                    padding: { x: theme.space03, y: 0 }
+                    radius: theme.radiusSm
+                    border: { width: 1px, style: solid, color: theme.border }
+                    background: transparent
+                    color: theme.inkPrimary
+                    font: { family: inherit, size: theme.textMicro }
+                    cursor: pointer
+                  }
+                  on click -> backToAddMainMode
+                  text "Back"
+                }
+                button addCompSubmit(type: "button", data-testid: "confirm-new-component-btn") {
+                  style {
+                    height: 24px
+                    padding: { x: theme.space03, y: 0 }
+                    radius: theme.radiusSm
+                    border: none
+                    background: theme.ivory
+                    color: theme.ivoryInk
+                    font: { family: inherit, size: theme.textMicro, weight: 600 }
+                    cursor: pointer
+                  }
+                  on click -> addCompConfirmClicked
+                  text "Create"
+                }
+              }
+            }
+
+            div addSlotPane {
+              style {
+                display: none
+              }
+              style variant addModeSlot {
+                display: flex
+                flexDirection: column
+                gap: theme.space02
+                padding: theme.space02
+              }
+              div addSlotLbl {
+                style {
+                  font: { size: theme.textMicro, weight: 600 }
+                  color: theme.inkMuted
+                }
+                text "Add Slot"
+              }
+              input addSlotInput(
+                type: "text",
+                placeholder: "e.g. children, header",
+                autofocus: "true",
+                value: addSlotDraft,
+                data-testid: "new-slot-name-input"
+              ) {
+                style {
+                  height: 28px
+                  padding: { x: theme.space02, y: 0 }
+                  radius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.border }
+                  background: theme.bgWell
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: theme.textXs }
+                  outline: none
+                }
+                on input -> addSlotDraftChanged
+                on enter -> addSlotSubmitted
+                on cancel -> closeMenusClicked
+              }
+              div addSlotActions {
+                style {
+                  display: flex
+                  justifyContent: flex-end
+                  gap: theme.space02
+                }
+                button addSlotBack(type: "button") {
+                  style {
+                    height: 24px
+                    padding: { x: theme.space03, y: 0 }
+                    radius: theme.radiusSm
+                    border: { width: 1px, style: solid, color: theme.border }
+                    background: transparent
+                    color: theme.inkPrimary
+                    font: { family: inherit, size: theme.textMicro }
+                    cursor: pointer
+                  }
+                  on click -> backToAddMainMode
+                  text "Back"
+                }
+                button addSlotSubmit(type: "button", data-testid: "confirm-new-slot-btn") {
+                  style {
+                    height: 24px
+                    padding: { x: theme.space03, y: 0 }
+                    radius: theme.radiusSm
+                    border: none
+                    background: theme.ivory
+                    color: theme.ivoryInk
+                    font: { family: inherit, size: theme.textMicro, weight: 600 }
+                    cursor: pointer
+                  }
+                  on click -> addSlotConfirmClicked
+                  text "Add"
+                }
+              }
+            }
+          }
+        }
+
+        div scrollHost {
+          style {
+            flex: 1
+            minHeight: 0
+            overflowY: auto
+            padding: { top: theme.space01, right: theme.space02, bottom: theme.space03, left: theme.space02 }
+            display: flex
+            flexDirection: column
+            gap: 1px
+          }
+
+          slot layerInteractionsSlot
+
+          div drillBar(data-testid: "component-drill-bar") {
+            style {
+              display: none
+            }
+            style variant isDrilling {
+              display: flex
+              alignItems: center
+              gap: theme.space02
+              padding: { x: theme.space02, y: theme.space02 }
+              margin: { bottom: theme.space02 }
+              radius: theme.radiusSm
+              background: theme.accentSoft
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+            }
+            button drillBackBtn(type: "button", title: "Back to Canvases") {
+              style {
+                width: 22px
+                height: 22px
+                border: none
+                radius: theme.radiusSm
+                background: transparent
+                color: theme.accent
+                cursor: pointer
+              }
+              on click -> drillBackClicked
+              text "←"
+            }
+            span drillName {
+              style {
+                flex: 1
+                font: { size: theme.textXs, weight: 600 }
+                color: theme.inkPrimary
+                overflow: hidden
+                textOverflow: ellipsis
+                whiteSpace: nowrap
+              }
+              text drillTitle
+            }
+            button drillAddSlotBtn(type: "button", title: "Add a Slot to this Component", data-testid: "drill-add-slot-btn") {
+              style {
+                display: none
+              }
+              style variant drillCanAddSlot {
+                display: inline-flex
+                height: 20px
+                padding: { x: theme.space02, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.accentBorder }
+                background: transparent
+                color: theme.accent
+                font: { family: inherit, size: theme.textMicro, weight: 600 }
+                cursor: pointer
+              }
+              on click -> drillAddSlotClicked
+              text "+ Slot"
+            }
+          }
+
+          div drillDocCard(data-testid: "component-doc-card") {
+            style {
+              display: none
+            }
+            style variant hasDrillDocCard {
+              display: flex
+              flexDirection: column
+              gap: theme.space02
+              margin: { bottom: theme.space02 }
+              padding: theme.space03
+              radius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.bgWell
+              font: { size: theme.textSmall, lineHeight: 1.45 }
+              color: theme.inkMuted
+            }
+            div docText {
+              style {
+                display: none
+              }
+              style variant hasDrillDocText {
+                display: block
+              }
+              text drillDocText
+            }
+            div usedInRow {
+              style {
+                display: none
+              }
+              style variant hasDrillUsedIn {
+                display: flex
+                flexWrap: wrap
+                gap: theme.space01
+              }
+              slot drillUsedInSlot
+            }
+          }
+
+          slot treeRowsSlot
+        }
+      }
+
+      section engineSection(data-testid: "left-engine-section") {
+        style {
+          display: none
+        }
+        style variant hasEngines {
+          position: relative
+          zIndex: 12
+          display: flex
+          flexDirection: column
+          gap: theme.space01
+          padding: { x: theme.space03, y: theme.space02 }
+          borderTop: { width: 1px, style: solid, color: theme.border }
+          flexShrink: 0
+        }
+
+        div engineLbl {
+          style {
+            font: { size: theme.textMicro, weight: 600 }
+            color: theme.inkMuted
+          }
+          text "Engine"
+        }
+
+        button engineTrigger(type: "button", aria-haspopup: "listbox", aria-label: "Rendering engine", data-testid: "left-engine-trigger") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 28px
+            padding: { x: theme.space03, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          on click -> engineTriggerClicked
+          span engText {
+            text activeEngineLabel
+          }
+          icons.IconChevronDown(size: "xs")
+        }
+
+        div engineBackdrop {
+          style {
+            display: none
+          }
+          style variant engineMenuOpen {
+            display: block
+            position: fixed
+            inset: 0
+            zIndex: 59
+          }
+          on click -> closeMenusClicked
+        }
+
+        div engineMenu(role: "listbox", aria-label: "Rendering engines", data-testid: "left-engine-menu") {
+          style {
+            display: none
+          }
+          style variant engineMenuOpen {
+            position: absolute
+            left: theme.space03
+            right: theme.space03
+            bottom: 44px
+            zIndex: 60
+            padding: theme.space02
+            radius: theme.radiusMd
+            background: theme.bgPanel
+            border: { width: 1px, style: solid, color: theme.border }
+            shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+            display: flex
+            flexDirection: column
+            gap: theme.space01
+          }
+          slot enginesSlot
+        }
+      }
+    }
+
+    div footer {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        height: 30px
+        padding: { x: theme.space03, y: 0 }
+        borderTop: { width: 1px, style: solid, color: theme.border }
+        flexShrink: 0
+      }
+
+      span footPath(title: footerPath) {
+        style {
+          minWidth: 0
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+          font: { family: theme.fontMono, size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        text footerPath
+      }
+
+      span footCount {
+        style {
+          display: none
+        }
+        style variant hasFooterCount {
+          display: inline
+          font: { family: theme.fontMono, size: theme.textMicro }
+          color: theme.inkMuted
+          whiteSpace: nowrap
+          flexShrink: 0
+        }
+        text footerCount
+      }
+    }
+
+    div slotFillBackdrop {
+      style {
+        display: none
+      }
+      style variant slotFillOpen {
+        display: block
+        position: fixed
+        inset: 0
+        zIndex: 119
+      }
+      on click -> closeMenusClicked
+    }
+
+    div slotFillPopover(role: "menu", data-testid: "slot-fill-menu") {
+      style {
+        display: none
+      }
+      style variant slotFillOpen {
+        position: fixed
+        left: calc(menuX * 1px)
+        top: calc(menuY * 1px)
+        zIndex: 120
+        width: 204px
+        padding: theme.space02
+        radius: theme.radiusMd
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+        display: flex
+        flexDirection: column
+        gap: theme.space01
+      }
+      div slotFillHead {
+        style {
+          padding: { x: theme.space03, y: theme.space01 }
+          font: { size: theme.textMicro, weight: 600 }
+          color: theme.inkMuted
+        }
+        text slotFillHeading
+      }
+      slot slotFillOptionsSlot
+    }
+
+    div ctxBackdrop {
+      style {
+        display: none
+      }
+      style variant contextMenuOpen {
+        display: block
+        position: fixed
+        inset: 0
+        zIndex: 119
+      }
+      on click -> closeMenusClicked
+    }
+
+    div ctxPopover(role: "menu", data-testid: "layer-context-menu") {
+      style {
+        display: none
+      }
+      style variant contextMenuOpen {
+        position: fixed
+        left: calc(menuX * 1px)
+        top: calc(menuY * 1px)
+        zIndex: 120
+        width: 216px
+        padding: theme.space02
+        radius: theme.radiusMd
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+        display: flex
+        flexDirection: column
+        gap: theme.space01
+      }
+
+      button ctxCenterBtn(type: "button", role: "menuitem", data-testid: "ctx-center-in-canvas") {
+        style {
+          display: none
+        }
+        style variant ctxCanCenter {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxCenterClicked
+        text "Center in Canvas"
+      }
+
+      button ctxCreateCompBtn(type: "button", role: "menuitem", data-testid: "ctx-create-component") {
+        style {
+          display: none
+        }
+        style variant ctxCanCreateComp {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxCreateCompClicked
+        text "Create Component"
+      }
+
+      button ctxConvertSlotBtn(type: "button", role: "menuitem", data-testid: "ctx-convert-to-slot") {
+        style {
+          display: none
+        }
+        style variant ctxCanConvertSlot {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxConvertSlotClicked
+        text "Convert to Slot"
+      }
+
+      button ctxAddSlotBtn(type: "button", role: "menuitem", data-testid: "ctx-add-slot") {
+        style {
+          display: none
+        }
+        style variant ctxCanAddSlot {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxAddSlotClicked
+        text "Add Slot"
+      }
+
+      button ctxUnwrapSlotBtn(type: "button", role: "menuitem", data-testid: "ctx-unwrap-slot") {
+        style {
+          display: none
+        }
+        style variant ctxCanUnwrapSlot {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxUnwrapSlotClicked
+        text "Unwrap Slot"
+      }
+
+      button ctxGoToMainBtn(type: "button", role: "menuitem", data-testid: "ctx-go-to-main") {
+        style {
+          display: none
+        }
+        style variant ctxCanGoToMain {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxGoToMainClicked
+        text ctxGoToMainLabel
+      }
+
+      button ctxDetachBtn(type: "button", role: "menuitem", data-testid: "ctx-detach-instance") {
+        style {
+          display: none
+        }
+        style variant ctxCanDetach {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxDetachClicked
+        text "Detach Instance"
+      }
+
+      div ctxInsertSection {
+        style {
+          display: none
+        }
+        style variant ctxHasInsertComps {
+          display: flex
+          flexDirection: column
+          gap: theme.space01
+          padding: { top: theme.space02 }
+          borderTop: { width: 1px, style: solid, color: theme.border }
+        }
+        div ctxInsertHead {
+          style {
+            padding: { x: theme.space03, y: theme.space01 }
+            font: { size: theme.textMicro, weight: 600 }
+            color: theme.inkMuted
+          }
+          text ctxInsertHeading
+        }
+        slot ctxInsertCompsSlot
+      }
+
+      button ctxDupBtn(type: "button", role: "menuitem", data-testid: "ctx-duplicate") {
+        style {
+          display: none
+        }
+        style variant ctxCanDuplicate {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxDuplicateClicked
+        text "Duplicate"
+      }
+
+      button ctxRenameBtn(type: "button", role: "menuitem", data-testid: "ctx-rename") {
+        style {
+          display: none
+        }
+        style variant ctxCanRename {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxRenameClicked
+        text "Rename"
+      }
+
+      button ctxDelBtn(type: "button", role: "menuitem", data-testid: "ctx-delete") {
+        style {
+          display: none
+        }
+        style variant ctxCanDelete {
+          display: flex
+          width: 100%
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusSm
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textXs, weight: 500 }
+          textAlign: left
+          cursor: pointer
+        }
+        on click -> ctxDeleteClicked
+        text "Delete"
+      }
+    }
+  }
+}

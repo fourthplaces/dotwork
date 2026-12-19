@@ -1,0 +1,1307 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+public component StageTopModeRow {
+  prop label = ""
+  prop titleText = ""
+  prop testId = ""
+
+  variant active
+  variant isDesign
+  variant isPreview
+  variant isCustom
+
+  signal clicked
+
+  render button root(type: "button", title: titleText, aria-label: label, data-testid: testId) {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      gap: theme.space02
+      height: 26px
+      minWidth: 26px
+      padding: { x: theme.space03, y: 0 }
+      borderRadius: theme.radiusPill
+      border: none
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    on click -> clicked
+
+    span designIcon {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: center
+      }
+      style variant isDesign {
+        display: inline-flex
+      }
+      icons.IconLayout(size: "sm")
+    }
+
+    span previewIcon {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: center
+      }
+      style variant isPreview {
+        display: inline-flex
+      }
+      icons.IconPlay(size: "sm")
+    }
+
+    span customLabel {
+      style {
+        display: none
+      }
+      style variant isCustom {
+        display: inline
+      }
+      text label
+    }
+  }
+}
+
+public component StageTopPlaytestRow {
+  prop label = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button root(type: "button", role: "menuitemradio", class: "dw-top-state-item", data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space3
+      width: 100%
+      padding: { x: theme.space03, y: 5px }
+      borderRadius: theme.radiusSm
+      border: none
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      textAlign: left
+      cursor: pointer
+    }
+    style variant active {
+      background: theme.accentSoft
+      font: { weight: 600 }
+    }
+    on click -> clicked
+
+    span dot(class: "dw-top-state-item-dot", aria-hidden: "true") {
+      style {
+        width: 6px
+        height: 6px
+        borderRadius: theme.radiusPill
+        background: theme.inkMuted
+        flexShrink: 0
+      }
+      style variant active {
+        background: theme.accent
+      }
+    }
+
+    span lbl {
+      text label
+    }
+  }
+}
+
+public component StageTopHistoryRow {
+  prop stepText = "0"
+  prop label = ""
+
+  variant active
+  variant future
+
+  signal clicked
+
+  render button root(type: "button", class: "dw-history-row") {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space03
+      width: 100%
+      padding: { x: theme.space03, y: 5px }
+      borderRadius: theme.radiusSm
+      border: none
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textMicro, weight: 400 }
+      textAlign: left
+      cursor: pointer
+    }
+    style variant active {
+      background: theme.accentSoft
+      font: { weight: 600 }
+    }
+    style variant future {
+      opacity: 0.55
+    }
+    on click -> clicked
+
+    span idx(class: "dw-history-idx") {
+      style {
+        font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+        color: theme.inkMuted
+        minWidth: 16px
+      }
+      text stepText
+    }
+
+    span lbl(class: "dw-history-lbl") {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+  }
+}
+
+public component StageTopPeerRow {
+  prop name = ""
+  prop initials = ""
+  prop kindLabel = "Human"
+  prop statusText = "Online"
+  prop fileText = ""
+  prop scopeText = ""
+  prop followBtnLabel = "Follow"
+  prop avatarTitle = ""
+  prop avatarTestId = ""
+  prop popoverTestId = ""
+  prop followTestId = ""
+  prop bgColor = "#1f2937"
+  prop inkColor = "#e5e7eb"
+  prop borderColor = "#14151a"
+
+  variant isAgent
+  variant isFollowing
+  variant menuOpen
+  variant hasFile
+  variant hasScope
+  variant hasMeta
+
+  signal avatarClicked
+  signal followClicked
+
+  render div root(class: "dw-presence-stack-item") {
+    style {
+      position: relative
+      display: inline-flex
+      alignItems: center
+    }
+
+    button avatarBtn(type: "button", title: avatarTitle, data-testid: avatarTestId, class: "dw-presence-avatar-ring") {
+      style {
+        width: 24px
+        height: 24px
+        borderRadius: theme.radiusPill
+        border: { width: 1.5px, style: solid, color: borderColor }
+        background: bgColor
+        color: inkColor
+        font: { family: inherit, size: theme.textMicro, weight: 650 }
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        cursor: pointer
+        padding: 0
+      }
+      on click -> avatarClicked
+
+      span initialsText {
+        text initials
+      }
+    }
+
+    div popover(role: "dialog", class: "dw-peer-popover", data-testid: popoverTestId) {
+      style {
+        display: none
+        position: absolute
+        top: 34px
+        right: 0
+        minWidth: 210px
+        padding: 10px
+        borderRadius: theme.radiusMd
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 12px, blur: 28px, color: theme.shadowOverlay }
+        zIndex: 45
+        flexDirection: column
+        gap: theme.space03
+      }
+      style variant menuOpen {
+        display: flex
+      }
+
+      div head(class: "dw-peer-popover-head") {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space03
+        }
+
+        span badge(class: "dw-peer-popover-badge") {
+          style {
+            width: 26px
+            height: 26px
+            borderRadius: theme.radiusPill
+            background: bgColor
+            color: inkColor
+            border: { width: 1px, style: solid, color: borderColor }
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            font: { size: theme.textMicro, weight: 650 }
+            flexShrink: 0
+          }
+          text initials
+        }
+
+        div titleWrap(class: "dw-peer-popover-title-wrap") {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space01
+            minWidth: 0
+          }
+
+          div nameRow(class: "dw-peer-popover-name") {
+            style {
+              display: flex
+              alignItems: center
+              gap: theme.space3
+              font: { size: theme.textCaption, weight: 600 }
+              color: theme.inkPrimary
+            }
+            span nameLbl {
+              text name
+            }
+            span kindLbl(class: "dw-peer-popover-kind") {
+              style {
+                font: { size: theme.textMicro, weight: 500 }
+                color: theme.inkMuted
+              }
+              text kindLabel
+            }
+          }
+
+          div statusLbl(class: "dw-peer-popover-status") {
+            style {
+              font: { size: theme.textMicro }
+              color: theme.inkMuted
+            }
+            text statusText
+          }
+        }
+      }
+
+      div meta(class: "dw-peer-popover-meta") {
+        style {
+          display: none
+          flexWrap: wrap
+          gap: theme.space02
+        }
+        style variant hasMeta {
+          display: flex
+        }
+
+        span fileTag(class: "dw-peer-popover-tag") {
+          style {
+            display: none
+            padding: { x: theme.space3, y: theme.space01 }
+            borderRadius: theme.radiusSm
+            background: theme.bgPanelSubtle
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: theme.textMicro }
+          }
+          style variant hasFile {
+            display: inline-flex
+          }
+          text fileText
+        }
+
+        span scopeTag(class: "dw-peer-popover-tag") {
+          style {
+            display: none
+            padding: { x: theme.space3, y: theme.space01 }
+            borderRadius: theme.radiusSm
+            background: theme.bgPanelSubtle
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: theme.textMicro }
+          }
+          style variant hasScope {
+            display: inline-flex
+          }
+          text scopeText
+        }
+      }
+
+      button followBtn(type: "button", class: "dw-peer-popover-btn", data-testid: followTestId) {
+        style {
+          width: 100%
+          height: 28px
+          borderRadius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgPanelSubtle
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        style variant isFollowing {
+          background: theme.accentSoft
+          border: { width: 1px, style: solid, color: theme.accent }
+        }
+        on click -> followClicked
+        text followBtnLabel
+      }
+    }
+  }
+}
+
+public component StageTopBarView {
+  prop followPrefix = "Following"
+  prop followName = ""
+  prop followFile = ""
+  prop followInitials = "AI"
+  prop followAvatarBg = "rgba(56, 189, 248, 0.18)"
+  prop followAvatarInk = "#bae6fd"
+  prop followAvatarBorder = "#38bdf8"
+  prop followStopLabel = "Stop Following"
+
+  prop drillText = ""
+  prop drillOpenLabel = ""
+
+  prop tourProgress = ""
+  prop tourLabel = ""
+
+  prop backLabel = ""
+  prop projectTitle = ""
+  prop activePageLabel = ""
+  prop breadcrumbTitle = ""
+
+  prop playtestActiveLabel = ""
+  prop historyTitle = "History"
+  prop historyCountText = "0/0"
+  prop historyCursorStr = "0"
+  prop historyMaxStr = "0"
+  prop takesLabel = ""
+  prop takesTitle = ""
+
+  variant hidden
+  variant hasOpenPopover
+  variant showFollow
+  variant followPaused
+  variant hasFollowFile
+  variant showWorkshop
+  variant showDrill
+  variant showDrillOpenSource
+  variant showTour
+  variant showDefault
+  variant showBack
+  variant showBreadcrumb
+  variant hasActivePage
+  variant showModes
+  variant showPlaytest
+  variant playtestOpen
+  variant playtestFlashing
+  variant showHistory
+  variant historyOpen
+  variant historyAtOriginal
+  variant showTakes
+  variant selfMenuOpen
+  variant themeDark
+  variant themeLight
+  variant themeAtelier
+  variant densityDefault
+  variant densityCompact
+
+  signal scrimClicked
+  signal followResumeClicked
+  signal followStopClicked
+  signal drillExitClicked
+  signal drillOpenSourceClicked
+  signal tourPrevClicked
+  signal tourNextClicked
+  signal tourDoneClicked
+  signal backClicked
+  signal playtestTriggerClicked
+  signal historyToggleClicked
+  signal historySliderInput(value: string)
+  signal historyOriginalClicked
+  signal takesClicked
+  signal selfAvatarClicked
+  signal themeDarkClicked
+  signal themeLightClicked
+  signal themeAtelierClicked
+  signal densityDefaultClicked
+  signal densityCompactClicked
+
+  render div root(class: "dw-presence-bar", role: "status", aria-live: "polite", data-testid: "presence-bar") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      pointerEvents: auto
+      position: relative
+    }
+    style variant hidden {
+      display: none
+    }
+
+    div scrim(aria-hidden: "true") {
+      style {
+        display: none
+        position: fixed
+        inset: 0
+        zIndex: 35
+        pointerEvents: auto
+      }
+      style variant hasOpenPopover {
+        display: block
+      }
+      on click -> scrimClicked
+    }
+
+    // 1. Follow mode banner
+    div followPill(role: "status", aria-label: "Follow mode", data-testid: "follow-mode-banner", class: "dw-top-bar-pill dw-top-mode-bar dw-top-mode-bar--follow") {
+      style {
+        display: none
+        position: relative
+        zIndex: 36
+        alignItems: center
+        gap: theme.space03
+        padding: { x: 10px, y: theme.space02 }
+        borderRadius: theme.radiusPill
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: followAvatarBorder }
+      }
+      style variant showFollow {
+        display: inline-flex
+      }
+
+      span followAvatar(class: "dw-follow-avatar-glow") {
+        style {
+          width: 22px
+          height: 22px
+          borderRadius: theme.radiusPill
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          background: followAvatarBg
+          color: followAvatarInk
+          border: { width: 1px, style: solid, color: followAvatarBorder }
+          font: { size: theme.textMicro, weight: 700 }
+        }
+        text followInitials
+      }
+
+      span followText(class: "dw-follow-banner-text") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          font: { size: theme.textCaption }
+          color: theme.inkPrimary
+        }
+        span prefixLbl {
+          text followPrefix
+        }
+        strong nameLbl {
+          text followName
+        }
+      }
+
+      span followFileLbl(class: "dw-top-mode-file") {
+        style {
+          display: none
+          font: { family: theme.fontMono, size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        style variant hasFollowFile {
+          display: inline
+        }
+        text followFile
+      }
+
+      button resumeBtn(type: "button", data-testid: "follow-mode-resume-btn") {
+        style {
+          display: none
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          borderRadius: theme.radiusPill
+          border: none
+          background: theme.accentSoft
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        style variant followPaused {
+          display: inline-flex
+          alignItems: center
+        }
+        on click -> followResumeClicked
+        text "Resume"
+      }
+
+      button stopBtn(type: "button", data-testid: "follow-mode-stop-btn") {
+        style {
+          display: inline-flex
+          alignItems: center
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          borderRadius: theme.radiusPill
+          border: none
+          background: theme.bgPanelSubtle
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        on click -> followStopClicked
+        text followStopLabel
+      }
+    }
+
+    // 2. Workshop mode nested Metal slot
+    div workshopHost {
+      style {
+        display: none
+        position: relative
+        zIndex: 36
+      }
+      style variant showWorkshop {
+        display: inline-flex
+      }
+      slot workshopSlot
+    }
+
+    // 3. Non-component drill-in scope bar
+    div drillPill(role: "toolbar", aria-label: "Drill-in scope", data-testid: "drill-in-breadcrumb", class: "dw-top-bar-pill dw-top-mode-bar dw-top-mode-bar--drill") {
+      style {
+        display: none
+        position: relative
+        zIndex: 36
+        alignItems: center
+        gap: theme.space03
+        padding: { x: 10px, y: theme.space02 }
+        borderRadius: theme.radiusPill
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      style variant showDrill {
+        display: inline-flex
+      }
+
+      button drillExitBtn(type: "button") {
+        style {
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          borderRadius: theme.radiusPill
+          border: none
+          background: theme.bgPanelSubtle
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        on click -> drillExitClicked
+        text "← Exit (Esc)"
+      }
+
+      span drillLbl(class: "dw-follow-banner-text") {
+        style {
+          font: { size: theme.textCaption }
+          color: theme.inkPrimary
+        }
+        text drillText
+      }
+
+      button drillOpenBtn(type: "button", data-testid: "drill-in-open-source") {
+        style {
+          display: none
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          borderRadius: theme.radiusPill
+          border: none
+          background: theme.accentSoft
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        style variant showDrillOpenSource {
+          display: inline-flex
+          alignItems: center
+        }
+        on click -> drillOpenSourceClicked
+        text drillOpenLabel
+      }
+    }
+
+    // 4. Guided walkthrough tour bar
+    div tourPill(role: "region", aria-label: "Guided walkthrough", data-testid: "attention-tour-bar", class: "dw-top-bar-pill dw-top-mode-bar dw-top-mode-bar--attention") {
+      style {
+        display: none
+        position: relative
+        zIndex: 36
+        alignItems: center
+        gap: theme.space3
+        padding: { x: 10px, y: theme.space02 }
+        borderRadius: theme.radiusPill
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.accent }
+      }
+      style variant showTour {
+        display: inline-flex
+      }
+
+      span tourText(class: "dw-follow-banner-text") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          font: { size: theme.textCaption }
+          color: theme.inkPrimary
+        }
+        strong progressLbl {
+          text tourProgress
+        }
+        span labelLbl {
+          text tourLabel
+        }
+      }
+
+      button prevBtn(type: "button", data-testid: "attention-tour-prev") {
+        style {
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          borderRadius: theme.radiusPill
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 500 }
+          cursor: pointer
+        }
+        on click -> tourPrevClicked
+        text "‹ Prev"
+      }
+
+      button nextBtn(type: "button", data-testid: "attention-tour-next") {
+        style {
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          borderRadius: theme.radiusPill
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 500 }
+          cursor: pointer
+        }
+        on click -> tourNextClicked
+        text "Next ›"
+      }
+
+      button doneBtn(type: "button", data-testid: "attention-tour-done") {
+        style {
+          height: 24px
+          padding: { x: 9px, y: 0 }
+          borderRadius: theme.radiusPill
+          border: none
+          background: theme.accentSoft
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        on click -> tourDoneClicked
+        text "Done"
+      }
+    }
+
+    // 5. Default Stage Top Bar
+    div defaultPill(role: "toolbar", aria-label: "Stage navigation", data-testid: "stage-top-bar", class: "dw-top-bar-pill") {
+      style {
+        display: none
+        position: relative
+        zIndex: 36
+        alignItems: center
+        gap: theme.space02
+        padding: { x: theme.space3, y: theme.space02 }
+        borderRadius: theme.radiusPill
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 6px, blur: 20px, color: theme.shadowOverlay }
+      }
+      style variant showDefault {
+        display: inline-flex
+      }
+
+      // Back breadcrumb
+      span backWrap(role: "navigation", aria-label: "Return to previous view", data-testid: "attention-back-breadcrumb") {
+        style {
+          display: none
+          alignItems: center
+          gap: theme.space02
+        }
+        style variant showBack {
+          display: inline-flex
+        }
+
+        button backBtn(type: "button", data-testid: "attention-back-btn", title: "Return to previous view (Alt+[)") {
+          style {
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          on click -> backClicked
+          text backLabel
+        }
+      }
+
+      // Project / Page breadcrumb (when left panel collapsed)
+      div breadcrumb(data-testid: "stage-top-breadcrumb", title: breadcrumbTitle) {
+        style {
+          display: none
+          alignItems: center
+          gap: 5px
+          padding: { x: theme.space3, y: 0 }
+          maxWidth: 210px
+          minWidth: 0
+          font: { size: theme.textCaption }
+          color: theme.inkMuted
+          whiteSpace: nowrap
+          overflow: hidden
+        }
+        style variant showBreadcrumb {
+          display: inline-flex
+        }
+
+        span projLbl {
+          style {
+            color: theme.inkPrimary
+            font: { weight: 560 }
+            overflow: hidden
+            textOverflow: ellipsis
+          }
+          text projectTitle
+        }
+
+        span pageSlash {
+          style {
+            display: none
+            opacity: 0.45
+          }
+          style variant hasActivePage {
+            display: inline
+          }
+          text "/"
+        }
+
+        span pageLbl {
+          style {
+            display: none
+            overflow: hidden
+            textOverflow: ellipsis
+          }
+          style variant hasActivePage {
+            display: inline
+          }
+          text activePageLabel
+        }
+      }
+
+      // Stage Mode Switcher (Design | Preview | Custom)
+      div modeSwitcher(role: "group", aria-label: "Stage mode", data-testid: "stage-mode-switcher") {
+        style {
+          display: none
+          alignItems: center
+          gap: theme.space02
+        }
+        style variant showModes {
+          display: inline-flex
+        }
+        slot modesSlot
+      }
+
+      // Playtest State Trigger + Popover
+      div playtestWrap {
+        style {
+          display: none
+          position: relative
+          alignItems: center
+        }
+        style variant showPlaytest {
+          display: inline-flex
+        }
+
+        button playtestBtn(type: "button", class: "dw-top-state-btn", data-testid: "stage-playtest-trigger", aria-haspopup: "menu", title: "Switch active state or marker") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space3
+            height: 26px
+            padding: { x: 9px, y: 0 }
+            borderRadius: theme.radiusPill
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant playtestOpen {
+            background: theme.accentSoft
+            border: { width: 1px, style: solid, color: theme.accent }
+          }
+          on click -> playtestTriggerClicked
+
+          span dot(class: "dw-top-state-dot", aria-hidden: "true") {
+            style {
+              width: 6px
+              height: 6px
+              borderRadius: theme.radiusPill
+              background: theme.accent
+            }
+          }
+
+          span lbl {
+            text playtestActiveLabel
+          }
+
+          span caret(class: "dw-top-state-caret", aria-hidden: "true") {
+            text "▾"
+          }
+        }
+
+        div playtestMenu(class: "dw-top-state-menu", role: "menu", aria-label: "States and markers", data-testid: "stage-playtest-pills") {
+          style {
+            display: none
+            position: absolute
+            top: 34px
+            left: 0
+            minWidth: 160px
+            padding: theme.space02
+            borderRadius: theme.radiusMd
+            background: theme.bgPanel
+            border: { width: 1px, style: solid, color: theme.border }
+            shadow: { x: 0, y: 12px, blur: 28px, color: theme.shadowOverlay }
+            zIndex: 45
+            flexDirection: column
+            gap: theme.space01
+          }
+          style variant playtestOpen {
+            display: flex
+          }
+          slot playtestSlot
+        }
+      }
+
+      // History Button + Popover + Takes Pill
+      div historyWrap {
+        style {
+          display: none
+          position: relative
+          alignItems: center
+          gap: theme.space02
+        }
+        style variant showHistory {
+          display: inline-flex
+        }
+
+        button historyBtn(type: "button", title: historyTitle, aria-label: "Open History Mode", data-testid: "history-toggle") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 26px
+            height: 26px
+            borderRadius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+          }
+          style variant historyOpen {
+            background: theme.accentSoft
+            color: theme.inkPrimary
+          }
+          on click -> historyToggleClicked
+          icons.IconHistory(size: "sm")
+        }
+
+        div historyPopover(class: "dw-history-popover dw-history-popover--top", data-testid: "history-popover") {
+          style {
+            display: none
+            position: absolute
+            top: 34px
+            right: 0
+            width: 240px
+            padding: theme.space03
+            borderRadius: theme.radiusMd
+            background: theme.bgPanel
+            border: { width: 1px, style: solid, color: theme.border }
+            shadow: { x: 0, y: 12px, blur: 28px, color: theme.shadowOverlay }
+            zIndex: 45
+            flexDirection: column
+            gap: theme.space3
+          }
+          style variant historyOpen {
+            display: flex
+          }
+
+          div histHead(class: "dw-history-head") {
+            style {
+              display: flex
+              alignItems: center
+              gap: theme.space03
+            }
+
+            input histSlider(type: "range", class: "dw-history-slider", min: "0", max: historyMaxStr, step: "1", value: historyCursorStr, aria-label: "Scrub history") {
+              style {
+                flex: 1
+              }
+              on input -> historySliderInput
+            }
+
+            span histCount(class: "dw-history-count") {
+              style {
+                font: { family: theme.fontMono, size: theme.textMicro }
+                color: theme.inkMuted
+              }
+              text historyCountText
+            }
+          }
+
+          div histList(class: "dw-history-list") {
+            style {
+              display: flex
+              flexDirection: column
+              gap: theme.space01
+              maxHeight: 200px
+              overflowY: auto
+            }
+
+            button origBtn(type: "button", class: "dw-history-row") {
+              style {
+                display: flex
+                alignItems: center
+                gap: theme.space03
+                width: 100%
+                padding: { x: theme.space03, y: 5px }
+                borderRadius: theme.radiusSm
+                border: none
+                background: transparent
+                color: theme.inkPrimary
+                font: { family: inherit, size: theme.textMicro }
+                textAlign: left
+                cursor: pointer
+              }
+              style variant historyAtOriginal {
+                background: theme.accentSoft
+                font: { weight: 600 }
+              }
+              on click -> historyOriginalClicked
+
+              span origIdx(class: "dw-history-idx") {
+                style {
+                  font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+                  color: theme.inkMuted
+                  minWidth: 16px
+                }
+                text "0"
+              }
+              span origLbl(class: "dw-history-lbl") {
+                text "Original"
+              }
+            }
+
+            slot historyItemsSlot
+          }
+        }
+
+        button takesBtn(type: "button", class: "dw-history-takes-pill", data-testid: "stage-active-takes-pill", title: takesTitle) {
+          style {
+            display: none
+            alignItems: center
+            gap: 5px
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusPill
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgPanelSubtle
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          style variant showTakes {
+            display: inline-flex
+          }
+          on click -> takesClicked
+
+          span takesDot(class: "dw-history-takes-dot", aria-hidden: "true") {
+            style {
+              width: 6px
+              height: 6px
+              borderRadius: theme.radiusPill
+              background: theme.accent
+            }
+          }
+          span takesTxt {
+            text takesLabel
+          }
+        }
+      }
+
+      // Presence cluster: Self Avatar + Theme/Density Popover + Peers
+      div presenceCluster(data-testid: "presence-cluster", class: "dw-presence-stack") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          paddingLeft: theme.space02
+        }
+
+        div selfItem(class: "dw-presence-stack-item") {
+          style {
+            position: relative
+            display: inline-flex
+            alignItems: center
+          }
+
+          button selfBtn(type: "button", data-testid: "presence-avatar-self", title: "You · Online · Studio appearance", aria-label: "Profile and Studio appearance", class: "dw-presence-avatar-ring") {
+            style {
+              width: 24px
+              height: 24px
+              borderRadius: theme.radiusPill
+              border: { width: 1.5px, style: solid, color: theme.border }
+              background: theme.bgPanelSubtle
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textMicro, weight: 650 }
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              cursor: pointer
+              padding: 0
+            }
+            on click -> selfAvatarClicked
+            text "ME"
+          }
+
+          div selfPopover(class: "dw-peer-popover", role: "dialog", aria-label: "Profile and Studio appearance", data-testid: "presence-popover-self") {
+            style {
+              display: none
+              position: absolute
+              top: 34px
+              right: 0
+              width: 224px
+              padding: 10px
+              borderRadius: theme.radiusMd
+              background: theme.bgPanel
+              border: { width: 1px, style: solid, color: theme.border }
+              shadow: { x: 0, y: 12px, blur: 28px, color: theme.shadowOverlay }
+              zIndex: 45
+              flexDirection: column
+              gap: theme.space03
+            }
+            style variant selfMenuOpen {
+              display: flex
+            }
+
+            div selfHead(class: "dw-peer-popover-head") {
+              style {
+                display: flex
+                alignItems: center
+                gap: theme.space03
+              }
+              span selfBadge(class: "dw-peer-popover-badge") {
+                style {
+                  width: 26px
+                  height: 26px
+                  borderRadius: theme.radiusPill
+                  background: theme.bgPanelSubtle
+                  color: theme.inkPrimary
+                  border: { width: 1px, style: solid, color: theme.border }
+                  display: inline-flex
+                  alignItems: center
+                  justifyContent: center
+                  font: { size: theme.textMicro, weight: 700 }
+                }
+                text "ME"
+              }
+              div selfTitles(class: "dw-peer-popover-title-wrap") {
+                style {
+                  display: flex
+                  flexDirection: column
+                  gap: 1px
+                }
+                div selfNameRow(class: "dw-peer-popover-name") {
+                  style {
+                    display: flex
+                    alignItems: center
+                    gap: theme.space3
+                    font: { size: theme.textCaption, weight: 600 }
+                    color: theme.inkPrimary
+                  }
+                  span selfName {
+                    text "You"
+                  }
+                  span selfKind(class: "dw-peer-popover-kind") {
+                    style {
+                      font: { size: theme.textMicro }
+                      color: theme.inkMuted
+                    }
+                    text "Online"
+                  }
+                }
+                div selfSub(class: "dw-peer-popover-status") {
+                  style {
+                    font: { size: theme.textMicro }
+                    color: theme.inkMuted
+                  }
+                  text "Studio appearance"
+                }
+              }
+            }
+
+            div themeSeg(class: "dw-theme-segmented", role: "group", aria-label: "Studio theme", data-testid: "studio-theme-toggle") {
+              style {
+                display: grid
+                gridTemplateColumns: "1fr 1fr 1fr"
+                gap: theme.space02
+              }
+
+              button darkBtn(type: "button", class: "dw-theme-seg-btn", data-testid: "studio-theme-dark") {
+                style {
+                  height: 26px
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.borderHairline }
+                  background: transparent
+                  color: theme.inkMuted
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
+                  cursor: pointer
+                }
+                style variant themeDark {
+                  background: theme.accentSoft
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  color: theme.inkPrimary
+                  font: { weight: 600 }
+                }
+                on click -> themeDarkClicked
+                text "Obsidian"
+              }
+
+              button lightBtn(type: "button", class: "dw-theme-seg-btn", data-testid: "studio-theme-light") {
+                style {
+                  height: 26px
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.borderHairline }
+                  background: transparent
+                  color: theme.inkMuted
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
+                  cursor: pointer
+                }
+                style variant themeLight {
+                  background: theme.accentSoft
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  color: theme.inkPrimary
+                  font: { weight: 600 }
+                }
+                on click -> themeLightClicked
+                text "Daylight"
+              }
+
+              button atelierBtn(type: "button", class: "dw-theme-seg-btn", data-testid: "studio-theme-atelier") {
+                style {
+                  height: 26px
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.borderHairline }
+                  background: transparent
+                  color: theme.inkMuted
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
+                  cursor: pointer
+                }
+                style variant themeAtelier {
+                  background: theme.accentSoft
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  color: theme.inkPrimary
+                  font: { weight: 600 }
+                }
+                on click -> themeAtelierClicked
+                text "Atelier"
+              }
+            }
+
+            div densitySeg(class: "dw-theme-segmented", role: "group", aria-label: "Studio density", data-testid: "studio-density-toggle") {
+              style {
+                display: grid
+                gridTemplateColumns: "1fr 1fr"
+                gap: theme.space02
+              }
+
+              button defDensBtn(type: "button", class: "dw-theme-seg-btn", data-testid: "studio-density-default") {
+                style {
+                  height: 26px
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.borderHairline }
+                  background: transparent
+                  color: theme.inkMuted
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
+                  cursor: pointer
+                }
+                style variant densityDefault {
+                  background: theme.accentSoft
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  color: theme.inkPrimary
+                  font: { weight: 600 }
+                }
+                on click -> densityDefaultClicked
+                text "Default"
+              }
+
+              button cmpDensBtn(type: "button", class: "dw-theme-seg-btn", data-testid: "studio-density-compact") {
+                style {
+                  height: 26px
+                  borderRadius: theme.radiusSm
+                  border: { width: 1px, style: solid, color: theme.borderHairline }
+                  background: transparent
+                  color: theme.inkMuted
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
+                  cursor: pointer
+                }
+                style variant densityCompact {
+                  background: theme.accentSoft
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  color: theme.inkPrimary
+                  font: { weight: 600 }
+                }
+                on click -> densityCompactClicked
+                text "Compact"
+              }
+            }
+          }
+        }
+
+        slot peersSlot
+      }
+    }
+  }
+}
