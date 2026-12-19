@@ -97,27 +97,3 @@ export {
 } from './widgets/threadRichBody.ts';
 
 export * from './models.ts';
-export {
-  AI_STANDARD_ROWS,
-  DEFAULT_AI_STANDARDS,
-  cycleReadabilityPolicy,
-  filterStandardRows,
-  formatReadabilityLabel,
-  formatStandardsToml,
-  type AiStandardRowMeta,
-  type AiStandardSwitchKey,
-  type AiStandardsConfig,
-  type AiStandardsPosture,
-  type ContrastPolicy,
-} from './views/modals/aiStandardsModel.ts';
-export {
-  SEARCH_BUCKETS,
-  buildQuickFindIndex,
-  inferItemBuckets,
-  searchQuickFindIndex,
-  type QuickFindIndex,
-  type ScoredQuickFindResult,
-  type SearchBucket,
-  type SearchBucketId,
-  type SearchableQuickFindItem,
-} from './views/modals/quickFindIndex.ts';

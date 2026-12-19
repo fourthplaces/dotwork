@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
 import { paperclipHmrPlugin } from '../../../scripts/vite-paperclip-hmr.mjs';
+import { stripMachineSchemasPlugin } from '../../../scripts/vite-strip-machine-schemas.mjs';
 
 const REPO_ROOT = resolve(__dirname, '../../..');
 const DEFAULT_COMPANION_PORT = 8651;
@@ -91,7 +92,11 @@ function dotworkWorkspace(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [dotworkWorkspace(), paperclipHmrPlugin({ repoRoot: REPO_ROOT })],
+  plugins: [
+    dotworkWorkspace(),
+    paperclipHmrPlugin({ repoRoot: REPO_ROOT }),
+    stripMachineSchemasPlugin(),
+  ],
   server: {
     port: 5185,
     proxy: {
