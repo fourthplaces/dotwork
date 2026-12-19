@@ -1242,7 +1242,7 @@ export type ToolsLayerData = PinOverlayData & {
   onNudgeSelected?: (dxNorm: number, dyNorm: number) => void;
   onMoveSelectedGroup?: (dxWorld: number, dyWorld: number, phase: SelectionGesturePhase) => void;
   onNudgeSelectedGroup?: (dxPx: number, dyPx: number) => void;
-  onDoubleClickRef?: (ref: NodeRef, label?: string) => void;
+  onDoubleClickRef?: (ref: NodeRef, label?: string, box?: Box | null) => void;
   inlineTextEdit?: { id: string; text: string; box: Box } | null;
   onCommitInlineText?: (id: string, nextText: string) => void;
   onCancelInlineText?: () => void;

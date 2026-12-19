@@ -308,10 +308,23 @@ describe('Declarative HTML Style Schema (Slice 4)', () => {
       alignItems: { value: 'center', origin: { kind: 'baseStyle', styleId: 's1' } },
       borderRadius: { value: '8px', origin: { kind: 'baseStyle', styleId: 's1' } },
       fontSize: { value: '15px', origin: { kind: 'baseStyle', styleId: 's1' } },
+      padding: { value: [24, 0, 8, 12], origin: { kind: 'baseStyle', styleId: 's1' } },
+      margin: { value: { x: '16px', y: '4px' }, origin: { kind: 'baseStyle', styleId: 's1' } },
     });
 
     const sections = buildHtmlStyleSections(camelNode, THEME_IFACE);
     const byId = Object.fromEntries(sections.map((s) => [s.id, s]));
+
+    const padCtrl = byId['pc.html.spacing'].controls.find((c) => c.id === 'pc.html.padding');
+    assert.deepEqual(
+      padCtrl?.kind === 'quad' ? padCtrl.value : null,
+      { top: 24, right: 0, bottom: 8, left: 12 },
+    );
+    const marCtrl = byId['pc.html.spacing'].controls.find((c) => c.id === 'pc.html.margin');
+    assert.deepEqual(
+      marCtrl?.kind === 'quad' ? marCtrl.value : null,
+      { top: 4, right: 16, bottom: 4, left: 16 },
+    );
 
     const dirCtrl = byId['pc.html.layout'].controls.find((c) => c.id === 'pc.html.flex-direction');
     assert.equal(dirCtrl?.kind === 'segmented' ? dirCtrl.value : null, 'column');

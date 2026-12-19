@@ -849,6 +849,11 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             }
           }
           const cmd = selectHtmlCanvasCommand(payload, activeEntryPath);
+          const knownPages = deps.getState().session.pcPages;
+          const entryStillExists =
+            !activeEntryPath ||
+            knownPages.length === 0 ||
+            knownPages.some((p) => p.path === activeEntryPath);
           if (cmd) {
             hydrator.invalidate();
             if (deps.isDragLocked()) {
@@ -858,6 +863,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             }
           } else if (
             activeEntryPath &&
+            entryStillExists &&
             !isHtmlCanvasNoOpUpdate(payload, activeEntryPath)
           ) {
             const reqGen = hydrator.nextGen();

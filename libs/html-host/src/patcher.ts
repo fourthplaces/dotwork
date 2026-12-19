@@ -2219,12 +2219,15 @@ export class HtmlPatchSurface {
 
   private createFrameElement(
     frameIndex: number,
-    _bounds: HtmlFrameBounds | null,
+    bounds: HtmlFrameBounds | null,
     rootNode: HtmlNode,
   ): HTMLElement {
     const wrapper = this.doc.createElement('div');
     wrapper.setAttribute('data-pc-frame-index', String(frameIndex));
-    wrapper.style.containerType = 'inline-size';
+    // Only apply CSS inline-size containment when the wrapper has an explicit width;
+    // setting `container-type: inline-size` on a `width: fit-content` wrapper enforces
+    // `contain: inline-size` and collapses intrinsic widths (e.g. 1120px screens -> 220px overlap).
+    wrapper.style.containerType = bounds ? 'inline-size' : '';
     wrapper.style.contain = 'layout style';
     if (typeof wrapper.addEventListener === 'function') {
       wrapper.addEventListener('contentvisibilityautostatechange', (ev: Event) => {
@@ -2314,6 +2317,8 @@ export class HtmlPatchSurface {
       this.rootEl.style.alignItems = '';
       this.rootEl.style.gap = '';
       this.rootEl.style.padding = '0';
+      this.rootEl.style.width = '';
+      this.rootEl.style.maxWidth = '';
       wrapper.style.position = 'relative';
       wrapper.style.left = '';
       wrapper.style.top = '';
@@ -2321,6 +2326,8 @@ export class HtmlPatchSurface {
       wrapper.style.height = '100%';
       wrapper.style.minWidth = '';
       wrapper.style.minHeight = '';
+      wrapper.style.flexShrink = '';
+      wrapper.style.containerType = 'inline-size';
       wrapper.style.contain = 'layout style';
       wrapper.style.contentVisibility = '';
       wrapper.style.containIntrinsicSize = '';
@@ -2335,6 +2342,14 @@ export class HtmlPatchSurface {
     this.rootEl.style.alignItems = hasExplicitCoords ? '' : 'flex-start';
     this.rootEl.style.gap = hasExplicitCoords ? '' : '36px';
     this.rootEl.style.padding = hasExplicitCoords ? '' : '48px';
+    this.rootEl.style.width =
+      !hasExplicitCoords && this.frameEls.length > 1 && !this.previewViewportWidth
+        ? 'max-content'
+        : '';
+    this.rootEl.style.maxWidth =
+      !hasExplicitCoords && this.frameEls.length > 4 && !this.previewViewportWidth
+        ? '3840px'
+        : '';
 
     if (!hasExplicitCoords) {
       for (const wrapper of this.frameEls) {
@@ -2345,6 +2360,8 @@ export class HtmlPatchSurface {
         wrapper.style.height = '';
         wrapper.style.minWidth = this.previewViewportWidth ? `${this.previewViewportWidth}px` : '220px';
         wrapper.style.minHeight = '';
+        wrapper.style.flexShrink = '0';
+        wrapper.style.containerType = this.previewViewportWidth ? 'inline-size' : '';
         wrapper.style.contain = 'layout style';
         wrapper.style.contentVisibility = '';
         wrapper.style.containIntrinsicSize = '';
@@ -2377,6 +2394,8 @@ export class HtmlPatchSurface {
         wrapper.style.height = `${bounds.height}px`;
         wrapper.style.minWidth = '';
         wrapper.style.minHeight = `${bounds.height}px`;
+        wrapper.style.flexShrink = '';
+        wrapper.style.containerType = 'inline-size';
         if (enableVisibilityCulling) {
           wrapper.style.contain = 'layout style paint';
           wrapper.style.contentVisibility = 'auto';
@@ -2392,6 +2411,8 @@ export class HtmlPatchSurface {
         wrapper.style.height = '';
         wrapper.style.minWidth = '220px';
         wrapper.style.minHeight = '';
+        wrapper.style.flexShrink = '';
+        wrapper.style.containerType = '';
         wrapper.style.contain = 'layout style';
         wrapper.style.contentVisibility = '';
         wrapper.style.containIntrinsicSize = '';

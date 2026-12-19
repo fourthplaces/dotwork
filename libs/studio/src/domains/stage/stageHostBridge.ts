@@ -237,9 +237,9 @@ export function createStageHostPort(
       }
       return client.getSnapshot();
     },
-    async fetchPcInterface(entry) {
+    async fetchPcInterface(entry, signal) {
       if (!client || typeof client.getPcInterface !== 'function') return null;
-      return client.getPcInterface(entry ?? undefined);
+      return client.getPcInterface(entry ?? undefined, signal);
     },
     async inspectPcNode(req) {
       if (!client || typeof client.inspectPcNode !== 'function') return null;

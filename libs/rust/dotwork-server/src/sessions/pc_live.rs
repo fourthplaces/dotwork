@@ -632,6 +632,10 @@ impl SessionStore {
             let pc_files = s.workspace.text_map_under("pc/");
             let mut docs = BTreeMap::new();
             for (rel, src) in &pc_files {
+                // Skip non-Paperclip companion files (e.g. `.ts`/`.js`/`.css` inside `pc/`).
+                if !rel.ends_with(".pc") {
+                    continue;
+                }
                 let doc = paperclip::parse_document(src, rel)
                     .map_err(|e| format!("Failed to parse `{rel}`: {e}"))?;
                 docs.insert(

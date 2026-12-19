@@ -782,6 +782,24 @@ impl SessionStore {
         beat_id: &str,
         resolved_rel: &str,
     ) -> Result<Value, String> {
+        let ws_rel = if resolved_rel.starts_with("pc/") {
+            resolved_rel.to_string()
+        } else {
+            format!("pc/{resolved_rel}")
+        };
+        if view.read_text(&ws_rel).is_none() && view.read_text(resolved_rel).is_none() {
+            return Ok(json!({
+                "beatId": beat_id,
+                "path": resolved_rel,
+                "targetId": "html",
+                "missingInBeat": true,
+                "nodes": [],
+                "payload": { "frames": [], "rules": [] },
+                "mountedArtifacts": {},
+                "scriptHashes": {},
+                "diagnostics": [],
+            }));
+        }
         let graph = paperclip::PcGraph::load(resolved_rel, view)?;
         let engine_files = view.text_map_under("engines/");
         let reg = session_engine_registry(&engine_files);

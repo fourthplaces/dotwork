@@ -10,7 +10,10 @@ import type {
   DropSource,
   DropTarget,
   NodeRef,
+  OverlayPrimitive,
+  OverlayTone,
   Point,
+  StageInteractionHost,
   Transform,
 } from '@dotwork/stage-protocol';
 import {
@@ -75,9 +78,44 @@ function accentHex(c?: { stroke: string } | string): string {
   return ACCENT_HEX[c] || c || '#85aed1';
 }
 
+function overlayToneColors(tone: OverlayTone): { stroke: string; fill: string; badgeBg: string; badgeInk: string } {
+  switch (tone) {
+    case 'selection':
+      return { stroke: '#85aed1', fill: 'transparent', badgeBg: '#85aed1', badgeInk: '#0f1216' };
+    case 'hover':
+      return { stroke: 'rgba(133, 174, 209, 0.72)', fill: 'rgba(133, 174, 209, 0.05)', badgeBg: '#85aed1', badgeInk: '#0f1216' };
+    case 'component':
+      return { stroke: '#c2ade0', fill: 'rgba(194, 173, 224, 0.06)', badgeBg: '#c2ade0', badgeInk: '#0f1216' };
+    case 'slot':
+    case 'drop':
+      return { stroke: '#6ec49c', fill: 'rgba(110, 196, 156, 0.10)', badgeBg: '#6ec49c', badgeInk: '#0f1216' };
+    case 'measurement':
+      return { stroke: '#f43f5e', fill: 'transparent', badgeBg: '#f43f5e', badgeInk: '#ffffff' };
+    case 'padding':
+      return { stroke: 'rgba(110, 196, 156, 0.55)', fill: 'rgba(110, 196, 156, 0.16)', badgeBg: '#6ec49c', badgeInk: '#0f1216' };
+    case 'margin':
+      return { stroke: 'rgba(216, 181, 119, 0.55)', fill: 'rgba(216, 181, 119, 0.16)', badgeBg: '#d8b577', badgeInk: '#0f1216' };
+  }
+}
+
+function refKey(ref: NodeRef | null | undefined): string {
+  if (!ref) return '';
+  return `${ref.targetId}|${ref.surfaceId}|${ref.mountPath.join('/')}|${ref.runtimeId}|${ref.virtId ?? ''}|${ref.sourceId ?? ''}`;
+}
+
+function boxesNearlyEqual(a: Box, b: Box): boolean {
+  return (
+    Math.abs(a.x - b.x) < 0.75 &&
+    Math.abs(a.y - b.y) < 0.75 &&
+    Math.abs(a.width - b.width) < 0.75 &&
+    Math.abs(a.height - b.height) < 0.75
+  );
+}
+
 export function createStageViewportWidget(
   initialData: StageViewportData,
   onRenderMountEl?: (el: HTMLDivElement | null) => void,
+  options?: { deferRenderMount?: boolean },
 ) {
   let data = initialData;
   let liveMarquee: LiveMarqueeState | null = null;
@@ -89,6 +127,25 @@ export function createStageViewportWidget(
   let activeDoodlePoints: Array<[number, number]> | null = null;
   let activeDoodleTimes: number[] = [];
   let gestureSeq = 0;
+
+  // Live 60fps interaction overlays (hover, observeSelection, Alt/Option measure)
+  let hoverOverlays: readonly OverlayPrimitive[] = [];
+  let observedOverlays: readonly OverlayPrimitive[] = [];
+  let measureOverlays: readonly OverlayPrimitive[] = [];
+  let hoverRefCurrent: NodeRef | null = null;
+  let altHeld = false;
+  let hoverReqSeq = 0;
+  let clickReqSeq = 0;
+  let dblClickReqSeq = 0;
+  let measureReqSeq = 0;
+  let hoverRaf: number | null = null;
+  let pendingHoverScreenPt: Point | null = null;
+  let pointerDownPt: Point | null = null;
+  let suppressNextClick = false;
+  let observeUnsub: (() => void) | null = null;
+  let observedInteraction: StageInteractionHost | null = null;
+  let observedFn: ToolsLayerData['observeSelection'] = undefined;
+  let observedSelectedKey = '';
 
   // Root shell (`data-testid="stage-shell"`)
   const shell = el(
@@ -145,6 +202,148 @@ export function createStageViewportWidget(
   const frameHeadersHost = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none' });
   const interactiveHost = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none' });
   const inlineTextHost = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none', zIndex: '28' });
+
+  // Persistent selection box + badge + 4 corner resize handles (never detached during hover/click
+  // so Chromium always fires native `dblclick` reliably on both selected and unselected nodes!).
+  const persistentSelBox = el(
+    'div',
+    {
+      position: 'absolute',
+      display: 'none',
+      border: '1.5px solid #85aed1',
+      borderRadius: '2px',
+      pointerEvents: 'none',
+      boxSizing: 'border-box',
+    },
+    { 'data-testid': 'stage-selected-box' },
+  );
+  const persistentSelBadge = el('div', {
+    position: 'absolute',
+    left: '0',
+    top: '-20px',
+    padding: '1px 6px',
+    borderRadius: '4px',
+    background: '#85aed1',
+    color: '#0f1216',
+    fontSize: '10px',
+    fontWeight: '600',
+    whiteSpace: 'nowrap',
+    pointerEvents: 'none',
+  });
+  persistentSelBox.appendChild(persistentSelBadge);
+
+  persistentSelBox.addEventListener('pointerdown', (ev) => {
+    const t = data.tools;
+    const sel = t.selected;
+    if (!sel || !t.onMoveSelected || ev.button !== 0 || ev.shiftKey) return;
+    ev.stopPropagation();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const startBox = { ...sel.box };
+    gestureSeq += 1;
+    const coalesceKey = `move:${sel.id}:${gestureSeq}`;
+    let dragCaptured = false;
+    const onMove = (me: PointerEvent) => {
+      const dx = me.clientX - startX;
+      const dy = me.clientY - startY;
+      if (!dragCaptured) {
+        if (Math.hypot(dx, dy) <= 3) return;
+        dragCaptured = true;
+        suppressNextClick = true;
+        try { persistentSelBox.setPointerCapture(me.pointerId); } catch {}
+      }
+      const curT = data.tools;
+      const curTr = curT.transform;
+      if (curT.snapTargets && curT.snapTargets.length > 0) {
+        const snap = computeBoxSnapDelta({
+          box: startBox,
+          dxWorld: dx / Math.max(0.05, curTr.z),
+          dyWorld: dy / Math.max(0.05, curTr.z),
+          zoom: curTr.z,
+          snapTargets: curT.snapTargets,
+        });
+        activeSnapX = snap.guideX;
+        activeSnapY = snap.guideY;
+        curT.onMoveSelected?.(snap.dxWorld * curTr.z, snap.dyWorld * curTr.z, 'move', coalesceKey);
+        renderSnapGuides();
+      } else {
+        curT.onMoveSelected?.(dx, dy, 'move', coalesceKey);
+      }
+    };
+    const onUp = (ue: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (!dragCaptured) return;
+      try {
+        if (persistentSelBox.hasPointerCapture(ue.pointerId)) {
+          persistentSelBox.releasePointerCapture(ue.pointerId);
+        }
+      } catch {}
+      activeSnapX = null;
+      activeSnapY = null;
+      renderSnapGuides();
+      data.tools.onMoveSelected?.(ue.clientX - startX, ue.clientY - startY, 'end', coalesceKey);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  });
+
+  const cornerSpecs: Array<{ id: string; left: string; top: string; cursor: string; sx: number; sy: number }> = [
+    { id: 'nw', left: '-4px', top: '-4px', cursor: 'nwse-resize', sx: -1, sy: -1 },
+    { id: 'ne', left: 'calc(100% - 4px)', top: '-4px', cursor: 'nesw-resize', sx: 1, sy: -1 },
+    { id: 'sw', left: '-4px', top: 'calc(100% - 4px)', cursor: 'nesw-resize', sx: -1, sy: 1 },
+    { id: 'se', left: 'calc(100% - 4px)', top: 'calc(100% - 4px)', cursor: 'nwse-resize', sx: 1, sy: 1 },
+  ];
+  const persistentCornerHandles: HTMLDivElement[] = cornerSpecs.map((c) => {
+    const h = el('div', {
+      position: 'absolute',
+      left: c.left,
+      top: c.top,
+      width: '8px',
+      height: '8px',
+      borderRadius: '2px',
+      background: '#fff',
+      border: '1.5px solid #85aed1',
+      cursor: c.cursor,
+      pointerEvents: 'auto',
+      display: 'none',
+    });
+    h.addEventListener('pointerdown', (ev) => {
+      const t = data.tools;
+      const sel = t.selected;
+      if (!sel || !t.onResizeSelectedBox || ev.button !== 0) return;
+      ev.stopPropagation();
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const orig = { ...sel.box };
+      const coalesceKey = `resize:${sel.id}:${c.id}`;
+      try { h.setPointerCapture(ev.pointerId); } catch {}
+      const calcBox = (cx: number, cy: number): Box => {
+        const z = Math.max(0.05, data.tools.transform.z);
+        const dw = (cx - startX) / z;
+        const dh = (cy - startY) / z;
+        const x = c.sx < 0 ? orig.x + dw : orig.x;
+        const y = c.sy < 0 ? orig.y + dh : orig.y;
+        const width = Math.max(8, c.sx < 0 ? orig.width - dw : orig.width + dw);
+        const height = Math.max(8, c.sy < 0 ? orig.height - dh : orig.height + dh);
+        return { x, y, width, height };
+      };
+      const onMove = (me: PointerEvent) => {
+        if (Math.hypot(me.clientX - startX, me.clientY - startY) > 2) suppressNextClick = true;
+        data.tools.onResizeSelectedBox?.(calcBox(me.clientX, me.clientY), 'move', coalesceKey);
+      };
+      const onUp = (ue: PointerEvent) => {
+        h.removeEventListener('pointermove', onMove);
+        h.removeEventListener('pointerup', onUp);
+        data.tools.onResizeSelectedBox?.(calcBox(ue.clientX, ue.clientY), 'end', coalesceKey);
+      };
+      h.addEventListener('pointermove', onMove);
+      h.addEventListener('pointerup', onUp);
+    });
+    persistentSelBox.appendChild(h);
+    return h;
+  });
+  interactiveHost.appendChild(persistentSelBox);
 
   const pinWidget = createPinOverlayWidget({
     data: data.tools,
@@ -275,16 +474,153 @@ export function createStageViewportWidget(
   let toolStartHitRefs: readonly NodeRef[] = [];
   let toolHitTested = false;
 
-  const clientToWorld = (clientX: number, clientY: number): Point => {
+  const clientToScreen = (clientX: number, clientY: number): Point => {
     const rect = toolsLayer.getBoundingClientRect();
-    return toSurfacePoint(
-      { x: clientX - rect.left, y: clientY - rect.top },
-      data.tools.transform,
-    );
+    return { x: clientX - rect.left, y: clientY - rect.top };
   };
+
+  const clientToWorld = (clientX: number, clientY: number): Point => {
+    return toSurfacePoint(clientToScreen(clientX, clientY), data.tools.transform);
+  };
+
+  const clearHoverOverlays = () => {
+    hoverReqSeq += 1;
+    hoverRefCurrent = null;
+    if (hoverOverlays.length > 0 || measureOverlays.length > 0) {
+      hoverOverlays = [];
+      measureOverlays = [];
+      renderToolsOverlays();
+    }
+  };
+
+  const runMeasure = () => {
+    const t = data.tools;
+    if (!altHeld || !t.interaction?.measure || !t.selectedRef) {
+      if (measureOverlays.length > 0) {
+        measureOverlays = [];
+        renderToolsOverlays();
+      }
+      return;
+    }
+    measureReqSeq += 1;
+    const reqId = measureReqSeq;
+    void t.interaction
+      .measure({
+        surfaceId: t.selectedRef.surfaceId,
+        from: t.selectedRef,
+        to: hoverRefCurrent,
+      })
+      .then((res) => {
+        if (reqId !== measureReqSeq) return;
+        measureOverlays = res;
+        renderToolsOverlays();
+      })
+      .catch(() => {});
+  };
+
+  const runHoverHitTest = (screenPt: Point) => {
+    const t = data.tools;
+    const hoverAllowed =
+      !t.toolMode || t.toolMode === 'idle' || t.toolMode === 'selecting';
+    if (
+      !t.interaction?.hitTest ||
+      (!hoverAllowed && !t.placingComment) ||
+      activeDragMode !== 'none' ||
+      liveMarquee !== null
+    ) {
+      return;
+    }
+    const xf = t.previewCommentOnly ? { x: 0, y: 0, z: 1 } : t.transform;
+    const surfacePt = toSurfacePoint(screenPt, xf);
+    hoverReqSeq += 1;
+    const reqId = hoverReqSeq;
+    const isComment = Boolean(t.placingComment);
+    void t.interaction
+      .hitTest({
+        requestId: reqId,
+        surfaceId: 'main',
+        point: surfacePt,
+        intent: 'hover',
+        deep: Boolean(t.deepHitTest ?? t.placingComment),
+        currentSelection: isComment ? null : (t.selectedRef ?? null),
+      })
+      .then((res) => {
+        if (reqId !== hoverReqSeq) return;
+        hoverRefCurrent = res.target?.ref ?? null;
+        if (!res.target) {
+          if (hoverOverlays.length > 0) {
+            hoverOverlays = [];
+            renderToolsOverlays();
+          }
+          if (altHeld) runMeasure();
+          return;
+        }
+        if (!isComment && t.selectedRef && res.target.ref.runtimeId === t.selectedRef.runtimeId) {
+          if (hoverOverlays.length > 0) {
+            hoverOverlays = [];
+            renderToolsOverlays();
+          }
+          if (altHeld) runMeasure();
+          return;
+        }
+        if (isComment) {
+          const rawChipLabel = res.target.label ?? res.target.ref.runtimeId;
+          const chipLabel =
+            t.resolveOverlayLabel?.(
+              res.target.ref.virtId ?? res.target.ref.runtimeId,
+              rawChipLabel,
+            ) ?? rawChipLabel;
+          hoverOverlays = res.target.overlays.map((ov, idx) => ({
+            ...ov,
+            tone: 'slot' as const,
+            label: idx === 0 ? `◇ ${chipLabel}` : undefined,
+          }));
+        } else {
+          hoverOverlays = res.target.overlays.map((ov) => ({
+            ...ov,
+            tone: ov.tone === 'selection' ? 'hover' : ov.tone,
+            label: undefined,
+          }));
+        }
+        renderToolsOverlays();
+        if (altHeld) runMeasure();
+      })
+      .catch(() => {});
+  };
+
+  const onWindowKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Alt' && !altHeld) {
+      altHeld = true;
+      runMeasure();
+    }
+  };
+  const onWindowKeyUp = (e: KeyboardEvent) => {
+    if (e.key === 'Alt' && altHeld) {
+      altHeld = false;
+      if (measureOverlays.length > 0) {
+        measureOverlays = [];
+        renderToolsOverlays();
+      }
+    }
+  };
+  const onWindowBlur = () => {
+    if (altHeld) {
+      altHeld = false;
+      if (measureOverlays.length > 0) {
+        measureOverlays = [];
+        renderToolsOverlays();
+      }
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', onWindowKeyDown);
+    window.addEventListener('keyup', onWindowKeyUp);
+    window.addEventListener('blur', onWindowBlur);
+  }
 
   toolsLayer.addEventListener('pointerdown', (ev) => {
     lastPointerClient = { x: ev.clientX, y: ev.clientY };
+    pointerDownPt = { x: ev.clientX, y: ev.clientY };
     const t = data.tools;
     if (t.previewCommentOnly && !t.placingComment) return;
 
@@ -394,12 +730,30 @@ export function createStageViewportWidget(
       return;
     }
     if (marqueeCtrl.handlePointerMove(ev, toolsLayer)) return;
+    if (t.interaction?.hitTest) {
+      pendingHoverScreenPt = clientToScreen(ev.clientX, ev.clientY);
+      if (hoverRaf === null) {
+        hoverRaf = requestAnimationFrame(() => {
+          hoverRaf = null;
+          const latest = pendingHoverScreenPt;
+          if (latest) runHoverHitTest(latest);
+        });
+      }
+      return;
+    }
     if (t.placingComment && t.onCommentHover) {
       const pt = clientToWorld(ev.clientX, ev.clientY);
       t.onCommentHover({
         x: t.stageSize.width > 0 ? pt.x / t.stageSize.width : 0,
         y: t.stageSize.height > 0 ? pt.y / t.stageSize.height : 0,
       });
+    }
+  });
+
+  toolsLayer.addEventListener('pointerleave', () => {
+    clearHoverOverlays();
+    if (data.tools.placingComment) {
+      data.tools.onCommentHover?.(null);
     }
   });
 
@@ -467,72 +821,158 @@ export function createStageViewportWidget(
       renderSvgOverlays();
       return;
     }
-    if (marqueeCtrl.handlePointerUp(ev, toolsLayer)) return;
+    if (marqueeCtrl.handlePointerUp(ev, toolsLayer)) {
+      suppressNextClick = true;
+      return;
+    }
   });
 
   toolsLayer.addEventListener('click', (ev) => {
+    const downPt = pointerDownPt;
+    pointerDownPt = null;
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
+    if (downPt && Math.hypot(ev.clientX - downPt.x, ev.clientY - downPt.y) > 5) {
+      return;
+    }
     const t = data.tools;
     if (t.previewCommentOnly && !t.placingComment) return;
     if (t.doodleMode && t.doodleMode !== 'off') return;
     if (t.activeCanvasToolId && t.activeCanvasToolId !== 'select' && !t.placingComment) return;
-    const pt = clientToWorld(ev.clientX, ev.clientY);
-    const finishClick = (hitRef: NodeRef | null, hitLabel: string | null, hitBox: Box | null) => {
-      const label = hitRef
-        ? (t.resolveOverlayLabel?.(hitRef.runtimeId ?? hitRef.sourceId ?? '', hitLabel) ?? hitLabel ?? hitRef.runtimeId ?? hitRef.sourceId ?? '')
-        : null;
-      if (!t.placingComment && hitRef && t.onSelectRef) {
-        t.onSelectRef(hitRef, label ?? undefined, { additive: ev.shiftKey });
-      } else if (!t.placingComment && !hitRef) {
-        data.onBackgroundClick?.();
+
+    const screenPt = clientToScreen(ev.clientX, ev.clientY);
+    const xf = t.previewCommentOnly ? { x: 0, y: 0, z: 1 } : t.transform;
+    const surfacePt = toSurfacePoint(screenPt, xf);
+
+    if (t.placingComment) {
+      clearHoverOverlays();
+      t.onCommentHover?.(null);
+      if (t.interaction?.hitTest) {
+        clickReqSeq += 1;
+        const rid = clickReqSeq;
+        void t.interaction
+          .hitTest({
+            requestId: rid,
+            surfaceId: 'main',
+            point: surfacePt,
+            intent: 'hover',
+            deep: true,
+            currentSelection: null,
+          })
+          .then((res) => {
+            if (rid !== clickReqSeq) return;
+            const cand = res.target;
+            const rectOv = cand?.overlays?.find((o) => o.shape.kind === 'rect');
+            const box = rectOv && rectOv.shape.kind === 'rect' ? rectOv.shape.box : null;
+            const clickPt = t.previewCommentOnly ? surfacePt : screenPt;
+            t.onCanvasClick(
+              clickPt,
+              ev.altKey,
+              cand
+                ? {
+                    ref: cand.ref,
+                    label:
+                      t.resolveOverlayLabel?.(
+                        cand.ref.virtId ?? cand.ref.runtimeId ?? cand.ref.sourceId ?? '',
+                        cand.label ?? null,
+                      ) ??
+                      cand.label ??
+                      null,
+                    box,
+                  }
+                : null,
+            );
+          })
+          .catch(() => t.onCanvasClick(t.previewCommentOnly ? surfacePt : screenPt, ev.altKey, null));
+        return;
       }
-      t.onCanvasClick(pt, ev.altKey, hitRef ? { ref: hitRef, label, box: hitBox } : null, ev.shiftKey);
-    };
-    if (t.interaction?.hitTest) {
-      gestureSeq += 1;
-      const rid = gestureSeq;
-      void t.interaction
-        .hitTest({
-          requestId: rid,
-          surfaceId: 'main',
-          point: pt,
-          intent: t.placingComment ? 'hover' : 'select',
-          deep: Boolean(t.deepHitTest || t.placingComment),
-          currentSelection: t.selectedRef ?? null,
-        })
-        .then((res) => {
-          const cand = res.target;
-          const firstRect = cand?.overlays?.find((o) => o.shape.kind === 'rect');
-          const box = firstRect && firstRect.shape.kind === 'rect' ? firstRect.shape.box : null;
-          finishClick(cand?.ref ?? null, cand?.label ?? null, box);
-        })
-        .catch(() => finishClick(null, null, null));
-    } else {
-      finishClick(null, null, null);
+      t.onCanvasClick(screenPt, ev.altKey);
+      return;
     }
+
+    if (!t.interaction?.hitTest || !t.onSelectRef) {
+      t.onCanvasClick(screenPt, ev.altKey, undefined, ev.shiftKey);
+      return;
+    }
+
+    if (t.draftPin) {
+      t.onCanvasClick(screenPt, ev.altKey);
+      return;
+    }
+
+    clickReqSeq += 1;
+    const rid = clickReqSeq;
+    const deep = Boolean(t.deepHitTest || ev.metaKey || ev.ctrlKey);
+    const intent = deep ? 'deep-select' : 'select';
+    const additive = ev.shiftKey;
+    void t.interaction
+      .hitTest({
+        requestId: rid,
+        surfaceId: 'main',
+        point: surfacePt,
+        intent,
+        deep,
+        currentSelection: t.selectedRef ?? null,
+      })
+      .then((res) => {
+        if (rid !== clickReqSeq) return;
+        clearHoverOverlays();
+        const cand = res.target;
+        const label = cand
+          ? (t.resolveOverlayLabel?.(
+              cand.ref.virtId ?? cand.ref.runtimeId ?? cand.ref.sourceId ?? '',
+              cand.label,
+            ) ?? cand.label)
+          : undefined;
+        t.onSelectRef?.(cand?.ref ?? null, label, { additive });
+      })
+      .catch(() => {
+        if (rid !== clickReqSeq) return;
+        t.onSelectRef?.(null, undefined, { additive });
+      });
   });
 
   toolsLayer.addEventListener('dblclick', (ev) => {
     const t = data.tools;
-    if (t.previewCommentOnly || t.placingComment || !t.onDoubleClickRef) return;
+    if (t.previewCommentOnly || t.placingComment) return;
+    if (t.doodleMode && t.doodleMode !== 'off') return;
+    if (t.activeCanvasToolId && t.activeCanvasToolId !== 'select') return;
+    if (!t.interaction?.hitTest) {
+      if (t.selectedRef && t.onDoubleClickRef) {
+        ev.stopPropagation();
+        clearHoverOverlays();
+        t.onDoubleClickRef(t.selectedRef);
+      }
+      return;
+    }
+    if (!t.onSelectRef && !t.onDoubleClickRef) return;
     const pt = clientToWorld(ev.clientX, ev.clientY);
-    if (!t.interaction?.hitTest) return;
-    gestureSeq += 1;
+    dblClickReqSeq += 1;
+    const rid = dblClickReqSeq;
     void t.interaction
       .hitTest({
-        requestId: gestureSeq,
+        requestId: rid,
         surfaceId: 'main',
         point: pt,
         intent: 'drill-in',
-        deep: true,
         currentSelection: t.selectedRef ?? null,
       })
       .then((res) => {
+        if (rid !== dblClickReqSeq) return;
+        clearHoverOverlays();
         const cand = res.target;
-        if (!cand) return;
+        if (!cand || res.handled) return;
         const label =
-          t.resolveOverlayLabel?.(cand.ref.runtimeId ?? cand.ref.sourceId ?? '', cand.label) ??
-          cand.label;
-        t.onDoubleClickRef?.(cand.ref, label);
+          t.resolveOverlayLabel?.(
+            cand.ref.virtId ?? cand.ref.runtimeId ?? cand.ref.sourceId ?? '',
+            cand.label,
+          ) ?? cand.label;
+        const rectOv = cand.overlays?.find((o) => o.shape.kind === 'rect');
+        const hitBox = rectOv && rectOv.shape.kind === 'rect' ? rectOv.shape.box : null;
+        t.onSelectRef?.(cand.ref, label);
+        t.onDoubleClickRef?.(cand.ref, label, hitBox);
       })
       .catch(() => {});
   });
@@ -575,8 +1015,11 @@ export function createStageViewportWidget(
   let dropSeq = 0;
   toolsLayer.addEventListener('dragover', (ev) => {
     const src = parseDragSource(ev);
-    if (!src) return;
+    const hasDotworkMime = Boolean(ev.dataTransfer?.types?.includes(DOTWORK_COMPONENT_DRAG_MIME));
+    if (!src && !hasDotworkMime) return;
     ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+    if (!src) return;
     const pt = clientToWorld(ev.clientX, ev.clientY);
     data.tools.onDragActiveChange?.(true);
     if (data.tools.interaction?.resolveDropTargets) {
@@ -774,9 +1217,126 @@ export function createStageViewportWidget(
     const t = data.tools;
     const tr = t.transform;
     const frag = document.createDocumentFragment();
-    const interFrag = document.createDocumentFragment();
 
-    // Hover highlight
+    const renderOverlayPrimitive = (ov: OverlayPrimitive, resolvedLabel?: string) => {
+      const colors = overlayToneColors(ov.tone);
+      const labelText = resolvedLabel ?? ov.label;
+      if (ov.shape.kind === 'rect') {
+        const r = boxToScreen(ov.shape.box);
+        const boxEl = el(
+          'div',
+          {
+            position: 'absolute',
+            left: `${r.left}px`,
+            top: `${r.top}px`,
+            width: `${r.width}px`,
+            height: `${r.height}px`,
+            border: `${ov.tone === 'selection' || ov.tone === 'component' ? '1.5px' : '1px'} ${ov.dashed ? 'dashed' : 'solid'} ${colors.stroke}`,
+            background: colors.fill,
+            borderRadius: '2px',
+            pointerEvents: 'none',
+            boxSizing: 'border-box',
+          },
+          { 'data-testid': `stage-overlay-${ov.tone}` },
+        );
+        if (labelText) {
+          const badge = el('div', {
+            position: 'absolute',
+            left: '0',
+            top: '-20px',
+            padding: '1px 6px',
+            borderRadius: '4px',
+            background: colors.badgeBg,
+            color: colors.badgeInk,
+            fontSize: '10px',
+            fontWeight: '600',
+            whiteSpace: 'nowrap',
+            pointerEvents: 'none',
+          });
+          badge.textContent = labelText;
+          boxEl.appendChild(badge);
+        }
+        frag.appendChild(boxEl);
+      } else if (ov.shape.kind === 'polyline' && ov.shape.points.length >= 2) {
+        const p0 = ov.shape.points[0]!;
+        const p1 = ov.shape.points[ov.shape.points.length - 1]!;
+        const x1 = tr.x + p0.x * tr.z;
+        const y1 = tr.y + p0.y * tr.z;
+        const x2 = tr.x + p1.x * tr.z;
+        const y2 = tr.y + p1.y * tr.z;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const len = Math.hypot(dx, dy);
+        if (len >= 1) {
+          const angle = Math.atan2(dy, dx) * (180 / Math.PI);
+          const line = el('div', {
+            position: 'absolute',
+            left: `${x1}px`,
+            top: `${y1}px`,
+            width: `${len}px`,
+            height: '1px',
+            background: colors.stroke,
+            transformOrigin: '0 0',
+            transform: `rotate(${angle}deg)`,
+            pointerEvents: 'none',
+          });
+          frag.appendChild(line);
+          if (labelText) {
+            const mx = (x1 + x2) / 2;
+            const my = (y1 + y2) / 2;
+            const pill = el('div', {
+              position: 'absolute',
+              left: `${mx}px`,
+              top: `${my}px`,
+              transform: 'translate(-50%, -50%)',
+              padding: '1px 5px',
+              borderRadius: '3px',
+              background: colors.badgeBg,
+              color: colors.badgeInk,
+              fontSize: '10px',
+              fontWeight: '600',
+              whiteSpace: 'nowrap',
+              pointerEvents: 'none',
+            });
+            pill.textContent = labelText;
+            frag.appendChild(pill);
+          }
+        }
+      }
+    };
+
+    // Observed live selection overlays (covers nested Paperclip nodes & live-tracked elements)
+    if (!t.previewCommentOnly) {
+      for (const ov of observedOverlays) {
+        if (
+          t.selected &&
+          ov.shape.kind === 'rect' &&
+          boxesNearlyEqual(ov.shape.box, t.selected.box)
+        ) {
+          continue;
+        }
+        const resolved =
+          ov.label && t.resolveOverlayLabel
+            ? t.resolveOverlayLabel(
+                t.selectedRef?.virtId ?? t.selectedRef?.runtimeId ?? ov.id,
+                ov.label,
+              )
+            : ov.label;
+        renderOverlayPrimitive(ov, resolved ?? undefined);
+      }
+    }
+
+    // Live 60fps hover overlays & Alt/Option measurement overlays
+    for (const ov of hoverOverlays) {
+      renderOverlayPrimitive(ov);
+    }
+    if (!t.previewCommentOnly) {
+      for (const ov of measureOverlays) {
+        renderOverlayPrimitive(ov);
+      }
+    }
+
+    // Hover highlight (from Layers panel hover)
     if (t.highlighted) {
       const r = boxToScreen(t.highlighted.box);
       frag.appendChild(
@@ -793,131 +1353,33 @@ export function createStageViewportWidget(
       );
     }
 
-    // Selected box + interactive move & 4 corner resize handles
-    if (t.selected) {
+    // Selected box + interactive move & 4 corner resize handles (updated in place — never detached!)
+    if (t.selected && !t.previewCommentOnly) {
       const sel = t.selected;
       const r = boxToScreen(sel.box);
-      const selBox = el('div', {
-        position: 'absolute',
-        left: `${r.left}px`,
-        top: `${r.top}px`,
-        width: `${r.width}px`,
-        height: `${r.height}px`,
-        border: '1.5px solid #85aed1',
-        borderRadius: '2px',
-        pointerEvents: t.placingComment || (t.doodleMode && t.doodleMode !== 'off') ? 'none' : 'auto',
-        cursor: t.onMoveSelected ? 'move' : 'default',
-      });
-
-      const badge = el('div', {
-        position: 'absolute',
-        left: '0',
-        top: '-20px',
-        padding: '1px 6px',
-        borderRadius: '4px',
-        background: '#85aed1',
-        color: '#0f1216',
-        fontSize: '10px',
-        fontWeight: '600',
-        whiteSpace: 'nowrap',
-        pointerEvents: 'none',
-      });
-      badge.textContent = sel.label;
-      selBox.appendChild(badge);
-
-      // Drag-to-move selected box with magnetic snapping
-      if (t.onMoveSelected) {
-        selBox.addEventListener('pointerdown', (ev) => {
-          if (ev.button !== 0 || ev.shiftKey) return;
-          ev.stopPropagation();
-          const startX = ev.clientX;
-          const startY = ev.clientY;
-          gestureSeq += 1;
-          const coalesceKey = `move:${sel.id}:${gestureSeq}`;
-          try { selBox.setPointerCapture(ev.pointerId); } catch {}
-          const onMove = (me: PointerEvent) => {
-            const dx = me.clientX - startX;
-            const dy = me.clientY - startY;
-            if (t.snapTargets && t.snapTargets.length > 0) {
-              const snap = computeBoxSnapDelta({
-                box: sel.box,
-                dxWorld: dx / Math.max(0.05, tr.z),
-                dyWorld: dy / Math.max(0.05, tr.z),
-                zoom: tr.z,
-                snapTargets: t.snapTargets,
-              });
-              activeSnapX = snap.guideX;
-              activeSnapY = snap.guideY;
-              t.onMoveSelected?.(snap.dxWorld * tr.z, snap.dyWorld * tr.z, 'move', coalesceKey);
-              renderSnapGuides();
-            } else {
-              t.onMoveSelected?.(dx, dy, 'move', coalesceKey);
-            }
-          };
-          const onUp = (ue: PointerEvent) => {
-            selBox.removeEventListener('pointermove', onMove);
-            selBox.removeEventListener('pointerup', onUp);
-            activeSnapX = null;
-            activeSnapY = null;
-            renderSnapGuides();
-            t.onMoveSelected?.(ue.clientX - startX, ue.clientY - startY, 'end', coalesceKey);
-          };
-          selBox.addEventListener('pointermove', onMove);
-          selBox.addEventListener('pointerup', onUp);
-        });
+      const interactiveAllowed =
+        !t.placingComment &&
+        (!t.doodleMode || t.doodleMode === 'off') &&
+        Boolean(t.onMoveSelected);
+      persistentSelBox.style.display = 'block';
+      persistentSelBox.style.left = `${r.left}px`;
+      persistentSelBox.style.top = `${r.top}px`;
+      persistentSelBox.style.width = `${r.width}px`;
+      persistentSelBox.style.height = `${r.height}px`;
+      persistentSelBox.style.pointerEvents = interactiveAllowed ? 'auto' : 'none';
+      persistentSelBox.style.cursor = interactiveAllowed ? 'move' : 'default';
+      if (persistentSelBadge.textContent !== sel.label) {
+        persistentSelBadge.textContent = sel.label;
       }
-
-      // Corner resize handles
-      if (t.onResizeSelectedBox) {
-        const corners: Array<{ id: string; left: string; top: string; cursor: string; sx: number; sy: number }> = [
-          { id: 'nw', left: '-4px', top: '-4px', cursor: 'nwse-resize', sx: -1, sy: -1 },
-          { id: 'ne', left: 'calc(100% - 4px)', top: '-4px', cursor: 'nesw-resize', sx: 1, sy: -1 },
-          { id: 'sw', left: '-4px', top: 'calc(100% - 4px)', cursor: 'nesw-resize', sx: -1, sy: 1 },
-          { id: 'se', left: 'calc(100% - 4px)', top: 'calc(100% - 4px)', cursor: 'nwse-resize', sx: 1, sy: 1 },
-        ];
-        for (const c of corners) {
-          const h = el('div', {
-            position: 'absolute',
-            left: c.left,
-            top: c.top,
-            width: '8px',
-            height: '8px',
-            borderRadius: '2px',
-            background: '#fff',
-            border: '1.5px solid #85aed1',
-            cursor: c.cursor,
-          });
-          h.addEventListener('pointerdown', (ev) => {
-            if (ev.button !== 0) return;
-            ev.stopPropagation();
-            const startX = ev.clientX;
-            const startY = ev.clientY;
-            const orig = { ...sel.box };
-            const coalesceKey = `resize:${sel.id}:${c.id}`;
-            try { h.setPointerCapture(ev.pointerId); } catch {}
-            const calcBox = (cx: number, cy: number): Box => {
-              const dw = (cx - startX) / Math.max(0.05, tr.z);
-              const dh = (cy - startY) / Math.max(0.05, tr.z);
-              const x = c.sx < 0 ? orig.x + dw : orig.x;
-              const y = c.sy < 0 ? orig.y + dh : orig.y;
-              const width = Math.max(8, c.sx < 0 ? orig.width - dw : orig.width + dw);
-              const height = Math.max(8, c.sy < 0 ? orig.height - dh : orig.height + dh);
-              return { x, y, width, height };
-            };
-            const onMove = (me: PointerEvent) => t.onResizeSelectedBox?.(calcBox(me.clientX, me.clientY), 'move', coalesceKey);
-            const onUp = (ue: PointerEvent) => {
-              h.removeEventListener('pointermove', onMove);
-              h.removeEventListener('pointerup', onUp);
-              t.onResizeSelectedBox?.(calcBox(ue.clientX, ue.clientY), 'end', coalesceKey);
-            };
-            h.addEventListener('pointermove', onMove);
-            h.addEventListener('pointerup', onUp);
-          });
-          selBox.appendChild(h);
-        }
+      const showCorners =
+        !t.placingComment &&
+        (!t.doodleMode || t.doodleMode === 'off') &&
+        Boolean(t.onResizeSelectedBox);
+      for (const h of persistentCornerHandles) {
+        h.style.display = showCorners ? 'block' : 'none';
       }
-
-      interFrag.appendChild(selBox);
+    } else {
+      persistentSelBox.style.display = 'none';
     }
 
     // Extra multi-selection boxes & group bounding box
@@ -1147,7 +1609,6 @@ export function createStageViewportWidget(
     }
 
     overlaysHost.replaceChildren(frag);
-    interactiveHost.replaceChildren(interFrag);
     renderSnapGuides();
   };
 
@@ -1168,7 +1629,8 @@ export function createStageViewportWidget(
 
   const renderFrameHeaders = () => {
     const t = data.tools;
-    const headers = t.frameHeaders ?? [];
+    const tr = t.transform;
+    const headers = data.previewMode || t.previewCommentOnly ? [] : (t.frameHeaders ?? []);
     const vpW = t.stageSize.width > 0 ? t.stageSize.width : 1600;
     const vpH = t.stageSize.height > 0 ? t.stageSize.height : 1000;
 
@@ -1203,7 +1665,10 @@ export function createStageViewportWidget(
       const nextText = fh.badge ? `${fh.label} · ${fh.badge}` : fh.label;
       const nx = Math.round(r.left * 2) / 2;
       const ny = Math.round((r.top - 22) * 2) / 2;
-      const maxW = Math.max(24, Math.floor(r.width));
+      const maxW =
+        tr.z < 0.5
+          ? Math.max(24, Math.floor(r.width))
+          : Math.max(fh.selected ? 240 : 120, Math.floor(r.width));
 
       if (!item) {
         const id = fh.id;
@@ -1264,6 +1729,7 @@ export function createStageViewportWidget(
       if (item.selected !== nextSel) {
         item.btn.style.color = nextSel ? '#85aed1' : 'var(--dw-inkMuted, #94a3b8)';
         item.btn.style.fontWeight = nextSel ? '600' : '500';
+        item.btn.style.zIndex = nextSel ? '2' : '';
         item.selected = nextSel;
       }
     }
@@ -1337,21 +1803,64 @@ export function createStageViewportWidget(
       },
       { type: 'text', 'data-testid': 'canvas-inline-text-editor', value: ed.text },
     );
+    let settled = false;
     inp.addEventListener('pointerdown', (e) => e.stopPropagation());
+    inp.addEventListener('click', (e) => e.stopPropagation());
+    inp.addEventListener('dblclick', (e) => e.stopPropagation());
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
+        e.stopPropagation();
+        if (settled) return;
+        settled = true;
         data.tools.onCommitInlineText?.(ed.id, inp.value);
       } else if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
+        if (settled) return;
+        settled = true;
         data.tools.onCancelInlineText?.();
       }
     });
-    inp.addEventListener('blur', () => data.tools.onCommitInlineText?.(ed.id, inp.value));
+    inp.addEventListener('blur', () => {
+      if (settled) return;
+      settled = true;
+      data.tools.onCommitInlineText?.(ed.id, inp.value);
+    });
     inlineTextHost.replaceChildren(inp);
     queueMicrotask(() => {
       inp.focus();
       inp.select();
+    });
+  };
+
+  const syncSelectionObserver = () => {
+    const t = data.tools;
+    const nextFn = t.observeSelection;
+    const nextInteraction = t.interaction ?? null;
+    const nextKey = refKey(t.selectedRef);
+    if (
+      nextFn === observedFn &&
+      nextInteraction === observedInteraction &&
+      nextKey === observedSelectedKey
+    ) {
+      return;
+    }
+    observedFn = nextFn;
+    observedInteraction = nextInteraction;
+    observedSelectedKey = nextKey;
+    observeUnsub?.();
+    observeUnsub = null;
+    hoverOverlays = [];
+    measureOverlays = [];
+    const observe = nextFn ?? nextInteraction?.observeSelection;
+    if (!observe || !t.selectedRef) {
+      observedOverlays = [];
+      return;
+    }
+    observeUnsub = observe([t.selectedRef], (update) => {
+      observedOverlays = update.overlays;
+      renderToolsOverlays();
     });
   };
 
@@ -1382,6 +1891,7 @@ export function createStageViewportWidget(
           ? 'crosshair'
           : data.tools.activeCanvasToolCursor || 'default';
 
+    syncSelectionObserver();
     renderBoard();
     renderToolsOverlays();
     renderSvgOverlays();
@@ -1390,7 +1900,9 @@ export function createStageViewportWidget(
   };
 
   renderAll();
-  onRenderMountEl?.(renderHostEl);
+  if (!options?.deferRenderMount) {
+    onRenderMountEl?.(renderHostEl);
+  }
 
   return {
     root: shell,
@@ -1401,6 +1913,14 @@ export function createStageViewportWidget(
     },
     destroy() {
       if (flushRaf !== null) cancelAnimationFrame(flushRaf);
+      if (hoverRaf !== null) cancelAnimationFrame(hoverRaf);
+      observeUnsub?.();
+      observeUnsub = null;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('keydown', onWindowKeyDown);
+        window.removeEventListener('keyup', onWindowKeyUp);
+        window.removeEventListener('blur', onWindowBlur);
+      }
       marqueeCtrl.dispose();
       onRenderMountEl?.(null);
       for (const [id, entry] of boardCards) {
@@ -1420,8 +1940,11 @@ export function mountStageViewportStandalone(
   rootEl: Element,
   ctx: StageViewportStandaloneCtx,
 ): { destroy(): void } {
-  const widget = createStageViewportWidget(ctx.getData(), ctx.onRenderMountEl);
+  const widget = createStageViewportWidget(ctx.getData(), ctx.onRenderMountEl, {
+    deferRenderMount: true,
+  });
   rootEl.appendChild(widget.root);
+  ctx.onRenderMountEl?.(widget.renderHostEl);
   const unsub = ctx.subscribe(() => widget.update(ctx.getData()));
   return {
     destroy() {

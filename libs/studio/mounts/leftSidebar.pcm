@@ -127,7 +127,7 @@ mount LeftSidebarView to leftSidebar.flow {
     on clicked -> drillUsedInClicked(file: row.file)
   }
 
-  each treeRowsSlot <- ui.treeRows (key: id) match rowKind {
+  each treeRowsSlot <- ui.treeRows (key: id, virtual) match rowKind {
     frame => LsCanvasFrameRow {
       title           <- row.name
       testId          <- row.testId

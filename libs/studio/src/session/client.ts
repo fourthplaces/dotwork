@@ -1230,6 +1230,18 @@ export class DotworkSessionClient {
     };
   }
 
+  private inFlightCompiles = new Map<
+    string,
+    Promise<{
+      targetId: string;
+      capabilities?: import('@dotwork/stage-protocol').EngineCapabilities;
+      payload: unknown;
+      nodes: unknown[];
+      mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
+      diagnostics: unknown[];
+    } | null>
+  >();
+
   /** Compile a `.pc` canvas file through the server's registered Paperclip target engine. */
   async compilePcFile(pcPath: string): Promise<{
     targetId: string;
@@ -1240,22 +1252,32 @@ export class DotworkSessionClient {
     diagnostics: unknown[];
   } | null> {
     const clean = pcPath.replace(/^\/+/, '').replace(/^pc\//, '');
-    const res = await this.http(`${this.endpoint}/pc-compile/${encodeURI(clean)}`, {
-      method: 'GET',
-    });
-    if (!res.ok) return null;
-    const body = (await res.json()) as {
-      ok?: boolean;
-      compiled?: {
-        targetId: string;
-        capabilities?: import('@dotwork/stage-protocol').EngineCapabilities;
-        payload: unknown;
-        nodes: unknown[];
-        mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
-        diagnostics: unknown[];
+    const existing = this.inFlightCompiles.get(clean);
+    if (existing) return existing;
+    const req = (async () => {
+      const res = await this.http(`${this.endpoint}/pc-compile/${encodeURI(clean)}`, {
+        method: 'GET',
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        ok?: boolean;
+        compiled?: {
+          targetId: string;
+          capabilities?: import('@dotwork/stage-protocol').EngineCapabilities;
+          payload: unknown;
+          nodes: unknown[];
+          mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
+          diagnostics: unknown[];
+        };
       };
-    };
-    return body.ok && body.compiled ? body.compiled : null;
+      return body.ok && body.compiled ? body.compiled : null;
+    })().finally(() => {
+      if (this.inFlightCompiles.get(clean) === req) {
+        this.inFlightCompiles.delete(clean);
+      }
+    });
+    this.inFlightCompiles.set(clean, req);
+    return req;
   }
 
   /** Build the live or historical (`?beatId=&h=`) bundled ESM URL for a `code/` backing script. */

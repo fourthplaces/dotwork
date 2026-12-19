@@ -276,17 +276,33 @@ export function createLayerTreeInteractionsExtern(
       attachedParent = null;
     };
 
+    const focusVisibleRenameInput = () => {
+      if (!attachedParent) return;
+      const inputs = attachedParent.querySelectorAll<HTMLInputElement>('input[type="text"]');
+      for (const inp of inputs) {
+        if (inp.offsetParent !== null) {
+          if (document.activeElement !== inp) {
+            inp.focus();
+            inp.select();
+          }
+          break;
+        }
+      }
+    };
+
     const scrollSelected = () => {
       if (!attachedParent) return;
       const selected = attachedParent.querySelector('[aria-selected="true"]');
       if (selected instanceof HTMLElement) {
         selected.scrollIntoView({ block: 'nearest', behavior: 'instant' });
       }
+      focusVisibleRenameInput();
     };
 
     queueMicrotask(() => {
       ensureAttached();
       if (lastSelectedSig) scrollSelected();
+      else focusVisibleRenameInput();
     });
 
     return {
@@ -301,6 +317,8 @@ export function createLayerTreeInteractionsExtern(
           } else {
             scrollSelected();
           }
+        } else if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(focusVisibleRenameInput);
         }
       },
       destroy() {

@@ -631,6 +631,10 @@ export function mountDotworkStudio(
   let prevSyncState: ReturnType<typeof machine.getState> | null = null;
   let prevHistorySnap: ReturnType<typeof historyReel.getSnapshot> | null = null;
   let prevShellScreen: string | null = null;
+  let prevCanvasInlineTextEdit: unknown = null;
+  let prevCanvasMenu: unknown = null;
+  let prevCanvasToolId: string | null = null;
+  let prevCanvasToolMode: string | null = null;
   let forceNextSync = true;
 
   const syncAllBinders = () => {
@@ -639,11 +643,19 @@ export function mountDotworkStudio(
       const st = machine.getState();
       const histSnap = historyReel.getSnapshot();
       const shell = machine.contexts.studioShell.views.ui();
+      const canvasUi = machine.contexts.canvas.views.ui();
       const prev = prevSyncState;
       const canvasOnly =
         !forceNextSync &&
         prev !== null &&
         st.canvas !== prev.canvas &&
+        st.canvas.placingComment === prev.canvas.placingComment &&
+        st.canvas.frames === prev.canvas.frames &&
+        st.canvas.activeFrameId === prev.canvas.activeFrameId &&
+        canvasUi.inlineTextEdit === prevCanvasInlineTextEdit &&
+        canvasUi.canvasMenu === prevCanvasMenu &&
+        canvasUi.selectedCanvasToolId === prevCanvasToolId &&
+        canvasUi.canvasToolMode === prevCanvasToolMode &&
         st.stage === prev.stage &&
         st.selection === prev.selection &&
         st.workspace === prev.workspace &&
@@ -657,6 +669,10 @@ export function mountDotworkStudio(
       prevSyncState = st;
       prevHistorySnap = histSnap;
       prevShellScreen = shell.screen;
+      prevCanvasInlineTextEdit = canvasUi.inlineTextEdit;
+      prevCanvasMenu = canvasUi.canvasMenu;
+      prevCanvasToolId = canvasUi.selectedCanvasToolId;
+      prevCanvasToolMode = canvasUi.canvasToolMode;
       forceNextSync = false;
 
       if (canvasOnly) {

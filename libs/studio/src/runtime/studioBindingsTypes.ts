@@ -111,6 +111,9 @@ export interface StudioBinder {
 export interface DragSourceBinding {
   mime: string;
   resolve: (dragId: string) => string | null;
+  /** Runs synchronously inside `dragstart` (safe for non-layout state like `activeDragSource`). */
+  onDragBegin?: (dragId: string) => void;
+  /** Deferred by 1 rAF so Chromium/WebKit capture the native drag image before overlay `pointer-events` change. */
   onStart?: (dragId: string) => void;
   onEnd?: () => void;
 }
@@ -143,6 +146,7 @@ export function attachDragSource(el: Element, config: DragSourceBinding): () => 
       de.dataTransfer.setData(config.mime, serialized);
       de.dataTransfer.setData('text/plain', dragId);
     }
+    config.onDragBegin?.(dragId);
     cancelPendingDragStart();
     if (typeof requestAnimationFrame === 'function') {
       dragStartTimer = requestAnimationFrame(() => {

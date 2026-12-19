@@ -1515,7 +1515,7 @@ export function createStageBinder(
               );
             }
           : undefined,
-      onDoubleClickRef: (ref) => {
+      onDoubleClickRef: (ref, _label, hitBox) => {
         const mountLookupId =
           ref.mountPath.length > 0 ? ref.mountPath[ref.mountPath.length - 1]! : (ref.virtId ?? ref.runtimeId);
         const node = pcTree
@@ -1556,12 +1556,18 @@ export function createStageBinder(
           return;
         }
         if (!env.onPcLayerMutate || !pcTree || !node || node.isFallbackPreview) return;
-        const textChild =
-          node.kind === 'text'
-            ? node
-            : node.children?.length === 1 && node.children[0]?.kind === 'text'
-              ? node.children[0]
-              : null;
+        const findEditableText = (cur: typeof node): typeof node | null => {
+          if (cur.kind === 'text') return cur;
+          if (cur.children?.length === 1) {
+            const only = cur.children[0]!;
+            if (only.kind === 'text') return only;
+            if ((only.kind === 'slot' || only.kind === 'insert') && only.children?.length === 1 && only.children[0]?.kind === 'text') {
+              return only.children[0]!;
+            }
+          }
+          return null;
+        };
+        const textChild = findEditableText(node);
         if (
           textChild &&
           !textChild.isFallbackPreview &&
@@ -1572,7 +1578,11 @@ export function createStageBinder(
             stageNodeRects[ref.runtimeId]?.bounds ??
             (ref.virtId ? stageRects[ref.virtId] : undefined) ??
             stageRects[ref.runtimeId] ??
-            selected?.box;
+            stageNodeRects[textChild.virtId]?.bounds ??
+            stageRects[textChild.virtId] ??
+            selected?.box ??
+            hitBox ??
+            null;
           if (box) {
             studio.contexts.canvas.in.inlineTextEditOpened({
               edit: {
@@ -2165,7 +2175,7 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
         const c = createHistoryReelBarContext({ pure: historyReelBarPure, group: studio.group });
         hrbCtx = c;
         unsubHrbBus = studio.bus.subscribe((fact, payload) => {
-          if (fact === 'historyReelBar/hrbSeeked') {
+          if (fact === 'historyReelBar/hrbSeekRequested') {
             env.historyReel.actions.seekToIndex(Number(payload.emitIndex ?? 0));
           } else if (fact === 'historyReelBar/hrbPlayToggled') {
             env.historyReel.actions.togglePlay();
@@ -2177,7 +2187,7 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
             env.historyReel.actions.toggleBlinkCommitted();
           } else if (fact === 'historyReelBar/hrbBookmarkToggled') {
             void env.historyReel.actions.toggleBookmark();
-          } else if (fact === 'historyReelBar/hrbPrepareRequested') {
+          } else if (fact === 'historyReelBar/hrbPrepareCommitRequested') {
             void env.historyReel.actions.prepareCommit();
           }
         });

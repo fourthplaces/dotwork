@@ -1807,6 +1807,7 @@ test('HtmlStageHost handles setViewport pixel-zoom inside Shadow DOM and never e
       n instanceof MockElement && n.getAttribute('data-pc-frame-index') !== null,
   );
   assert.equal(frameWrappers.length, 2);
+  assert.equal(frameWrappers[0]!.style.containerType, 'inline-size', 'framed wrapper keeps inline-size containment');
   for (const fn of listenersByEl.get(frameWrappers[1]!) ?? []) {
     fn({ skipped: true });
     fn({ skipped: false });
@@ -1815,4 +1816,49 @@ test('HtmlStageHost handles setViewport pixel-zoom inside Shadow DOM and never e
   assert.equal(rectEmits, baselineEmits, 'visibility transition must not emit rectsUpdated mid-zoom');
 
   host.dispose();
+});
+
+test('HtmlPatchSurface omits container-type: inline-size on unframed artboards so fit-content widths never collapse', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div');
+  const surface = new HtmlPatchSurface(container as unknown as HTMLElement, {
+    doc: doc as unknown as Document,
+    registry: new RenderEngineRegistry(),
+    useShadowDom: false,
+    renderMode: 'canvas',
+  });
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'Screen1',
+        isPublic: true,
+        variants: [],
+        rootClass: 's1',
+        root: { kind: 'element', sourceId: 's1', tag: 'div', className: 's1', children: [] },
+      },
+      {
+        name: 'Screen2',
+        isPublic: true,
+        variants: [],
+        rootClass: 's2',
+        root: { kind: 'element', sourceId: 's2', tag: 'div', className: 's2', children: [] },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+  };
+  surface.renderInitial(payload);
+  const surfaceRoot = container.childNodes.find(
+    (n): n is MockElement => n instanceof MockElement && n.tagName === 'DIV',
+  )!;
+  const wrappers = surfaceRoot.childNodes.filter(
+    (n): n is MockElement =>
+      n instanceof MockElement && n.getAttribute('data-pc-frame-index') !== null,
+  );
+  assert.equal(wrappers.length, 2);
+  assert.equal(wrappers[0]!.style.containerType, '', 'unframed wrapper must not apply inline-size containment');
+  assert.equal(wrappers[1]!.style.containerType, '', 'unframed wrapper must not apply inline-size containment');
+  assert.equal(wrappers[0]!.style.flexShrink, '0');
+  surface.dispose();
 });

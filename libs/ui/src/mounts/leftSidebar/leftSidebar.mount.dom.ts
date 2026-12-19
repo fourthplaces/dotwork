@@ -661,15 +661,36 @@ _list_2.clear();
 _list_2_mounted = false;
 _clearSlot(handle, "drillUsedInSlot");
 });
-  const _list_3 = new Map<string, _PcmChildInstance>();
-let _list_3_mounted = false;
-cleanups.push(() => {
-for (const entry of _list_3.values()) {
-entry.dispose();
+  const _vlist_3: PcmDomVirtualList = _createVirtualList(handle, "treeRowsSlot", {
+keyField: "id",
+    tagOf: (_row) => _discriminant(_row["rowKind"]),
+compOf: (_tag) => {
+switch (_tag) {
+        case "frame": return "LsCanvasFrameRow";
+        case "layer": return "LsLayerRow";
+        default: return "";
+      }
+    },
+    createRow: (_row, _tag) => {
+      switch (_tag) {
+        case "frame": {
+const _ch = _createDomComp(rt, "LsCanvasFrameRow");
+const _bound = _bind_LsCanvasFrameRow_6(_ch, rt, true);
+return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 }
-_list_3.clear();
-_list_3_mounted = false;
-_clearSlot(handle, "treeRowsSlot");
+        case "layer": {
+const _ch = _createDomComp(rt, "LsLayerRow");
+const _bound = _bind_LsLayerRow_7(_ch, rt, true);
+return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+}
+        default:
+throw new Error(`pcm: unknown match variant "${_tag}" for slot treeRowsSlot`);
+}
+},
+    rt,
+});
+cleanups.push(() => {
+_vlist_3.destroy();
 });
   const _list_4 = new Map<string, _PcmChildInstance>();
 let _list_4_mounted = false;
@@ -1032,73 +1053,7 @@ if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     {
 const _col = _asCollection(_getPath(views, ["ui", "treeRows"]), "treeRowsSlot");
-const _seen = new Set<string>();
-const _roots: unknown[] = [];
-const _newRoots: unknown[] = [];
-let _scrollRoot: unknown = null;
-for (let _i = 0; _i < _col.length; _i += 1) {
-const _row = _col[_i];
-const _key = _checkedKey(_row, "id", "treeRowsSlot", _seen);
-        const _disc = _discriminant(_row["rowKind"]);
-let _entry = _list_3.get(_key);
-if (_entry && _entry.variant !== _disc) {
-_entry.dispose();
-_list_3.delete(_key);
-_entry = undefined;
-}
-if (!_entry) {
-switch (_disc) {
-            case "frame": {
-const _ch = _createDomComp(rt, "LsCanvasFrameRow");
-const _bound = _bind_LsCanvasFrameRow_6(_ch, rt, true);
-try {
-_bound.sync(views, _row);
-} catch (_err) {
-_bound.dispose();
-throw _err;
-}
-_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
-_list_3.set(_key, _entry);
-_newRoots.push(_ch.root);
-if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
-break;
-}
-            case "layer": {
-const _ch = _createDomComp(rt, "LsLayerRow");
-const _bound = _bind_LsLayerRow_7(_ch, rt, true);
-try {
-_bound.sync(views, _row);
-} catch (_err) {
-_bound.dispose();
-throw _err;
-}
-_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
-_list_3.set(_key, _entry);
-_newRoots.push(_ch.root);
-if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
-break;
-}
-            default:
-throw new Error(`pcm: unknown match variant "${_disc}" for slot treeRowsSlot`);
-}
-} else {
-const _wasSel = _isSelected(_entry.handle.root);
-_entry.sync(views, _row);
-if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
-}
-_roots.push(_entry.handle.root);
-      }
-for (const [_oldKey, _oldEntry] of Array.from(_list_3.entries())) {
-if (!_seen.has(_oldKey)) {
-_oldEntry.dispose();
-_list_3.delete(_oldKey);
-}
-}
-_list_3_mounted = _commitSlotList(handle, "treeRowsSlot", _roots, patch, _list_3_mounted);
-for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
-if (_focusAutofocus(_newRoots[_ni])) break;
-}
-if (_scrollRoot) _scrollNearest(_scrollRoot);
+_vlist_3.sync(views, _col, patch);
 }
     {
 const _col = _asCollection(_getPath(views, ["ui", "engines"]), "enginesSlot");

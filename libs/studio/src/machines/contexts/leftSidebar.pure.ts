@@ -923,7 +923,8 @@ export const leftSidebarPure = defineLeftSidebarPure({
           }
           if (ancestorCollapsed) continue;
 
-          const depth = typeof layer.indent === 'number' ? layer.indent : layer.parentId ? 1 : 0;
+          const rawDepth = typeof layer.indent === 'number' ? layer.indent : layer.parentId ? 1 : 0;
+          const depth = Math.min(rawDepth, 7);
           const layerKey = `${frame.id}:${layer.id}`;
           const isRenaming = data.renamingKey === layerKey;
           const expanded = autoExpanded.has(layer.id) || !isKeyCollapsed(frame.id, layer.id);
@@ -1042,6 +1043,10 @@ export const leftSidebarPure = defineLeftSidebarPure({
             : data.canInsertComponent),
       );
 
+      const effectiveSelectedSig = data.renamingKey
+        ? `${selectedSig}|rename:${data.renamingKey}`
+        : selectedSig;
+
       const nonStyleSections = data.sections
         .filter((s) => s.items.length > 0 && !/style/i.test(`${s.id} ${s.title}`))
         .map((sec) => ({
@@ -1092,7 +1097,7 @@ export const leftSidebarPure = defineLeftSidebarPure({
           : 'Go to Component',
         ctxInsertHeading:
           ctxLayer?.kind === 'insert' ? `Fill ${ctxLayer.slotName ?? 'slot'}` : 'Insert Component',
-        selectedSig,
+        selectedSig: effectiveSelectedSig,
         filesTabActive: data.activeTab === 'files' && data.pcPageCount > 0,
         showHome: data.canBackHome,
         showQuickFind: data.canQuickFind,

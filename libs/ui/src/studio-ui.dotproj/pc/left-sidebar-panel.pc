@@ -311,18 +311,23 @@ public component LsCanvasFrameRow {
   signal duplicateClicked
   signal removeClicked
 
-  render div root(role: "button", tabindex: "0", data-testid: testId) {
+  render div root(role: "treeitem", tabindex: "0", data-testid: testId) {
     style {
       display: flex
       alignItems: center
       gap: theme.space02
+      width: 100%
       height: 28px
+      minHeight: 28px
+      flexShrink: 0
+      boxSizing: border-box
       padding: { x: theme.space02, y: 0 }
       radius: theme.radiusSm
       color: theme.inkPrimary
       font: { size: theme.textXs, weight: 600 }
       cursor: pointer
-      margin: { top: theme.space02 }
+      margin: { top: theme.space01 }
+      contain: layout style
     }
     style variant active {
       background: theme.tintSubtle
@@ -481,7 +486,7 @@ public component LsLayerRow {
   signal renameBlurred
 
   render div root(
-    role: "button",
+    role: "treeitem",
     tabindex: "0",
     draggable: canDragAttr,
     title: titleText,
@@ -498,13 +503,18 @@ public component LsLayerRow {
       display: flex
       alignItems: center
       gap: theme.space01
+      width: 100%
       height: 28px
-      padding: { top: 0, right: theme.space02, bottom: 0, left: calc(8px + depth * 14px) }
+      minHeight: 28px
+      flexShrink: 0
+      boxSizing: border-box
+      padding: { top: 0, right: theme.space02, bottom: 0, left: calc(8px + depth * 11px) }
       radius: theme.radiusSm
       color: theme.inkSecondary
       font: { size: theme.textXs }
       cursor: pointer
       userSelect: none
+      contain: layout style
     }
     style variant hovered {
       background: theme.tintHover
@@ -527,7 +537,7 @@ public component LsLayerRow {
       fontStyle: italic
     }
     style variant topGap {
-      margin: { top: theme.space3 }
+      margin: { top: theme.space02 }
     }
     style variant dropBefore {
       boxShadow: "inset 0 2px 0 0 var(--dw-accent, #85aed1)"
@@ -1282,7 +1292,9 @@ public component LeftSidebarView {
               top: 30px
               right: 8px
               zIndex: 60
-              width: 210px
+              width: 216px
+              maxHeight: 360px
+              overflowY: auto
               padding: theme.space02
               radius: theme.radiusMd
               background: theme.bgPanel
@@ -1566,11 +1578,9 @@ public component LeftSidebarView {
           style {
             flex: 1
             minHeight: 0
-            overflowY: auto
-            padding: { top: theme.space01, right: theme.space02, bottom: theme.space03, left: theme.space02 }
+            overflow: hidden
             display: flex
             flexDirection: column
-            gap: 1px
           }
 
           slot layerInteractionsSlot
@@ -1583,8 +1593,9 @@ public component LeftSidebarView {
               display: flex
               alignItems: center
               gap: theme.space02
+              flexShrink: 0
               padding: { x: theme.space02, y: theme.space02 }
-              margin: { bottom: theme.space02 }
+              margin: { top: theme.space01, right: theme.space02, bottom: theme.space01, left: theme.space02 }
               radius: theme.radiusSm
               background: theme.accentSoft
               border: { width: 1px, style: solid, color: theme.accentBorder }
@@ -1641,7 +1652,8 @@ public component LeftSidebarView {
               display: flex
               flexDirection: column
               gap: theme.space02
-              margin: { bottom: theme.space02 }
+              flexShrink: 0
+              margin: { top: 0, right: theme.space02, bottom: theme.space02, left: theme.space02 }
               padding: theme.space03
               radius: theme.radiusSm
               border: { width: 1px, style: solid, color: theme.border }
@@ -1671,7 +1683,19 @@ public component LeftSidebarView {
             }
           }
 
-          slot treeRowsSlot
+          div treeScroll(role: "tree", aria-label: "Layers", data-testid: "layers-tree-scroll") {
+            style {
+              flex: 1
+              minHeight: 0
+              overflowY: auto
+              overflowX: hidden
+              padding: { top: theme.space01, right: theme.space02, bottom: theme.space03, left: theme.space02 }
+              display: flex
+              flexDirection: column
+              gap: 1px
+            }
+            slot treeRowsSlot
+          }
         }
       }
 
@@ -1818,7 +1842,9 @@ public component LeftSidebarView {
         left: calc(menuX * 1px)
         top: calc(menuY * 1px)
         zIndex: 120
-        width: 204px
+        width: 212px
+        maxHeight: 360px
+        overflowY: auto
         padding: theme.space02
         radius: theme.radiusMd
         background: theme.bgPanel
@@ -1861,7 +1887,9 @@ public component LeftSidebarView {
         left: calc(menuX * 1px)
         top: calc(menuY * 1px)
         zIndex: 120
-        width: 216px
+        width: 220px
+        maxHeight: 380px
+        overflowY: auto
         padding: theme.space02
         radius: theme.radiusMd
         background: theme.bgPanel

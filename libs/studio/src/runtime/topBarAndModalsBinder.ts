@@ -72,6 +72,7 @@ import { workshopBarPure } from '../machines/contexts/workshopBar.pure.ts';
 import { studioQuickFindKernel } from '../machines/kernels.ts';
 import { buildStagePlaytestPills, type DerivedPlaytestPill } from '../session/focusAndPatch.ts';
 import { buildInsertComponentOp } from '../session/pcInspector.ts';
+import { resolvePcInsertParent } from '../session/pcInsert.ts';
 import {
   resolveComponentInsertPlan,
   resolveHistoryElementTarget,
@@ -312,9 +313,9 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
       if (fact === 'historyTopBanner/htbRefSelected') {
         const refName = String(payload.emitRef ?? '');
         if (refName) void env.historyReel.actions.selectTakeRef(refName);
-      } else if (fact === 'historyTopBanner/htbElementScopeCleared') {
+      } else if (fact === 'historyTopBanner/htbClearScopeRequested') {
         void env.historyReel.actions.clearElementTimeMachine();
-      } else if (fact === 'historyTopBanner/htbElementScopeStarted') {
+      } else if (fact === 'historyTopBanner/htbStartScopeRequested') {
         const st = studio.getState();
         const hrSnap = env.historyReel.getSnapshot();
         const target = resolveHistoryElementTarget(
@@ -324,7 +325,7 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
           st.stage.sceneIndex,
         );
         if (target) void env.historyReel.actions.enterElementTimeMachine(target);
-      } else if (fact === 'historyTopBanner/htbRefreshRequested') {
+      } else if (fact === 'historyTopBanner/htbRefreshLiveRequested') {
         void env.historyReel.actions.refreshLiveBeats();
       } else if (fact === 'historyTopBanner/htbCommentToggled') {
         studio.actions.toggleCommentMode();
@@ -782,13 +783,26 @@ export function createQuickFindBinder(hostEl: HTMLElement, env: StudioMountEnv):
       : null;
     if (item.kind === 'component') {
       if (env.onPcLayerMutate) {
+        const activeFile = pcTree?.entry ?? env.getActivePcPagePath() ?? st.session.activePcPath;
         const plan = resolveComponentInsertPlan(
           item.name,
           st.stage.pcInterface,
-          pcTree?.entry ?? env.getActivePcPagePath() ?? st.session.activePcPath,
+          activeFile,
           item.path,
         );
-        const parentId = selectedPcNode?.sourceId ?? pcTree?.nodes?.[0]?.sourceId ?? undefined;
+        const host = pcTree
+          ? resolvePcInsertParent(pcTree, [st.selection.entityId], {
+              sceneIndex: st.stage.sceneIndex,
+              editableFile: activeFile,
+              fallback: true,
+            })
+          : null;
+        const parentId =
+          host?.parentId ??
+          (selectedPcNode?.kind === 'component' ? selectedPcNode.virtId : selectedPcNode?.sourceId) ??
+          pcTree?.nodes?.[0]?.virtId ??
+          pcTree?.nodes?.[0]?.sourceId ??
+          undefined;
         if (parentId) {
           const ops: PcMutationOp[] = [];
           if (plan.ensureImport) ops.push(plan.ensureImport);
@@ -900,10 +914,9 @@ export function createQuickFindBinder(hostEl: HTMLElement, env: StudioMountEnv):
         };
         return JSON.stringify(src);
       },
-      onStart: (dragId) => {
+      onDragBegin: (dragId) => {
         const item = currentItems.find((i) => i.id === dragId && i.kind === 'component');
         if (!item) return;
-        ctx?.in.dragStateChanged({ dragging: true });
         env.onComponentDragStart({
           kind: 'component',
           id: item.id,
@@ -912,6 +925,11 @@ export function createQuickFindBinder(hostEl: HTMLElement, env: StudioMountEnv):
           target: item.target ?? env.getActiveEngineId() ?? 'html',
           isPublic: true,
         });
+      },
+      onStart: (dragId) => {
+        const item = currentItems.find((i) => i.id === dragId && i.kind === 'component');
+        if (!item) return;
+        ctx?.in.dragStateChanged({ dragging: true });
       },
       onEnd: () => {
         env.onComponentDragEnd();
@@ -1293,7 +1311,7 @@ export function createSessionOverlaysBinder(
             if (strat) void env.historyReel.actions.setPrepareStrategy(strat);
           } else if (fact === 'impactGallery/igCommitRequested') {
             void env.historyReel.actions.applyPrepared(Boolean(payload.emitAllowWarnings));
-          } else if (fact === 'impactGallery/igCancelled') {
+          } else if (fact === 'impactGallery/igCancelRequested') {
             env.historyReel.actions.dismissPrepared();
           }
         });

@@ -213,6 +213,53 @@ function parseCssQuad(
       top = right = bottom = left = baseEv.tokenRef;
     } else if (typeof baseEv.value === 'number' && Number.isFinite(baseEv.value)) {
       top = right = bottom = left = baseEv.value;
+    } else if (Array.isArray(baseEv.value)) {
+      const parseItem = (raw: unknown): number | string => {
+        if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+        if (typeof raw === 'string') {
+          const m = MEASUREMENT_RE.exec(raw.trim());
+          if (m?.[2]) unit = m[2].toLowerCase();
+          return parseQuadSide(raw);
+        }
+        return 0;
+      };
+      const parts = baseEv.value.map(parseItem);
+      if (parts.length === 1) {
+        top = right = bottom = left = parts[0]!;
+      } else if (parts.length === 2) {
+        top = bottom = parts[0]!;
+        right = left = parts[1]!;
+      } else if (parts.length === 3) {
+        top = parts[0]!;
+        right = left = parts[1]!;
+        bottom = parts[2]!;
+      } else if (parts.length >= 4) {
+        top = parts[0]!;
+        right = parts[1]!;
+        bottom = parts[2]!;
+        left = parts[3]!;
+      }
+    } else if (typeof baseEv.value === 'object' && baseEv.value !== null) {
+      const obj = baseEv.value as Record<string, unknown>;
+      const readObjSide = (val: unknown, fallback: number | string): number | string => {
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+        if (typeof val === 'string') {
+          const m = MEASUREMENT_RE.exec(val.trim());
+          if (m?.[2]) unit = m[2].toLowerCase();
+          return parseQuadSide(val);
+        }
+        return fallback;
+      };
+      if (obj.y !== undefined) {
+        top = bottom = readObjSide(obj.y, top);
+      }
+      if (obj.x !== undefined) {
+        right = left = readObjSide(obj.x, right);
+      }
+      if (obj.top !== undefined) top = readObjSide(obj.top, top);
+      if (obj.right !== undefined) right = readObjSide(obj.right, right);
+      if (obj.bottom !== undefined) bottom = readObjSide(obj.bottom, bottom);
+      if (obj.left !== undefined) left = readObjSide(obj.left, left);
     } else if (typeof baseEv.value === 'string') {
       const parts = splitCssTokens(baseEv.value.trim());
       for (const p of parts) {
