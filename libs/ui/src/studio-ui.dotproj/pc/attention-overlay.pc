@@ -1,10 +1,13 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
 
 public component AttentionOverlayView {
   prop arrowX = 0px
   prop arrowY = 0px
+  prop arrowAngleDeg: number = 0
+  prop authorColor = "#38bdf8"
   prop arrowText = ""
   prop haloX = 0px
   prop haloY = 0px
@@ -38,24 +41,34 @@ public component AttentionOverlayView {
         left: arrowX
         top: arrowY
         alignItems: center
-        gap: theme.space3
+        gap: theme.space02
         height: 28px
         padding: { x: 10px, y: 0 }
-        borderRadius: theme.radiusPill
-        border: { width: 1px, style: solid, color: theme.accent }
-        background: theme.bgPanel
+        radius: theme.radiusPill
+        border: { width: 1.5px, style: solid, color: authorColor }
+        background: theme.bgPill
         color: theme.inkPrimary
         font: { family: inherit, size: theme.textMicro, weight: 600 }
-        boxShadow: 0 8px 24px theme.shadowPanel
+        shadow: { x: 0, y: 8px, blur: 24px, color: theme.shadowPanel }
         cursor: pointer
         pointerEvents: auto
       }
       style variant showEdgeArrow {
         display: inline-flex
       }
+      style variant hover {
+        background: theme.bgPanel
+      }
       on click -> centerClicked
-      span arrowGlyph {
-        text "▶"
+      span arrowGlyph(aria-hidden: "true") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          color: authorColor
+          transform: rotate(calc(arrowAngleDeg * 1deg))
+        }
+        icons.IconChevronRight(size: "xs")
       }
       span arrowLbl {
         text arrowText
@@ -70,16 +83,16 @@ public component AttentionOverlayView {
         top: haloY
         width: haloW
         height: haloH
-        borderRadius: theme.radiusMd
-        border: { width: 2px, style: solid, color: theme.accent }
-        boxShadow: 0 0 0 4px theme.accentSoft
+        radius: theme.radiusMd
+        border: { width: 2px, style: solid, color: authorColor }
+        shadow: { x: 0, y: 0, blur: 16px, color: theme.accentSoft }
         pointerEvents: none
       }
       style variant showHalo {
         display: block
       }
       style variant isGhost {
-        border: { width: 2px, style: dashed, color: theme.accent }
+        border: { width: 2px, style: dashed, color: authorColor }
       }
 
       div pill(data-testid: "attention-caption-pill") {
@@ -89,12 +102,12 @@ public component AttentionOverlayView {
           left: 0
           display: inline-flex
           alignItems: center
-          gap: theme.space3
+          gap: theme.space02
           height: 24px
           padding: { x: theme.space03, y: 0 }
-          borderRadius: theme.radiusPill
-          background: theme.bgPanel
-          border: { width: 1px, style: solid, color: theme.accent }
+          radius: theme.radiusPill
+          background: theme.bgPill
+          border: { width: 1px, style: solid, color: authorColor }
           color: theme.inkPrimary
           font: { size: theme.textMicro }
           whiteSpace: nowrap
@@ -105,8 +118,8 @@ public component AttentionOverlayView {
           style {
             width: 6px
             height: 6px
-            borderRadius: theme.radiusPill
-            background: theme.accent
+            radius: theme.radiusPill
+            background: authorColor
           }
         }
 
@@ -130,13 +143,16 @@ public component AttentionOverlayView {
             border: none
             background: theme.bgWell
             color: theme.inkPrimary
-            borderRadius: theme.radiusXs
+            radius: theme.radiusXs
             padding: { x: 5px, y: 1px }
-            font: { family: inherit, size: theme.textBody }
+            font: { family: inherit, size: theme.textMicro }
             cursor: pointer
           }
           style variant hasMultipleInstances {
             display: inline-flex
+          }
+          style variant hover {
+            background: theme.bgWellHover
           }
           on click -> cycleClicked
           text instanceText
@@ -144,15 +160,24 @@ public component AttentionOverlayView {
 
         button dismissBtn(type: "button", aria-label: "Dismiss pointer") {
           style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 16px
+            height: 16px
+            radius: theme.radiusPill
             border: none
             background: transparent
             color: theme.inkMuted
-            font: { size: theme.textSmall }
             cursor: pointer
             padding: 0
           }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
           on click -> dismissClicked
-          text "×"
+          icons.IconClose(size: "xs")
         }
       }
     }

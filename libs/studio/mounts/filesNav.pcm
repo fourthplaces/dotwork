@@ -27,9 +27,10 @@ mount FilesNavPanel to filesNav.flow {
     primaryLabel <- ui.refactorPrimaryLabel
     isDelete     <- ui.refactorIsDelete
     isError      <- ui.refactorIsError
-    on confirmPrimary -> confirmRefactorPrimary
-    on confirmCascade -> confirmRefactorCascade
-    on cancelled      -> cancelRefactor
+    on confirmPrimary  -> confirmRefactorPrimary
+    on confirmCascade  -> confirmRefactorCascade
+    on confirmLeaveRef -> confirmRefactorLeaveRef
+    on cancelled       -> cancelRefactor
   }
 
   each rows <- tree.rows (key: id, virtual, pin: renaming) match kind {
@@ -47,6 +48,7 @@ mount FilesNavPanel to filesNav.flow {
       hasBadge        <- row.hasBadge
       hasOutline      <- row.hasOutline
       outlineExpanded <- row.outlineExpanded
+      isToken         <- row.isToken
       canRename       <- row.canRename
       canDelete       <- row.canDelete
       on selected      -> selectFile(id: row.id)
@@ -68,6 +70,7 @@ mount FilesNavPanel to filesNav.flow {
       depth       <- row.depth
       isComponent <- row.isComponent
       isToken     <- row.isToken
+      isMixin     <- row.isMixin
       on selected -> selectOutlineSymbol(id: row.id)
     }
     symbol => FnSymbolRow {
@@ -77,6 +80,7 @@ mount FilesNavPanel to filesNav.flow {
       active      <- row.active
       isComponent <- row.isComponent
       isToken     <- row.isToken
+      isMixin     <- row.isMixin
       on selected -> selectSymbol(id: row.id)
       on hovered  -> hoverSymbol(id: row.id)
     }

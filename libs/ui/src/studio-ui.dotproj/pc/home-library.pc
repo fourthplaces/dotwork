@@ -119,13 +119,19 @@ public component HlWorkspaceCard {
 
       span glyphFallback(aria-hidden: "true") {
         style {
-          display: block
+          display: flex
+          alignItems: center
+          justifyContent: center
           width: 100%
           height: 100%
+          color: theme.inkFaint
+          backgroundImage: "radial-gradient(circle, rgba(255,255,255,0.08) 1px, transparent 1px)"
+          backgroundSize: "14px 14px"
         }
         style variant hasPreview {
           display: none
         }
+        icons.IconLayers(size: "md")
       }
 
       span badge {
@@ -257,13 +263,19 @@ public component HlProjectCard {
 
       span placeholder(aria-hidden: "true") {
         style {
-          display: block
+          display: flex
+          alignItems: center
+          justifyContent: center
           width: 100%
           height: 100%
+          color: theme.inkFaint
+          backgroundImage: "radial-gradient(circle, rgba(255,255,255,0.08) 1px, transparent 1px)"
+          backgroundSize: "14px 14px"
         }
         style variant hasPreview {
           display: none
         }
+        icons.IconFrame(size: "md")
       }
 
       span badge {

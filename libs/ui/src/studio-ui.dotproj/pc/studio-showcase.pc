@@ -1,6 +1,7 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
 import "./primitives.pc" as ui
 import "./left-sidebar.pc" as sidebar
 import "./preview-hud.pc" as preview
@@ -319,10 +320,10 @@ public component StageChromeCanvas {
       }
       chrome.StageToolSep
       chrome.StageToolBtn {
-        text "💬"
+        icons.IconComment(size: "sm")
       }
       chrome.StageToolBtn {
-        text "✎"
+        icons.IconPencil(size: "sm")
       }
       chrome.StageToolSep
       chrome.StageToolBtn(compact: true) {

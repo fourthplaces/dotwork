@@ -14,18 +14,17 @@ import type {
 } from '@dotwork/stage-protocol';
 import {
   createColorPickerWidget,
+  createDoodlePreviewSvgExtern,
   createThreadFileAttachExtern,
-  createThreadRichBodyExtern,
   mountHistoryReelBarView,
   mountPipelineUiView,
   mountPreviewHudView,
   mountStageChromeView,
+  mountStageContextMenuView,
+  mountStageDockTraysView,
   mountStageViewportStandalone,
   mountThreadViewRoot,
-  renderStageContextMenu,
-  renderStageDockTrays,
   type CanvasBoardLayerData,
-  type StageContextMenuEntry,
   type HistoryReelBeatItem,
   type HistoryReelPlaybackSpeed,
   type PipelineLayerCardItem,
@@ -85,6 +84,17 @@ import {
   type StageChromeContextHandle,
 } from '../machines/contexts/stageChrome.gen.ts';
 import { stageChromePure } from '../machines/contexts/stageChrome.pure.ts';
+import {
+  createStageContextMenuContext,
+  type ScmEntryView,
+  type StageContextMenuContextHandle,
+} from '../machines/contexts/stageContextMenu.gen.ts';
+import { stageContextMenuPure } from '../machines/contexts/stageContextMenu.pure.ts';
+import {
+  createStageDockTraysContext,
+  type StageDockTraysContextHandle,
+} from '../machines/contexts/stageDockTrays.gen.ts';
+import { stageDockTraysPure } from '../machines/contexts/stageDockTrays.pure.ts';
 import { createThreadViewContext } from '../machines/contexts/threadView.gen.ts';
 import { threadViewPure } from '../machines/contexts/threadView.pure.ts';
 import { evaluatedValueToPcExpr, extractColorTokenSwatches } from '../session/pcExpr.ts';
@@ -169,15 +179,32 @@ function createStageChromeController(
 ) {
   const ctx = createStageChromeContext({ pure: stageChromePure, group: studio.group });
   let latest: (StageChromeData & StageChromeCallbacks) | null = null;
+  let lastFocusNonce = 0;
+
+  const focusDirectInputSoon = () => {
+    setTimeout(() => {
+      const el = hostEl.querySelector<HTMLInputElement>('[data-testid="stage-direct-input"]');
+      el?.focus();
+    }, 0);
+  };
 
   const unsub = studio.bus.subscribe((fact, payload) => {
     const p = latest;
     if (!p || p.renderOnly === 'loader') return;
     const d = (payload ?? {}) as Record<string, unknown>;
     switch (fact) {
-      case 'stageChrome/scLensSelected':
-        p.onSelectDockLens?.((d.emitLensId as string | null) ?? null);
+      case 'stageChrome/scLensSelected': {
+        const nextLens = (d.emitLensId as string | null) ?? null;
+        if (p.doodleActive && nextLens !== 'direct') {
+          p.onOpenDoodle();
+        }
+        if (p.placingComment && nextLens !== 'pin') {
+          p.onToggleCommentMode();
+        }
+        p.onSelectDockLens?.(nextLens);
+        if (nextLens === 'direct') focusDirectInputSoon();
         break;
+      }
       case 'stageChrome/scCanvasToolSelected':
         p.onSelectCanvasTool?.(String(d.emitToolId ?? ''));
         break;
@@ -194,22 +221,72 @@ function createStageChromeController(
         p.onClearDoodles?.();
         break;
       case 'stageChrome/scCommentToggled':
+        if (p.activeDockLens === 'direct') {
+          p.onSelectDockLens?.(null);
+          if (p.doodleActive) p.onOpenDoodle();
+        }
         p.onToggleCommentMode();
         break;
       case 'stageChrome/scDirectPromptSubmitted': {
         const text = String(d.emitText ?? '').trim();
-        if (text) p.onSubmitDirectPrompt?.(text);
+        if (text && !p.directPromptBusy) {
+          p.onSubmitDirectPrompt?.(text);
+          p.onSelectDockLens?.(null);
+          if (p.doodleActive) p.onOpenDoodle();
+        }
         break;
       }
       case 'stageChrome/scTimelinePlayToggled':
         p.onToggleTimelinePlay?.();
         break;
-      case 'stageChrome/scTimelineSeekRequested':
-        p.onSeekTimeline?.(Number(d.emitTimeSecs ?? 0));
+      case 'stageChrome/scTimelineSeekRequested': {
+        const ts = Number(d.emitTimeSecs ?? 0);
+        const markerId = (d.emitMarkerId as string | null) ?? null;
+        if (markerId && p.onSelectTimelineMarker) {
+          p.onSelectTimelineMarker(markerId, ts);
+        } else {
+          p.onSeekTimeline?.(ts);
+        }
         break;
+      }
       case 'stageChrome/scTimelineAutoKeyToggled':
         p.onToggleAutoKey?.();
         break;
+      case 'stageChrome/scTimelineChoiceSelected': {
+        const timelineId = String(d.emitTimelineId ?? '');
+        if (timelineId) p.onSelectTimeline?.(timelineId);
+        break;
+      }
+      case 'stageChrome/scTimelineLoopCycled': {
+        const loopMode = (d.emitLoopMode as 'loop' | 'pingpong' | 'once') ?? 'loop';
+        const scopeId = p.timelineCapability?.scopeId ?? 'stage';
+        p.onTimelineEdit?.({ kind: 'setTiming', scopeId, loopMode });
+        break;
+      }
+      case 'stageChrome/scTimelineKeyframeToggled': {
+        const scopeId = p.timelineCapability?.scopeId ?? 'stage';
+        const nodeId = p.selectedNodeId ?? p.timelineCapability?.activeSourceIds?.[0] ?? '';
+        const hasKf = Boolean(d.emitHasKeyframe);
+        const kfId = (d.emitKeyframeId as string | null) ?? null;
+        const ts = Number(d.emitTimeSecs ?? 0);
+        if (hasKf && kfId && nodeId) {
+          p.onTimelineEdit?.({ kind: 'deleteKeyframe', scopeId, nodeId, keyframeId: kfId });
+        } else if (nodeId) {
+          p.onTimelineEdit?.({ kind: 'addKeyframe', scopeId, nodeId, timeSeconds: ts });
+        }
+        break;
+      }
+      case 'stageChrome/scTimelineKeyframeSelected': {
+        const kfId = String(d.emitKeyframeId ?? '');
+        const nodeId = String(d.emitNodeId ?? '');
+        const ts = Number(d.emitTimeSecs ?? 0);
+        const scopeId = p.timelineCapability?.scopeId ?? 'stage';
+        if (kfId) {
+          p.onSelectTimelineItem?.({ kind: 'keyframe', scopeId, nodeId, id: kfId });
+          p.onSeekTimeline?.(ts);
+        }
+        break;
+      }
       case 'stageChrome/scTransportPlayToggled':
         p.onTogglePlay?.();
         break;
@@ -226,6 +303,9 @@ function createStageChromeController(
       case 'stageChrome/scFilmstripScrubbed':
         p.onScrubFilmstripTime?.(Number(d.emitTimeSecs ?? 0));
         break;
+      case 'stageChrome/scFilmstripRefreshRequested':
+        p.onCaptureFilmstrip?.();
+        break;
       case 'stageChrome/scFilmstripCleared':
         p.onClearFilmstrip?.();
         break;
@@ -237,6 +317,77 @@ function createStageChromeController(
       }
     }
   });
+
+  const onWindowKeyDown = (e: KeyboardEvent) => {
+    const p = latest;
+    if (!p || p.renderOnly === 'loader') return;
+    const lens = p.activeDockLens ?? null;
+    if (!lens && !p.doodleActive) return;
+    const target = e.target as HTMLElement | null;
+    const isInput =
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+    if (lens === 'animate') {
+      if (!isInput && e.key === ' ' && p.onToggleTimelinePlay) {
+        e.preventDefault();
+        e.stopPropagation();
+        p.onToggleTimelinePlay();
+        return;
+      }
+      if (!isInput && (e.key === 'Delete' || e.key === 'Backspace') && p.selectedTimelineItem && p.onTimelineEdit) {
+        e.preventDefault();
+        e.stopPropagation();
+        const item = p.selectedTimelineItem;
+        if (item.kind === 'keyframe') {
+          p.onTimelineEdit({
+            kind: 'deleteKeyframe',
+            scopeId: item.scopeId,
+            nodeId: item.nodeId,
+            keyframeId: item.id,
+          });
+        } else {
+          p.onTimelineEdit({
+            kind: 'deleteMarker',
+            scopeId: item.scopeId,
+            markerId: item.id,
+          });
+        }
+        p.onSelectTimelineItem?.(null);
+        return;
+      }
+    }
+
+    if (e.key === 'Escape') {
+      const ui = ctx.views.ui();
+      if (p.doodleActive && ui.directDraft.trim().length > 0) {
+        e.stopPropagation();
+        p.onOpenDoodle();
+        return;
+      }
+      if (lens || p.doodleActive) {
+        e.stopPropagation();
+        p.onSelectDockLens?.(null);
+        if (p.doodleActive) p.onOpenDoodle();
+      }
+      return;
+    }
+
+    if (
+      p.doodleActive &&
+      p.onUndoDoodle &&
+      (p.doodleStrokeCount ?? 0) > 0 &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === 'z' &&
+      ctx.views.ui().directDraft.length === 0
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      p.onUndoDoodle();
+    }
+  };
+  window.addEventListener('keydown', onWindowKeyDown, true);
 
   const buildColorOpts = () => ({
     targetId: null,
@@ -282,6 +433,18 @@ function createStageChromeController(
   return {
     sync(p: StageChromeData & StageChromeCallbacks) {
       latest = p;
+      const nextNonce = p.directPromptFocusNonce ?? 0;
+      if (nextNonce > lastFocusNonce) {
+        lastFocusNonce = nextNonce;
+        p.onSelectDockLens?.('direct');
+        focusDirectInputSoon();
+      }
+      const choices = (p.timelineCapability?.choices ?? []).map((ch) => ({
+        id: ch.id,
+        label: ch.label,
+        value: ch.id,
+      }));
+      const activeChoice = choices[0]?.id ?? '';
       ctx.in.synced({
         renderOnly: p.renderOnly ?? 'all',
         playing: p.playing,
@@ -290,19 +453,30 @@ function createStageChromeController(
         doodleMode: p.doodleMode ?? 'off',
         doodleColor: p.doodleColor || '#85aed1',
         doodleStrokeCount: p.doodleStrokeCount ?? 0,
+        hasGesturePath: Boolean(p.hasGesturePath),
         zoom: p.zoom || 1,
         fps: Math.round(p.fps || 0),
         dotCount: Math.round(p.dotCount || 0),
         loadingText: p.loadingText || '',
         loadingDetail: p.loadingDetail || '',
+        loadingProgress: p.loadingProgress ?? null,
         directPromptTargetLabel: p.directPromptTargetLabel ?? null,
         directPromptBusy: Boolean(p.directPromptBusy),
         canTogglePlay: Boolean(p.onTogglePlay),
         canResetSim: Boolean(p.onResetSim),
+        canCaptureFilmstrip: Boolean(p.onCaptureFilmstrip),
+        filmstripLoading: Boolean(p.filmstripLoading),
         canvasTools: [...(p.canvasTools ?? [])],
         activeCanvasToolId: p.activeCanvasToolId ?? null,
         timeline: p.timeline ?? null,
         timelinePlaying: Boolean(p.timelinePlaying),
+        timelineScopeLabel: p.timelineCapability?.scopeLabel || p.directPromptTargetLabel || 'Scene',
+        timelineChoices: choices,
+        activeTimelineId: activeChoice,
+        editableKeyframes: Boolean(p.timelineCapability?.editableKeyframes && p.onTimelineEdit),
+        editableTiming: Boolean(p.timelineCapability?.editableTiming && p.onTimelineEdit),
+        selectedKeyframeId:
+          p.selectedTimelineItem?.kind === 'keyframe' ? p.selectedTimelineItem.id : null,
         dockLenses: [...(p.dockLenses ?? [])],
         activeDockLens: p.activeDockLens ?? null,
         autoKey: Boolean(p.autoKey),
@@ -311,6 +485,7 @@ function createStageChromeController(
       });
     },
     dispose() {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
       mounted.destroy();
       unsub();
       ctx.dispose();
@@ -359,6 +534,7 @@ export function createStageBinder(
   let phCtx: PreviewHudContextHandle | null = null;
   let phMount: { destroy(): void } | null = null;
   let unsubPhBus: (() => void) | null = null;
+  let unsubPhPointerMove: (() => void) | null = null;
   let latestPreviewCanvases: PreviewCanvasOption[] = [];
 
   // Pipeline UI Metal controller
@@ -373,6 +549,21 @@ export function createStageBinder(
 
   // Last rendered context menu key (avoid clobbering focus on unrelated syncs)
   let lastMenuKey = '';
+  let menuCtx: StageContextMenuContextHandle | null = null;
+  let menuMount: { destroy(): void } | null = null;
+  let unsubMenuBus: (() => void) | null = null;
+  const menuActions = new Map<string, () => void>();
+
+  const teardownContextMenu = () => {
+    menuMount?.destroy();
+    menuMount = null;
+    unsubMenuBus?.();
+    unsubMenuBus = null;
+    menuCtx?.dispose();
+    menuCtx = null;
+    menuActions.clear();
+    menuOverlayHost.replaceChildren();
+  };
 
   const mountPinThread = (slotEl: Element, initialPin: StagePinItem) => {
     const ctx = createThreadViewContext({ pure: threadViewPure, group: studio.group });
@@ -395,6 +586,10 @@ export function createStageBinder(
         canCancelActive: Boolean(tools?.onPinCancelActive),
         canRevertTx: Boolean(tools?.onPinRevertTx),
         canQuickReply: Boolean(tools?.onPinReply),
+        blobUrlTemplate: tools?.resolveBlobUrl ? tools.resolveBlobUrl('__SHA__') : '',
+        canAnswerPrompt: Boolean(tools?.onPinAnswerPrompt),
+        canSelectGallery: Boolean(tools?.onPinSelectGallery),
+        canReact: Boolean(tools?.onPinReact),
       });
     };
     syncPin(initialPin);
@@ -419,21 +614,40 @@ export function createStageBinder(
       } else if (fact === 'threadView/tvRevertRequested') {
         const txId = String(d.emitTxId ?? '');
         if (txId) tools.onPinRevertTx?.(txId, (d.emitTxGroupId as string | null) ?? null);
+      } else if (fact === 'threadView/tvQuickReplySelected') {
+        const prompt = String(d.emitPrompt ?? '').trim();
+        if (prompt) tools.onPinReply?.(currentPin.id, prompt);
+      } else if (fact === 'threadView/tvPromptAnswered') {
+        const entryId = String(d.emitEntryId ?? '');
+        const promptId = String(d.emitPromptId ?? '');
+        if (entryId && promptId) {
+          tools.onPinAnswerPrompt?.(entryId, promptId, {
+            selectedIds:
+              Array.isArray(d.emitSelectedIds) && d.emitSelectedIds.length > 0
+                ? (d.emitSelectedIds as string[])
+                : undefined,
+            value: typeof d.emitPromptValue === 'number' ? d.emitPromptValue : null,
+            note: (d.emitPromptNote as string | null) ?? null,
+          });
+        }
+      } else if (fact === 'threadView/tvGallerySelected') {
+        const entryId = String(d.emitEntryId ?? '');
+        const galleryId = String(d.emitGalleryId ?? '');
+        const itemId = String(d.emitGalleryItemId ?? '');
+        if (entryId && galleryId && itemId) {
+          tools.onPinSelectGallery?.(entryId, galleryId, itemId);
+        }
+      } else if (fact === 'threadView/tvReacted') {
+        const entryId = String(d.emitEntryId ?? '');
+        const emoji = String(d.emitEmoji ?? '');
+        if (entryId && emoji) tools.onPinReact?.(entryId, emoji);
       }
     });
 
     const mounted = mountThreadViewRoot(slotEl, ctx, {
       scheduler,
       externs: {
-        '@dotwork/ui/ThreadRichBody': createThreadRichBodyExtern(() => {
-          const tools = latestViewportData?.tools;
-          return {
-            resolveBlobUrl: tools?.resolveBlobUrl,
-            onAnswerPrompt: tools?.onPinAnswerPrompt,
-            onSelectGallery: tools?.onPinSelectGallery,
-            onReact: tools?.onPinReact,
-          };
-        }),
+        '@dotwork/ui/DoodlePreviewSvg': createDoodlePreviewSvgExtern(),
         '@dotwork/ui/ThreadFileAttach': createThreadFileAttachExtern(() => {
           const tools = latestViewportData?.tools;
           return tools?.onPinUploadFile
@@ -472,6 +686,8 @@ export function createStageBinder(
   };
 
   const teardownPreviewHud = () => {
+    unsubPhPointerMove?.();
+    unsubPhPointerMove = null;
     phMount?.destroy();
     phMount = null;
     unsubPhBus?.();
@@ -502,9 +718,10 @@ export function createStageBinder(
     const canvasUi = studio.contexts.canvas.views.ui();
     const canvasMenu = canvasUi.canvasMenu;
     if (!canvasMenu) {
-      if (lastMenuKey) {
+      if (lastMenuKey || menuCtx) {
         lastMenuKey = '';
-        menuOverlayHost.replaceChildren();
+        menuCtx?.in.synced({ open: false, menuX: 0, menuY: 0, entries: [] });
+        menuActions.clear();
       }
       return;
     }
@@ -598,14 +815,25 @@ export function createStageBinder(
         inspectedOverrideDecls.length > 0,
     );
 
-    const items: StageContextMenuEntry[] = [];
+    const items: ScmEntryView[] = [];
+    menuActions.clear();
+    let divSeq = 0;
     const addRow = (
       label: string,
       testId: string,
       onClick: () => void,
       opts?: { shortcut?: string; danger?: boolean },
     ) => {
-      items.push({ kind: 'item', label, testId, onClick, shortcut: opts?.shortcut, danger: opts?.danger });
+      menuActions.set(testId, onClick);
+      items.push({
+        id: testId,
+        kind: { kind: 'item' },
+        label,
+        testId,
+        shortcut: opts?.shortcut ?? '',
+        hasShortcut: Boolean(opts?.shortcut),
+        danger: Boolean(opts?.danger),
+      });
     };
 
     if (targetBox) {
@@ -722,7 +950,16 @@ export function createStageBinder(
       });
     }
     if (menuNode && !menuNode.isFallbackPreview && menuNode.sourceId && env.onPcLayerMutate) {
-      items.push({ kind: 'divider' });
+      divSeq += 1;
+      items.push({
+        id: `div-${divSeq}`,
+        kind: { kind: 'divider' },
+        label: '',
+        testId: '',
+        shortcut: '',
+        hasShortcut: false,
+        danger: false,
+      });
       addRow(
         'Delete',
         'canvas-ctx-delete',
@@ -737,11 +974,26 @@ export function createStageBinder(
       );
     }
 
-    renderStageContextMenu(menuOverlayHost, {
-      x: canvasMenu.x,
-      y: canvasMenu.y,
-      items,
-      onClose: closeMenu,
+    if (!menuCtx) {
+      const c = createStageContextMenuContext({ pure: stageContextMenuPure, group: studio.group });
+      menuCtx = c;
+      unsubMenuBus = studio.bus.subscribe((fact, payload) => {
+        if (fact === 'stageContextMenu/scmItemClicked') {
+          const id = String(payload.emitId ?? '');
+          const fn = menuActions.get(id);
+          closeMenu();
+          fn?.();
+        } else if (fact === 'stageContextMenu/scmClosed') {
+          closeMenu();
+        }
+      });
+      menuMount = mountStageContextMenuView(menuOverlayHost, c, { scheduler });
+    }
+    menuCtx.in.synced({
+      open: true,
+      menuX: canvasMenu.x,
+      menuY: canvasMenu.y,
+      entries: items,
     });
   };
 
@@ -1799,6 +2051,11 @@ export function createStageBinder(
           }
         });
         phMount = mountPreviewHudView(previewHudHost, c, { scheduler });
+        const onPreviewPointerMove = () => {
+          c.in.pointerActivity();
+        };
+        window.addEventListener('pointermove', onPreviewPointerMove, { passive: true });
+        unsubPhPointerMove = () => window.removeEventListener('pointermove', onPreviewPointerMove);
       }
       phCtx?.in.synced({
         projectTitle: project?.title ?? 'Preview',
@@ -2066,6 +2323,7 @@ export function createStageBinder(
       teardownPreviewHud();
       teardownPipeline();
       teardownLoader();
+      teardownContextMenu();
       viewportMount?.destroy();
       viewportMount = null;
       viewportListeners.clear();
@@ -2083,6 +2341,9 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
   let trayHost: HTMLDivElement | null = null;
   let barHost: HTMLDivElement | null = null;
   let toolbarCtrl: ReturnType<typeof createStageChromeController> | null = null;
+  let traysCtx: StageDockTraysContextHandle | null = null;
+  let traysMount: { destroy(): void } | null = null;
+  let unsubTraysBus: (() => void) | null = null;
 
   let hrbCtx: HistoryReelBarContextHandle | null = null;
   let hrbMount: { destroy(): void } | null = null;
@@ -2091,6 +2352,12 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
   const teardown = () => {
     toolbarCtrl?.dispose();
     toolbarCtrl = null;
+    traysMount?.destroy();
+    traysMount = null;
+    unsubTraysBus?.();
+    unsubTraysBus = null;
+    traysCtx?.dispose();
+    traysCtx = null;
     hrbMount?.destroy();
     hrbMount = null;
     unsubHrbBus?.();
@@ -2108,54 +2375,67 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
     const synthesisProgress = st.session.synthesisProgress;
     const staging = st.session.staging;
     const visibleProposals = staging.proposals.filter((p) => !p.private);
-    const client = env.getSessionClient();
-    renderStageDockTrays(trayHost, {
-      progress: synthesisProgress
-        ? {
-            label: synthesisProgress.label,
-            stepIndex: synthesisProgress.stepIndex,
-            totalSteps: synthesisProgress.totalSteps,
-            targetId: synthesisProgress.targetId,
-            detail: synthesisProgress.detail,
-            fraction: synthesisProgress.fraction,
-            onDismiss: () => studio.actions.setSynthesisProgress(null),
+    if (!traysCtx) {
+      const c = createStageDockTraysContext({ pure: stageDockTraysPure, group: studio.group });
+      traysCtx = c;
+      unsubTraysBus = studio.bus.subscribe((fact, payload) => {
+        const curSt = studio.getState();
+        const curStaging = curSt.session.staging;
+        const client = env.getSessionClient();
+        if (fact === 'stageDockTrays/sdtProgressDismissed') {
+          studio.actions.setSynthesisProgress(null);
+        } else if (fact === 'stageDockTrays/sdtProposalHovered') {
+          const id = String(payload.emitId ?? '');
+          if (id) void client?.previewVariation(id).catch(() => {});
+        } else if (fact === 'stageDockTrays/sdtProposalClicked') {
+          const id = String(payload.emitId ?? '');
+          if (id) {
+            const isActive = curStaging.previewingId === id;
+            void client?.previewVariation(isActive ? null : id).catch(() => {});
           }
-        : null,
-      proposals: visibleProposals.map((prop) => {
-        const isActive = staging.previewingId === prop.id;
-        return {
-          id: prop.id,
-          label: prop.label,
-          rationale: prop.rationale,
-          active: isActive,
-          onHover: () => {
-            void client?.previewVariation(prop.id).catch(() => {});
-          },
-          onClick: () => {
-            void client?.previewVariation(isActive ? null : prop.id).catch(() => {});
-          },
-          onDismiss: () => {
-            env.onRecordRecentEdit({ kind: 'dismiss', target: prop.label });
-            const remaining = staging.proposals.filter((p) => p.id !== prop.id);
-            const nextPreview = staging.previewingId === prop.id ? null : staging.previewingId;
-            if (remaining.length === 0) void client?.discardVariations().catch(() => {});
-            else if (staging.previewingId === prop.id) void client?.previewVariation(null).catch(() => {});
-            studio.contexts.session.in.stagingUpdated({
-              staging: { proposals: remaining, previewingId: nextPreview },
-            });
-          },
-        };
-      }),
+        } else if (fact === 'stageDockTrays/sdtProposalDismissed') {
+          const id = String(payload.emitId ?? '');
+          const prop = curStaging.proposals.find((p) => p.id === id);
+          if (prop) env.onRecordRecentEdit({ kind: 'dismiss', target: prop.label });
+          const remaining = curStaging.proposals.filter((p) => p.id !== id);
+          const nextPreview = curStaging.previewingId === id ? null : curStaging.previewingId;
+          if (remaining.length === 0) void client?.discardVariations().catch(() => {});
+          else if (curStaging.previewingId === id) void client?.previewVariation(null).catch(() => {});
+          studio.contexts.session.in.stagingUpdated({
+            staging: { proposals: remaining, previewingId: nextPreview },
+          });
+        } else if (fact === 'stageDockTrays/sdtKeepClicked') {
+          const id = curStaging.previewingId;
+          const keptProp = curStaging.proposals.find((p) => p.id === id);
+          if (keptProp) env.onRecordRecentEdit({ kind: 'keep', target: keptProp.label });
+          if (id) void client?.applyVariation(id).catch(() => {});
+        } else if (fact === 'stageDockTrays/sdtDismissAllClicked') {
+          void client?.discardVariations().catch(() => {});
+        }
+      });
+      traysMount = mountStageDockTraysView(trayHost, c, { scheduler });
+    }
+    traysCtx.in.synced({
+      hasProgress: Boolean(synthesisProgress),
+      progressTitle: synthesisProgress
+        ? synthesisProgress.label +
+          (synthesisProgress.totalSteps > 1
+            ? ` (${Math.min(synthesisProgress.stepIndex + 1, synthesisProgress.totalSteps)}/${synthesisProgress.totalSteps})`
+            : '')
+        : '',
+      progressTargetId: synthesisProgress?.targetId ?? '',
+      progressDetail: synthesisProgress?.detail ?? '',
+      progressFraction: synthesisProgress?.fraction ?? 0,
+      proposals: visibleProposals.map((prop, idx) => ({
+        id: prop.id,
+        label: `${idx + 1}. ${prop.label}`,
+        titleText: prop.rationale || prop.label,
+        dismissTitle: `Dismiss "${prop.label}" (logged to taste feed)`,
+        dismissAria: `Dismiss ${prop.label}`,
+        active: staging.previewingId === prop.id,
+      })),
       showKeep: Boolean(staging.previewingId),
-      onKeep: () => {
-        const id = staging.previewingId;
-        const keptProp = staging.proposals.find((p) => p.id === id);
-        if (keptProp) env.onRecordRecentEdit({ kind: 'keep', target: keptProp.label });
-        if (id) void client?.applyVariation(id).catch(() => {});
-      },
-      onDismissAll: () => {
-        void client?.discardVariations().catch(() => {});
-      },
+      canDismissAll: visibleProposals.length > 0,
     });
   };
 
@@ -2175,20 +2455,25 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
         const c = createHistoryReelBarContext({ pure: historyReelBarPure, group: studio.group });
         hrbCtx = c;
         unsubHrbBus = studio.bus.subscribe((fact, payload) => {
+          const ui = c.views.ui();
           if (fact === 'historyReelBar/hrbSeekRequested') {
-            env.historyReel.actions.seekToIndex(Number(payload.emitIndex ?? 0));
+            if (!ui.disableSlider || !ui.disablePrev || !ui.disableNext) {
+              env.historyReel.actions.seekToIndex(Number(payload.emitIndex ?? 0));
+            }
           } else if (fact === 'historyReelBar/hrbPlayToggled') {
-            env.historyReel.actions.togglePlay();
+            if (!ui.disablePlay) env.historyReel.actions.togglePlay();
           } else if (fact === 'historyReelBar/hrbSpeedChanged') {
-            env.historyReel.actions.setPlaybackSpeed(
-              Number(payload.emitSpeed ?? 1) as HistoryReelPlaybackSpeed,
-            );
+            if (!ui.disableSpeed) {
+              env.historyReel.actions.setPlaybackSpeed(
+                Number(payload.emitSpeed ?? 1) as HistoryReelPlaybackSpeed,
+              );
+            }
           } else if (fact === 'historyReelBar/hrbBlinkToggled') {
-            env.historyReel.actions.toggleBlinkCommitted();
+            if (!ui.disableBlink) env.historyReel.actions.toggleBlinkCommitted();
           } else if (fact === 'historyReelBar/hrbBookmarkToggled') {
-            void env.historyReel.actions.toggleBookmark();
+            if (!ui.disableBookmark) void env.historyReel.actions.toggleBookmark();
           } else if (fact === 'historyReelBar/hrbPrepareCommitRequested') {
-            void env.historyReel.actions.prepareCommit();
+            if (!ui.disablePrepare) void env.historyReel.actions.prepareCommit();
           }
         });
         hrbMount = mountHistoryReelBarView(hostEl, c, { scheduler });

@@ -149,4 +149,12 @@ types studioTypes {
   value type CanvasToolSpec from "@dotwork/stage-protocol"
   value type ControlBarLensSpec from "@dotwork/stage-protocol"
   value type PlaytestTimelineSnapshot from "@dotwork/stage-protocol"
+  value type PcPropertiesPanelData from "@dotwork/ui"
+  value type PcStyleMixinInspectorData from "@dotwork/ui"
+  value type PageOverviewData from "@dotwork/ui"
+  value type ColorPickerLeafData from "@dotwork/ui"
+  value type DoodlePreviewLeafData from "@dotwork/ui"
+  value type ThreadMessage from "@dotwork/ui"
+  value type ProjectSourceChip from "@dotwork/ui"
+  value type LiveChatOptionItem from "@dotwork/ui"
 }

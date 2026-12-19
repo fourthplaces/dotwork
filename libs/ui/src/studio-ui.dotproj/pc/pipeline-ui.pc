@@ -1,6 +1,7 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
 
 public component PipeStageTab {
   prop label: string = "Canvas"
@@ -123,7 +124,6 @@ public component PipeLayerCard {
   prop label: string = "Layer"
   prop roleLabel: string = "layer"
   prop imgUrl: string = ""
-  prop starGlyph: string = "☆"
   prop starTitle: string = "Save recipe to Studio Playbook"
   prop depthValue: string = "0"
   prop depthReadout: string = "0.00"
@@ -239,7 +239,7 @@ public component PipeLayerCard {
           border: { width: 1px, style: solid, color: theme.accentBorder }
         }
         on click -> savePlaybookClicked
-        text starGlyph
+        icons.IconStar(size: "xs")
       }
     }
 
@@ -449,7 +449,7 @@ public component PipelineUiView {
         display: none
       }
       style variant showStrip {
-        position: fixed
+        position: absolute
         top: 62px
         left: 50%
         transform: { x: -50%, y: 0 }
@@ -651,13 +651,13 @@ public component PipelineUiView {
         display: none
       }
       style variant showLayersDrawer {
-        position: fixed
+        position: absolute
         left: 50%
         bottom: 68px
         transform: { x: -50%, y: 0 }
         zIndex: 38
-        width: 860px
-        maxWidth: 94vw
+        width: 820px
+        maxWidth: 94%
         padding: theme.space04
         radius: theme.radiusLg
         background: theme.bgPanel

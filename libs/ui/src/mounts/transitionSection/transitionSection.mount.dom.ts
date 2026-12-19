@@ -105,7 +105,6 @@ void views;
     const patch: Record<string, unknown> = {};
     patch["title"] = _getPath(views, ["ui", "title"]);
     patch["summary"] = _getPath(views, ["ui", "summary"]);
-    patch["chevronText"] = _getPath(views, ["ui", "chevronText"]);
     patch["visible"] = _getPath(views, ["ui", "visible"]);
     patch["open"] = _getPath(views, ["ui", "open"]);
     patch["hasSummary"] = _getPath(views, ["ui", "hasSummary"]);

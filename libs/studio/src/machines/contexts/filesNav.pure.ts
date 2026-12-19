@@ -364,6 +364,7 @@ export function createFilesNavPure() {
             canDelete: false,
             isComponent: false,
             isToken: false,
+            isMixin: false,
           });
           if (expanded) walk(node.children, depth + 1);
         } else {
@@ -392,7 +393,8 @@ export function createFilesNavPure() {
             canRename: data.canRename,
             canDelete: allowDelete,
             isComponent: false,
-            isToken: false,
+            isToken: node.entry.target === 'any',
+            isMixin: false,
           });
           if (outlineExpanded) {
             for (let si = 0; si < fileExports.length; si++) {
@@ -418,6 +420,7 @@ export function createFilesNavPure() {
                 canDelete: false,
                 isComponent: sym.kind === 'component',
                 isToken: sym.kind === 'token',
+                isMixin: sym.kind === 'mixin',
               });
             }
           }
@@ -844,6 +847,24 @@ export function createFilesNavPure() {
           toFile: '',
         });
       },
+      confirmRefactorLeaveRef(st, _ev, next, data) {
+        if (!canDeletePath(data, st.fromFile)) {
+          return next.refactorBlocked({
+            fromFile: st.fromFile,
+            error: 'Cannot delete the last remaining file in the workspace.',
+          });
+        }
+        data.refactorKind = 'delete';
+        data.refactorFromFile = st.fromFile;
+        data.refactorToFile = '';
+        data.refactorDeletePolicy = 'leaveBrokenRef';
+        data.refactorExpectedRev = st.expectedRev;
+        return next.committing({
+          kind: 'delete',
+          fromFile: st.fromFile,
+          toFile: '',
+        });
+      },
       cancelRefactor(_st, _ev, next) {
         return next.browsing();
       },
@@ -1000,6 +1021,7 @@ export function createFilesNavPure() {
             canDelete: false,
             isComponent: item.kind === 'component',
             isToken: item.kind === 'token',
+            isMixin: item.kind === 'mixin',
           };
         });
         return { rows };

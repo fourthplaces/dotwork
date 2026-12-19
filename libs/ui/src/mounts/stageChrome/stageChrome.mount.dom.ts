@@ -104,10 +104,15 @@ void views;
     _curItem = item ?? {};
     const patch: Record<string, unknown> = {};
     patch["label"] = _getPath(_curItem, ["label"]);
+    patch["titleText"] = _getPath(_curItem, ["titleText"]);
     patch["testId"] = _getPath(_curItem, ["testId"]);
     patch["badgeText"] = _getPath(_curItem, ["badgeText"]);
     patch["badgeTestId"] = _getPath(_curItem, ["badgeTestId"]);
     patch["active"] = _getPath(_curItem, ["active"]);
+    patch["isCanvas"] = _getPath(_curItem, ["isCanvas"]);
+    patch["isAnimate"] = _getPath(_curItem, ["isAnimate"]);
+    patch["isDirect"] = _getPath(_curItem, ["isDirect"]);
+    patch["hasDot"] = _getPath(_curItem, ["hasDot"]);
     patch["hasBadge"] = _getPath(_curItem, ["hasBadge"]);
     patch["clickedDisabled"] = !rt.canAccept("lensClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
@@ -155,6 +160,22 @@ void views;
     patch["titleText"] = _getPath(_curItem, ["titleText"]);
     patch["testId"] = _getPath(_curItem, ["testId"]);
     patch["active"] = _getPath(_curItem, ["active"]);
+    patch["iconSelect"] = _getPath(_curItem, ["iconSelect"]);
+    patch["iconFrame"] = _getPath(_curItem, ["iconFrame"]);
+    patch["iconCard"] = _getPath(_curItem, ["iconCard"]);
+    patch["iconRow"] = _getPath(_curItem, ["iconRow"]);
+    patch["iconBox"] = _getPath(_curItem, ["iconBox"]);
+    patch["iconText"] = _getPath(_curItem, ["iconText"]);
+    patch["iconImage"] = _getPath(_curItem, ["iconImage"]);
+    patch["iconSymbol"] = _getPath(_curItem, ["iconSymbol"]);
+    patch["iconBrush"] = _getPath(_curItem, ["iconBrush"]);
+    patch["iconFlow"] = _getPath(_curItem, ["iconFlow"]);
+    patch["iconParticles"] = _getPath(_curItem, ["iconParticles"]);
+    patch["iconHand"] = _getPath(_curItem, ["iconHand"]);
+    patch["iconDice"] = _getPath(_curItem, ["iconDice"]);
+    patch["iconShape"] = _getPath(_curItem, ["iconShape"]);
+    patch["iconPen"] = _getPath(_curItem, ["iconPen"]);
+    patch["iconDefault"] = _getPath(_curItem, ["iconDefault"]);
     patch["clickedDisabled"] = !rt.canAccept("canvasToolClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
@@ -233,6 +254,7 @@ if (destroyRootOnDispose) handle.destroy();
   if (handle.onSignal) {
     try {
       cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("filmstripClicked", { "timeSecs": _getPath(_curItem, ["timeSecs"]) }); }));
+      cleanups.push(handle.onSignal("hoverEntered", () => { const views = rt.getViews(); void views; rt.send("filmstripHovered", { "timeSecs": _getPath(_curItem, ["timeSecs"]) }); }));
     } catch (_err) {
       dispose();
       throw _err;
@@ -243,9 +265,12 @@ void views;
     _curItem = item ?? {};
     const patch: Record<string, unknown> = {};
     patch["timeText"] = _getPath(_curItem, ["timeText"]);
+    patch["titleText"] = _getPath(_curItem, ["titleText"]);
     patch["url"] = _safeUrl(_getPath(_curItem, ["url"]));
     patch["clickedDisabled"] = !rt.canAccept("filmstripClicked");
+    patch["hoverEnteredDisabled"] = !rt.canAccept("filmstripHovered");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.setSignalDisabled?.("hoverEntered", Boolean(patch["hoverEnteredDisabled"]));
     handle.update(patch);
 };
 return { sync, teardown, dispose };
@@ -289,6 +314,130 @@ void views;
     patch["label"] = _getPath(_curItem, ["label"]);
     patch["active"] = _getPath(_curItem, ["active"]);
     patch["clickedDisabled"] = !rt.canAccept("playtestPillClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_ScTimelineChoiceOption_7(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["value"] = _getPath(_curItem, ["value"]);
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_ScTimelineMarkerChip_8(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("timelineMarkerClicked", { "id": _getPath(_curItem, ["id"]), "timeSecs": _getPath(_curItem, ["timeSecs"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["titleText"] = _getPath(_curItem, ["titleText"]);
+    patch["active"] = _getPath(_curItem, ["active"]);
+    patch["clickedDisabled"] = !rt.canAccept("timelineMarkerClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_ScTimelineKeyframeDot_9(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("timelineKeyframeClicked", { "id": _getPath(_curItem, ["id"]), "nodeId": _getPath(_curItem, ["nodeId"]), "timeSecs": _getPath(_curItem, ["timeSecs"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["leftPct"] = _getPath(_curItem, ["leftPct"]);
+    patch["titleText"] = _getPath(_curItem, ["titleText"]);
+    patch["selected"] = _getPath(_curItem, ["selected"]);
+    patch["clickedDisabled"] = !rt.canAccept("timelineKeyframeClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
 };
@@ -354,6 +503,36 @@ _list_4.clear();
 _list_4_mounted = false;
 _clearSlot(handle, "playtestPillsSlot");
 });
+  const _list_5 = new Map<string, _PcmChildInstance>();
+let _list_5_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_5.values()) {
+entry.dispose();
+}
+_list_5.clear();
+_list_5_mounted = false;
+_clearSlot(handle, "timelineChoicesSlot");
+});
+  const _list_6 = new Map<string, _PcmChildInstance>();
+let _list_6_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_6.values()) {
+entry.dispose();
+}
+_list_6.clear();
+_list_6_mounted = false;
+_clearSlot(handle, "timelineMarkersSlot");
+});
+  const _list_7 = new Map<string, _PcmChildInstance>();
+let _list_7_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_7.values()) {
+entry.dispose();
+}
+_list_7.clear();
+_list_7_mounted = false;
+_clearSlot(handle, "timelineKeyframesSlot");
+});
   let _ext_0: PcmDomExternHandle | null = null;
 let _ext_0_prev: unknown = undefined;
 cleanups.push(() => {
@@ -391,11 +570,15 @@ if (destroyRootOnDispose) handle.destroy();
       cleanups.push(handle.onSignal("timelinePlayClicked", () => rt.send("timelinePlayClicked")));
       cleanups.push(handle.onSignal("timelineScrubbed", (payload) => { const views = rt.getViews(); void views; rt.send("timelineScrubbed", { "value": _readPayloadField(payload, "value") }); }));
       cleanups.push(handle.onSignal("timelineAutoKeyClicked", () => rt.send("timelineAutoKeyClicked")));
+      cleanups.push(handle.onSignal("timelineChoiceSelected", (payload) => { const views = rt.getViews(); void views; rt.send("timelineChoiceSelected", { "value": _readPayloadField(payload, "value") }); }));
+      cleanups.push(handle.onSignal("timelineLoopCycled", () => rt.send("timelineLoopCycled")));
+      cleanups.push(handle.onSignal("timelineKeyframeToggled", () => rt.send("timelineKeyframeToggled")));
       cleanups.push(handle.onSignal("transportPlayClicked", () => rt.send("transportPlayClicked")));
       cleanups.push(handle.onSignal("transportResetClicked", () => rt.send("transportResetClicked")));
       cleanups.push(handle.onSignal("zoomOutClicked", () => rt.send("zoomOutClicked")));
       cleanups.push(handle.onSignal("zoomResetClicked", () => rt.send("zoomResetClicked")));
       cleanups.push(handle.onSignal("zoomInClicked", () => rt.send("zoomInClicked")));
+      cleanups.push(handle.onSignal("refreshFilmstripClicked", () => rt.send("refreshFilmstripClicked")));
       cleanups.push(handle.onSignal("clearFilmstripClicked", () => rt.send("clearFilmstripClicked")));
     } catch (_err) {
       dispose();
@@ -407,21 +590,41 @@ void views;
     const patch: Record<string, unknown> = {};
     patch["loadingText"] = _getPath(views, ["ui", "loadingText"]);
     patch["loadingDetail"] = _getPath(views, ["ui", "loadingDetail"]);
+    patch["loadingPctText"] = _getPath(views, ["ui", "loadingPctText"]);
+    patch["loadingProgressPct"] = _getPath(views, ["ui", "loadingProgressPct"]);
     patch["zoomText"] = _getPath(views, ["ui", "zoomText"]);
     patch["directDraft"] = _getPath(views, ["ui", "directDraft"]);
     patch["directPlaceholder"] = _getPath(views, ["ui", "directPlaceholder"]);
-    patch["playBtnText"] = _getPath(views, ["ui", "playBtnText"]);
-    patch["timelinePlayText"] = _getPath(views, ["ui", "timelinePlayText"]);
+    patch["directTargetText"] = _getPath(views, ["ui", "directTargetText"]);
+    patch["doodleCountText"] = _getPath(views, ["ui", "doodleCountText"]);
+    patch["directSubmitDisabled"] = _getPath(views, ["ui", "directSubmitDisabled"]);
+    patch["filmstripRefreshLabel"] = _getPath(views, ["ui", "filmstripRefreshLabel"]);
+    patch["filmstripRefreshDisabled"] = _getPath(views, ["ui", "filmstripRefreshDisabled"]);
+    patch["timelineScopeLabel"] = _getPath(views, ["ui", "timelineScopeLabel"]);
+    patch["timelineSelectedId"] = _getPath(views, ["ui", "timelineSelectedId"]);
     patch["timelineReadout"] = _getPath(views, ["ui", "timelineReadout"]);
+    patch["timelineFrameReadout"] = _getPath(views, ["ui", "timelineFrameReadout"]);
     patch["timelineTimeStr"] = _getPath(views, ["ui", "timelineTimeStr"]);
     patch["timelineDurationStr"] = _getPath(views, ["ui", "timelineDurationStr"]);
+    patch["timelinePct"] = _getPath(views, ["ui", "timelinePct"]);
+    patch["timelineLoopLabel"] = _getPath(views, ["ui", "timelineLoopLabel"]);
+    patch["timelineLoopTitle"] = _getPath(views, ["ui", "timelineLoopTitle"]);
+    patch["timelineKeyframeLabel"] = _getPath(views, ["ui", "timelineKeyframeLabel"]);
+    patch["timelineKeyframeTitle"] = _getPath(views, ["ui", "timelineKeyframeTitle"]);
     patch["telemetryText"] = _getPath(views, ["ui", "telemetryText"]);
+    patch["directCollapseTestId"] = _getPath(views, ["ui", "directCollapseTestId"]);
+    patch["timelineCollapseTestId"] = _getPath(views, ["ui", "timelineCollapseTestId"]);
+    patch["canvasCollapseTestId"] = _getPath(views, ["ui", "canvasCollapseTestId"]);
     patch["showLoader"] = _getPath(views, ["ui", "showLoader"]);
+    patch["hasLoadingPct"] = _getPath(views, ["ui", "hasLoadingPct"]);
+    patch["hasLoadingProgress"] = _getPath(views, ["ui", "hasLoadingProgress"]);
     patch["showToolbar"] = _getPath(views, ["ui", "showToolbar"]);
     patch["showFilmstrip"] = _getPath(views, ["ui", "showFilmstrip"]);
+    patch["showFilmstripRefresh"] = _getPath(views, ["ui", "showFilmstripRefresh"]);
     patch["showPlaytestPills"] = _getPath(views, ["ui", "showPlaytestPills"]);
     patch["showPinModePill"] = _getPath(views, ["ui", "showPinModePill"]);
     patch["showDirectDrawer"] = _getPath(views, ["ui", "showDirectDrawer"]);
+    patch["hasDirectTarget"] = _getPath(views, ["ui", "hasDirectTarget"]);
     patch["showDoodleTools"] = _getPath(views, ["ui", "showDoodleTools"]);
     patch["doodleActive"] = _getPath(views, ["ui", "doodleActive"]);
     patch["doodleStrokeActive"] = _getPath(views, ["ui", "doodleStrokeActive"]);
@@ -430,9 +633,18 @@ void views;
     patch["placingComment"] = _getPath(views, ["ui", "placingComment"]);
     patch["directBusy"] = _getPath(views, ["ui", "directBusy"]);
     patch["showTimelineDrawer"] = _getPath(views, ["ui", "showTimelineDrawer"]);
+    patch["hasTimelineChoices"] = _getPath(views, ["ui", "hasTimelineChoices"]);
+    patch["hasTimelineMarkers"] = _getPath(views, ["ui", "hasTimelineMarkers"]);
+    patch["hasTimelineFrames"] = _getPath(views, ["ui", "hasTimelineFrames"]);
+    patch["canEditKeyframes"] = _getPath(views, ["ui", "canEditKeyframes"]);
+    patch["canEditTiming"] = _getPath(views, ["ui", "canEditTiming"]);
+    patch["hasKeyframeAtTime"] = _getPath(views, ["ui", "hasKeyframeAtTime"]);
+    patch["timelinePlaying"] = _getPath(views, ["ui", "timelinePlaying"]);
     patch["showCanvasDrawer"] = _getPath(views, ["ui", "showCanvasDrawer"]);
     patch["showTransportPlay"] = _getPath(views, ["ui", "showTransportPlay"]);
+    patch["transportPlaying"] = _getPath(views, ["ui", "transportPlaying"]);
     patch["showTransportReset"] = _getPath(views, ["ui", "showTransportReset"]);
+    patch["showFallbackPin"] = _getPath(views, ["ui", "showFallbackPin"]);
     patch["showTelemetry"] = _getPath(views, ["ui", "showTelemetry"]);
     patch["autoKeyActive"] = _getPath(views, ["ui", "autoKeyActive"]);
     patch["clearFilmstripClickedDisabled"] = !rt.canAccept("clearFilmstripClicked");
@@ -444,7 +656,11 @@ void views;
     patch["doodleClearClickedDisabled"] = !rt.canAccept("doodleClearClicked");
     patch["doodleStrokeClickedDisabled"] = !rt.canAccept("doodleStrokeClicked");
     patch["doodleUndoClickedDisabled"] = !rt.canAccept("doodleUndoClicked");
+    patch["refreshFilmstripClickedDisabled"] = !rt.canAccept("refreshFilmstripClicked");
     patch["timelineAutoKeyClickedDisabled"] = !rt.canAccept("timelineAutoKeyClicked");
+    patch["timelineChoiceSelectedDisabled"] = !rt.canAccept("timelineChoiceSelected");
+    patch["timelineKeyframeToggledDisabled"] = !rt.canAccept("timelineKeyframeToggled");
+    patch["timelineLoopCycledDisabled"] = !rt.canAccept("timelineLoopCycled");
     patch["timelinePlayClickedDisabled"] = !rt.canAccept("timelinePlayClicked");
     patch["timelineScrubbedDisabled"] = !rt.canAccept("timelineScrubbed");
     patch["toggleCommentClickedDisabled"] = !rt.canAccept("toggleCommentClicked");
@@ -467,11 +683,15 @@ void views;
     handle.setSignalDisabled?.("timelinePlayClicked", Boolean(patch["timelinePlayClickedDisabled"]));
     handle.setSignalDisabled?.("timelineScrubbed", Boolean(patch["timelineScrubbedDisabled"]));
     handle.setSignalDisabled?.("timelineAutoKeyClicked", Boolean(patch["timelineAutoKeyClickedDisabled"]));
+    handle.setSignalDisabled?.("timelineChoiceSelected", Boolean(patch["timelineChoiceSelectedDisabled"]));
+    handle.setSignalDisabled?.("timelineLoopCycled", Boolean(patch["timelineLoopCycledDisabled"]));
+    handle.setSignalDisabled?.("timelineKeyframeToggled", Boolean(patch["timelineKeyframeToggledDisabled"]));
     handle.setSignalDisabled?.("transportPlayClicked", Boolean(patch["transportPlayClickedDisabled"]));
     handle.setSignalDisabled?.("transportResetClicked", Boolean(patch["transportResetClickedDisabled"]));
     handle.setSignalDisabled?.("zoomOutClicked", Boolean(patch["zoomOutClickedDisabled"]));
     handle.setSignalDisabled?.("zoomResetClicked", Boolean(patch["zoomResetClickedDisabled"]));
     handle.setSignalDisabled?.("zoomInClicked", Boolean(patch["zoomInClickedDisabled"]));
+    handle.setSignalDisabled?.("refreshFilmstripClicked", Boolean(patch["refreshFilmstripClickedDisabled"]));
     handle.setSignalDisabled?.("clearFilmstripClicked", Boolean(patch["clearFilmstripClickedDisabled"]));
     {
 const _col = _asCollection(_getPath(views, ["ui", "lenses"]), "lensesSlot");
@@ -678,6 +898,132 @@ _list_4.delete(_oldKey);
 }
 }
 _list_4_mounted = _commitSlotList(handle, "playtestPillsSlot", _roots, patch, _list_4_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
+const _col = _asCollection(_getPath(views, ["ui", "timelineChoices"]), "timelineChoicesSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "timelineChoicesSlot", _seen);
+        let _entry = _list_5.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "ScTimelineChoiceOption");
+const _bound = _bind_ScTimelineChoiceOption_7(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "ScTimelineChoiceOption", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_5.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_5.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_5.delete(_oldKey);
+}
+}
+_list_5_mounted = _commitSlotList(handle, "timelineChoicesSlot", _roots, patch, _list_5_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
+const _col = _asCollection(_getPath(views, ["ui", "timelineMarkers"]), "timelineMarkersSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "timelineMarkersSlot", _seen);
+        let _entry = _list_6.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "ScTimelineMarkerChip");
+const _bound = _bind_ScTimelineMarkerChip_8(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "ScTimelineMarkerChip", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_6.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_6.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_6.delete(_oldKey);
+}
+}
+_list_6_mounted = _commitSlotList(handle, "timelineMarkersSlot", _roots, patch, _list_6_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
+const _col = _asCollection(_getPath(views, ["ui", "timelineKeyframes"]), "timelineKeyframesSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "timelineKeyframesSlot", _seen);
+        let _entry = _list_7.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "ScTimelineKeyframeDot");
+const _bound = _bind_ScTimelineKeyframeDot_9(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "ScTimelineKeyframeDot", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_7.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_7.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_7.delete(_oldKey);
+}
+}
+_list_7_mounted = _commitSlotList(handle, "timelineKeyframesSlot", _roots, patch, _list_7_mounted);
 for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
 if (_focusAutofocus(_newRoots[_ni])) break;
 }

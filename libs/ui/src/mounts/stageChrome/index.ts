@@ -10,6 +10,9 @@ const COMPONENTS: Readonly<Record<string, PcmDomComponentFactory>> = {
   ScInkSwatchBtn: _PcDom.createScInkSwatchBtn,
   ScLensTabBtn: _PcDom.createScLensTabBtn,
   ScPlaytestPillBtn: _PcDom.createScPlaytestPillBtn,
+  ScTimelineChoiceOption: _PcDom.createScTimelineChoiceOption,
+  ScTimelineKeyframeDot: _PcDom.createScTimelineKeyframeDot,
+  ScTimelineMarkerChip: _PcDom.createScTimelineMarkerChip,
   StageChromeView: _PcDom.createStageChromeView,
 };
 

@@ -1,18 +1,21 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
 
 public component ImpactStrategyBtn {
   prop label: string = "Upstream"
   prop hint: string = ""
   prop testId: string = ""
+  prop isDisabled: bool = false
 
   variant active
   variant disabled
+  variant hovered trigger { hover }
 
   signal selected
 
-  render button root(type: "button", role: "radio", title: hint, data-testid: testId) {
+  render button root(type: "button", role: "radio", title: hint, disabled: isDisabled, data-testid: testId) {
     style {
       height: 26px
       padding: { x: theme.space03, y: 0 }
@@ -22,6 +25,10 @@ public component ImpactStrategyBtn {
       color: theme.inkMuted
       font: { family: inherit, size: theme.textXs, weight: 500 }
       cursor: pointer
+    }
+    style variant hovered {
+      background: theme.bgWellHover
+      color: theme.inkPrimary
     }
     style variant active {
       background: theme.accentSoft
@@ -46,13 +53,15 @@ public component ImpactAlertLine {
     style {
       padding: { x: theme.space03, y: theme.space02 }
       radius: theme.radiusSm
-      background: theme.bgWell
-      border: { width: 1px, style: solid, color: theme.borderStrong }
-      color: theme.inkPrimary
+      background: theme.warnSoft
+      border: { width: 1px, style: solid, color: theme.warnBorder }
+      color: theme.warn
       font: { size: theme.textXs, lineHeight: 1.4 }
     }
     style variant isError {
-      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.dangerSoft
+      border: { width: 1px, style: solid, color: theme.danger }
+      color: theme.danger
     }
     text textVal
   }
@@ -101,6 +110,8 @@ public component ImpactCard {
   variant visuallyChanged
   variant selectable
   variant hasChangeBadge
+  variant isAdded
+  variant isRemoved
   variant hasTargetId
   variant hasVisualPair
   variant hasBeforeImg
@@ -181,6 +192,14 @@ public component ImpactCard {
             background: theme.accentSoft
             color: theme.accent
             font: { size: theme.textMicro, weight: 600 }
+          }
+          style variant isAdded {
+            background: theme.liveSoft
+            color: theme.live
+          }
+          style variant isRemoved {
+            background: theme.dangerSoft
+            color: theme.danger
           }
           text changeBadge
         }
@@ -353,14 +372,20 @@ public component ImpactGalleryView {
   prop compatLabel: string = "Clean"
   prop gateSummaryText: string = ""
   prop commitBtnLabel: string = "Commit to Live"
+  prop cancelDisabled: bool = false
+  prop commitDisabled: bool = false
 
   variant open
+  variant compatClean
+  variant compatWarn
+  variant compatBlocked
   variant showStrategies
   variant showGateBanner
   variant hasAlerts
   variant preparing
   variant hasCards
   variant hasChangedPaths
+  variant isEmpty
   variant disableCancel
   variant disableCommit
 
@@ -446,9 +471,24 @@ public component ImpactGalleryView {
               color: theme.inkPrimary
               font: { size: theme.textMicro, weight: 600 }
             }
+            style variant compatClean {
+              background: theme.liveSoft
+              border: { width: 1px, style: solid, color: theme.live }
+              color: theme.live
+            }
+            style variant compatWarn {
+              background: theme.warnSoft
+              border: { width: 1px, style: solid, color: theme.warnBorder }
+              color: theme.warn
+            }
+            style variant compatBlocked {
+              background: theme.dangerSoft
+              border: { width: 1px, style: solid, color: theme.danger }
+              color: theme.danger
+            }
             text compatLabel
           }
-          button closeBtn(type: "button", aria-label: "Close prepare commit drawer") {
+          button closeBtn(type: "button", disabled: cancelDisabled, aria-label: "Close prepare commit drawer") {
             style {
               width: 28px
               height: 28px
@@ -456,11 +496,17 @@ public component ImpactGalleryView {
               border: none
               background: transparent
               color: theme.inkMuted
-              font: { size: theme.textBody }
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
               cursor: pointer
             }
+            style variant hover {
+              background: theme.bgWellHover
+              color: theme.inkPrimary
+            }
             on click -> cancelClicked
-            text "×"
+            icons.IconClose(size: "sm")
           }
         }
       }
@@ -571,6 +617,20 @@ public component ImpactGalleryView {
             slot filesSlot
           }
         }
+
+        div emptyMsg {
+          style {
+            display: none
+          }
+          style variant isEmpty {
+            display: block
+            padding: theme.space05
+            textAlign: center
+            font: { size: theme.textXs }
+            color: theme.inkMuted
+          }
+          text "No visual or file differences detected between this revision and Live."
+        }
       }
 
       div foot {
@@ -597,7 +657,7 @@ public component ImpactGalleryView {
             gap: theme.space02
           }
 
-          button cancelBtn(type: "button") {
+          button cancelBtn(type: "button", disabled: cancelDisabled) {
             style {
               height: 30px
               padding: { x: theme.space04, y: 0 }
@@ -608,6 +668,9 @@ public component ImpactGalleryView {
               font: { family: inherit, size: theme.textXs, weight: 500 }
               cursor: pointer
             }
+            style variant hover {
+              background: theme.bgWellHover
+            }
             style variant disableCancel {
               opacity: 0.45
               cursor: default
@@ -616,7 +679,7 @@ public component ImpactGalleryView {
             text "Cancel"
           }
 
-          button commitBtn(type: "button", data-testid: "impact-commit-btn") {
+          button commitBtn(type: "button", disabled: commitDisabled, data-testid: "impact-commit-btn") {
             style {
               height: 30px
               padding: { x: theme.space04, y: 0 }

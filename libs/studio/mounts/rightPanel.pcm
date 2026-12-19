@@ -1,8 +1,11 @@
 mount RightPanelView to rightPanel.flow {
   panelWidth           <- ui.panelWidth
+  popoverRight         <- ui.popoverRight
   scopeTitle           <- ui.scopeTitle
+  diagSummary          <- ui.diagSummary
   designEmptyTitle     <- ui.designEmptyTitle
   designEmptyHint      <- ui.designEmptyHint
+  chatEmptySub         <- ui.chatEmptySub
   workingTitle         <- ui.workingTitle
   typingText           <- ui.typingText
   seenByText           <- ui.seenByText
@@ -12,16 +15,24 @@ mount RightPanelView to rightPanel.flow {
   doodleDimLabel       <- ui.doodleDimLabel
   composerDraft        <- ui.composerDraft
   composerPlaceholder  <- ui.composerPlaceholder
-  sendBtnLabel         <- ui.sendBtnLabel
+  runSettingsLabel     <- ui.runSettingsLabel
+  runCountLabel        <- ui.runCountLabel
+  sendBtnTitle         <- ui.sendBtnTitle
+  sendDisabled         <- ui.sendDisabled
   feedbackNotice       <- ui.feedbackNotice
   lightboxUrl          <- ui.lightboxUrl
   lightboxLabel        <- ui.lightboxLabel
+  lightboxPickLabel    <- ui.lightboxPickLabel
 
   tabDesign            <- ui.tabDesign
   tabProperties        <- ui.tabProperties
   tabChat              <- ui.tabChat
   showChatTab          <- ui.showChatTab
   canStepBack          <- ui.canStepBack
+
+  showDiagnostics      <- ui.showDiagnostics
+  diagHasErrors        <- ui.diagHasErrors
+  diagOpen             <- ui.diagOpen
 
   hasStatesSection     <- ui.hasStatesSection
   hasDesignInspector   <- ui.hasDesignInspector
@@ -37,6 +48,8 @@ mount RightPanelView to rightPanel.flow {
 
   showChatEmpty        <- ui.showChatEmpty
   hasPinnedThread      <- ui.hasPinnedThread
+  showChatStream       <- ui.showChatStream
+  showChatComposer     <- ui.showChatComposer
   showLiveWorking      <- ui.showLiveWorking
   hasSwarmWorkers      <- ui.hasSwarmWorkers
   hasTyping            <- ui.hasTyping
@@ -48,28 +61,40 @@ mount RightPanelView to rightPanel.flow {
   hasQueuedMessages    <- ui.hasQueuedMessages
   hasAttachments       <- ui.hasAttachments
   runSettingsOpen      <- ui.runSettingsOpen
+  runSettingsActive    <- ui.runSettingsActive
+  showRunCount         <- ui.showRunCount
+  showRunAxis          <- ui.showRunAxis
+  showRunModels        <- ui.showRunModels
+  hasCustomModels      <- ui.hasCustomModels
   experimentBold       <- ui.experimentBold
   canSendFeedback      <- ui.canSendFeedback
   showRunSettingsBtn   <- ui.showRunSettingsBtn
+  canSendNow           <- ui.canSendNow
   lightboxOpen         <- ui.lightboxOpen
+  hasLightboxChoice    <- ui.hasLightboxChoice
+  lightboxPicked       <- ui.lightboxPicked
 
   on selectDesignTab             -> selectDesignTab
   on selectPropertiesTab         -> selectPropertiesTab
   on selectChatTab               -> selectChatTab
   on collapseClicked             -> collapseClicked
   on stepBackClicked             -> stepBackClicked
+  on diagToggleClicked           -> diagToggleClicked
   on openPropsFromEmpty          -> openPropsFromEmpty
   on stopTurnClicked             -> stopTurnClicked
   on clearSelectedLayerClicked   -> clearSelectedLayerClicked
   on toggleDoodlesDimmedClicked  -> toggleDoodlesDimmedClicked
   on clearDoodlesClicked         -> clearDoodlesClicked
   on toggleRunSettingsClicked    -> toggleRunSettingsClicked
+  on closeRunSettingsClicked     -> closeRunSettingsClicked
+  on resetWorkerModelsClicked    -> resetWorkerModelsClicked
   on toggleExperimentBoldClicked -> toggleExperimentBoldClicked
   on toggleFeedbackModeClicked   -> toggleFeedbackModeClicked
   on composerDraftChanged        -> composerDraftChanged
   on composerSubmitted           -> composerSubmitted
   on sendBtnClicked              -> sendBtnClicked
   on closeLightboxClicked        -> closeLightboxClicked
+  on pickLightboxChoiceClicked   -> pickLightboxChoiceClicked
 
   slot resizeGripSlot          extern "@dotwork/ui/RightResizeGrip"      (from: ui.panelWidthNum)
   slot statesSlot              extern "@dotwork/ui/StatesSlot"           (from: ui.slotRev)
@@ -86,9 +111,24 @@ mount RightPanelView to rightPanel.flow {
   slot designPopoverSlot       extern "@dotwork/ui/DesignPopoverSlot"    (from: ui.slotRev)
   slot belowPanelSlot          extern "@dotwork/ui/BelowPanelSlot"       (from: ui.slotRev)
 
+  each diagnosticsSlot <- ui.diagnostics (key: id) as RpDiagRow {
+    message   <- row.message
+    code      <- row.code
+    fileLabel <- row.fileLabel
+    isError   <- row.isError
+    hasCode   <- row.hasCode
+    hasFile   <- row.hasFile
+    on clicked -> diagRowClicked(file: row.file)
+  }
+
+  each startersSlot <- ui.starters (key: id) as RpStarterBtn {
+    label <- row.label
+    on clicked -> starterPromptClicked(prompt: row.prompt)
+  }
+
   each liveStepsSlot <- ui.liveSteps (key: id) as RpLiveStepRow {
-    label       <- row.label
-    statusGlyph <- row.statusGlyph
+    label <- row.label
+    ok    <- row.ok
   }
 
   each swarmWorkersSlot <- ui.swarmWorkers (key: id) as RpSwarmWorkerRow {
@@ -113,19 +153,47 @@ mount RightPanelView to rightPanel.flow {
     rowTestId     <- row.rowTestId
     sendNowTestId <- row.sendNowTestId
     hasBadge      <- row.hasBadge
+    on editClicked    -> queuedEditClicked(id: row.id, textVal: row.textVal)
     on sendNowClicked -> queuedSendNowClicked(id: row.id)
     on removeClicked  -> queuedRemoveClicked(id: row.id)
   }
 
-  each modelsSlot <- ui.models (key: id) as RpModelBtn {
+  each runModesSlot <- ui.runModes (key: id) as RpSegBtn {
     label  <- row.label
     testId <- row.testId
     active <- row.active
-    on clicked -> modelClicked(id: row.id)
+    on clicked -> runModeClicked(id: row.id)
+  }
+
+  each runCountsSlot <- ui.runCounts (key: id) as RpSegBtn {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on clicked -> runCountClicked(id: row.id)
+  }
+
+  each runAxesSlot <- ui.runAxes (key: id) as RpSegBtn {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on clicked -> runAxisClicked(id: row.id)
+  }
+
+  each agentModelsSlot <- ui.agentModels (key: id) as RpModelSelectRow {
+    label           <- row.label
+    testId          <- row.testId
+    selectedModelId <- row.selectedModelId
+    on changed -> agentModelChanged(agentIndex: row.agentIndex)
+    each optionsSlot <- row.options (key: id) as RpModelOption {
+      value <- row.value
+      label <- row.label
+    }
   }
 
   each attachmentsSlot <- ui.attachments (key: id) as RpAttachmentChip {
-    name <- row.name
+    name     <- row.name
+    thumbUrl <- row.thumbUrl
+    hasThumb <- row.hasThumb
     on removeClicked -> attachmentRemoveClicked(id: row.id)
   }
 }

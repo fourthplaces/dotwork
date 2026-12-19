@@ -1,6 +1,7 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Multi-Selection Panel
@@ -48,7 +49,7 @@ public component MsChip {
     span badgeEl {
       style {
         display: none
-        font: { size: theme.textBody, weight: 600 }
+        font: { size: theme.textMicro, weight: 600 }
         color: theme.inkMuted
         padding: { x: theme.space02, y: 1px }
         borderRadius: theme.radiusXs
@@ -75,8 +76,12 @@ public component MsChip {
         cursor: pointer
         padding: 0
       }
+      style variant hover {
+        color: theme.inkPrimary
+        background: theme.surfaceHover
+      }
       on click -> removeClicked
-      text "×"
+      icons.IconClose(size: "xs")
     }
   }
 }
@@ -103,7 +108,7 @@ public component MultiSelectionView {
       display: flex
       flexDirection: column
       gap: theme.space04
-      padding: theme.space04
+      padding: { x: theme.space04, y: theme.space03 }
     }
 
     div head {
@@ -247,7 +252,6 @@ public component MultiSelectionView {
 public component TransitionSectionView {
   prop title = "Transition"
   prop summary = ""
-  prop chevronText = "▸"
 
   variant visible
   variant open
@@ -274,13 +278,16 @@ public component TransitionSectionView {
         justifyContent: space-between
         gap: theme.space02
         width: 100%
-        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        padding: { x: theme.space04, y: theme.space03 }
         border: none
         background: transparent
         color: theme.inkPrimary
         font: { family: inherit, size: theme.textXs, weight: 600 }
         cursor: pointer
         textAlign: left
+      }
+      style variant hover {
+        background: theme.surfaceHover
       }
       on click -> toggleClicked
 
@@ -291,12 +298,25 @@ public component TransitionSectionView {
           gap: theme.space3
           minWidth: 0
         }
-        span chev {
+        span chevClosed {
           style {
-            font: { size: 10px }
+            display: inline-flex
             color: theme.inkMuted
           }
-          text chevronText
+          style variant open {
+            display: none
+          }
+          icons.IconChevronRight(size: "xs")
+        }
+        span chevOpen {
+          style {
+            display: none
+            color: theme.inkMuted
+          }
+          style variant open {
+            display: inline-flex
+          }
+          icons.IconChevronDown(size: "xs")
         }
         span titleEl {
           text title
@@ -325,13 +345,13 @@ public component TransitionSectionView {
     div body(data-testid: "transition-section-content") {
       style {
         display: none
-        padding: { top: 0, right: 10px, bottom: 10px, left: 10px }
+        padding: { top: 0, right: theme.space04, bottom: theme.space03, left: theme.space04 }
       }
       style variant open {
         display: block
       }
       style variant singleSection {
-        padding: { top: 0, right: theme.space03, bottom: theme.space03, left: theme.space03 }
+        padding: { top: 0, right: theme.space04, bottom: theme.space03, left: theme.space04 }
       }
       slot inspectorSlot
     }
@@ -452,7 +472,6 @@ public component TpCueBtn {
 
 public component TriggersPlaybackView {
   prop countText = "0"
-  prop chevronText = "▾"
 
   variant visible
   variant open
@@ -479,12 +498,15 @@ public component TriggersPlaybackView {
         justifyContent: space-between
         gap: theme.space02
         width: 100%
-        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        padding: { x: theme.space04, y: theme.space03 }
         border: none
         background: transparent
         color: theme.inkPrimary
         font: { family: inherit, size: theme.textXs, weight: 600 }
         cursor: pointer
+      }
+      style variant hover {
+        background: theme.surfaceHover
       }
       on click -> toggleClicked
 
@@ -494,12 +516,25 @@ public component TriggersPlaybackView {
           alignItems: center
           gap: theme.space3
         }
-        span chev {
+        span chevClosed {
           style {
-            font: { size: 10px }
+            display: inline-flex
             color: theme.inkMuted
           }
-          text chevronText
+          style variant open {
+            display: none
+          }
+          icons.IconChevronRight(size: "xs")
+        }
+        span chevOpen {
+          style {
+            display: none
+            color: theme.inkMuted
+          }
+          style variant open {
+            display: inline-flex
+          }
+          icons.IconChevronDown(size: "xs")
         }
         span titleEl {
           text "Triggers & Playback"
@@ -508,7 +543,7 @@ public component TriggersPlaybackView {
 
       span badge {
         style {
-          font: { family: theme.fontMono, size: theme.textBody, weight: 600 }
+          font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
           color: theme.inkMuted
           padding: { x: 5px, y: 1px }
           borderRadius: theme.radiusPill
@@ -523,7 +558,7 @@ public component TriggersPlaybackView {
         display: none
         flexDirection: column
         gap: theme.space03
-        padding: { top: theme.space02, right: 10px, bottom: 10px, left: 10px }
+        padding: { top: theme.space02, right: theme.space04, bottom: theme.space03, left: theme.space04 }
       }
       style variant open {
         display: flex
@@ -669,7 +704,7 @@ public component DpCandRow {
           height: 18px
           borderRadius: theme.radiusXs
           background: theme.bgPanelSubtle
-          font: { family: theme.fontMono, size: theme.textBody, weight: 700 }
+          font: { family: theme.fontMono, size: theme.textMicro, weight: 700 }
           color: theme.inkPrimary
           flexShrink: 0
         }
@@ -703,7 +738,7 @@ public component DpCandRow {
           border: { width: 1px, style: solid, color: theme.borderHairline }
           background: transparent
           color: theme.inkMuted
-          font: { family: inherit, size: theme.textBody, weight: 500 }
+          font: { family: inherit, size: theme.textMicro, weight: 500 }
           cursor: pointer
         }
         style variant hasPatches {
@@ -726,7 +761,7 @@ public component DpCandRow {
           border: { width: 1px, style: solid, color: theme.borderHairline }
           background: transparent
           color: theme.inkPrimary
-          font: { family: inherit, size: theme.textBody, weight: 500 }
+          font: { family: inherit, size: theme.textMicro, weight: 500 }
           cursor: pointer
         }
         on click -> applyClicked
@@ -742,7 +777,7 @@ public component DpCandRow {
           border: { width: 1px, style: solid, color: theme.borderHairline }
           background: transparent
           color: theme.inkPrimary
-          font: { family: inherit, size: theme.textBody, weight: 500 }
+          font: { family: inherit, size: theme.textMicro, weight: 500 }
           cursor: pointer
         }
         style variant canSave {
@@ -760,7 +795,6 @@ public component DpPickParamRow {
   prop label = ""
   prop valueText = ""
   prop testId = ""
-  prop checkMark = ""
 
   variant checked
 
@@ -781,6 +815,9 @@ public component DpPickParamRow {
       textAlign: left
       cursor: pointer
     }
+    style variant hover {
+      background: theme.surfaceHover
+    }
     on click -> clicked
 
     span box {
@@ -792,7 +829,6 @@ public component DpPickParamRow {
         height: 14px
         borderRadius: 3px
         border: { width: 1px, style: solid, color: theme.border }
-        font: { size: 10px, weight: 700 }
         flexShrink: 0
       }
       style variant checked {
@@ -800,7 +836,15 @@ public component DpPickParamRow {
         background: theme.accentSoft
         color: theme.accent
       }
-      text checkMark
+      span chkIcon {
+        style {
+          display: none
+        }
+        style variant checked {
+          display: inline-flex
+        }
+        icons.IconCheck(size: "xs")
+      }
     }
 
     span lbl {
@@ -815,7 +859,7 @@ public component DpPickParamRow {
 
     span val {
       style {
-        font: { family: theme.fontMono, size: theme.textBody }
+        font: { family: theme.fontMono, size: theme.textMicro }
         color: theme.inkMuted
       }
       text valueText
@@ -829,6 +873,7 @@ public component DesignPopoverView {
   prop title = "Explore"
   prop pickTitle = ""
   prop pickApplyLabel = "Apply (0)"
+  prop pickApplyDisabledFlag: bool = false
   prop morphPctText = "0%"
   prop morphValueStr = "0"
 
@@ -877,7 +922,7 @@ public component DesignPopoverView {
         display: flex
         alignItems: center
         justifyContent: space-between
-        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: theme.space04 }
+        padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
       }
 
@@ -905,17 +950,21 @@ public component DesignPopoverView {
           borderRadius: theme.radiusSm
           background: transparent
           color: theme.inkMuted
-          font: { size: theme.textBody }
           cursor: pointer
+          padding: 0
+        }
+        style variant hover {
+          color: theme.inkPrimary
+          background: theme.surfaceHover
         }
         on click -> closeClicked
-        text "×"
+        icons.IconClose(size: "xs")
       }
     }
 
     div body {
       style {
-        padding: 10px
+        padding: { x: theme.space04, y: theme.space03 }
         overflowY: auto
         display: flex
         flexDirection: column
@@ -1080,7 +1129,7 @@ public component DesignPopoverView {
                     border: none
                     background: transparent
                     color: theme.accent
-                    font: { family: inherit, size: theme.textBody, weight: 500 }
+                    font: { family: inherit, size: theme.textMicro, weight: 500 }
                     cursor: pointer
                     padding: 0
                   }
@@ -1092,7 +1141,7 @@ public component DesignPopoverView {
                     border: none
                     background: transparent
                     color: theme.inkMuted
-                    font: { family: inherit, size: theme.textBody, weight: 500 }
+                    font: { family: inherit, size: theme.textMicro, weight: 500 }
                     cursor: pointer
                     padding: 0
                   }
@@ -1113,7 +1162,7 @@ public component DesignPopoverView {
               slot pickParamsSlot
             }
 
-            button pickApplyBtn(type: "button", data-testid: "candidate-pick-apply") {
+            button pickApplyBtn(type: "button", disabled: pickApplyDisabledFlag, data-testid: "candidate-pick-apply") {
               style {
                 height: 26px
                 borderRadius: theme.radiusSm
@@ -1228,9 +1277,16 @@ public component DesignPopoverView {
             display: inline-flex
             alignItems: center
             justifyContent: center
+            gap: 5px
+          }
+          style variant hover {
+            background: theme.surfaceHover
           }
           on click -> saveCurrentClicked
-          text "+ Save Current as State"
+          icons.IconPlus(size: "xs")
+          span saveStateLbl {
+            text "Save Current as State"
+          }
         }
       }
     }
@@ -1295,6 +1351,9 @@ public component SsEntityMenuItem {
       cursor: pointer
       textAlign: left
     }
+    style variant hover {
+      background: theme.surfaceHover
+    }
     style variant active {
       background: theme.accentSoft
       font: { weight: 600 }
@@ -1309,12 +1368,11 @@ public component SsEntityMenuItem {
       style {
         display: none
         color: theme.accent
-        font: { size: theme.text2xs, weight: 700 }
       }
       style variant active {
-        display: inline
+        display: inline-flex
       }
-      text "✓"
+      icons.IconCheck(size: "xs")
     }
   }
 }
@@ -1330,7 +1388,7 @@ public component SsActiveLabelPill {
       borderRadius: theme.radiusXs
       background: theme.accentSoft
       color: theme.accent
-      font: { size: theme.textBody, weight: 600 }
+      font: { size: theme.textMicro, weight: 600 }
     }
     text label
   }
@@ -1411,8 +1469,6 @@ public component SsVariantRow {
   prop triggerTitle = ""
   prop triggerSummary = "Manual toggle (no automatic trigger)"
   prop stackTitle = ""
-  prop stackGlyph = "+"
-  prop checkMark = ""
 
   variant active
   variant modified
@@ -1424,7 +1480,7 @@ public component SsVariantRow {
   variant canSpawn
   variant canRemove
 
-  signal rowClicked
+  signal rowClicked(stack: bool)
   signal rowDblClicked
   signal renameChanged(value: string)
   signal renameCommitted
@@ -1511,7 +1567,6 @@ public component SsVariantRow {
             height: 13px
             borderRadius: 3px
             border: { width: 1px, style: solid, color: theme.border }
-            font: { size: 9px, weight: 700 }
             flexShrink: 0
           }
           style variant active {
@@ -1519,7 +1574,15 @@ public component SsVariantRow {
             background: theme.accentSoft
             color: theme.accent
           }
-          text checkMark
+          span chkBoxIcon {
+            style {
+              display: none
+            }
+            style variant active {
+              display: inline-flex
+            }
+            icons.IconCheck(size: "xs")
+          }
         }
 
         span lbl {
@@ -1537,7 +1600,7 @@ public component SsVariantRow {
             width: 6px
             height: 6px
             borderRadius: theme.radiusPill
-            background: theme.accent
+            background: theme.prop
             flexShrink: 0
           }
           style variant modified {
@@ -1566,8 +1629,12 @@ public component SsVariantRow {
             background: transparent
             color: theme.inkMuted
             opacity: 0.45
-            font: { size: theme.text2xs }
             cursor: pointer
+            padding: 0
+          }
+          style variant hover {
+            opacity: 1
+            background: theme.surfaceHover
           }
           style variant hasTriggers {
             color: theme.accent
@@ -1578,7 +1645,7 @@ public component SsVariantRow {
             opacity: 1
           }
           on click -> triggerClicked
-          text "⚡"
+          icons.IconZap(size: "xs")
         }
 
         button stackBtn(type: "button", title: stackTitle, data-testid: stackTestId) {
@@ -1592,33 +1659,53 @@ public component SsVariantRow {
             borderRadius: theme.radiusXs
             background: transparent
             color: theme.inkMuted
-            font: { size: theme.text2xs, weight: 700 }
             cursor: pointer
+            padding: 0
           }
           style variant showStackBtn {
             display: inline-flex
+          }
+          style variant hover {
+            color: theme.inkPrimary
+            background: theme.surfaceHover
           }
           style variant active {
             color: theme.accent
           }
           on click -> stackClicked
-          text stackGlyph
+          span stackPlus {
+            style {
+              display: inline-flex
+            }
+            style variant active {
+              display: none
+            }
+            icons.IconPlus(size: "xs")
+          }
+          span stackCheck {
+            style {
+              display: none
+            }
+            style variant active {
+              display: inline-flex
+            }
+            icons.IconCheck(size: "xs")
+          }
         }
 
         span soloChk {
           style {
             display: none
             color: theme.accent
-            font: { size: theme.text2xs, weight: 700 }
             padding: { x: theme.space02, y: 0 }
           }
           style variant showSoloCheck {
-            display: inline
+            display: inline-flex
           }
-          text "✓"
+          icons.IconCheck(size: "xs")
         }
 
-        button spawnBtn(type: "button", data-testid: spawnTestId) {
+        button spawnBtn(type: "button", title: "Open as canvas", data-testid: spawnTestId) {
           style {
             display: none
             alignItems: center
@@ -1629,17 +1716,21 @@ public component SsVariantRow {
             borderRadius: theme.radiusXs
             background: transparent
             color: theme.inkMuted
-            font: { size: theme.text2xs }
             cursor: pointer
+            padding: 0
           }
           style variant canSpawn {
             display: inline-flex
           }
+          style variant hover {
+            color: theme.inkPrimary
+            background: theme.surfaceHover
+          }
           on click -> spawnClicked
-          text "❐"
+          icons.IconCopy(size: "xs")
         }
 
-        button remBtn(type: "button", data-testid: removeTestId) {
+        button remBtn(type: "button", title: "Remove variant", data-testid: removeTestId) {
           style {
             display: none
             alignItems: center
@@ -1650,14 +1741,17 @@ public component SsVariantRow {
             borderRadius: theme.radiusXs
             background: transparent
             color: theme.danger
-            font: { size: theme.text2xs }
             cursor: pointer
+            padding: 0
           }
           style variant canRemove {
             display: inline-flex
           }
+          style variant hover {
+            background: theme.dangerSoft
+          }
           on click -> removeClicked
-          text "✕"
+          icons.IconClose(size: "xs")
         }
       }
     }
@@ -1679,7 +1773,7 @@ public component SsVariantRow {
 
       span trigKicker {
         style {
-          font: { size: theme.textBody, weight: 600 }
+          font: { size: theme.textMicro, weight: 600 }
           color: theme.inkFaint
         }
         text "TRIGGER RULE"
@@ -1745,28 +1839,35 @@ public component SsComboPill {
       }
       span cnt {
         style {
-          font: { family: theme.fontMono, size: theme.textBody }
+          font: { family: theme.fontMono, size: theme.textMicro }
           color: theme.inkMuted
         }
         text countText
       }
     }
 
-    button remBtn(type: "button", data-testid: removeTestId) {
+    button remBtn(type: "button", aria-label: "Remove saved combination", data-testid: removeTestId) {
       style {
         display: none
+        alignItems: center
+        justifyContent: center
+        width: 14px
+        height: 14px
         border: none
+        borderRadius: theme.radiusXs
         background: transparent
         color: theme.inkMuted
-        font: { size: theme.textSmall }
         cursor: pointer
         padding: 0
       }
       style variant canRemove {
-        display: inline
+        display: inline-flex
+      }
+      style variant hover {
+        color: theme.inkPrimary
       }
       on click -> removeClicked
-      text "×"
+      icons.IconClose(size: "xs")
     }
   }
 }
@@ -1781,6 +1882,15 @@ public component SsEnvOption {
 }
 
 public component StatesSectionView {
+  prop entityOnlySecTestId = ""
+  prop entityFormsSecTestId = ""
+  prop variantBarSecTestId = ""
+  prop entityOnlyGoBtnTestId = ""
+  prop entityFormsGoBtnTestId = ""
+  prop instCardGoBtnTestId = ""
+  prop entityPillsTestId = ""
+  prop entityMenuTestId = ""
+
   prop entityTitle = "State"
   prop entityScopeLabel = ""
   prop entityCurrentLabel = "Default"
@@ -1851,12 +1961,12 @@ public component StatesSectionView {
     }
 
     // Mode 1a: Entity scope with only instance component jump button
-    section entityOnlySec(data-testid: "states-section") {
+    section entityOnlySec(data-testid: entityOnlySecTestId) {
       style {
         display: none
         alignItems: center
         justifyContent: space-between
-        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
       }
       style variant showEntityOnlyInstance {
@@ -1871,7 +1981,7 @@ public component StatesSectionView {
         text "Component"
       }
 
-      button goBtn(type: "button", data-testid: "instance-go-to-component-btn") {
+      button goBtn(type: "button", data-testid: entityOnlyGoBtnTestId) {
         style {
           cursor: pointer
           background: transparent
@@ -1881,18 +1991,21 @@ public component StatesSectionView {
           color: theme.inkPrimary
           font: { family: inherit, size: theme.textMicro, weight: 500 }
         }
+        style variant hover {
+          background: theme.surfaceHover
+        }
         on click -> goToComponentClicked
         text instanceCompBtnLabel
       }
     }
 
     // Mode 1b: Entity-scoped Form switcher
-    section entityFormsSec(data-testid: "states-section") {
+    section entityFormsSec(data-testid: entityFormsSecTestId) {
       style {
         display: none
         flexDirection: column
         gap: theme.space3
-        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
       }
       style variant showEntityForms {
@@ -1913,7 +2026,7 @@ public component StatesSectionView {
           }
           text entityTitle
         }
-        button instBtn(type: "button", data-testid: "instance-go-to-component-btn") {
+        button instBtn(type: "button", data-testid: entityFormsGoBtnTestId) {
           style {
             display: none
             cursor: pointer
@@ -1926,6 +2039,9 @@ public component StatesSectionView {
           }
           style variant entityHasInstanceBtn {
             display: inline-flex
+          }
+          style variant hover {
+            background: theme.surfaceHover
           }
           on click -> goToComponentClicked
           text instanceCompBtnLabel
@@ -1942,7 +2058,7 @@ public component StatesSectionView {
         }
       }
 
-      div pills(role: "radiogroup", data-testid: "entity-states-list") {
+      div pills(role: "radiogroup", data-testid: entityPillsTestId) {
         style {
           display: none
           gap: theme.space01
@@ -1993,16 +2109,23 @@ public component StatesSectionView {
             font: { family: inherit, size: theme.textXs, weight: 500 }
             cursor: pointer
           }
+          style variant hover {
+            background: theme.surfaceHover
+          }
           on click -> entityMenuToggled
           span curLbl {
             text entityCurrentLabel
           }
           span chev {
-            text "▾"
+            style {
+              display: inline-flex
+              color: theme.inkMuted
+            }
+            icons.IconChevronDown(size: "xs")
           }
         }
 
-        div menu(role: "listbox", data-testid: "entity-states-list") {
+        div menu(role: "listbox", data-testid: entityMenuTestId) {
           style {
             display: none
             flexDirection: column
@@ -2029,7 +2152,7 @@ public component StatesSectionView {
         display: none
         flexDirection: column
         gap: theme.space3
-        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
       }
       style variant showInstanceCard {
@@ -2057,10 +2180,11 @@ public component StatesSectionView {
 
         span glyph {
           style {
-            color: theme.accent
-            font: { size: theme.textBody }
+            display: inline-flex
+            color: theme.prop
+            flexShrink: 0
           }
-          text "◇"
+          icons.IconComponent(size: "sm")
         }
 
         div info {
@@ -2083,7 +2207,7 @@ public component StatesSectionView {
           }
           span metaEl {
             style {
-              font: { size: theme.textBody }
+              font: { size: theme.textMicro }
               color: theme.inkMuted
               overflow: hidden
               textOverflow: ellipsis
@@ -2093,8 +2217,11 @@ public component StatesSectionView {
           }
         }
 
-        button mainBtn(type: "button", data-testid: "instance-go-to-component-btn") {
+        button mainBtn(type: "button", data-testid: instCardGoBtnTestId) {
           style {
+            display: inline-flex
+            alignItems: center
+            gap: 3px
             height: 22px
             padding: { x: 7px, y: 0 }
             borderRadius: theme.radiusSm
@@ -2104,20 +2231,26 @@ public component StatesSectionView {
             font: { family: inherit, size: theme.textMicro, weight: 500 }
             cursor: pointer
           }
+          style variant hover {
+            background: theme.surfaceHover
+          }
           on click -> goToComponentClicked
-          text "Main ↗"
+          span mainLbl {
+            text "Main"
+          }
+          icons.IconArrowUpRight(size: "xs")
         }
       }
     }
 
     // Mode 2b: Canvas-scoped Variants Bar + Popover
-    section variantBarSec(data-testid: "states-section") {
+    section variantBarSec(data-testid: variantBarSecTestId) {
       style {
         display: none
         alignItems: center
         gap: theme.space3
         position: relative
-        padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+        padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
       }
       style variant showVariantBar {
@@ -2227,7 +2360,7 @@ public component StatesSectionView {
             span comboCnt {
               style {
                 display: none
-                font: { family: theme.fontMono, size: theme.textBody }
+                font: { family: theme.fontMono, size: theme.textMicro }
                 color: theme.inkMuted
               }
               style variant hasComboOverrideCount {
@@ -2239,10 +2372,11 @@ public component StatesSectionView {
 
           span chev {
             style {
-              font: { size: 10px }
+              display: inline-flex
               color: theme.inkMuted
+              flexShrink: 0
             }
-            text "▾"
+            icons.IconChevronDown(size: "xs")
           }
         }
 
@@ -2252,7 +2386,7 @@ public component StatesSectionView {
             flexDirection: column
             gap: theme.space03
             position: absolute
-            top: 32px
+            top: calc(100% + 4px)
             left: 0
             right: 0
             zIndex: 20
@@ -2328,6 +2462,7 @@ public component StatesSectionView {
                 font: { family: inherit, size: theme.textXs }
               }
               on input -> variantQueryChanged
+              on cancel -> closeMenusClicked
             }
           }
 
@@ -2381,12 +2516,11 @@ public component StatesSectionView {
                 style {
                   display: none
                   color: theme.accent
-                  font: { size: theme.text2xs, weight: 700 }
                 }
                 style variant isBaseActive {
-                  display: inline
+                  display: inline-flex
                 }
-                text "✓"
+                icons.IconCheck(size: "xs")
               }
             }
 
@@ -2505,8 +2639,15 @@ public component StatesSectionView {
               style variant notAddingVariant {
                 display: inline-flex
               }
+              style variant hover {
+                color: theme.inkPrimary
+                background: theme.surfaceHover
+              }
               on click -> toggleAddingClicked
-              text "+ New variant…"
+              icons.IconPlus(size: "xs")
+              span addOpenLbl {
+                text "New variant…"
+              }
             }
           }
         }
@@ -2528,12 +2669,16 @@ public component StatesSectionView {
           border: { width: 1px, style: solid, color: theme.borderHairline }
           background: theme.bgWell
           color: theme.inkMuted
-          font: { size: theme.textSmall }
           cursor: pointer
           flexShrink: 0
+          padding: 0
         }
         style variant supportsExplore {
           display: inline-flex
+        }
+        style variant hover {
+          color: theme.inkPrimary
+          background: theme.surfaceHover
         }
         style variant exploreActive {
           border: { width: 1px, style: solid, color: theme.accent }
@@ -2541,7 +2686,7 @@ public component StatesSectionView {
           color: theme.accent
         }
         on click -> exploreToggled
-        text "✦"
+        icons.IconSparkles(size: "sm")
       }
 
       span srComboBadge(data-testid: "variants-combo-badge") {
@@ -2566,7 +2711,7 @@ public component StatesSectionView {
         alignItems: center
         gap: 5px
         flexWrap: wrap
-        padding: { top: theme.space3, right: 10px, bottom: theme.space03, left: 10px }
+        padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
       }
       style variant showPreviewEnv {

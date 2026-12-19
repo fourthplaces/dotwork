@@ -19,6 +19,8 @@ export const attentionOverlayPure = defineAttentionOverlayPure({
       return {
         arrowX: a ? `${Math.round(a.x)}px` : '0px',
         arrowY: a ? `${Math.round(a.y)}px` : '0px',
+        arrowAngleDeg: a ? Math.round(a.angleDeg) : 0,
+        authorColor: a?.authorColor || h?.authorColor || '#38bdf8',
         arrowText: a ? `${a.authorName} · ${a.label}` : '',
         haloX: h ? `${Math.round(h.x - 4)}px` : '0px',
         haloY: h ? `${Math.round(h.y - 4)}px` : '0px',

@@ -13,8 +13,10 @@ mount LeftSidebarView to leftSidebar.flow {
   slotFillHeading   <- ui.slotFillHeading
   menuX             <- ui.menuX
   menuY             <- ui.menuY
-  ctxGoToMainLabel  <- ui.ctxGoToMainLabel
-  ctxInsertHeading  <- ui.ctxInsertHeading
+  ctxGoToMainLabel      <- ui.ctxGoToMainLabel
+  ctxInsertHeading      <- ui.ctxInsertHeading
+  simpleAddCanvasTestId <- ui.simpleAddCanvasTestId
+  menuAddCanvasTestId   <- ui.menuAddCanvasTestId
 
   showHome            <- ui.showHome
   showQuickFind       <- ui.showQuickFind
@@ -127,7 +129,7 @@ mount LeftSidebarView to leftSidebar.flow {
     on clicked -> drillUsedInClicked(file: row.file)
   }
 
-  each treeRowsSlot <- ui.treeRows (key: id, virtual) match rowKind {
+  each treeRowsSlot <- ui.treeRows (key: id, virtual, pin: renaming) match rowKind {
     frame => LsCanvasFrameRow {
       title           <- row.name
       testId          <- row.testId
@@ -145,9 +147,8 @@ mount LeftSidebarView to leftSidebar.flow {
       depth                <- row.depth
       name                 <- row.name
       titleText            <- row.titleText
-      kindGlyph            <- row.kindGlyph
+      swatchColor          <- row.swatchColor
       badgeText            <- row.badgeText
-      renameDraft          <- row.renameDraft
       testId               <- row.testId
       layerIdAttr          <- row.layerIdAttr
       frameIdAttr          <- row.frameIdAttr
@@ -176,6 +177,15 @@ mount LeftSidebarView to leftSidebar.flow {
       expanded        <- row.expanded
       isComponent     <- row.isComponent
       isSlot          <- row.isSlot
+      kindScene       <- row.kindScene
+      kindComponent   <- row.kindComponent
+      kindInstance    <- row.kindInstance
+      kindSlot        <- row.kindSlot
+      kindImage       <- row.kindImage
+      kindText        <- row.kindText
+      kindState       <- row.kindState
+      kindColorDot    <- row.kindColorDot
+      kindBox         <- row.kindBox
       hasScript       <- row.hasScript
       modified        <- row.modified
       hasBadge        <- row.hasBadge
@@ -184,7 +194,6 @@ mount LeftSidebarView to leftSidebar.flow {
       toggleable      <- row.toggleable
       hiddenLayer     <- row.hiddenLayer
       deletable       <- row.deletable
-      renaming        <- row.renaming
 
       on clicked            -> layerClicked(frameId: row.frameId, layerId: row.layerId)
       on doubleClicked      -> layerDoubleClicked(frameId: row.frameId, layerId: row.layerId)
@@ -194,6 +203,16 @@ mount LeftSidebarView to leftSidebar.flow {
       on previewClicked     -> layerPreviewClicked(frameId: row.frameId, layerId: row.layerId)
       on visibilityToggled  -> layerVisibilityToggled(frameId: row.frameId, layerId: row.layerId)
       on deleteClicked      -> layerDeleteClicked(frameId: row.frameId, layerId: row.layerId)
+    }
+    renaming => LsRenamingLayerRow {
+      depth        <- row.depth
+      renameDraft  <- row.renameDraft
+      testId       <- row.testId
+      layerIdAttr  <- row.layerIdAttr
+      frameIdAttr  <- row.frameIdAttr
+      isComponent  <- row.isComponent
+      isSlot       <- row.isSlot
+      hasAnyNested <- row.hasAnyNested
       on renameDraftChanged -> layerRenameDraftChanged
       on renameSubmitted    -> layerRenameSubmitted(frameId: row.frameId, layerId: row.layerId)
       on renameCancelled    -> layerRenameCancelled

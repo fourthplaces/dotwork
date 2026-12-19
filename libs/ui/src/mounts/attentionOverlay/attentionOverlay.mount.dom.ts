@@ -97,6 +97,8 @@ void views;
     const patch: Record<string, unknown> = {};
     patch["arrowX"] = _getPath(views, ["ui", "arrowX"]);
     patch["arrowY"] = _getPath(views, ["ui", "arrowY"]);
+    patch["arrowAngleDeg"] = _getPath(views, ["ui", "arrowAngleDeg"]);
+    patch["authorColor"] = _getPath(views, ["ui", "authorColor"]);
     patch["arrowText"] = _getPath(views, ["ui", "arrowText"]);
     patch["haloX"] = _getPath(views, ["ui", "haloX"]);
     patch["haloY"] = _getPath(views, ["ui", "haloY"]);

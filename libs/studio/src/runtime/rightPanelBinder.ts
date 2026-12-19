@@ -11,17 +11,18 @@ import type {
   VariantItem,
 } from '@dotwork/stage-protocol';
 import {
-  createChatThreadStreamExtern,
-  createInspectorEngineExtern,
+  createColorPickerLeafExtern,
+  createDoodlePreviewSvgExtern,
   createNestedMountExtern,
   createPanelResizeGripExtern,
-  createPcPropertiesExtern,
-  createRevealIconButton,
+  createPanelRevealRail,
   createThreadFileAttachExtern,
-  createThreadRichBodyExtern,
   mountCanvasMinimapStandalone,
+  mountChatThreadStreamView,
   mountDesignPopoverView,
+  mountInspectorEngineView,
   mountMultiSelectionView,
+  mountPcPropertiesView,
   mountRightPanelView,
   mountStatesSectionView,
   mountThreadViewRoot,
@@ -86,15 +87,30 @@ import {
 } from '../domains/stage/propResolution.ts';
 import type { RightPanelTab } from '../domains/workspace/state.ts';
 import {
+  createChatThreadStreamContext,
+  type ChatThreadStreamContextHandle,
+} from '../machines/contexts/chatThreadStream.gen.ts';
+import { chatThreadStreamPure } from '../machines/contexts/chatThreadStream.pure.ts';
+import {
   createDesignPopoverContext,
   type DesignPopoverContextHandle,
 } from '../machines/contexts/designPopover.gen.ts';
 import { designPopoverPure } from '../machines/contexts/designPopover.pure.ts';
 import {
+  createInspectorEngineContext,
+  type InspectorEngineContextHandle,
+} from '../machines/contexts/inspectorEngine.gen.ts';
+import { inspectorEnginePure } from '../machines/contexts/inspectorEngine.pure.ts';
+import {
   createMultiSelectionContext,
   type MultiSelectionContextHandle,
 } from '../machines/contexts/multiSelection.gen.ts';
 import { multiSelectionPure } from '../machines/contexts/multiSelection.pure.ts';
+import {
+  createPcPropertiesContext,
+  type PcPropertiesContextHandle,
+} from '../machines/contexts/pcProperties.gen.ts';
+import { pcPropertiesPure } from '../machines/contexts/pcProperties.pure.ts';
 import {
   createRightPanelContext,
   type RightPanelContextHandle,
@@ -128,12 +144,14 @@ import { bareComponentName, resolvePcNodeByRuntimeId } from '../session/pcLayerT
 import { isDomSurfaceProject } from '../session/peerSelection.ts';
 import {
   filterDoodleStrokesForDoc,
+  type PcDiagnosticItem,
   type PcEvaluatedValue,
   type PcExpr,
 } from '../session/types.ts';
 import type { StudioBinder, StudioMountEnv } from './studioBindingsTypes.ts';
 
 const EMPTY_INSPECTOR_SECTIONS: InspectorSection[] = [];
+const EMPTY_DIAGNOSTICS: PcDiagnosticItem[] = [];
 const EMPTY_MESSAGES: ThreadMessage[] = [];
 const EMPTY_ATTACHMENTS: ChatAttachmentItem[] = [];
 const NOOP_INSPECTOR_CHANGE = () => {};
@@ -247,6 +265,7 @@ interface RightPanelSnapshot {
   onToggleOpen: () => void;
   onStepBack: () => void;
 
+  diagnostics: PcDiagnosticItem[];
   designSections: InspectorSection[];
   propertiesSections: InspectorSection[];
   inspectorCallbacks: InspectorViewCallbacks;
@@ -298,6 +317,7 @@ interface RightPanelSnapshot {
   onUpdateRunSettings?: (patch: Partial<SwarmRunSettingsView>) => void;
   onSelectResponderMode?: (mode: ResponderMode) => void;
   onRemoveAttachment?: (id: string) => void;
+  onAddAttachment?: (file: { name: string; url: string; kind: string }) => void;
   onUploadFile?: (file: File) => void;
   onClearSelectedLayer?: () => void;
   onClearDoodles?: () => void;
@@ -322,8 +342,17 @@ export function createRightPanelBinder(
   let trig: TriggersPlaybackContextHandle | null = null;
   let pop: DesignPopoverContextHandle | null = null;
   let thread: ThreadViewContextHandle | null = null;
+  let chatStream: ChatThreadStreamContextHandle | null = null;
+  let pcDesign: PcPropertiesContextHandle | null = null;
+  let pcProps: PcPropertiesContextHandle | null = null;
+  let inspDesign: InspectorEngineContextHandle | null = null;
+  let inspProps: InspectorEngineContextHandle | null = null;
+  let inspTrans: InspectorEngineContextHandle | null = null;
+  let inspTrig: InspectorEngineContextHandle | null = null;
+  let inspPop: InspectorEngineContextHandle | null = null;
   let mounted: { destroy(): void } | null = null;
   let unsubBus: (() => void) | null = null;
+  let unbindEsc: (() => void) | null = null;
 
   // Minimap standalone subscription
   let minimapMount: { destroy(): void } | null = null;
@@ -351,6 +380,7 @@ export function createRightPanelBinder(
     onSelectTab: () => {},
     onToggleOpen: () => {},
     onStepBack: () => {},
+    diagnostics: EMPTY_DIAGNOSTICS,
     designSections: EMPTY_INSPECTOR_SECTIONS,
     propertiesSections: EMPTY_INSPECTOR_SECTIONS,
     inspectorCallbacks: { onChange: NOOP_INSPECTOR_CHANGE },
@@ -368,6 +398,8 @@ export function createRightPanelBinder(
     minimapListeners.clear();
     unsubBus?.();
     unsubBus = null;
+    unbindEsc?.();
+    unbindEsc = null;
     rp?.dispose();
     rp = null;
     states?.dispose();
@@ -382,6 +414,22 @@ export function createRightPanelBinder(
     pop = null;
     thread?.dispose();
     thread = null;
+    chatStream?.dispose();
+    chatStream = null;
+    pcDesign?.dispose();
+    pcDesign = null;
+    pcProps?.dispose();
+    pcProps = null;
+    inspDesign?.dispose();
+    inspDesign = null;
+    inspProps?.dispose();
+    inspProps = null;
+    inspTrans?.dispose();
+    inspTrans = null;
+    inspTrig?.dispose();
+    inspTrig = null;
+    inspPop?.dispose();
+    inspPop = null;
     hostEl.replaceChildren();
   };
 
@@ -539,22 +587,29 @@ export function createRightPanelBinder(
     });
   };
 
+  let revealHandle: ReturnType<typeof createPanelRevealRail> | null = null;
+
   const mountCollapsed = () => {
     teardownAll();
-    const wrap = document.createElement('div');
-    wrap.className = 'dw-panel-reveal dw-panel-reveal--right';
-    wrap.appendChild(
-      createRevealIconButton({
-        title: 'Show inspector (⌘])',
-        icon: 'panelRight',
-        onClick: () => studio.contexts.studioShell.in.panelToggled({ side: 'right' }),
-      }),
+    revealHandle?.destroy();
+    const handle = createPanelRevealRail({
+      toggleTitle: 'Show inspector (⌘])',
+      toggleTestId: 'reveal-right-panel-btn',
+      showHome: false,
+      sideRight: true,
+      iconRight: true,
+    });
+    handle.onSignal?.('toggleClicked', () =>
+      studio.contexts.studioShell.in.panelToggled({ side: 'right' }),
     );
-    hostEl.appendChild(wrap);
+    revealHandle = handle;
+    hostEl.appendChild(handle.root);
     attachMinimap(hostEl);
   };
 
   const mountOpen = () => {
+    revealHandle?.destroy();
+    revealHandle = null;
     teardownAll();
     const g = studio.group;
     const rpCtx = createRightPanelContext({ pure: rightPanelPure, group: g });
@@ -564,6 +619,45 @@ export function createRightPanelBinder(
     const trigCtx = createTriggersPlaybackContext({ pure: triggersPlaybackPure, group: g });
     const popCtx = createDesignPopoverContext({ pure: designPopoverPure, group: g });
     const threadCtx = createThreadViewContext({ pure: threadViewPure, group: g });
+    const chatStreamCtx = createChatThreadStreamContext({
+      pure: chatThreadStreamPure,
+      group: g,
+    });
+    const pcDesignCtx = createPcPropertiesContext({
+      pure: pcPropertiesPure,
+      group: g,
+      instanceKey: 'pcProperties:design',
+    });
+    const pcPropsCtx = createPcPropertiesContext({
+      pure: pcPropertiesPure,
+      group: g,
+      instanceKey: 'pcProperties:properties',
+    });
+    const inspDesignCtx = createInspectorEngineContext({
+      pure: inspectorEnginePure,
+      group: g,
+      instanceKey: 'inspectorEngine:design',
+    });
+    const inspPropsCtx = createInspectorEngineContext({
+      pure: inspectorEnginePure,
+      group: g,
+      instanceKey: 'inspectorEngine:properties',
+    });
+    const inspTransCtx = createInspectorEngineContext({
+      pure: inspectorEnginePure,
+      group: g,
+      instanceKey: 'inspectorEngine:transition',
+    });
+    const inspTrigCtx = createInspectorEngineContext({
+      pure: inspectorEnginePure,
+      group: g,
+      instanceKey: 'inspectorEngine:triggers',
+    });
+    const inspPopCtx = createInspectorEngineContext({
+      pure: inspectorEnginePure,
+      group: g,
+      instanceKey: 'inspectorEngine:popover',
+    });
     rp = rpCtx;
     states = statesCtx;
     multi = multiCtx;
@@ -571,6 +665,14 @@ export function createRightPanelBinder(
     trig = trigCtx;
     pop = popCtx;
     thread = threadCtx;
+    chatStream = chatStreamCtx;
+    pcDesign = pcDesignCtx;
+    pcProps = pcPropsCtx;
+    inspDesign = inspDesignCtx;
+    inspProps = inspPropsCtx;
+    inspTrans = inspTransCtx;
+    inspTrig = inspTrigCtx;
+    inspPop = inspPopCtx;
 
     unsubBus = studio.bus.subscribe((fact, payload) => {
       const p = snap;
@@ -584,6 +686,9 @@ export function createRightPanelBinder(
           break;
         case 'rightPanel/rpStepBackRequested':
           p.onStepBack();
+          break;
+        case 'rightPanel/rpDiagJumpRequested':
+          if (d.emitDiagFile) env.onSelectPcPage?.(String(d.emitDiagFile));
           break;
         case 'rightPanel/rpStopTurnRequested':
           p.onCancelTurn?.();
@@ -620,11 +725,31 @@ export function createRightPanelBinder(
         case 'rightPanel/rpResponderModeSelected':
           if (d.emitResponderMode) p.onSelectResponderMode?.(d.emitResponderMode as ResponderMode);
           break;
-        case 'rightPanel/rpModelSelected':
-          p.onUpdateRunSettings?.({ workerModels: [String(d.emitModelId ?? '')] });
+        case 'rightPanel/rpRunModeSelected':
+          if (d.emitRunMode) {
+            p.onUpdateRunSettings?.({ mode: String(d.emitRunMode) as SwarmRunSettingsView['mode'] });
+          }
+          break;
+        case 'rightPanel/rpRunCountSelected':
+          p.onUpdateRunSettings?.({ count: Number(d.emitRunCount ?? 2) });
+          break;
+        case 'rightPanel/rpRunAxisSelected':
+          if (d.emitRunAxis) {
+            p.onUpdateRunSettings?.({
+              variationAxis: String(d.emitRunAxis) as SwarmRunSettingsView['variationAxis'],
+            });
+          }
+          break;
+        case 'rightPanel/rpWorkerModelsUpdated':
+          p.onUpdateRunSettings?.({
+            workerModels: Array.isArray(d.emitWorkerModels) ? (d.emitWorkerModels as string[]) : [],
+          });
           break;
         case 'rightPanel/rpExperimentBoldToggled':
           p.onUpdateRunSettings?.({ experimentBold: Boolean(d.emitBold) });
+          break;
+        case 'rightPanel/rpLightboxChoicePicked':
+          if (d.emitChoiceId) p.onPickChoice?.(String(d.emitChoiceId));
           break;
 
         // StatesSection
@@ -788,13 +913,350 @@ export function createRightPanelBinder(
           if (txId) p.pinnedThread?.onRevertTx?.(txId, (d.emitTxGroupId as string | null) ?? null);
           break;
         }
+        case 'threadView/tvQuickReplySelected': {
+          if (d.variant !== 'panel') break;
+          const prompt = String(d.emitPrompt ?? '').trim();
+          if (prompt) p.pinnedThread?.onReply(prompt);
+          break;
+        }
+        case 'threadView/tvPromptAnswered': {
+          if (d.variant !== 'panel') break;
+          const entryId = String(d.emitEntryId ?? '');
+          const promptId = String(d.emitPromptId ?? '');
+          if (entryId && promptId) {
+            p.threadBlockCallbacks?.onAnswerPrompt?.(entryId, promptId, {
+              selectedIds:
+                Array.isArray(d.emitSelectedIds) && d.emitSelectedIds.length > 0
+                  ? (d.emitSelectedIds as string[])
+                  : undefined,
+              value: typeof d.emitPromptValue === 'number' ? d.emitPromptValue : null,
+              note: (d.emitPromptNote as string | null) ?? null,
+            });
+          }
+          break;
+        }
+        case 'threadView/tvGallerySelected': {
+          if (d.variant !== 'panel') break;
+          const entryId = String(d.emitEntryId ?? '');
+          const galleryId = String(d.emitGalleryId ?? '');
+          const itemId = String(d.emitGalleryItemId ?? '');
+          if (entryId && galleryId && itemId) {
+            p.threadBlockCallbacks?.onSelectGallery?.(entryId, galleryId, itemId);
+          }
+          break;
+        }
+        case 'threadView/tvReacted': {
+          if (d.variant !== 'panel') break;
+          const entryId = String(d.emitEntryId ?? '');
+          const emoji = String(d.emitEmoji ?? '');
+          if (entryId && emoji) p.threadBlockCallbacks?.onReact?.(entryId, emoji);
+          break;
+        }
+
+        // ChatThreadStream
+        case 'chatThreadStream/ctsPinResolveToggled':
+          p.pinResolveAction?.onToggle();
+          break;
+        case 'chatThreadStream/ctsProposalsDismissed':
+          p.liveOptions?.onDismiss();
+          break;
+        case 'chatThreadStream/ctsProposalPreviewToggled':
+          p.liveOptions?.onToggle((d.emitProposalId as string | null) ?? null);
+          break;
+        case 'chatThreadStream/ctsProposalKept':
+          if (d.emitKeepProposalId) p.liveOptions?.onKeep(String(d.emitKeepProposalId));
+          break;
+        case 'chatThreadStream/ctsChoicePicked':
+          if (d.emitChoiceId) p.onPickChoice?.(String(d.emitChoiceId));
+          break;
+        case 'chatThreadStream/ctsLightboxOpened':
+          if (d.emitUrl) {
+            rpCtx.in.lightboxOpened({
+              url: String(d.emitUrl),
+              label: String(d.emitLabel ?? ''),
+              choiceId: (d.emitLightboxChoiceId as string | null) ?? null,
+              picked: Boolean(d.emitLightboxPicked),
+            });
+          }
+          break;
+        case 'chatThreadStream/ctsQuickReplySelected':
+          if (d.emitPrompt) p.onSendMessage?.(String(d.emitPrompt));
+          break;
+        case 'chatThreadStream/ctsClearSketchRequested':
+          p.onClearDoodles?.();
+          break;
+        case 'chatThreadStream/ctsUndoEditRequested':
+          p.onUndoEdit?.();
+          break;
+        case 'chatThreadStream/ctsPromptAnswered': {
+          const entryId = String(d.emitEntryId ?? '');
+          const promptId = String(d.emitPromptId ?? '');
+          if (entryId && promptId) {
+            p.threadBlockCallbacks?.onAnswerPrompt?.(entryId, promptId, {
+              selectedIds:
+                Array.isArray(d.emitSelectedIds) && d.emitSelectedIds.length > 0
+                  ? (d.emitSelectedIds as string[])
+                  : undefined,
+              value: typeof d.emitPromptValue === 'number' ? d.emitPromptValue : null,
+              note: (d.emitPromptNote as string | null) ?? null,
+            });
+          }
+          break;
+        }
+        case 'chatThreadStream/ctsGallerySelected': {
+          const entryId = String(d.emitEntryId ?? '');
+          const galleryId = String(d.emitGalleryId ?? '');
+          const itemId = String(d.emitGalleryItemId ?? '');
+          if (entryId && galleryId && itemId) {
+            p.threadBlockCallbacks?.onSelectGallery?.(entryId, galleryId, itemId);
+          }
+          break;
+        }
+        case 'chatThreadStream/ctsReacted': {
+          const entryId = String(d.emitEntryId ?? '');
+          const emoji = String(d.emitEmoji ?? '');
+          if (entryId && emoji) p.threadBlockCallbacks?.onReact?.(entryId, emoji);
+          break;
+        }
+
+        // PcProperties (Design & Properties slots)
+        case 'pcProperties/pcpRenameNode':
+          if (d.emitNodeId && d.emitName) {
+            p.pcCallbacks?.onRenameNode?.(String(d.emitNodeId), String(d.emitName));
+          }
+          break;
+        case 'pcProperties/pcpOverrideSlot':
+          if (d.emitOwnerId && d.emitSlotName) {
+            p.pcCallbacks?.onOverrideSlot?.(String(d.emitOwnerId), String(d.emitSlotName));
+          }
+          break;
+        case 'pcProperties/pcpResetSlot':
+          if (d.emitInsertId && d.emitSlotName) {
+            p.pcCallbacks?.onResetSlot?.(String(d.emitInsertId), String(d.emitSlotName));
+          }
+          break;
+        case 'pcProperties/pcpSwitchTarget':
+          if (d.emitFile && d.emitComponent) {
+            p.pcCallbacks?.onSwitchTarget?.(String(d.emitFile), String(d.emitComponent));
+          }
+          break;
+        case 'pcProperties/pcpSetModes':
+          if (d.emitNodeId && Array.isArray(d.emitModes)) {
+            p.pcCallbacks?.onSetModes?.(String(d.emitNodeId), d.emitModes as string[]);
+          }
+          break;
+        case 'pcProperties/pcpSetFrameBounds':
+          if (d.emitNodeId) {
+            p.pcCallbacks?.onSetFrameBounds?.(String(d.emitNodeId), {
+              x: Number(d.emitX ?? 0),
+              y: Number(d.emitY ?? 0),
+              width: Number(d.emitW ?? 0),
+              height: Number(d.emitH ?? 0),
+            });
+          }
+          break;
+        case 'pcProperties/pcpSetTextValue':
+          if (d.emitNodeId) {
+            p.pcCallbacks?.onSetTextValue?.(String(d.emitNodeId), String(d.emitValue ?? ''));
+          }
+          break;
+        case 'pcProperties/pcpSetStyleDecl':
+          if (d.emitNodeId && d.emitProp) {
+            if (d.emitIsMixin) {
+              p.styleMixinCallbacks?.onSetDecl?.(String(d.emitProp), String(d.emitValue ?? ''));
+            } else {
+              p.pcCallbacks?.onSetStyleDecl?.(
+                String(d.emitNodeId),
+                String(d.emitProp),
+                String(d.emitValue ?? ''),
+              );
+            }
+          }
+          break;
+        case 'pcProperties/pcpRemoveStyleDecl':
+          if (d.emitNodeId && d.emitProp) {
+            if (d.emitIsMixin) {
+              p.styleMixinCallbacks?.onRemoveDecl?.(String(d.emitProp));
+            } else {
+              p.pcCallbacks?.onRemoveStyleDecl?.(String(d.emitNodeId), String(d.emitProp));
+            }
+          }
+          break;
+        case 'pcProperties/pcpSetPseudoStyleDecl':
+          if (d.emitNodeId && d.emitPseudo && d.emitProp) {
+            if (d.emitIsMixin) {
+              p.styleMixinCallbacks?.onSetPseudoDecl?.(
+                String(d.emitPseudo),
+                String(d.emitProp),
+                String(d.emitValue ?? ''),
+              );
+            } else {
+              p.pcCallbacks?.onSetPseudoStyleDecl?.(
+                String(d.emitNodeId),
+                String(d.emitPseudo),
+                String(d.emitProp),
+                String(d.emitValue ?? ''),
+              );
+            }
+          }
+          break;
+        case 'pcProperties/pcpRemovePseudoStyleDecl':
+          if (d.emitNodeId && d.emitPseudo && d.emitProp) {
+            if (d.emitIsMixin) {
+              p.styleMixinCallbacks?.onRemovePseudoDecl?.(String(d.emitPseudo), String(d.emitProp));
+            } else {
+              p.pcCallbacks?.onRemovePseudoStyleDecl?.(
+                String(d.emitNodeId),
+                String(d.emitPseudo),
+                String(d.emitProp),
+              );
+            }
+          }
+          break;
+        case 'pcProperties/pcpSetGlobalStyleDecl':
+          if (d.emitNodeId && d.emitTarget && d.emitProp) {
+            if (d.emitIsMixin) {
+              p.styleMixinCallbacks?.onSetGlobalDecl?.(
+                String(d.emitTarget),
+                String(d.emitProp),
+                String(d.emitValue ?? ''),
+              );
+            } else {
+              p.pcCallbacks?.onSetGlobalStyleDecl?.(
+                String(d.emitNodeId),
+                String(d.emitTarget),
+                String(d.emitProp),
+                String(d.emitValue ?? ''),
+              );
+            }
+          }
+          break;
+        case 'pcProperties/pcpRemoveGlobalStyleDecl':
+          if (d.emitNodeId && d.emitTarget && d.emitProp) {
+            if (d.emitIsMixin) {
+              p.styleMixinCallbacks?.onRemoveGlobalDecl?.(String(d.emitTarget), String(d.emitProp));
+            } else {
+              p.pcCallbacks?.onRemoveGlobalStyleDecl?.(
+                String(d.emitNodeId),
+                String(d.emitTarget),
+                String(d.emitProp),
+              );
+            }
+          }
+          break;
+        case 'pcProperties/pcpSetAttr':
+          if (d.emitNodeId && d.emitName) {
+            p.pcCallbacks?.onSetAttr?.(
+              String(d.emitNodeId),
+              String(d.emitName),
+              String(d.emitValue ?? ''),
+            );
+          }
+          break;
+        case 'pcProperties/pcpRemoveAttr':
+          if (d.emitNodeId && d.emitName) {
+            p.pcCallbacks?.onRemoveAttr?.(String(d.emitNodeId), String(d.emitName));
+          }
+          break;
+        case 'pcProperties/pcpJumpToUsedBy':
+          if (d.emitFile) {
+            p.pcCallbacks?.onJumpToUsedBy?.({
+              file: String(d.emitFile),
+              component: (d.emitOptComponent as string | null) ?? undefined,
+              nodeId: (d.emitUsedNodeId as string | null) ?? undefined,
+            });
+          }
+          break;
+        case 'pcProperties/pcpJumpToSource':
+          if (d.emitSourcePath) {
+            p.pcCallbacks?.onJumpToSource?.(
+              String(d.emitSourcePath),
+              (d.emitSourceComponent as string | null) ?? null,
+            );
+          }
+          break;
+        case 'pcProperties/pcpActivateVariant':
+          if (Array.isArray(d.emitVariantNames) && d.emitVariantNames.length > 0) {
+            p.pcCallbacks?.onActivateVariant?.(d.emitVariantNames as string[]);
+          }
+          break;
+        case 'pcProperties/pcpMixinClosed':
+          p.styleMixinCallbacks?.onClose();
+          break;
+        case 'pcProperties/pcpMixinVariantSelected':
+          p.styleMixinCallbacks?.onSelectVariant((d.emitVariant as string | null) ?? null);
+          break;
+        case 'pcProperties/pcpFitAll':
+          p.onFitAll?.();
+          break;
+        case 'pcProperties/pcpSelectArtboard':
+          if (d.emitArtboardId) p.onSelectArtboard?.(String(d.emitArtboardId));
+          break;
+
+        // InspectorEngine (all 5 nested inspector slots)
+        case 'inspectorEngine/ieControlChanged':
+          if (d.emitControlId && d.emitValue !== null && d.emitValue !== undefined) {
+            p.inspectorCallbacks.onChange(
+              (d.emitTargetId as string | null) ?? null,
+              String(d.emitControlId),
+              d.emitValue as InspectorControlValue,
+              (d.emitCoalesceKey as string | null) ?? undefined,
+            );
+          }
+          break;
+        case 'inspectorEngine/ieControlReset':
+          if (d.emitControlId) {
+            p.inspectorCallbacks.onReset?.(
+              (d.emitTargetId as string | null) ?? null,
+              String(d.emitControlId),
+            );
+          }
+          break;
+        case 'inspectorEngine/ieControlLockToggled':
+          if (d.emitControlId) {
+            p.inspectorCallbacks.onToggleLock?.(
+              (d.emitTargetId as string | null) ?? null,
+              String(d.emitControlId),
+              Boolean(d.emitNextLocked),
+            );
+          }
+          break;
+        case 'inspectorEngine/ieDragStateChanged':
+          if (d.emitControlId) {
+            p.inspectorCallbacks.onControlDragStateChange?.(
+              String(d.emitControlId),
+              Boolean(d.emitDragging),
+            );
+          }
+          break;
+        case 'inspectorEngine/ieJumpToSource':
+          if (d.emitSourcePath) {
+            p.inspectorCallbacks.onJumpToSource?.(
+              String(d.emitSourcePath),
+              (d.emitSourceComponent as string | null) ?? null,
+            );
+          }
+          break;
       }
     });
 
     const panelHost = document.createElement('div');
     hostEl.appendChild(panelHost);
 
-    const inspExtern = createInspectorEngineExtern(() => snap.inspectorCallbacks);
+    const colorPickerLeafExtern = createColorPickerLeafExtern(() => ({
+      onChange: (t, id, v, ck) => snap.inspectorCallbacks.onChange(t, id, v, ck),
+      onControlDragStateChange: (id, dragging) =>
+        snap.inspectorCallbacks.onControlDragStateChange?.(id, dragging),
+      onSaveColorToken: (req) => snap.inspectorCallbacks.onSaveColorToken?.(req),
+      colorTokenTargetLabel: snap.inspectorCallbacks.colorTokenTargetLabel,
+    }));
+    const mountInspExtern = (ctx: InspectorEngineContextHandle) =>
+      createNestedMountExtern((el) =>
+        mountInspectorEngineView(el, ctx, {
+          scheduler,
+          externs: { '@dotwork/ui/ColorPickerLeaf': colorPickerLeafExtern },
+        }),
+      );
     mounted = mountRightPanelView(panelHost, rpCtx, {
       scheduler,
       externs: {
@@ -807,84 +1269,56 @@ export function createRightPanelBinder(
         '@dotwork/ui/StatesSlot': createNestedMountExtern((el) =>
           mountStatesSectionView(el, statesCtx, { scheduler }),
         ),
-        '@dotwork/ui/InspectorEngine': inspExtern,
+        '@dotwork/ui/InspectorEngine': mountInspExtern(inspDesignCtx),
         '@dotwork/ui/MultiSelectSlot': createNestedMountExtern((el) =>
           mountMultiSelectionView(el, multiCtx, { scheduler }),
         ),
-        '@dotwork/ui/PcDesignSlot': createPcPropertiesExtern(
-          () => ({
-            pcDesign: snap.pcDesignData,
-            styleMixin: snap.styleMixinData,
-            pageOverview: snap.pageOverview,
-          }),
-          () => ({
-            pcCallbacks: snap.pcCallbacks,
-            mixinCallbacks: snap.styleMixinCallbacks,
-            onFitAll: snap.onFitAll,
-            onSelectArtboard: snap.onSelectArtboard,
-          }),
-          'design',
+        '@dotwork/ui/PcDesignSlot': createNestedMountExtern((el) =>
+          mountPcPropertiesView(el, pcDesignCtx, { scheduler }),
         ),
         '@dotwork/ui/TransitionSlot': createNestedMountExtern((el) =>
           mountTransitionSectionView(el, transCtx, {
             scheduler,
-            externs: { '@dotwork/ui/InspectorEngine': inspExtern },
+            externs: { '@dotwork/ui/InspectorEngine': mountInspExtern(inspTransCtx) },
           }),
         ),
-        '@dotwork/ui/PropsInspectorEngine': inspExtern,
-        '@dotwork/ui/PcPropsSlot': createPcPropertiesExtern(
-          () => ({ pcProperties: snap.pcPropsData }),
-          () => ({ pcCallbacks: snap.pcCallbacks }),
-          'properties',
+        '@dotwork/ui/PropsInspectorEngine': mountInspExtern(inspPropsCtx),
+        '@dotwork/ui/PcPropsSlot': createNestedMountExtern((el) =>
+          mountPcPropertiesView(el, pcPropsCtx, { scheduler }),
         ),
         '@dotwork/ui/TriggersSlot': createNestedMountExtern((el) =>
           mountTriggersPlaybackView(el, trigCtx, {
             scheduler,
-            externs: { '@dotwork/ui/InspectorEngine': inspExtern },
+            externs: { '@dotwork/ui/InspectorEngine': mountInspExtern(inspTrigCtx) },
           }),
         ),
         '@dotwork/ui/PinnedThreadSlot': createNestedMountExtern((el) =>
           mountThreadViewRoot(el, threadCtx, {
             scheduler,
             externs: {
-              '@dotwork/ui/ThreadRichBody': createThreadRichBodyExtern(
-                () => snap.threadBlockCallbacks ?? {},
-              ),
+              '@dotwork/ui/DoodlePreviewSvg': createDoodlePreviewSvgExtern(),
               '@dotwork/ui/ThreadFileAttach': createThreadFileAttachExtern(
                 () => snap.pinnedThread?.onUploadFile,
               ),
             },
           }),
         ),
-        '@dotwork/ui/ChatThreadStream': createChatThreadStreamExtern(
-          () => ({
-            messages: snap.messages,
-            projectSources: snap.projectSources,
-            liveOptions: snap.liveOptions,
-            canUndoEdit: snap.canUndoEdit,
-            doodleStrokeCount: snap.doodleStrokeCount,
-            pinResolveAction: snap.pinResolveAction
-              ? {
-                  resolved: snap.pinResolveAction.resolved,
-                  claimedBy: snap.pinResolveAction.claimedBy,
-                }
-              : null,
-          }),
-          () => ({
-            ...(snap.threadBlockCallbacks ?? {}),
-            onPickChoice: (id) => snap.onPickChoice?.(id),
-            onQuickReply: (prompt) => snap.onSendMessage?.(prompt),
-            onOpenLightbox: (url, label) => rpCtx.in.lightboxOpened({ url, label }),
-            onUndoEdit: () => snap.onUndoEdit?.(),
-            onClearDoodles: () => snap.onClearDoodles?.(),
-            onTogglePinResolve: () => snap.pinResolveAction?.onToggle(),
+        '@dotwork/ui/ChatThreadStream': createNestedMountExtern((el) =>
+          mountChatThreadStreamView(el, chatStreamCtx, {
+            scheduler,
+            externs: {
+              '@dotwork/ui/DoodlePreviewSvg': createDoodlePreviewSvgExtern(),
+            },
           }),
         ),
-        '@dotwork/ui/ThreadFileAttach': createThreadFileAttachExtern(() => snap.onUploadFile),
+        '@dotwork/ui/ThreadFileAttach': createThreadFileAttachExtern(
+          () => snap.onUploadFile,
+          () => snap.onAddAttachment,
+        ),
         '@dotwork/ui/DesignPopoverSlot': createNestedMountExtern((el) =>
           mountDesignPopoverView(el, popCtx, {
             scheduler,
-            externs: { '@dotwork/ui/InspectorEngine': inspExtern },
+            externs: { '@dotwork/ui/InspectorEngine': mountInspExtern(inspPopCtx) },
           }),
         ),
         '@dotwork/ui/BelowPanelSlot': () => {
@@ -912,6 +1346,27 @@ export function createRightPanelBinder(
         },
       },
     });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (rpCtx.views.ui().lightboxOpen) {
+        e.stopPropagation();
+        rpCtx.in.closeLightboxClicked();
+        return;
+      }
+      const ssUi = statesCtx.views.ui();
+      if (ssUi.variantMenuOpen || ssUi.entityMenuOpen) {
+        e.stopPropagation();
+        statesCtx.in.closeMenusClicked();
+        return;
+      }
+      if (rpCtx.views.ui().runSettingsOpen) {
+        e.stopPropagation();
+        rpCtx.in.closeRunSettingsClicked();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    unbindEsc = () => window.removeEventListener('keydown', onKeyDown, true);
   };
 
   const buildSnapshot = (): RightPanelSnapshot | null => {
@@ -1102,6 +1557,7 @@ export function createRightPanelBinder(
         onSelectTab: (tab) => studio.contexts.studioShell.in.rightTabSelected({ tab }),
         onToggleOpen: () => studio.contexts.studioShell.in.panelToggled({ side: 'right' }),
         onStepBack: () => studio.contexts.selection.in.unwindRequested(),
+        diagnostics: st.stage.pcDiagnostics,
         designSections: EMPTY_INSPECTOR_SECTIONS,
         propertiesSections: EMPTY_INSPECTOR_SECTIONS,
         inspectorCallbacks: { onChange: NOOP_INSPECTOR_CHANGE },
@@ -1217,6 +1673,13 @@ export function createRightPanelBinder(
           }),
         onRemoveAttachment: (attachmentId) =>
           studio.contexts.notes.in.attachmentRemoved({ attachmentId }),
+        onAddAttachment: (file) =>
+          studio.contexts.notes.in.attachmentAdded({
+            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name,
+            url: file.url,
+            kind: file.kind ?? null,
+          }),
         onPickChoice: (choiceId) => {
           for (const note of notes) {
             for (const reply of note.replies) {
@@ -2056,6 +2519,14 @@ export function createRightPanelBinder(
     };
 
     const pcCallbacks: PcPropertiesPanelCallbacks = {
+      onRenameNode:
+        env.onPcLayerMutate && !pcIsReadOnly
+          ? (nodeId, nextName) =>
+              env.onPcLayerMutate!(
+                { op: 'renameNode', nodeId, name: nextName },
+                `Rename to ${nextName}`,
+              )
+          : undefined,
       onSwitchTarget: env.onSelectPcPage
         ? (file, compName) => env.onSelectPcPage!(file, compName || undefined)
         : undefined,
@@ -2567,6 +3038,7 @@ export function createRightPanelBinder(
         if (selectedStyleMixin) studio.contexts.stage.in.styleMixinSelected({ mixin: null });
         else studio.contexts.selection.in.unwindRequested();
       },
+      diagnostics: pcDiagnostics,
       designSections: hideNormalInspector ? EMPTY_INSPECTOR_SECTIONS : designSections,
       propertiesSections: hideNormalInspector ? EMPTY_INSPECTOR_SECTIONS : propertiesSections,
       inspectorCallbacks: {
@@ -2648,6 +3120,7 @@ export function createRightPanelBinder(
       hideChat: Boolean(snap.hideChat),
       scopeTitle: snap.scopeTitle,
       canStepBack: snap.canStepBack,
+      diagnostics: snap.diagnostics,
       designSections: snap.designSections,
       propertiesSections: snap.propertiesSections,
       hasStatesSection: Boolean(snap.statesConfig),
@@ -2762,6 +3235,7 @@ export function createRightPanelBinder(
 
     if (snap.pinnedThread) {
       const pt = snap.pinnedThread;
+      const tbc = snap.threadBlockCallbacks;
       thread.in.synced({
         variant: 'panel',
         threadId: pt.threadId,
@@ -2778,8 +3252,126 @@ export function createRightPanelBinder(
         canCancelActive: Boolean(pt.onCancelActive),
         canRevertTx: Boolean(pt.onRevertTx),
         canQuickReply: true,
+        blobUrlTemplate: tbc?.resolveBlobUrl ? tbc.resolveBlobUrl('__SHA__') : '',
+        canAnswerPrompt: Boolean(tbc?.onAnswerPrompt),
+        canSelectGallery: Boolean(tbc?.onSelectGallery),
+        canReact: Boolean(tbc?.onReact),
       });
     }
+
+    if (chatStream) {
+      const tbc = snap.threadBlockCallbacks;
+      chatStream.in.synced({
+        messages: snap.messages,
+        projectSources: snap.projectSources ?? [],
+        liveProposalItems: snap.liveOptions?.items ?? [],
+        liveProposalActiveId: snap.liveOptions?.activeId ?? null,
+        canUndoEdit: Boolean(snap.canUndoEdit),
+        doodleStrokeCount: snap.doodleStrokeCount ?? 0,
+        hasPinResolve: Boolean(snap.pinResolveAction),
+        pinResolved: Boolean(snap.pinResolveAction?.resolved),
+        pinClaimedBy: snap.pinResolveAction?.claimedBy ?? null,
+        blobUrlTemplate: tbc?.resolveBlobUrl ? tbc.resolveBlobUrl('__SHA__') : '',
+        canAnswerPrompt: Boolean(tbc?.onAnswerPrompt),
+        canSelectGallery: Boolean(tbc?.onSelectGallery),
+        canReact: Boolean(tbc?.onReact),
+        canOpenLightbox: true,
+        canClearDoodles: Boolean(snap.onClearDoodles),
+        canUndoAction: Boolean(snap.onUndoEdit),
+      });
+    }
+
+    if (pcDesign) {
+      const pcCbs = snap.pcCallbacks;
+      const mxCbs = snap.styleMixinCallbacks;
+      const isMixin = Boolean(snap.styleMixinData && mxCbs);
+      pcDesign.in.synced({
+        slotKind: 'design',
+        pcData: snap.pcDesignData ?? null,
+        styleMixin: snap.styleMixinData ?? null,
+        pageOverview: snap.pageOverview ?? null,
+        canOverrideSlot: Boolean(pcCbs?.onOverrideSlot),
+        canResetSlot: Boolean(pcCbs?.onResetSlot),
+        canRenameNode: Boolean(pcCbs?.onRenameNode),
+        canSetModes: Boolean(pcCbs?.onSetModes),
+        canSetFrameBounds: Boolean(pcCbs?.onSetFrameBounds),
+        canSetTextValue: Boolean(pcCbs?.onSetTextValue),
+        canSetStyleDecl: Boolean(isMixin ? mxCbs?.onSetDecl : pcCbs?.onSetStyleDecl),
+        canRemoveStyleDecl: Boolean(isMixin ? mxCbs?.onRemoveDecl : pcCbs?.onRemoveStyleDecl),
+        canSetPseudoStyleDecl: Boolean(isMixin ? mxCbs?.onSetPseudoDecl : pcCbs?.onSetPseudoStyleDecl),
+        canRemovePseudoStyleDecl: Boolean(
+          isMixin ? mxCbs?.onRemovePseudoDecl : pcCbs?.onRemovePseudoStyleDecl,
+        ),
+        canSetGlobalStyleDecl: Boolean(isMixin ? mxCbs?.onSetGlobalDecl : pcCbs?.onSetGlobalStyleDecl),
+        canRemoveGlobalStyleDecl: Boolean(
+          isMixin ? mxCbs?.onRemoveGlobalDecl : pcCbs?.onRemoveGlobalStyleDecl,
+        ),
+        canSetAttr: Boolean(pcCbs?.onSetAttr),
+        canRemoveAttr: Boolean(pcCbs?.onRemoveAttr),
+        canJumpToSource: Boolean(pcCbs?.onJumpToSource),
+        canActivateVariant: Boolean(pcCbs?.onActivateVariant),
+      });
+    }
+
+    if (pcProps) {
+      const pcCbs = snap.pcCallbacks;
+      pcProps.in.synced({
+        slotKind: 'properties',
+        pcData: snap.pcPropsData ?? null,
+        styleMixin: null,
+        pageOverview: null,
+        canOverrideSlot: Boolean(pcCbs?.onOverrideSlot),
+        canResetSlot: Boolean(pcCbs?.onResetSlot),
+        canRenameNode: Boolean(pcCbs?.onRenameNode),
+        canSetModes: Boolean(pcCbs?.onSetModes),
+        canSetFrameBounds: Boolean(pcCbs?.onSetFrameBounds),
+        canSetTextValue: Boolean(pcCbs?.onSetTextValue),
+        canSetStyleDecl: Boolean(pcCbs?.onSetStyleDecl),
+        canRemoveStyleDecl: Boolean(pcCbs?.onRemoveStyleDecl),
+        canSetPseudoStyleDecl: Boolean(pcCbs?.onSetPseudoStyleDecl),
+        canRemovePseudoStyleDecl: Boolean(pcCbs?.onRemovePseudoStyleDecl),
+        canSetGlobalStyleDecl: Boolean(pcCbs?.onSetGlobalStyleDecl),
+        canRemoveGlobalStyleDecl: Boolean(pcCbs?.onRemoveGlobalStyleDecl),
+        canSetAttr: Boolean(pcCbs?.onSetAttr),
+        canRemoveAttr: Boolean(pcCbs?.onRemoveAttr),
+        canJumpToSource: Boolean(pcCbs?.onJumpToSource),
+        canActivateVariant: Boolean(pcCbs?.onActivateVariant),
+      });
+    }
+
+    const canReset = Boolean(snap.inspectorCallbacks.onReset);
+    const canToggleLock = Boolean(snap.inspectorCallbacks.onToggleLock);
+    const canJumpToSource = Boolean(snap.inspectorCallbacks.onJumpToSource);
+    inspDesign?.in.synced({
+      sections: snap.designSections,
+      canReset,
+      canToggleLock,
+      canJumpToSource,
+    });
+    inspProps?.in.synced({
+      sections: snap.propertiesSections,
+      canReset,
+      canToggleLock,
+      canJumpToSource,
+    });
+    inspTrans?.in.synced({
+      sections: snap.transitionConfig?.sections ?? EMPTY_INSPECTOR_SECTIONS,
+      canReset,
+      canToggleLock,
+      canJumpToSource,
+    });
+    inspTrig?.in.synced({
+      sections: snap.triggersConfig?.stateSections ?? EMPTY_INSPECTOR_SECTIONS,
+      canReset,
+      canToggleLock,
+      canJumpToSource,
+    });
+    inspPop?.in.synced({
+      sections: snap.popoverConfig?.transitionSections ?? EMPTY_INSPECTOR_SECTIONS,
+      canReset,
+      canToggleLock,
+      canJumpToSource,
+    });
 
     updateMinimap();
   };

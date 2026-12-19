@@ -3,8 +3,9 @@ mount DesignPopoverView to designPopover.flow {
   ariaLabel      <- ui.ariaLabel
   title          <- ui.title
   pickTitle      <- ui.pickTitle
-  pickApplyLabel <- ui.pickApplyLabel
-  morphPctText   <- ui.morphPctText
+  pickApplyLabel        <- ui.pickApplyLabel
+  pickApplyDisabledFlag <- ui.pickApplyDisabled
+  morphPctText          <- ui.morphPctText
   morphValueStr  <- ui.morphValueStr
 
   isTransition      <- ui.isTransition
@@ -60,7 +61,6 @@ mount DesignPopoverView to designPopover.flow {
     label     <- row.label
     valueText <- row.valueText
     testId    <- row.testId
-    checkMark <- row.checkMark
     checked   <- row.checked
     on clicked -> pickParamToggled(id: row.id)
   }

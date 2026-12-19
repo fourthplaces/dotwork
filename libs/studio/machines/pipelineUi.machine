@@ -25,7 +25,6 @@ context pipelineUi (layer: ui) {
     label: string,
     roleLabel: string,
     imgUrl: string,
-    starGlyph: string,
     starTitle: string,
     depthValue: string,
     depthReadout: string,

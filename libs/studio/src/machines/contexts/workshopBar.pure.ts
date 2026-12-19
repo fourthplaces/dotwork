@@ -62,11 +62,13 @@ export const workshopBarPure = defineWorkshopBarPure({
         const hit = resolveExcl(data, ev.id);
         data.emitName = hit ? hit.name : '';
         data.emitExclusiveStates = hit ? hit.states : null;
+        data.emitStack = false;
         return next.stay();
       },
       flagClicked(_st, ev, next, data) {
         data.emitName = resolveFlag(data, ev.id) ?? '';
         data.emitExclusiveStates = null;
+        data.emitStack = Boolean(ev.stack);
         return next.stay();
       },
       openAddVariant(_st, _ev, next, data) {
@@ -106,12 +108,14 @@ export const workshopBarPure = defineWorkshopBarPure({
         const hit = resolveExcl(data, ev.id);
         data.emitName = hit ? hit.name : '';
         data.emitExclusiveStates = hit ? hit.states : null;
+        data.emitStack = false;
         return next.browsing();
       },
       flagClicked(_st, ev, next, data) {
         data.variantDraft = '';
         data.emitName = resolveFlag(data, ev.id) ?? '';
         data.emitExclusiveStates = null;
+        data.emitStack = Boolean(ev.stack);
         return next.browsing();
       },
       variantDraftChanged(_st, ev, data) {

@@ -151,6 +151,8 @@ public component SmNewProjectModal {
           alignItems: center
           justifyContent: space-between
           gap: theme.space04
+          padding: { bottom: theme.space03 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
         }
 
         strong titleEl {
@@ -201,6 +203,8 @@ public component SmNewProjectModal {
           alignItems: center
           justifyContent: flex-end
           gap: theme.space03
+          padding: { top: theme.space03 }
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
         }
 
         button cancelBtn(type: "button") {
@@ -280,6 +284,8 @@ public component SmShortcutsModal {
           alignItems: center
           justifyContent: space-between
           gap: theme.space04
+          padding: { bottom: theme.space03 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
         }
 
         strong titleEl {
@@ -362,6 +368,8 @@ public component SmDoodleModal {
           alignItems: center
           justifyContent: space-between
           gap: theme.space04
+          padding: { bottom: theme.space03 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
         }
 
         strong titleEl {
@@ -403,6 +411,7 @@ public component SmDoodleModal {
 
         input titleInput(type: "text", value: title, placeholder: "Sketch title…") {
           on input -> titleChanged
+          on enter -> savePressed
           on cancel -> closed
           style {
             flex: 1

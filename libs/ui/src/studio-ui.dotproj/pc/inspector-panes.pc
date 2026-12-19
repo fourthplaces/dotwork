@@ -1,6 +1,7 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
 import "./inspector-controls.pc" as kit
 
 /**
@@ -57,7 +58,7 @@ public component InspectorLegoKitCanvas {
         kit.InspectorRowHeader {
           insert left {
             kit.InspectorLockBtn(locked: true) {
-              text "🔒"
+              icons.IconLock(size: "xs")
             }
             kit.InspectorLabel(scrub: true, locked: true) {
               text "Mark Size"
@@ -423,7 +424,7 @@ public component BrushworkPropertiesCanvas {
         kit.InspectorRowHeader {
           insert left {
             kit.InspectorLockBtn(locked: true) {
-              text "🔒"
+              icons.IconLock(size: "xs")
             }
             kit.InspectorLabel(scrub: true, locked: true) {
               text "Impasto Relief"
@@ -662,7 +663,7 @@ public component RenderModulePropertiesCanvas {
         kit.InspectorRowHeader {
           insert left {
             kit.InspectorLockBtn(locked: true) {
-              text "🔒"
+              icons.IconLock(size: "xs")
             }
             kit.InspectorLabel(scrub: true, locked: true) {
               text "Wave Velocity"

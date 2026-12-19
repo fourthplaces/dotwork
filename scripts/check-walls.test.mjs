@@ -598,3 +598,38 @@ test('wall 25 enforces zero-React pc-dom purity and zero-sidecar MountedTarget b
   });
   assert.equal(good.status, 0, good.output);
 });
+
+test('wall 26 forbids raw UI emoji in Studio .pc/widgets and duplicate static data-testid within a .pc component', () => {
+  const bad = check({
+    'libs/ui/src/studio-ui.dotproj/pc/bad-panel.pc': `target html
+public component BadPanel {
+  render div root {
+    button a(data-testid: "dup-btn") { text "🔒" }
+    button b(data-testid: "dup-btn") { text "OK" }
+  }
+}
+`,
+    'libs/ui/src/widgets/badWidget.ts': 'export const icon = "💧";\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 26 .*bad-panel\.pc.*raw UI emoji/, bad.output);
+  assert.match(bad.output, /wall 26 .*bad-panel\.pc.*duplicates static data-testid "dup-btn"/, bad.output);
+  assert.match(bad.output, /wall 26 .*badWidget\.ts.*raw UI emoji/, bad.output);
+
+  const good = check({
+    'libs/ui/src/studio-ui.dotproj/pc/good-panel.pc': `target html
+public component GoodPanel {
+  prop aTestId = "ok-btn"
+  prop bTestId = ""
+  render div root {
+    button a(data-testid: aTestId) { text "OK" }
+    button b(data-testid: bTestId) { text "OK" }
+    // @wall-allow: reaction-emoji
+    span rx { text "🔥" }
+  }
+}
+`,
+    'libs/ui/src/widgets/goodWidget.ts': 'export const svg = "<svg></svg>";\n',
+  });
+  assert.equal(good.status, 0, good.output);
+});

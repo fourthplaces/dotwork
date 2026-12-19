@@ -18,7 +18,6 @@ context historyReelBar (layer: ui) {
     beatLabel: string,
     authorText: string,
     changedText: string,
-    bookmarkGlyph: string,
     bookmarkTitle: string,
     blinkLabel: string,
     prepareLabel: string,

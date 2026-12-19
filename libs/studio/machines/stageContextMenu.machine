@@ -1,0 +1,55 @@
+// Canvas right-click context menu (`StageContextMenuView`) `.machine`:
+// Owns open/closed state, menu coordinates, and keyed menu entries.
+
+context stageContextMenu (layer: ui) {
+  enum ScmEntryKind { item, divider }
+
+  struct ScmEntryView {
+    id: string,
+    kind: ScmEntryKind,
+    label: string,
+    shortcut: string,
+    testId: string,
+    hasShortcut: bool,
+    danger: bool,
+  }
+
+  struct ScmUiView {
+    open: bool,
+    menuX: f64,
+    menuY: f64,
+    entries: ScmEntryView[],
+  }
+
+  in synced(
+    open: bool,
+    menuX: f64,
+    menuY: f64,
+    entries: ScmEntryView[],
+  )
+  in itemClicked(id: string)
+  in closed
+
+  pub fact scmItemClicked(emitId: string)
+  pub fact scmClosed
+
+  machine flow {
+    data {
+      open: bool = false
+      menuX: f64 = 0.0
+      menuY: f64 = 0.0
+      entries: ScmEntryView[] = []
+      emitId: string = ""
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on itemClicked -> stay emit pub scmItemClicked(emitId)
+        on closed -> stay emit pub scmClosed
+      }
+    }
+  }
+
+  pub view ui: ScmUiView reads flow
+}

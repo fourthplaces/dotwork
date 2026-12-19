@@ -84,6 +84,7 @@ public component FnFileRow {
   variant hasBadge
   variant hasOutline
   variant outlineExpanded
+  variant isToken
   variant canRename
   variant canDelete
   variant hovered trigger { hover }
@@ -153,8 +154,18 @@ public component FnFileRow {
         style variant outlineExpanded { transform: rotate(90deg) }
         icons.IconChevronRight(size: "xs")
       }
+      span outlineSpacer(aria-hidden: "true") {
+        style { display: inline-block; width: 14px; flexShrink: 0 }
+        style variant hasOutline { display: none }
+      }
+      span tokFileIcon {
+        style { display: none; color: theme.accent; flexShrink: 0 }
+        style variant isToken { display: inline-flex }
+        icons.IconToken(size: "xs")
+      }
       span fileIcon {
         style { display: inline-flex; color: theme.inkMuted; flexShrink: 0 }
+        style variant isToken { display: none }
         style variant active { color: theme.accent }
         icons.IconFile(size: "xs")
       }
@@ -202,7 +213,6 @@ public component FnFileRow {
           cursor: pointer
         }
         style variant hovered + canRename { display: inline-flex }
-        style variant active + canRename { display: inline-flex }
         icons.IconPencil(size: "xs")
       }
       button deleteBtn(type: "button", title: "Delete file", aria-label: "Delete file") {
@@ -220,7 +230,6 @@ public component FnFileRow {
           cursor: pointer
         }
         style variant hovered + canDelete { display: inline-flex }
-        style variant active + canDelete { display: inline-flex }
         icons.IconTrash(size: "xs")
       }
     }
@@ -277,6 +286,7 @@ public component FnOutlineRow {
   prop depth: number = 1
   variant isComponent
   variant isToken
+  variant isMixin
   variant hovered trigger { hover }
   signal selected
 
@@ -323,6 +333,11 @@ public component FnOutlineRow {
         style variant isToken { display: inline-flex }
         icons.IconToken(size: "xs")
       }
+      span mixinIcon {
+        style { display: none; color: theme.accent; flexShrink: 0 }
+        style variant isMixin { display: inline-flex }
+        icons.IconPalette(size: "xs")
+      }
       span lbl {
         style { minWidth: 0; overflow: hidden; textOverflow: ellipsis; whiteSpace: nowrap }
         text name
@@ -347,6 +362,7 @@ public component FnSymbolRow {
   variant active
   variant isComponent
   variant isToken
+  variant isMixin
   variant hovered trigger { hover }
   signal selected
   signal hovered
@@ -400,10 +416,16 @@ public component FnSymbolRow {
         style variant isToken { display: inline-flex }
         icons.IconToken(size: "xs")
       }
+      span mixinIcon {
+        style { display: none; color: theme.accent; flexShrink: 0 }
+        style variant isMixin { display: inline-flex }
+        icons.IconPalette(size: "xs")
+      }
       span fileIcon {
         style { display: inline-flex; color: theme.inkMuted; flexShrink: 0 }
         style variant isComponent { display: none }
         style variant isToken { display: none }
+        style variant isMixin { display: none }
         icons.IconFile(size: "xs")
       }
       span lbl {
@@ -498,6 +520,7 @@ public component FnRefactorNotice {
   variant isError
   signal confirmPrimary
   signal confirmCascade
+  signal confirmLeaveRef
   signal cancelled
 
   render div root {
@@ -556,6 +579,21 @@ public component FnRefactorNotice {
         style variant isDelete { display: inline-flex }
         text "Delete usages"
       }
+      button leaveRefBtn(type: "button") {
+        on press -> confirmLeaveRef
+        style {
+          display: none
+          padding: { x: theme.space03, y: theme.space01 }
+          radius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.border }
+          background: transparent
+          color: theme.inkSecondary
+          font: { family: theme.fontSans, size: theme.textMicro, weight: 500 }
+          cursor: pointer
+        }
+        style variant isDelete { display: inline-flex }
+        text "Leave Ref"
+      }
       button cancelBtn(type: "button") {
         on press -> cancelled
         style {
@@ -596,7 +634,7 @@ public component FilesNavPanel {
       width: 100%
       height: 100%
       minHeight: 0
-      padding: theme.space03
+      padding: { x: theme.space04, y: theme.space03 }
       color: theme.inkPrimary
     }
 
@@ -708,7 +746,7 @@ public component FilesNavPanel {
       slot rows {
         div empty {
           style {
-            padding: theme.space04
+            padding: { x: 0, y: theme.space04 }
             textAlign: center
             color: theme.inkMuted
             font: { family: theme.fontSans, size: theme.textXs }

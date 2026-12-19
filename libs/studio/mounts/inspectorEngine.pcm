@@ -1,0 +1,489 @@
+mount InspectorEngineView to inspectorEngine.flow {
+  tokenListId <- ui.tokenListId
+  isEmpty     <- ui.isEmpty
+
+  each tokenOptsSlot <- ui.tokenOpts (key: id) as InspTokenOpt {
+    value <- row.value
+  }
+
+  each rowsSlot <- ui.rows (key: id) match rowKind {
+    sectionHeader => InspSectionHeaderRow {
+      title             <- row.label
+      testId            <- row.rowTestId
+      expandedAria      <- row.expandedAria
+      firstSection      <- row.firstSection
+      collapsed         <- row.collapsed
+      canRemoveOptional <- row.canRemoveOptional
+      on clicked               -> sectionToggled(sectionId: row.sectionId)
+      on removeOptionalClicked -> optionalRemoved(targetId: row.targetId, controlId: row.optionalControlId)
+    }
+
+    optionalAdd => InspOptionalAddRow {
+      label        <- row.label
+      testId       <- row.rowTestId
+      firstSection <- row.firstSection
+      on clicked -> optionalAdded(targetId: row.targetId, controlId: row.optionalControlId)
+    }
+
+    disclosure => InspDisclosureRow {
+      label <- row.label
+      open  <- row.disclosureOpen
+      on clicked -> disclosureToggled(key: row.disclosureKey)
+    }
+
+    slider => InspSliderRow {
+      rowTestId     <- row.rowTestId
+      inputTestId   <- row.inputTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      valueText     <- row.valueText
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      minStr        <- row.minStr
+      maxStr        <- row.maxStr
+      stepStr       <- row.stepStr
+      valueStr      <- row.valueStr
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on valueInput        -> sliderInput(targetId: row.targetId, controlId: row.controlId)
+      on dragStarted       -> sliderDragStarted(controlId: row.controlId)
+      on dragPointerEnded  -> sliderDragEnded(controlId: row.controlId)
+      on dragBlurred       -> sliderDragEnded(controlId: row.controlId)
+    }
+
+    number => InspNumberRow {
+      rowTestId     <- row.rowTestId
+      inputTestId   <- row.inputTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      prefix        <- row.prefix
+      placeholder   <- row.placeholder
+      valueStr      <- row.valueStr
+      listId        <- row.listId
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      hasPrefix     <- row.hasPrefix
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on valueCommitted    -> numberCommitted(targetId: row.targetId, controlId: row.controlId)
+    }
+
+    numberPair => InspNumberPairRow {
+      rowTestId    <- row.rowTestId
+      label0       <- row.label0
+      prefix0      <- row.prefix0
+      value0Str    <- row.value0Str
+      input0TestId <- row.input0TestId
+      label1       <- row.label1
+      prefix1      <- row.prefix1
+      value1Str    <- row.value1Str
+      input1TestId <- row.input1TestId
+      listId       <- row.listId
+      isOverride0  <- row.isOverride0
+      isToken0     <- row.isToken0
+      isOverride1  <- row.isOverride1
+      isToken1     <- row.isToken1
+      on val0Committed -> numberCommitted(targetId: row.targetId, controlId: row.controlId)
+      on val1Committed -> numberCommitted(targetId: row.targetId, controlId: row.controlId1)
+    }
+
+    vec2 => InspVec2Row {
+      rowTestId     <- row.rowTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      stepStr       <- row.stepStr
+      axis0Label    <- row.axis0Label
+      axis1Label    <- row.axis1Label
+      val0Str       <- row.val0Str
+      val1Str       <- row.val1Str
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      isLinkable    <- row.isLinkable
+      isLinked      <- row.isLinked
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on linkToggled       -> vec2LinkToggled(controlId: row.controlId)
+      on val0Committed     -> vec2Axis0Committed(targetId: row.targetId, controlId: row.controlId)
+      on val1Committed     -> vec2Axis1Committed(targetId: row.targetId, controlId: row.controlId)
+    }
+
+    quad => InspQuadRow {
+      rowTestId     <- row.rowTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      allStr        <- row.allStr
+      topStr        <- row.topStr
+      rightStr      <- row.rightStr
+      bottomStr     <- row.bottomStr
+      leftStr       <- row.leftStr
+      listId        <- row.listId
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      isLinked      <- row.isLinked
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on linkToggled       -> quadLinkToggled(controlId: row.controlId)
+      on allCommitted      -> quadAllCommitted(targetId: row.targetId, controlId: row.controlId)
+      on topCommitted      -> quadSideCommitted(targetId: row.targetId, controlId: row.controlId, side: "top")
+      on rightCommitted    -> quadSideCommitted(targetId: row.targetId, controlId: row.controlId, side: "right")
+      on bottomCommitted   -> quadSideCommitted(targetId: row.targetId, controlId: row.controlId, side: "bottom")
+      on leftCommitted     -> quadSideCommitted(targetId: row.targetId, controlId: row.controlId, side: "left")
+    }
+
+    angle => InspAngleRow {
+      rowTestId     <- row.rowTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      valueText     <- row.valueText
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      valueStr      <- row.valueStr
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on valueInput        -> angleInput(targetId: row.targetId, controlId: row.controlId)
+    }
+
+    color => InspColorRow {
+      rowTestId     <- row.rowTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      slot colorPickerSlot extern "@dotwork/ui/ColorPickerLeaf" (from: row.colorData)
+    }
+
+    segmented => InspSegmentedRow {
+      rowTestId     <- row.rowTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      each optionsSlot <- row.options (key: id) as InspSegOption {
+        label  <- row.label
+        testId <- row.testId
+        active <- row.active
+        on clicked -> optionPicked(targetId: row.targetId, controlId: row.controlId, value: row.value, active: row.active, clearOnActive: row.clearOnActive)
+      }
+    }
+
+    select => InspSelectRow {
+      rowTestId     <- row.rowTestId
+      inputTestId   <- row.inputTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      valueStr      <- row.valueStr
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on valueChanged      -> selectChanged(targetId: row.targetId, controlId: row.controlId)
+      each optionsSlot <- row.options (key: id) as InspSelectOption {
+        value <- row.value
+        label <- row.label
+      }
+    }
+
+    toggle => InspToggleRow {
+      rowTestId    <- row.rowTestId
+      toggleTestId <- row.inputTestId
+      label        <- row.label
+      labelTitle   <- row.labelTitle
+      resetTestId  <- row.resetTestId
+      lockTitle    <- row.lockTitle
+      checkedAria  <- row.checkedAria
+      checked      <- row.checked
+      isOverride   <- row.isOverride
+      isToken      <- row.isToken
+      canReset     <- row.canReset
+      showLock     <- row.showLock
+      isLocked     <- row.isLocked
+      on labelClicked -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on resetClicked -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked  -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on toggled      -> toggleClicked(targetId: row.targetId, controlId: row.controlId, current: row.checked)
+    }
+
+    text => InspTextRow {
+      rowTestId     <- row.rowTestId
+      inputTestId   <- row.inputTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      placeholder   <- row.placeholder
+      valueStr      <- row.valueStr
+      listId        <- row.listId
+      inputReadOnly <- row.inputReadOnly
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on valueCommitted    -> textCommitted(targetId: row.targetId, controlId: row.controlId)
+    }
+
+    image => InspImageRow {
+      rowTestId   <- row.rowTestId
+      inputTestId <- row.inputTestId
+      label       <- row.label
+      labelTitle  <- row.labelTitle
+      valueStr    <- row.valueStr
+      diagMessage <- row.diagMessage
+      hasImage    <- row.hasImage
+      hasSamples  <- row.hasSamples
+      hasDiag     <- row.hasDiag
+      diagError   <- row.diagError
+      on valueCommitted -> textCommitted(targetId: row.targetId, controlId: row.controlId)
+      on clearClicked   -> imageCleared(targetId: row.targetId, controlId: row.controlId)
+      each optionsSlot <- row.options (key: id) as InspPillOption {
+        label  <- row.label
+        title  <- row.title
+        active <- row.active
+        on clicked -> optionPicked(targetId: row.targetId, controlId: row.controlId, value: row.value, active: row.active, clearOnActive: row.clearOnActive)
+      }
+    }
+
+    stylePreset => InspStylePresetRow {
+      rowTestId         <- row.rowTestId
+      label             <- row.label
+      labelTitle        <- row.labelTitle
+      activeLabel       <- row.activeLabel
+      filterQuery       <- row.filterQuery
+      createDraft       <- row.createDraft
+      createPlaceholder <- row.createPlaceholder
+      diagMessage       <- row.diagMessage
+      isOverride        <- row.isOverride
+      hasActivePreset   <- row.hasActivePreset
+      menuOpen          <- row.menuOpen
+      allowCreate       <- row.allowCreate
+      hasDiag           <- row.hasDiag
+      diagError         <- row.diagError
+      on triggerClicked     -> presetMenuToggled(controlId: row.controlId)
+      on detachClicked      -> presetDetached(targetId: row.targetId, controlId: row.controlId)
+      on filterChanged      -> presetFilterChanged
+      on createDraftChanged -> presetCreateDraftChanged
+      on createSubmitted    -> presetCreateSubmitted(targetId: row.targetId, controlId: row.controlId)
+      each optionsSlot <- row.options (key: id) as InspStylePresetItem {
+        label      <- row.label
+        summary    <- row.summary
+        active     <- row.active
+        hasSummary <- row.hasSummary
+        on clicked -> optionPicked(targetId: row.targetId, controlId: row.controlId, value: row.value, active: row.active, clearOnActive: row.clearOnActive)
+      }
+    }
+
+    seed => InspSeedRow {
+      rowTestId     <- row.rowTestId
+      inputTestId   <- row.inputTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      valueStr      <- row.valueStr
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on valueCommitted    -> seedCommitted(targetId: row.targetId, controlId: row.controlId)
+      on randomizeClicked  -> seedRandomized(targetId: row.targetId, controlId: row.controlId)
+    }
+
+    pills => InspPillsRow {
+      rowTestId     <- row.rowTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      each optionsSlot <- row.options (key: id) as InspPillOption {
+        label  <- row.label
+        title  <- row.title
+        active <- row.active
+        on clicked -> optionPicked(targetId: row.targetId, controlId: row.controlId, value: row.value, active: row.active, clearOnActive: row.clearOnActive)
+      }
+    }
+
+    alignMatrix => InspAlignMatrixRow {
+      rowTestId     <- row.rowTestId
+      label         <- row.label
+      labelTitle    <- row.labelTitle
+      sourceTitle   <- row.sourceTitle
+      resetTestId   <- row.resetTestId
+      lockTitle     <- row.lockTitle
+      diagMessage   <- row.diagMessage
+      a00 <- row.a00
+      a10 <- row.a10
+      a20 <- row.a20
+      a01 <- row.a01
+      a11 <- row.a11
+      a21 <- row.a21
+      a02 <- row.a02
+      a12 <- row.a12
+      a22 <- row.a22
+      isOverride    <- row.isOverride
+      isToken       <- row.isToken
+      hasSourceJump <- row.hasSourceJump
+      canReset      <- row.canReset
+      showLock      <- row.showLock
+      isLocked      <- row.isLocked
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on labelClicked      -> labelAltClicked(targetId: row.targetId, controlId: row.controlId, canReset: row.canReset)
+      on sourceJumpClicked -> sourceJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+      on resetClicked      -> resetClicked(targetId: row.targetId, controlId: row.controlId)
+      on lockClicked       -> lockClicked(targetId: row.targetId, controlId: row.controlId, locked: row.isLocked)
+      on pick00 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "start:start")
+      on pick10 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "center:start")
+      on pick20 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "end:start")
+      on pick01 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "start:center")
+      on pick11 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "center:center")
+      on pick21 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "end:center")
+      on pick02 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "start:end")
+      on pick12 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "center:end")
+      on pick22 -> alignPicked(targetId: row.targetId, controlId: row.controlId, encoded: "end:end")
+    }
+
+    action => InspActionRow {
+      rowTestId    <- row.rowTestId
+      actionTestId <- row.inputTestId
+      label        <- row.label
+      disabledFlag <- row.actionDisabled
+      isAccent     <- row.isAccent
+      isActive     <- row.isActive
+      isBusy       <- row.isBusy
+      on clicked -> actionClicked(targetId: row.targetId, controlId: row.controlId)
+    }
+  }
+}

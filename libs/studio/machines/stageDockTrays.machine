@@ -1,0 +1,79 @@
+// Stage dock progress & AI variation trays (`StageDockTraysView`) `.machine`.
+
+context stageDockTrays (layer: ui) {
+  struct SdtProposalView {
+    id: string,
+    label: string,
+    titleText: string,
+    dismissTitle: string,
+    dismissAria: string,
+    active: bool,
+  }
+
+  struct SdtUiView {
+    visible: bool,
+    hasProgress: bool,
+    hasProgressDetail: bool,
+    progressDone: bool,
+    progressTitle: string,
+    progressTargetId: string,
+    progressDetail: string,
+    progressPct: f64,
+    hasProposals: bool,
+    showKeep: bool,
+    canDismissAll: bool,
+    proposals: SdtProposalView[],
+  }
+
+  in synced(
+    hasProgress: bool,
+    progressTitle: string,
+    progressTargetId: string,
+    progressDetail: string,
+    progressFraction: f64,
+    proposals: SdtProposalView[],
+    showKeep: bool,
+    canDismissAll: bool,
+  )
+  in progressDismissed
+  in proposalHovered(id: string)
+  in proposalClicked(id: string)
+  in proposalDismissed(id: string)
+  in keepClicked
+  in dismissAllClicked
+
+  pub fact sdtProgressDismissed
+  pub fact sdtProposalHovered(emitId: string)
+  pub fact sdtProposalClicked(emitId: string)
+  pub fact sdtProposalDismissed(emitId: string)
+  pub fact sdtKeepClicked
+  pub fact sdtDismissAllClicked
+
+  machine flow {
+    data {
+      hasProgress: bool = false
+      progressTitle: string = ""
+      progressTargetId: string = ""
+      progressDetail: string = ""
+      progressFraction: f64 = 0.0
+      proposals: SdtProposalView[] = []
+      showKeep: bool = false
+      canDismissAll: bool = false
+      emitId: string = ""
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on progressDismissed -> stay emit pub sdtProgressDismissed
+        on proposalHovered -> stay emit pub sdtProposalHovered(emitId)
+        on proposalClicked -> stay emit pub sdtProposalClicked(emitId)
+        on proposalDismissed -> stay emit pub sdtProposalDismissed(emitId)
+        on keepClicked -> stay emit pub sdtKeepClicked
+        on dismissAllClicked -> stay emit pub sdtDismissAllClicked
+      }
+    }
+  }
+
+  pub view ui: SdtUiView reads flow
+}

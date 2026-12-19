@@ -799,6 +799,10 @@ test('Wave 2B stage-bar machines (previewHud, workshopBar, pipelineUi, history, 
     canCancelActive: true,
     canRevertTx: true,
     canQuickReply: true,
+    blobUrlTemplate: '/api/blobs/__SHA__',
+    canAnswerPrompt: true,
+    canSelectGallery: true,
+    canReact: true,
   });
   const tvUi = tv.views.ui();
   assert.equal(tvUi.steps.length, 1);
@@ -1011,6 +1015,7 @@ test('Wave 4A right-section machines (multiSelection, transitionSection, trigger
     hideChat: false,
     scopeTitle: 'HeroCard',
     canStepBack: true,
+    diagnostics: [],
     designSections: [],
     propertiesSections: [],
     hasStatesSection: false,
@@ -1047,7 +1052,7 @@ test('Wave 4A right-section machines (multiSelection, transitionSection, trigger
   assert.equal(emitted.at(-1)?.fact, 'rightPanel/rpMessageSent');
   assert.equal(emitted.at(-1)?.payload.emitText, 'Make it brighter');
   assert.equal(rp.views.ui().composerDraft, '');
-  rp.in.lightboxOpened({ url: 'https://example.com/a.png', label: 'Take A' });
+  rp.in.lightboxOpened({ url: 'https://example.com/a.png', label: 'Take A', choiceId: null, picked: false });
   assert.equal(rp.views.ui().lightboxOpen, true);
   rp.in.closeLightboxClicked();
   assert.equal(rp.views.ui().lightboxOpen, false);
@@ -1111,15 +1116,19 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
     doodleMode: 'off',
     doodleColor: '#85aed1',
     doodleStrokeCount: 0,
+    hasGesturePath: false,
     zoom: 1.25,
     fps: 60,
     dotCount: 1200,
     loadingText: '',
     loadingDetail: '',
+    loadingProgress: null,
     directPromptTargetLabel: 'HeroCard',
     directPromptBusy: false,
     canTogglePlay: true,
     canResetSim: true,
+    canCaptureFilmstrip: false,
+    filmstripLoading: false,
     canvasTools: [
       { id: 'select', label: 'Select', shortcut: 'V' },
       { id: 'frame', label: 'Frame', shortcut: 'F' },
@@ -1127,6 +1136,12 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
     activeCanvasToolId: 'select',
     timeline: null,
     timelinePlaying: false,
+    timelineScopeLabel: 'Scene',
+    timelineChoices: [],
+    activeTimelineId: '',
+    editableKeyframes: false,
+    editableTiming: false,
+    selectedKeyframeId: null,
     dockLenses: [{ id: 'canvas', label: 'Canvas' }],
     activeDockLens: 'canvas',
     autoKey: false,

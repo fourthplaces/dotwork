@@ -276,33 +276,17 @@ export function createLayerTreeInteractionsExtern(
       attachedParent = null;
     };
 
-    const focusVisibleRenameInput = () => {
-      if (!attachedParent) return;
-      const inputs = attachedParent.querySelectorAll<HTMLInputElement>('input[type="text"]');
-      for (const inp of inputs) {
-        if (inp.offsetParent !== null) {
-          if (document.activeElement !== inp) {
-            inp.focus();
-            inp.select();
-          }
-          break;
-        }
-      }
-    };
-
     const scrollSelected = () => {
       if (!attachedParent) return;
       const selected = attachedParent.querySelector('[aria-selected="true"]');
       if (selected instanceof HTMLElement) {
         selected.scrollIntoView({ block: 'nearest', behavior: 'instant' });
       }
-      focusVisibleRenameInput();
     };
 
     queueMicrotask(() => {
       ensureAttached();
       if (lastSelectedSig) scrollSelected();
-      else focusVisibleRenameInput();
     });
 
     return {
@@ -317,8 +301,6 @@ export function createLayerTreeInteractionsExtern(
           } else {
             scrollSelected();
           }
-        } else if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(focusVisibleRenameInput);
         }
       },
       destroy() {
@@ -327,55 +309,4 @@ export function createLayerTreeInteractionsExtern(
       },
     };
   };
-}
-
-/** Create a lightweight SVG icon button for collapsed panel reveal pills (pure zero-React DOM). */
-export function createRevealIconButton(opts: {
-  title: string;
-  icon: 'home' | 'panelLeft' | 'panelRight';
-  onClick: () => void;
-}): HTMLButtonElement {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'dw-icon-btn';
-  btn.title = opts.title;
-  btn.setAttribute('aria-label', opts.title);
-  btn.addEventListener('click', opts.onClick);
-
-  const svgNs = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNs, 'svg');
-  svg.setAttribute('width', '14');
-  svg.setAttribute('height', '14');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.75');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-
-  if (opts.icon === 'home') {
-    const p1 = document.createElementNS(svgNs, 'path');
-    p1.setAttribute('d', 'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8');
-    const p2 = document.createElementNS(svgNs, 'path');
-    p2.setAttribute(
-      'd',
-      'M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
-    );
-    svg.appendChild(p1);
-    svg.appendChild(p2);
-  } else {
-    const rect = document.createElementNS(svgNs, 'rect');
-    rect.setAttribute('x', '3');
-    rect.setAttribute('y', '3');
-    rect.setAttribute('width', '18');
-    rect.setAttribute('height', '18');
-    rect.setAttribute('rx', '2');
-    const path = document.createElementNS(svgNs, 'path');
-    path.setAttribute('d', opts.icon === 'panelLeft' ? 'M9 3v18' : 'M15 3v18');
-    svg.appendChild(rect);
-    svg.appendChild(path);
-  }
-  btn.appendChild(svg);
-  return btn;
 }

@@ -1,0 +1,19 @@
+mount StageContextMenuView to stageContextMenu.flow {
+  open  <- ui.open
+  menuX <- ui.menuX
+  menuY <- ui.menuY
+
+  on closed -> closed
+
+  each entriesSlot <- ui.entries (key: id) match kind {
+    divider => StageContextMenuDividerRow {}
+    item => StageContextMenuItemRow {
+      label       <- row.label
+      shortcut    <- row.shortcut
+      testId      <- row.testId
+      hasShortcut <- row.hasShortcut
+      danger      <- row.danger
+      on clicked -> itemClicked(id: row.id)
+    }
+  }
+}

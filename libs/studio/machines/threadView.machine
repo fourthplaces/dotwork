@@ -1,8 +1,136 @@
 // Shared ThreadView (`ThreadViewRoot`) `.machine`:
-// Owns step-group expansion, reply composer draft, typing presence, and thread actions.
+// Owns step-group expansion, reply composer draft, typing presence, rich block
+// prompt interaction state, and thread actions.
 
 context threadView (layer: ui) {
   enum TvRowKind { revision, designer, user }
+  enum TvRichBlockKind { attachments, prompt, gallery, filmstrip, doodle, reactions }
+
+  struct RichPromptDraftEntry {
+    promptId: string,
+    selectedIds: string[],
+    sliderValue: f64?,
+    customNote: string,
+  }
+
+  struct TvRichAttachmentChipView {
+    id: string,
+    testId: string,
+    name: string,
+    detailText: string,
+    imageUrl: string,
+    hasImage: bool,
+  }
+
+  struct TvRichPromptOptionView {
+    id: string,
+    entryId: string,
+    promptId: string,
+    optionId: string,
+    testId: string,
+    label: string,
+    detail: string,
+    swatchColor: string,
+    swatchColor2: string,
+    swatchColor3: string,
+    swatchColor4: string,
+    swatchColor5: string,
+    imageUrl: string,
+    isSelected: bool,
+    isMulti: bool,
+    hasSwatch: bool,
+    hasSwatch2: bool,
+    hasSwatch3: bool,
+    hasSwatch4: bool,
+    hasSwatch5: bool,
+    hasImage: bool,
+    hasDetail: bool,
+    disabled: bool,
+  }
+
+  struct TvRichGalleryItemView {
+    id: string,
+    entryId: string,
+    galleryId: string,
+    itemId: string,
+    testId: string,
+    label: string,
+    detail: string,
+    imageUrl: string,
+    selected: bool,
+    hasImage: bool,
+    hasDetail: bool,
+    disabled: bool,
+  }
+
+  struct TvRichFilmstripFrameView {
+    id: string,
+    name: string,
+    imageUrl: string,
+    detailText: string,
+    hasImage: bool,
+  }
+
+  struct TvRichReactionPillView {
+    id: string,
+    entryId: string,
+    emoji: string,
+    label: string,
+    testId: string,
+    title: string,
+    isQuick: bool,
+    disabled: bool,
+  }
+
+  struct TvRichBlockRowView {
+    id: string,
+    blockKind: TvRichBlockKind,
+    entryId: string,
+    testId: string,
+    chips: TvRichAttachmentChipView[],
+    promptId: string,
+    question: string,
+    subtitle: string,
+    answeredTestId: string,
+    answerText: string,
+    sliderMin: string,
+    sliderMax: string,
+    sliderStep: string,
+    sliderValueStr: string,
+    sliderReadout: string,
+    sliderMinLabel: string,
+    sliderMaxLabel: string,
+    applyLabel: string,
+    submitLabel: string,
+    customNote: string,
+    isSuperseded: bool,
+    hasSubtitle: bool,
+    isAnswered: bool,
+    showOptions: bool,
+    showSlider: bool,
+    hasSliderEnds: bool,
+    canApplySlider: bool,
+    showMultiSubmit: bool,
+    canSubmitMulti: bool,
+    multiSubmitDisabled: bool,
+    showCustomInput: bool,
+    canSendCustom: bool,
+    sendCustomDisabled: bool,
+    showUseDefaults: bool,
+    options: TvRichPromptOptionView[],
+    galleryId: string,
+    title: string,
+    hasTitle: bool,
+    galleryItems: TvRichGalleryItemView[],
+    frames: TvRichFilmstripFrameView[],
+    metaText: string,
+    hasMeta: bool,
+    blobUrl: string,
+    hasBlobUrl: bool,
+    hasSvg: bool,
+    svgData: DoodlePreviewLeafData?,
+    pills: TvRichReactionPillView[],
+  }
 
   struct TvStepView {
     id: string,
@@ -32,7 +160,7 @@ context threadView (layer: ui) {
     bodyText: string,
     hasAuthor: bool,
     hasQuickReplies: bool,
-    richBody: ThreadRichBodyData,
+    richBlocks: TvRichBlockRowView[],
     quickReplies: TvQuickReplyView[],
   }
 
@@ -58,6 +186,7 @@ context threadView (layer: ui) {
     hasActiveStatus: bool,
     canCancelActive: bool,
     canSend: bool,
+    sendDisabled: bool,
     hasSeenBy: bool,
     canToggleResolve: bool,
     resolved: bool,
@@ -81,6 +210,10 @@ context threadView (layer: ui) {
     canCancelActive: bool,
     canRevertTx: bool,
     canQuickReply: bool,
+    blobUrlTemplate: string,
+    canAnswerPrompt: bool,
+    canSelectGallery: bool,
+    canReact: bool,
   )
   in stepsToggled
   in cancelClicked
@@ -93,6 +226,16 @@ context threadView (layer: ui) {
   in quickReplyClicked(prompt: string)
   in resolveToggled
 
+  in promptOptionClicked(entryId: string, promptId: string, optionId: string, isMulti: bool)
+  in promptSliderChanged(promptId: string, value: string)
+  in promptSliderApplied(entryId: string, promptId: string)
+  in promptMultiSubmitted(entryId: string, promptId: string)
+  in promptCustomInput(promptId: string, value: string)
+  in promptCustomSubmitted(entryId: string, promptId: string)
+  in promptDefaultsClicked(entryId: string, promptId: string)
+  in galleryItemClicked(entryId: string, galleryId: string, itemId: string)
+  in reactionClicked(entryId: string, emoji: string)
+
   pub fact tvReplySubmitted(variant: "popover" | "panel", threadId: string, emitText: string)
   pub fact tvTypingChanged(variant: "popover" | "panel", threadId: string, emitTyping: bool)
   pub fact tvCancelRequested(variant: "popover" | "panel", threadId: string)
@@ -100,6 +243,17 @@ context threadView (layer: ui) {
   pub fact tvQuickReplySelected(variant: "popover" | "panel", threadId: string, emitPrompt: string)
   pub fact tvResolveToggled(variant: "popover" | "panel", threadId: string)
   pub fact tvCloseRequested(variant: "popover" | "panel", threadId: string)
+  pub fact tvPromptAnswered(
+    variant: "popover" | "panel",
+    threadId: string,
+    emitEntryId: string,
+    emitPromptId: string,
+    emitSelectedIds: string[],
+    emitPromptValue: f64?,
+    emitPromptNote: string?,
+  )
+  pub fact tvGallerySelected(variant: "popover" | "panel", threadId: string, emitEntryId: string, emitGalleryId: string, emitGalleryItemId: string)
+  pub fact tvReacted(variant: "popover" | "panel", threadId: string, emitEntryId: string, emitEmoji: string)
 
   machine flow {
     data {
@@ -118,13 +272,28 @@ context threadView (layer: ui) {
       canCancelActive: bool = false
       canRevertTx: bool = false
       canQuickReply: bool = false
-      stepsExpanded: bool = false
+      blobUrlTemplate: string = ""
+      canAnswerPrompt: bool = false
+      canSelectGallery: bool = false
+      canReact: bool = false
+
       draft: string = ""
+      stepsExpanded: bool = false
+      promptDrafts: RichPromptDraftEntry[] = []
+
       emitText: string = ""
       emitTyping: bool = false
       emitTxId: string = ""
       emitTxGroupId: string? = null
       emitPrompt: string = ""
+      emitEntryId: string = ""
+      emitPromptId: string = ""
+      emitSelectedIds: string[] = []
+      emitPromptValue: f64? = null
+      emitPromptNote: string? = null
+      emitGalleryId: string = ""
+      emitGalleryItemId: string = ""
+      emitEmoji: string = ""
     }
 
     states initial ready {
@@ -140,9 +309,19 @@ context threadView (layer: ui) {
         on undoClicked -> stay emit pub tvRevertRequested(variant, threadId, emitTxId, emitTxGroupId)
         on quickReplyClicked -> stay emit pub tvQuickReplySelected(variant, threadId, emitPrompt)
         on resolveToggled -> stay emit pub tvResolveToggled(variant, threadId)
+
+        on promptOptionClicked -> stay emit pub tvPromptAnswered(variant, threadId, emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on promptSliderChanged
+        on promptSliderApplied -> stay emit pub tvPromptAnswered(variant, threadId, emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on promptMultiSubmitted -> stay emit pub tvPromptAnswered(variant, threadId, emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on promptCustomInput
+        on promptCustomSubmitted -> stay emit pub tvPromptAnswered(variant, threadId, emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on promptDefaultsClicked -> stay emit pub tvPromptAnswered(variant, threadId, emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on galleryItemClicked -> stay emit pub tvGallerySelected(variant, threadId, emitEntryId, emitGalleryId, emitGalleryItemId)
+        on reactionClicked -> stay emit pub tvReacted(variant, threadId, emitEntryId, emitEmoji)
       }
     }
   }
 
-  pub view ui: TvUiView reads flow
+  view ui: TvUiView reads flow
 }

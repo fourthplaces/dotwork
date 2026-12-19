@@ -1,6 +1,151 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+public component RpDiagRow {
+  prop message = ""
+  prop code = ""
+  prop fileLabel = ""
+
+  variant isError
+  variant hasCode
+  variant hasFile
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      alignItems: flex-start
+      gap: 6px
+      width: 100%
+      padding: { x: theme.space02, y: 4px }
+      border: none
+      borderRadius: theme.radiusXs
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textMicro }
+      textAlign: left
+      cursor: pointer
+    }
+    style variant hover {
+      background: theme.surfaceHover
+    }
+    on click -> clicked
+
+    span sevDot {
+      style {
+        width: 6px
+        height: 6px
+        marginTop: 4px
+        borderRadius: theme.radiusPill
+        background: theme.warn
+        flexShrink: 0
+      }
+      style variant isError {
+        background: theme.danger
+      }
+    }
+
+    div meta {
+      style {
+        flex: 1
+        minWidth: 0
+        display: flex
+        flexDirection: column
+        gap: 1px
+      }
+
+      span msgEl {
+        style {
+          color: theme.inkPrimary
+          lineHeight: 1.35
+          wordBreak: break-word
+        }
+        text message
+      }
+
+      div subRow {
+        style {
+          display: flex
+          alignItems: center
+          gap: 6px
+          color: theme.inkMuted
+          font: { family: theme.fontMono, size: 10px }
+        }
+        span codeEl {
+          style {
+            display: none
+          }
+          style variant hasCode {
+            display: inline
+          }
+          text code
+        }
+        span fileEl {
+          style {
+            display: none
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          style variant hasFile {
+            display: inline
+          }
+          text fileLabel
+        }
+      }
+    }
+  }
+}
+
+public component RpStarterBtn {
+  prop label = ""
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      width: 100%
+      padding: { x: theme.space03, y: 7px }
+      borderRadius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      textAlign: left
+      cursor: pointer
+    }
+    style variant hover {
+      background: theme.surfaceHover
+      border: { width: 1px, style: solid, color: theme.border }
+    }
+    on click -> clicked
+
+    span lbl {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+
+    span arrow {
+      style {
+        display: inline-flex
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      icons.IconArrowRight(size: "xs")
+    }
+  }
+}
 
 public component RpQueuedRow {
   prop textVal = ""
@@ -10,6 +155,7 @@ public component RpQueuedRow {
 
   variant hasBadge
 
+  signal editClicked
   signal sendNowClicked
   signal removeClicked
 
@@ -18,7 +164,7 @@ public component RpQueuedRow {
       display: flex
       alignItems: center
       justifyContent: space-between
-      gap: theme.space3
+      gap: theme.space02
       padding: { x: theme.space03, y: 5px }
       borderRadius: theme.radiusSm
       background: theme.bgWell
@@ -41,13 +187,34 @@ public component RpQueuedRow {
     span bdg {
       style {
         display: none
-        font: { size: theme.textBody }
+        font: { size: theme.textMicro }
         color: theme.inkMuted
+        flexShrink: 0
       }
       style variant hasBadge {
         display: inline
       }
       text badgeText
+    }
+
+    button editBtn(type: "button", title: "Edit in composer") {
+      style {
+        height: 20px
+        padding: { x: 5px, y: 0 }
+        borderRadius: theme.radiusXs
+        border: { width: 1px, style: solid, color: theme.borderHairline }
+        background: transparent
+        color: theme.inkMuted
+        font: { family: inherit, size: theme.textMicro, weight: 500 }
+        cursor: pointer
+        flexShrink: 0
+      }
+      style variant hover {
+        color: theme.inkPrimary
+        background: theme.surfaceHover
+      }
+      on click -> editClicked
+      text "Edit"
     }
 
     button sendBtn(type: "button", data-testid: sendNowTestId) {
@@ -58,24 +225,39 @@ public component RpQueuedRow {
         border: { width: 1px, style: solid, color: theme.accent }
         background: theme.accentSoft
         color: theme.inkPrimary
-        font: { family: inherit, size: theme.textBody, weight: 600 }
+        font: { family: inherit, size: theme.textMicro, weight: 600 }
         cursor: pointer
+        flexShrink: 0
+      }
+      style variant hover {
+        background: theme.accent
+        color: theme.bgCanvas
       }
       on click -> sendNowClicked
       text "Send now"
     }
 
-    button remBtn(type: "button", aria-label: "Remove queued message") {
+    button remBtn(type: "button", aria-label: "Remove queued message", title: "Remove") {
       style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 18px
+        height: 18px
         border: none
+        borderRadius: theme.radiusXs
         background: transparent
         color: theme.inkMuted
-        font: { size: theme.textSmall }
         cursor: pointer
         padding: 0
+        flexShrink: 0
+      }
+      style variant hover {
+        color: theme.inkPrimary
+        background: theme.surfaceHover
       }
       on click -> removeClicked
-      text "×"
+      icons.IconClose(size: "xs")
     }
   }
 }
@@ -99,7 +281,7 @@ public component RpSwarmWorkerRow {
       padding: { x: theme.space3, y: 3px }
       borderRadius: theme.radiusXs
       background: theme.bgPanelSubtle
-      font: { size: theme.textBody }
+      font: { size: theme.textMicro }
     }
 
     span lbl {
@@ -134,12 +316,16 @@ public component RpSwarmWorkerRow {
           border: { width: 1px, style: solid, color: theme.border }
           background: transparent
           color: theme.inkMuted
-          font: { family: inherit, size: theme.textBody }
+          font: { family: inherit, size: theme.textMicro }
           cursor: pointer
         }
         style variant running {
           display: inline-flex
           alignItems: center
+        }
+        style variant hover {
+          color: theme.inkPrimary
+          background: theme.surfaceHover
         }
         on click -> stopClicked
         text "Stop"
@@ -150,18 +336,41 @@ public component RpSwarmWorkerRow {
 
 public component RpLiveStepRow {
   prop label = ""
-  prop statusGlyph = "✓"
+
+  variant ok
 
   render div root {
     style {
       display: flex
       alignItems: center
       gap: 5px
-      font: { size: theme.textBody }
+      font: { size: theme.textMicro }
       color: theme.inkMuted
     }
-    span g {
-      text statusGlyph
+    span okIcon {
+      style {
+        display: none
+        color: theme.live
+        flexShrink: 0
+      }
+      style variant ok {
+        display: inline-flex
+      }
+      icons.IconCheck(size: "xs")
+    }
+    span runDot {
+      style {
+        display: inline-block
+        width: 5px
+        height: 5px
+        margin: { x: 3px, y: 0 }
+        borderRadius: theme.radiusPill
+        background: theme.accent
+        flexShrink: 0
+      }
+      style variant ok {
+        display: none
+      }
     }
     span lbl {
       style {
@@ -176,6 +385,9 @@ public component RpLiveStepRow {
 
 public component RpAttachmentChip {
   prop name = ""
+  prop thumbUrl = ""
+
+  variant hasThumb
 
   signal removeClicked
 
@@ -183,27 +395,72 @@ public component RpAttachmentChip {
     style {
       display: inline-flex
       alignItems: center
-      gap: theme.space02
-      padding: { x: theme.space3, y: theme.space01 }
+      gap: 5px
+      padding: { top: 3px, right: 5px, bottom: 3px, left: 5px }
       borderRadius: theme.radiusSm
       background: theme.bgWell
       border: { width: 1px, style: solid, color: theme.borderHairline }
-      font: { size: theme.textBody }
+      font: { size: theme.textMicro }
       color: theme.inkPrimary
+      maxWidth: 180px
     }
+
+    img thumb(src: thumbUrl, alt: name) {
+      style {
+        display: none
+        width: 18px
+        height: 18px
+        borderRadius: 3px
+        objectFit: cover
+        flexShrink: 0
+      }
+      style variant hasThumb {
+        display: block
+      }
+    }
+
+    span fileIcon {
+      style {
+        display: inline-flex
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      style variant hasThumb {
+        display: none
+      }
+      icons.IconFile(size: "xs")
+    }
+
     span lbl {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
       text name
     }
-    button remBtn(type: "button", aria-label: "Remove attachment") {
+
+    button remBtn(type: "button", aria-label: "Remove attachment", title: "Remove") {
       style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 16px
+        height: 16px
         border: none
+        borderRadius: theme.radiusXs
         background: transparent
         color: theme.inkMuted
         cursor: pointer
         padding: 0
+        flexShrink: 0
+      }
+      style variant hover {
+        color: theme.inkPrimary
+        background: theme.surfaceHover
       }
       on click -> removeClicked
-      text "×"
+      icons.IconClose(size: "xs")
     }
   }
 }
@@ -224,8 +481,12 @@ public component RpResponderBtn {
       border: { width: 1px, style: solid, color: theme.borderHairline }
       background: transparent
       color: theme.inkMuted
-      font: { family: inherit, size: theme.textBody, weight: 500 }
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
       cursor: pointer
+    }
+    style variant hover {
+      color: theme.inkPrimary
+      background: theme.surfaceHover
     }
     style variant active {
       border: { width: 1px, style: solid, color: theme.accent }
@@ -237,7 +498,7 @@ public component RpResponderBtn {
   }
 }
 
-public component RpModelBtn {
+public component RpSegBtn {
   prop label = ""
   prop testId = ""
 
@@ -247,30 +508,90 @@ public component RpModelBtn {
 
   render button root(type: "button", data-testid: testId) {
     style {
+      flex: 1
       height: 22px
-      padding: { x: 7px, y: 0 }
-      borderRadius: theme.radiusSm
-      border: { width: 1px, style: solid, color: theme.borderHairline }
+      padding: { x: 6px, y: 0 }
+      borderRadius: theme.radiusXs
+      border: none
       background: transparent
       color: theme.inkMuted
-      font: { family: inherit, size: theme.textBody, weight: 500 }
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
       cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant hover {
+      color: theme.inkPrimary
     }
     style variant active {
-      border: { width: 1px, style: solid, color: theme.accent }
-      background: theme.accentSoft
+      background: theme.surfaceHover
       color: theme.inkPrimary
+      font: { weight: 600 }
     }
     on click -> clicked
     text label
   }
 }
 
+public component RpModelOption {
+  prop value = ""
+  prop label = ""
+
+  render option root(value: value) {
+    text label
+  }
+}
+
+public component RpModelSelectRow {
+  prop label = ""
+  prop testId = ""
+  prop selectedModelId = ""
+
+  signal changed(value: string)
+
+  render label root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      font: { size: theme.textMicro }
+      color: theme.inkMuted
+    }
+
+    span lbl {
+      style {
+        flexShrink: 0
+      }
+      text label
+    }
+
+    select sel(data-testid: testId, value: selectedModelId) {
+      style {
+        flex: 1
+        minWidth: 0
+        height: 22px
+        padding: { x: 5px, y: 0 }
+        borderRadius: theme.radiusXs
+        border: { width: 1px, style: solid, color: theme.borderHairline }
+        background: theme.bgPanelSubtle
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textMicro }
+        cursor: pointer
+      }
+      on change -> changed
+      slot optionsSlot
+    }
+  }
+}
+
 public component RightPanelView {
   prop panelWidth = 300px
+  prop popoverRight = 324px
   prop scopeTitle = ""
+  prop diagSummary = ""
   prop designEmptyTitle = "No visual styles"
   prop designEmptyHint = "Select a layer on the canvas or in Layers to edit its visual styles."
+  prop chatEmptySub = ""
   prop workingTitle = "Working…"
   prop typingText = ""
   prop seenByText = ""
@@ -279,17 +600,25 @@ public component RightPanelView {
   prop doodleLabel = ""
   prop doodleDimLabel = "Dim"
   prop composerDraft = ""
-  prop composerPlaceholder = "Ask Designer to edit or explore…"
-  prop sendBtnLabel = "Send"
+  prop composerPlaceholder = "Ask Dotwork to edit, animate, or paint…"
+  prop runSettingsLabel = "Swarm"
+  prop runCountLabel = "Agents"
+  prop sendBtnTitle = "Send"
+  prop sendDisabled: bool = true
   prop feedbackNotice = ""
   prop lightboxUrl = ""
   prop lightboxLabel = ""
+  prop lightboxPickLabel = "Pick this direction"
 
   variant tabDesign
   variant tabProperties
   variant tabChat
   variant showChatTab
   variant canStepBack
+
+  variant showDiagnostics
+  variant diagHasErrors
+  variant diagOpen
 
   variant hasStatesSection
   variant hasDesignInspector
@@ -305,6 +634,8 @@ public component RightPanelView {
 
   variant showChatEmpty
   variant hasPinnedThread
+  variant showChatStream
+  variant showChatComposer
   variant showLiveWorking
   variant hasSwarmWorkers
   variant hasTyping
@@ -316,35 +647,47 @@ public component RightPanelView {
   variant hasQueuedMessages
   variant hasAttachments
   variant runSettingsOpen
+  variant runSettingsActive
+  variant showRunCount
+  variant showRunAxis
+  variant showRunModels
+  variant hasCustomModels
   variant experimentBold
   variant canSendFeedback
   variant showRunSettingsBtn
+  variant canSendNow
   variant lightboxOpen
+  variant hasLightboxChoice
+  variant lightboxPicked
 
   signal selectDesignTab
   signal selectPropertiesTab
   signal selectChatTab
   signal collapseClicked
   signal stepBackClicked
+  signal diagToggleClicked
   signal openPropsFromEmpty
   signal stopTurnClicked
   signal clearSelectedLayerClicked
   signal toggleDoodlesDimmedClicked
   signal clearDoodlesClicked
   signal toggleRunSettingsClicked
+  signal closeRunSettingsClicked
+  signal resetWorkerModelsClicked
   signal toggleExperimentBoldClicked
   signal toggleFeedbackModeClicked
   signal composerDraftChanged(value: string)
   signal composerSubmitted
   signal sendBtnClicked
   signal closeLightboxClicked
+  signal pickLightboxChoiceClicked
 
   render div shell {
     style {
       position: fixed
-      top: 12px
-      right: 12px
-      bottom: 12px
+      top: theme.inset
+      right: theme.inset
+      bottom: theme.inset
       width: panelWidth
       display: flex
       flexDirection: column
@@ -373,84 +716,124 @@ public component RightPanelView {
         slot resizeGripSlot
       }
 
-      // Header Tabs
+      // Header Icon Tabs (KitTabBar spread="icons" parity)
       header head {
         style {
-          height: 44px
-          padding: { top: 0, right: 10px, bottom: 0, left: theme.space04 }
+          height: theme.panelHeadH
+          padding: { x: theme.space03, y: 0 }
           borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
           display: flex
           alignItems: center
           justifyContent: space-between
-          gap: theme.space03
+          gap: theme.space02
           flexShrink: 0
         }
 
-        div tabs {
+        div tabs(role: "tablist", aria-label: "Inspector tabs") {
           style {
             display: flex
-            alignItems: stretch
-            gap: theme.space04
+            alignItems: center
+            gap: theme.space01
             height: 100%
           }
 
-          button designTabBtn(type: "button", data-testid: "tab-design") {
+          button designTabBtn(
+            type: "button",
+            role: "tab",
+            title: "Design",
+            aria-label: "Design",
+            data-testid: "tab-design"
+          ) {
             style {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 30px
+              height: 28px
               border: none
-              borderBottom: { width: 2px, style: solid, color: transparent }
+              borderRadius: theme.radiusSm
               background: transparent
               color: theme.inkMuted
-              font: { family: inherit, size: theme.textXs, weight: 500 }
               cursor: pointer
-              padding: { x: theme.space01, y: 0 }
+              padding: 0
+            }
+            style variant hover {
+              color: theme.inkPrimary
+              background: theme.surfaceHover
             }
             style variant tabDesign {
               color: theme.inkPrimary
-              borderBottom: { width: 2px, style: solid, color: theme.inkPrimary }
+              background: theme.bgWell
             }
             on click -> selectDesignTab
-            text "Design"
+            icons.IconPalette(size: "sm")
           }
 
-          button propsTabBtn(type: "button", data-testid: "tab-properties") {
+          button propsTabBtn(
+            type: "button",
+            role: "tab",
+            title: "Properties",
+            aria-label: "Properties",
+            data-testid: "tab-properties"
+          ) {
             style {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 30px
+              height: 28px
               border: none
-              borderBottom: { width: 2px, style: solid, color: transparent }
+              borderRadius: theme.radiusSm
               background: transparent
               color: theme.inkMuted
-              font: { family: inherit, size: theme.textXs, weight: 500 }
               cursor: pointer
-              padding: { x: theme.space01, y: 0 }
+              padding: 0
+            }
+            style variant hover {
+              color: theme.inkPrimary
+              background: theme.surfaceHover
             }
             style variant tabProperties {
               color: theme.inkPrimary
-              borderBottom: { width: 2px, style: solid, color: theme.inkPrimary }
+              background: theme.bgWell
             }
             on click -> selectPropertiesTab
-            text "Properties"
+            icons.IconSliders(size: "sm")
           }
 
-          button chatTabBtn(type: "button", data-testid: "tab-chat") {
+          button chatTabBtn(
+            type: "button",
+            role: "tab",
+            title: "Chat",
+            aria-label: "Chat",
+            data-testid: "tab-chat"
+          ) {
             style {
               display: none
+              alignItems: center
+              justifyContent: center
+              width: 30px
+              height: 28px
               border: none
-              borderBottom: { width: 2px, style: solid, color: transparent }
+              borderRadius: theme.radiusSm
               background: transparent
               color: theme.inkMuted
-              font: { family: inherit, size: theme.textXs, weight: 500 }
               cursor: pointer
-              padding: { x: theme.space01, y: 0 }
+              padding: 0
             }
             style variant showChatTab {
               display: inline-flex
-              alignItems: center
+            }
+            style variant hover {
+              color: theme.inkPrimary
+              background: theme.surfaceHover
             }
             style variant tabChat {
               color: theme.inkPrimary
-              borderBottom: { width: 2px, style: solid, color: theme.inkPrimary }
+              background: theme.bgWell
             }
             on click -> selectChatTab
-            text "Chat"
+            icons.IconSparkles(size: "sm")
           }
         }
 
@@ -471,26 +854,38 @@ public component RightPanelView {
             background: transparent
             color: theme.inkMuted
             cursor: pointer
+            padding: 0
+          }
+          style variant hover {
+            color: theme.inkPrimary
+            background: theme.surfaceHover
           }
           on click -> collapseClicked
-          text "⇥"
+          icons.IconPanelRight(size: "sm")
         }
       }
 
-      // Scope subheader
+      // Scope subheader (shown ONLY when drilled in / step-back available)
       div scopeBar {
         style {
-          display: flex
+          display: none
           alignItems: center
           gap: theme.space3
-          padding: { x: 10px, y: theme.space3 }
+          height: 30px
+          padding: { x: theme.space03, y: 0 }
           borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgPanelSubtle
           flexShrink: 0
         }
+        style variant canStepBack {
+          display: flex
+        }
 
-        button backBtn(type: "button", title: "Step back (Esc)") {
+        button backBtn(type: "button", title: "Step back (Esc)", aria-label: "Step back") {
           style {
-            display: none
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
             width: 22px
             height: 22px
             border: none
@@ -499,14 +894,13 @@ public component RightPanelView {
             color: theme.inkPrimary
             cursor: pointer
             flexShrink: 0
+            padding: 0
           }
-          style variant canStepBack {
-            display: inline-flex
-            alignItems: center
-            justifyContent: center
+          style variant hover {
+            background: theme.surfaceHover
           }
           on click -> stepBackClicked
-          text "←"
+          icons.IconArrowLeft(size: "xs")
         }
 
         span scopeTitleEl {
@@ -518,6 +912,118 @@ public component RightPanelView {
             whiteSpace: nowrap
           }
           text scopeTitle
+        }
+      }
+
+      // Inspector Diagnostics Banner (Design & Properties tabs)
+      div diagWrap {
+        style {
+          display: none
+          padding: { top: theme.space02, right: theme.space03, bottom: 0, left: theme.space03 }
+          flexShrink: 0
+        }
+        style variant showDiagnostics {
+          display: block
+        }
+
+        div diagCard(data-testid: "inspector-diagnostics-bar") {
+          style {
+            display: flex
+            flexDirection: column
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.warnBorder }
+            background: theme.warnSoft
+            overflow: hidden
+          }
+          style variant diagHasErrors {
+            border: { width: 1px, style: solid, color: theme.dangerBorder }
+            background: theme.dangerSoft
+          }
+
+          button diagHead(type: "button") {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+              gap: theme.space02
+              width: 100%
+              padding: { x: theme.space03, y: 5px }
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textMicro, weight: 600 }
+              cursor: pointer
+              textAlign: left
+            }
+            on click -> diagToggleClicked
+
+            div diagLeft {
+              style {
+                display: inline-flex
+                alignItems: center
+                gap: 6px
+                minWidth: 0
+              }
+              span diagDot {
+                style {
+                  width: 6px
+                  height: 6px
+                  borderRadius: theme.radiusPill
+                  background: theme.warn
+                  flexShrink: 0
+                }
+                style variant diagHasErrors {
+                  background: theme.danger
+                }
+              }
+              span diagTxt {
+                style {
+                  overflow: hidden
+                  textOverflow: ellipsis
+                  whiteSpace: nowrap
+                }
+                text diagSummary
+              }
+            }
+
+            span diagChevClosed {
+              style {
+                display: inline-flex
+                color: theme.inkMuted
+              }
+              style variant diagOpen {
+                display: none
+              }
+              icons.IconChevronRight(size: "xs")
+            }
+
+            span diagChevOpen {
+              style {
+                display: none
+                color: theme.inkMuted
+              }
+              style variant diagOpen {
+                display: inline-flex
+              }
+              icons.IconChevronDown(size: "xs")
+            }
+          }
+
+          div diagList {
+            style {
+              display: none
+              flexDirection: column
+              gap: 2px
+              padding: { top: 2px, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+              borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+              maxHeight: 140px
+              overflowY: auto
+            }
+            style variant diagOpen {
+              display: flex
+            }
+            slot diagnosticsSlot
+          }
         }
       }
 
@@ -558,7 +1064,7 @@ public component RightPanelView {
           div designInspWrap {
             style {
               display: none
-              padding: 10px
+              padding: { x: theme.space04, y: theme.space03 }
             }
             style variant hasDesignInspector {
               display: block
@@ -573,11 +1079,19 @@ public component RightPanelView {
               alignItems: center
               justifyContent: center
               gap: theme.space3
-              padding: 28px
+              padding: { x: theme.space04, y: 28px }
               textAlign: center
             }
             style variant showDesignEmpty {
               display: flex
+            }
+            span eIcon {
+              style {
+                display: inline-flex
+                color: theme.inkMuted
+                opacity: 0.5
+              }
+              icons.IconPalette(size: "md")
             }
             span eTitle {
               style {
@@ -591,6 +1105,7 @@ public component RightPanelView {
                 font: { size: theme.textMicro }
                 color: theme.inkMuted
                 lineHeight: 1.45
+                maxWidth: 210px
               }
               text designEmptyHint
             }
@@ -609,6 +1124,9 @@ public component RightPanelView {
               style variant designEmptyHasProps {
                 display: inline-flex
                 alignItems: center
+              }
+              style variant hover {
+                background: theme.surfaceHover
               }
               on click -> openPropsFromEmpty
               text "Open Properties"
@@ -665,7 +1183,7 @@ public component RightPanelView {
           div propsInspWrap {
             style {
               display: none
-              padding: 10px
+              padding: { x: theme.space04, y: theme.space03 }
             }
             style variant hasPropsInspector {
               display: block
@@ -694,11 +1212,19 @@ public component RightPanelView {
               alignItems: center
               justifyContent: center
               gap: theme.space3
-              padding: 28px
+              padding: { x: theme.space04, y: 28px }
               textAlign: center
             }
             style variant showPropsEmpty {
               display: flex
+            }
+            span peIcon {
+              style {
+                display: inline-flex
+                color: theme.inkMuted
+                opacity: 0.5
+              }
+              icons.IconSliders(size: "md")
             }
             span peTitle {
               style {
@@ -711,8 +1237,10 @@ public component RightPanelView {
               style {
                 font: { size: theme.textMicro }
                 color: theme.inkMuted
+                maxWidth: 210px
+                lineHeight: 1.45
               }
-              text "Select a component or element to inspect its properties."
+              text "No component properties, inputs, or attributes on this selection."
             }
           }
         }
@@ -735,7 +1263,7 @@ public component RightPanelView {
             flex: 1
             minHeight: 0
             overflowY: auto
-            padding: 10px
+            padding: { x: theme.space04, y: theme.space03 }
             display: flex
             flexDirection: column
             gap: 10px
@@ -747,16 +1275,57 @@ public component RightPanelView {
               flexDirection: column
               alignItems: center
               justifyContent: center
-              gap: theme.space3
-              padding: theme.space06
+              gap: theme.space03
+              padding: { x: 0, y: theme.space06 }
               textAlign: center
-              color: theme.inkMuted
-              font: { size: theme.textXs }
             }
             style variant showChatEmpty {
               display: flex
             }
-            text "Describe what you want to design, adjust, or explore."
+
+            div emptyMark {
+              style {
+                display: inline-flex
+                alignItems: center
+                justifyContent: center
+                width: 36px
+                height: 36px
+                borderRadius: theme.radiusPill
+                background: theme.accentSoft
+                border: { width: 1px, style: solid, color: theme.accentBorder }
+                color: theme.accent
+              }
+              icons.IconSparkles(size: "md")
+            }
+
+            span emptyTitle {
+              style {
+                font: { size: theme.textSm, weight: 600 }
+                color: theme.inkPrimary
+              }
+              text "Ask Dotwork"
+            }
+
+            span emptySub {
+              style {
+                font: { size: theme.textMicro }
+                color: theme.inkMuted
+                lineHeight: 1.45
+                maxWidth: 220px
+              }
+              text chatEmptySub
+            }
+
+            div startersList {
+              style {
+                display: flex
+                flexDirection: column
+                gap: theme.space02
+                width: 100%
+                marginTop: theme.space02
+              }
+              slot startersSlot
+            }
           }
 
           div pinnedWrap(data-testid: "sidebar-pinned-thread-view") {
@@ -770,6 +1339,12 @@ public component RightPanelView {
           }
 
           div streamWrap {
+            style {
+              display: none
+            }
+            style variant showChatStream {
+              display: block
+            }
             slot chatStreamSlot
           }
 
@@ -793,12 +1368,27 @@ public component RightPanelView {
                 alignItems: center
                 justifyContent: space-between
               }
-              span lwTitle {
+              div lwTitleRow {
                 style {
-                  font: { size: theme.textMicro, weight: 600 }
-                  color: theme.accent
+                  display: inline-flex
+                  alignItems: center
+                  gap: 6px
                 }
-                text workingTitle
+                span lwDot {
+                  style {
+                    width: 6px
+                    height: 6px
+                    borderRadius: theme.radiusPill
+                    background: theme.accent
+                  }
+                }
+                span lwTitle {
+                  style {
+                    font: { size: theme.textMicro, weight: 600 }
+                    color: theme.accent
+                  }
+                  text workingTitle
+                }
               }
               button stopBtn(type: "button", data-testid: "chat-stop-turn") {
                 style {
@@ -808,8 +1398,11 @@ public component RightPanelView {
                   border: { width: 1px, style: solid, color: theme.border }
                   background: transparent
                   color: theme.inkPrimary
-                  font: { family: inherit, size: theme.textBody, weight: 500 }
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
                   cursor: pointer
+                }
+                style variant hover {
+                  background: theme.surfaceHover
                 }
                 on click -> stopTurnClicked
                 text "Stop"
@@ -841,7 +1434,7 @@ public component RightPanelView {
           div typingEl(data-testid: "chat-typing-indicator", role: "status") {
             style {
               display: none
-              font: { size: theme.textBody }
+              font: { size: theme.textMicro }
               color: theme.inkMuted
             }
             style variant hasTyping {
@@ -853,7 +1446,7 @@ public component RightPanelView {
           div seenByEl(data-testid: "chat-seen-by") {
             style {
               display: none
-              font: { size: theme.textBody }
+              font: { size: theme.textMicro }
               color: theme.inkFaint
             }
             style variant hasSeenBy {
@@ -863,15 +1456,18 @@ public component RightPanelView {
           }
         }
 
-        // Composer dock
+        // Composer dock (hidden when viewing a pinned thread with its own reply box)
         div composerDock {
           style {
-            display: flex
+            display: none
             flexDirection: column
             gap: theme.space3
-            padding: theme.space03
+            padding: { x: theme.space04, y: theme.space03 }
             borderTop: { width: 1px, style: solid, color: theme.borderHairline }
             flexShrink: 0
+          }
+          style variant showChatComposer {
+            display: flex
           }
 
           div fbBar(data-testid: "chat-feedback-mode") {
@@ -879,10 +1475,12 @@ public component RightPanelView {
               display: none
               alignItems: center
               justifyContent: space-between
+              gap: theme.space02
               padding: { x: theme.space03, y: theme.space02 }
               borderRadius: theme.radiusSm
               background: theme.accentSoft
-              font: { size: theme.textBody }
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+              font: { size: theme.textMicro }
               color: theme.inkPrimary
             }
             style variant feedbackMode {
@@ -891,8 +1489,38 @@ public component RightPanelView {
             span fbLbl {
               text "Sending product feedback"
             }
-            span fbMsg {
-              text feedbackNotice
+            div fbRight {
+              style {
+                display: inline-flex
+                alignItems: center
+                gap: 6px
+              }
+              span fbMsg {
+                style {
+                  color: theme.inkMuted
+                }
+                text feedbackNotice
+              }
+              button fbCancelBtn(type: "button", aria-label: "Exit feedback mode", title: "Exit feedback mode") {
+                style {
+                  display: inline-flex
+                  alignItems: center
+                  justifyContent: center
+                  width: 16px
+                  height: 16px
+                  border: none
+                  borderRadius: theme.radiusXs
+                  background: transparent
+                  color: theme.inkMuted
+                  cursor: pointer
+                  padding: 0
+                }
+                style variant hover {
+                  color: theme.inkPrimary
+                }
+                on click -> toggleFeedbackModeClicked
+                icons.IconClose(size: "xs")
+              }
             }
           }
 
@@ -904,25 +1532,41 @@ public component RightPanelView {
               padding: { x: theme.space03, y: 3px }
               borderRadius: theme.radiusSm
               background: theme.bgWell
-              font: { size: theme.textBody }
+              font: { size: theme.textMicro }
               color: theme.inkPrimary
             }
             style variant hasSelectedLayerChip {
               display: flex
             }
             span selLbl {
+              style {
+                overflow: hidden
+                textOverflow: ellipsis
+                whiteSpace: nowrap
+              }
               text selectedLayerLabel
             }
-            button clearSelBtn(type: "button", data-testid: "chat-clear-layer-btn") {
+            button clearSelBtn(type: "button", aria-label: "Clear layer target", data-testid: "chat-clear-layer-btn") {
               style {
+                display: inline-flex
+                alignItems: center
+                justifyContent: center
+                width: 16px
+                height: 16px
                 border: none
+                borderRadius: theme.radiusXs
                 background: transparent
                 color: theme.inkMuted
                 cursor: pointer
                 padding: 0
+                flexShrink: 0
+              }
+              style variant hover {
+                color: theme.inkPrimary
+                background: theme.surfaceHover
               }
               on click -> clearSelectedLayerClicked
-              text "×"
+              icons.IconClose(size: "xs")
             }
           }
 
@@ -934,7 +1578,7 @@ public component RightPanelView {
               padding: { x: theme.space03, y: theme.space02 }
               borderRadius: theme.radiusSm
               background: theme.bgWell
-              font: { size: theme.textBody }
+              font: { size: theme.textMicro }
               color: theme.inkPrimary
             }
             style variant hasDoodleContext {
@@ -953,8 +1597,11 @@ public component RightPanelView {
                   border: none
                   background: transparent
                   color: theme.inkMuted
-                  font: { family: inherit, size: theme.textBody }
+                  font: { family: inherit, size: theme.textMicro }
                   cursor: pointer
+                }
+                style variant hover {
+                  color: theme.inkPrimary
                 }
                 on click -> toggleDoodlesDimmedClicked
                 text doodleDimLabel
@@ -964,7 +1611,7 @@ public component RightPanelView {
                   border: none
                   background: transparent
                   color: theme.danger
-                  font: { family: inherit, size: theme.textBody }
+                  font: { family: inherit, size: theme.textMicro }
                   cursor: pointer
                 }
                 on click -> clearDoodlesClicked
@@ -984,7 +1631,7 @@ public component RightPanelView {
             }
             span respStatus(data-testid: "chat-responder-status") {
               style {
-                font: { size: theme.textBody }
+                font: { size: theme.textMicro }
                 color: theme.inkMuted
               }
               text responderStatusLabel
@@ -1008,41 +1655,209 @@ public component RightPanelView {
             style variant hasQueuedMessages {
               display: flex
             }
+            span queuedHead {
+              style {
+                font: { size: 10px, weight: 600 }
+                color: theme.inkMuted
+                textTransform: uppercase
+                letterSpacing: 0.04em
+              }
+              text "Queued"
+            }
             slot queuedSlot
           }
 
-          div runTray {
+          // Complete Swarm Run Settings Popover
+          div runTray(data-testid: "chat-run-settings-popover") {
             style {
               display: none
               flexDirection: column
-              gap: theme.space3
+              gap: theme.space02
               padding: theme.space03
-              borderRadius: theme.radiusSm
+              borderRadius: theme.radiusMd
               background: theme.bgWell
-              border: { width: 1px, style: solid, color: theme.borderHairline }
+              border: { width: 1px, style: solid, color: theme.border }
             }
             style variant runSettingsOpen {
               display: flex
             }
-            div modelsRow {
+
+            div runHead {
               style {
                 display: flex
-                flexWrap: wrap
+                alignItems: center
+                justifyContent: space-between
                 gap: theme.space02
               }
-              slot modelsSlot
+              span runTitle {
+                style {
+                  font: { size: theme.textMicro, weight: 600 }
+                  color: theme.inkPrimary
+                }
+                text "Run settings"
+              }
+              button runCloseBtn(type: "button", aria-label: "Close run settings", title: "Close") {
+                style {
+                  display: inline-flex
+                  alignItems: center
+                  justifyContent: center
+                  width: 18px
+                  height: 18px
+                  border: none
+                  borderRadius: theme.radiusXs
+                  background: transparent
+                  color: theme.inkMuted
+                  cursor: pointer
+                  padding: 0
+                }
+                style variant hover {
+                  color: theme.inkPrimary
+                  background: theme.surfaceHover
+                }
+                on click -> closeRunSettingsClicked
+                icons.IconClose(size: "xs")
+              }
             }
+
+            div modeSeg(role: "group", aria-label: "Swarm mode") {
+              style {
+                display: flex
+                alignItems: center
+                gap: 2px
+                padding: 2px
+                borderRadius: theme.radiusSm
+                background: theme.bgPanelSubtle
+              }
+              slot runModesSlot
+            }
+
+            div countRow {
+              style {
+                display: none
+                alignItems: center
+                justifyContent: space-between
+                gap: theme.space02
+              }
+              style variant showRunCount {
+                display: flex
+              }
+              span countLbl {
+                style {
+                  font: { size: theme.textMicro }
+                  color: theme.inkMuted
+                }
+                text runCountLabel
+              }
+              div countSeg {
+                style {
+                  display: inline-flex
+                  alignItems: center
+                  gap: 2px
+                  padding: 2px
+                  borderRadius: theme.radiusSm
+                  background: theme.bgPanelSubtle
+                }
+                slot runCountsSlot
+              }
+            }
+
+            div axisRow {
+              style {
+                display: none
+                alignItems: center
+                justifyContent: space-between
+                gap: theme.space02
+              }
+              style variant showRunAxis {
+                display: flex
+              }
+              span axisLbl {
+                style {
+                  font: { size: theme.textMicro }
+                  color: theme.inkMuted
+                }
+                text "Axis"
+              }
+              div axisSeg(role: "group", aria-label: "Variation axis") {
+                style {
+                  display: inline-flex
+                  alignItems: center
+                  gap: 2px
+                  padding: 2px
+                  borderRadius: theme.radiusSm
+                  background: theme.bgPanelSubtle
+                }
+                slot runAxesSlot
+              }
+            }
+
+            div modelsSection {
+              style {
+                display: none
+                flexDirection: column
+                gap: 4px
+              }
+              style variant showRunModels {
+                display: flex
+              }
+              div modelsHead {
+                style {
+                  display: flex
+                  alignItems: center
+                  justifyContent: space-between
+                }
+                span modelsLbl {
+                  style {
+                    font: { size: theme.textMicro }
+                    color: theme.inkMuted
+                  }
+                  text "Per-agent models"
+                }
+                button resetModelsBtn(type: "button") {
+                  style {
+                    display: none
+                    border: none
+                    background: transparent
+                    color: theme.accent
+                    font: { family: inherit, size: theme.textMicro, weight: 500 }
+                    cursor: pointer
+                    padding: 0
+                  }
+                  style variant hasCustomModels {
+                    display: inline
+                  }
+                  on click -> resetWorkerModelsClicked
+                  text "Reset"
+                }
+              }
+              div agentModelsList {
+                style {
+                  display: flex
+                  flexDirection: column
+                  gap: 4px
+                }
+                slot agentModelsSlot
+              }
+            }
+
             button boldBtn(type: "button", data-testid: "run-experiment-bold") {
               style {
+                display: inline-flex
+                alignItems: center
+                gap: 6px
                 alignSelf: flex-start
                 height: 22px
-                padding: { x: theme.space03, y: 0 }
+                padding: { x: theme.space02, y: 0 }
                 borderRadius: theme.radiusSm
-                border: { width: 1px, style: solid, color: theme.border }
+                border: { width: 1px, style: solid, color: theme.borderHairline }
                 background: transparent
                 color: theme.inkMuted
-                font: { family: inherit, size: theme.textBody }
+                font: { family: inherit, size: theme.textMicro }
                 cursor: pointer
+              }
+              style variant hover {
+                color: theme.inkPrimary
+                background: theme.surfaceHover
               }
               style variant experimentBold {
                 border: { width: 1px, style: solid, color: theme.accent }
@@ -1050,7 +1865,34 @@ public component RightPanelView {
                 color: theme.inkPrimary
               }
               on click -> toggleExperimentBoldClicked
-              text "Bold exploration"
+              span boldChk {
+                style {
+                  display: inline-flex
+                  alignItems: center
+                  justifyContent: center
+                  width: 12px
+                  height: 12px
+                  borderRadius: 3px
+                  border: { width: 1px, style: solid, color: theme.border }
+                }
+                style variant experimentBold {
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  background: theme.accent
+                  color: theme.bgCanvas
+                }
+                span boldChkIcon {
+                  style {
+                    display: none
+                  }
+                  style variant experimentBold {
+                    display: inline-flex
+                  }
+                  icons.IconCheck(size: "xs")
+                }
+              }
+              span boldLbl {
+                text "Experiment & surprise me"
+              }
             }
           }
 
@@ -1109,26 +1951,39 @@ public component RightPanelView {
 
               button runToggle(
                 type: "button",
-                title: "Run settings",
+                title: "Parallel swarm & variation run settings",
                 data-testid: "chat-run-settings-toggle"
               ) {
                 style {
                   display: none
+                  alignItems: center
+                  gap: 4px
                   height: 24px
                   padding: { x: 7px, y: 0 }
                   borderRadius: theme.radiusSm
                   border: { width: 1px, style: solid, color: theme.borderHairline }
                   background: transparent
                   color: theme.inkMuted
-                  font: { family: inherit, size: theme.textBody }
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
                   cursor: pointer
                 }
                 style variant showRunSettingsBtn {
                   display: inline-flex
-                  alignItems: center
+                }
+                style variant hover {
+                  color: theme.inkPrimary
+                  background: theme.surfaceHover
+                }
+                style variant runSettingsActive {
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  background: theme.accentSoft
+                  color: theme.inkPrimary
                 }
                 on click -> toggleRunSettingsClicked
-                text "⚙"
+                icons.IconSliders(size: "xs")
+                span runToggleLbl {
+                  text runSettingsLabel
+                }
               }
 
               button fbToggle(
@@ -1144,12 +1999,16 @@ public component RightPanelView {
                   border: { width: 1px, style: solid, color: theme.borderHairline }
                   background: transparent
                   color: theme.inkMuted
-                  font: { family: inherit, size: theme.textBody }
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
                   cursor: pointer
                 }
                 style variant canSendFeedback {
                   display: inline-flex
                   alignItems: center
+                }
+                style variant hover {
+                  color: theme.inkPrimary
+                  background: theme.surfaceHover
                 }
                 style variant feedbackMode {
                   border: { width: 1px, style: solid, color: theme.accent }
@@ -1161,32 +2020,48 @@ public component RightPanelView {
               }
             }
 
-            button sendBtn(type: "button") {
+            button sendBtn(
+              type: "button",
+              title: sendBtnTitle,
+              aria-label: sendBtnTitle,
+              disabled: sendDisabled,
+              data-testid: "chat-send-btn"
+            ) {
               style {
+                display: inline-flex
+                alignItems: center
+                justifyContent: center
+                width: 26px
                 height: 26px
-                padding: { x: theme.space04, y: 0 }
                 borderRadius: theme.radiusSm
                 border: none
-                background: theme.accent
+                background: theme.bgWell
+                color: theme.inkMuted
+                opacity: 0.45
+                cursor: default
+                padding: 0
+              }
+              style variant canSendNow {
+                background: theme.inkPrimary
                 color: theme.bgCanvas
-                font: { family: inherit, size: theme.textMicro, weight: 600 }
+                opacity: 1
                 cursor: pointer
               }
               on click -> sendBtnClicked
-              text sendBtnLabel
+              icons.IconArrowUp(size: "xs")
             }
           }
         }
       }
     }
 
-    // Popover anchored to the left of the right rail
+    // Popover anchored dynamically to the left of the right rail
     div popoverAnchor {
       style {
         display: none
         position: fixed
         top: 64px
-        right: 324px
+        right: popoverRight
         zIndex: 45
         pointerEvents: auto
       }
@@ -1206,7 +2081,7 @@ public component RightPanelView {
     }
 
     // Lightbox modal
-    div lightbox(data-testid: "image-lightbox") {
+    div lightbox(role: "dialog", aria-modal: "true", data-testid: "image-lightbox") {
       style {
         display: none
         position: fixed
@@ -1234,21 +2109,85 @@ public component RightPanelView {
           borderRadius: theme.radiusLg
           background: theme.bgPanel
           border: { width: 1px, style: solid, color: theme.border }
+          boxShadow: 0 24px 64px theme.shadowPanel
         }
+
+        div lbHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space03
+          }
+          span lbCap {
+            style {
+              font: { size: theme.textXs, weight: 600 }
+              color: theme.inkPrimary
+              overflow: hidden
+              textOverflow: ellipsis
+              whiteSpace: nowrap
+            }
+            text lightboxLabel
+          }
+          button lbCloseBtn(type: "button", title: "Close (Esc)", aria-label: "Close preview") {
+            style {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 24px
+              height: 24px
+              border: none
+              borderRadius: theme.radiusSm
+              background: transparent
+              color: theme.inkMuted
+              cursor: pointer
+              padding: 0
+            }
+            style variant hover {
+              color: theme.inkPrimary
+              background: theme.surfaceHover
+            }
+            on click -> closeLightboxClicked
+            icons.IconClose(size: "sm")
+          }
+        }
+
         img lbImg(src: lightboxUrl, alt: lightboxLabel) {
           style {
-            maxWidth: 80vw
-            maxHeight: 75vh
+            maxWidth: 78vw
+            maxHeight: 68vh
+            objectFit: contain
             borderRadius: theme.radiusMd
           }
         }
-        span lbCap {
+
+        div lbFoot {
           style {
-            font: { size: theme.textXs }
-            color: theme.inkPrimary
-            textAlign: center
+            display: none
+            justifyContent: flex-end
           }
-          text lightboxLabel
+          style variant hasLightboxChoice {
+            display: flex
+          }
+          button lbPickBtn(type: "button") {
+            style {
+              height: 28px
+              padding: { x: 12px, y: 0 }
+              borderRadius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textMicro, weight: 600 }
+              cursor: pointer
+            }
+            style variant lightboxPicked {
+              border: { width: 1px, style: solid, color: theme.accent }
+              background: theme.accent
+              color: theme.bgCanvas
+            }
+            on click -> pickLightboxChoiceClicked
+            text lightboxPickLabel
+          }
         }
       }
     }

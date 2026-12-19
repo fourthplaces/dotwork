@@ -2,6 +2,8 @@ context attentionOverlay (layer: ui) {
   struct AttentionOverlayUiView {
     arrowX: string,
     arrowY: string,
+    arrowAngleDeg: f64,
+    authorColor: string,
     arrowText: string,
     haloX: string,
     haloY: string,

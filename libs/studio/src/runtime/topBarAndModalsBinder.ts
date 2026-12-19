@@ -10,6 +10,7 @@ import type {
 import {
   createDoodleCanvasExtern,
   createNestedMountExtern,
+  createViewportDropOverlay,
   DOTWORK_COMPONENT_DRAG_MIME,
   mountAttentionOverlayView,
   mountHistoryTopBannerView,
@@ -223,8 +224,8 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
         case 'stageTopBar/stbTakesOpened': {
           const takes = env.historyReel.getSnapshot().activeTakes;
           const last = takes[takes.length - 1];
-          if (last && env.getSessionClient()) {
-            void env.historyReel.actions.enterHistoryMode({ refName: last.refName });
+          if (env.getSessionClient()) {
+            void env.historyReel.actions.enterHistoryMode({ refName: last?.refName ?? 'main' });
           }
           break;
         }
@@ -265,7 +266,7 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
           const states = (payload.emitExclusiveStates as string[] | null) ?? null;
           studio.contexts.selection.in.componentVariantToggled({
             name,
-            stack: false,
+            stack: Boolean(payload.emitStack),
             exclusiveGroupStates: states,
           });
           break;
@@ -1155,19 +1156,12 @@ export function createSessionOverlaysBinder(
 
   const beaconHostEl = document.createElement('div');
   const impactHostEl = document.createElement('div');
-
-  const dropOverlayEl = document.createElement('div');
-  dropOverlayEl.className = 'dw-studio-drop-overlay';
-  dropOverlayEl.style.display = 'none';
-  const dropPill = document.createElement('div');
-  dropPill.className = 'dw-studio-drop-pill';
-  dropPill.textContent = 'Drop .dotwork file to import into this project';
-  dropOverlayEl.appendChild(dropPill);
+  const dropOverlayHandle = createViewportDropOverlay({ active: false });
 
   overlaysEl.appendChild(followRingEl);
   overlaysEl.appendChild(beaconHostEl);
   overlaysEl.appendChild(impactHostEl);
-  overlaysEl.appendChild(dropOverlayEl);
+  overlaysEl.appendChild(dropOverlayHandle.root);
 
   // AttentionOverlay mount
   let aoCtx: AttentionOverlayContextHandle | null = null;
@@ -1205,7 +1199,7 @@ export function createSessionOverlaysBinder(
     const shellUi = studio.contexts.studioShell.views.ui();
 
     // File drag overlay
-    dropOverlayEl.style.display = shellUi.isFileDragging ? '' : 'none';
+    dropOverlayHandle.update({ active: Boolean(shellUi.isFileDragging) });
 
     // Follow ring
     const followedPeer = st.session.followingPeerId
@@ -1312,7 +1306,9 @@ export function createSessionOverlaysBinder(
           } else if (fact === 'impactGallery/igCommitRequested') {
             void env.historyReel.actions.applyPrepared(Boolean(payload.emitAllowWarnings));
           } else if (fact === 'impactGallery/igCancelRequested') {
-            env.historyReel.actions.dismissPrepared();
+            if (!env.historyReel.getSnapshot().state.applying) {
+              env.historyReel.actions.dismissPrepared();
+            }
           }
         });
         igMount = mountImpactGalleryView(impactHostEl, c, { scheduler });
@@ -1352,7 +1348,7 @@ export function createSessionOverlaysBinder(
       followRingEl.remove();
       beaconHostEl.remove();
       impactHostEl.remove();
-      dropOverlayEl.remove();
+      dropOverlayHandle.destroy();
     },
   };
 }

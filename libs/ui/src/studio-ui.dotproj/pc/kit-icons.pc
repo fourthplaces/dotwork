@@ -1177,3 +1177,279 @@ public component IconListOrdered {
     }
   }
 }
+
+public component IconArrowUp {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g110(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.6") {
+      path p148(d: "M8 12.5V3.5M4 7.5L8 3.5l4 4")
+    }
+  }
+}
+
+public component IconExpand {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g111(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.5") {
+      path p149(d: "M10 2.5h3.5V6M6 13.5H2.5V10M13.5 2.5L9.2 6.8M2.5 13.5l4.3-4.3")
+    }
+  }
+}
+
+public component IconBot {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g112(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.45") {
+      path p150(d: "M8 2.2v2")
+      circle c112a(cx: "8", cy: "1.8", r: "0.8", fill: "currentColor", stroke: "none")
+      rect r112(x: "2.6", y: "4.3", width: "10.8", height: "8.4", rx: "2.6")
+      circle c112b(cx: "6.1", cy: "8.4", r: "0.95", fill: "currentColor", stroke: "none")
+      circle c112c(cx: "9.9", cy: "8.4", r: "0.95", fill: "currentColor", stroke: "none")
+      path p151(d: "M6.2 10.9h3.6")
+    }
+  }
+}
+
+public component IconUser {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g113(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.5") {
+      circle c113(cx: "8", cy: "5.4", r: "2.6")
+      path p152(d: "M3.2 13.4c.7-2.2 2.4-3.4 4.8-3.4s4.1 1.2 4.8 3.4")
+    }
+  }
+}
+
+public component IconPipette {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g114(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.45") {
+      path p153(d: "M13.2 2.8a1.7 1.7 0 0 0-2.4 0L8.9 4.7 7.8 3.6 6.7 4.7l1.1 1.1-4.8 4.8-.6 2.6 2.6-.6 4.8-4.8 1.1 1.1 1.1-1.1-1.1-1.1 1.9-1.9a1.7 1.7 0 0 0 .4-2Z")
+    }
+  }
+}
+
+public component IconOrbitSpinner {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase {
+      width: 22px
+      height: 22px
+    }
+    style variant xs { width: 14px; height: 14px }
+    style variant md { width: 28px; height: 28px }
+    g g115(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-width: "1.8") {
+      circle c115a(cx: "12", cy: "12", r: "9", opacity: "0.22")
+      path p154(d: "M12 3a9 9 0 0 1 9 9")
+    }
+  }
+}
+
+public component IconToolCard {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g116(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      rect r116(x: "2.5", y: "2.5", width: "11", height: "11", rx: "2.2")
+      path p155(d: "M5 6.2h6M5 9.6h4")
+    }
+  }
+}
+
+public component IconToolRow {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g117(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      rect r117(x: "2.5", y: "3.2", width: "11", height: "9.6", rx: "2.2")
+      path p156(d: "M8 3.2v9.6")
+    }
+  }
+}
+
+public component IconToolSymbol {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g118(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      rect r118a(x: "2.6", y: "2.6", width: "4.4", height: "4.4", rx: "1.2")
+      circle c118(cx: "11.2", cy: "4.8", r: "2.2")
+      path p157(d: "M4.8 9.2l2.3 4.2H2.5l2.3-4.2z")
+      rect r118b(x: "9", y: "9", width: "4.4", height: "4.4", rx: "1.2")
+    }
+  }
+}
+
+public component IconToolBrush {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g119(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      path p158(d: "M12.6 2.6a1.5 1.5 0 0 1 0 2.1L7.3 10l-2.1-2.1 5.3-5.3a1.5 1.5 0 0 1 2.1 0z")
+      path p159(d: "M5.2 7.9c-1.4.4-2.1 1.5-2.2 3.1-.1.8-.5 1.3-1 1.6 1.5.5 3.6.3 4.7-.8.6-.6.9-1.2.6-1.8")
+    }
+  }
+}
+
+public component IconToolFlow {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g120(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      path p160(d: "M2.2 11.2c2-3.8 4.4-5.4 7-4.2 1.6.7 2.8.2 4.3-2.2")
+      path p161(d: "M10.7 4.4l2.9.2-.3 2.9")
+      path p162(d: "M2.5 6.8c1.4-1.5 2.8-2 4.4-1.5", opacity: "0.55")
+    }
+  }
+}
+
+public component IconToolParticles {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g121(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      circle c121(cx: "8", cy: "8", r: "2.1")
+      path p163(d: "M8 2.2v1.8M8 12v1.8M2.2 8H4M12 8h1.8M3.9 3.9l1.3 1.3M10.8 10.8l1.3 1.3M12.1 3.9l-1.3 1.3M5.2 10.8l-1.3 1.3")
+    }
+  }
+}
+
+public component IconToolHand {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g122(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      path p164(d: "M6.2 8.2V3.8a.9.9 0 0 1 1.8 0v3.4M8 4.2a.9.9 0 0 1 1.8 0v3.3M9.8 5.2a.9.9 0 0 1 1.8 0v3.7a4 4 0 0 1-4 4H7a3.5 3.5 0 0 1-3.1-1.9L2.8 8.7a.9.9 0 0 1 1.5-.9L6.2 9.4")
+    }
+  }
+}
+
+public component IconToolDice {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g123(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      rect r123(x: "2.8", y: "2.8", width: "10.4", height: "10.4", rx: "2.2")
+      circle c123a(cx: "5.8", cy: "5.8", r: "0.9", fill: "currentColor", stroke: "none")
+      circle c123b(cx: "10.2", cy: "5.8", r: "0.9", fill: "currentColor", stroke: "none")
+      circle c123c(cx: "8", cy: "8", r: "0.9", fill: "currentColor", stroke: "none")
+      circle c123d(cx: "5.8", cy: "10.2", r: "0.9", fill: "currentColor", stroke: "none")
+      circle c123e(cx: "10.2", cy: "10.2", r: "0.9", fill: "currentColor", stroke: "none")
+    }
+  }
+}
+
+public component IconToolShape {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g124(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      circle c124(cx: "6.3", cy: "6.3", r: "3.3")
+      rect r124(x: "7", y: "7", width: "6.2", height: "6.2", rx: "1.2")
+    }
+  }
+}
+
+public component IconToolPen {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g125(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      path p165(d: "M11.6 2.4l2 2-3.4 3.4-2-2 3.4-3.4zM8.2 5.8L3.4 12.6l6.8-4.8")
+      circle c125(cx: "6.2", cy: "9.8", r: "0.8", fill: "currentColor", stroke: "none")
+    }
+  }
+}
+
+public component IconToolAddBox {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 16 16", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g126(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.4") {
+      rect r126(x: "3", y: "3", width: "10", height: "10", rx: "2.4")
+      path p166(d: "M8 5.6v4.8M5.6 8h4.8")
+    }
+  }
+}
+
+public component IconArrowRight {
+  variant size = sm | xs | md
+  render svg root(viewBox: "0 0 16 16", fill: "none", aria-hidden: "true") {
+    style extends iconBase {}
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 18px; height: 18px }
+    path a(d: "M3 8h10", stroke: "currentColor", stroke-width: "1.5", stroke-linecap: "round")
+    path b(d: "M9.5 4.5L13 8l-3.5 3.5", stroke: "currentColor", stroke-width: "1.5", stroke-linecap: "round", stroke-linejoin: "round")
+  }
+}
+
+public component IconStar {
+  variant size = sm | xs | md
+  render svg root(viewBox: "0 0 24 24", fill: "none", aria-hidden: "true") {
+    style extends iconBase {}
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    path starPath(
+      d: "M12 2.5l2.9 5.88 6.49.94-4.7 4.58 1.11 6.47L12 17.32 6.2 20.37l1.11-6.47-4.7-4.58 6.49-.94L12 2.5z",
+      stroke: "currentColor",
+      stroke-width: "1.7",
+      stroke-linecap: "round",
+      stroke-linejoin: "round",
+      fill: "none"
+    )
+  }
+}

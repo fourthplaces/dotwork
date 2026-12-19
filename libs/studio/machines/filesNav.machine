@@ -29,6 +29,7 @@ context filesNav (layer: ui, reaches: [refactorPort]) {
     canDelete: bool,
     isComponent: bool,
     isToken: bool,
+    isMixin: bool,
   }
 
   struct FnUiView {
@@ -88,6 +89,7 @@ context filesNav (layer: ui, reaches: [refactorPort]) {
   in requestDelete(id: string)
   in confirmRefactorPrimary
   in confirmRefactorCascade
+  in confirmRefactorLeaveRef
   in cancelRefactor
 
   pub fact fnFileSelected(emitPath: string)
@@ -219,6 +221,7 @@ context filesNav (layer: ui, reaches: [refactorPort]) {
         on focusSearchRequested -> browsing
         on confirmRefactorPrimary -> committing | refactorBlocked
         on confirmRefactorCascade -> committing | refactorBlocked
+        on confirmRefactorLeaveRef -> committing | refactorBlocked
         on cancelRefactor -> browsing
       }
 

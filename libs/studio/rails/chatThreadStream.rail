@@ -1,0 +1,3 @@
+rail chat_thread_stream (version: v1, host: "dotwork/v1", mode: closed) {
+  mount ChatThreadStreamView to chatThreadStream.flow {}
+}

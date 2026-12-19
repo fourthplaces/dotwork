@@ -1,0 +1,540 @@
+// Declarative Paperclip Properties, Style Mixin & Page Overview Panel `.machine`:
+// Owns section collapse state, expanded declaration provenance, inline add-form
+// drafts, inherited-styles toggle, and mixin state-picker dropdown.
+
+context pcProperties (layer: ui) {
+  enum PcpAddingKind { none, style, pseudo, global, attr }
+  enum PcpDeclRowKind { decl, provHeader, provLayer, provInactive }
+  enum PcpGroupRowKind { groupHeader, entry }
+
+  struct PcpTokenOptView {
+    id: string,
+    value: string,
+  }
+
+  struct PcpModeOptView {
+    id: string,
+    value: string,
+    label: string,
+  }
+
+  struct PcpTargetSiblingView {
+    id: string,
+    label: string,
+    errorText: string,
+    testId: string,
+    file: string,
+    componentName: string,
+    active: bool,
+    hasErrors: bool,
+  }
+
+  struct PcpActiveModeChipView {
+    id: string,
+    mode: string,
+    label: string,
+    testId: string,
+    disabled: bool,
+  }
+
+  struct PcpDeclListRowView {
+    id: string,
+    rowKind: PcpDeclRowKind,
+    // decl
+    property: string,
+    displayValue: string,
+    originSummary: string,
+    pillTestId: string,
+    removeTestId: string,
+    removeTitle: string,
+    wrapTestId: string,
+    diagTestId: string,
+    diagMessage: string,
+    listId: string,
+    inputDisabled: bool,
+    isOverridden: bool,
+    isToken: bool,
+    canRemove: bool,
+    hasDiag: bool,
+    diagError: bool,
+    expandKey: string,
+    // provHeader
+    provTestId: string,
+    heading: string,
+    renderedText: string,
+    clampedText: string,
+    ineffectiveText: string,
+    summaryText: string,
+    hasHeading: bool,
+    hasRendered: bool,
+    hasClamped: bool,
+    hasIneffective: bool,
+    hasSummary: bool,
+    // provLayer / provInactive
+    label: string,
+    jumpLabel: string,
+    swatchColor: string,
+    hasSwatch: bool,
+    active: bool,
+    overridden: bool,
+    canJump: bool,
+    sourcePath: string,
+    sourceComponent: string?,
+    canActivate: bool,
+    variantNames: string[],
+  }
+
+  struct PcpGroupListRowView {
+    id: string,
+    rowKind: PcpGroupRowKind,
+    // groupHeader
+    label: string,
+    testId: string,
+    warn: bool,
+    // entry
+    groupKey: string,
+    name: string,
+    nameTitle: string,
+    displayValue: string,
+    removeTestId: string,
+    inputDisabled: bool,
+    canRemove: bool,
+  }
+
+  struct PcpAttrRowView {
+    id: string,
+    name: string,
+    nameTitle: string,
+    displayValue: string,
+    removeTestId: string,
+    inputDisabled: bool,
+    canRemove: bool,
+  }
+
+  struct PcpUsedByRowView {
+    id: string,
+    label: string,
+    file: string,
+    component: string?,
+    usedNodeId: string?,
+  }
+
+  struct PcpMixinStateBtnView {
+    id: string,
+    variantName: string,
+    label: string,
+    testId: string,
+    active: bool,
+  }
+
+  struct PcpArtboardRowView {
+    id: string,
+    name: string,
+    dimsText: string,
+    hasDims: bool,
+  }
+
+  struct PcpSwatchDotView {
+    id: string,
+    swatchColor: string,
+    title: string,
+  }
+
+  struct PcpUiView {
+    tokenListId: string,
+    nodeName: string,
+    nodeTag: string,
+    identityDisabled: bool,
+    externalText: string,
+    slotTitle: string,
+    implementsContract: string,
+
+    frameX: string,
+    frameY: string,
+    frameW: string,
+    frameH: string,
+    frameBoundsDisabled: bool,
+
+    textValue: string,
+    textDisabled: bool,
+
+    stylesHeading: string,
+    stylesCountText: string,
+    activeVariantLabel: string,
+    inheritedToggleLabel: string,
+    pseudoHeading: string,
+    pseudoCountText: string,
+    globalHeading: string,
+    globalCountText: string,
+    attrsHeading: string,
+    attrsCountText: string,
+    usedByHeading: string,
+
+    addStyleProp: string,
+    addStyleVal: string,
+    addPseudoSel: string,
+    addPseudoProp: string,
+    addPseudoVal: string,
+    addGlobalTarget: string,
+    addGlobalTargetPlaceholder: string,
+    addGlobalProp: string,
+    addGlobalVal: string,
+    addAttrName: string,
+    addAttrVal: string,
+
+    mixinName: string,
+    mixinBadge: string,
+    mixinTarget: string,
+    mixinExtendsText: string,
+    mixinFileLabel: string,
+    mixinReuseText: string,
+    mixinSwatchText: string,
+    swatchBg: string,
+    swatchColor: string,
+    swatchBorder: string,
+    swatchBorderColor: string,
+    swatchBorderWidth: string,
+    swatchBorderStyle: string,
+    swatchRadius: string,
+    swatchShadow: string,
+    swatchFontSize: string,
+    swatchFontWeight: string,
+    swatchLetterSpacing: string,
+    swatchLineHeight: string,
+    swatchOpacity: string,
+    swatchPadding: string,
+
+    overviewFileLabel: string,
+    overviewArtboardsLabel: string,
+    overviewSwatchesLabel: string,
+
+    showMixin: bool,
+    showEditor: bool,
+    showOverview: bool,
+    showIdentity: bool,
+    hasNodeTag: bool,
+    hasExternal: bool,
+    hasSlotBanner: bool,
+    canOverrideSlot: bool,
+    canResetSlot: bool,
+    hasImplements: bool,
+    hasFrameModes: bool,
+    hasActiveModes: bool,
+    canResetModes: bool,
+    canAddFrameMode: bool,
+    hasFrameBounds: bool,
+    frameBoundsOpen: bool,
+    hasTextEditor: bool,
+
+    showStylesSection: bool,
+    canAddStyle: bool,
+    stylesOpen: bool,
+    addingStyle: bool,
+    hasActiveVariantBadge: bool,
+    hasInherited: bool,
+    showInherited: bool,
+
+    showPseudoSection: bool,
+    canAddPseudo: bool,
+    pseudoOpen: bool,
+    addingPseudo: bool,
+
+    showGlobalSection: bool,
+    canAddGlobal: bool,
+    globalOpen: bool,
+    addingGlobal: bool,
+
+    showAttrsSection: bool,
+    canAddAttr: bool,
+    attrsOpen: bool,
+    addingAttr: bool,
+
+    showUsedBySection: bool,
+    usedByOpen: bool,
+
+    mixinDefaultActive: bool,
+    hasMixinTarget: bool,
+    hasMixinExtends: bool,
+    mixinReuseWarn: bool,
+    canAddMixinState: bool,
+    mixinPickerOpen: bool,
+
+    hasOverviewArtboards: bool,
+    hasOverviewSwatches: bool,
+
+    tokenOpts: PcpTokenOptView[],
+    targetSiblings: PcpTargetSiblingView[],
+    activeModes: PcpActiveModeChipView[],
+    availableModes: PcpModeOptView[],
+    styleRows: PcpDeclListRowView[],
+    inheritedRows: PcpDeclListRowView[],
+    pseudoRows: PcpGroupListRowView[],
+    globalRows: PcpGroupListRowView[],
+    attrRows: PcpAttrRowView[],
+    usedByRows: PcpUsedByRowView[],
+    mixinStates: PcpMixinStateBtnView[],
+    mixinPickStates: PcpMixinStateBtnView[],
+    artboardRows: PcpArtboardRowView[],
+    swatchRows: PcpSwatchDotView[],
+  }
+
+  in synced(
+    slotKind: string,
+    pcData: PcPropertiesPanelData?,
+    styleMixin: PcStyleMixinInspectorData?,
+    pageOverview: PageOverviewData?,
+    canOverrideSlot: bool,
+    canResetSlot: bool,
+    canRenameNode: bool,
+    canSetModes: bool,
+    canSetFrameBounds: bool,
+    canSetTextValue: bool,
+    canSetStyleDecl: bool,
+    canRemoveStyleDecl: bool,
+    canSetPseudoStyleDecl: bool,
+    canRemovePseudoStyleDecl: bool,
+    canSetGlobalStyleDecl: bool,
+    canRemoveGlobalStyleDecl: bool,
+    canSetAttr: bool,
+    canRemoveAttr: bool,
+    canJumpToSource: bool,
+    canActivateVariant: bool,
+  )
+
+  in nodeNameCommitted(value: string)
+  in overrideSlotClicked
+  in resetSlotClicked
+  in targetSiblingClicked(file: string, componentName: string)
+  in activeModeRemoved(mode: string)
+  in resetModesClicked
+  in frameModeAdded(value: string)
+  in frameBoundsToggleClicked
+  in frameXChanged(value: string)
+  in frameYChanged(value: string)
+  in frameWChanged(value: string)
+  in frameHChanged(value: string)
+  in textValueChanged(value: string)
+  in cancelAddingClicked
+
+  in stylesToggleClicked
+  in stylesAddToggleClicked
+  in addStylePropInput(value: string)
+  in addStyleValInput(value: string)
+  in addStyleSubmitted
+  in declPillClicked(expandKey: string)
+  in styleDeclCommitted(property: string, value: string)
+  in styleDeclRemoved(property: string)
+  in inheritedToggleClicked
+  in inheritedDeclCommitted(property: string, value: string)
+  in provJumpClicked(sourcePath: string, sourceComponent: string?)
+  in provActivateClicked(variantNames: string[])
+
+  in pseudoToggleClicked
+  in pseudoAddToggleClicked
+  in addPseudoSelChanged(value: string)
+  in addPseudoPropInput(value: string)
+  in addPseudoValInput(value: string)
+  in addPseudoSubmitted
+  in pseudoDeclCommitted(pseudo: string, property: string, value: string)
+  in pseudoDeclRemoved(pseudo: string, property: string)
+
+  in globalToggleClicked
+  in globalAddToggleClicked
+  in addGlobalTargetInput(value: string)
+  in addGlobalPropInput(value: string)
+  in addGlobalValInput(value: string)
+  in addGlobalSubmitted
+  in globalDeclCommitted(target: string, property: string, value: string)
+  in globalDeclRemoved(target: string, property: string)
+
+  in attrsToggleClicked
+  in attrsAddToggleClicked
+  in addAttrNameInput(value: string)
+  in addAttrValInput(value: string)
+  in addAttrSubmitted
+  in attrCommitted(name: string, value: string)
+  in attrRemoved(name: string)
+
+  in usedByToggleClicked
+  in usedByClicked(file: string, component: string?, usedNodeId: string?)
+
+  in mixinCloseClicked
+  in mixinDefaultClicked
+  in mixinStateClicked(variantName: string)
+  in mixinAddStateToggleClicked
+  in mixinPickClicked(variantName: string)
+
+  in fitAllClicked
+  in artboardClicked(id: string)
+
+  pub fact pcpRenameNode(slotKind: string, emitNodeId: string, emitName: string)
+  pub fact pcpOverrideSlot(slotKind: string, emitOwnerId: string, emitSlotName: string)
+  pub fact pcpResetSlot(slotKind: string, emitInsertId: string, emitSlotName: string)
+  pub fact pcpSwitchTarget(slotKind: string, emitFile: string, emitComponent: string)
+  pub fact pcpSetModes(slotKind: string, emitNodeId: string, emitModes: string[])
+  pub fact pcpSetFrameBounds(slotKind: string, emitNodeId: string, emitX: f64, emitY: f64, emitW: f64, emitH: f64)
+  pub fact pcpSetTextValue(slotKind: string, emitNodeId: string, emitValue: string)
+  pub fact pcpSetStyleDecl(slotKind: string, emitIsMixin: bool, emitNodeId: string, emitProp: string, emitValue: string)
+  pub fact pcpRemoveStyleDecl(slotKind: string, emitIsMixin: bool, emitNodeId: string, emitProp: string)
+  pub fact pcpSetPseudoStyleDecl(slotKind: string, emitIsMixin: bool, emitNodeId: string, emitPseudo: string, emitProp: string, emitValue: string)
+  pub fact pcpRemovePseudoStyleDecl(slotKind: string, emitIsMixin: bool, emitNodeId: string, emitPseudo: string, emitProp: string)
+  pub fact pcpSetGlobalStyleDecl(slotKind: string, emitIsMixin: bool, emitNodeId: string, emitTarget: string, emitProp: string, emitValue: string)
+  pub fact pcpRemoveGlobalStyleDecl(slotKind: string, emitIsMixin: bool, emitNodeId: string, emitTarget: string, emitProp: string)
+  pub fact pcpSetAttr(slotKind: string, emitNodeId: string, emitName: string, emitValue: string)
+  pub fact pcpRemoveAttr(slotKind: string, emitNodeId: string, emitName: string)
+  pub fact pcpJumpToUsedBy(slotKind: string, emitFile: string, emitComponent: string?, emitUsedNodeId: string?)
+  pub fact pcpJumpToSource(slotKind: string, emitSourcePath: string, emitSourceComponent: string?)
+  pub fact pcpActivateVariant(slotKind: string, emitVariantNames: string[])
+  pub fact pcpMixinClosed(slotKind: string)
+  pub fact pcpMixinVariantSelected(slotKind: string, emitVariant: string?)
+  pub fact pcpFitAll(slotKind: string)
+  pub fact pcpSelectArtboard(slotKind: string, emitArtboardId: string)
+
+  machine flow {
+    data {
+      slotKind: string = "design"
+      pcData: PcPropertiesPanelData? = null
+      styleMixin: PcStyleMixinInspectorData? = null
+      pageOverview: PageOverviewData? = null
+
+      canOverrideSlot: bool = false
+      canResetSlot: bool = false
+      canRenameNode: bool = false
+      canSetModes: bool = false
+      canSetFrameBounds: bool = false
+      canSetTextValue: bool = false
+      canSetStyleDecl: bool = false
+      canRemoveStyleDecl: bool = false
+      canSetPseudoStyleDecl: bool = false
+      canRemovePseudoStyleDecl: bool = false
+      canSetGlobalStyleDecl: bool = false
+      canRemoveGlobalStyleDecl: bool = false
+      canSetAttr: bool = false
+      canRemoveAttr: bool = false
+      canJumpToSource: bool = false
+      canActivateVariant: bool = false
+
+      expandedDecl: string? = null
+      collapsedFrameBounds: bool = false
+      collapsedStyles: bool? = null
+      collapsedPseudo: bool? = null
+      collapsedGlobal: bool? = null
+      collapsedAttrs: bool? = null
+      collapsedUsedBy: bool? = null
+      addingKind: PcpAddingKind = PcpAddingKind.none
+      showInherited: bool = false
+      mixinPickerOpen: bool = false
+
+      addStyleProp: string = ""
+      addStyleVal: string = ""
+      addPseudoSel: string = ":hover"
+      addPseudoProp: string = ""
+      addPseudoVal: string = ""
+      addGlobalTarget: string = ""
+      addGlobalProp: string = ""
+      addGlobalVal: string = ""
+      addAttrName: string = ""
+      addAttrVal: string = ""
+
+      emitOwnerId: string = ""
+      emitSlotName: string = ""
+      emitInsertId: string = ""
+      emitFile: string = ""
+      emitComponent: string = ""
+      emitOptComponent: string? = null
+      emitUsedNodeId: string? = null
+      emitNodeId: string = ""
+      emitModes: string[] = []
+      emitX: f64 = 0.0
+      emitY: f64 = 0.0
+      emitW: f64 = 0.0
+      emitH: f64 = 0.0
+      emitValue: string = ""
+      emitIsMixin: bool = false
+      emitProp: string = ""
+      emitPseudo: string = ""
+      emitTarget: string = ""
+      emitName: string = ""
+      emitSourcePath: string = ""
+      emitSourceComponent: string? = null
+      emitVariantNames: string[] = []
+      emitVariant: string? = null
+      emitArtboardId: string = ""
+      canEmit: bool = false
+    }
+
+    states initial ready {
+      ready {
+        on synced
+
+        on nodeNameCommitted -> stay emit pub pcpRenameNode(slotKind, emitNodeId, emitName)
+        on overrideSlotClicked -> stay emit pub pcpOverrideSlot(slotKind, emitOwnerId, emitSlotName)
+        on resetSlotClicked -> stay emit pub pcpResetSlot(slotKind, emitInsertId, emitSlotName)
+        on targetSiblingClicked -> stay emit pub pcpSwitchTarget(slotKind, emitFile, emitComponent)
+        on activeModeRemoved -> stay emit pub pcpSetModes(slotKind, emitNodeId, emitModes)
+        on resetModesClicked -> stay emit pub pcpSetModes(slotKind, emitNodeId, emitModes)
+        on frameModeAdded -> stay emit pub pcpSetModes(slotKind, emitNodeId, emitModes)
+        on frameBoundsToggleClicked
+        on frameXChanged -> stay emit pub pcpSetFrameBounds(slotKind, emitNodeId, emitX, emitY, emitW, emitH)
+        on frameYChanged -> stay emit pub pcpSetFrameBounds(slotKind, emitNodeId, emitX, emitY, emitW, emitH)
+        on frameWChanged -> stay emit pub pcpSetFrameBounds(slotKind, emitNodeId, emitX, emitY, emitW, emitH)
+        on frameHChanged -> stay emit pub pcpSetFrameBounds(slotKind, emitNodeId, emitX, emitY, emitW, emitH)
+        on textValueChanged -> stay emit pub pcpSetTextValue(slotKind, emitNodeId, emitValue)
+        on cancelAddingClicked
+
+        on stylesToggleClicked
+        on stylesAddToggleClicked
+        on addStylePropInput
+        on addStyleValInput
+        on addStyleSubmitted -> stay emit pub pcpSetStyleDecl(slotKind, emitIsMixin, emitNodeId, emitProp, emitValue)
+        on declPillClicked
+        on styleDeclCommitted -> stay emit pub pcpSetStyleDecl(slotKind, emitIsMixin, emitNodeId, emitProp, emitValue)
+        on styleDeclRemoved -> stay emit pub pcpRemoveStyleDecl(slotKind, emitIsMixin, emitNodeId, emitProp)
+        on inheritedToggleClicked
+        on inheritedDeclCommitted -> stay emit pub pcpSetStyleDecl(slotKind, emitIsMixin, emitNodeId, emitProp, emitValue)
+        on provJumpClicked -> stay emit pub pcpJumpToSource(slotKind, emitSourcePath, emitSourceComponent)
+        on provActivateClicked -> stay emit pub pcpActivateVariant(slotKind, emitVariantNames)
+
+        on pseudoToggleClicked
+        on pseudoAddToggleClicked
+        on addPseudoSelChanged
+        on addPseudoPropInput
+        on addPseudoValInput
+        on addPseudoSubmitted -> stay emit pub pcpSetPseudoStyleDecl(slotKind, emitIsMixin, emitNodeId, emitPseudo, emitProp, emitValue)
+        on pseudoDeclCommitted -> stay emit pub pcpSetPseudoStyleDecl(slotKind, emitIsMixin, emitNodeId, emitPseudo, emitProp, emitValue)
+        on pseudoDeclRemoved -> stay emit pub pcpRemovePseudoStyleDecl(slotKind, emitIsMixin, emitNodeId, emitPseudo, emitProp)
+
+        on globalToggleClicked
+        on globalAddToggleClicked
+        on addGlobalTargetInput
+        on addGlobalPropInput
+        on addGlobalValInput
+        on addGlobalSubmitted -> stay emit pub pcpSetGlobalStyleDecl(slotKind, emitIsMixin, emitNodeId, emitTarget, emitProp, emitValue)
+        on globalDeclCommitted -> stay emit pub pcpSetGlobalStyleDecl(slotKind, emitIsMixin, emitNodeId, emitTarget, emitProp, emitValue)
+        on globalDeclRemoved -> stay emit pub pcpRemoveGlobalStyleDecl(slotKind, emitIsMixin, emitNodeId, emitTarget, emitProp)
+
+        on attrsToggleClicked
+        on attrsAddToggleClicked
+        on addAttrNameInput
+        on addAttrValInput
+        on addAttrSubmitted -> stay emit pub pcpSetAttr(slotKind, emitNodeId, emitName, emitValue)
+        on attrCommitted -> stay emit pub pcpSetAttr(slotKind, emitNodeId, emitName, emitValue)
+        on attrRemoved -> stay emit pub pcpRemoveAttr(slotKind, emitNodeId, emitName)
+
+        on usedByToggleClicked
+        on usedByClicked -> stay emit pub pcpJumpToUsedBy(slotKind, emitFile, emitOptComponent, emitUsedNodeId)
+
+        on mixinCloseClicked -> stay emit pub pcpMixinClosed(slotKind)
+        on mixinDefaultClicked -> stay emit pub pcpMixinVariantSelected(slotKind, emitVariant)
+        on mixinStateClicked -> stay emit pub pcpMixinVariantSelected(slotKind, emitVariant)
+        on mixinAddStateToggleClicked
+        on mixinPickClicked -> stay emit pub pcpMixinVariantSelected(slotKind, emitVariant)
+
+        on fitAllClicked -> stay emit pub pcpFitAll(slotKind)
+        on artboardClicked -> stay emit pub pcpSelectArtboard(slotKind, emitArtboardId)
+      }
+    }
+  }
+
+  pub view ui: PcpUiView reads flow
+}

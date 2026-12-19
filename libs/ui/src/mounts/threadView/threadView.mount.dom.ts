@@ -149,7 +149,781 @@ void views;
 return { sync, teardown, dispose };
 }
 
-function _bind_ThreadQuickReplyBtn_5(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_RichAttachmentChip_6(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["name"] = _getPath(_curItem, ["name"]);
+    patch["detailText"] = _getPath(_curItem, ["detailText"]);
+    patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
+    patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichAttachmentsRow_5(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "chipsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    {
+const _col = _asCollection(_getPath(_curItem, ["chips"]), "chipsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "chipsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichAttachmentChip");
+const _bound = _bind_RichAttachmentChip_6(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichAttachmentChip", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "chipsSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichPromptOptionRow_8(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("promptOptionClicked", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]), "optionId": _getPath(_curItem, ["optionId"]), "isMulti": _getPath(_curItem, ["isMulti"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["detail"] = _getPath(_curItem, ["detail"]);
+    patch["swatchColor"] = _getPath(_curItem, ["swatchColor"]);
+    patch["swatchColor2"] = _getPath(_curItem, ["swatchColor2"]);
+    patch["swatchColor3"] = _getPath(_curItem, ["swatchColor3"]);
+    patch["swatchColor4"] = _getPath(_curItem, ["swatchColor4"]);
+    patch["swatchColor5"] = _getPath(_curItem, ["swatchColor5"]);
+    patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
+    patch["disabled"] = _getPath(_curItem, ["disabled"]);
+    patch["isSelected"] = _getPath(_curItem, ["isSelected"]);
+    patch["isMulti"] = _getPath(_curItem, ["isMulti"]);
+    patch["hasSwatch"] = _getPath(_curItem, ["hasSwatch"]);
+    patch["hasSwatch2"] = _getPath(_curItem, ["hasSwatch2"]);
+    patch["hasSwatch3"] = _getPath(_curItem, ["hasSwatch3"]);
+    patch["hasSwatch4"] = _getPath(_curItem, ["hasSwatch4"]);
+    patch["hasSwatch5"] = _getPath(_curItem, ["hasSwatch5"]);
+    patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
+    patch["hasDetail"] = _getPath(_curItem, ["hasDetail"]);
+    patch["clickedDisabled"] = !rt.canAccept("promptOptionClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichPromptCard_7(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "optionsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("sliderChanged", (payload) => { const views = rt.getViews(); void views; rt.send("promptSliderChanged", { "promptId": _getPath(_curItem, ["promptId"]), "value": _readPayloadField(payload, "value") }); }));
+      cleanups.push(handle.onSignal("sliderApplied", () => { const views = rt.getViews(); void views; rt.send("promptSliderApplied", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]) }); }));
+      cleanups.push(handle.onSignal("multiSubmitted", () => { const views = rt.getViews(); void views; rt.send("promptMultiSubmitted", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]) }); }));
+      cleanups.push(handle.onSignal("customInput", (payload) => { const views = rt.getViews(); void views; rt.send("promptCustomInput", { "promptId": _getPath(_curItem, ["promptId"]), "value": _readPayloadField(payload, "value") }); }));
+      cleanups.push(handle.onSignal("customSubmitted", () => { const views = rt.getViews(); void views; rt.send("promptCustomSubmitted", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]) }); }));
+      cleanups.push(handle.onSignal("useDefaultsClicked", () => { const views = rt.getViews(); void views; rt.send("promptDefaultsClicked", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["question"] = _getPath(_curItem, ["question"]);
+    patch["subtitle"] = _getPath(_curItem, ["subtitle"]);
+    patch["answeredTestId"] = _getPath(_curItem, ["answeredTestId"]);
+    patch["answerText"] = _getPath(_curItem, ["answerText"]);
+    patch["sliderMin"] = _getPath(_curItem, ["sliderMin"]);
+    patch["sliderMax"] = _getPath(_curItem, ["sliderMax"]);
+    patch["sliderStep"] = _getPath(_curItem, ["sliderStep"]);
+    patch["sliderValueStr"] = _getPath(_curItem, ["sliderValueStr"]);
+    patch["sliderReadout"] = _getPath(_curItem, ["sliderReadout"]);
+    patch["sliderMinLabel"] = _getPath(_curItem, ["sliderMinLabel"]);
+    patch["sliderMaxLabel"] = _getPath(_curItem, ["sliderMaxLabel"]);
+    patch["applyLabel"] = _getPath(_curItem, ["applyLabel"]);
+    patch["submitLabel"] = _getPath(_curItem, ["submitLabel"]);
+    patch["customNote"] = _getPath(_curItem, ["customNote"]);
+    patch["isSuperseded"] = _getPath(_curItem, ["isSuperseded"]);
+    patch["hasSubtitle"] = _getPath(_curItem, ["hasSubtitle"]);
+    patch["isAnswered"] = _getPath(_curItem, ["isAnswered"]);
+    patch["showOptions"] = _getPath(_curItem, ["showOptions"]);
+    patch["showSlider"] = _getPath(_curItem, ["showSlider"]);
+    patch["hasSliderEnds"] = _getPath(_curItem, ["hasSliderEnds"]);
+    patch["canApplySlider"] = _getPath(_curItem, ["canApplySlider"]);
+    patch["showMultiSubmit"] = _getPath(_curItem, ["showMultiSubmit"]);
+    patch["canSubmitMulti"] = _getPath(_curItem, ["canSubmitMulti"]);
+    patch["multiSubmitDisabled"] = _getPath(_curItem, ["multiSubmitDisabled"]);
+    patch["showCustomInput"] = _getPath(_curItem, ["showCustomInput"]);
+    patch["canSendCustom"] = _getPath(_curItem, ["canSendCustom"]);
+    patch["sendCustomDisabled"] = _getPath(_curItem, ["sendCustomDisabled"]);
+    patch["showUseDefaults"] = _getPath(_curItem, ["showUseDefaults"]);
+    patch["customInputDisabled"] = !rt.canAccept("promptCustomInput");
+    patch["customSubmittedDisabled"] = !rt.canAccept("promptCustomSubmitted");
+    patch["multiSubmittedDisabled"] = !rt.canAccept("promptMultiSubmitted");
+    patch["sliderAppliedDisabled"] = !rt.canAccept("promptSliderApplied");
+    patch["sliderChangedDisabled"] = !rt.canAccept("promptSliderChanged");
+    patch["useDefaultsClickedDisabled"] = !rt.canAccept("promptDefaultsClicked");
+    handle.setSignalDisabled?.("sliderChanged", Boolean(patch["sliderChangedDisabled"]));
+    handle.setSignalDisabled?.("sliderApplied", Boolean(patch["sliderAppliedDisabled"]));
+    handle.setSignalDisabled?.("multiSubmitted", Boolean(patch["multiSubmittedDisabled"]));
+    handle.setSignalDisabled?.("customInput", Boolean(patch["customInputDisabled"]));
+    handle.setSignalDisabled?.("customSubmitted", Boolean(patch["customSubmittedDisabled"]));
+    handle.setSignalDisabled?.("useDefaultsClicked", Boolean(patch["useDefaultsClickedDisabled"]));
+    {
+const _col = _asCollection(_getPath(_curItem, ["options"]), "optionsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "optionsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichPromptOptionRow");
+const _bound = _bind_RichPromptOptionRow_8(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichPromptOptionRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "optionsSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichGalleryItemCard_10(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("galleryItemClicked", { "entryId": _getPath(_curItem, ["entryId"]), "galleryId": _getPath(_curItem, ["galleryId"]), "itemId": _getPath(_curItem, ["itemId"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["detail"] = _getPath(_curItem, ["detail"]);
+    patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
+    patch["disabled"] = _getPath(_curItem, ["disabled"]);
+    patch["selected"] = _getPath(_curItem, ["selected"]);
+    patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
+    patch["hasDetail"] = _getPath(_curItem, ["hasDetail"]);
+    patch["clickedDisabled"] = !rt.canAccept("galleryItemClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichGalleryCard_9(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "itemsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["title"] = _getPath(_curItem, ["title"]);
+    patch["hasTitle"] = _getPath(_curItem, ["hasTitle"]);
+    {
+const _col = _asCollection(_getPath(_curItem, ["galleryItems"]), "itemsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "itemsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichGalleryItemCard");
+const _bound = _bind_RichGalleryItemCard_10(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichGalleryItemCard", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "itemsSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichFilmstripFrameItem_12(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["name"] = _getPath(_curItem, ["name"]);
+    patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
+    patch["detailText"] = _getPath(_curItem, ["detailText"]);
+    patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichFilmstripCard_11(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "framesSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["title"] = _getPath(_curItem, ["title"]);
+    patch["hasTitle"] = _getPath(_curItem, ["hasTitle"]);
+    {
+const _col = _asCollection(_getPath(_curItem, ["frames"]), "framesSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "framesSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichFilmstripFrameItem");
+const _bound = _bind_RichFilmstripFrameItem_12(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichFilmstripFrameItem", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "framesSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichDoodleCard_13(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  let _ext_0: PcmDomExternHandle | null = null;
+let _ext_0_prev: unknown = undefined;
+cleanups.push(() => {
+if (_ext_0) {
+_ext_0.destroy();
+_ext_0 = null;
+}
+_ext_0_prev = undefined;
+_clearSlot(handle, "svgSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["title"] = _getPath(_curItem, ["title"]);
+    patch["metaText"] = _getPath(_curItem, ["metaText"]);
+    patch["blobUrl"] = _safeUrl(_getPath(_curItem, ["blobUrl"]));
+    patch["hasMeta"] = _getPath(_curItem, ["hasMeta"]);
+    patch["hasBlobUrl"] = _safeUrl(_getPath(_curItem, ["hasBlobUrl"]));
+    patch["hasSvg"] = _getPath(_curItem, ["hasSvg"]);
+    {
+const _extData = _getPath(_curItem, ["svgData"]);
+let _mountedNow = false;
+if (!_ext_0) {
+_ext_0 = _createDomExtern(rt, "@dotwork/ui/DoodlePreviewSvg", _extData);
+_ext_0_prev = _extData;
+_mountedNow = true;
+} else if (!Object.is(_extData, _ext_0_prev)) {
+_ext_0_prev = _extData;
+_ext_0.update(_extData);
+}
+_commitSlot(handle, "svgSlot", _ext_0.root, patch, _mountedNow);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichReactionBtn_15(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("reactionClicked", { "entryId": _getPath(_curItem, ["entryId"]), "emoji": _getPath(_curItem, ["emoji"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["title"] = _getPath(_curItem, ["title"]);
+    patch["disabled"] = _getPath(_curItem, ["disabled"]);
+    patch["isQuick"] = _getPath(_curItem, ["isQuick"]);
+    patch["clickedDisabled"] = !rt.canAccept("reactionClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichReactionsBar_14(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "pillsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    {
+const _col = _asCollection(_getPath(_curItem, ["pills"]), "pillsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "pillsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichReactionBtn");
+const _bound = _bind_RichReactionBtn_15(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichReactionBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "pillsSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_ThreadQuickReplyBtn_16(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -211,17 +985,17 @@ entry.dispose();
 }
 _list_0.clear();
 _list_0_mounted = false;
-_clearSlot(handle, "quickRepliesSlot");
-});
-  let _ext_0: PcmDomExternHandle | null = null;
-let _ext_0_prev: unknown = undefined;
-cleanups.push(() => {
-if (_ext_0) {
-_ext_0.destroy();
-_ext_0 = null;
-}
-_ext_0_prev = undefined;
 _clearSlot(handle, "richBodySlot");
+});
+  const _list_1 = new Map<string, _PcmChildInstance>();
+let _list_1_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_1.values()) {
+entry.dispose();
+}
+_list_1.clear();
+_list_1_mounted = false;
+_clearSlot(handle, "quickRepliesSlot");
 });
   const teardown = (): void => {
 if (tornDown) return;
@@ -245,6 +1019,136 @@ void views;
     patch["bodyText"] = _getPath(_curItem, ["bodyText"]);
     patch["hasQuickReplies"] = _getPath(_curItem, ["hasQuickReplies"]);
     {
+const _col = _asCollection(_getPath(_curItem, ["richBlocks"]), "richBodySlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "richBodySlot", _seen);
+        const _disc = _discriminant(_row["blockKind"]);
+let _entry = _list_0.get(_key);
+if (_entry && _entry.variant !== _disc) {
+_entry.dispose();
+_list_0.delete(_key);
+_entry = undefined;
+}
+if (!_entry) {
+switch (_disc) {
+            case "attachments": {
+const _ch = _createDomComp(rt, "RichAttachmentsRow");
+const _bound = _bind_RichAttachmentsRow_5(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "prompt": {
+const _ch = _createDomComp(rt, "RichPromptCard");
+const _bound = _bind_RichPromptCard_7(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "gallery": {
+const _ch = _createDomComp(rt, "RichGalleryCard");
+const _bound = _bind_RichGalleryCard_9(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "filmstrip": {
+const _ch = _createDomComp(rt, "RichFilmstripCard");
+const _bound = _bind_RichFilmstripCard_11(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "doodle": {
+const _ch = _createDomComp(rt, "RichDoodleCard");
+const _bound = _bind_RichDoodleCard_13(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "reactions": {
+const _ch = _createDomComp(rt, "RichReactionsBar");
+const _bound = _bind_RichReactionsBar_14(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            default:
+throw new Error(`pcm: unknown match variant "${_disc}" for slot richBodySlot`);
+}
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "richBodySlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
 const _col = _asCollection(_getPath(_curItem, ["quickReplies"]), "quickRepliesSlot");
 const _seen = new Set<string>();
 const _roots: unknown[] = [];
@@ -253,10 +1157,10 @@ let _scrollRoot: unknown = null;
 for (let _i = 0; _i < _col.length; _i += 1) {
 const _row = _col[_i];
 const _key = _checkedKey(_row, "id", "quickRepliesSlot", _seen);
-        let _entry = _list_0.get(_key);
+        let _entry = _list_1.get(_key);
 if (!_entry) {
 const _ch = _createDomComp(rt, "ThreadQuickReplyBtn");
-const _bound = _bind_ThreadQuickReplyBtn_5(_ch, rt, true);
+const _bound = _bind_ThreadQuickReplyBtn_16(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
@@ -264,6 +1168,127 @@ _bound.dispose();
 throw _err;
 }
 _entry = { variant: "ThreadQuickReplyBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_1.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_1.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_1.delete(_oldKey);
+}
+}
+_list_1_mounted = _commitSlotList(handle, "quickRepliesSlot", _roots, patch, _list_1_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichAttachmentChip_19(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["name"] = _getPath(_curItem, ["name"]);
+    patch["detailText"] = _getPath(_curItem, ["detailText"]);
+    patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
+    patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichAttachmentsRow_18(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "chipsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    {
+const _col = _asCollection(_getPath(_curItem, ["chips"]), "chipsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "chipsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichAttachmentChip");
+const _bound = _bind_RichAttachmentChip_19(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichAttachmentChip", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 _list_0.set(_key, _entry);
 _newRoots.push(_ch.root);
 if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
@@ -280,31 +1305,477 @@ _oldEntry.dispose();
 _list_0.delete(_oldKey);
 }
 }
-_list_0_mounted = _commitSlotList(handle, "quickRepliesSlot", _roots, patch, _list_0_mounted);
+_list_0_mounted = _commitSlotList(handle, "chipsSlot", _roots, patch, _list_0_mounted);
 for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
 if (_focusAutofocus(_newRoots[_ni])) break;
 }
 if (_scrollRoot) _scrollNearest(_scrollRoot);
-}
-    {
-const _extData = _getPath(_curItem, ["richBody"]);
-let _mountedNow = false;
-if (!_ext_0) {
-_ext_0 = _createDomExtern(rt, "@dotwork/ui/ThreadRichBody", _extData);
-_ext_0_prev = _extData;
-_mountedNow = true;
-} else if (!Object.is(_extData, _ext_0_prev)) {
-_ext_0_prev = _extData;
-_ext_0.update(_extData);
-}
-_commitSlot(handle, "richBodySlot", _ext_0.root, patch, _mountedNow);
 }
     handle.update(patch);
 };
 return { sync, teardown, dispose };
 }
 
-function _bind_ThreadUserRow_6(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_RichPromptOptionRow_21(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("promptOptionClicked", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]), "optionId": _getPath(_curItem, ["optionId"]), "isMulti": _getPath(_curItem, ["isMulti"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["detail"] = _getPath(_curItem, ["detail"]);
+    patch["swatchColor"] = _getPath(_curItem, ["swatchColor"]);
+    patch["swatchColor2"] = _getPath(_curItem, ["swatchColor2"]);
+    patch["swatchColor3"] = _getPath(_curItem, ["swatchColor3"]);
+    patch["swatchColor4"] = _getPath(_curItem, ["swatchColor4"]);
+    patch["swatchColor5"] = _getPath(_curItem, ["swatchColor5"]);
+    patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
+    patch["disabled"] = _getPath(_curItem, ["disabled"]);
+    patch["isSelected"] = _getPath(_curItem, ["isSelected"]);
+    patch["isMulti"] = _getPath(_curItem, ["isMulti"]);
+    patch["hasSwatch"] = _getPath(_curItem, ["hasSwatch"]);
+    patch["hasSwatch2"] = _getPath(_curItem, ["hasSwatch2"]);
+    patch["hasSwatch3"] = _getPath(_curItem, ["hasSwatch3"]);
+    patch["hasSwatch4"] = _getPath(_curItem, ["hasSwatch4"]);
+    patch["hasSwatch5"] = _getPath(_curItem, ["hasSwatch5"]);
+    patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
+    patch["hasDetail"] = _getPath(_curItem, ["hasDetail"]);
+    patch["clickedDisabled"] = !rt.canAccept("promptOptionClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichPromptCard_20(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "optionsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("sliderChanged", (payload) => { const views = rt.getViews(); void views; rt.send("promptSliderChanged", { "promptId": _getPath(_curItem, ["promptId"]), "value": _readPayloadField(payload, "value") }); }));
+      cleanups.push(handle.onSignal("sliderApplied", () => { const views = rt.getViews(); void views; rt.send("promptSliderApplied", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]) }); }));
+      cleanups.push(handle.onSignal("multiSubmitted", () => { const views = rt.getViews(); void views; rt.send("promptMultiSubmitted", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]) }); }));
+      cleanups.push(handle.onSignal("customInput", (payload) => { const views = rt.getViews(); void views; rt.send("promptCustomInput", { "promptId": _getPath(_curItem, ["promptId"]), "value": _readPayloadField(payload, "value") }); }));
+      cleanups.push(handle.onSignal("customSubmitted", () => { const views = rt.getViews(); void views; rt.send("promptCustomSubmitted", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]) }); }));
+      cleanups.push(handle.onSignal("useDefaultsClicked", () => { const views = rt.getViews(); void views; rt.send("promptDefaultsClicked", { "entryId": _getPath(_curItem, ["entryId"]), "promptId": _getPath(_curItem, ["promptId"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["question"] = _getPath(_curItem, ["question"]);
+    patch["subtitle"] = _getPath(_curItem, ["subtitle"]);
+    patch["answeredTestId"] = _getPath(_curItem, ["answeredTestId"]);
+    patch["answerText"] = _getPath(_curItem, ["answerText"]);
+    patch["sliderMin"] = _getPath(_curItem, ["sliderMin"]);
+    patch["sliderMax"] = _getPath(_curItem, ["sliderMax"]);
+    patch["sliderStep"] = _getPath(_curItem, ["sliderStep"]);
+    patch["sliderValueStr"] = _getPath(_curItem, ["sliderValueStr"]);
+    patch["sliderReadout"] = _getPath(_curItem, ["sliderReadout"]);
+    patch["sliderMinLabel"] = _getPath(_curItem, ["sliderMinLabel"]);
+    patch["sliderMaxLabel"] = _getPath(_curItem, ["sliderMaxLabel"]);
+    patch["applyLabel"] = _getPath(_curItem, ["applyLabel"]);
+    patch["submitLabel"] = _getPath(_curItem, ["submitLabel"]);
+    patch["customNote"] = _getPath(_curItem, ["customNote"]);
+    patch["isSuperseded"] = _getPath(_curItem, ["isSuperseded"]);
+    patch["hasSubtitle"] = _getPath(_curItem, ["hasSubtitle"]);
+    patch["isAnswered"] = _getPath(_curItem, ["isAnswered"]);
+    patch["showOptions"] = _getPath(_curItem, ["showOptions"]);
+    patch["showSlider"] = _getPath(_curItem, ["showSlider"]);
+    patch["hasSliderEnds"] = _getPath(_curItem, ["hasSliderEnds"]);
+    patch["canApplySlider"] = _getPath(_curItem, ["canApplySlider"]);
+    patch["showMultiSubmit"] = _getPath(_curItem, ["showMultiSubmit"]);
+    patch["canSubmitMulti"] = _getPath(_curItem, ["canSubmitMulti"]);
+    patch["multiSubmitDisabled"] = _getPath(_curItem, ["multiSubmitDisabled"]);
+    patch["showCustomInput"] = _getPath(_curItem, ["showCustomInput"]);
+    patch["canSendCustom"] = _getPath(_curItem, ["canSendCustom"]);
+    patch["sendCustomDisabled"] = _getPath(_curItem, ["sendCustomDisabled"]);
+    patch["showUseDefaults"] = _getPath(_curItem, ["showUseDefaults"]);
+    patch["customInputDisabled"] = !rt.canAccept("promptCustomInput");
+    patch["customSubmittedDisabled"] = !rt.canAccept("promptCustomSubmitted");
+    patch["multiSubmittedDisabled"] = !rt.canAccept("promptMultiSubmitted");
+    patch["sliderAppliedDisabled"] = !rt.canAccept("promptSliderApplied");
+    patch["sliderChangedDisabled"] = !rt.canAccept("promptSliderChanged");
+    patch["useDefaultsClickedDisabled"] = !rt.canAccept("promptDefaultsClicked");
+    handle.setSignalDisabled?.("sliderChanged", Boolean(patch["sliderChangedDisabled"]));
+    handle.setSignalDisabled?.("sliderApplied", Boolean(patch["sliderAppliedDisabled"]));
+    handle.setSignalDisabled?.("multiSubmitted", Boolean(patch["multiSubmittedDisabled"]));
+    handle.setSignalDisabled?.("customInput", Boolean(patch["customInputDisabled"]));
+    handle.setSignalDisabled?.("customSubmitted", Boolean(patch["customSubmittedDisabled"]));
+    handle.setSignalDisabled?.("useDefaultsClicked", Boolean(patch["useDefaultsClickedDisabled"]));
+    {
+const _col = _asCollection(_getPath(_curItem, ["options"]), "optionsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "optionsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichPromptOptionRow");
+const _bound = _bind_RichPromptOptionRow_21(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichPromptOptionRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "optionsSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichGalleryItemCard_23(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("galleryItemClicked", { "entryId": _getPath(_curItem, ["entryId"]), "galleryId": _getPath(_curItem, ["galleryId"]), "itemId": _getPath(_curItem, ["itemId"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["detail"] = _getPath(_curItem, ["detail"]);
+    patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
+    patch["disabled"] = _getPath(_curItem, ["disabled"]);
+    patch["selected"] = _getPath(_curItem, ["selected"]);
+    patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
+    patch["hasDetail"] = _getPath(_curItem, ["hasDetail"]);
+    patch["clickedDisabled"] = !rt.canAccept("galleryItemClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichGalleryCard_22(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "itemsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["title"] = _getPath(_curItem, ["title"]);
+    patch["hasTitle"] = _getPath(_curItem, ["hasTitle"]);
+    {
+const _col = _asCollection(_getPath(_curItem, ["galleryItems"]), "itemsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "itemsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichGalleryItemCard");
+const _bound = _bind_RichGalleryItemCard_23(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichGalleryItemCard", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "itemsSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichFilmstripFrameItem_25(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["name"] = _getPath(_curItem, ["name"]);
+    patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
+    patch["detailText"] = _getPath(_curItem, ["detailText"]);
+    patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichFilmstripCard_24(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "framesSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["title"] = _getPath(_curItem, ["title"]);
+    patch["hasTitle"] = _getPath(_curItem, ["hasTitle"]);
+    {
+const _col = _asCollection(_getPath(_curItem, ["frames"]), "framesSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "framesSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichFilmstripFrameItem");
+const _bound = _bind_RichFilmstripFrameItem_25(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichFilmstripFrameItem", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "framesSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichDoodleCard_26(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -323,6 +1794,200 @@ _ext_0.destroy();
 _ext_0 = null;
 }
 _ext_0_prev = undefined;
+_clearSlot(handle, "svgSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["title"] = _getPath(_curItem, ["title"]);
+    patch["metaText"] = _getPath(_curItem, ["metaText"]);
+    patch["blobUrl"] = _safeUrl(_getPath(_curItem, ["blobUrl"]));
+    patch["hasMeta"] = _getPath(_curItem, ["hasMeta"]);
+    patch["hasBlobUrl"] = _safeUrl(_getPath(_curItem, ["hasBlobUrl"]));
+    patch["hasSvg"] = _getPath(_curItem, ["hasSvg"]);
+    {
+const _extData = _getPath(_curItem, ["svgData"]);
+let _mountedNow = false;
+if (!_ext_0) {
+_ext_0 = _createDomExtern(rt, "@dotwork/ui/DoodlePreviewSvg", _extData);
+_ext_0_prev = _extData;
+_mountedNow = true;
+} else if (!Object.is(_extData, _ext_0_prev)) {
+_ext_0_prev = _extData;
+_ext_0.update(_extData);
+}
+_commitSlot(handle, "svgSlot", _ext_0.root, patch, _mountedNow);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichReactionBtn_28(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("reactionClicked", { "entryId": _getPath(_curItem, ["entryId"]), "emoji": _getPath(_curItem, ["emoji"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["title"] = _getPath(_curItem, ["title"]);
+    patch["disabled"] = _getPath(_curItem, ["disabled"]);
+    patch["isQuick"] = _getPath(_curItem, ["isQuick"]);
+    patch["clickedDisabled"] = !rt.canAccept("reactionClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RichReactionsBar_27(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "pillsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    {
+const _col = _asCollection(_getPath(_curItem, ["pills"]), "pillsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "pillsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RichReactionBtn");
+const _bound = _bind_RichReactionBtn_28(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RichReactionBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "pillsSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_ThreadUserRow_17(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
 _clearSlot(handle, "richBodySlot");
 });
   const teardown = (): void => {
@@ -345,17 +2010,134 @@ void views;
     patch["bodyText"] = _getPath(_curItem, ["bodyText"]);
     patch["hasAuthor"] = _getPath(_curItem, ["hasAuthor"]);
     {
-const _extData = _getPath(_curItem, ["richBody"]);
-let _mountedNow = false;
-if (!_ext_0) {
-_ext_0 = _createDomExtern(rt, "@dotwork/ui/ThreadRichBody", _extData);
-_ext_0_prev = _extData;
-_mountedNow = true;
-} else if (!Object.is(_extData, _ext_0_prev)) {
-_ext_0_prev = _extData;
-_ext_0.update(_extData);
+const _col = _asCollection(_getPath(_curItem, ["richBlocks"]), "richBodySlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "richBodySlot", _seen);
+        const _disc = _discriminant(_row["blockKind"]);
+let _entry = _list_0.get(_key);
+if (_entry && _entry.variant !== _disc) {
+_entry.dispose();
+_list_0.delete(_key);
+_entry = undefined;
 }
-_commitSlot(handle, "richBodySlot", _ext_0.root, patch, _mountedNow);
+if (!_entry) {
+switch (_disc) {
+            case "attachments": {
+const _ch = _createDomComp(rt, "RichAttachmentsRow");
+const _bound = _bind_RichAttachmentsRow_18(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "prompt": {
+const _ch = _createDomComp(rt, "RichPromptCard");
+const _bound = _bind_RichPromptCard_20(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "gallery": {
+const _ch = _createDomComp(rt, "RichGalleryCard");
+const _bound = _bind_RichGalleryCard_22(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "filmstrip": {
+const _ch = _createDomComp(rt, "RichFilmstripCard");
+const _bound = _bind_RichFilmstripCard_24(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "doodle": {
+const _ch = _createDomComp(rt, "RichDoodleCard");
+const _bound = _bind_RichDoodleCard_26(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            case "reactions": {
+const _ch = _createDomComp(rt, "RichReactionsBar");
+const _bound = _bind_RichReactionsBar_27(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+break;
+}
+            default:
+throw new Error(`pcm: unknown match variant "${_disc}" for slot richBodySlot`);
+}
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "richBodySlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
 };
@@ -440,6 +2222,7 @@ void views;
     patch["seenByText"] = _getPath(views, ["ui", "seenByText"]);
     patch["resolveStateLabel"] = _getPath(views, ["ui", "resolveStateLabel"]);
     patch["resolveBtnLabel"] = _getPath(views, ["ui", "resolveBtnLabel"]);
+    patch["sendDisabled"] = _getPath(views, ["ui", "sendDisabled"]);
     patch["isPopover"] = _getPath(views, ["ui", "isPopover"]);
     patch["hasRootAuthor"] = _getPath(views, ["ui", "hasRootAuthor"]);
     patch["hasSteps"] = _getPath(views, ["ui", "hasSteps"]);
@@ -562,7 +2345,7 @@ break;
 }
             case "user": {
 const _ch = _createDomComp(rt, "ThreadUserRow");
-const _bound = _bind_ThreadUserRow_6(_ch, rt, true);
+const _bound = _bind_ThreadUserRow_17(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {

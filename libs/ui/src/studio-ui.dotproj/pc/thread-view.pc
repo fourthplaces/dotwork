@@ -308,6 +308,7 @@ public component ThreadViewRoot {
   prop seenByText: string = ""
   prop resolveStateLabel: string = "Open thread"
   prop resolveBtnLabel: string = "Resolve"
+  prop sendDisabled: bool = true
 
   variant isPopover
   variant hasRootAuthor
@@ -610,7 +611,7 @@ public component ThreadViewRoot {
         on cancel -> closeRequested
       }
 
-      button sendBtn(type: "button", aria-label: "Send reply", title: "Send reply", data-testid: "thread-reply-send") {
+      button sendBtn(type: "button", disabled: sendDisabled, aria-label: "Send reply", title: "Send reply", data-testid: "thread-reply-send") {
         style {
           width: 26px
           height: 26px
@@ -691,6 +692,1593 @@ public component ThreadViewRoot {
         span resolveBtnText {
           text resolveBtnLabel
         }
+      }
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Declarative Rich Thread Blocks (shared by ThreadViewRoot & ChatThreadStreamView)
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component RichAttachmentChip {
+  prop testId: string = ""
+  prop name: string = ""
+  prop detailText: string = ""
+  prop imageUrl: string = ""
+
+  variant hasImage
+
+  render div chip(data-testid: testId) {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 6px
+      padding: { x: 7px, y: 4px }
+      borderRadius: 7px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      maxWidth: 100%
+    }
+
+    img thumb(src: imageUrl, alt: name) {
+      style {
+        display: none
+        width: 28px
+        height: 28px
+        borderRadius: 5px
+        objectFit: cover
+        flexShrink: 0
+      }
+      style variant hasImage {
+        display: block
+      }
+    }
+
+    span iconEl {
+      style {
+        display: inline-flex
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      style variant hasImage {
+        display: none
+      }
+      icons.IconFile(size: "xs")
+    }
+
+    div meta {
+      style {
+        display: flex
+        flexDirection: column
+        minWidth: 0
+      }
+
+      span nameEl {
+        style {
+          font: { size: theme.textSmall, weight: 600 }
+          color: theme.inkPrimary
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text name
+      }
+
+      span detEl {
+        style {
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        text detailText
+      }
+    }
+  }
+}
+
+public component RichAttachmentsRow {
+  render div row {
+    style {
+      display: flex
+      flexWrap: wrap
+      gap: 4px
+      margin: { top: 5px }
+    }
+    slot chipsSlot
+  }
+}
+
+public component RichPromptOptionRow {
+  prop testId: string = ""
+  prop label: string = ""
+  prop detail: string = ""
+  prop swatchColor: string = "transparent"
+  prop swatchColor2: string = "transparent"
+  prop swatchColor3: string = "transparent"
+  prop swatchColor4: string = "transparent"
+  prop swatchColor5: string = "transparent"
+  prop imageUrl: string = ""
+  prop disabled: bool = false
+
+  variant isSelected
+  variant isMulti
+  variant hasSwatch
+  variant hasSwatch2
+  variant hasSwatch3
+  variant hasSwatch4
+  variant hasSwatch5
+  variant hasImage
+  variant hasDetail
+
+  signal clicked
+
+  render button btn(type: "button", data-testid: testId, disabled: disabled) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 7px
+      width: 100%
+      padding: { x: 8px, y: 6px }
+      borderRadius: 7px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textSmall }
+      cursor: pointer
+      textAlign: left
+    }
+    style variant hover {
+      background: theme.surfaceHover
+    }
+    style variant isSelected {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.accentSoft
+    }
+    on click -> clicked
+
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: 6px
+        minWidth: 0
+        flex: 1
+      }
+
+      div swatches {
+        style {
+          display: none
+          alignItems: center
+          gap: 2px
+          flexShrink: 0
+        }
+        style variant hasSwatch {
+          display: inline-flex
+        }
+
+        span swatch1 {
+          style {
+            width: 13px
+            height: 13px
+            borderRadius: 3px
+            background: swatchColor
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+          }
+        }
+        span swatch2 {
+          style {
+            display: none
+            width: 13px
+            height: 13px
+            borderRadius: 3px
+            background: swatchColor2
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+          }
+          style variant hasSwatch2 {
+            display: inline-block
+          }
+        }
+        span swatch3 {
+          style {
+            display: none
+            width: 13px
+            height: 13px
+            borderRadius: 3px
+            background: swatchColor3
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+          }
+          style variant hasSwatch3 {
+            display: inline-block
+          }
+        }
+        span swatch4 {
+          style {
+            display: none
+            width: 13px
+            height: 13px
+            borderRadius: 3px
+            background: swatchColor4
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+          }
+          style variant hasSwatch4 {
+            display: inline-block
+          }
+        }
+        span swatch5 {
+          style {
+            display: none
+            width: 13px
+            height: 13px
+            borderRadius: 3px
+            background: swatchColor5
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+          }
+          style variant hasSwatch5 {
+            display: inline-block
+          }
+        }
+      }
+
+      img imgEl(src: imageUrl, alt: label) {
+        style {
+          display: none
+          width: 24px
+          height: 24px
+          borderRadius: 4px
+          objectFit: cover
+          flexShrink: 0
+        }
+        style variant hasImage {
+          display: block
+        }
+      }
+
+      div txtWrap {
+        style {
+          display: flex
+          flexDirection: column
+          minWidth: 0
+        }
+
+        span lblEl {
+          style {
+            font: { weight: 600 }
+          }
+          text label
+        }
+
+        span detEl {
+          style {
+            display: none
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          style variant hasDetail {
+            display: block
+          }
+          text detail
+        }
+      }
+    }
+
+    span chkEl {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: center
+        width: 14px
+        height: 14px
+        borderRadius: 3px
+        border: { width: 1px, style: solid, color: theme.border }
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      style variant isMulti {
+        display: inline-flex
+      }
+      style variant isSelected {
+        border: { width: 1px, style: solid, color: theme.accent }
+        background: theme.accentSoft
+        color: theme.accent
+      }
+      span chkIcon {
+        style {
+          display: none
+        }
+        style variant isSelected {
+          display: inline-flex
+        }
+        icons.IconCheck(size: "xs")
+      }
+    }
+  }
+}
+
+public component RichPromptCard {
+  prop testId: string = ""
+  prop question: string = ""
+  prop subtitle: string = ""
+  prop answeredTestId: string = ""
+  prop answerText: string = ""
+  prop sliderMin: string = "0"
+  prop sliderMax: string = "100"
+  prop sliderStep: string = "1"
+  prop sliderValueStr: string = "0"
+  prop sliderReadout: string = "0"
+  prop sliderMinLabel: string = ""
+  prop sliderMaxLabel: string = ""
+  prop applyLabel: string = "Apply"
+  prop submitLabel: string = "Submit"
+  prop customNote: string = ""
+  prop multiSubmitDisabled: bool = true
+  prop sendCustomDisabled: bool = true
+
+  variant isSuperseded
+  variant hasSubtitle
+  variant isAnswered
+  variant showOptions
+  variant showSlider
+  variant hasSliderEnds
+  variant canApplySlider
+  variant showMultiSubmit
+  variant canSubmitMulti
+  variant showCustomInput
+  variant canSendCustom
+  variant showUseDefaults
+
+  signal sliderChanged(value: string)
+  signal sliderApplied
+  signal multiSubmitted
+  signal customInput(value: string)
+  signal customSubmitted
+  signal useDefaultsClicked
+
+  render div card(data-testid: testId) {
+    style {
+      margin: { top: 6px }
+      padding: { x: 9px, y: 8px }
+      borderRadius: 8px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgPanelSubtle
+      display: flex
+      flexDirection: column
+      gap: 6px
+    }
+    style variant isSuperseded {
+      opacity: 0.62
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: 6px
+      }
+
+      div qEl {
+        style {
+          font: { size: theme.textSmall, weight: 600 }
+          color: theme.inkPrimary
+        }
+        text question
+      }
+
+      span supEl {
+        style {
+          display: none
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        style variant isSuperseded {
+          display: inline
+        }
+        text "Superseded"
+      }
+    }
+
+    div subEl {
+      style {
+        display: none
+        font: { size: theme.textMicro }
+        color: theme.inkMuted
+      }
+      style variant hasSubtitle {
+        display: block
+      }
+      text subtitle
+    }
+
+    div ansBanner(data-testid: answeredTestId) {
+      style {
+        display: none
+        padding: { x: 8px, y: 5px }
+        borderRadius: 6px
+        background: theme.accentSoft
+        color: theme.accent
+        font: { size: theme.textSmall, weight: 600 }
+      }
+      style variant isAnswered {
+        display: block
+      }
+      text answerText
+    }
+
+    div optsWrap {
+      style {
+        display: none
+        flexDirection: column
+        gap: 4px
+      }
+      style variant showOptions {
+        display: flex
+      }
+      slot optionsSlot
+    }
+
+    div sliderWrap {
+      style {
+        display: none
+        flexDirection: column
+        gap: 5px
+      }
+      style variant showSlider {
+        display: flex
+      }
+
+      div sliderRow {
+        style {
+          display: flex
+          alignItems: center
+          gap: 8px
+        }
+
+        input rangeIn(
+          type: "range",
+          min: sliderMin,
+          max: sliderMax,
+          step: sliderStep,
+          value: sliderValueStr,
+        ) {
+          style {
+            flex: 1
+            minWidth: 0
+          }
+          on input -> sliderChanged
+        }
+
+        span readoutEl {
+          style {
+            font: { size: theme.textSmall, weight: 600 }
+            minWidth: 34px
+            textAlign: right
+          }
+          text sliderReadout
+        }
+      }
+
+      div sliderEnds {
+        style {
+          display: none
+          justifyContent: space-between
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        style variant hasSliderEnds {
+          display: flex
+        }
+
+        span minLbl { text sliderMinLabel }
+        span maxLbl { text sliderMaxLabel }
+      }
+
+      div applyFoot {
+        style {
+          display: none
+          justifyContent: flex-end
+        }
+        style variant canApplySlider {
+          display: flex
+        }
+
+        button applyBtn(type: "button") {
+          style {
+            height: 24px
+            padding: { x: 9px, y: 0 }
+            borderRadius: 999px
+            border: none
+            background: theme.accent
+            color: theme.ivoryInk
+            font: { family: inherit, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          on click -> sliderApplied
+          text applyLabel
+        }
+      }
+    }
+
+    div multiFoot {
+      style {
+        display: none
+        justifyContent: flex-end
+      }
+      style variant showMultiSubmit {
+        display: flex
+      }
+
+      button subBtn(type: "button", disabled: multiSubmitDisabled) {
+        style {
+          height: 24px
+          padding: { x: 9px, y: 0 }
+          borderRadius: 999px
+          border: none
+          background: theme.bgWell
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: default
+        }
+        style variant canSubmitMulti {
+          background: theme.accent
+          color: theme.ivoryInk
+          cursor: pointer
+        }
+        on click -> multiSubmitted
+        text submitLabel
+      }
+    }
+
+    div customRow {
+      style {
+        display: none
+        alignItems: center
+        gap: 5px
+      }
+      style variant showCustomInput {
+        display: flex
+      }
+
+      input customIn(type: "text", placeholder: "Or describe your own…", value: customNote) {
+        style {
+          flex: 1
+          minWidth: 0
+          height: 24px
+          padding: { x: 7px, y: 0 }
+          borderRadius: 6px
+          border: { width: 1px, style: solid, color: theme.borderStrong }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { size: theme.textSmall }
+          outline: none
+        }
+        on input -> customInput
+        on enter -> customSubmitted
+      }
+
+      button sendCustomBtn(type: "button", disabled: sendCustomDisabled) {
+        style {
+          height: 24px
+          padding: { x: 8px, y: 0 }
+          borderRadius: 999px
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textMicro }
+          cursor: default
+        }
+        style variant canSendCustom {
+          color: theme.inkPrimary
+          cursor: pointer
+        }
+        on click -> customSubmitted
+        text "Send"
+      }
+    }
+
+    div defaultsFoot {
+      style {
+        display: none
+        justifyContent: flex-end
+      }
+      style variant showUseDefaults {
+        display: flex
+      }
+
+      button defBtn(type: "button") {
+        style {
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textMicro }
+          cursor: pointer
+          padding: { x: 2px, y: 1px }
+          textDecoration: underline
+        }
+        on click -> useDefaultsClicked
+        text "Use defaults"
+      }
+    }
+  }
+}
+
+public component RichGalleryItemCard {
+  prop testId: string = ""
+  prop label: string = ""
+  prop detail: string = ""
+  prop imageUrl: string = ""
+  prop disabled: bool = false
+
+  variant selected
+  variant hasImage
+  variant hasDetail
+
+  signal clicked
+
+  render button btn(type: "button", data-testid: testId, disabled: disabled) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      padding: 6px
+      borderRadius: 7px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      textAlign: left
+      cursor: pointer
+    }
+    style variant selected {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.accentSoft
+    }
+    on click -> clicked
+
+    img thumb(src: imageUrl, alt: label) {
+      style {
+        display: none
+        width: 100%
+        height: 64px
+        borderRadius: 5px
+        objectFit: cover
+        background: theme.bgPanelSubtle
+      }
+      style variant hasImage {
+        display: block
+      }
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: 4px
+      }
+
+      span lblEl {
+        style {
+          font: { size: theme.textSmall, weight: 600 }
+        }
+        text label
+      }
+
+      span chkEl {
+        style {
+          display: none
+          color: theme.live
+        }
+        style variant selected {
+          display: inline-flex
+        }
+        icons.IconCheck(size: "xs")
+      }
+    }
+
+    span detEl {
+      style {
+        display: none
+        font: { size: theme.textMicro }
+        color: theme.inkMuted
+      }
+      style variant hasDetail {
+        display: block
+      }
+      text detail
+    }
+  }
+}
+
+public component RichGalleryCard {
+  prop testId: string = ""
+  prop title: string = ""
+
+  variant hasTitle
+
+  render div wrap(data-testid: testId) {
+    style {
+      margin: { top: 6px }
+      display: flex
+      flexDirection: column
+      gap: 5px
+    }
+
+    div titleEl {
+      style {
+        display: none
+        font: { size: theme.textSmall, weight: 600 }
+        color: theme.inkMuted
+      }
+      style variant hasTitle {
+        display: block
+      }
+      text title
+    }
+
+    div grid {
+      style {
+        display: grid
+        gridTemplateColumns: "repeat(2, minmax(0, 1fr))"
+        gap: 6px
+      }
+      slot itemsSlot
+    }
+  }
+}
+
+public component RichFilmstripFrameItem {
+  prop name: string = ""
+  prop imageUrl: string = ""
+  prop detailText: string = ""
+
+  variant hasImage
+
+  render div wrap {
+    style {
+      flexShrink: 0
+    }
+
+    img thumb(src: imageUrl, alt: name) {
+      style {
+        display: none
+        width: 56px
+        height: 40px
+        borderRadius: 5px
+        objectFit: cover
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      style variant hasImage {
+        display: block
+      }
+    }
+
+    div fallback {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 4px
+        padding: { x: 6px, y: 3px }
+        borderRadius: 6px
+        border: { width: 1px, style: solid, color: theme.borderHairline }
+        background: theme.bgWell
+        font: { size: theme.textMicro }
+        color: theme.inkMuted
+      }
+      style variant hasImage {
+        display: none
+      }
+      text name
+    }
+  }
+}
+
+public component RichFilmstripCard {
+  prop testId: string = ""
+  prop title: string = ""
+
+  variant hasTitle
+
+  render div wrap(data-testid: testId) {
+    style {
+      margin: { top: 6px }
+      display: flex
+      flexDirection: column
+      gap: 4px
+    }
+
+    span titleEl {
+      style {
+        display: none
+        font: { size: theme.textMicro }
+        color: theme.inkMuted
+      }
+      style variant hasTitle {
+        display: block
+      }
+      text title
+    }
+
+    div strip {
+      style {
+        display: flex
+        gap: 4px
+        overflowX: auto
+      }
+      slot framesSlot
+    }
+  }
+}
+
+public component RichDoodleCard {
+  prop testId: string = ""
+  prop title: string = "Canvas Doodle"
+  prop metaText: string = ""
+  prop blobUrl: string = ""
+
+  variant hasMeta
+  variant hasBlobUrl
+  variant hasSvg
+
+  render div card(data-testid: testId) {
+    style {
+      margin: { top: 6px }
+      padding: { x: 9px, y: 7px }
+      borderRadius: 8px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      display: flex
+      flexDirection: column
+      gap: 5px
+    }
+
+    div head {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: center
+      }
+
+      span titleEl {
+        style {
+          font: { size: theme.textSmall, weight: 600 }
+        }
+        text title
+      }
+
+      span metaEl {
+        style {
+          display: none
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        style variant hasMeta {
+          display: inline
+        }
+        text metaText
+      }
+    }
+
+    img imgEl(src: blobUrl, alt: title) {
+      style {
+        display: none
+        width: 100%
+        maxHeight: 120px
+        objectFit: contain
+      }
+      style variant hasBlobUrl {
+        display: block
+      }
+    }
+
+    div svgHost {
+      style {
+        display: none
+      }
+      style variant hasSvg {
+        display: block
+      }
+      slot svgSlot
+    }
+  }
+}
+
+public component RichReactionBtn {
+  prop label: string = ""
+  prop testId: string = ""
+  prop title: string = ""
+  prop disabled: bool = false
+
+  variant isQuick
+
+  signal clicked
+
+  render button btn(type: "button", data-testid: testId, title: title, disabled: disabled) {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 3px
+      padding: { x: 6px, y: 1px }
+      borderRadius: 999px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textMicro }
+      cursor: pointer
+    }
+    style variant isQuick {
+      border: { width: 1px, style: solid, color: transparent }
+      background: transparent
+      padding: { x: 4px, y: 0 }
+      opacity: 0.45
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component RichReactionsBar {
+  prop testId: string = ""
+
+  render div row(data-testid: testId) {
+    style {
+      display: flex
+      flexWrap: wrap
+      alignItems: center
+      gap: 4px
+      margin: { top: 5px }
+    }
+    slot pillsSlot
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Declarative Chat Thread Stream (`ChatThreadStreamView`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component ChatSourceChip {
+  prop filename: string = ""
+  prop thumbUrl: string = ""
+
+  variant hasThumb
+
+  signal clicked
+
+  render button chip(type: "button", title: filename) {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 5px
+      padding: { x: 6px, y: 3px }
+      borderRadius: 6px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgPanelSubtle
+      font: { family: inherit, size: 11px }
+      color: theme.inkMuted
+      cursor: pointer
+      maxWidth: 160px
+    }
+    style variant hover {
+      color: theme.inkPrimary
+      background: theme.surfaceHover
+    }
+    on click -> clicked
+
+    img thumb(src: thumbUrl, alt: filename) {
+      style {
+        display: none
+        width: 20px
+        height: 20px
+        borderRadius: 4px
+        objectFit: cover
+        flexShrink: 0
+      }
+      style variant hasThumb {
+        display: block
+      }
+    }
+
+    span iconEl {
+      style {
+        display: inline-flex
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      style variant hasThumb {
+        display: none
+      }
+      icons.IconFile(size: "xs")
+    }
+
+    span nameEl {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text filename
+    }
+  }
+}
+
+public component ChatProposalRow {
+  prop badge: string = ""
+  prop label: string = ""
+  prop rationale: string = ""
+  prop diffSummary: string = ""
+
+  variant active
+  variant hasBadge
+  variant hasRationale
+  variant hasDiff
+
+  signal previewClicked
+  signal keepClicked
+
+  render div row {
+    style {
+      display: flex
+      alignItems: flex-start
+      justifyContent: space-between
+      gap: 6px
+      padding: { x: 7px, y: 6px }
+      borderRadius: 6px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: transparent
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+    }
+
+    button previewBtn(type: "button") {
+      style {
+        flex: 1
+        minWidth: 0
+        display: flex
+        flexDirection: column
+        gap: 2px
+        border: none
+        background: transparent
+        color: theme.inkPrimary
+        font: { family: inherit, size: 12px }
+        textAlign: left
+        cursor: pointer
+        padding: 0
+      }
+      on click -> previewClicked
+
+      div titleLine {
+        style {
+          display: flex
+          alignItems: center
+          gap: 5px
+        }
+        span badgeEl {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 16px
+            height: 16px
+            borderRadius: 4px
+            background: theme.bgPanelSubtle
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: 10px, weight: 700 }
+            flexShrink: 0
+          }
+          style variant hasBadge {
+            display: inline-flex
+          }
+          text badge
+        }
+        span lblEl {
+          style {
+            font: { weight: 600 }
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text label
+        }
+      }
+
+      span ratEl {
+        style {
+          display: none
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+          lineHeight: 1.35
+        }
+        style variant hasRationale {
+          display: block
+        }
+        text rationale
+      }
+
+      span diffEl {
+        style {
+          display: none
+          font: { family: theme.fontMono, size: 10px }
+          color: theme.accent
+        }
+        style variant hasDiff {
+          display: block
+        }
+        text diffSummary
+      }
+    }
+
+    button keepBtn(type: "button") {
+      style {
+        height: 22px
+        padding: { x: 8px, y: 0 }
+        borderRadius: 5px
+        border: { width: 1px, style: solid, color: theme.accent }
+        background: theme.accentSoft
+        color: theme.inkPrimary
+        font: { family: inherit, size: 11px, weight: 600 }
+        cursor: pointer
+        flexShrink: 0
+      }
+      style variant hover {
+        background: theme.accent
+        color: theme.bgCanvas
+      }
+      on click -> keepClicked
+      text "Keep"
+    }
+  }
+}
+
+public component ChatAgentStepItemRow {
+  prop label: string = ""
+
+  variant ok
+
+  render div row {
+    style {
+      display: flex
+      alignItems: center
+      gap: 5px
+      padding: { left: 10px, top: 2px }
+      font: { size: 11px }
+      color: theme.inkMuted
+    }
+    span okIcon {
+      style {
+        display: none
+        color: theme.live
+        flexShrink: 0
+      }
+      style variant ok {
+        display: inline-flex
+      }
+      icons.IconCheck(size: "xs")
+    }
+    span errIcon {
+      style {
+        display: inline-flex
+        color: theme.danger
+        flexShrink: 0
+      }
+      style variant ok {
+        display: none
+      }
+      icons.IconClose(size: "xs")
+    }
+    span lbl {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+  }
+}
+
+public component ChatChoiceCard {
+  prop label: string = ""
+  prop url: string = ""
+  prop pickTestId: string = ""
+  prop expandTestId: string = ""
+
+  variant selected
+  variant hasUrl
+  variant canExpand
+
+  signal pickClicked
+  signal expandClicked
+
+  render div wrap {
+    style {
+      position: relative
+      borderRadius: 7px
+      overflow: hidden
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgPanelSubtle
+    }
+    style variant selected {
+      border: { width: 1px, style: solid, color: theme.accent }
+    }
+
+    button pickBtn(type: "button", data-testid: pickTestId) {
+      style {
+        display: flex
+        flexDirection: column
+        width: 100%
+        padding: 0
+        border: none
+        background: transparent
+        color: theme.inkPrimary
+        cursor: pointer
+        textAlign: left
+      }
+      on click -> pickClicked
+
+      img imgEl(src: url, alt: label) {
+        style {
+          display: none
+          width: 100%
+          height: 72px
+          objectFit: cover
+        }
+        style variant hasUrl {
+          display: block
+        }
+      }
+
+      div footRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: 4px
+          padding: { x: 6px, y: 4px }
+        }
+        span lblEl {
+          style {
+            font: { size: 11px }
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text label
+        }
+        span selChk {
+          style {
+            display: none
+            color: theme.accent
+            flexShrink: 0
+          }
+          style variant selected {
+            display: inline-flex
+          }
+          icons.IconCheck(size: "xs")
+        }
+      }
+    }
+
+    button expBtn(type: "button", data-testid: expandTestId, title: "Expand preview", aria-label: "Expand preview") {
+      style {
+        display: none
+        position: absolute
+        top: 4px
+        right: 4px
+        width: 20px
+        height: 20px
+        borderRadius: 4px
+        border: none
+        background: theme.bgBackdrop
+        color: theme.inkPrimary
+        cursor: pointer
+        padding: 0
+      }
+      style variant canExpand {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+      }
+      on click -> expandClicked
+      icons.IconExpand(size: "xs")
+    }
+  }
+}
+
+public component ChatUserMessageRow {
+  prop bodyText: string = ""
+
+  render div wrap {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+    }
+
+    div bubble {
+      style {
+        alignSelf: flex-end
+        maxWidth: 92%
+        padding: { x: 10px, y: 7px }
+        borderRadius: 10px
+        background: theme.accentSoft
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+        color: theme.inkPrimary
+        font: { size: 12px, lineHeight: 1.45 }
+        whiteSpace: pre-wrap
+        wordBreak: break-word
+      }
+      text bodyText
+    }
+
+    slot richBodySlot
+  }
+}
+
+public component ChatReplyMessageRow {
+  prop bodyText: string = ""
+  prop stepsSummary: string = ""
+
+  variant isUser
+  variant hasSteps
+  variant hasBodyText
+  variant hasChoices
+  variant hasQuickReplies
+
+  render div card {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 6px
+      minWidth: 0
+      padding: { x: 10px, y: 8px }
+      borderRadius: 10px
+      background: theme.bgWell
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      color: theme.inkPrimary
+      font: { size: 12px, lineHeight: 1.5 }
+      wordBreak: break-word
+    }
+    style variant isUser {
+      background: theme.accentSoft
+    }
+
+    details stepsDet(data-testid: "chat-agent-steps") {
+      style {
+        display: none
+        font: { size: 11px }
+        color: theme.inkMuted
+      }
+      style variant hasSteps {
+        display: block
+      }
+
+      summary sumEl {
+        style {
+          cursor: pointer
+        }
+        text stepsSummary
+      }
+
+      slot stepsSlot
+    }
+
+    div bodyEl {
+      style {
+        display: none
+        whiteSpace: pre-wrap
+      }
+      style variant hasBodyText {
+        display: block
+      }
+      text bodyText
+    }
+
+    div choicesGrid {
+      style {
+        display: none
+        gridTemplateColumns: "repeat(2, minmax(0, 1fr))"
+        gap: 6px
+      }
+      style variant hasChoices {
+        display: grid
+      }
+      slot choicesSlot
+    }
+
+    slot richBodySlot
+
+    div qrRow {
+      style {
+        display: none
+        flexWrap: wrap
+        gap: 4px
+      }
+      style variant hasQuickReplies {
+        display: flex
+      }
+      slot quickRepliesSlot
+    }
+  }
+}
+
+public component ChatThreadStreamView {
+  prop pinStatusText: string = ""
+  prop pinToggleLabel: string = "Resolve"
+  prop proposalsHeading: string = ""
+
+  variant hasPinResolve
+  variant hasSources
+  variant hasProposals
+  variant showUtilityRow
+  variant showClearSketch
+  variant showUndoEdit
+
+  signal pinResolveToggled
+  signal proposalsDismissed
+  signal clearSketchClicked
+  signal undoEditClicked
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 10px
+      minWidth: 0
+    }
+
+    div pinBar {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: space-between
+        gap: 6px
+        padding: { x: 8px, y: 6px }
+        borderRadius: 7px
+        background: theme.bgWell
+        border: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+      style variant hasPinResolve {
+        display: flex
+      }
+
+      span pinLbl {
+        style {
+          font: { size: 11px }
+          color: theme.inkMuted
+        }
+        text pinStatusText
+      }
+
+      button pinBtn(type: "button", data-testid: "pin-resolve-toggle") {
+        style {
+          height: 22px
+          padding: { x: 8px, y: 0 }
+          borderRadius: 5px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: 11px }
+          cursor: pointer
+        }
+        on click -> pinResolveToggled
+        text pinToggleLabel
+      }
+    }
+
+    div srcBox(data-testid: "chat-inline-sources") {
+      style {
+        display: none
+        flexWrap: wrap
+        gap: 5px
+        padding: { x: 8px, y: 6px }
+        borderRadius: 7px
+        background: theme.bgWell
+        border: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+      style variant hasSources {
+        display: flex
+      }
+      slot sourcesSlot
+    }
+
+    div proposalsBox {
+      style {
+        display: none
+        flexDirection: column
+        gap: 6px
+        padding: 8px
+        borderRadius: 8px
+        background: theme.bgWell
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+      }
+      style variant hasProposals {
+        display: flex
+      }
+
+      div proposalsHead {
+        style {
+          display: flex
+          justifyContent: space-between
+          alignItems: center
+        }
+
+        span proposalsTitle {
+          style {
+            font: { size: 11px, weight: 600 }
+            color: theme.inkPrimary
+          }
+          text proposalsHeading
+        }
+
+        button dismissBtn(type: "button") {
+          style {
+            border: none
+            background: transparent
+            color: theme.inkMuted
+            font: { family: inherit, size: 11px }
+            cursor: pointer
+            padding: 0
+          }
+          on click -> proposalsDismissed
+          text "Dismiss"
+        }
+      }
+
+      slot proposalsSlot
+    }
+
+    slot streamRowsSlot
+
+    div utilRow {
+      style {
+        display: none
+        gap: 6px
+        flexWrap: wrap
+      }
+      style variant showUtilityRow {
+        display: flex
+      }
+
+      button clearSketchBtn(type: "button", data-testid: "chat-clear-sketch-chip") {
+        style {
+          display: none
+          height: 22px
+          padding: { x: 8px, y: 0 }
+          borderRadius: 999px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkMuted
+          font: { family: inherit, size: 11px }
+          cursor: pointer
+        }
+        style variant showClearSketch {
+          display: inline-flex
+          alignItems: center
+        }
+        on click -> clearSketchClicked
+        text "Clear sketch"
+      }
+
+      button undoEditBtn(type: "button", data-testid: "chat-undo-edit-chip") {
+        style {
+          display: none
+          height: 22px
+          padding: { x: 8px, y: 0 }
+          borderRadius: 999px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkMuted
+          font: { family: inherit, size: 11px }
+          cursor: pointer
+        }
+        style variant showUndoEdit {
+          display: inline-flex
+          alignItems: center
+        }
+        on click -> undoEditClicked
+        text "Undo edit"
       }
     }
   }

@@ -1698,6 +1698,76 @@ for (const engFile of walkFiles(join(root, 'examples'))) {
   }
 }
 
+// Wall 26: Studio UI visual craft & DOM hygiene invariants:
+// 26a: Zero raw pictographic UI emoji in Studio Paperclip sources (`libs/ui/src/studio-ui.dotproj/pc/*.pc`)
+//      or mounted widgets (`libs/ui/src/widgets/*.ts`) — use SVG components from `kit-icons.pc` instead.
+// 26b: Zero duplicate static literal `data-testid: "..."` attributes inside any single `.pc` component.
+const UI_EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}]/u;
+const WALL26_ALLOW_RE = /@wall-allow:\s*\S+/;
+const hasWall26Allow = (lines, idx) =>
+  WALL26_ALLOW_RE.test(lines[idx] ?? '') || WALL26_ALLOW_RE.test(lines[idx - 1] ?? '');
+
+const studioPcDir = join(root, 'libs/ui/src/studio-ui.dotproj/pc');
+const studioPcFiles = existsSync(studioPcDir)
+  ? readdirSync(studioPcDir)
+      .filter((name) => name.endsWith('.pc'))
+      .map((name) => join(studioPcDir, name))
+  : [];
+for (const pcFile of studioPcFiles) {
+  const rel = relative(root, pcFile);
+  const text = readFileSync(pcFile, 'utf8');
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const lineNoComment = lines[i].replace(/\/\/.*$/, '');
+    const hit = lineNoComment.match(UI_EMOJI_RE);
+    if (hit && !hasWall26Allow(lines, i)) {
+      fail(
+        26,
+        { rel },
+        `line ${i + 1}: raw UI emoji '${hit[0]}' is forbidden in Studio .pc sources (use kit-icons.pc SVG components)`,
+      );
+    }
+  }
+  const stripped = stripCommentsPreservingStrings(text);
+  const compParts = stripped.split(/^(?:public\s+)?component\s+([A-Za-z0-9_]+)/m);
+  for (let idx = 1; idx < compParts.length; idx += 2) {
+    const compName = compParts[idx];
+    const body = compParts[idx + 1] ?? '';
+    const seen = new Map();
+    for (const m of body.matchAll(/data-testid\s*:\s*"([^"]+)"/g)) {
+      const id = m[1];
+      seen.set(id, (seen.get(id) ?? 0) + 1);
+    }
+    for (const [id, count] of seen) {
+      if (count > 1) {
+        fail(
+          26,
+          { rel },
+          `component ${compName} duplicates static data-testid "${id}" (${count}x) — bind dynamic testId props so only one active element carries it`,
+        );
+      }
+    }
+  }
+}
+const uiWidgetsDir = join(root, 'libs/ui/src/widgets');
+for (const wFile of walkFiles(uiWidgetsDir)) {
+  if (!wFile.endsWith('.ts')) continue;
+  const rel = relative(root, wFile);
+  const text = readFileSync(wFile, 'utf8');
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const lineNoComment = lines[i].replace(/\/\/.*$/, '');
+    const hit = lineNoComment.match(UI_EMOJI_RE);
+    if (hit && !hasWall26Allow(lines, i)) {
+      fail(
+        26,
+        { rel },
+        `line ${i + 1}: raw UI emoji '${hit[0]}' is forbidden in Studio widgets (use inline SVG icons instead)`,
+      );
+    }
+  }
+}
+
 if (broken.length > 0) {
   console.error(
     `The walls are broken in ${broken.length} place${broken.length === 1 ? '' : 's'}:\n` +
@@ -1706,4 +1776,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–25).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–26).`);

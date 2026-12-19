@@ -341,7 +341,6 @@ public component HistoryReelBarView {
   prop beatLabel: string = "No revisions yet"
   prop authorText: string = ""
   prop changedText: string = ""
-  prop bookmarkGlyph: string = "☆"
   prop bookmarkTitle: string = "Bookmark this revision"
   prop blinkLabel: string = "Compare Live"
   prop prepareLabel: string = "Prepare Commit…"
@@ -349,6 +348,14 @@ public component HistoryReelBarView {
   prop speedText: string = "1×"
   prop sliderMax: string = "0"
   prop sliderValue: string = "0"
+  prop bookmarkDisabled: bool = false
+  prop blinkDisabled: bool = false
+  prop prepareDisabled: bool = false
+  prop prevDisabled: bool = false
+  prop playDisabled: bool = false
+  prop nextDisabled: bool = false
+  prop speedDisabled: bool = false
+  prop sliderDisabled: bool = false
 
   variant hasError
   variant hasActiveBeat
@@ -481,7 +488,7 @@ public component HistoryReelBarView {
           flexShrink: 0
         }
 
-        button bookmarkBtn(type: "button", title: bookmarkTitle, data-testid: "history-bookmark-btn") {
+        button bookmarkBtn(type: "button", title: bookmarkTitle, disabled: bookmarkDisabled, data-testid: "history-bookmark-btn") {
           style {
             height: 24px
             padding: { x: theme.space02, y: 0 }
@@ -492,6 +499,10 @@ public component HistoryReelBarView {
             font: { family: inherit, size: theme.textXs }
             cursor: pointer
           }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
           style variant bookmarked {
             color: theme.accent
             border: { width: 1px, style: solid, color: theme.accentBorder }
@@ -501,10 +512,10 @@ public component HistoryReelBarView {
             cursor: default
           }
           on click -> bookmarkClicked
-          text bookmarkGlyph
+          icons.IconStar(size: "xs")
         }
 
-        button blinkBtn(type: "button", title: "Toggle between this historical draft and live committed state", data-testid: "history-blink-btn") {
+        button blinkBtn(type: "button", title: "Toggle between this historical draft and live committed state", disabled: blinkDisabled, data-testid: "history-blink-btn") {
           style {
             height: 24px
             padding: { x: theme.space03, y: 0 }
@@ -514,6 +525,9 @@ public component HistoryReelBarView {
             color: theme.inkPrimary
             font: { family: inherit, size: theme.textMicro, weight: 500 }
             cursor: pointer
+          }
+          style variant hover {
+            background: theme.bgWellHover
           }
           style variant blinkCommitted {
             background: theme.accentSoft
@@ -528,7 +542,7 @@ public component HistoryReelBarView {
           text blinkLabel
         }
 
-        button prepareBtn(type: "button", title: prepareTitle, data-testid: "history-prepare-commit-btn") {
+        button prepareBtn(type: "button", title: prepareTitle, disabled: prepareDisabled, data-testid: "history-prepare-commit-btn") {
           style {
             height: 24px
             padding: { x: theme.space03, y: 0 }
@@ -564,7 +578,7 @@ public component HistoryReelBarView {
           flexShrink: 0
         }
 
-        button prevBtn(type: "button", aria-label: "Previous revision", data-testid: "history-step-prev") {
+        button prevBtn(type: "button", aria-label: "Previous revision", disabled: prevDisabled, data-testid: "history-step-prev") {
           style {
             width: 24px
             height: 24px
@@ -577,6 +591,9 @@ public component HistoryReelBarView {
             justifyContent: center
             cursor: pointer
           }
+          style variant hover {
+            background: theme.bgWellHover
+          }
           style variant disablePrev {
             opacity: 0.35
             cursor: default
@@ -585,7 +602,7 @@ public component HistoryReelBarView {
           icons.IconChevronLeft(size: "xs")
         }
 
-        button playBtn(type: "button", aria-label: "Play or pause change reel", data-testid: "history-play-btn") {
+        button playBtn(type: "button", aria-label: "Play or pause change reel", disabled: playDisabled, data-testid: "history-play-btn") {
           style {
             width: 26px
             height: 26px
@@ -597,6 +614,10 @@ public component HistoryReelBarView {
             alignItems: center
             justifyContent: center
             cursor: pointer
+          }
+          style variant playing {
+            background: theme.accentSoft
+            color: theme.accent
           }
           style variant disablePlay {
             opacity: 0.35
@@ -623,7 +644,7 @@ public component HistoryReelBarView {
           }
         }
 
-        button nextBtn(type: "button", aria-label: "Next revision", data-testid: "history-step-next") {
+        button nextBtn(type: "button", aria-label: "Next revision", disabled: nextDisabled, data-testid: "history-step-next") {
           style {
             width: 24px
             height: 24px
@@ -636,6 +657,9 @@ public component HistoryReelBarView {
             justifyContent: center
             cursor: pointer
           }
+          style variant hover {
+            background: theme.bgWellHover
+          }
           style variant disableNext {
             opacity: 0.35
             cursor: default
@@ -644,7 +668,7 @@ public component HistoryReelBarView {
           icons.IconChevronRight(size: "xs")
         }
 
-        button speedBtn(type: "button", title: "Cycle playback speed", data-testid: "history-speed-btn") {
+        button speedBtn(type: "button", title: "Cycle playback speed", disabled: speedDisabled, data-testid: "history-speed-btn") {
           style {
             height: 22px
             padding: { x: theme.space02, y: 0 }
@@ -654,6 +678,10 @@ public component HistoryReelBarView {
             color: theme.inkMuted
             font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
             cursor: pointer
+          }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
           }
           style variant disableSpeed {
             opacity: 0.35
@@ -691,6 +719,7 @@ public component HistoryReelBarView {
           max: sliderMax,
           step: "1",
           value: sliderValue,
+          disabled: sliderDisabled,
           aria-label: "Scrub revision timeline",
           data-testid: "history-reel-slider"
         ) {

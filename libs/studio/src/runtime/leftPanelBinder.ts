@@ -5,7 +5,7 @@ import {
   createLayerTreeInteractionsExtern,
   createNestedMountExtern,
   createPanelResizeGripExtern,
-  createRevealIconButton,
+  createPanelRevealRail,
   mountFilesNavPanel,
   mountLeftSidebarView,
   type LeftLayerTreeActions,
@@ -49,6 +49,7 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
   let leftCtx: LeftSidebarContextHandle | null = null;
   let leftMount: { destroy(): void } | null = null;
   let unsubLeftBus: (() => void) | null = null;
+  let onLeftKeyDown: ((e: KeyboardEvent) => void) | null = null;
 
   let filesNavCtx: FilesNavContextHandle | null = null;
   let unsubFilesBus: (() => void) | null = null;
@@ -81,6 +82,10 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
   };
 
   const teardownOpen = () => {
+    if (onLeftKeyDown && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onLeftKeyDown, true);
+      onLeftKeyDown = null;
+    }
     leftMount?.destroy();
     leftMount = null;
     unsubFilesBus?.();
@@ -98,6 +103,18 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
     teardownOpen();
     const ctx = createLeftSidebarContext({ pure: leftSidebarPure, group: studio.group });
     leftCtx = ctx;
+    if (typeof window !== 'undefined') {
+      onLeftKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape') return;
+        const ui = ctx.views.ui();
+        if (ui.addMenuOpen || ui.engineMenuOpen || ui.slotFillOpen || ui.contextMenuOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          ctx.in.closeMenusClicked();
+        }
+      };
+      window.addEventListener('keydown', onLeftKeyDown, true);
+    }
 
     unsubLeftBus = studio.bus.subscribe((fact, payload) => {
       if (fact === 'leftSidebar/lsHoverChanged') {
@@ -318,21 +335,24 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
     });
   };
 
+  let revealHandle: ReturnType<typeof createPanelRevealRail> | null = null;
+
   const mountCollapsed = (backHome?: () => void) => {
     teardownOpen();
-    const wrap = document.createElement('div');
-    wrap.className = 'dw-panel-reveal dw-panel-reveal--left';
-    if (backHome) {
-      wrap.appendChild(createRevealIconButton({ title: 'Home', icon: 'home', onClick: backHome }));
-    }
-    wrap.appendChild(
-      createRevealIconButton({
-        title: 'Show layers (⌘[)',
-        icon: 'panelLeft',
-        onClick: () => studio.contexts.studioShell.in.panelToggled({ side: 'left' }),
-      }),
+    revealHandle?.destroy();
+    const handle = createPanelRevealRail({
+      toggleTitle: 'Show layers (⌘[)',
+      toggleTestId: 'reveal-left-panel-btn',
+      showHome: Boolean(backHome),
+      sideRight: false,
+      iconRight: false,
+    });
+    handle.onSignal?.('homeClicked', () => currentBackHome?.());
+    handle.onSignal?.('toggleClicked', () =>
+      studio.contexts.studioShell.in.panelToggled({ side: 'left' }),
     );
-    hostEl.replaceChildren(wrap);
+    revealHandle = handle;
+    hostEl.replaceChildren(handle.root);
   };
 
   const sync = () => {
@@ -346,6 +366,8 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
 
     if (!project || previewMode || historyActive) {
       if (mode !== 'hidden') {
+        revealHandle?.destroy();
+        revealHandle = null;
         teardownOpen();
         mode = 'hidden';
       }
@@ -356,11 +378,15 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
       if (mode !== 'collapsed') {
         mountCollapsed(backHome);
         mode = 'collapsed';
+      } else {
+        revealHandle?.update({ showHome: Boolean(backHome) });
       }
       return;
     }
 
     if (mode !== 'open') {
+      revealHandle?.destroy();
+      revealHandle = null;
       mountOpen();
       mode = 'open';
     }

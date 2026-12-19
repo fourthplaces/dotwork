@@ -5,6 +5,17 @@ import '../../studio-ui.dotproj/pc/thread-view.pc.css';
 import { mountThreadViewRootDom } from './threadView.mount.dom.ts';
 
 const COMPONENTS: Readonly<Record<string, PcmDomComponentFactory>> = {
+  RichAttachmentChip: _PcDom.createRichAttachmentChip,
+  RichAttachmentsRow: _PcDom.createRichAttachmentsRow,
+  RichDoodleCard: _PcDom.createRichDoodleCard,
+  RichFilmstripCard: _PcDom.createRichFilmstripCard,
+  RichFilmstripFrameItem: _PcDom.createRichFilmstripFrameItem,
+  RichGalleryCard: _PcDom.createRichGalleryCard,
+  RichGalleryItemCard: _PcDom.createRichGalleryItemCard,
+  RichPromptCard: _PcDom.createRichPromptCard,
+  RichPromptOptionRow: _PcDom.createRichPromptOptionRow,
+  RichReactionBtn: _PcDom.createRichReactionBtn,
+  RichReactionsBar: _PcDom.createRichReactionsBar,
   ThreadDesignerRow: _PcDom.createThreadDesignerRow,
   ThreadQuickReplyBtn: _PcDom.createThreadQuickReplyBtn,
   ThreadRevisionRow: _PcDom.createThreadRevisionRow,

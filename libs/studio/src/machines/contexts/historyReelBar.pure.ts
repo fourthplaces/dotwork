@@ -150,7 +150,6 @@ export const historyReelBarPure = defineHistoryReelBarPure({
           ? `${activeBeat.author}${activeBeat.id === data.liveBeatId ? ' · live' : ''}`
           : '',
         changedText: data.changedCount > 0 ? `${data.changedCount} changed` : '',
-        bookmarkGlyph: activeBeat?.bookmarked ? '★' : '☆',
         bookmarkTitle: activeBeat?.bookmarked ? 'Remove bookmark' : 'Bookmark this revision',
         blinkLabel: data.blinkCommitted ? 'Viewing Live' : 'Compare Live',
         prepareLabel: data.preparing

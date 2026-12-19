@@ -1,6 +1,8 @@
 mount AttentionOverlayView to attentionOverlay.flow {
   arrowX               <- ui.arrowX
   arrowY               <- ui.arrowY
+  arrowAngleDeg        <- ui.arrowAngleDeg
+  authorColor          <- ui.authorColor
   arrowText            <- ui.arrowText
   haloX                <- ui.haloX
   haloY                <- ui.haloY

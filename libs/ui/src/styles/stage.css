@@ -3678,8 +3678,8 @@
 
 .dw-right-rail-minimap-float {
   position: absolute;
-  right: var(--dw-space6, 14px);
-  bottom: var(--dw-space6, 14px);
+  right: var(--dw-inset, 14px);
+  bottom: var(--dw-inset, 14px);
   z-index: var(--z-panels);
   pointer-events: none;
 }

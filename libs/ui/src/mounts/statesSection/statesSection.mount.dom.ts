@@ -347,7 +347,7 @@ if (destroyRootOnDispose) handle.destroy();
 };
   if (handle.onSignal) {
     try {
-      cleanups.push(handle.onSignal("rowClicked", () => { const views = rt.getViews(); void views; rt.send("variantRowClicked", { "id": _getPath(_curItem, ["id"]) }); }));
+      cleanups.push(handle.onSignal("rowClicked", (payload) => { const views = rt.getViews(); void views; rt.send("variantRowClicked", { "id": _getPath(_curItem, ["id"]), "stack": _readPayloadField(payload, "stack") }); }));
       cleanups.push(handle.onSignal("rowDblClicked", () => { const views = rt.getViews(); void views; rt.send("variantRowDblClicked", { "id": _getPath(_curItem, ["id"]) }); }));
       cleanups.push(handle.onSignal("renameChanged", (payload) => { const views = rt.getViews(); void views; rt.send("variantRenameChanged", { "value": _readPayloadField(payload, "value") }); }));
       cleanups.push(handle.onSignal("renameCommitted", () => { const views = rt.getViews(); void views; rt.send("variantRenameCommitted", { "id": _getPath(_curItem, ["id"]) }); }));
@@ -379,8 +379,6 @@ void views;
     patch["triggerTitle"] = _getPath(_curItem, ["triggerTitle"]);
     patch["triggerSummary"] = _getPath(_curItem, ["triggerSummary"]);
     patch["stackTitle"] = _getPath(_curItem, ["stackTitle"]);
-    patch["stackGlyph"] = _getPath(_curItem, ["stackGlyph"]);
-    patch["checkMark"] = _getPath(_curItem, ["checkMark"]);
     patch["active"] = _getPath(_curItem, ["active"]);
     patch["modified"] = _getPath(_curItem, ["modified"]);
     patch["isRenaming"] = _getPath(_curItem, ["isRenaming"]);
@@ -659,6 +657,14 @@ if (destroyRootOnDispose) handle.destroy();
   const sync = (views: Readonly<Record<string, unknown>>): void => {
 void views;
     const patch: Record<string, unknown> = {};
+    patch["entityOnlySecTestId"] = _getPath(views, ["ui", "entityOnlySecTestId"]);
+    patch["entityFormsSecTestId"] = _getPath(views, ["ui", "entityFormsSecTestId"]);
+    patch["variantBarSecTestId"] = _getPath(views, ["ui", "variantBarSecTestId"]);
+    patch["entityOnlyGoBtnTestId"] = _getPath(views, ["ui", "entityOnlyGoBtnTestId"]);
+    patch["entityFormsGoBtnTestId"] = _getPath(views, ["ui", "entityFormsGoBtnTestId"]);
+    patch["instCardGoBtnTestId"] = _getPath(views, ["ui", "instCardGoBtnTestId"]);
+    patch["entityPillsTestId"] = _getPath(views, ["ui", "entityPillsTestId"]);
+    patch["entityMenuTestId"] = _getPath(views, ["ui", "entityMenuTestId"]);
     patch["entityTitle"] = _getPath(views, ["ui", "entityTitle"]);
     patch["entityScopeLabel"] = _getPath(views, ["ui", "entityScopeLabel"]);
     patch["entityCurrentLabel"] = _getPath(views, ["ui", "entityCurrentLabel"]);

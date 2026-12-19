@@ -25,21 +25,23 @@ mount WorkshopBarView to workshopBar.flow {
   each exclGroupsSlot <- ui.exclusiveGroups (key: id) as WorkshopExclGroup {
     testId <- row.testId
     each statesSlot <- row.states (key: id) as WorkshopExclBtn {
-      label     <- row.label
-      titleText <- row.titleText
-      testId    <- row.testId
-      active    <- row.active
-      derived   <- row.derived
+      label      <- row.label
+      titleText  <- row.titleText
+      testId     <- row.testId
+      isDisabled <- row.derived
+      active     <- row.active
+      derived    <- row.derived
       on clicked -> exclStateClicked(id: row.id)
     }
   }
 
   each flagsSlot <- ui.flags (key: id) as WorkshopFlagBtn {
-    label     <- row.label
-    titleText <- row.titleText
-    testId    <- row.testId
-    active    <- row.active
-    derived   <- row.derived
+    label      <- row.label
+    titleText  <- row.titleText
+    testId     <- row.testId
+    isDisabled <- row.derived
+    active     <- row.active
+    derived    <- row.derived
     on clicked -> flagClicked(id: row.id)
   }
 }

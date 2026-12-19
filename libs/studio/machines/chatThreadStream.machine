@@ -1,0 +1,335 @@
+// Declarative Chat Thread Stream (`ChatThreadStreamView`) `.machine`:
+// Owns message stream, inline sources, live staging proposals, variation choices,
+// quick replies, rich block prompt drafts, and utility chips.
+
+context chatThreadStream (layer: ui) {
+  enum CtsRowKind { userMsg, replyMsg }
+  enum CtsRichBlockKind { attachments, prompt, gallery, filmstrip, doodle, reactions }
+
+  struct RichPromptDraftEntry {
+    promptId: string,
+    selectedIds: string[],
+    sliderValue: f64?,
+    customNote: string,
+  }
+
+  struct CtsSourceChipView {
+    id: string,
+    filename: string,
+    thumbUrl: string,
+    hasThumb: bool,
+  }
+
+  struct CtsProposalRowView {
+    id: string,
+    badge: string,
+    label: string,
+    rationale: string,
+    diffSummary: string,
+    active: bool,
+    hasBadge: bool,
+    hasRationale: bool,
+    hasDiff: bool,
+  }
+
+  struct CtsAgentStepView {
+    id: string,
+    label: string,
+    ok: bool,
+  }
+
+  struct CtsChoiceCardView {
+    id: string,
+    choiceId: string,
+    label: string,
+    url: string,
+    pickTestId: string,
+    expandTestId: string,
+    selected: bool,
+    hasUrl: bool,
+    canExpand: bool,
+  }
+
+  struct CtsQuickReplyView {
+    id: string,
+    label: string,
+    prompt: string,
+  }
+
+  struct CtsRichAttachmentChipView {
+    id: string,
+    testId: string,
+    name: string,
+    detailText: string,
+    imageUrl: string,
+    hasImage: bool,
+  }
+
+  struct CtsRichPromptOptionView {
+    id: string,
+    entryId: string,
+    promptId: string,
+    optionId: string,
+    testId: string,
+    label: string,
+    detail: string,
+    swatchColor: string,
+    swatchColor2: string,
+    swatchColor3: string,
+    swatchColor4: string,
+    swatchColor5: string,
+    imageUrl: string,
+    isSelected: bool,
+    isMulti: bool,
+    hasSwatch: bool,
+    hasSwatch2: bool,
+    hasSwatch3: bool,
+    hasSwatch4: bool,
+    hasSwatch5: bool,
+    hasImage: bool,
+    hasDetail: bool,
+    disabled: bool,
+  }
+
+  struct CtsRichGalleryItemView {
+    id: string,
+    entryId: string,
+    galleryId: string,
+    itemId: string,
+    testId: string,
+    label: string,
+    detail: string,
+    imageUrl: string,
+    selected: bool,
+    hasImage: bool,
+    hasDetail: bool,
+    disabled: bool,
+  }
+
+  struct CtsRichFilmstripFrameView {
+    id: string,
+    name: string,
+    imageUrl: string,
+    detailText: string,
+    hasImage: bool,
+  }
+
+  struct CtsRichReactionPillView {
+    id: string,
+    entryId: string,
+    emoji: string,
+    label: string,
+    testId: string,
+    title: string,
+    isQuick: bool,
+    disabled: bool,
+  }
+
+  struct CtsRichBlockRowView {
+    id: string,
+    blockKind: CtsRichBlockKind,
+    entryId: string,
+    testId: string,
+    chips: CtsRichAttachmentChipView[],
+    promptId: string,
+    question: string,
+    subtitle: string,
+    answeredTestId: string,
+    answerText: string,
+    sliderMin: string,
+    sliderMax: string,
+    sliderStep: string,
+    sliderValueStr: string,
+    sliderReadout: string,
+    sliderMinLabel: string,
+    sliderMaxLabel: string,
+    applyLabel: string,
+    submitLabel: string,
+    customNote: string,
+    isSuperseded: bool,
+    hasSubtitle: bool,
+    isAnswered: bool,
+    showOptions: bool,
+    showSlider: bool,
+    hasSliderEnds: bool,
+    canApplySlider: bool,
+    showMultiSubmit: bool,
+    canSubmitMulti: bool,
+    multiSubmitDisabled: bool,
+    showCustomInput: bool,
+    canSendCustom: bool,
+    sendCustomDisabled: bool,
+    showUseDefaults: bool,
+    options: CtsRichPromptOptionView[],
+    galleryId: string,
+    title: string,
+    hasTitle: bool,
+    galleryItems: CtsRichGalleryItemView[],
+    frames: CtsRichFilmstripFrameView[],
+    metaText: string,
+    hasMeta: bool,
+    blobUrl: string,
+    hasBlobUrl: bool,
+    hasSvg: bool,
+    svgData: DoodlePreviewLeafData?,
+    pills: CtsRichReactionPillView[],
+  }
+
+  struct CtsStreamRowView {
+    id: string,
+    rowKind: CtsRowKind,
+    bodyText: string,
+    stepsSummary: string,
+    isUser: bool,
+    hasSteps: bool,
+    hasBodyText: bool,
+    hasChoices: bool,
+    hasQuickReplies: bool,
+    steps: CtsAgentStepView[],
+    choices: CtsChoiceCardView[],
+    richBlocks: CtsRichBlockRowView[],
+    quickReplies: CtsQuickReplyView[],
+  }
+
+  struct CtsUiView {
+    pinStatusText: string,
+    pinToggleLabel: string,
+    proposalsHeading: string,
+    hasPinResolve: bool,
+    hasSources: bool,
+    hasProposals: bool,
+    showUtilityRow: bool,
+    showClearSketch: bool,
+    showUndoEdit: bool,
+    sources: CtsSourceChipView[],
+    proposals: CtsProposalRowView[],
+    streamRows: CtsStreamRowView[],
+  }
+
+  in synced(
+    messages: ThreadMessage[],
+    projectSources: ProjectSourceChip[],
+    liveProposalItems: LiveChatOptionItem[],
+    liveProposalActiveId: string?,
+    canUndoEdit: bool,
+    doodleStrokeCount: u64,
+    hasPinResolve: bool,
+    pinResolved: bool,
+    pinClaimedBy: string?,
+    blobUrlTemplate: string,
+    canAnswerPrompt: bool,
+    canSelectGallery: bool,
+    canReact: bool,
+    canOpenLightbox: bool,
+    canClearDoodles: bool,
+    canUndoAction: bool,
+  )
+
+  in pinResolveToggled
+  in proposalsDismissed
+  in proposalPreviewClicked(id: string, active: bool)
+  in proposalKeepClicked(id: string)
+  in sourceClicked(url: string, label: string)
+  in choicePickClicked(choiceId: string)
+  in choiceExpandClicked(url: string, label: string, choiceId: string, selected: bool)
+  in quickReplyClicked(prompt: string)
+  in clearSketchClicked
+  in undoEditClicked
+
+  in promptOptionClicked(entryId: string, promptId: string, optionId: string, isMulti: bool)
+  in promptSliderChanged(promptId: string, value: string)
+  in promptSliderApplied(entryId: string, promptId: string)
+  in promptMultiSubmitted(entryId: string, promptId: string)
+  in promptCustomInput(promptId: string, value: string)
+  in promptCustomSubmitted(entryId: string, promptId: string)
+  in promptDefaultsClicked(entryId: string, promptId: string)
+  in galleryItemClicked(entryId: string, galleryId: string, itemId: string)
+  in reactionClicked(entryId: string, emoji: string)
+
+  pub fact ctsPinResolveToggled
+  pub fact ctsProposalsDismissed
+  pub fact ctsProposalPreviewToggled(emitProposalId: string?)
+  pub fact ctsProposalKept(emitProposalId: string)
+  pub fact ctsChoicePicked(emitChoiceId: string)
+  pub fact ctsLightboxOpened(emitUrl: string, emitLabel: string, emitLightboxChoiceId: string?, emitLightboxPicked: bool)
+  pub fact ctsQuickReplySelected(emitPrompt: string)
+  pub fact ctsClearSketchRequested
+  pub fact ctsUndoEditRequested
+  pub fact ctsPromptAnswered(
+    emitEntryId: string,
+    emitPromptId: string,
+    emitSelectedIds: string[],
+    emitPromptValue: f64?,
+    emitPromptNote: string?,
+  )
+  pub fact ctsGallerySelected(emitEntryId: string, emitGalleryId: string, emitGalleryItemId: string)
+  pub fact ctsReacted(emitEntryId: string, emitEmoji: string)
+
+  machine flow {
+    data {
+      messages: ThreadMessage[] = []
+      projectSources: ProjectSourceChip[] = []
+      liveProposalItems: LiveChatOptionItem[] = []
+      liveProposalActiveId: string? = null
+      canUndoEdit: bool = false
+      doodleStrokeCount: u64 = 0
+      hasPinResolve: bool = false
+      pinResolved: bool = false
+      pinClaimedBy: string? = null
+      blobUrlTemplate: string = ""
+      canAnswerPrompt: bool = false
+      canSelectGallery: bool = false
+      canReact: bool = false
+      canOpenLightbox: bool = false
+      canClearDoodles: bool = false
+      canUndoAction: bool = false
+
+      promptDrafts: RichPromptDraftEntry[] = []
+
+      emitProposalId: string? = null
+      emitKeepProposalId: string = ""
+      emitChoiceId: string = ""
+      emitUrl: string = ""
+      emitLabel: string = ""
+      emitLightboxChoiceId: string? = null
+      emitLightboxPicked: bool = false
+      emitPrompt: string = ""
+      emitEntryId: string = ""
+      emitPromptId: string = ""
+      emitSelectedIds: string[] = []
+      emitPromptValue: f64? = null
+      emitPromptNote: string? = null
+      emitGalleryId: string = ""
+      emitGalleryItemId: string = ""
+      emitEmoji: string = ""
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on pinResolveToggled -> stay emit pub ctsPinResolveToggled
+        on proposalsDismissed -> stay emit pub ctsProposalsDismissed
+        on proposalPreviewClicked -> stay emit pub ctsProposalPreviewToggled(emitProposalId)
+        on proposalKeepClicked -> stay emit pub ctsProposalKept(emitKeepProposalId)
+        on sourceClicked -> stay emit pub ctsLightboxOpened(emitUrl, emitLabel, emitLightboxChoiceId, emitLightboxPicked)
+        on choicePickClicked -> stay emit pub ctsChoicePicked(emitChoiceId)
+        on choiceExpandClicked -> stay emit pub ctsLightboxOpened(emitUrl, emitLabel, emitLightboxChoiceId, emitLightboxPicked)
+        on quickReplyClicked -> stay emit pub ctsQuickReplySelected(emitPrompt)
+        on clearSketchClicked -> stay emit pub ctsClearSketchRequested
+        on undoEditClicked -> stay emit pub ctsUndoEditRequested
+
+        on promptOptionClicked -> stay emit pub ctsPromptAnswered(emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on promptSliderChanged
+        on promptSliderApplied -> stay emit pub ctsPromptAnswered(emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on promptMultiSubmitted -> stay emit pub ctsPromptAnswered(emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on promptCustomInput
+        on promptCustomSubmitted -> stay emit pub ctsPromptAnswered(emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on promptDefaultsClicked -> stay emit pub ctsPromptAnswered(emitEntryId, emitPromptId, emitSelectedIds, emitPromptValue, emitPromptNote)
+        on galleryItemClicked -> stay emit pub ctsGallerySelected(emitEntryId, emitGalleryId, emitGalleryItemId)
+        on reactionClicked -> stay emit pub ctsReacted(emitEntryId, emitEmoji)
+      }
+    }
+  }
+
+  pub view ui: CtsUiView reads flow
+}

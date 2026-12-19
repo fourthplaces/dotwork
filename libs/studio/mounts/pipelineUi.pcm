@@ -38,7 +38,6 @@ mount PipelineUiView to pipelineUi.flow {
     label           <- row.label
     roleLabel       <- row.roleLabel
     imgUrl          <- row.imgUrl
-    starGlyph       <- row.starGlyph
     starTitle       <- row.starTitle
     depthValue      <- row.depthValue
     depthReadout    <- row.depthReadout

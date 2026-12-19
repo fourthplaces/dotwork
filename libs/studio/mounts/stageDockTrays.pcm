@@ -1,0 +1,28 @@
+mount StageDockTraysView to stageDockTrays.flow {
+  visible           <- ui.visible
+  hasProgress       <- ui.hasProgress
+  hasProgressDetail <- ui.hasProgressDetail
+  progressDone      <- ui.progressDone
+  progressTitle     <- ui.progressTitle
+  progressTargetId  <- ui.progressTargetId
+  progressDetail    <- ui.progressDetail
+  progressPct       <- ui.progressPct
+  hasProposals      <- ui.hasProposals
+  showKeep          <- ui.showKeep
+  canDismissAll     <- ui.canDismissAll
+
+  on progressDismissed -> progressDismissed
+  on keepClicked       -> keepClicked
+  on dismissAllClicked -> dismissAllClicked
+
+  each proposalsSlot <- ui.proposals (key: id) as StageDockProposalChip {
+    label        <- row.label
+    titleText    <- row.titleText
+    dismissTitle <- row.dismissTitle
+    dismissAria  <- row.dismissAria
+    active       <- row.active
+    on hoverEntered -> proposalHovered(id: row.id)
+    on clicked      -> proposalClicked(id: row.id)
+    on dismissed    -> proposalDismissed(id: row.id)
+  }
+}

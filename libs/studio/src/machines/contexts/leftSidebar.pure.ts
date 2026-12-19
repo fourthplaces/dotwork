@@ -51,24 +51,36 @@ function entitiesToLayerNodes(entities: readonly LeftEntityItem[]): LayerNode[] 
   }));
 }
 
-function kindGlyphFor(kind: LayerNode['kind']): string {
-  switch (kind) {
-    case 'scene':
-      return '#';
-    case 'component':
-      return '◇';
-    case 'instance':
-      return '◆';
-    case 'slot':
-    case 'insert':
-      return '◎';
-    case 'text':
-      return 'T';
-    case 'state':
-      return '◉';
-    default:
-      return '□';
-  }
+function resolveLayerKindFlags(kind: LayerNode['kind'], color?: string | null) {
+  const isColorDot = (kind === 'entity' || kind === 'plane') && Boolean(color);
+  const kindScene = kind === 'scene';
+  const kindComponent = kind === 'component';
+  const kindInstance = kind === 'instance';
+  const kindSlot = kind === 'slot' || kind === 'insert';
+  const kindImage = !isColorDot && kind === 'plane';
+  const kindText = kind === 'text';
+  const kindState = kind === 'state';
+  const kindBox =
+    !isColorDot &&
+    !kindScene &&
+    !kindComponent &&
+    !kindInstance &&
+    !kindSlot &&
+    !kindImage &&
+    !kindText &&
+    !kindState;
+  return {
+    swatchColor: color || '#85aed1',
+    kindScene,
+    kindComponent,
+    kindInstance,
+    kindSlot,
+    kindImage,
+    kindText,
+    kindState,
+    kindColorDot: isColorDot,
+    kindBox,
+  };
 }
 
 function isDescendant(byId: Map<string, LayerNode>, candidateId: string, ancestorId: string): boolean {
@@ -832,7 +844,7 @@ export const leftSidebarPure = defineLeftSidebarPure({
       for (const frame of frames) {
         const frameColKey = `frame:${frame.id}`;
         const frameCollapsed = colSet.has(frameColKey);
-        if (frame.isRealCanvas) {
+        if (frame.isRealCanvas && frames.length > 1) {
           treeRows.push({
             id: `frame::${frame.id}`,
             rowKind: { kind: 'frame' },
@@ -841,7 +853,7 @@ export const leftSidebarPure = defineLeftSidebarPure({
             depth: 0,
             name: frame.title,
             titleText: frame.title,
-            kindGlyph: '#',
+            swatchColor: '#85aed1',
             badgeText: '',
             renameDraft: '',
             testId: `canvas-frame-${frame.id}`,
@@ -876,6 +888,15 @@ export const leftSidebarPure = defineLeftSidebarPure({
             expanded: !frameCollapsed,
             isComponent: false,
             isSlot: false,
+            kindScene: true,
+            kindComponent: false,
+            kindInstance: false,
+            kindSlot: false,
+            kindImage: false,
+            kindText: false,
+            kindState: false,
+            kindColorDot: false,
+            kindBox: false,
             hasScript: false,
             modified: false,
             hasBadge: false,
@@ -887,7 +908,7 @@ export const leftSidebarPure = defineLeftSidebarPure({
             renaming: false,
           });
         }
-        if (frame.isRealCanvas && frameCollapsed) continue;
+        if (frame.isRealCanvas && frames.length > 1 && frameCollapsed) continue;
 
         const byId = new Map(frame.layers.map((l) => [l.id, l]));
         // Auto-expand ancestors of currently selected / revealed layer
@@ -959,9 +980,10 @@ export const leftSidebarPure = defineLeftSidebarPure({
               data.availableComponents.length > 0,
           );
 
+          const kindFlags = resolveLayerKindFlags(layer.kind, layer.color);
           treeRows.push({
             id: `layer::${layerKey}`,
-            rowKind: { kind: 'layer' },
+            rowKind: isRenaming ? { kind: 'renaming' } : { kind: 'layer' },
             frameId: frame.id,
             layerId: layer.id,
             depth,
@@ -969,7 +991,7 @@ export const leftSidebarPure = defineLeftSidebarPure({
             titleText: isFallback
               ? `${layer.name} · Default slot content (read-only preview)`
               : layer.name,
-            kindGlyph: kindGlyphFor(layer.kind),
+            swatchColor: kindFlags.swatchColor,
             badgeText: showBadge ? (layer.badge ?? '') : '',
             renameDraft: isRenaming ? data.renameDraft : '',
             testId: frame.isRealCanvas
@@ -1008,6 +1030,15 @@ export const leftSidebarPure = defineLeftSidebarPure({
             expanded,
             isComponent: layer.kind === 'component' || layer.kind === 'instance',
             isSlot: layer.kind === 'slot' || layer.kind === 'insert',
+            kindScene: kindFlags.kindScene,
+            kindComponent: kindFlags.kindComponent,
+            kindInstance: kindFlags.kindInstance,
+            kindSlot: kindFlags.kindSlot,
+            kindImage: kindFlags.kindImage,
+            kindText: kindFlags.kindText,
+            kindState: kindFlags.kindState,
+            kindColorDot: kindFlags.kindColorDot,
+            kindBox: kindFlags.kindBox,
             hasScript: Boolean(layer.hasScript),
             modified: Boolean(layer.modified),
             hasBadge: showBadge,
@@ -1042,10 +1073,6 @@ export const leftSidebarPure = defineLeftSidebarPure({
             ? Boolean(data.canInsertIntoSlot && ctxLayer.instanceId && ctxLayer.slotName)
             : data.canInsertComponent),
       );
-
-      const effectiveSelectedSig = data.renamingKey
-        ? `${selectedSig}|rename:${data.renamingKey}`
-        : selectedSig;
 
       const nonStyleSections = data.sections
         .filter((s) => s.items.length > 0 && !/style/i.test(`${s.id} ${s.title}`))
@@ -1097,7 +1124,9 @@ export const leftSidebarPure = defineLeftSidebarPure({
           : 'Go to Component',
         ctxInsertHeading:
           ctxLayer?.kind === 'insert' ? `Fill ${ctxLayer.slotName ?? 'slot'}` : 'Insert Component',
-        selectedSig: effectiveSelectedSig,
+        simpleAddCanvasTestId: showSimpleAddCanvas ? 'add-canvas-btn' : '',
+        menuAddCanvasTestId: !showSimpleAddCanvas && hasReal && data.canAddCanvas ? 'add-canvas-btn' : '',
+        selectedSig,
         filesTabActive: data.activeTab === 'files' && data.pcPageCount > 0,
         showHome: data.canBackHome,
         showQuickFind: data.canQuickFind,

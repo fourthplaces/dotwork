@@ -1,52 +1,125 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
 
 public component ScLensTabBtn {
   prop label = ""
+  prop titleText = ""
   prop testId = ""
   prop badgeText = ""
   prop badgeTestId = ""
 
   variant active
+  variant isCanvas
+  variant isAnimate
+  variant isDirect
+  variant hasDot
   variant hasBadge
+  variant hovered trigger { hover }
 
   signal clicked
 
-  render button root(type: "button", data-testid: testId) {
+  render button root(type: "button", role: "tab", title: titleText, aria-label: label, data-testid: testId) {
     style {
+      position: relative
       display: inline-flex
       alignItems: center
-      gap: 5px
+      justifyContent: center
+      gap: theme.space02
       height: 28px
-      padding: { x: 10px, y: 0 }
-      borderRadius: theme.radiusPill
+      minWidth: 32px
+      padding: { x: theme.space03, y: 0 }
+      radius: theme.radiusPill
       border: none
       background: transparent
       color: theme.inkMuted
       font: { family: inherit, size: theme.textMicro, weight: 500 }
       cursor: pointer
       whiteSpace: nowrap
+      transition: background 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: theme.bgWellHover
+      color: theme.inkPrimary
+    }
+    style variant isDirect {
+      color: theme.accent
     }
     style variant active {
-      background: theme.accentSoft
+      background: theme.bgWellActive
       color: theme.inkPrimary
       font: { weight: 600 }
     }
+    style variant isDirect + active {
+      background: theme.accentSoft
+      color: theme.accent
+    }
     on click -> clicked
 
-    span lbl {
-      text label
+    span canvasGlyph(aria-hidden: "true") {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: center
+      }
+      style variant isCanvas {
+        display: inline-flex
+      }
+      icons.IconFrame(size: "sm")
+    }
+
+    span animateGlyph(aria-hidden: "true") {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: center
+      }
+      style variant isAnimate {
+        display: inline-flex
+      }
+      icons.IconMotion(size: "sm")
+    }
+
+    span directGlyph(aria-hidden: "true") {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: center
+      }
+      style variant isDirect {
+        display: inline-flex
+      }
+      icons.IconSparkles(size: "sm")
+    }
+
+    span activeDot(aria-hidden: "true") {
+      style {
+        display: none
+        position: absolute
+        top: 4px
+        right: 4px
+        width: 5px
+        height: 5px
+        radius: theme.radiusPill
+        background: theme.accent
+      }
+      style variant hasDot {
+        display: block
+      }
+      style variant active {
+        display: none
+      }
     }
 
     span badge(data-testid: badgeTestId) {
       style {
         display: none
         padding: { x: 5px, y: 1px }
-        borderRadius: theme.radiusPill
+        radius: theme.radiusPill
         background: theme.accent
         color: theme.bgCanvas
-        font: { family: theme.fontMono, size: theme.textBody, weight: 700 }
+        font: { family: theme.fontMono, size: theme.textMicro, weight: 700 }
       }
       style variant hasBadge {
         display: inline-flex
@@ -62,31 +135,136 @@ public component ScCanvasToolBtn {
   prop testId = ""
 
   variant active
+  variant hovered trigger { hover }
+  variant iconSelect
+  variant iconFrame
+  variant iconCard
+  variant iconRow
+  variant iconBox
+  variant iconText
+  variant iconImage
+  variant iconSymbol
+  variant iconBrush
+  variant iconFlow
+  variant iconParticles
+  variant iconHand
+  variant iconDice
+  variant iconShape
+  variant iconPen
+  variant iconDefault
 
   signal clicked
 
-  render button root(type: "button", title: titleText, data-testid: testId) {
+  render button root(type: "button", title: titleText, aria-label: label, data-testid: testId) {
     style {
       display: inline-flex
       alignItems: center
+      justifyContent: center
       gap: 5px
-      height: 26px
-      padding: { x: 9px, y: 0 }
-      borderRadius: theme.radiusSm
-      border: { width: 1px, style: solid, color: theme.borderHairline }
+      height: 28px
+      minWidth: 28px
+      padding: { x: theme.space02, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: transparent }
       background: transparent
       color: theme.inkMuted
       font: { family: inherit, size: theme.textMicro, weight: 500 }
       cursor: pointer
+      whiteSpace: nowrap
+      transition: background 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: theme.bgWellHover
+      color: theme.inkPrimary
     }
     style variant active {
-      border: { width: 1px, style: solid, color: theme.accent }
+      border: { width: 1px, style: solid, color: theme.accentBorder }
       background: theme.accentSoft
       color: theme.inkPrimary
       font: { weight: 600 }
     }
     on click -> clicked
-    text label
+
+    span gSelect(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconSelect { display: inline-flex }
+      icons.IconPointer(size: "sm")
+    }
+    span gFrame(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconFrame { display: inline-flex }
+      icons.IconFrame(size: "sm")
+    }
+    span gCard(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconCard { display: inline-flex }
+      icons.IconToolCard(size: "sm")
+    }
+    span gRow(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconRow { display: inline-flex }
+      icons.IconToolRow(size: "sm")
+    }
+    span gBox(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconBox { display: inline-flex }
+      icons.IconBox(size: "sm")
+    }
+    span gText(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconText { display: inline-flex }
+      icons.IconType(size: "sm")
+    }
+    span gImage(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconImage { display: inline-flex }
+      icons.IconImage(size: "sm")
+    }
+    span gSymbol(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconSymbol { display: inline-flex }
+      icons.IconToolSymbol(size: "sm")
+    }
+    span gBrush(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconBrush { display: inline-flex }
+      icons.IconToolBrush(size: "sm")
+    }
+    span gFlow(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconFlow { display: inline-flex }
+      icons.IconToolFlow(size: "sm")
+    }
+    span gParticles(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconParticles { display: inline-flex }
+      icons.IconToolParticles(size: "sm")
+    }
+    span gHand(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconHand { display: inline-flex }
+      icons.IconToolHand(size: "sm")
+    }
+    span gDice(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconDice { display: inline-flex }
+      icons.IconToolDice(size: "sm")
+    }
+    span gShape(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconShape { display: inline-flex }
+      icons.IconToolShape(size: "sm")
+    }
+    span gPen(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconPen { display: inline-flex }
+      icons.IconToolPen(size: "sm")
+    }
+    span gDefault(aria-hidden: "true") {
+      style { display: none; alignItems: center; justifyContent: center }
+      style variant iconDefault { display: inline-flex }
+      icons.IconToolAddBox(size: "sm")
+    }
   }
 }
 
@@ -95,6 +273,7 @@ public component ScInkSwatchBtn {
   prop bgColor = "#85aed1"
 
   variant selected
+  variant hovered trigger { hover }
 
   signal clicked
 
@@ -102,14 +281,19 @@ public component ScInkSwatchBtn {
     style {
       width: 16px
       height: 16px
-      borderRadius: theme.radiusPill
+      radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.border }
       background: bgColor
       cursor: pointer
       padding: 0
+      transition: transform 100ms ease
+    }
+    style variant hovered {
+      transform: scale(1.12)
     }
     style variant selected {
       border: { width: 2px, style: solid, color: theme.inkPrimary }
+      transform: scale(1.12)
     }
     on click -> clicked
   }
@@ -117,22 +301,32 @@ public component ScInkSwatchBtn {
 
 public component ScFilmstripItem {
   prop timeText = "0.0s"
+  prop titleText = ""
   prop url = ""
 
-  signal clicked
+  variant hovered trigger { hover }
 
-  render button root(type: "button") {
+  signal clicked
+  signal hoverEntered
+
+  render button root(type: "button", title: titleText) {
     style {
       display: flex
       flexDirection: column
       alignItems: center
       gap: 3px
       padding: 3px
-      borderRadius: theme.radiusSm
+      radius: theme.radiusSm
       border: { width: 1px, style: solid, color: theme.borderHairline }
       background: theme.bgWell
       cursor: pointer
+      transition: border-color 110ms ease, background 110ms ease
     }
+    style variant hovered {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.bgWellHover
+    }
+    on hover -> hoverEntered
     on click -> clicked
 
     img thumb(src: url, alt: timeText) {
@@ -140,13 +334,13 @@ public component ScFilmstripItem {
         width: 56px
         height: 36px
         objectFit: cover
-        borderRadius: theme.radiusXs
+        radius: theme.radiusXs
       }
     }
 
     span lbl {
       style {
-        font: { family: theme.fontMono, size: theme.textBody }
+        font: { family: theme.fontMono, size: theme.textMicro }
         color: theme.inkMuted
       }
       text timeText
@@ -158,6 +352,7 @@ public component ScPlaytestPillBtn {
   prop label = ""
 
   variant active
+  variant hovered trigger { hover }
 
   signal clicked
 
@@ -165,13 +360,18 @@ public component ScPlaytestPillBtn {
     style {
       height: 24px
       padding: { x: 9px, y: 0 }
-      borderRadius: theme.radiusPill
+      radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderHairline }
       background: theme.bgWell
       color: theme.inkMuted
-      font: { family: inherit, size: theme.textBody, weight: 500 }
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
       cursor: pointer
       whiteSpace: nowrap
+      transition: background 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: theme.bgWellHover
+      color: theme.inkPrimary
     }
     style variant active {
       border: { width: 1px, style: solid, color: theme.accent }
@@ -184,25 +384,123 @@ public component ScPlaytestPillBtn {
   }
 }
 
+public component ScTimelineChoiceOption {
+  prop label = ""
+  prop value = ""
+
+  render option root(value: value) {
+    text label
+  }
+}
+
+public component ScTimelineMarkerChip {
+  prop label = ""
+  prop titleText = ""
+
+  variant active
+  variant hovered trigger { hover }
+
+  signal clicked
+
+  render button root(type: "button", title: titleText) {
+    style {
+      height: 20px
+      padding: { x: 7px, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant hovered {
+      background: theme.bgWellHover
+      color: theme.inkPrimary
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.accentSoft
+      color: theme.accent
+      font: { weight: 600 }
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component ScTimelineKeyframeDot {
+  prop leftPct: number = 0
+  prop titleText = ""
+
+  variant selected
+
+  signal clicked
+
+  render button root(type: "button", title: titleText) {
+    style {
+      position: absolute
+      left: calc(leftPct * 1%)
+      top: 50%
+      width: 7px
+      height: 7px
+      margin: { left: -3.5px, top: -3.5px }
+      padding: 0
+      border: { width: 1px, style: solid, color: theme.bgPanel }
+      background: theme.motion
+      transform: rotate(45deg)
+      cursor: pointer
+      zIndex: 2
+    }
+    style variant selected {
+      background: theme.accent
+      width: 9px
+      height: 9px
+      margin: { left: -4.5px, top: -4.5px }
+    }
+    on click -> clicked
+  }
+}
+
 public component StageChromeView {
   prop loadingText = ""
   prop loadingDetail = ""
+  prop loadingPctText = ""
+  prop loadingProgressPct: number = 0
   prop zoomText = "100%"
   prop directDraft = ""
-  prop directPlaceholder = "Ask AI to edit or refine…"
-  prop playBtnText = "▶"
-  prop timelinePlayText = "▶"
+  prop directPlaceholder = "Direct this canvas…"
+  prop directTargetText = "Canvas"
+  prop doodleCountText = ""
+  prop directSubmitDisabled: bool = false
+  prop filmstripRefreshLabel = "Refresh"
+  prop filmstripRefreshDisabled: bool = false
+  prop timelineScopeLabel = "Scene"
+  prop timelineSelectedId = ""
   prop timelineReadout = "0.00s / 1.00s"
+  prop timelineFrameReadout = ""
   prop timelineTimeStr = "0"
   prop timelineDurationStr = "1"
+  prop timelinePct: number = 0
+  prop timelineLoopLabel = "Loop"
+  prop timelineLoopTitle = "Playback loop mode"
+  prop timelineKeyframeLabel = "+ Key"
+  prop timelineKeyframeTitle = "Add keyframe at current time"
   prop telemetryText = ""
+  prop directCollapseTestId = ""
+  prop timelineCollapseTestId = ""
+  prop canvasCollapseTestId = ""
 
   variant showLoader
+  variant hasLoadingPct
+  variant hasLoadingProgress
   variant showToolbar
   variant showFilmstrip
+  variant showFilmstripRefresh
   variant showPlaytestPills
   variant showPinModePill
   variant showDirectDrawer
+  variant hasDirectTarget
   variant showDoodleTools
   variant doodleActive
   variant doodleStrokeActive
@@ -211,9 +509,18 @@ public component StageChromeView {
   variant placingComment
   variant directBusy
   variant showTimelineDrawer
+  variant hasTimelineChoices
+  variant hasTimelineMarkers
+  variant hasTimelineFrames
+  variant canEditKeyframes
+  variant canEditTiming
+  variant hasKeyframeAtTime
+  variant timelinePlaying
   variant showCanvasDrawer
   variant showTransportPlay
+  variant transportPlaying
   variant showTransportReset
+  variant showFallbackPin
   variant showTelemetry
   variant autoKeyActive
 
@@ -230,20 +537,27 @@ public component StageChromeView {
   signal timelinePlayClicked
   signal timelineScrubbed(value: string)
   signal timelineAutoKeyClicked
+  signal timelineChoiceSelected(value: string)
+  signal timelineLoopCycled
+  signal timelineKeyframeToggled
   signal transportPlayClicked
   signal transportResetClicked
   signal zoomOutClicked
   signal zoomResetClicked
   signal zoomInClicked
+  signal refreshFilmstripClicked
   signal clearFilmstripClicked
 
   render div root {
     style {
       pointerEvents: none
+      display: flex
+      flexDirection: column
+      alignItems: center
     }
 
     // Loader overlay
-    div loader(data-testid: "stage-loader") {
+    div loader(role: "status", aria-live: "polite", data-testid: "stage-loader") {
       style {
         display: none
         position: fixed
@@ -252,47 +566,112 @@ public component StageChromeView {
         transform: translate(-50%, -50%)
         zIndex: 55
         flexDirection: column
-        alignItems: center
-        gap: theme.space3
-        padding: { x: 18px, y: theme.space04 }
-        borderRadius: theme.radiusLg
+        gap: theme.space03
+        minWidth: 240px
+        padding: { x: theme.space04, y: theme.space04 }
+        radius: theme.radiusLg
         background: theme.bgPanel
         border: { width: 1px, style: solid, color: theme.border }
-        boxShadow: 0 14px 40px theme.shadowPanel
+        shadow: { x: 0, y: 14px, blur: 40px, color: theme.shadowPanel }
         color: theme.inkPrimary
         pointerEvents: auto
       }
       style variant showLoader {
         display: flex
       }
-      span loadTitle {
+
+      div loaderHead {
         style {
-          font: { size: theme.textXs, weight: 600 }
+          display: flex
+          alignItems: center
+          gap: theme.space03
         }
-        text loadingText
+
+        span spinnerWrap(aria-hidden: "true") {
+          style {
+            display: inline-flex
+            color: theme.accent
+            flexShrink: 0
+          }
+          icons.IconOrbitSpinner(size: "md")
+        }
+
+        div loaderCopy {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 2px
+            flex: 1
+            minWidth: 0
+          }
+          div loaderTitleRow {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+              gap: theme.space03
+            }
+            span loadTitle {
+              style {
+                font: { size: theme.textXs, weight: 600 }
+              }
+              text loadingText
+            }
+            span loadPct {
+              style {
+                display: none
+                font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
+                color: theme.accent
+              }
+              style variant hasLoadingPct {
+                display: inline
+              }
+              text loadingPctText
+            }
+          }
+          span loadDetail {
+            style {
+              font: { size: theme.textMicro }
+              color: theme.inkMuted
+            }
+            text loadingDetail
+          }
+        }
       }
-      span loadDetail {
+
+      div loaderTrack(aria-hidden: "true") {
         style {
-          font: { size: theme.textMicro }
-          color: theme.inkMuted
+          width: 100%
+          height: 3px
+          radius: theme.radiusPill
+          background: theme.bgWell
+          overflow: hidden
         }
-        text loadingDetail
+        div loaderFill {
+          style {
+            height: 100%
+            width: 35%
+            radius: theme.radiusPill
+            background: theme.accent
+            transition: width 160ms ease
+          }
+          style variant hasLoadingProgress {
+            width: calc(loadingProgressPct * 1%)
+          }
+        }
       }
     }
 
-    // Floating Bottom Dock Shell
+    // Bottom Dock Shell (seated natively inside StudioWorkspace bottomDock flex slot — zero fixed-left drift)
     div dockShell(data-testid: "stage-toolbar") {
       style {
         display: none
-        position: fixed
-        left: 50%
-        bottom: 14px
-        transform: translateX(-50%)
+        position: relative
         zIndex: 42
         flexDirection: column
         alignItems: center
-        gap: theme.space03
-        maxWidth: 92vw
+        gap: theme.space02
+        maxWidth: 100%
         pointerEvents: auto
       }
       style variant showToolbar {
@@ -303,36 +682,88 @@ public component StageChromeView {
       div filmstrip(data-testid: "stage-filmstrip-popover") {
         style {
           display: none
-          alignItems: center
-          gap: theme.space3
-          padding: theme.space3
-          borderRadius: theme.radiusMd
+          flexDirection: column
+          gap: theme.space02
+          padding: theme.space03
+          radius: theme.radiusMd
           background: theme.bgPanel
           border: { width: 1px, style: solid, color: theme.border }
-          boxShadow: 0 10px 28px theme.shadowPanel
-          overflowX: auto
-          maxWidth: 80vw
+          shadow: { x: 0, y: 10px, blur: 28px, color: theme.shadowPanel }
+          maxWidth: 78vw
         }
         style variant showFilmstrip {
           display: flex
         }
+
+        div fsHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space03
+          }
+          span fsTitle {
+            style {
+              font: { size: theme.textMicro, weight: 600 }
+              color: theme.inkMuted
+            }
+            text "Motion Filmstrip · click or hover to scrub"
+          }
+          div fsActions {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space02
+            }
+            button refreshFs(type: "button", disabled: filmstripRefreshDisabled) {
+              style {
+                display: none
+                height: 20px
+                padding: { x: theme.space02, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.borderHairline }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { family: inherit, size: theme.textMicro, weight: 500 }
+                cursor: pointer
+              }
+              style variant showFilmstripRefresh {
+                display: inline-flex
+                alignItems: center
+              }
+              on click -> refreshFilmstripClicked
+              text filmstripRefreshLabel
+            }
+            button closeFs(type: "button", title: "Close filmstrip", aria-label: "Close filmstrip") {
+              style {
+                width: 20px
+                height: 20px
+                radius: theme.radiusPill
+                border: none
+                background: transparent
+                color: theme.inkMuted
+                display: inline-flex
+                alignItems: center
+                justifyContent: center
+                cursor: pointer
+              }
+              style variant hover {
+                background: theme.bgWellHover
+                color: theme.inkPrimary
+              }
+              on click -> clearFilmstripClicked
+              icons.IconClose(size: "xs")
+            }
+          }
+        }
+
         div framesWrap {
           style {
             display: flex
             gap: 5px
+            overflowX: auto
           }
           slot filmstripSlot
-        }
-        button closeFs(type: "button") {
-          style {
-            border: none
-            background: transparent
-            color: theme.inkMuted
-            cursor: pointer
-            font: { size: theme.textBody }
-          }
-          on click -> clearFilmstripClicked
-          text "×"
         }
       }
 
@@ -356,17 +787,24 @@ public component StageChromeView {
           display: none
           alignItems: center
           gap: theme.space03
-          height: 30px
+          height: 32px
           padding: { x: theme.space04, y: 0 }
-          borderRadius: theme.radiusPill
-          background: theme.bgPanel
-          border: { width: 1px, style: solid, color: theme.accent }
+          radius: theme.radiusPill
+          background: theme.bgPill
+          border: { width: 1px, style: solid, color: theme.accentBorder }
           color: theme.inkPrimary
           font: { size: theme.textMicro, weight: 500 }
-          boxShadow: 0 8px 24px theme.shadowPanel
+          shadow: { x: 0, y: 8px, blur: 24px, color: theme.shadowPanel }
         }
         style variant showPinModePill {
           display: inline-flex
+        }
+        span pinGlyph(aria-hidden: "true") {
+          style {
+            display: inline-flex
+            color: theme.accent
+          }
+          icons.IconComment(size: "xs")
         }
         span pinHint {
           text "Click anywhere on the canvas to place a comment pin"
@@ -389,16 +827,111 @@ public component StageChromeView {
         style {
           display: none
           flexDirection: column
-          gap: theme.space3
-          minWidth: 360px
+          gap: theme.space02
+          minWidth: 380px
+          maxWidth: 560px
           padding: theme.space03
-          borderRadius: theme.radiusLg
-          background: theme.bgPanel
+          radius: theme.radiusLg
+          background: theme.bgPill
           border: { width: 1px, style: solid, color: theme.border }
-          boxShadow: 0 12px 32px theme.shadowPanel
+          shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
         }
         style variant showDirectDrawer {
           display: flex
+        }
+
+        // Top target & doodle status header
+        div directHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space02
+          }
+
+          div directChips {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space02
+              minWidth: 0
+            }
+
+            span targetChip {
+              style {
+                display: inline-flex
+                alignItems: center
+                gap: theme.space01
+                height: 20px
+                padding: { x: theme.space02, y: 0 }
+                radius: theme.radiusPill
+                background: theme.accentSoft
+                border: { width: 1px, style: solid, color: theme.accentBorder }
+                color: theme.accent
+                font: { size: theme.textMicro, weight: 600 }
+                maxWidth: 200px
+                overflow: hidden
+                textOverflow: ellipsis
+                whiteSpace: nowrap
+              }
+              icons.IconSparkles(size: "xs")
+              span targetLbl {
+                text directTargetText
+              }
+            }
+
+            span doodleChip {
+              style {
+                display: none
+                alignItems: center
+                gap: theme.space01
+                height: 20px
+                padding: { x: theme.space02, y: 0 }
+                radius: theme.radiusPill
+                background: theme.bgWell
+                border: { width: 1px, style: solid, color: theme.borderHairline }
+                color: theme.inkMuted
+                font: { family: theme.fontMono, size: theme.textMicro, weight: 500 }
+              }
+              style variant hasDoodleStrokes {
+                display: inline-flex
+              }
+              icons.IconPencil(size: "xs")
+              span doodleCountLbl {
+                text doodleCountText
+              }
+            }
+          }
+
+          button colBtn(type: "button", data-testid: directCollapseTestId, title: "Collapse bar (Esc)", aria-label: "Collapse bar") {
+            style {
+              width: 22px
+              height: 22px
+              radius: theme.radiusPill
+              border: none
+              background: transparent
+              color: theme.inkMuted
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              cursor: pointer
+            }
+            style variant hover {
+              background: theme.bgWellHover
+              color: theme.inkPrimary
+            }
+            on click -> collapseDrawerClicked
+            span colCloseIcon {
+              style { display: inline-flex }
+              style variant doodleActive { display: none }
+              icons.IconClose(size: "xs")
+            }
+            span colDoneIcon {
+              style { display: none; color: theme.accent }
+              style variant doodleActive { display: inline-flex }
+              icons.IconCheck(size: "xs")
+            }
+          }
         }
 
         div doodleRow {
@@ -407,6 +940,8 @@ public component StageChromeView {
             alignItems: center
             justifyContent: space-between
             gap: theme.space03
+            padding: { top: theme.space01 }
+            borderTop: { width: 1px, style: solid, color: theme.borderHairline }
           }
           style variant showDoodleTools {
             display: flex
@@ -423,18 +958,21 @@ public component StageChromeView {
                 display: inline-flex
                 gap: theme.space01
                 padding: theme.space01
-                borderRadius: theme.radiusSm
+                radius: theme.radiusPill
                 background: theme.bgWell
               }
-              button strokeBtn(type: "button", data-testid: "doodle-mode-stroke") {
+              button strokeBtn(type: "button", data-testid: "doodle-mode-stroke", title: "Freehand sketch pen") {
                 style {
+                  display: inline-flex
+                  alignItems: center
+                  gap: theme.space01
                   height: 22px
-                  padding: { x: 7px, y: 0 }
+                  padding: { x: theme.space02, y: 0 }
                   border: none
-                  borderRadius: theme.radiusXs
+                  radius: theme.radiusPill
                   background: transparent
                   color: theme.inkMuted
-                  font: { family: inherit, size: theme.textBody, weight: 500 }
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
                   cursor: pointer
                 }
                 style variant doodleStrokeActive {
@@ -442,17 +980,21 @@ public component StageChromeView {
                   color: theme.inkPrimary
                 }
                 on click -> doodleStrokeClicked
-                text "Pen"
+                icons.IconPencil(size: "xs")
+                span strokeLbl { text "Pen" }
               }
-              button arrowBtn(type: "button", data-testid: "doodle-mode-arrow") {
+              button arrowBtn(type: "button", data-testid: "doodle-mode-arrow", title: "Motion arrow sketch") {
                 style {
+                  display: inline-flex
+                  alignItems: center
+                  gap: theme.space01
                   height: 22px
-                  padding: { x: 7px, y: 0 }
+                  padding: { x: theme.space02, y: 0 }
                   border: none
-                  borderRadius: theme.radiusXs
+                  radius: theme.radiusPill
                   background: transparent
                   color: theme.inkMuted
-                  font: { family: inherit, size: theme.textBody, weight: 500 }
+                  font: { family: inherit, size: theme.textMicro, weight: 500 }
                   cursor: pointer
                 }
                 style variant doodleArrowActive {
@@ -460,7 +1002,8 @@ public component StageChromeView {
                   color: theme.inkPrimary
                 }
                 on click -> doodleArrowClicked
-                text "Arrow"
+                icons.IconArrowRight(size: "xs")
+                span arrowLbl { text "Arrow" }
               }
             }
 
@@ -481,45 +1024,52 @@ public component StageChromeView {
             style {
               display: inline-flex
               alignItems: center
-              gap: theme.space02
+              gap: theme.space01
             }
-            button undoDoodleBtn(type: "button", data-testid: "doodle-undo-btn") {
+            button undoDoodleBtn(type: "button", data-testid: "doodle-undo-btn", title: "Undo last stroke (⌘Z)", aria-label: "Undo stroke") {
               style {
                 display: none
-                height: 22px
-                padding: { x: theme.space3, y: 0 }
-                borderRadius: theme.radiusXs
-                border: { width: 1px, style: solid, color: theme.borderHairline }
+                width: 24px
+                height: 24px
+                radius: theme.radiusPill
+                border: none
                 background: transparent
                 color: theme.inkMuted
-                font: { family: inherit, size: theme.textBody }
                 cursor: pointer
               }
               style variant hasDoodleStrokes {
                 display: inline-flex
                 alignItems: center
+                justifyContent: center
+              }
+              style variant hover {
+                background: theme.bgWellHover
+                color: theme.inkPrimary
               }
               on click -> doodleUndoClicked
-              text "Undo"
+              icons.IconUndo(size: "xs")
             }
-            button clearDoodleBtn(type: "button", data-testid: "doodle-clear-btn") {
+            button clearDoodleBtn(type: "button", data-testid: "doodle-clear-btn", title: "Clear sketch", aria-label: "Clear sketch") {
               style {
                 display: none
-                height: 22px
-                padding: { x: theme.space3, y: 0 }
-                borderRadius: theme.radiusXs
-                border: { width: 1px, style: solid, color: theme.borderHairline }
+                width: 24px
+                height: 24px
+                radius: theme.radiusPill
+                border: none
                 background: transparent
                 color: theme.danger
-                font: { family: inherit, size: theme.textBody }
                 cursor: pointer
               }
               style variant hasDoodleStrokes {
                 display: inline-flex
                 alignItems: center
+                justifyContent: center
+              }
+              style variant hover {
+                background: theme.bgWellHover
               }
               on click -> doodleClearClicked
-              text "Clear"
+              icons.IconTrash(size: "xs")
             }
           }
         }
@@ -528,61 +1078,23 @@ public component StageChromeView {
           style {
             display: flex
             alignItems: center
-            gap: theme.space3
-          }
-
-          button dBtn(type: "button", data-testid: "stage-direct-doodle-btn", title: "Sketch on canvas") {
-            style {
-              height: 28px
-              padding: { x: theme.space03, y: 0 }
-              borderRadius: theme.radiusSm
-              border: { width: 1px, style: solid, color: theme.borderHairline }
-              background: transparent
-              color: theme.inkMuted
-              font: { family: inherit, size: theme.textMicro }
-              cursor: pointer
-            }
-            style variant doodleActive {
-              border: { width: 1px, style: solid, color: theme.accent }
-              background: theme.accentSoft
-              color: theme.inkPrimary
-            }
-            on click -> toggleDoodleClicked
-            text "✎"
-          }
-
-          button pBtn(type: "button", data-testid: "stage-direct-pin-btn", title: "Place comment pin") {
-            style {
-              height: 28px
-              padding: { x: theme.space03, y: 0 }
-              borderRadius: theme.radiusSm
-              border: { width: 1px, style: solid, color: theme.borderHairline }
-              background: transparent
-              color: theme.inkMuted
-              font: { family: inherit, size: theme.textMicro }
-              cursor: pointer
-            }
-            style variant placingComment {
-              border: { width: 1px, style: solid, color: theme.accent }
-              background: theme.accentSoft
-              color: theme.inkPrimary
-            }
-            on click -> toggleCommentClicked
-            text "💬"
+            gap: theme.space02
           }
 
           input directIn(
             type: "text",
             value: directDraft,
             placeholder: directPlaceholder,
+            disabled: directBusy,
+            aria-label: "Direct selection with AI",
             data-testid: "stage-direct-input"
           ) {
             style {
               flex: 1
               minWidth: 0
-              height: 28px
+              height: 30px
               padding: { x: theme.space03, y: 0 }
-              borderRadius: theme.radiusSm
+              radius: theme.radiusPill
               border: { width: 1px, style: solid, color: theme.border }
               background: theme.bgWell
               color: theme.inkPrimary
@@ -591,38 +1103,83 @@ public component StageChromeView {
             }
             on input -> directDraftChanged
             on enter -> directSubmitted
+            on cancel -> collapseDrawerClicked
           }
 
-          button subBtn(type: "button", data-testid: "stage-direct-submit") {
+          button dBtn(type: "button", data-testid: "stage-direct-doodle-btn", title: "Sketch on canvas for AI", aria-label: "Sketch on canvas") {
             style {
+              width: 28px
               height: 28px
-              padding: { x: 10px, y: 0 }
-              borderRadius: theme.radiusSm
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: transparent
+              color: theme.inkMuted
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              cursor: pointer
+              padding: 0
+            }
+            style variant hover {
+              background: theme.bgWellHover
+              color: theme.inkPrimary
+            }
+            style variant doodleActive {
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+              background: theme.accentSoft
+              color: theme.accent
+            }
+            on click -> toggleDoodleClicked
+            icons.IconPencil(size: "sm")
+          }
+
+          button pBtn(type: "button", data-testid: "stage-direct-pin-btn", title: "Drop a spatial pin on canvas (C)", aria-label: "Drop comment pin") {
+            style {
+              width: 28px
+              height: 28px
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: transparent
+              color: theme.inkMuted
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              cursor: pointer
+              padding: 0
+            }
+            style variant hover {
+              background: theme.bgWellHover
+              color: theme.inkPrimary
+            }
+            style variant placingComment {
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+              background: theme.accentSoft
+              color: theme.accent
+            }
+            on click -> toggleCommentClicked
+            icons.IconComment(size: "sm")
+          }
+
+          button subBtn(type: "button", disabled: directSubmitDisabled, title: "Send to AI Designer (Enter)", aria-label: "Send to AI Designer", data-testid: "stage-direct-submit") {
+            style {
+              width: 28px
+              height: 28px
+              radius: theme.radiusPill
               border: none
               background: theme.accent
               color: theme.bgCanvas
-              font: { family: inherit, size: theme.textMicro, weight: 600 }
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
               cursor: pointer
+              padding: 0
             }
             style variant directBusy {
-              opacity: 0.55
+              opacity: 0.45
+              cursor: default
             }
             on click -> directSubmitClicked
-            text "Go"
-          }
-
-          button colBtn(type: "button", data-testid: "dock-collapse-btn", title: "Collapse bar (Esc)") {
-            style {
-              width: 24px
-              height: 24px
-              border: none
-              background: transparent
-              color: theme.inkMuted
-              cursor: pointer
-              font: { size: theme.textBody }
-            }
-            on click -> collapseDrawerClicked
-            text "×"
+            icons.IconSend(size: "xs")
           }
         }
       }
@@ -631,88 +1188,330 @@ public component StageChromeView {
       div timelineDrawer(data-testid: "stage-timeline-pill") {
         style {
           display: none
-          alignItems: center
-          gap: theme.space03
-          minWidth: 360px
-          padding: { x: 10px, y: 7px }
-          borderRadius: theme.radiusLg
-          background: theme.bgPanel
+          flexDirection: column
+          gap: theme.space02
+          minWidth: 440px
+          maxWidth: 620px
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusLg
+          background: theme.bgPill
           border: { width: 1px, style: solid, color: theme.border }
-          boxShadow: 0 12px 32px theme.shadowPanel
+          shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
         }
         style variant showTimelineDrawer {
           display: flex
         }
 
-        button tPlay(type: "button", data-testid: "timeline-play-toggle") {
+        // Timeline top meta row: scope chip, multi-timeline selector, markers, loop, close
+        div tlHead {
           style {
-            width: 26px
-            height: 26px
-            borderRadius: theme.radiusSm
-            border: { width: 1px, style: solid, color: theme.borderHairline }
-            background: theme.bgWell
-            color: theme.inkPrimary
-            cursor: pointer
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space02
           }
-          on click -> timelinePlayClicked
-          text timelinePlayText
+
+          div tlHeadLeft {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space02
+              minWidth: 0
+              flexWrap: wrap
+            }
+
+            span tlScopeChip {
+              style {
+                display: inline-flex
+                alignItems: center
+                gap: theme.space01
+                height: 20px
+                padding: { x: theme.space02, y: 0 }
+                radius: theme.radiusPill
+                background: theme.motionSoft
+                border: { width: 1px, style: solid, color: theme.motionBorder }
+                color: theme.motion
+                font: { size: theme.textMicro, weight: 600 }
+              }
+              icons.IconMotion(size: "xs")
+              span tlScopeLbl {
+                text timelineScopeLabel
+              }
+            }
+
+            select tlSelect(aria-label: "Select timeline track", value: timelineSelectedId, data-testid: "timeline-track-select") {
+              style {
+                display: none
+                height: 20px
+                padding: { x: theme.space02, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { family: inherit, size: theme.textMicro, weight: 500 }
+              }
+              style variant hasTimelineChoices {
+                display: inline-block
+              }
+              on change -> timelineChoiceSelected
+              slot timelineChoicesSlot
+            }
+
+            div tlMarkersRow {
+              style {
+                display: none
+                alignItems: center
+                gap: theme.space01
+              }
+              style variant hasTimelineMarkers {
+                display: inline-flex
+              }
+              slot timelineMarkersSlot
+            }
+          }
+
+          div tlHeadRight {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space01
+              flexShrink: 0
+            }
+
+            button tlLoopBtn(type: "button", title: timelineLoopTitle, data-testid: "timeline-loop-toggle") {
+              style {
+                display: none
+                alignItems: center
+                gap: theme.space01
+                height: 20px
+                padding: { x: theme.space02, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.borderHairline }
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textMicro, weight: 500 }
+                cursor: pointer
+              }
+              style variant canEditTiming {
+                display: inline-flex
+              }
+              style variant hover {
+                background: theme.bgWellHover
+                color: theme.inkPrimary
+              }
+              on click -> timelineLoopCycled
+              icons.IconRepeat(size: "xs")
+              span tlLoopLbl { text timelineLoopLabel }
+            }
+
+            button tlKfBtn(type: "button", title: timelineKeyframeTitle, data-testid: "timeline-keyframe-toggle") {
+              style {
+                display: none
+                alignItems: center
+                gap: theme.space01
+                height: 20px
+                padding: { x: theme.space02, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.borderHairline }
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textMicro, weight: 500 }
+                cursor: pointer
+              }
+              style variant canEditKeyframes {
+                display: inline-flex
+              }
+              style variant hasKeyframeAtTime {
+                border: { width: 1px, style: solid, color: theme.motionBorder }
+                background: theme.motionSoft
+                color: theme.motion
+                font: { weight: 600 }
+              }
+              on click -> timelineKeyframeToggled
+              text timelineKeyframeLabel
+            }
+
+            button tAutoKey(type: "button", title: "Toggle auto-keyframing", data-testid: "timeline-autokey-toggle") {
+              style {
+                display: none
+                height: 20px
+                padding: { x: 7px, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.borderHairline }
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textMicro, weight: 500 }
+                cursor: pointer
+              }
+              style variant canEditKeyframes {
+                display: inline-flex
+                alignItems: center
+              }
+              style variant autoKeyActive {
+                border: { width: 1px, style: solid, color: theme.danger }
+                background: theme.dangerSoft
+                color: theme.danger
+                font: { weight: 600 }
+              }
+              on click -> timelineAutoKeyClicked
+              text "Auto"
+            }
+
+            button tClose(type: "button", title: "Collapse timeline (Esc)", aria-label: "Collapse timeline", data-testid: timelineCollapseTestId) {
+              style {
+                width: 22px
+                height: 22px
+                radius: theme.radiusPill
+                border: none
+                background: transparent
+                color: theme.inkMuted
+                display: inline-flex
+                alignItems: center
+                justifyContent: center
+                cursor: pointer
+              }
+              style variant hover {
+                background: theme.bgWellHover
+                color: theme.inkPrimary
+              }
+              on click -> collapseDrawerClicked
+              icons.IconClose(size: "xs")
+            }
+          }
         }
 
-        input tScrub(
-          type: "range",
-          min: "0",
-          max: timelineDurationStr,
-          step: "0.01",
-          value: timelineTimeStr,
-          data-testid: "timeline-scrubber"
-        ) {
+        // Timeline transport + custom ruler track + readout
+        div tlTransportRow {
           style {
-            flex: 1
-            accentColor: theme.accent
-            cursor: pointer
+            display: flex
+            alignItems: center
+            gap: theme.space03
           }
-          on input -> timelineScrubbed
-        }
 
-        span tReadout(data-testid: "timeline-readout") {
-          style {
-            font: { family: theme.fontMono, size: theme.textBody }
-            color: theme.inkMuted
-            whiteSpace: nowrap
+          button tPlay(type: "button", title: "Play / Pause timeline (Space)", aria-label: "Play or pause timeline", data-testid: "timeline-play-toggle") {
+            style {
+              width: 26px
+              height: 26px
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              cursor: pointer
+              flexShrink: 0
+            }
+            style variant hover {
+              background: theme.bgWellHover
+            }
+            style variant timelinePlaying {
+              border: { width: 1px, style: solid, color: theme.motionBorder }
+              background: theme.motionSoft
+              color: theme.motion
+            }
+            on click -> timelinePlayClicked
+            span tlPlayGlyph {
+              style { display: inline-flex }
+              style variant timelinePlaying { display: none }
+              icons.IconPlay(size: "xs")
+            }
+            span tlPauseGlyph {
+              style { display: none }
+              style variant timelinePlaying { display: inline-flex }
+              icons.IconPause(size: "xs")
+            }
           }
-          text timelineReadout
-        }
 
-        button tAutoKey(type: "button", data-testid: "timeline-autokey-toggle") {
-          style {
-            height: 22px
-            padding: { x: 7px, y: 0 }
-            borderRadius: theme.radiusXs
-            border: { width: 1px, style: solid, color: theme.borderHairline }
-            background: transparent
-            color: theme.inkMuted
-            font: { family: inherit, size: theme.textBody }
-            cursor: pointer
+          div tTrackWell {
+            style {
+              position: relative
+              flex: 1
+              height: 22px
+              display: flex
+              alignItems: center
+              minWidth: 160px
+            }
+            div tRail {
+              style {
+                position: absolute
+                left: 0
+                right: 0
+                height: 4px
+                radius: theme.radiusPill
+                background: theme.bgWell
+                pointerEvents: none
+              }
+              div tFill {
+                style {
+                  height: 100%
+                  width: calc(timelinePct * 1%)
+                  radius: theme.radiusPill
+                  background: theme.motion
+                }
+              }
+            }
+            slot timelineKeyframesSlot
+            input tScrub(
+              type: "range",
+              min: "0",
+              max: timelineDurationStr,
+              step: "0.01",
+              value: timelineTimeStr,
+              aria-label: "Scrub timeline",
+              data-testid: "timeline-scrubber"
+            ) {
+              style {
+                position: relative
+                zIndex: 1
+                width: 100%
+                height: 100%
+                margin: 0
+                opacity: 0
+                cursor: pointer
+              }
+              on input -> timelineScrubbed
+            }
+            span tHeadThumb(aria-hidden: "true") {
+              style {
+                position: absolute
+                left: calc(timelinePct * 1%)
+                top: 50%
+                width: 10px
+                height: 10px
+                margin: { left: -5px, top: -5px }
+                radius: theme.radiusPill
+                background: theme.inkPrimary
+                border: { width: 2px, style: solid, color: theme.motion }
+                pointerEvents: none
+                zIndex: 3
+              }
+            }
           }
-          style variant autoKeyActive {
-            border: { width: 1px, style: solid, color: theme.danger }
-            color: theme.danger
-          }
-          on click -> timelineAutoKeyClicked
-          text "Auto"
-        }
 
-        button tClose(type: "button", data-testid: "dock-collapse-btn") {
-          style {
-            width: 22px
-            height: 22px
-            border: none
-            background: transparent
-            color: theme.inkMuted
-            cursor: pointer
+          span tReadout(data-testid: "timeline-readout") {
+            style {
+              font: { family: theme.fontMono, size: theme.textMicro }
+              color: theme.inkMuted
+              whiteSpace: nowrap
+              flexShrink: 0
+            }
+            text timelineReadout
           }
-          on click -> collapseDrawerClicked
-          text "×"
+
+          span tFrameReadout {
+            style {
+              display: none
+              font: { family: theme.fontMono, size: theme.textMicro }
+              color: theme.inkFaint
+              whiteSpace: nowrap
+              flexShrink: 0
+            }
+            style variant hasTimelineFrames {
+              display: inline
+            }
+            text timelineFrameReadout
+          }
         }
       }
 
@@ -721,12 +1520,12 @@ public component StageChromeView {
         style {
           display: none
           alignItems: center
-          gap: 5px
-          padding: { x: theme.space03, y: theme.space3 }
-          borderRadius: theme.radiusLg
-          background: theme.bgPanel
+          gap: theme.space02
+          padding: { x: theme.space03, y: theme.space02 }
+          radius: theme.radiusPill
+          background: theme.bgPill
           border: { width: 1px, style: solid, color: theme.border }
-          boxShadow: 0 12px 32px theme.shadowPanel
+          shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
         }
         style variant showCanvasDrawer {
           display: flex
@@ -735,39 +1534,55 @@ public component StageChromeView {
           style {
             display: flex
             alignItems: center
-            gap: theme.space02
+            gap: theme.space01
           }
           slot canvasToolsSlot
         }
-        button cClose(type: "button", data-testid: "dock-collapse-btn") {
+        span canvasSep(aria-hidden: "true") {
           style {
-            width: 22px
-            height: 22px
+            width: 1px
+            height: 18px
+            background: theme.border
+            flexShrink: 0
+          }
+        }
+        button cClose(type: "button", title: "Collapse tools (Esc)", aria-label: "Collapse tools", data-testid: canvasCollapseTestId) {
+          style {
+            width: 24px
+            height: 24px
+            radius: theme.radiusPill
             border: none
             background: transparent
             color: theme.inkMuted
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
             cursor: pointer
           }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
           on click -> collapseDrawerClicked
-          text "×"
+          icons.IconClose(size: "xs")
         }
       }
 
-      // Resting Compact Dock Tab Bar
+      // Resting Compact Dock Tab Bar (matches StageToolbarPill geometry: 40px height, bgPill)
       div tabBar(data-testid: "dock-tab-bar") {
         style {
-          display: flex
+          display: inline-flex
           alignItems: center
           gap: theme.space02
-          height: 38px
-          padding: { x: theme.space3, y: 0 }
-          borderRadius: theme.radiusPill
-          background: theme.bgPanel
+          height: theme.controlLg
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          background: theme.bgPill
           border: { width: 1px, style: solid, color: theme.border }
-          boxShadow: 0 12px 32px theme.shadowPanel
+          shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
         }
 
-        div lensesWrap {
+        div lensesWrap(role: "tablist", aria-label: "Control bar tabs") {
           style {
             display: inline-flex
             alignItems: center
@@ -776,105 +1591,180 @@ public component StageChromeView {
           slot lensesSlot
         }
 
-        button trPlay(type: "button", title: "Play / Pause") {
+        button fallbackPinBtn(type: "button", title: "Drop a comment pin on canvas (C)", aria-label: "Drop comment pin", data-testid: "stage-comment-btn") {
           style {
             display: none
-            width: 26px
-            height: 26px
-            borderRadius: theme.radiusPill
+            width: 28px
+            height: 28px
+            radius: theme.radiusPill
+            border: none
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+          }
+          style variant showFallbackPin {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
+          style variant placingComment {
+            background: theme.accentSoft
+            color: theme.accent
+          }
+          on click -> toggleCommentClicked
+          icons.IconComment(size: "sm")
+        }
+
+        button trPlay(type: "button", title: "Play / Pause", aria-label: "Play or pause") {
+          style {
+            display: none
+            width: 28px
+            height: 28px
+            radius: theme.radiusPill
             border: none
             background: transparent
             color: theme.inkPrimary
             cursor: pointer
+            padding: 0
           }
           style variant showTransportPlay {
             display: inline-flex
             alignItems: center
             justifyContent: center
           }
+          style variant hover {
+            background: theme.bgWellHover
+          }
           on click -> transportPlayClicked
-          text playBtnText
+          span trPlayGlyph {
+            style { display: inline-flex }
+            style variant transportPlaying { display: none }
+            icons.IconPlay(size: "sm")
+          }
+          span trPauseGlyph {
+            style { display: none }
+            style variant transportPlaying { display: inline-flex }
+            icons.IconPause(size: "sm")
+          }
         }
 
-        button trReset(type: "button", data-testid: "transport-reset-sim", title: "Reset simulation") {
+        button trReset(type: "button", data-testid: "transport-reset-sim", title: "Reset simulation", aria-label: "Reset simulation") {
           style {
             display: none
-            width: 26px
-            height: 26px
-            borderRadius: theme.radiusPill
+            width: 28px
+            height: 28px
+            radius: theme.radiusPill
             border: none
             background: transparent
             color: theme.inkMuted
             cursor: pointer
+            padding: 0
           }
           style variant showTransportReset {
             display: inline-flex
             alignItems: center
             justifyContent: center
           }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
           on click -> transportResetClicked
-          text "↺"
+          icons.IconUndo(size: "sm")
         }
 
-        div zoomGroup {
+        span sepZoom(aria-hidden: "true") {
+          style {
+            width: 1px
+            height: 18px
+            background: theme.border
+            flexShrink: 0
+          }
+        }
+
+        div zoomGroup(role: "group", aria-label: "Zoom") {
           style {
             display: inline-flex
             alignItems: center
             gap: theme.space01
-            paddingLeft: theme.space02
-            borderLeft: { width: 1px, style: solid, color: theme.borderHairline }
           }
 
-          button zOut(type: "button", data-testid: "zoom-out", title: "Zoom out (⌘-)") {
+          button zOut(type: "button", data-testid: "zoom-out", title: "Zoom out (⌘-)", aria-label: "Zoom out") {
             style {
               width: 24px
               height: 24px
-              borderRadius: theme.radiusPill
+              radius: theme.radiusPill
               border: none
               background: transparent
               color: theme.inkMuted
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
               cursor: pointer
+              padding: 0
+            }
+            style variant hover {
+              background: theme.bgWellHover
+              color: theme.inkPrimary
             }
             on click -> zoomOutClicked
-            text "−"
+            icons.IconMinus(size: "xs")
           }
 
           button zPct(type: "button", data-testid: "zoom-pct", title: "Reset zoom (⌘0)") {
             style {
               height: 24px
-              padding: { x: theme.space3, y: 0 }
-              borderRadius: theme.radiusPill
+              padding: { x: theme.space02, y: 0 }
+              radius: theme.radiusPill
               border: none
               background: transparent
               color: theme.inkPrimary
-              font: { family: theme.fontMono, size: theme.textBody, weight: 600 }
+              font: { family: theme.fontMono, size: theme.textMicro, weight: 600 }
               cursor: pointer
+            }
+            style variant hover {
+              background: theme.bgWellHover
             }
             on click -> zoomResetClicked
             text zoomText
           }
 
-          button zIn(type: "button", data-testid: "zoom-in", title: "Zoom in (⌘+)") {
+          button zIn(type: "button", data-testid: "zoom-in", title: "Zoom in (⌘+)", aria-label: "Zoom in") {
             style {
               width: 24px
               height: 24px
-              borderRadius: theme.radiusPill
+              radius: theme.radiusPill
               border: none
               background: transparent
               color: theme.inkMuted
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
               cursor: pointer
+              padding: 0
+            }
+            style variant hover {
+              background: theme.bgWellHover
+              color: theme.inkPrimary
             }
             on click -> zoomInClicked
-            text "+"
+            icons.IconPlus(size: "xs")
           }
         }
 
         span telemEl {
           style {
             display: none
-            padding: { x: theme.space3, y: 0 }
-            font: { family: theme.fontMono, size: theme.textBody }
+            padding: { left: theme.space02, right: theme.space01 }
+            borderLeft: { width: 1px, style: solid, color: theme.border }
+            font: { family: theme.fontMono, size: theme.textMicro }
             color: theme.inkFaint
+            whiteSpace: nowrap
           }
           style variant showTelemetry {
             display: inline

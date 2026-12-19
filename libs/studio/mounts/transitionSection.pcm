@@ -1,7 +1,6 @@
 mount TransitionSectionView to transitionSection.flow {
   title         <- ui.title
   summary       <- ui.summary
-  chevronText   <- ui.chevronText
 
   visible       <- ui.visible
   open          <- ui.open

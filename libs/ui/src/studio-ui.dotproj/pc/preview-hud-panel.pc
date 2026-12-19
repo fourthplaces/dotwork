@@ -214,6 +214,10 @@ public component PreviewHudView {
             justifyContent: center
             cursor: pointer
           }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
           on click -> prevClicked
           icons.IconChevronLeft(size: "xs")
         }
@@ -287,6 +291,10 @@ public component PreviewHudView {
             alignItems: center
             justifyContent: center
             cursor: pointer
+          }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
           }
           on click -> nextClicked
           icons.IconChevronRight(size: "xs")

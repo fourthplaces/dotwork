@@ -106,6 +106,7 @@ void views;
     patch["label"] = _getPath(_curItem, ["label"]);
     patch["titleText"] = _getPath(_curItem, ["titleText"]);
     patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["isDisabled"] = _getPath(_curItem, ["derived"]);
     patch["active"] = _getPath(_curItem, ["active"]);
     patch["derived"] = _getPath(_curItem, ["derived"]);
     patch["clickedDisabled"] = !rt.canAccept("exclStateClicked");
@@ -225,7 +226,7 @@ if (destroyRootOnDispose) handle.destroy();
 };
   if (handle.onSignal) {
     try {
-      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("flagClicked", { "id": _getPath(_curItem, ["id"]) }); }));
+      cleanups.push(handle.onSignal("clicked", (payload) => { const views = rt.getViews(); void views; rt.send("flagClicked", { "id": _getPath(_curItem, ["id"]), "stack": _readPayloadField(payload, "stack") }); }));
     } catch (_err) {
       dispose();
       throw _err;
@@ -238,6 +239,7 @@ void views;
     patch["label"] = _getPath(_curItem, ["label"]);
     patch["titleText"] = _getPath(_curItem, ["titleText"]);
     patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["isDisabled"] = _getPath(_curItem, ["derived"]);
     patch["active"] = _getPath(_curItem, ["active"]);
     patch["derived"] = _getPath(_curItem, ["derived"]);
     patch["clickedDisabled"] = !rt.canAccept("flagClicked");

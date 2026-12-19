@@ -3,7 +3,7 @@
 // engine switcher, right-click AST context menu, slot-fill popover, and drag-to-reorder state.
 
 context leftSidebar (layer: ui) {
-  enum LsTreeRowKind { frame, layer }
+  enum LsTreeRowKind { frame, layer, renaming }
 
   struct LsMenuOptionView {
     id: string,
@@ -58,7 +58,7 @@ context leftSidebar (layer: ui) {
     depth: f64,
     name: string,
     titleText: string,
-    kindGlyph: string,
+    swatchColor: string,
     badgeText: string,
     renameDraft: string,
     testId: string,
@@ -93,6 +93,15 @@ context leftSidebar (layer: ui) {
     expanded: bool,
     isComponent: bool,
     isSlot: bool,
+    kindScene: bool,
+    kindComponent: bool,
+    kindInstance: bool,
+    kindSlot: bool,
+    kindImage: bool,
+    kindText: bool,
+    kindState: bool,
+    kindColorDot: bool,
+    kindBox: bool,
     hasScript: bool,
     modified: bool,
     hasBadge: bool,
@@ -121,6 +130,8 @@ context leftSidebar (layer: ui) {
     menuY: f64,
     ctxGoToMainLabel: string,
     ctxInsertHeading: string,
+    simpleAddCanvasTestId: string,
+    menuAddCanvasTestId: string,
     selectedSig: string,
     filesTabActive: bool,
     showHome: bool,

@@ -8,6 +8,7 @@ mount ThreadViewRoot to threadView.flow {
   seenByText        <- ui.seenByText
   resolveStateLabel <- ui.resolveStateLabel
   resolveBtnLabel   <- ui.resolveBtnLabel
+  sendDisabled      <- ui.sendDisabled
 
   isPopover         <- ui.isPopover
   hasRootAuthor     <- ui.hasRootAuthor
@@ -55,7 +56,124 @@ mount ThreadViewRoot to threadView.flow {
       status          <- row.status
       bodyText        <- row.bodyText
       hasQuickReplies <- row.hasQuickReplies
-      slot richBodySlot extern "@dotwork/ui/ThreadRichBody" (from: row.richBody)
+      each richBodySlot <- row.richBlocks (key: id) match blockKind {
+        attachments => RichAttachmentsRow {
+          each chipsSlot <- row.chips (key: id) as RichAttachmentChip {
+            testId     <- row.testId
+            name       <- row.name
+            detailText <- row.detailText
+            imageUrl   <- row.imageUrl
+            hasImage   <- row.hasImage
+          }
+        }
+        prompt => RichPromptCard {
+          testId          <- row.testId
+          question        <- row.question
+          subtitle        <- row.subtitle
+          answeredTestId  <- row.answeredTestId
+          answerText      <- row.answerText
+          sliderMin       <- row.sliderMin
+          sliderMax       <- row.sliderMax
+          sliderStep      <- row.sliderStep
+          sliderValueStr  <- row.sliderValueStr
+          sliderReadout   <- row.sliderReadout
+          sliderMinLabel  <- row.sliderMinLabel
+          sliderMaxLabel  <- row.sliderMaxLabel
+          applyLabel      <- row.applyLabel
+          submitLabel     <- row.submitLabel
+          customNote      <- row.customNote
+          isSuperseded    <- row.isSuperseded
+          hasSubtitle     <- row.hasSubtitle
+          isAnswered      <- row.isAnswered
+          showOptions     <- row.showOptions
+          showSlider      <- row.showSlider
+          hasSliderEnds   <- row.hasSliderEnds
+          canApplySlider  <- row.canApplySlider
+          showMultiSubmit     <- row.showMultiSubmit
+          canSubmitMulti      <- row.canSubmitMulti
+          multiSubmitDisabled <- row.multiSubmitDisabled
+          showCustomInput     <- row.showCustomInput
+          canSendCustom       <- row.canSendCustom
+          sendCustomDisabled  <- row.sendCustomDisabled
+          showUseDefaults <- row.showUseDefaults
+          on sliderChanged      -> promptSliderChanged(promptId: row.promptId)
+          on sliderApplied      -> promptSliderApplied(entryId: row.entryId, promptId: row.promptId)
+          on multiSubmitted     -> promptMultiSubmitted(entryId: row.entryId, promptId: row.promptId)
+          on customInput        -> promptCustomInput(promptId: row.promptId)
+          on customSubmitted    -> promptCustomSubmitted(entryId: row.entryId, promptId: row.promptId)
+          on useDefaultsClicked -> promptDefaultsClicked(entryId: row.entryId, promptId: row.promptId)
+          each optionsSlot <- row.options (key: id) as RichPromptOptionRow {
+            testId       <- row.testId
+            label        <- row.label
+            detail       <- row.detail
+            swatchColor  <- row.swatchColor
+            swatchColor2 <- row.swatchColor2
+            swatchColor3 <- row.swatchColor3
+            swatchColor4 <- row.swatchColor4
+            swatchColor5 <- row.swatchColor5
+            imageUrl     <- row.imageUrl
+            disabled     <- row.disabled
+            isSelected   <- row.isSelected
+            isMulti      <- row.isMulti
+            hasSwatch    <- row.hasSwatch
+            hasSwatch2   <- row.hasSwatch2
+            hasSwatch3   <- row.hasSwatch3
+            hasSwatch4   <- row.hasSwatch4
+            hasSwatch5   <- row.hasSwatch5
+            hasImage     <- row.hasImage
+            hasDetail    <- row.hasDetail
+            on clicked -> promptOptionClicked(entryId: row.entryId, promptId: row.promptId, optionId: row.optionId, isMulti: row.isMulti)
+          }
+        }
+        gallery => RichGalleryCard {
+          testId   <- row.testId
+          title    <- row.title
+          hasTitle <- row.hasTitle
+          each itemsSlot <- row.galleryItems (key: id) as RichGalleryItemCard {
+            testId    <- row.testId
+            label     <- row.label
+            detail    <- row.detail
+            imageUrl  <- row.imageUrl
+            disabled  <- row.disabled
+            selected  <- row.selected
+            hasImage  <- row.hasImage
+            hasDetail <- row.hasDetail
+            on clicked -> galleryItemClicked(entryId: row.entryId, galleryId: row.galleryId, itemId: row.itemId)
+          }
+        }
+        filmstrip => RichFilmstripCard {
+          testId   <- row.testId
+          title    <- row.title
+          hasTitle <- row.hasTitle
+          each framesSlot <- row.frames (key: id) as RichFilmstripFrameItem {
+            name       <- row.name
+            imageUrl   <- row.imageUrl
+            detailText <- row.detailText
+            hasImage   <- row.hasImage
+          }
+        }
+        doodle => RichDoodleCard {
+          testId     <- row.testId
+          title      <- row.title
+          metaText   <- row.metaText
+          blobUrl    <- row.blobUrl
+          hasMeta    <- row.hasMeta
+          hasBlobUrl <- row.hasBlobUrl
+          hasSvg     <- row.hasSvg
+          slot svgSlot extern "@dotwork/ui/DoodlePreviewSvg" (from: row.svgData)
+        }
+        reactions => RichReactionsBar {
+          testId <- row.testId
+          each pillsSlot <- row.pills (key: id) as RichReactionBtn {
+            label    <- row.label
+            testId   <- row.testId
+            title    <- row.title
+            disabled <- row.disabled
+            isQuick  <- row.isQuick
+            on clicked -> reactionClicked(entryId: row.entryId, emoji: row.emoji)
+          }
+        }
+      }
       each quickRepliesSlot <- row.quickReplies (key: id) as ThreadQuickReplyBtn {
         label <- row.label
         on clicked -> quickReplyClicked(prompt: row.prompt)
@@ -65,7 +183,124 @@ mount ThreadViewRoot to threadView.flow {
       authorName <- row.author
       bodyText   <- row.bodyText
       hasAuthor  <- row.hasAuthor
-      slot richBodySlot extern "@dotwork/ui/ThreadRichBody" (from: row.richBody)
+      each richBodySlot <- row.richBlocks (key: id) match blockKind {
+        attachments => RichAttachmentsRow {
+          each chipsSlot <- row.chips (key: id) as RichAttachmentChip {
+            testId     <- row.testId
+            name       <- row.name
+            detailText <- row.detailText
+            imageUrl   <- row.imageUrl
+            hasImage   <- row.hasImage
+          }
+        }
+        prompt => RichPromptCard {
+          testId          <- row.testId
+          question        <- row.question
+          subtitle        <- row.subtitle
+          answeredTestId  <- row.answeredTestId
+          answerText      <- row.answerText
+          sliderMin       <- row.sliderMin
+          sliderMax       <- row.sliderMax
+          sliderStep      <- row.sliderStep
+          sliderValueStr  <- row.sliderValueStr
+          sliderReadout   <- row.sliderReadout
+          sliderMinLabel  <- row.sliderMinLabel
+          sliderMaxLabel  <- row.sliderMaxLabel
+          applyLabel      <- row.applyLabel
+          submitLabel     <- row.submitLabel
+          customNote      <- row.customNote
+          isSuperseded    <- row.isSuperseded
+          hasSubtitle     <- row.hasSubtitle
+          isAnswered      <- row.isAnswered
+          showOptions     <- row.showOptions
+          showSlider      <- row.showSlider
+          hasSliderEnds   <- row.hasSliderEnds
+          canApplySlider  <- row.canApplySlider
+          showMultiSubmit     <- row.showMultiSubmit
+          canSubmitMulti      <- row.canSubmitMulti
+          multiSubmitDisabled <- row.multiSubmitDisabled
+          showCustomInput     <- row.showCustomInput
+          canSendCustom       <- row.canSendCustom
+          sendCustomDisabled  <- row.sendCustomDisabled
+          showUseDefaults <- row.showUseDefaults
+          on sliderChanged      -> promptSliderChanged(promptId: row.promptId)
+          on sliderApplied      -> promptSliderApplied(entryId: row.entryId, promptId: row.promptId)
+          on multiSubmitted     -> promptMultiSubmitted(entryId: row.entryId, promptId: row.promptId)
+          on customInput        -> promptCustomInput(promptId: row.promptId)
+          on customSubmitted    -> promptCustomSubmitted(entryId: row.entryId, promptId: row.promptId)
+          on useDefaultsClicked -> promptDefaultsClicked(entryId: row.entryId, promptId: row.promptId)
+          each optionsSlot <- row.options (key: id) as RichPromptOptionRow {
+            testId       <- row.testId
+            label        <- row.label
+            detail       <- row.detail
+            swatchColor  <- row.swatchColor
+            swatchColor2 <- row.swatchColor2
+            swatchColor3 <- row.swatchColor3
+            swatchColor4 <- row.swatchColor4
+            swatchColor5 <- row.swatchColor5
+            imageUrl     <- row.imageUrl
+            disabled     <- row.disabled
+            isSelected   <- row.isSelected
+            isMulti      <- row.isMulti
+            hasSwatch    <- row.hasSwatch
+            hasSwatch2   <- row.hasSwatch2
+            hasSwatch3   <- row.hasSwatch3
+            hasSwatch4   <- row.hasSwatch4
+            hasSwatch5   <- row.hasSwatch5
+            hasImage     <- row.hasImage
+            hasDetail    <- row.hasDetail
+            on clicked -> promptOptionClicked(entryId: row.entryId, promptId: row.promptId, optionId: row.optionId, isMulti: row.isMulti)
+          }
+        }
+        gallery => RichGalleryCard {
+          testId   <- row.testId
+          title    <- row.title
+          hasTitle <- row.hasTitle
+          each itemsSlot <- row.galleryItems (key: id) as RichGalleryItemCard {
+            testId    <- row.testId
+            label     <- row.label
+            detail    <- row.detail
+            imageUrl  <- row.imageUrl
+            disabled  <- row.disabled
+            selected  <- row.selected
+            hasImage  <- row.hasImage
+            hasDetail <- row.hasDetail
+            on clicked -> galleryItemClicked(entryId: row.entryId, galleryId: row.galleryId, itemId: row.itemId)
+          }
+        }
+        filmstrip => RichFilmstripCard {
+          testId   <- row.testId
+          title    <- row.title
+          hasTitle <- row.hasTitle
+          each framesSlot <- row.frames (key: id) as RichFilmstripFrameItem {
+            name       <- row.name
+            imageUrl   <- row.imageUrl
+            detailText <- row.detailText
+            hasImage   <- row.hasImage
+          }
+        }
+        doodle => RichDoodleCard {
+          testId     <- row.testId
+          title      <- row.title
+          metaText   <- row.metaText
+          blobUrl    <- row.blobUrl
+          hasMeta    <- row.hasMeta
+          hasBlobUrl <- row.hasBlobUrl
+          hasSvg     <- row.hasSvg
+          slot svgSlot extern "@dotwork/ui/DoodlePreviewSvg" (from: row.svgData)
+        }
+        reactions => RichReactionsBar {
+          testId <- row.testId
+          each pillsSlot <- row.pills (key: id) as RichReactionBtn {
+            label    <- row.label
+            testId   <- row.testId
+            title    <- row.title
+            disabled <- row.disabled
+            isQuick  <- row.isQuick
+            on clicked -> reactionClicked(entryId: row.entryId, emoji: row.emoji)
+          }
+        }
+      }
     }
   }
 }

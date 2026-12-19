@@ -1,6 +1,5 @@
 mount TriggersPlaybackView to triggersPlayback.flow {
   countText   <- ui.countText
-  chevronText <- ui.chevronText
 
   visible          <- ui.visible
   open             <- ui.open

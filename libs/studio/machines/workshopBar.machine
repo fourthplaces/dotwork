@@ -59,7 +59,7 @@ context workshopBar (layer: ui) {
   in backClicked
   in resetVariantsClicked
   in exclStateClicked(id: string)
-  in flagClicked(id: string)
+  in flagClicked(id: string, stack: bool)
   in openAddVariant
   in variantDraftChanged(value: string)
   in variantSubmitted(value: string)
@@ -70,7 +70,7 @@ context workshopBar (layer: ui) {
 
   pub fact wbBackRequested
   pub fact wbVariantsReset
-  pub fact wbVariantToggled(emitName: string, emitExclusiveStates: string[]?)
+  pub fact wbVariantToggled(emitName: string, emitExclusiveStates: string[]?, emitStack: bool)
   pub fact wbVariantAdded(emitLabel: string)
   pub fact wbViewModeChanged(emitViewMode: "context" | "isolated")
 
@@ -90,6 +90,7 @@ context workshopBar (layer: ui) {
       variantDraft: string = ""
       emitName: string = ""
       emitExclusiveStates: string[]? = null
+      emitStack: bool = false
       emitLabel: string = ""
       emitViewMode: "context" | "isolated" = "context"
     }
@@ -99,8 +100,8 @@ context workshopBar (layer: ui) {
         on synced
         on backClicked -> stay emit pub wbBackRequested
         on resetVariantsClicked -> stay emit pub wbVariantsReset
-        on exclStateClicked -> stay emit pub wbVariantToggled(emitName, emitExclusiveStates)
-        on flagClicked -> stay emit pub wbVariantToggled(emitName, emitExclusiveStates)
+        on exclStateClicked -> stay emit pub wbVariantToggled(emitName, emitExclusiveStates, emitStack)
+        on flagClicked -> stay emit pub wbVariantToggled(emitName, emitExclusiveStates, emitStack)
         on openAddVariant -> addingVariant | stay
         on contextModeSelected -> stay emit pub wbViewModeChanged(emitViewMode)
         on isolateModeSelected -> stay emit pub wbViewModeChanged(emitViewMode)
@@ -110,8 +111,8 @@ context workshopBar (layer: ui) {
         on synced -> addingVariant | browsing
         on backClicked -> browsing emit pub wbBackRequested
         on resetVariantsClicked -> browsing emit pub wbVariantsReset
-        on exclStateClicked -> browsing emit pub wbVariantToggled(emitName, emitExclusiveStates)
-        on flagClicked -> browsing emit pub wbVariantToggled(emitName, emitExclusiveStates)
+        on exclStateClicked -> browsing emit pub wbVariantToggled(emitName, emitExclusiveStates, emitStack)
+        on flagClicked -> browsing emit pub wbVariantToggled(emitName, emitExclusiveStates, emitStack)
         on variantDraftChanged
         on variantSubmitted -> browsing emit pub wbVariantAdded(emitLabel) | stay
         on variantConfirmClicked -> browsing emit pub wbVariantAdded(emitLabel) | stay

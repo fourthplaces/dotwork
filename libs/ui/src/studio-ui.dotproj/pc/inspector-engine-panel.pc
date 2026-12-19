@@ -1,0 +1,2911 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Declarative Schema-Driven Inspector Engine (`@dotwork/ui/InspectorEngine`)
+// Covers all 16 control kinds + optional sections + disclosure trays + paired
+// rowGroups + provenance/lock/reset + inline diagnostics. Zero emoji/Unicode.
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component InspTokenOpt {
+  prop value = ""
+
+  render option opt(value: value) {}
+}
+
+public component InspLabelHeader {
+  prop label = ""
+  prop labelTitle = ""
+  prop valueText = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant hasValueText
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+
+  render div wrap {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 2px
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: 6px
+        minHeight: 18px
+      }
+
+      div left {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 4px
+          minWidth: 0
+        }
+
+        button lblBtn(type: "button", title: labelTitle) {
+          style {
+            border: none
+            background: transparent
+            padding: 0
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            color: theme.inkMuted
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+            cursor: default
+            textAlign: left
+          }
+          style variant canReset {
+            cursor: pointer
+          }
+          style variant isOverride {
+            font: { weight: 600 }
+            color: theme.accent
+          }
+          style variant isToken {
+            color: theme.live
+          }
+          on click -> labelClicked
+          text label
+        }
+
+        button srcBtn(type: "button", title: sourceTitle, aria-label: sourceTitle) {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 16px
+            height: 16px
+            border: none
+            borderRadius: 4px
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+          }
+          style variant hasSourceJump {
+            display: inline-flex
+          }
+          style variant hover {
+            color: theme.inkPrimary
+            background: theme.surfaceHover
+          }
+          on click -> sourceJumpClicked
+          icons.IconArrowUpRight(size: "xs")
+        }
+      }
+
+      div right {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 4px
+          flexShrink: 0
+        }
+
+        span valEl(data-insp-val: "1") {
+          style {
+            display: none
+            font: { family: theme.fontMono, size: theme.textMicro }
+            color: theme.inkPrimary
+          }
+          style variant hasValueText {
+            display: inline
+          }
+          text valueText
+        }
+
+        button rstBtn(type: "button", title: "Reset override", aria-label: "Reset override", data-testid: resetTestId) {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 16px
+            height: 16px
+            border: none
+            borderRadius: 4px
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+          }
+          style variant canReset {
+            display: inline-flex
+          }
+          style variant hover {
+            color: theme.inkPrimary
+            background: theme.surfaceHover
+          }
+          on click -> resetClicked
+          icons.IconUndo(size: "xs")
+        }
+
+        button lckBtn(type: "button", title: lockTitle, aria-label: lockTitle) {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 16px
+            height: 16px
+            border: none
+            borderRadius: 4px
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+            opacity: 0.35
+          }
+          style variant showLock {
+            display: inline-flex
+          }
+          style variant hover {
+            opacity: 0.85
+            background: theme.surfaceHover
+          }
+          style variant isLocked {
+            color: theme.accent
+            opacity: 1
+          }
+          on click -> lockClicked
+          icons.IconLock(size: "xs")
+        }
+      }
+    }
+
+    div diagEl {
+      style {
+        display: none
+        font: { size: 10px }
+        lineHeight: 1.35
+        color: theme.warnInk
+        padding: { x: 6px, y: 3px }
+        borderRadius: 4px
+        background: theme.warnSoft
+      }
+      style variant hasDiag {
+        display: block
+      }
+      style variant diagError {
+        color: theme.danger
+        background: theme.dangerSoft
+      }
+      text diagMessage
+    }
+  }
+}
+
+public component InspSectionHeaderRow {
+  prop title = ""
+  prop testId = ""
+  prop expandedAria = "true"
+
+  variant firstSection
+  variant collapsed
+  variant canRemoveOptional
+
+  signal clicked
+  signal removeOptionalClicked
+
+  render div secWrap(data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 4px
+      borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+      padding: { top: 4px }
+    }
+    style variant firstSection {
+      borderTop: none
+      padding: { top: 0 }
+    }
+
+    button headBtn(type: "button", aria-expanded: expandedAria) {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        flex: 1
+        minWidth: 0
+        height: 28px
+        padding: 0
+        border: none
+        background: transparent
+        color: theme.inkMuted
+        font: { family: inherit, size: 11px, weight: 600 }
+        textTransform: uppercase
+        letterSpacing: 0.03em
+        cursor: pointer
+      }
+      style variant hover {
+        color: theme.inkPrimary
+      }
+      on click -> clicked
+
+      span titleEl {
+        text title
+      }
+
+      span chevOpen {
+        style {
+          display: inline-flex
+          color: theme.inkMuted
+        }
+        style variant collapsed {
+          display: none
+        }
+        icons.IconChevronDown(size: "xs")
+      }
+
+      span chevClosed {
+        style {
+          display: none
+          color: theme.inkMuted
+        }
+        style variant collapsed {
+          display: inline-flex
+        }
+        icons.IconChevronRight(size: "xs")
+      }
+    }
+
+    button remOptBtn(type: "button", title: "Remove section", aria-label: "Remove section") {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: center
+        width: 20px
+        height: 20px
+        border: none
+        borderRadius: 4px
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+        padding: 0
+      }
+      style variant canRemoveOptional {
+        display: inline-flex
+      }
+      style variant hover {
+        color: theme.danger
+        background: theme.dangerSoft
+      }
+      on click -> removeOptionalClicked
+      icons.IconClose(size: "xs")
+    }
+  }
+}
+
+public component InspOptionalAddRow {
+  prop label = ""
+  prop testId = ""
+
+  variant firstSection
+
+  signal clicked
+
+  render div wrap(data-testid: testId) {
+    style {
+      display: flex
+      borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+      padding: { top: 6px }
+    }
+    style variant firstSection {
+      borderTop: none
+      padding: { top: 0 }
+    }
+
+    button addBtn(type: "button") {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: space-between
+        width: 100%
+        height: 26px
+        padding: { x: 8px, y: 0 }
+        borderRadius: 6px
+        border: { width: 1px, style: dashed, color: theme.border }
+        background: transparent
+        color: theme.inkMuted
+        font: { family: inherit, size: 11px, weight: 500 }
+        cursor: pointer
+      }
+      style variant hover {
+        color: theme.inkPrimary
+        background: theme.surfaceHover
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      on click -> clicked
+
+      span lbl {
+        text label
+      }
+      icons.IconPlus(size: "xs")
+    }
+  }
+}
+
+public component InspDisclosureRow {
+  prop label = ""
+
+  variant open
+
+  signal clicked
+
+  render button btn(type: "button") {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 6px
+      width: 100%
+      height: 24px
+      padding: { x: 4px, y: 0 }
+      border: none
+      borderRadius: 5px
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+      textAlign: left
+    }
+    style variant hover {
+      color: theme.inkPrimary
+      background: theme.surfaceHover
+    }
+    on click -> clicked
+
+    span lbl {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text label
+    }
+
+    span chevClosed {
+      style {
+        display: inline-flex
+      }
+      style variant open {
+        display: none
+      }
+      icons.IconChevronRight(size: "xs")
+    }
+
+    span chevOpen {
+      style {
+        display: none
+      }
+      style variant open {
+        display: inline-flex
+      }
+      icons.IconChevronDown(size: "xs")
+    }
+  }
+}
+
+public component InspSliderRow {
+  prop rowTestId = ""
+  prop inputTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop valueText = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+  prop minStr = "0"
+  prop maxStr = "100"
+  prop stepStr = "0.01"
+  prop valueStr = "0"
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal valueInput(value: string)
+  signal dragStarted
+  signal dragPointerEnded
+  signal dragBlurred
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      valueText: valueText,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: true,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    input rangeIn(
+      type: "range",
+      min: minStr,
+      max: maxStr,
+      step: stepStr,
+      value: valueStr,
+      aria-label: label,
+      data-testid: inputTestId,
+    ) {
+      style {
+        width: 100%
+        margin: 0
+        accentColor: theme.accent
+        cursor: pointer
+      }
+      on input -> valueInput
+      on pointerdown -> dragStarted
+      on pointerup -> dragPointerEnded
+      on pointercancel -> dragPointerEnded
+      on blur -> dragBlurred
+    }
+  }
+}
+
+public component InspNumberRow {
+  prop rowTestId = ""
+  prop inputTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+  prop prefix = ""
+  prop placeholder = ""
+  prop valueStr = ""
+  prop listId = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+  variant hasPrefix
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal valueCommitted(value: string)
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    label box {
+      style {
+        display: flex
+        alignItems: center
+        gap: 5px
+        width: 100%
+        height: 26px
+        padding: { x: 7px, y: 0 }
+        borderRadius: 6px
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        boxSizing: border-box
+      }
+
+      span prefEl {
+        style {
+          display: none
+          font: { size: 10px, weight: 600 }
+          color: theme.inkMuted
+          flexShrink: 0
+        }
+        style variant hasPrefix {
+          display: inline
+        }
+        text prefix
+      }
+
+      input numIn(
+        type: "text",
+        value: valueStr,
+        placeholder: placeholder,
+        list: listId,
+        aria-label: label,
+        data-testid: inputTestId,
+      ) {
+        style {
+          flex: 1
+          minWidth: 0
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: theme.fontMono, size: 12px }
+          outline: none
+        }
+        style variant isToken {
+          color: theme.live
+        }
+        on change -> valueCommitted
+        on commit -> valueCommitted
+      }
+    }
+  }
+}
+
+public component InspNumberPairRow {
+  prop rowTestId = ""
+  prop label0 = ""
+  prop prefix0 = ""
+  prop value0Str = ""
+  prop input0TestId = ""
+  prop label1 = ""
+  prop prefix1 = ""
+  prop value1Str = ""
+  prop input1TestId = ""
+  prop listId = ""
+
+  variant isOverride0
+  variant isToken0
+  variant isOverride1
+  variant isToken1
+
+  signal val0Committed(value: string)
+  signal val1Committed(value: string)
+
+  render div grid(data-testid: rowTestId) {
+    style {
+      display: grid
+      gridTemplateColumns: "repeat(2, minmax(0, 1fr))"
+      gap: 6px
+      padding: { x: 0, y: 2px }
+    }
+
+    label box0(title: label0) {
+      style {
+        display: flex
+        alignItems: center
+        gap: 5px
+        height: 26px
+        padding: { x: 7px, y: 0 }
+        borderRadius: 6px
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        minWidth: 0
+      }
+      style variant isOverride0 {
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+      }
+      span p0 {
+        style {
+          font: { size: 10px, weight: 600 }
+          color: theme.inkMuted
+          flexShrink: 0
+        }
+        style variant isOverride0 {
+          color: theme.accent
+        }
+        text prefix0
+      }
+      input in0(
+        type: "text",
+        value: value0Str,
+        list: listId,
+        aria-label: label0,
+        data-testid: input0TestId,
+      ) {
+        style {
+          flex: 1
+          minWidth: 0
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: theme.fontMono, size: 11px }
+          outline: none
+        }
+        style variant isToken0 {
+          color: theme.live
+        }
+        on change -> val0Committed
+        on commit -> val0Committed
+      }
+    }
+
+    label box1(title: label1) {
+      style {
+        display: flex
+        alignItems: center
+        gap: 5px
+        height: 26px
+        padding: { x: 7px, y: 0 }
+        borderRadius: 6px
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        minWidth: 0
+      }
+      style variant isOverride1 {
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+      }
+      span p1 {
+        style {
+          font: { size: 10px, weight: 600 }
+          color: theme.inkMuted
+          flexShrink: 0
+        }
+        style variant isOverride1 {
+          color: theme.accent
+        }
+        text prefix1
+      }
+      input in1(
+        type: "text",
+        value: value1Str,
+        list: listId,
+        aria-label: label1,
+        data-testid: input1TestId,
+      ) {
+        style {
+          flex: 1
+          minWidth: 0
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: theme.fontMono, size: 11px }
+          outline: none
+        }
+        style variant isToken1 {
+          color: theme.live
+        }
+        on change -> val1Committed
+        on commit -> val1Committed
+      }
+    }
+  }
+}
+
+public component InspVec2Row {
+  prop rowTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+  prop stepStr = "1"
+  prop axis0Label = "X"
+  prop axis1Label = "Y"
+  prop val0Str = "0"
+  prop val1Str = "0"
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+  variant isLinkable
+  variant isLinked
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal linkToggled
+  signal val0Committed(value: string)
+  signal val1Committed(value: string)
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    div gridRow {
+      style {
+        display: flex
+        alignItems: center
+        gap: 4px
+      }
+
+      div grid {
+        style {
+          flex: 1
+          minWidth: 0
+          display: grid
+          gridTemplateColumns: "repeat(2, minmax(0, 1fr))"
+          gap: 4px
+        }
+
+        label box0 {
+          style {
+            display: flex
+            alignItems: center
+            gap: 4px
+            height: 26px
+            padding: { x: 6px, y: 0 }
+            borderRadius: 6px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+          }
+          span ax0 {
+            style {
+              font: { size: 10px, weight: 600 }
+              color: theme.inkMuted
+            }
+            text axis0Label
+          }
+          input in0(type: "number", step: stepStr, value: val0Str) {
+            style {
+              flex: 1
+              minWidth: 0
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: theme.fontMono, size: 11px }
+              outline: none
+            }
+            on change -> val0Committed
+            on commit -> val0Committed
+          }
+        }
+
+        label box1 {
+          style {
+            display: flex
+            alignItems: center
+            gap: 4px
+            height: 26px
+            padding: { x: 6px, y: 0 }
+            borderRadius: 6px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+          }
+          span ax1 {
+            style {
+              font: { size: 10px, weight: 600 }
+              color: theme.inkMuted
+            }
+            text axis1Label
+          }
+          input in1(type: "number", step: stepStr, value: val1Str) {
+            style {
+              flex: 1
+              minWidth: 0
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: theme.fontMono, size: 11px }
+              outline: none
+            }
+            on change -> val1Committed
+            on commit -> val1Committed
+          }
+        }
+      }
+
+      button linkBtn(type: "button", title: "Link axes", aria-label: "Link axes") {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 26px
+          borderRadius: 6px
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+          flexShrink: 0
+        }
+        style variant isLinkable {
+          display: inline-flex
+        }
+        style variant isLinked {
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> linkToggled
+        icons.IconLink(size: "xs")
+      }
+    }
+  }
+}
+
+public component InspQuadRow {
+  prop rowTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+  prop allStr = ""
+  prop topStr = ""
+  prop rightStr = ""
+  prop bottomStr = ""
+  prop leftStr = ""
+  prop listId = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+  variant isLinked
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal linkToggled
+  signal allCommitted(value: string)
+  signal topCommitted(value: string)
+  signal rightCommitted(value: string)
+  signal bottomCommitted(value: string)
+  signal leftCommitted(value: string)
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    div quadWrap {
+      style {
+        display: flex
+        alignItems: center
+        gap: 4px
+      }
+
+      label allBox {
+        style {
+          display: none
+          flex: 1
+          alignItems: center
+          gap: 5px
+          height: 24px
+          padding: { x: 6px, y: 0 }
+          borderRadius: 5px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+        }
+        style variant isLinked {
+          display: flex
+        }
+        span allLbl {
+          style {
+            font: { size: 10px, weight: 600 }
+            color: theme.inkMuted
+          }
+          text "All"
+        }
+        input allIn(type: "text", title: "All sides", value: allStr, list: listId) {
+          style {
+            flex: 1
+            minWidth: 0
+            border: none
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: 11px }
+            outline: none
+          }
+          on change -> allCommitted
+          on commit -> allCommitted
+        }
+      }
+
+      div grid {
+        style {
+          flex: 1
+          minWidth: 0
+          display: grid
+          gridTemplateColumns: "repeat(4, minmax(0, 1fr))"
+          gap: 3px
+        }
+        style variant isLinked {
+          display: none
+        }
+
+        input tIn(type: "text", title: "Top", placeholder: "T", value: topStr, list: listId) {
+          style {
+            width: 100%
+            height: 24px
+            padding: { x: 4px, y: 0 }
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: 11px }
+            boxSizing: border-box
+            textAlign: center
+          }
+          on change -> topCommitted
+          on commit -> topCommitted
+        }
+
+        input rIn(type: "text", title: "Right", placeholder: "R", value: rightStr, list: listId) {
+          style {
+            width: 100%
+            height: 24px
+            padding: { x: 4px, y: 0 }
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: 11px }
+            boxSizing: border-box
+            textAlign: center
+          }
+          on change -> rightCommitted
+          on commit -> rightCommitted
+        }
+
+        input bIn(type: "text", title: "Bottom", placeholder: "B", value: bottomStr, list: listId) {
+          style {
+            width: 100%
+            height: 24px
+            padding: { x: 4px, y: 0 }
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: 11px }
+            boxSizing: border-box
+            textAlign: center
+          }
+          on change -> bottomCommitted
+          on commit -> bottomCommitted
+        }
+
+        input lIn(type: "text", title: "Left", placeholder: "L", value: leftStr, list: listId) {
+          style {
+            width: 100%
+            height: 24px
+            padding: { x: 4px, y: 0 }
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: 11px }
+            boxSizing: border-box
+            textAlign: center
+          }
+          on change -> leftCommitted
+          on commit -> leftCommitted
+        }
+      }
+
+      button linkBtn(type: "button", title: "Toggle linked / per-side editing", aria-label: "Toggle linked sides") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 24px
+          borderRadius: 5px
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+          flexShrink: 0
+        }
+        style variant isLinked {
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> linkToggled
+        icons.IconLink(size: "xs")
+      }
+    }
+  }
+}
+
+public component InspAngleRow {
+  prop rowTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop valueText = "0°"
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+  prop valueStr = "0"
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal valueInput(value: string)
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      valueText: valueText,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: true,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    div ctrlRow {
+      style {
+        display: flex
+        alignItems: center
+        gap: 6px
+      }
+
+      input rangeIn(
+        type: "range",
+        min: "0",
+        max: "360",
+        step: "1",
+        value: valueStr,
+        aria-label: label,
+      ) {
+        style {
+          flex: 1
+          minWidth: 0
+          margin: 0
+          accentColor: theme.accent
+          cursor: pointer
+        }
+        on input -> valueInput
+      }
+
+      input degIn(
+        type: "number",
+        min: "-360",
+        max: "360",
+        step: "1",
+        value: valueStr,
+        aria-label: label,
+      ) {
+        style {
+          width: 48px
+          height: 24px
+          padding: { x: 5px, y: 0 }
+          borderRadius: 5px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: theme.fontMono, size: 11px }
+          textAlign: right
+          flexShrink: 0
+        }
+        on change -> valueInput
+        on commit -> valueInput
+      }
+    }
+  }
+}
+
+public component InspColorRow {
+  prop rowTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    slot colorPickerSlot
+  }
+}
+
+public component InspSegOption {
+  prop label = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button btn(type: "button", title: label, data-testid: testId) {
+    style {
+      flex: 1
+      height: 22px
+      borderRadius: 5px
+      border: none
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+      padding: { x: 4px, y: 0 }
+    }
+    style variant hover {
+      color: theme.inkPrimary
+    }
+    style variant active {
+      background: theme.bgWellActive
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component InspSegmentedRow {
+  prop rowTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    div bar {
+      style {
+        display: flex
+        gap: 2px
+        padding: 2px
+        borderRadius: 7px
+        background: theme.bgWell
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      slot optionsSlot
+    }
+  }
+}
+
+public component InspSelectOption {
+  prop value = ""
+  prop label = ""
+
+  render option opt(value: value) {
+    text label
+  }
+}
+
+public component InspSelectRow {
+  prop rowTestId = ""
+  prop inputTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+  prop valueStr = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal valueChanged(value: string)
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    div selWrap {
+      style {
+        position: relative
+        display: flex
+        alignItems: center
+      }
+
+      select sel(aria-label: label, data-testid: inputTestId, value: valueStr) {
+        style {
+          width: 100%
+          height: 26px
+          padding: { top: 0, right: 24px, bottom: 0, left: 7px }
+          borderRadius: 6px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: inherit, size: 12px }
+          cursor: pointer
+        }
+        on change -> valueChanged
+        slot optionsSlot
+      }
+    }
+  }
+}
+
+public component InspToggleRow {
+  prop rowTestId = ""
+  prop toggleTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop checkedAria = "false"
+
+  variant checked
+  variant isOverride
+  variant isToken
+  variant canReset
+  variant showLock
+  variant isLocked
+
+  signal labelClicked(altKey: bool)
+  signal resetClicked
+  signal lockClicked
+  signal toggled
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 8px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    div left {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 4px
+        minWidth: 0
+      }
+
+      button lblBtn(type: "button", title: labelTitle) {
+        style {
+          border: none
+          background: transparent
+          padding: 0
+          font: { family: inherit, size: theme.textXs }
+          color: theme.inkPrimary
+          cursor: default
+          textAlign: left
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        style variant canReset {
+          cursor: pointer
+        }
+        style variant isOverride {
+          color: theme.accent
+          font: { weight: 600 }
+        }
+        style variant isToken {
+          color: theme.live
+        }
+        on click -> labelClicked
+        text label
+      }
+
+      button rstBtn(type: "button", title: "Reset override", data-testid: resetTestId) {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 16px
+          height: 16px
+          border: none
+          borderRadius: 4px
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant canReset {
+          display: inline-flex
+        }
+        on click -> resetClicked
+        icons.IconUndo(size: "xs")
+      }
+
+      button lckBtn(type: "button", title: lockTitle) {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 16px
+          height: 16px
+          border: none
+          borderRadius: 4px
+          background: transparent
+          color: theme.inkMuted
+          opacity: 0.35
+          cursor: pointer
+          padding: 0
+        }
+        style variant showLock {
+          display: inline-flex
+        }
+        style variant isLocked {
+          color: theme.accent
+          opacity: 1
+        }
+        on click -> lockClicked
+        icons.IconLock(size: "xs")
+      }
+    }
+
+    button sw(
+      type: "button",
+      role: "switch",
+      aria-checked: checkedAria,
+      data-testid: toggleTestId,
+    ) {
+      style {
+        width: 32px
+        height: 18px
+        borderRadius: 999px
+        border: none
+        background: theme.bgWell
+        position: relative
+        cursor: pointer
+        padding: 0
+        flexShrink: 0
+      }
+      style variant checked {
+        background: theme.accent
+      }
+      on click -> toggled
+
+      span knob {
+        style {
+          position: absolute
+          top: 2px
+          left: 2px
+          width: 14px
+          height: 14px
+          borderRadius: 999px
+          background: theme.thumbFill
+        }
+        style variant checked {
+          left: 16px
+        }
+      }
+    }
+  }
+}
+
+public component InspTextRow {
+  prop rowTestId = ""
+  prop inputTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+  prop placeholder = ""
+  prop valueStr = ""
+  prop listId = ""
+  prop inputReadOnly: bool = false
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal valueCommitted(value: string)
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    input txtIn(
+      type: "text",
+      placeholder: placeholder,
+      value: valueStr,
+      list: listId,
+      disabled: inputReadOnly,
+      data-testid: inputTestId,
+    ) {
+      style {
+        width: 100%
+        height: 26px
+        padding: { x: 7px, y: 0 }
+        borderRadius: 6px
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        color: theme.inkPrimary
+        font: { family: inherit, size: 12px }
+        boxSizing: border-box
+      }
+      on change -> valueCommitted
+      on commit -> valueCommitted
+    }
+  }
+}
+
+public component InspImageRow {
+  prop rowTestId = ""
+  prop inputTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop valueStr = ""
+  prop diagMessage = ""
+
+  variant hasImage
+  variant hasSamples
+  variant hasDiag
+  variant diagError
+
+  signal valueCommitted(value: string)
+  signal clearClicked
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 5px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      diagMessage: diagMessage,
+      hasValueText: false,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    )
+
+    div previewBox {
+      style {
+        display: none
+        position: relative
+        height: 76px
+        borderRadius: 6px
+        overflow: hidden
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+      }
+      style variant hasImage {
+        display: block
+      }
+
+      img imgEl(src: valueStr, alt: label) {
+        style {
+          width: 100%
+          height: 100%
+          objectFit: cover
+        }
+      }
+
+      button clrBtn(type: "button", title: "Clear image", aria-label: "Clear image") {
+        style {
+          position: absolute
+          top: 4px
+          right: 4px
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: theme.bgBackdrop
+          color: theme.inkPrimary
+          cursor: pointer
+          padding: 0
+        }
+        on click -> clearClicked
+        icons.IconClose(size: "xs")
+      }
+    }
+
+    input urlIn(
+      type: "text",
+      placeholder: "Image URL or data URI…",
+      value: valueStr,
+      data-testid: inputTestId,
+    ) {
+      style {
+        width: 100%
+        height: 26px
+        padding: { x: 7px, y: 0 }
+        borderRadius: 6px
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        color: theme.inkPrimary
+        font: { family: theme.fontMono, size: 11px }
+        boxSizing: border-box
+      }
+      on change -> valueCommitted
+      on commit -> valueCommitted
+    }
+
+    div samplesRow {
+      style {
+        display: none
+        flexWrap: wrap
+        gap: 4px
+      }
+      style variant hasSamples {
+        display: flex
+      }
+      slot optionsSlot
+    }
+  }
+}
+
+public component InspStylePresetItem {
+  prop label = ""
+  prop summary = ""
+
+  variant active
+  variant hasSummary
+
+  signal clicked
+
+  render button btn(type: "button") {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 6px
+      width: 100%
+      padding: { x: 7px, y: 5px }
+      borderRadius: 5px
+      border: none
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: 11px }
+      cursor: pointer
+      textAlign: left
+    }
+    style variant hover {
+      background: theme.surfaceHover
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.accent
+      font: { weight: 600 }
+    }
+    on click -> clicked
+
+    div left {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 6px
+        minWidth: 0
+      }
+
+      span glyph {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          borderRadius: 4px
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { size: 11px, weight: 600 }
+          flexShrink: 0
+        }
+        text "Aa"
+      }
+
+      div txt {
+        style {
+          display: flex
+          flexDirection: column
+          minWidth: 0
+        }
+        span lbl {
+          style {
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text label
+        }
+        span sum {
+          style {
+            display: none
+            font: { size: 10px }
+            color: theme.inkMuted
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          style variant hasSummary {
+            display: block
+          }
+          text summary
+        }
+      }
+    }
+
+    span chk {
+      style {
+        display: none
+        color: theme.accent
+      }
+      style variant active {
+        display: inline-flex
+      }
+      icons.IconCheck(size: "xs")
+    }
+  }
+}
+
+public component InspStylePresetRow {
+  prop rowTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop activeLabel = "Custom"
+  prop filterQuery = ""
+  prop createDraft = ""
+  prop createPlaceholder = "New style name…"
+  prop diagMessage = ""
+
+  variant isOverride
+  variant hasActivePreset
+  variant menuOpen
+  variant allowCreate
+  variant hasDiag
+  variant diagError
+
+  signal triggerClicked
+  signal detachClicked
+  signal filterChanged(value: string)
+  signal createDraftChanged(value: string)
+  signal createSubmitted
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+      position: relative
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      hasValueText: false,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    )
+
+    div trigRow {
+      style {
+        display: flex
+        alignItems: center
+        gap: 4px
+      }
+
+      button trigBtn(type: "button") {
+        style {
+          flex: 1
+          minWidth: 0
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: 6px
+          height: 26px
+          padding: { x: 7px, y: 0 }
+          borderRadius: 6px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: inherit, size: 11px, weight: 500 }
+          cursor: pointer
+        }
+        style variant hover {
+          background: theme.surfaceHover
+        }
+        style variant hasActivePreset {
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+        }
+        on click -> triggerClicked
+
+        div trigLeft {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 6px
+            minWidth: 0
+          }
+          span aaTag {
+            style {
+              font: { size: 10px, weight: 700 }
+              color: theme.accent
+            }
+            text "Aa"
+          }
+          span trigLbl {
+            style {
+              overflow: hidden
+              textOverflow: ellipsis
+              whiteSpace: nowrap
+            }
+            text activeLabel
+          }
+        }
+
+        icons.IconChevronDown(size: "xs")
+      }
+
+      button detachBtn(type: "button", title: "Detach style preset", aria-label: "Detach style preset") {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 26px
+          borderRadius: 6px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+          flexShrink: 0
+        }
+        style variant hasActivePreset {
+          display: inline-flex
+        }
+        style variant hover {
+          color: theme.inkPrimary
+          background: theme.surfaceHover
+        }
+        on click -> detachClicked
+        icons.IconClose(size: "xs")
+      }
+    }
+
+    div popMenu {
+      style {
+        display: none
+        flexDirection: column
+        gap: 5px
+        padding: 6px
+        borderRadius: 8px
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgPanel
+        boxShadow: 0 10px 28px theme.shadowPanel
+      }
+      style variant menuOpen {
+        display: flex
+      }
+
+      input filterIn(type: "text", placeholder: "Search styles…", value: filterQuery) {
+        style {
+          width: 100%
+          height: 24px
+          padding: { x: 6px, y: 0 }
+          borderRadius: 5px
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: inherit, size: 11px }
+          outline: none
+          boxSizing: border-box
+        }
+        on input -> filterChanged
+      }
+
+      div list {
+        style {
+          display: flex
+          flexDirection: column
+          gap: 2px
+          maxHeight: 160px
+          overflowY: auto
+        }
+        slot optionsSlot
+      }
+
+      div createRow {
+        style {
+          display: none
+          alignItems: center
+          gap: 4px
+          paddingTop: 5px
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+        style variant allowCreate {
+          display: flex
+        }
+        input createIn(type: "text", placeholder: createPlaceholder, value: createDraft) {
+          style {
+            flex: 1
+            minWidth: 0
+            height: 24px
+            padding: { x: 6px, y: 0 }
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: 11px }
+            outline: none
+          }
+          on input -> createDraftChanged
+          on enter -> createSubmitted
+        }
+        button createBtn(type: "button") {
+          style {
+            height: 24px
+            padding: { x: 7px, y: 0 }
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.accent }
+            background: theme.accentSoft
+            color: theme.inkPrimary
+            font: { family: inherit, size: 10px, weight: 600 }
+            cursor: pointer
+          }
+          on click -> createSubmitted
+          text "+ Style"
+        }
+      }
+    }
+  }
+}
+
+public component InspSeedRow {
+  prop rowTestId = ""
+  prop inputTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+  prop valueStr = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal valueCommitted(value: string)
+  signal randomizeClicked
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    div box {
+      style {
+        display: flex
+        gap: 4px
+      }
+
+      input seedIn(
+        type: "text",
+        value: valueStr,
+        aria-label: label,
+        data-testid: inputTestId,
+      ) {
+        style {
+          flex: 1
+          minWidth: 0
+          height: 26px
+          padding: { x: 7px, y: 0 }
+          borderRadius: 6px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: theme.fontMono, size: 12px }
+        }
+        on change -> valueCommitted
+        on commit -> valueCommitted
+      }
+
+      button rollBtn(type: "button", title: "Randomize seed", aria-label: "Randomize seed") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 28px
+          height: 26px
+          borderRadius: 6px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          cursor: pointer
+          padding: 0
+          flexShrink: 0
+        }
+        style variant hover {
+          background: theme.surfaceHover
+        }
+        on click -> randomizeClicked
+        icons.IconToolDice(size: "xs")
+      }
+    }
+  }
+}
+
+public component InspPillOption {
+  prop label = ""
+  prop title = ""
+
+  variant active
+
+  signal clicked
+
+  render button btn(type: "button", title: title) {
+    style {
+      height: 22px
+      padding: { x: 8px, y: 0 }
+      borderRadius: 999px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      color: theme.inkMuted
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+    }
+    style variant hover {
+      color: theme.inkPrimary
+      background: theme.surfaceHover
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.accentSoft
+      color: theme.accent
+      font: { weight: 600 }
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component InspPillsRow {
+  prop rowTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    div wrap {
+      style {
+        display: flex
+        flexWrap: wrap
+        gap: 4px
+      }
+      slot optionsSlot
+    }
+  }
+}
+
+public component InspAlignMatrixRow {
+  prop rowTestId = ""
+  prop label = ""
+  prop labelTitle = ""
+  prop sourceTitle = ""
+  prop resetTestId = ""
+  prop lockTitle = ""
+  prop diagMessage = ""
+
+  variant isOverride
+  variant isToken
+  variant hasSourceJump
+  variant canReset
+  variant showLock
+  variant isLocked
+  variant hasDiag
+  variant diagError
+
+  variant a00
+  variant a10
+  variant a20
+  variant a01
+  variant a11
+  variant a21
+  variant a02
+  variant a12
+  variant a22
+
+  signal labelClicked(altKey: bool)
+  signal sourceJumpClicked
+  signal resetClicked
+  signal lockClicked
+  signal pick00
+  signal pick10
+  signal pick20
+  signal pick01
+  signal pick11
+  signal pick21
+  signal pick02
+  signal pick12
+  signal pick22
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    InspLabelHeader head(
+      label: label,
+      labelTitle: labelTitle,
+      sourceTitle: sourceTitle,
+      resetTestId: resetTestId,
+      lockTitle: lockTitle,
+      diagMessage: diagMessage,
+      isOverride: isOverride,
+      isToken: isToken,
+      hasSourceJump: hasSourceJump,
+      hasValueText: false,
+      canReset: canReset,
+      showLock: showLock,
+      isLocked: isLocked,
+      hasDiag: hasDiag,
+      diagError: diagError,
+    ) {
+      on labelClicked -> labelClicked
+      on sourceJumpClicked -> sourceJumpClicked
+      on resetClicked -> resetClicked
+      on lockClicked -> lockClicked
+    }
+
+    div grid {
+      style {
+        display: grid
+        gridTemplateColumns: "repeat(3, 24px)"
+        gap: 3px
+        padding: 4px
+        borderRadius: 7px
+        background: theme.bgWell
+        border: { width: 1px, style: solid, color: theme.border }
+        width: fit-content
+      }
+
+      button b00(type: "button", title: "start / start") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a00 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick00
+        span d00 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a00 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+      button b10(type: "button", title: "center / start") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a10 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick10
+        span d10 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a10 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+      button b20(type: "button", title: "end / start") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a20 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick20
+        span d20 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a20 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+      button b01(type: "button", title: "start / center") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a01 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick01
+        span d01 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a01 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+      button b11(type: "button", title: "center / center") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a11 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick11
+        span d11 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a11 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+      button b21(type: "button", title: "end / center") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a21 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick21
+        span d21 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a21 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+      button b02(type: "button", title: "start / end") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a02 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick02
+        span d02 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a02 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+      button b12(type: "button", title: "center / end") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a12 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick12
+        span d12 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a12 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+      button b22(type: "button", title: "end / end") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 20px
+          borderRadius: 4px
+          border: none
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover { background: theme.surfaceHover }
+        style variant a22 {
+          background: theme.accentSoft
+          color: theme.accent
+        }
+        on click -> pick22
+        span d22 {
+          style {
+            width: 4px
+            height: 4px
+            borderRadius: 999px
+            background: currentColor
+          }
+          style variant a22 {
+            width: 6px
+            height: 6px
+          }
+        }
+      }
+    }
+  }
+}
+
+public component InspActionRow {
+  prop rowTestId = ""
+  prop actionTestId = ""
+  prop label = ""
+  prop disabledFlag: bool = false
+
+  variant isAccent
+  variant isActive
+  variant isBusy
+
+  signal clicked
+
+  render div row(data-testid: rowTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      minWidth: 0
+      padding: { x: 0, y: 2px }
+    }
+
+    button btn(type: "button", disabled: disabledFlag, data-testid: actionTestId) {
+      style {
+        width: 100%
+        height: 28px
+        borderRadius: 7px
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        color: theme.inkPrimary
+        font: { family: inherit, size: 12px, weight: 500 }
+        cursor: pointer
+      }
+      style variant hover {
+        background: theme.surfaceHover
+      }
+      style variant isAccent {
+        border: { width: 1px, style: solid, color: theme.accent }
+        background: theme.accentSoft
+        color: theme.accent
+        font: { weight: 600 }
+      }
+      style variant isActive {
+        border: { width: 1px, style: solid, color: theme.accent }
+        background: theme.accent
+        color: theme.bgCanvas
+        font: { weight: 600 }
+      }
+      style variant isBusy {
+        opacity: 0.65
+        cursor: wait
+      }
+      on click -> clicked
+      text label
+    }
+  }
+}
+
+public component InspectorEngineView {
+  prop tokenListId = ""
+
+  variant isEmpty
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 6px
+      minWidth: 0
+    }
+
+    datalist tokList(id: tokenListId) {
+      slot tokenOptsSlot
+    }
+
+    div emptyState(data-testid: "design-inspector-empty") {
+      style {
+        display: none
+        flexDirection: column
+        alignItems: center
+        gap: 6px
+        padding: { x: 0, y: 24px }
+        textAlign: center
+      }
+      style variant isEmpty {
+        display: flex
+      }
+      span empIcon {
+        style {
+          display: inline-flex
+          color: theme.inkMuted
+          opacity: 0.5
+        }
+        icons.IconSliders(size: "md")
+      }
+      span empTitle {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.inkPrimary
+        }
+        text "No selection"
+      }
+      span empHint {
+        style {
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        text "Select a layer to inspect its properties."
+      }
+    }
+
+    slot rowsSlot
+  }
+}

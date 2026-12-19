@@ -10,6 +10,7 @@ public component LsMenuOption {
 
   variant hasMeta
   variant danger
+  variant hovered trigger { hover }
 
   signal selected
 
@@ -29,18 +30,37 @@ public component LsMenuOption {
       textAlign: left
       cursor: pointer
     }
+    style variant hovered {
+      background: theme.tintHover
+    }
     style variant danger {
-      color: theme.inkMuted
+      color: theme.danger
     }
     on click -> selected
 
-    span lbl {
+    span leftWrap {
       style {
-        overflow: hidden
-        textOverflow: ellipsis
-        whiteSpace: nowrap
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        minWidth: 0
       }
-      text label
+      span compGlyph(aria-hidden: "true") {
+        style {
+          display: inline-flex
+          color: theme.prop
+          flexShrink: 0
+        }
+        icons.IconComponent(size: "xs")
+      }
+      span lbl {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text label
+      }
     }
     span meta {
       style {
@@ -228,7 +248,7 @@ public component LsSectionGroup {
         gap: theme.space02
         width: 100%
         height: 30px
-        padding: { x: theme.space03, y: 0 }
+        padding: { x: theme.space04, y: 0 }
         border: none
         background: transparent
         color: theme.inkMuted
@@ -266,7 +286,7 @@ public component LsSectionGroup {
         display: flex
         flexDirection: column
         gap: 1px
-        padding: { top: 0, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+        padding: { top: 0, right: theme.space04, bottom: theme.space03, left: theme.space04 }
       }
       style variant collapsed {
         display: none
@@ -430,9 +450,8 @@ public component LsLayerRow {
   prop depth: number = 0
   prop name: string = "Layer"
   prop titleText: string = ""
-  prop kindGlyph: string = "□"
+  prop swatchColor: string = "#85aed1"
   prop badgeText: string = ""
-  prop renameDraft: string = ""
   prop testId: string = ""
   prop layerIdAttr: string = ""
   prop frameIdAttr: string = ""
@@ -461,6 +480,15 @@ public component LsLayerRow {
   variant expanded
   variant isComponent
   variant isSlot
+  variant kindScene
+  variant kindComponent
+  variant kindInstance
+  variant kindSlot
+  variant kindImage
+  variant kindText
+  variant kindState
+  variant kindColorDot
+  variant kindBox
   variant hasScript
   variant modified
   variant hasBadge
@@ -469,7 +497,6 @@ public component LsLayerRow {
   variant toggleable
   variant hiddenLayer
   variant deletable
-  variant renaming
   variant hovered trigger { hover }
 
   signal clicked
@@ -480,10 +507,6 @@ public component LsLayerRow {
   signal previewClicked
   signal visibilityToggled
   signal deleteClicked
-  signal renameDraftChanged(value: string)
-  signal renameSubmitted(value: string)
-  signal renameCancelled
-  signal renameBlurred
 
   render div root(
     role: "treeitem",
@@ -528,6 +551,14 @@ public component LsLayerRow {
     style variant activeCanvas {
       color: theme.inkPrimary
       font: { weight: 600 }
+    }
+    style variant isComponent {
+      color: theme.prop
+    }
+    style variant emptySlot {
+      border: { width: 1px, style: dashed, color: theme.borderStrong }
+      background: theme.tintSubtle
+      color: theme.inkMuted
     }
     style variant dim {
       opacity: 0.45
@@ -611,17 +642,66 @@ public component LsLayerRow {
         alignItems: center
         justifyContent: center
         width: 14px
-        font: { size: theme.textMicro }
+        height: 14px
         color: theme.inkMuted
         flexShrink: 0
       }
       style variant isComponent {
-        color: theme.accent
+        color: theme.prop
       }
       style variant isSlot {
         color: theme.accent
       }
-      text kindGlyph
+      span kScene {
+        style { display: none; alignItems: center; justifyContent: center }
+        style variant kindScene { display: inline-flex }
+        icons.IconFrame(size: "xs")
+      }
+      span kComp {
+        style { display: none; alignItems: center; justifyContent: center }
+        style variant kindComponent { display: inline-flex }
+        icons.IconComponent(size: "xs")
+      }
+      span kInst {
+        style { display: none; alignItems: center; justifyContent: center }
+        style variant kindInstance { display: inline-flex }
+        icons.IconDiamond(size: "xs")
+      }
+      span kSlot {
+        style { display: none; alignItems: center; justifyContent: center }
+        style variant kindSlot { display: inline-flex }
+        icons.IconSlot(size: "xs")
+      }
+      span kImg {
+        style { display: none; alignItems: center; justifyContent: center }
+        style variant kindImage { display: inline-flex }
+        icons.IconImage(size: "xs")
+      }
+      span kTxt {
+        style { display: none; alignItems: center; justifyContent: center }
+        style variant kindText { display: inline-flex }
+        icons.IconType(size: "xs")
+      }
+      span kState {
+        style { display: none; alignItems: center; justifyContent: center }
+        style variant kindState { display: inline-flex }
+        icons.IconSliders(size: "xs")
+      }
+      span kDot {
+        style {
+          display: none
+          width: 8px
+          height: 8px
+          radius: theme.radiusPill
+          background: swatchColor
+        }
+        style variant kindColorDot { display: inline-block }
+      }
+      span kBox {
+        style { display: none; alignItems: center; justifyContent: center }
+        style variant kindBox { display: inline-flex }
+        icons.IconBox(size: "xs")
+      }
     }
 
     span nameText {
@@ -632,37 +712,7 @@ public component LsLayerRow {
         textOverflow: ellipsis
         whiteSpace: nowrap
       }
-      style variant renaming {
-        display: none
-      }
       text name
-    }
-
-    input renameInput(
-      type: "text",
-      autofocus: "true",
-      value: renameDraft
-    ) {
-      style {
-        display: none
-      }
-      style variant renaming {
-        display: block
-        flex: 1
-        minWidth: 0
-        height: 22px
-        padding: { x: theme.space02, y: 0 }
-        radius: theme.radiusSm
-        border: { width: 1px, style: solid, color: theme.accentBorder }
-        background: theme.bgWell
-        color: theme.inkPrimary
-        font: { family: inherit, size: theme.textXs }
-        outline: none
-      }
-      on input -> renameDraftChanged
-      on enter -> renameSubmitted
-      on cancel -> renameCancelled
-      on blur -> renameBlurred
     }
 
     span scriptBadge(title: "Has attached script") {
@@ -670,12 +720,12 @@ public component LsLayerRow {
         display: none
       }
       style variant hasScript {
-        display: inline
-        font: { size: theme.textMicro }
+        display: inline-flex
+        alignItems: center
         color: theme.accent
         flexShrink: 0
       }
-      text "⚡"
+      icons.IconCode(size: "xs")
     }
 
     span activeDot(title: "Active Canvas") {
@@ -735,6 +785,12 @@ public component LsLayerRow {
       style variant selected {
         display: inline-flex
       }
+      style variant emptySlot {
+        display: inline-flex
+      }
+      style variant hiddenLayer {
+        display: inline-flex
+      }
 
       button previewBtn(type: "button", title: "Preview Canvas (⌘P)", data-testid: previewTestId) {
         style {
@@ -778,7 +834,7 @@ public component LsLayerRow {
           color: theme.accent
           cursor: pointer
         }
-        text "+"
+        icons.IconPlus(size: "xs")
       }
 
       button visBtn(type: "button", title: "Toggle visibility", data-testid: toggleVisTestId) {
@@ -841,6 +897,105 @@ public component LsLayerRow {
   }
 }
 
+public component LsRenamingLayerRow {
+  prop depth: number = 0
+  prop renameDraft: string = ""
+  prop testId: string = ""
+  prop layerIdAttr: string = ""
+  prop frameIdAttr: string = ""
+
+  variant isComponent
+  variant isSlot
+  variant hasAnyNested
+
+  signal renameDraftChanged(value: string)
+  signal renameSubmitted(value: string)
+  signal renameCancelled
+  signal renameBlurred
+
+  render div root(
+    role: "treeitem",
+    data-testid: testId,
+    data-layer-id: layerIdAttr,
+    data-frame-id: frameIdAttr,
+    aria-selected: "true"
+  ) {
+    style {
+      position: relative
+      display: flex
+      alignItems: center
+      gap: theme.space01
+      width: 100%
+      height: 28px
+      minHeight: 28px
+      flexShrink: 0
+      boxSizing: border-box
+      padding: { top: 0, right: theme.space02, bottom: 0, left: calc(8px + depth * 11px) }
+      radius: theme.radiusSm
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { size: theme.textXs }
+      userSelect: none
+      contain: layout style
+    }
+
+    span chevSpacer(aria-hidden: "true") {
+      style {
+        display: none
+      }
+      style variant hasAnyNested {
+        display: inline-block
+        width: 16px
+        flexShrink: 0
+      }
+    }
+
+    span kindIcon(aria-hidden: "true") {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 14px
+        height: 14px
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      style variant isComponent {
+        color: theme.prop
+      }
+      style variant isSlot {
+        color: theme.accent
+      }
+      icons.IconPencil(size: "xs")
+    }
+
+    input renameInput(
+      type: "text",
+      aria-label: "Rename layer",
+      autofocus: "true",
+      value: renameDraft
+    ) {
+      style {
+        display: block
+        flex: 1
+        minWidth: 0
+        height: 22px
+        padding: { x: theme.space02, y: 0 }
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+        background: theme.bgWell
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textXs }
+        outline: none
+      }
+      on input -> renameDraftChanged
+      on enter -> renameSubmitted
+      on cancel -> renameCancelled
+      on blur -> renameBlurred
+    }
+  }
+}
+
 public component LeftSidebarView {
   prop panelWidth: number = 252
   prop projectTitle: string = "Project"
@@ -858,6 +1013,8 @@ public component LeftSidebarView {
   prop menuY: number = 20
   prop ctxGoToMainLabel: string = "Go to Component"
   prop ctxInsertHeading: string = "Insert Component"
+  prop simpleAddCanvasTestId: string = "add-canvas-btn"
+  prop menuAddCanvasTestId: string = ""
 
   variant showHome
   variant showQuickFind
@@ -956,8 +1113,8 @@ public component LeftSidebarView {
         alignItems: center
         justifyContent: space-between
         gap: theme.space02
-        height: 40px
-        padding: { x: theme.space03, y: 0 }
+        height: theme.panelHeadH
+        padding: { x: theme.space04, y: 0 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
         flexShrink: 0
       }
@@ -1056,7 +1213,8 @@ public component LeftSidebarView {
         display: flex
         alignItems: center
         gap: theme.space01
-        padding: { x: theme.space03, y: theme.space02 }
+        height: theme.panelTabH
+        padding: { x: theme.space04, y: 0 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
         flexShrink: 0
       }
@@ -1125,7 +1283,7 @@ public component LeftSidebarView {
         alignItems: center
         justifyContent: space-between
         gap: theme.space02
-        padding: { x: theme.space03, y: theme.space02 }
+        padding: { x: theme.space04, y: theme.space03 }
         background: theme.accentSoft
         borderBottom: { width: 1px, style: solid, color: theme.accentBorder }
         font: { size: theme.textXs }
@@ -1217,7 +1375,7 @@ public component LeftSidebarView {
             alignItems: center
             justifyContent: space-between
             height: 32px
-            padding: { top: 0, right: theme.space02, bottom: 0, left: theme.space03 }
+            padding: { x: theme.space04, y: 0 }
             flexShrink: 0
           }
 
@@ -1246,11 +1404,15 @@ public component LeftSidebarView {
               color: theme.inkMuted
               cursor: pointer
             }
+            style variant hover {
+              background: theme.bgWellHover
+              color: theme.inkPrimary
+            }
             on click -> toggleAddMenuClicked
-            text "+"
+            icons.IconPlus(size: "xs")
           }
 
-          button simpleAddCanvasBtn(type: "button", title: "Add canvas", aria-label: "Add canvas", data-testid: "add-canvas-btn") {
+          button simpleAddCanvasBtn(type: "button", title: "Add canvas", aria-label: "Add canvas", data-testid: simpleAddCanvasTestId) {
             style {
               display: none
             }
@@ -1266,8 +1428,12 @@ public component LeftSidebarView {
               color: theme.inkMuted
               cursor: pointer
             }
+            style variant hover {
+              background: theme.bgWellHover
+              color: theme.inkPrimary
+            }
             on click -> addCanvasClicked
-            text "+"
+            icons.IconPlus(size: "xs")
           }
 
           div addMenuBackdrop {
@@ -1322,6 +1488,7 @@ public component LeftSidebarView {
                 style variant canCreateComp {
                   display: flex
                   alignItems: center
+                  gap: theme.space02
                   width: 100%
                   padding: { x: theme.space03, y: theme.space02 }
                   radius: theme.radiusSm
@@ -1332,8 +1499,15 @@ public component LeftSidebarView {
                   textAlign: left
                   cursor: pointer
                 }
+                style variant hover {
+                  background: theme.tintHover
+                }
                 on click -> openAddCompMode
-                text "New Component…"
+                span newCompIcon {
+                  style { display: inline-flex; color: theme.prop }
+                  icons.IconComponent(size: "xs")
+                }
+                span newCompLbl { text "New Component…" }
               }
 
               button addSlotBtn(type: "button", role: "menuitem", data-testid: "add-menu-add-slot") {
@@ -1343,6 +1517,7 @@ public component LeftSidebarView {
                 style variant canAddSlot {
                   display: flex
                   alignItems: center
+                  gap: theme.space02
                   width: 100%
                   padding: { x: theme.space03, y: theme.space02 }
                   radius: theme.radiusSm
@@ -1353,8 +1528,15 @@ public component LeftSidebarView {
                   textAlign: left
                   cursor: pointer
                 }
+                style variant hover {
+                  background: theme.tintHover
+                }
                 on click -> openAddSlotMode
-                text "Add Slot…"
+                span addSlotIcon {
+                  style { display: inline-flex; color: theme.accent }
+                  icons.IconSlot(size: "xs")
+                }
+                span addSlotLbl { text "Add Slot…" }
               }
 
               button addElBtn(type: "button", role: "menuitem", data-testid: "add-menu-add-element") {
@@ -1364,6 +1546,7 @@ public component LeftSidebarView {
                 style variant canInsertElement {
                   display: flex
                   alignItems: center
+                  gap: theme.space02
                   width: 100%
                   padding: { x: theme.space03, y: theme.space02 }
                   radius: theme.radiusSm
@@ -1374,17 +1557,25 @@ public component LeftSidebarView {
                   textAlign: left
                   cursor: pointer
                 }
+                style variant hover {
+                  background: theme.tintHover
+                }
                 on click -> addElementClicked
-                text "Add Element"
+                span addElIcon {
+                  style { display: inline-flex; color: theme.inkMuted }
+                  icons.IconBox(size: "xs")
+                }
+                span addElLbl { text "Add Element" }
               }
 
-              button addCvsMenuBtn(type: "button", role: "menuitem", data-testid: "add-canvas-btn") {
+              button addCvsMenuBtn(type: "button", role: "menuitem", data-testid: menuAddCanvasTestId) {
                 style {
                   display: none
                 }
                 style variant canAddCanvas {
                   display: flex
                   alignItems: center
+                  gap: theme.space02
                   width: 100%
                   padding: { x: theme.space03, y: theme.space02 }
                   radius: theme.radiusSm
@@ -1395,8 +1586,15 @@ public component LeftSidebarView {
                   textAlign: left
                   cursor: pointer
                 }
+                style variant hover {
+                  background: theme.tintHover
+                }
                 on click -> addCanvasClicked
-                text "Add Canvas"
+                span addCvsIcon {
+                  style { display: inline-flex; color: theme.accent }
+                  icons.IconFrame(size: "xs")
+                }
+                span addCvsLbl { text "Add Canvas" }
               }
 
               div addInsertSection {
@@ -1595,29 +1793,43 @@ public component LeftSidebarView {
               gap: theme.space02
               flexShrink: 0
               padding: { x: theme.space02, y: theme.space02 }
-              margin: { top: theme.space01, right: theme.space02, bottom: theme.space01, left: theme.space02 }
+              margin: { top: theme.space01, right: theme.space04, bottom: theme.space01, left: theme.space04 }
               radius: theme.radiusSm
-              background: theme.accentSoft
-              border: { width: 1px, style: solid, color: theme.accentBorder }
+              background: theme.propSoft
+              border: { width: 1px, style: solid, color: theme.propBorder }
             }
-            button drillBackBtn(type: "button", title: "Back to Canvases") {
+            button drillBackBtn(type: "button", title: "Back to Canvases", aria-label: "Back to Canvases") {
               style {
+                display: inline-flex
+                alignItems: center
+                justifyContent: center
                 width: 22px
                 height: 22px
                 border: none
                 radius: theme.radiusSm
                 background: transparent
-                color: theme.accent
+                color: theme.prop
                 cursor: pointer
               }
+              style variant hover {
+                background: theme.bgWellHover
+              }
               on click -> drillBackClicked
-              text "←"
+              icons.IconArrowLeft(size: "xs")
+            }
+            span drillCompIcon(aria-hidden: "true") {
+              style {
+                display: inline-flex
+                color: theme.prop
+                flexShrink: 0
+              }
+              icons.IconComponent(size: "xs")
             }
             span drillName {
               style {
                 flex: 1
                 font: { size: theme.textXs, weight: 600 }
-                color: theme.inkPrimary
+                color: theme.prop
                 overflow: hidden
                 textOverflow: ellipsis
                 whiteSpace: nowrap
@@ -1630,17 +1842,20 @@ public component LeftSidebarView {
               }
               style variant drillCanAddSlot {
                 display: inline-flex
+                alignItems: center
+                gap: 2px
                 height: 20px
                 padding: { x: theme.space02, y: 0 }
                 radius: theme.radiusPill
-                border: { width: 1px, style: solid, color: theme.accentBorder }
+                border: { width: 1px, style: solid, color: theme.propBorder }
                 background: transparent
-                color: theme.accent
+                color: theme.prop
                 font: { family: inherit, size: theme.textMicro, weight: 600 }
                 cursor: pointer
               }
               on click -> drillAddSlotClicked
-              text "+ Slot"
+              icons.IconPlus(size: "xs")
+              span drillSlotLbl { text "Slot" }
             }
           }
 
@@ -1653,7 +1868,7 @@ public component LeftSidebarView {
               flexDirection: column
               gap: theme.space02
               flexShrink: 0
-              margin: { top: 0, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+              margin: { top: 0, right: theme.space04, bottom: theme.space02, left: theme.space04 }
               padding: theme.space03
               radius: theme.radiusSm
               border: { width: 1px, style: solid, color: theme.border }
@@ -1689,7 +1904,7 @@ public component LeftSidebarView {
               minHeight: 0
               overflowY: auto
               overflowX: hidden
-              padding: { top: theme.space01, right: theme.space02, bottom: theme.space03, left: theme.space02 }
+              padding: { top: theme.space01, right: theme.space04, bottom: theme.space03, left: theme.space04 }
               display: flex
               flexDirection: column
               gap: 1px
@@ -1709,7 +1924,7 @@ public component LeftSidebarView {
           display: flex
           flexDirection: column
           gap: theme.space01
-          padding: { x: theme.space03, y: theme.space02 }
+          padding: { x: theme.space04, y: theme.space03 }
           borderTop: { width: 1px, style: solid, color: theme.border }
           flexShrink: 0
         }
@@ -1738,10 +1953,37 @@ public component LeftSidebarView {
             cursor: pointer
           }
           on click -> engineTriggerClicked
-          span engText {
-            text activeEngineLabel
+          span engLeft {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space02
+              minWidth: 0
+            }
+            span engDot(aria-hidden: "true") {
+              style {
+                width: 6px
+                height: 6px
+                radius: theme.radiusPill
+                background: theme.live
+                flexShrink: 0
+              }
+            }
+            span engText {
+              text activeEngineLabel
+            }
           }
-          icons.IconChevronDown(size: "xs")
+          span engChev(aria-hidden: "true") {
+            style {
+              display: inline-flex
+              color: theme.inkMuted
+              transition: transform 120ms ease
+            }
+            style variant engineMenuOpen {
+              transform: rotate(180deg)
+            }
+            icons.IconChevronDown(size: "xs")
+          }
         }
 
         div engineBackdrop {
@@ -1763,8 +2005,8 @@ public component LeftSidebarView {
           }
           style variant engineMenuOpen {
             position: absolute
-            left: theme.space03
-            right: theme.space03
+            left: theme.space04
+            right: theme.space04
             bottom: 44px
             zIndex: 60
             padding: theme.space02
@@ -1788,7 +2030,7 @@ public component LeftSidebarView {
         justifyContent: space-between
         gap: theme.space02
         height: 30px
-        padding: { x: theme.space03, y: 0 }
+        padding: { x: theme.space04, y: 0 }
         borderTop: { width: 1px, style: solid, color: theme.border }
         flexShrink: 0
       }
@@ -1901,11 +2143,12 @@ public component LeftSidebarView {
       }
 
       button ctxCenterBtn(type: "button", role: "menuitem", data-testid: "ctx-center-in-canvas") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanCenter {
           display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
@@ -1916,16 +2159,26 @@ public component LeftSidebarView {
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxCenterClicked
-        text "Center in Canvas"
+        span ctxCenterLeft {
+          style { display: inline-flex; alignItems: center; gap: theme.space02 }
+          icons.IconExpand(size: "xs")
+          span ctxCenterLbl { text "Center in Canvas" }
+        }
+        span ctxCenterKbd {
+          style { padding: { x: 5px, y: 1px }; radius: theme.radiusXs; background: theme.bgWell; border: { width: 1px, style: solid, color: theme.borderHairline }; font: { family: theme.fontMono, size: theme.textMicro }; color: theme.inkMuted }
+          text "⌘2"
+        }
       }
 
       button ctxCreateCompBtn(type: "button", role: "menuitem", data-testid: "ctx-create-component") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanCreateComp {
           display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
@@ -1936,16 +2189,28 @@ public component LeftSidebarView {
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxCreateCompClicked
-        text "Create Component"
+        span ctxCompLeft {
+          style { display: inline-flex; alignItems: center; gap: theme.space02 }
+          span ctxCompIcon {
+            style { display: inline-flex; color: theme.prop }
+            icons.IconComponent(size: "xs")
+          }
+          span ctxCompLbl { text "Create Component" }
+        }
+        span ctxCompKbd {
+          style { padding: { x: 5px, y: 1px }; radius: theme.radiusXs; background: theme.bgWell; border: { width: 1px, style: solid, color: theme.borderHairline }; font: { family: theme.fontMono, size: theme.textMicro }; color: theme.inkMuted }
+          text "⌥⌘K"
+        }
       }
 
       button ctxConvertSlotBtn(type: "button", role: "menuitem", data-testid: "ctx-convert-to-slot") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanConvertSlot {
           display: flex
+          alignItems: center
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
@@ -1956,16 +2221,21 @@ public component LeftSidebarView {
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxConvertSlotClicked
-        text "Convert to Slot"
+        span ctxCvsIcon {
+          style { display: inline-flex; color: theme.accent }
+          icons.IconSlot(size: "xs")
+        }
+        span ctxCvsLbl { text "Convert to Slot" }
       }
 
       button ctxAddSlotBtn(type: "button", role: "menuitem", data-testid: "ctx-add-slot") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanAddSlot {
           display: flex
+          alignItems: center
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
@@ -1976,16 +2246,21 @@ public component LeftSidebarView {
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxAddSlotClicked
-        text "Add Slot"
+        span ctxAsIcon {
+          style { display: inline-flex; color: theme.accent }
+          icons.IconPlus(size: "xs")
+        }
+        span ctxAsLbl { text "Add Slot" }
       }
 
       button ctxUnwrapSlotBtn(type: "button", role: "menuitem", data-testid: "ctx-unwrap-slot") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanUnwrapSlot {
           display: flex
+          alignItems: center
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
@@ -1996,36 +2271,40 @@ public component LeftSidebarView {
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxUnwrapSlotClicked
-        text "Unwrap Slot"
+        icons.IconSlot(size: "xs")
+        span ctxUnwrapLbl { text "Unwrap Slot" }
       }
 
       button ctxGoToMainBtn(type: "button", role: "menuitem", data-testid: "ctx-go-to-main") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanGoToMain {
           display: flex
+          alignItems: center
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
           border: none
           background: transparent
-          color: theme.inkPrimary
+          color: theme.prop
           font: { family: inherit, size: theme.textXs, weight: 500 }
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxGoToMainClicked
-        text ctxGoToMainLabel
+        icons.IconComponent(size: "xs")
+        span ctxGoLbl { text ctxGoToMainLabel }
       }
 
       button ctxDetachBtn(type: "button", role: "menuitem", data-testid: "ctx-detach-instance") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanDetach {
           display: flex
+          alignItems: center
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
@@ -2036,8 +2315,10 @@ public component LeftSidebarView {
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxDetachClicked
-        text "Detach Instance"
+        icons.IconDiamond(size: "xs")
+        span ctxDetachLbl { text "Detach Instance" }
       }
 
       div ctxInsertSection {
@@ -2063,11 +2344,12 @@ public component LeftSidebarView {
       }
 
       button ctxDupBtn(type: "button", role: "menuitem", data-testid: "ctx-duplicate") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanDuplicate {
           display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
@@ -2078,16 +2360,25 @@ public component LeftSidebarView {
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxDuplicateClicked
-        text "Duplicate"
+        span ctxDupLeft {
+          style { display: inline-flex; alignItems: center; gap: theme.space02 }
+          icons.IconCopy(size: "xs")
+          span ctxDupLbl { text "Duplicate" }
+        }
+        span ctxDupKbd {
+          style { padding: { x: 5px, y: 1px }; radius: theme.radiusXs; background: theme.bgWell; border: { width: 1px, style: solid, color: theme.borderHairline }; font: { family: theme.fontMono, size: theme.textMicro }; color: theme.inkMuted }
+          text "⌘D"
+        }
       }
 
       button ctxRenameBtn(type: "button", role: "menuitem", data-testid: "ctx-rename") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanRename {
           display: flex
+          alignItems: center
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
@@ -2098,28 +2389,42 @@ public component LeftSidebarView {
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.tintHover }
         on click -> ctxRenameClicked
-        text "Rename"
+        icons.IconPencil(size: "xs")
+        span ctxRenLbl { text "Rename" }
+      }
+
+      div ctxDelSep(role: "separator") {
+        style { display: none }
+        style variant ctxCanDelete {
+          display: block
+          height: 1px
+          background: theme.border
+          margin: { x: 0, y: 2px }
+        }
       }
 
       button ctxDelBtn(type: "button", role: "menuitem", data-testid: "ctx-delete") {
-        style {
-          display: none
-        }
+        style { display: none }
         style variant ctxCanDelete {
           display: flex
+          alignItems: center
+          gap: theme.space02
           width: 100%
           padding: { x: theme.space03, y: theme.space02 }
           radius: theme.radiusSm
           border: none
           background: transparent
-          color: theme.inkMuted
+          color: theme.danger
           font: { family: inherit, size: theme.textXs, weight: 500 }
           textAlign: left
           cursor: pointer
         }
+        style variant hover { background: theme.dangerSoft }
         on click -> ctxDeleteClicked
-        text "Delete"
+        icons.IconTrash(size: "xs")
+        span ctxDelLbl { text "Delete" }
       }
     }
   }

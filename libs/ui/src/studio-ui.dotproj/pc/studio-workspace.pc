@@ -91,7 +91,7 @@ public component StudioWorkspace {
         display: flex
         flexDirection: row
         alignItems: stretch
-        padding: kt.space6
+        padding: kt.inset
         gap: kt.space6
         pointerEvents: none
       }

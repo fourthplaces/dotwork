@@ -7,13 +7,15 @@ public component WorkshopExclBtn {
   prop label: string = "state"
   prop titleText: string = ""
   prop testId: string = ""
+  prop isDisabled: bool = false
 
   variant active
   variant derived
+  variant hovered trigger { hover }
 
   signal clicked
 
-  render button root(type: "button", role: "radio", title: titleText, data-testid: testId) {
+  render button root(type: "button", role: "radio", title: titleText, disabled: isDisabled, data-testid: testId) {
     style {
       height: 22px
       padding: { x: theme.space03, y: 0 }
@@ -24,6 +26,10 @@ public component WorkshopExclBtn {
       font: { family: inherit, size: theme.textMicro, weight: 500 }
       cursor: pointer
       whiteSpace: nowrap
+    }
+    style variant hovered {
+      background: theme.bgWellHover
+      color: theme.inkPrimary
     }
     style variant active {
       background: theme.accentSoft
@@ -59,13 +65,15 @@ public component WorkshopFlagBtn {
   prop label: string = "hover"
   prop titleText: string = ""
   prop testId: string = ""
+  prop isDisabled: bool = false
 
   variant active
   variant derived
+  variant hovered trigger { hover }
 
-  signal clicked
+  signal clicked(stack: bool)
 
-  render button root(type: "button", role: "tab", title: titleText, data-testid: testId) {
+  render button root(type: "button", role: "tab", title: titleText, disabled: isDisabled, data-testid: testId) {
     style {
       display: inline-flex
       alignItems: center
@@ -79,6 +87,10 @@ public component WorkshopFlagBtn {
       font: { family: inherit, size: theme.textMicro, weight: 500 }
       cursor: pointer
       whiteSpace: nowrap
+    }
+    style variant hovered {
+      background: theme.bgWellHover
+      color: theme.inkPrimary
     }
     style variant active {
       background: theme.accentSoft

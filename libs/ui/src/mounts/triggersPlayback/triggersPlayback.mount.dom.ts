@@ -223,7 +223,6 @@ if (destroyRootOnDispose) handle.destroy();
 void views;
     const patch: Record<string, unknown> = {};
     patch["countText"] = _getPath(views, ["ui", "countText"]);
-    patch["chevronText"] = _getPath(views, ["ui", "chevronText"]);
     patch["visible"] = _getPath(views, ["ui", "visible"]);
     patch["open"] = _getPath(views, ["ui", "open"]);
     patch["hasStateSections"] = _getPath(views, ["ui", "hasStateSections"]);

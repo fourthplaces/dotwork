@@ -1210,6 +1210,7 @@ public component RoomReactionPill {
     }
 
     slot emoji {
+      // @wall-allow: reaction-emoji
       text "🔥"
     }
     span count {

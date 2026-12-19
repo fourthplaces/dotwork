@@ -205,7 +205,6 @@ void views;
     patch["label"] = _getPath(_curItem, ["label"]);
     patch["roleLabel"] = _getPath(_curItem, ["roleLabel"]);
     patch["imgUrl"] = _safeUrl(_getPath(_curItem, ["imgUrl"]));
-    patch["starGlyph"] = _getPath(_curItem, ["starGlyph"]);
     patch["starTitle"] = _getPath(_curItem, ["starTitle"]);
     patch["depthValue"] = _getPath(_curItem, ["depthValue"]);
     patch["depthReadout"] = _getPath(_curItem, ["depthReadout"]);

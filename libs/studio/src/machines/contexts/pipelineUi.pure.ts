@@ -130,7 +130,6 @@ export const pipelineUiPure = definePipelineUiPure({
               label: l.label,
               roleLabel: l.role.replace(/_/g, ' '),
               imgUrl: l.url,
-              starGlyph: l.savingToPlaybook ? '…' : l.savedToPlaybook ? '★' : '☆',
               starTitle: l.savedToPlaybook
                 ? 'Saved to Studio Playbook (click to update recipe)'
                 : 'Save this layer depth & motion recipe to Studio Playbook',

@@ -1,0 +1,376 @@
+mount PcPropertiesView to pcProperties.flow {
+  tokenListId                <- ui.tokenListId
+  nodeName                   <- ui.nodeName
+  nodeTag                    <- ui.nodeTag
+  identityDisabled           <- ui.identityDisabled
+  externalText               <- ui.externalText
+  slotTitle                  <- ui.slotTitle
+  implementsContract         <- ui.implementsContract
+
+  frameX                     <- ui.frameX
+  frameY                     <- ui.frameY
+  frameW                     <- ui.frameW
+  frameH                     <- ui.frameH
+  frameBoundsDisabled        <- ui.frameBoundsDisabled
+
+  textValue                  <- ui.textValue
+  textDisabled               <- ui.textDisabled
+
+  stylesHeading              <- ui.stylesHeading
+  stylesCountText            <- ui.stylesCountText
+  activeVariantLabel         <- ui.activeVariantLabel
+  inheritedToggleLabel       <- ui.inheritedToggleLabel
+  pseudoHeading              <- ui.pseudoHeading
+  pseudoCountText            <- ui.pseudoCountText
+  globalHeading              <- ui.globalHeading
+  globalCountText            <- ui.globalCountText
+  attrsHeading               <- ui.attrsHeading
+  attrsCountText             <- ui.attrsCountText
+  usedByHeading              <- ui.usedByHeading
+
+  addStyleProp               <- ui.addStyleProp
+  addStyleVal                <- ui.addStyleVal
+  addPseudoSel               <- ui.addPseudoSel
+  addPseudoProp              <- ui.addPseudoProp
+  addPseudoVal               <- ui.addPseudoVal
+  addGlobalTarget            <- ui.addGlobalTarget
+  addGlobalTargetPlaceholder <- ui.addGlobalTargetPlaceholder
+  addGlobalProp              <- ui.addGlobalProp
+  addGlobalVal               <- ui.addGlobalVal
+  addAttrName                <- ui.addAttrName
+  addAttrVal                 <- ui.addAttrVal
+
+  mixinName                  <- ui.mixinName
+  mixinBadge                 <- ui.mixinBadge
+  mixinTarget                <- ui.mixinTarget
+  mixinExtendsText           <- ui.mixinExtendsText
+  mixinFileLabel             <- ui.mixinFileLabel
+  mixinReuseText             <- ui.mixinReuseText
+  mixinSwatchText            <- ui.mixinSwatchText
+  swatchBg                   <- ui.swatchBg
+  swatchColor                <- ui.swatchColor
+  swatchBorder               <- ui.swatchBorder
+  swatchBorderColor          <- ui.swatchBorderColor
+  swatchBorderWidth          <- ui.swatchBorderWidth
+  swatchBorderStyle          <- ui.swatchBorderStyle
+  swatchRadius               <- ui.swatchRadius
+  swatchShadow               <- ui.swatchShadow
+  swatchFontSize             <- ui.swatchFontSize
+  swatchFontWeight           <- ui.swatchFontWeight
+  swatchLetterSpacing        <- ui.swatchLetterSpacing
+  swatchLineHeight           <- ui.swatchLineHeight
+  swatchOpacity              <- ui.swatchOpacity
+  swatchPadding              <- ui.swatchPadding
+
+  overviewFileLabel          <- ui.overviewFileLabel
+  overviewArtboardsLabel     <- ui.overviewArtboardsLabel
+  overviewSwatchesLabel      <- ui.overviewSwatchesLabel
+
+  showMixin                  <- ui.showMixin
+  showEditor                 <- ui.showEditor
+  showOverview               <- ui.showOverview
+  showIdentity               <- ui.showIdentity
+  hasNodeTag                 <- ui.hasNodeTag
+  hasExternal                <- ui.hasExternal
+  hasSlotBanner              <- ui.hasSlotBanner
+  canOverrideSlot            <- ui.canOverrideSlot
+  canResetSlot               <- ui.canResetSlot
+  hasImplements              <- ui.hasImplements
+  hasFrameModes              <- ui.hasFrameModes
+  hasActiveModes             <- ui.hasActiveModes
+  canResetModes              <- ui.canResetModes
+  canAddFrameMode            <- ui.canAddFrameMode
+  hasFrameBounds             <- ui.hasFrameBounds
+  frameBoundsOpen            <- ui.frameBoundsOpen
+  hasTextEditor              <- ui.hasTextEditor
+
+  showStylesSection          <- ui.showStylesSection
+  canAddStyle                <- ui.canAddStyle
+  stylesOpen                 <- ui.stylesOpen
+  addingStyle                <- ui.addingStyle
+  hasActiveVariantBadge      <- ui.hasActiveVariantBadge
+  hasInherited               <- ui.hasInherited
+  showInherited              <- ui.showInherited
+
+  showPseudoSection          <- ui.showPseudoSection
+  canAddPseudo               <- ui.canAddPseudo
+  pseudoOpen                 <- ui.pseudoOpen
+  addingPseudo               <- ui.addingPseudo
+
+  showGlobalSection          <- ui.showGlobalSection
+  canAddGlobal               <- ui.canAddGlobal
+  globalOpen                 <- ui.globalOpen
+  addingGlobal               <- ui.addingGlobal
+
+  showAttrsSection           <- ui.showAttrsSection
+  canAddAttr                 <- ui.canAddAttr
+  attrsOpen                  <- ui.attrsOpen
+  addingAttr                 <- ui.addingAttr
+
+  showUsedBySection          <- ui.showUsedBySection
+  usedByOpen                 <- ui.usedByOpen
+
+  mixinDefaultActive         <- ui.mixinDefaultActive
+  hasMixinTarget             <- ui.hasMixinTarget
+  hasMixinExtends            <- ui.hasMixinExtends
+  mixinReuseWarn             <- ui.mixinReuseWarn
+  canAddMixinState           <- ui.canAddMixinState
+  mixinPickerOpen            <- ui.mixinPickerOpen
+
+  hasOverviewArtboards       <- ui.hasOverviewArtboards
+  hasOverviewSwatches        <- ui.hasOverviewSwatches
+
+  on nodeNameCommitted         -> nodeNameCommitted
+  on overrideSlotClicked       -> overrideSlotClicked
+  on resetSlotClicked          -> resetSlotClicked
+  on resetModesClicked         -> resetModesClicked
+  on frameModeAdded            -> frameModeAdded
+  on frameBoundsToggleClicked  -> frameBoundsToggleClicked
+  on frameXChanged             -> frameXChanged
+  on frameYChanged             -> frameYChanged
+  on frameWChanged             -> frameWChanged
+  on frameHChanged             -> frameHChanged
+  on textValueChanged          -> textValueChanged
+  on cancelAddingClicked       -> cancelAddingClicked
+
+  on stylesToggleClicked       -> stylesToggleClicked
+  on stylesAddToggleClicked    -> stylesAddToggleClicked
+  on addStylePropInput         -> addStylePropInput
+  on addStyleValInput          -> addStyleValInput
+  on addStyleSubmitted         -> addStyleSubmitted
+  on inheritedToggleClicked    -> inheritedToggleClicked
+
+  on pseudoToggleClicked       -> pseudoToggleClicked
+  on pseudoAddToggleClicked    -> pseudoAddToggleClicked
+  on addPseudoSelChanged       -> addPseudoSelChanged
+  on addPseudoPropInput        -> addPseudoPropInput
+  on addPseudoValInput         -> addPseudoValInput
+  on addPseudoSubmitted        -> addPseudoSubmitted
+
+  on globalToggleClicked       -> globalToggleClicked
+  on globalAddToggleClicked    -> globalAddToggleClicked
+  on addGlobalTargetInput      -> addGlobalTargetInput
+  on addGlobalPropInput        -> addGlobalPropInput
+  on addGlobalValInput         -> addGlobalValInput
+  on addGlobalSubmitted        -> addGlobalSubmitted
+
+  on attrsToggleClicked        -> attrsToggleClicked
+  on attrsAddToggleClicked     -> attrsAddToggleClicked
+  on addAttrNameInput          -> addAttrNameInput
+  on addAttrValInput           -> addAttrValInput
+  on addAttrSubmitted          -> addAttrSubmitted
+
+  on usedByToggleClicked       -> usedByToggleClicked
+
+  on mixinCloseClicked         -> mixinCloseClicked
+  on mixinDefaultClicked       -> mixinDefaultClicked
+  on mixinAddStateToggleClicked -> mixinAddStateToggleClicked
+
+  on fitAllClicked             -> fitAllClicked
+
+  each tokenOptsSlot <- ui.tokenOpts (key: id) as PcpTokenOption {
+    value <- row.value
+  }
+
+  each targetSiblingsSlot <- ui.targetSiblings (key: id) as PcpTargetSiblingBtn {
+    label     <- row.label
+    errorText <- row.errorText
+    testId    <- row.testId
+    active    <- row.active
+    hasErrors <- row.hasErrors
+    on clicked -> targetSiblingClicked(file: row.file, componentName: row.componentName)
+  }
+
+  each activeModesSlot <- ui.activeModes (key: id) as PcpActiveModeChip {
+    label    <- row.label
+    testId   <- row.testId
+    disabled <- row.disabled
+    on clicked -> activeModeRemoved(mode: row.mode)
+  }
+
+  each availableModesSlot <- ui.availableModes (key: id) as PcpModeOption {
+    value <- row.value
+    label <- row.label
+  }
+
+  each styleRowsSlot <- ui.styleRows (key: id) match rowKind {
+    decl => PcpDeclRow {
+      property      <- row.property
+      displayValue  <- row.displayValue
+      originSummary <- row.originSummary
+      pillTestId    <- row.pillTestId
+      removeTestId  <- row.removeTestId
+      removeTitle   <- row.removeTitle
+      wrapTestId    <- row.wrapTestId
+      diagTestId    <- row.diagTestId
+      diagMessage   <- row.diagMessage
+      listId        <- row.listId
+      inputDisabled <- row.inputDisabled
+      isOverridden  <- row.isOverridden
+      isToken       <- row.isToken
+      canRemove     <- row.canRemove
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on pillClicked    -> declPillClicked(expandKey: row.expandKey)
+      on valueCommitted -> styleDeclCommitted(property: row.property)
+      on removeClicked  -> styleDeclRemoved(property: row.property)
+    }
+    provHeader => PcpProvHeaderRow {
+      testId          <- row.provTestId
+      heading         <- row.heading
+      renderedText    <- row.renderedText
+      clampedText     <- row.clampedText
+      ineffectiveText <- row.ineffectiveText
+      summaryText     <- row.summaryText
+      hasHeading      <- row.hasHeading
+      hasRendered     <- row.hasRendered
+      hasClamped      <- row.hasClamped
+      hasIneffective  <- row.hasIneffective
+      hasSummary      <- row.hasSummary
+    }
+    provLayer => PcpProvLayerRow {
+      label       <- row.label
+      jumpLabel   <- row.jumpLabel
+      swatchColor <- row.swatchColor
+      hasSwatch   <- row.hasSwatch
+      active      <- row.active
+      overridden  <- row.overridden
+      canJump     <- row.canJump
+      on jumpClicked -> provJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+    }
+    provInactive => PcpProvInactiveRow {
+      label       <- row.label
+      canActivate <- row.canActivate
+      on activateClicked -> provActivateClicked(variantNames: row.variantNames)
+    }
+  }
+
+  each inheritedRowsSlot <- ui.inheritedRows (key: id) match rowKind {
+    decl => PcpDeclRow {
+      property      <- row.property
+      displayValue  <- row.displayValue
+      originSummary <- row.originSummary
+      pillTestId    <- row.pillTestId
+      removeTestId  <- row.removeTestId
+      removeTitle   <- row.removeTitle
+      wrapTestId    <- row.wrapTestId
+      diagTestId    <- row.diagTestId
+      diagMessage   <- row.diagMessage
+      listId        <- row.listId
+      inputDisabled <- row.inputDisabled
+      isOverridden  <- row.isOverridden
+      isToken       <- row.isToken
+      canRemove     <- row.canRemove
+      hasDiag       <- row.hasDiag
+      diagError     <- row.diagError
+      on pillClicked    -> declPillClicked(expandKey: row.expandKey)
+      on valueCommitted -> inheritedDeclCommitted(property: row.property)
+      on removeClicked  -> styleDeclRemoved(property: row.property)
+    }
+    provHeader => PcpProvHeaderRow {
+      testId          <- row.provTestId
+      heading         <- row.heading
+      renderedText    <- row.renderedText
+      clampedText     <- row.clampedText
+      ineffectiveText <- row.ineffectiveText
+      summaryText     <- row.summaryText
+      hasHeading      <- row.hasHeading
+      hasRendered     <- row.hasRendered
+      hasClamped      <- row.hasClamped
+      hasIneffective  <- row.hasIneffective
+      hasSummary      <- row.hasSummary
+    }
+    provLayer => PcpProvLayerRow {
+      label       <- row.label
+      jumpLabel   <- row.jumpLabel
+      swatchColor <- row.swatchColor
+      hasSwatch   <- row.hasSwatch
+      active      <- row.active
+      overridden  <- row.overridden
+      canJump     <- row.canJump
+      on jumpClicked -> provJumpClicked(sourcePath: row.sourcePath, sourceComponent: row.sourceComponent)
+    }
+    provInactive => PcpProvInactiveRow {
+      label       <- row.label
+      canActivate <- row.canActivate
+      on activateClicked -> provActivateClicked(variantNames: row.variantNames)
+    }
+  }
+
+  each pseudoRowsSlot <- ui.pseudoRows (key: id) match rowKind {
+    groupHeader => PcpGroupHeaderRow {
+      label  <- row.label
+      testId <- row.testId
+      warn   <- row.warn
+    }
+    entry => PcpKeyValRow {
+      name          <- row.name
+      nameTitle     <- row.nameTitle
+      displayValue  <- row.displayValue
+      removeTestId  <- row.removeTestId
+      inputDisabled <- row.inputDisabled
+      canRemove     <- row.canRemove
+      on valueCommitted -> pseudoDeclCommitted(pseudo: row.groupKey, property: row.name)
+      on removeClicked  -> pseudoDeclRemoved(pseudo: row.groupKey, property: row.name)
+    }
+  }
+
+  each globalRowsSlot <- ui.globalRows (key: id) match rowKind {
+    groupHeader => PcpGroupHeaderRow {
+      label  <- row.label
+      testId <- row.testId
+      warn   <- row.warn
+    }
+    entry => PcpKeyValRow {
+      name          <- row.name
+      nameTitle     <- row.nameTitle
+      displayValue  <- row.displayValue
+      removeTestId  <- row.removeTestId
+      inputDisabled <- row.inputDisabled
+      canRemove     <- row.canRemove
+      on valueCommitted -> globalDeclCommitted(target: row.groupKey, property: row.name)
+      on removeClicked  -> globalDeclRemoved(target: row.groupKey, property: row.name)
+    }
+  }
+
+  each attrRowsSlot <- ui.attrRows (key: id) as PcpKeyValRow {
+    name          <- row.name
+    nameTitle     <- row.nameTitle
+    displayValue  <- row.displayValue
+    removeTestId  <- row.removeTestId
+    inputDisabled <- row.inputDisabled
+    canRemove     <- row.canRemove
+    on valueCommitted -> attrCommitted(name: row.name)
+    on removeClicked  -> attrRemoved(name: row.name)
+  }
+
+  each usedByRowsSlot <- ui.usedByRows (key: id) as PcpUsedByRow {
+    label <- row.label
+    on clicked -> usedByClicked(file: row.file, component: row.component, usedNodeId: row.usedNodeId)
+  }
+
+  each mixinStatesSlot <- ui.mixinStates (key: id) as PcpMixinStateBtn {
+    label  <- row.label
+    testId <- row.testId
+    active <- row.active
+    on clicked -> mixinStateClicked(variantName: row.variantName)
+  }
+
+  each mixinPickSlot <- ui.mixinPickStates (key: id) as PcpMixinPickBtn {
+    label  <- row.label
+    testId <- row.testId
+    on clicked -> mixinPickClicked(variantName: row.variantName)
+  }
+
+  each artboardRowsSlot <- ui.artboardRows (key: id) as PcpArtboardRow {
+    name     <- row.name
+    dimsText <- row.dimsText
+    hasDims  <- row.hasDims
+    on clicked -> artboardClicked(id: row.id)
+  }
+
+  each swatchRowsSlot <- ui.swatchRows (key: id) as PcpSwatchDot {
+    swatchColor <- row.swatchColor
+    title       <- row.title
+  }
+}

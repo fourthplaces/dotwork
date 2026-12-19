@@ -1,5 +1,13 @@
 mount StatesSectionView to statesSection.flow {
-  entityTitle          <- ui.entityTitle
+  entityOnlySecTestId    <- ui.entityOnlySecTestId
+  entityFormsSecTestId   <- ui.entityFormsSecTestId
+  variantBarSecTestId    <- ui.variantBarSecTestId
+  entityOnlyGoBtnTestId  <- ui.entityOnlyGoBtnTestId
+  entityFormsGoBtnTestId <- ui.entityFormsGoBtnTestId
+  instCardGoBtnTestId    <- ui.instCardGoBtnTestId
+  entityPillsTestId      <- ui.entityPillsTestId
+  entityMenuTestId       <- ui.entityMenuTestId
+  entityTitle            <- ui.entityTitle
   entityScopeLabel     <- ui.entityScopeLabel
   entityCurrentLabel   <- ui.entityCurrentLabel
   instanceCompName     <- ui.instanceCompName
@@ -106,8 +114,6 @@ mount StatesSectionView to statesSection.flow {
     triggerTitle        <- row.triggerTitle
     triggerSummary      <- row.triggerSummary
     stackTitle          <- row.stackTitle
-    stackGlyph          <- row.stackGlyph
-    checkMark           <- row.checkMark
     active              <- row.active
     modified            <- row.modified
     isRenaming          <- row.isRenaming

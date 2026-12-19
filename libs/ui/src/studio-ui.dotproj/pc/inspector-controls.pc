@@ -1,6 +1,7 @@
 target html
 
 import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
 
 /**
  * Unified Right-Panel "Lego-Block" Inspector Control Kit for Dotwork Studio.
@@ -399,7 +400,7 @@ public component InspectorLockBtn {
       borderColor: theme.borderStrong
     }
     slot children {
-      text "🔒"
+      icons.IconLock(size: "xs")
     }
   }
 }

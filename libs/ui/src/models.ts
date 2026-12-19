@@ -766,6 +766,7 @@ export type PcPropertiesPanelData = {
 };
 
 export type PcPropertiesPanelCallbacks = {
+  onRenameNode?: (nodeId: string, nextName: string) => void;
   onSwitchTarget?: (file: string, componentName: string) => void;
   onSetModes?: (elementId: string, nextModes: string[]) => void;
   onSetFrameBounds?: (nodeId: string, bounds: PcInspectorFrameBounds) => void;

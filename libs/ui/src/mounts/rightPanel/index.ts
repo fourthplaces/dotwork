@@ -7,10 +7,14 @@ import { mountRightPanelViewDom } from './rightPanel.mount.dom.ts';
 const COMPONENTS: Readonly<Record<string, PcmDomComponentFactory>> = {
   RightPanelView: _PcDom.createRightPanelView,
   RpAttachmentChip: _PcDom.createRpAttachmentChip,
+  RpDiagRow: _PcDom.createRpDiagRow,
   RpLiveStepRow: _PcDom.createRpLiveStepRow,
-  RpModelBtn: _PcDom.createRpModelBtn,
+  RpModelOption: _PcDom.createRpModelOption,
+  RpModelSelectRow: _PcDom.createRpModelSelectRow,
   RpQueuedRow: _PcDom.createRpQueuedRow,
   RpResponderBtn: _PcDom.createRpResponderBtn,
+  RpSegBtn: _PcDom.createRpSegBtn,
+  RpStarterBtn: _PcDom.createRpStarterBtn,
   RpSwarmWorkerRow: _PcDom.createRpSwarmWorkerRow,
 };
 

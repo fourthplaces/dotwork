@@ -19,7 +19,7 @@ style qfRowBase {
   width: 100%
   height: 36px
   minHeight: 36px
-  padding: { x: 10px, y: 0 }
+  padding: { x: theme.space03, y: 0 }
   radius: 8px
   background: transparent
   color: theme.inkSecondary
@@ -283,7 +283,8 @@ public component QfComponentRow {
       button useBtn(type: "button", title: "Insert instance (⌘↵)", aria-label: "Insert instance") {
         on press -> used
         style extends qfUseBtn {}
-        style variant canUse { display: inline-flex }
+        style variant active + canUse { display: inline-flex }
+        style variant hovered + canUse { display: inline-flex }
         icons.IconPlus(size: "xs")
       }
     }
@@ -343,7 +344,13 @@ public component QfFolderRow {
       style extends qfRowLeft {}
       span iconWrap {
         style extends qfRowIcon { color: theme.inkMuted }
+        style variant active { display: none }
         icons.IconFolder(size: "xs")
+      }
+      span openIconWrap {
+        style extends qfRowIcon { display: none; color: theme.accent }
+        style variant active { display: inline-flex }
+        icons.IconFolderOpen(size: "xs")
       }
       span nameText {
         style extends qfRowName {}
@@ -411,7 +418,8 @@ public component QfTokenRow {
       button useBtn(type: "button", title: "Apply token (⌘↵)", aria-label: "Apply token") {
         on press -> used
         style extends qfUseBtn {}
-        style variant canUse { display: inline-flex }
+        style variant active + canUse { display: inline-flex }
+        style variant hovered + canUse { display: inline-flex }
         icons.IconPlus(size: "xs")
       }
     }
@@ -785,19 +793,28 @@ public component QfPreviewColorToken {
   render div root {
     style extends qfPreviewCol {}
 
-    div swatchCard(data-testid: "quick-find-color-swatch") {
+    div swatchShell {
       style {
-        display: flex
-        flexDirection: column
-        justifyContent: space-between
         width: 100%
         height: 184px
-        padding: theme.space05
         radius: theme.radiusMd
+        overflow: hidden
         border: { width: 1px, style: solid, color: theme.borderStrong }
-        background: swatchBg
-        color: swatchFg
+        backgroundImage: "repeating-conic-gradient(rgba(128,128,128,0.16) 0% 25%, transparent 0% 50%)"
+        backgroundSize: "16px 16px"
       }
+
+      div swatchCard(data-testid: "quick-find-color-swatch") {
+        style {
+          display: flex
+          flexDirection: column
+          justifyContent: space-between
+          width: 100%
+          height: 100%
+          padding: theme.space05
+          background: swatchBg
+          color: swatchFg
+        }
       div top {
         style extends qfSpreadRow {}
         span tag {
@@ -829,6 +846,7 @@ public component QfPreviewColorToken {
           text tokenValue
         }
       }
+    }
     }
 
     div meta {
@@ -1100,14 +1118,29 @@ public component QfPreviewStandards {
         span t { text title }
       }
       span sync {
-        style { font: { family: theme.fontMono, size: theme.text2xs }; color: theme.live }
-        text syncLabel
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 5px
+          font: { family: theme.fontMono, size: theme.text2xs }
+          color: theme.live
+        }
+        span syncDot(aria-hidden: "true") {
+          style {
+            width: 6px
+            height: 6px
+            radius: theme.radiusPill
+            background: theme.live
+          }
+        }
+        span syncLbl { text syncLabel }
       }
     }
 
     div postureRow {
       style extends qfSpreadRow { display: none }
       style variant showPosture { display: flex }
+      style variant showToml { display: none }
       span lbl {
         style { font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }; color: theme.inkSecondary }
         text "Posture"
@@ -1137,6 +1170,7 @@ public component QfPreviewStandards {
 
     div readRow {
       style extends qfSpreadRow {}
+      style variant showToml { display: none }
       span lbl {
         style { font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }; color: theme.inkSecondary }
         text "Readability"
@@ -1172,6 +1206,7 @@ public component QfPreviewStandards {
 
     div switchesList {
       style { display: flex; flexDirection: column; gap: theme.space02 }
+      style variant showToml { display: none }
       slot switches
     }
 
@@ -1351,7 +1386,7 @@ public component QuickFindModalView {
       transition: opacity 120ms ease
     }
     style variant dragging {
-      opacity: 0.16
+      opacity: 0
       pointerEvents: none
     }
 
@@ -1375,7 +1410,7 @@ public component QuickFindModalView {
         style extends qfSpreadRow {
           gap: 10px
           height: 58px
-          padding: { x: theme.space05, y: 0 }
+          padding: { x: theme.space04, y: 0 }
           borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
           flexShrink: 0
         }
@@ -1384,7 +1419,13 @@ public component QuickFindModalView {
           style extends qfRowLeft { gap: 10px }
           span searchIcon {
             style extends qfRowIcon { color: theme.inkMuted }
+            style variant aiMode { display: none }
             icons.IconSearch(size: "sm")
+          }
+          span aiSearchIcon {
+            style extends qfRowIcon { display: none; color: theme.prop }
+            style variant aiMode { display: inline-flex }
+            icons.IconSparkles(size: "sm")
           }
           input searchInput(
             type: "text",
@@ -1405,6 +1446,7 @@ public component QuickFindModalView {
             style {
               flex: 1
               minWidth: 0
+              padding: 0
               background: transparent
               border: { width: 0, style: solid, color: transparent }
               outline: none
@@ -1456,7 +1498,7 @@ public component QuickFindModalView {
             display: flex
             flexDirection: column
             gap: theme.space01
-            padding: 10px
+            padding: theme.space04
             borderRight: { width: 1px, style: solid, color: theme.borderHairline }
             overflowY: auto
             minHeight: 0
@@ -1464,12 +1506,34 @@ public component QuickFindModalView {
           slot results {
             div emptyFallback {
               style {
+                display: flex
+                flexDirection: column
+                alignItems: center
+                gap: theme.space03
                 padding: theme.space7
                 textAlign: center
                 font: { family: theme.fontSans, size: theme.textSmall }
                 color: theme.inkMuted
               }
-              text "No matching components, files, or tokens"
+              span emptyText { text "No matching components, files, or tokens" }
+              button emptyAskBtn(type: "button") {
+                on press -> askAiToggled
+                style {
+                  display: inline-flex
+                  alignItems: center
+                  gap: theme.space02
+                  height: 28px
+                  padding: { x: theme.space03, y: 0 }
+                  radius: theme.radiusPill
+                  border: { width: 1px, style: solid, color: theme.propBorder }
+                  background: theme.propSoft
+                  color: theme.prop
+                  font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+                  cursor: pointer
+                }
+                icons.IconSparkles(size: "xs")
+                span emptyAskLbl { text "Ask AI to locate it" }
+              }
             }
           }
         }
@@ -1477,7 +1541,7 @@ public component QuickFindModalView {
         div previewPane(data-testid: "quick-find-preview") {
           style extends qfPreviewCol {
             gap: theme.space04
-            padding: theme.inset
+            padding: theme.space04
             background: theme.bgPanelSubtle
             overflowY: auto
             minHeight: 0
@@ -1490,7 +1554,7 @@ public component QuickFindModalView {
         style extends qfSpreadRow {
           gap: theme.space04
           height: 40px
-          padding: { x: theme.inset, y: 0 }
+          padding: { x: theme.space04, y: 0 }
           background: theme.bgPanelSubtle
           borderTop: { width: 1px, style: solid, color: theme.borderHairline }
           flexShrink: 0
@@ -1527,9 +1591,20 @@ public component QuickFindModalView {
           }
         }
 
-        kbd shortcutHint {
-          style extends qfKbd {}
-          text "⌘/"
+        div rightHints {
+          style { display: flex; alignItems: center; gap: theme.space03 }
+          span stdHint {
+            style { display: inline-flex; alignItems: center; gap: 5px }
+            kbd kStd {
+              style extends qfKbd {}
+              text "⌘,"
+            }
+            span lStd { text "Standards" }
+          }
+          kbd shortcutHint {
+            style extends qfKbd {}
+            text "⌘/"
+          }
         }
       }
     }

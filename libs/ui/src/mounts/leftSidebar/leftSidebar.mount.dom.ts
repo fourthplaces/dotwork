@@ -399,10 +399,6 @@ if (destroyRootOnDispose) handle.destroy();
       cleanups.push(handle.onSignal("previewClicked", () => { const views = rt.getViews(); void views; rt.send("layerPreviewClicked", { "frameId": _getPath(_curItem, ["frameId"]), "layerId": _getPath(_curItem, ["layerId"]) }); }));
       cleanups.push(handle.onSignal("visibilityToggled", () => { const views = rt.getViews(); void views; rt.send("layerVisibilityToggled", { "frameId": _getPath(_curItem, ["frameId"]), "layerId": _getPath(_curItem, ["layerId"]) }); }));
       cleanups.push(handle.onSignal("deleteClicked", () => { const views = rt.getViews(); void views; rt.send("layerDeleteClicked", { "frameId": _getPath(_curItem, ["frameId"]), "layerId": _getPath(_curItem, ["layerId"]) }); }));
-      cleanups.push(handle.onSignal("renameDraftChanged", (payload) => { const views = rt.getViews(); void views; rt.send("layerRenameDraftChanged", { "value": _readPayloadField(payload, "value") }); }));
-      cleanups.push(handle.onSignal("renameSubmitted", (payload) => { const views = rt.getViews(); void views; rt.send("layerRenameSubmitted", { "frameId": _getPath(_curItem, ["frameId"]), "layerId": _getPath(_curItem, ["layerId"]), "value": _readPayloadField(payload, "value") }); }));
-      cleanups.push(handle.onSignal("renameCancelled", () => rt.send("layerRenameCancelled")));
-      cleanups.push(handle.onSignal("renameBlurred", () => { const views = rt.getViews(); void views; rt.send("layerRenameBlurred", { "frameId": _getPath(_curItem, ["frameId"]), "layerId": _getPath(_curItem, ["layerId"]) }); }));
     } catch (_err) {
       dispose();
       throw _err;
@@ -415,9 +411,8 @@ void views;
     patch["depth"] = _getPath(_curItem, ["depth"]);
     patch["name"] = _getPath(_curItem, ["name"]);
     patch["titleText"] = _getPath(_curItem, ["titleText"]);
-    patch["kindGlyph"] = _getPath(_curItem, ["kindGlyph"]);
+    patch["swatchColor"] = _getPath(_curItem, ["swatchColor"]);
     patch["badgeText"] = _getPath(_curItem, ["badgeText"]);
-    patch["renameDraft"] = _getPath(_curItem, ["renameDraft"]);
     patch["testId"] = _getPath(_curItem, ["testId"]);
     patch["layerIdAttr"] = _getPath(_curItem, ["layerIdAttr"]);
     patch["frameIdAttr"] = _getPath(_curItem, ["frameIdAttr"]);
@@ -445,6 +440,15 @@ void views;
     patch["expanded"] = _getPath(_curItem, ["expanded"]);
     patch["isComponent"] = _getPath(_curItem, ["isComponent"]);
     patch["isSlot"] = _getPath(_curItem, ["isSlot"]);
+    patch["kindScene"] = _getPath(_curItem, ["kindScene"]);
+    patch["kindComponent"] = _getPath(_curItem, ["kindComponent"]);
+    patch["kindInstance"] = _getPath(_curItem, ["kindInstance"]);
+    patch["kindSlot"] = _getPath(_curItem, ["kindSlot"]);
+    patch["kindImage"] = _getPath(_curItem, ["kindImage"]);
+    patch["kindText"] = _getPath(_curItem, ["kindText"]);
+    patch["kindState"] = _getPath(_curItem, ["kindState"]);
+    patch["kindColorDot"] = _getPath(_curItem, ["kindColorDot"]);
+    patch["kindBox"] = _getPath(_curItem, ["kindBox"]);
     patch["hasScript"] = _getPath(_curItem, ["hasScript"]);
     patch["modified"] = _getPath(_curItem, ["modified"]);
     patch["hasBadge"] = _getPath(_curItem, ["hasBadge"]);
@@ -453,7 +457,6 @@ void views;
     patch["toggleable"] = _getPath(_curItem, ["toggleable"]);
     patch["hiddenLayer"] = _getPath(_curItem, ["hiddenLayer"]);
     patch["deletable"] = _getPath(_curItem, ["deletable"]);
-    patch["renaming"] = _getPath(_curItem, ["renaming"]);
     patch["clickedDisabled"] = !rt.canAccept("layerClicked");
     patch["collapseToggledDisabled"] = !rt.canAccept("layerCollapseToggled");
     patch["deleteClickedDisabled"] = !rt.canAccept("layerDeleteClicked");
@@ -461,10 +464,6 @@ void views;
     patch["hoverEnteredDisabled"] = !rt.canAccept("layerHovered");
     patch["hoverLeftDisabled"] = !rt.canAccept("layerHoverLeft");
     patch["previewClickedDisabled"] = !rt.canAccept("layerPreviewClicked");
-    patch["renameBlurredDisabled"] = !rt.canAccept("layerRenameBlurred");
-    patch["renameCancelledDisabled"] = !rt.canAccept("layerRenameCancelled");
-    patch["renameDraftChangedDisabled"] = !rt.canAccept("layerRenameDraftChanged");
-    patch["renameSubmittedDisabled"] = !rt.canAccept("layerRenameSubmitted");
     patch["visibilityToggledDisabled"] = !rt.canAccept("layerVisibilityToggled");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.setSignalDisabled?.("doubleClicked", Boolean(patch["doubleClickedDisabled"]));
@@ -474,6 +473,61 @@ void views;
     handle.setSignalDisabled?.("previewClicked", Boolean(patch["previewClickedDisabled"]));
     handle.setSignalDisabled?.("visibilityToggled", Boolean(patch["visibilityToggledDisabled"]));
     handle.setSignalDisabled?.("deleteClicked", Boolean(patch["deleteClickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_LsRenamingLayerRow_8(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("renameDraftChanged", (payload) => { const views = rt.getViews(); void views; rt.send("layerRenameDraftChanged", { "value": _readPayloadField(payload, "value") }); }));
+      cleanups.push(handle.onSignal("renameSubmitted", (payload) => { const views = rt.getViews(); void views; rt.send("layerRenameSubmitted", { "frameId": _getPath(_curItem, ["frameId"]), "layerId": _getPath(_curItem, ["layerId"]), "value": _readPayloadField(payload, "value") }); }));
+      cleanups.push(handle.onSignal("renameCancelled", () => rt.send("layerRenameCancelled")));
+      cleanups.push(handle.onSignal("renameBlurred", () => { const views = rt.getViews(); void views; rt.send("layerRenameBlurred", { "frameId": _getPath(_curItem, ["frameId"]), "layerId": _getPath(_curItem, ["layerId"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["depth"] = _getPath(_curItem, ["depth"]);
+    patch["renameDraft"] = _getPath(_curItem, ["renameDraft"]);
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["layerIdAttr"] = _getPath(_curItem, ["layerIdAttr"]);
+    patch["frameIdAttr"] = _getPath(_curItem, ["frameIdAttr"]);
+    patch["isComponent"] = _getPath(_curItem, ["isComponent"]);
+    patch["isSlot"] = _getPath(_curItem, ["isSlot"]);
+    patch["hasAnyNested"] = _getPath(_curItem, ["hasAnyNested"]);
+    patch["renameBlurredDisabled"] = !rt.canAccept("layerRenameBlurred");
+    patch["renameCancelledDisabled"] = !rt.canAccept("layerRenameCancelled");
+    patch["renameDraftChangedDisabled"] = !rt.canAccept("layerRenameDraftChanged");
+    patch["renameSubmittedDisabled"] = !rt.canAccept("layerRenameSubmitted");
     handle.setSignalDisabled?.("renameDraftChanged", Boolean(patch["renameDraftChangedDisabled"]));
     handle.setSignalDisabled?.("renameSubmitted", Boolean(patch["renameSubmittedDisabled"]));
     handle.setSignalDisabled?.("renameCancelled", Boolean(patch["renameCancelledDisabled"]));
@@ -483,7 +537,7 @@ void views;
 return { sync, teardown, dispose };
 }
 
-function _bind_LsEngineOption_8(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_LsEngineOption_9(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -528,7 +582,7 @@ void views;
 return { sync, teardown, dispose };
 }
 
-function _bind_LsMenuOption_9(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_LsMenuOption_10(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -575,7 +629,7 @@ void views;
 return { sync, teardown, dispose };
 }
 
-function _bind_LsMenuOption_10(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_LsMenuOption_11(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -668,9 +722,11 @@ compOf: (_tag) => {
 switch (_tag) {
         case "frame": return "LsCanvasFrameRow";
         case "layer": return "LsLayerRow";
+        case "renaming": return "LsRenamingLayerRow";
         default: return "";
       }
     },
+    isPinned: (_row, _tag) => _tag === "renaming",
     createRow: (_row, _tag) => {
       switch (_tag) {
         case "frame": {
@@ -681,6 +737,11 @@ return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose 
         case "layer": {
 const _ch = _createDomComp(rt, "LsLayerRow");
 const _bound = _bind_LsLayerRow_7(_ch, rt, true);
+return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+}
+        case "renaming": {
+const _ch = _createDomComp(rt, "LsRenamingLayerRow");
+const _bound = _bind_LsRenamingLayerRow_8(_ch, rt, true);
 return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 }
         default:
@@ -822,6 +883,8 @@ void views;
     patch["menuY"] = _getPath(views, ["ui", "menuY"]);
     patch["ctxGoToMainLabel"] = _getPath(views, ["ui", "ctxGoToMainLabel"]);
     patch["ctxInsertHeading"] = _getPath(views, ["ui", "ctxInsertHeading"]);
+    patch["simpleAddCanvasTestId"] = _getPath(views, ["ui", "simpleAddCanvasTestId"]);
+    patch["menuAddCanvasTestId"] = _getPath(views, ["ui", "menuAddCanvasTestId"]);
     patch["showHome"] = _getPath(views, ["ui", "showHome"]);
     patch["showQuickFind"] = _getPath(views, ["ui", "showQuickFind"]);
     patch["tabLayers"] = _getPath(views, ["ui", "tabLayers"]);
@@ -1067,7 +1130,7 @@ const _key = _checkedKey(_row, "id", "enginesSlot", _seen);
         let _entry = _list_4.get(_key);
 if (!_entry) {
 const _ch = _createDomComp(rt, "LsEngineOption");
-const _bound = _bind_LsEngineOption_8(_ch, rt, true);
+const _bound = _bind_LsEngineOption_9(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
@@ -1109,7 +1172,7 @@ const _key = _checkedKey(_row, "id", "slotFillOptionsSlot", _seen);
         let _entry = _list_5.get(_key);
 if (!_entry) {
 const _ch = _createDomComp(rt, "LsMenuOption");
-const _bound = _bind_LsMenuOption_9(_ch, rt, true);
+const _bound = _bind_LsMenuOption_10(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
@@ -1151,7 +1214,7 @@ const _key = _checkedKey(_row, "id", "ctxInsertCompsSlot", _seen);
         let _entry = _list_6.get(_key);
 if (!_entry) {
 const _ch = _createDomComp(rt, "LsMenuOption");
-const _bound = _bind_LsMenuOption_10(_ch, rt, true);
+const _bound = _bind_LsMenuOption_11(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {

@@ -32,6 +32,11 @@ export { mountRightPanelView } from './mounts/rightPanel/index.ts';
 export { mountAttentionOverlayView } from './mounts/attentionOverlay/index.ts';
 export { mountStageChromeView } from './mounts/stageChrome/index.ts';
 export { mountStageTopBarView } from './mounts/stageTopBar/index.ts';
+export { mountStageContextMenuView } from './mounts/stageContextMenu/index.ts';
+export { mountStageDockTraysView } from './mounts/stageDockTrays/index.ts';
+export { mountPcPropertiesView } from './mounts/pcProperties/index.ts';
+export { mountInspectorEngineView } from './mounts/inspectorEngine/index.ts';
+export { mountChatThreadStreamView } from './mounts/chatThreadStream/index.ts';
 export {
   createCanvasMinimapWidget,
   mountCanvasMinimapStandalone,
@@ -51,27 +56,12 @@ export {
   type StageViewportStandaloneCtx,
 } from './widgets/stageViewport.ts';
 export {
-  createPcPropertiesExtern,
-  type PcPropertiesSlotBundle,
-  type PcPropertiesSlotCallbacks,
-} from './widgets/pcPropertiesEditor.ts';
-export {
-  createChatThreadStreamExtern,
-  type ChatThreadStreamCallbacks,
-  type ChatThreadStreamData,
-} from './widgets/chatThreadStream.ts';
-export {
+  createColorPickerLeafExtern,
   createColorPickerWidget,
-  mountColorPickerStandalone,
-  type ColorPickerStandaloneCtx,
+  type ColorPickerLeafCallbacks,
+  type ColorPickerLeafData,
   type ColorPickerWidgetOptions,
 } from './widgets/colorPicker.ts';
-export {
-  createInspectorEngineExtern,
-  mountInspectorEngineStandalone,
-  type InspectorEngineData,
-  type InspectorEngineStandaloneCtx,
-} from './widgets/inspectorEngine.ts';
 export {
   createDoodleCanvasExtern,
   type DoodleCanvasController,
@@ -84,10 +74,9 @@ export {
   type LayerTreeInteractionsHandlers,
 } from './widgets/panelChrome.ts';
 export {
+  createDoodlePreviewSvgExtern,
   createThreadFileAttachExtern,
-  createThreadRichBodyExtern,
-  mountThreadRichBodyStandalone,
-  type ThreadRichBodyStandaloneCtx,
+  type DoodlePreviewLeafData,
 } from './widgets/threadRichBody.ts';
 
 export {

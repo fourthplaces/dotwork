@@ -1,73 +1,127 @@
 mount StageChromeView to stageChrome.flow {
-  loadingText         <- ui.loadingText
-  loadingDetail       <- ui.loadingDetail
-  zoomText            <- ui.zoomText
-  directDraft         <- ui.directDraft
-  directPlaceholder   <- ui.directPlaceholder
-  playBtnText         <- ui.playBtnText
-  timelinePlayText    <- ui.timelinePlayText
-  timelineReadout     <- ui.timelineReadout
-  timelineTimeStr     <- ui.timelineTimeStr
-  timelineDurationStr <- ui.timelineDurationStr
-  telemetryText       <- ui.telemetryText
+  loadingText              <- ui.loadingText
+  loadingDetail            <- ui.loadingDetail
+  loadingPctText           <- ui.loadingPctText
+  loadingProgressPct       <- ui.loadingProgressPct
+  zoomText                 <- ui.zoomText
+  directDraft              <- ui.directDraft
+  directPlaceholder        <- ui.directPlaceholder
+  directTargetText         <- ui.directTargetText
+  doodleCountText          <- ui.doodleCountText
+  directSubmitDisabled     <- ui.directSubmitDisabled
+  filmstripRefreshLabel    <- ui.filmstripRefreshLabel
+  filmstripRefreshDisabled <- ui.filmstripRefreshDisabled
+  timelineScopeLabel       <- ui.timelineScopeLabel
+  timelineSelectedId       <- ui.timelineSelectedId
+  timelineReadout          <- ui.timelineReadout
+  timelineFrameReadout     <- ui.timelineFrameReadout
+  timelineTimeStr          <- ui.timelineTimeStr
+  timelineDurationStr      <- ui.timelineDurationStr
+  timelinePct              <- ui.timelinePct
+  timelineLoopLabel        <- ui.timelineLoopLabel
+  timelineLoopTitle        <- ui.timelineLoopTitle
+  timelineKeyframeLabel    <- ui.timelineKeyframeLabel
+  timelineKeyframeTitle    <- ui.timelineKeyframeTitle
+  telemetryText            <- ui.telemetryText
+  directCollapseTestId     <- ui.directCollapseTestId
+  timelineCollapseTestId   <- ui.timelineCollapseTestId
+  canvasCollapseTestId     <- ui.canvasCollapseTestId
 
-  showLoader          <- ui.showLoader
-  showToolbar         <- ui.showToolbar
-  showFilmstrip       <- ui.showFilmstrip
-  showPlaytestPills   <- ui.showPlaytestPills
-  showPinModePill     <- ui.showPinModePill
-  showDirectDrawer    <- ui.showDirectDrawer
-  showDoodleTools     <- ui.showDoodleTools
-  doodleActive        <- ui.doodleActive
-  doodleStrokeActive  <- ui.doodleStrokeActive
-  doodleArrowActive   <- ui.doodleArrowActive
-  hasDoodleStrokes    <- ui.hasDoodleStrokes
-  placingComment      <- ui.placingComment
-  directBusy          <- ui.directBusy
-  showTimelineDrawer  <- ui.showTimelineDrawer
-  showCanvasDrawer    <- ui.showCanvasDrawer
-  showTransportPlay   <- ui.showTransportPlay
-  showTransportReset  <- ui.showTransportReset
-  showTelemetry       <- ui.showTelemetry
-  autoKeyActive       <- ui.autoKeyActive
+  showLoader               <- ui.showLoader
+  hasLoadingPct            <- ui.hasLoadingPct
+  hasLoadingProgress       <- ui.hasLoadingProgress
+  showToolbar              <- ui.showToolbar
+  showFilmstrip            <- ui.showFilmstrip
+  showFilmstripRefresh     <- ui.showFilmstripRefresh
+  showPlaytestPills        <- ui.showPlaytestPills
+  showPinModePill          <- ui.showPinModePill
+  showDirectDrawer         <- ui.showDirectDrawer
+  hasDirectTarget          <- ui.hasDirectTarget
+  showDoodleTools          <- ui.showDoodleTools
+  doodleActive             <- ui.doodleActive
+  doodleStrokeActive       <- ui.doodleStrokeActive
+  doodleArrowActive        <- ui.doodleArrowActive
+  hasDoodleStrokes         <- ui.hasDoodleStrokes
+  placingComment           <- ui.placingComment
+  directBusy               <- ui.directBusy
+  showTimelineDrawer       <- ui.showTimelineDrawer
+  hasTimelineChoices       <- ui.hasTimelineChoices
+  hasTimelineMarkers       <- ui.hasTimelineMarkers
+  hasTimelineFrames        <- ui.hasTimelineFrames
+  canEditKeyframes         <- ui.canEditKeyframes
+  canEditTiming            <- ui.canEditTiming
+  hasKeyframeAtTime        <- ui.hasKeyframeAtTime
+  timelinePlaying          <- ui.timelinePlaying
+  showCanvasDrawer         <- ui.showCanvasDrawer
+  showTransportPlay        <- ui.showTransportPlay
+  transportPlaying         <- ui.transportPlaying
+  showTransportReset       <- ui.showTransportReset
+  showFallbackPin          <- ui.showFallbackPin
+  showTelemetry            <- ui.showTelemetry
+  autoKeyActive            <- ui.autoKeyActive
 
-  on directDraftChanged     -> directDraftChanged
-  on directSubmitted        -> directSubmitted
-  on directSubmitClicked    -> directSubmitClicked
-  on toggleDoodleClicked    -> toggleDoodleClicked
-  on toggleCommentClicked   -> toggleCommentClicked
-  on doodleUndoClicked      -> doodleUndoClicked
-  on doodleClearClicked     -> doodleClearClicked
-  on doodleStrokeClicked    -> doodleStrokeClicked
-  on doodleArrowClicked     -> doodleArrowClicked
-  on collapseDrawerClicked  -> collapseDrawerClicked
-  on timelinePlayClicked    -> timelinePlayClicked
-  on timelineScrubbed       -> timelineScrubbed
-  on timelineAutoKeyClicked -> timelineAutoKeyClicked
-  on transportPlayClicked   -> transportPlayClicked
-  on transportResetClicked  -> transportResetClicked
-  on zoomOutClicked         -> zoomOutClicked
-  on zoomResetClicked       -> zoomResetClicked
-  on zoomInClicked          -> zoomInClicked
-  on clearFilmstripClicked  -> clearFilmstripClicked
+  on directDraftChanged      -> directDraftChanged
+  on directSubmitted         -> directSubmitted
+  on directSubmitClicked     -> directSubmitClicked
+  on toggleDoodleClicked     -> toggleDoodleClicked
+  on toggleCommentClicked    -> toggleCommentClicked
+  on doodleUndoClicked       -> doodleUndoClicked
+  on doodleClearClicked      -> doodleClearClicked
+  on doodleStrokeClicked     -> doodleStrokeClicked
+  on doodleArrowClicked      -> doodleArrowClicked
+  on collapseDrawerClicked   -> collapseDrawerClicked
+  on timelinePlayClicked     -> timelinePlayClicked
+  on timelineScrubbed        -> timelineScrubbed
+  on timelineAutoKeyClicked  -> timelineAutoKeyClicked
+  on timelineChoiceSelected  -> timelineChoiceSelected
+  on timelineLoopCycled      -> timelineLoopCycled
+  on timelineKeyframeToggled -> timelineKeyframeToggled
+  on transportPlayClicked    -> transportPlayClicked
+  on transportResetClicked   -> transportResetClicked
+  on zoomOutClicked          -> zoomOutClicked
+  on zoomResetClicked        -> zoomResetClicked
+  on zoomInClicked           -> zoomInClicked
+  on refreshFilmstripClicked -> refreshFilmstripClicked
+  on clearFilmstripClicked   -> clearFilmstripClicked
 
   slot doodleColorSlot extern "@dotwork/ui/DoodleColorPicker" (from: ui.doodleColorSig)
 
   each lensesSlot <- ui.lenses (key: id) as ScLensTabBtn {
     label       <- row.label
+    titleText   <- row.titleText
     testId      <- row.testId
     badgeText   <- row.badgeText
     badgeTestId <- row.badgeTestId
     active      <- row.active
+    isCanvas    <- row.isCanvas
+    isAnimate   <- row.isAnimate
+    isDirect    <- row.isDirect
+    hasDot      <- row.hasDot
     hasBadge    <- row.hasBadge
     on clicked -> lensClicked(id: row.id)
   }
 
   each canvasToolsSlot <- ui.canvasTools (key: id) as ScCanvasToolBtn {
-    label     <- row.label
-    titleText <- row.titleText
-    testId    <- row.testId
-    active    <- row.active
+    label         <- row.label
+    titleText     <- row.titleText
+    testId        <- row.testId
+    active        <- row.active
+    iconSelect    <- row.iconSelect
+    iconFrame     <- row.iconFrame
+    iconCard      <- row.iconCard
+    iconRow       <- row.iconRow
+    iconBox       <- row.iconBox
+    iconText      <- row.iconText
+    iconImage     <- row.iconImage
+    iconSymbol    <- row.iconSymbol
+    iconBrush     <- row.iconBrush
+    iconFlow      <- row.iconFlow
+    iconParticles <- row.iconParticles
+    iconHand      <- row.iconHand
+    iconDice      <- row.iconDice
+    iconShape     <- row.iconShape
+    iconPen       <- row.iconPen
+    iconDefault   <- row.iconDefault
     on clicked -> canvasToolClicked(id: row.id)
   }
 
@@ -79,14 +133,35 @@ mount StageChromeView to stageChrome.flow {
   }
 
   each filmstripSlot <- ui.filmstripFrames (key: id) as ScFilmstripItem {
-    timeText <- row.timeText
-    url      <- row.url
-    on clicked -> filmstripClicked(timeSecs: row.timeSecs)
+    timeText  <- row.timeText
+    titleText <- row.titleText
+    url       <- row.url
+    on clicked      -> filmstripClicked(timeSecs: row.timeSecs)
+    on hoverEntered -> filmstripHovered(timeSecs: row.timeSecs)
   }
 
   each playtestPillsSlot <- ui.playtestPills (key: id) as ScPlaytestPillBtn {
     label  <- row.label
     active <- row.active
     on clicked -> playtestPillClicked(id: row.id)
+  }
+
+  each timelineChoicesSlot <- ui.timelineChoices (key: id) as ScTimelineChoiceOption {
+    label <- row.label
+    value <- row.value
+  }
+
+  each timelineMarkersSlot <- ui.timelineMarkers (key: id) as ScTimelineMarkerChip {
+    label     <- row.label
+    titleText <- row.titleText
+    active    <- row.active
+    on clicked -> timelineMarkerClicked(id: row.id, timeSecs: row.timeSecs)
+  }
+
+  each timelineKeyframesSlot <- ui.timelineKeyframes (key: id) as ScTimelineKeyframeDot {
+    leftPct   <- row.leftPct
+    titleText <- row.titleText
+    selected  <- row.selected
+    on clicked -> timelineKeyframeClicked(id: row.id, nodeId: row.nodeId, timeSecs: row.timeSecs)
   }
 }

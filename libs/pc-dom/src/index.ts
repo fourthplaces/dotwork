@@ -2086,7 +2086,8 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
     if (composing || kev.isComposing || kev.keyCode === 229) {
       return;
     }
-    if (kev.key === "Enter" && field.tagName !== "TEXTAREA") {
+    const isTextarea = field.tagName === "TEXTAREA";
+    if (kev.key === "Enter" && (!isTextarea || !kev.shiftKey)) {
       if ((kev.metaKey || kev.ctrlKey) && opts.onAltEnter) {
         kev.preventDefault();
         kev.stopPropagation();
@@ -2099,7 +2100,7 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
         settled = true;
         opts.onEnter(field.value, ev);
         opts.flushSync?.();
-      } else if (opts.onCommit) {
+      } else if (!isTextarea && opts.onCommit) {
         kev.preventDefault();
         dirty = false;
         settled = true;

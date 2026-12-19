@@ -2,10 +2,15 @@ context stageChrome (layer: ui) {
   struct ScLensRowView {
     id: string,
     label: string,
+    titleText: string,
     testId: string,
     badgeText: string,
     badgeTestId: string,
     active: bool,
+    isCanvas: bool,
+    isAnimate: bool,
+    isDirect: bool,
+    hasDot: bool,
     hasBadge: bool,
   }
 
@@ -15,6 +20,22 @@ context stageChrome (layer: ui) {
     titleText: string,
     testId: string,
     active: bool,
+    iconSelect: bool,
+    iconFrame: bool,
+    iconCard: bool,
+    iconRow: bool,
+    iconBox: bool,
+    iconText: bool,
+    iconImage: bool,
+    iconSymbol: bool,
+    iconBrush: bool,
+    iconFlow: bool,
+    iconParticles: bool,
+    iconHand: bool,
+    iconDice: bool,
+    iconShape: bool,
+    iconPen: bool,
+    iconDefault: bool,
   }
 
   struct ScInkRowView {
@@ -27,6 +48,7 @@ context stageChrome (layer: ui) {
   struct ScFilmstripRowView {
     id: string,
     timeText: string,
+    titleText: string,
     url: string,
     timeSecs: f64,
   }
@@ -37,25 +59,68 @@ context stageChrome (layer: ui) {
     active: bool,
   }
 
+  struct ScTimelineChoiceRowView {
+    id: string,
+    label: string,
+    value: string,
+  }
+
+  struct ScTimelineMarkerRowView {
+    id: string,
+    label: string,
+    titleText: string,
+    timeSecs: f64,
+    active: bool,
+  }
+
+  struct ScTimelineKeyframeRowView {
+    id: string,
+    nodeId: string,
+    leftPct: f64,
+    timeSecs: f64,
+    titleText: string,
+    selected: bool,
+  }
+
   struct StageChromeUiView {
     loadingText: string,
     loadingDetail: string,
+    loadingPctText: string,
+    loadingProgressPct: f64,
     zoomText: string,
     directDraft: string,
     directPlaceholder: string,
-    playBtnText: string,
-    timelinePlayText: string,
+    directTargetText: string,
+    doodleCountText: string,
+    directSubmitDisabled: bool,
+    filmstripRefreshLabel: string,
+    filmstripRefreshDisabled: bool,
+    timelineScopeLabel: string,
+    timelineSelectedId: string,
     timelineReadout: string,
+    timelineFrameReadout: string,
     timelineTimeStr: string,
     timelineDurationStr: string,
+    timelinePct: f64,
+    timelineLoopLabel: string,
+    timelineLoopTitle: string,
+    timelineKeyframeLabel: string,
+    timelineKeyframeTitle: string,
     telemetryText: string,
+    directCollapseTestId: string,
+    timelineCollapseTestId: string,
+    canvasCollapseTestId: string,
 
     showLoader: bool,
+    hasLoadingPct: bool,
+    hasLoadingProgress: bool,
     showToolbar: bool,
     showFilmstrip: bool,
+    showFilmstripRefresh: bool,
     showPlaytestPills: bool,
     showPinModePill: bool,
     showDirectDrawer: bool,
+    hasDirectTarget: bool,
     showDoodleTools: bool,
     doodleActive: bool,
     doodleStrokeActive: bool,
@@ -64,9 +129,18 @@ context stageChrome (layer: ui) {
     placingComment: bool,
     directBusy: bool,
     showTimelineDrawer: bool,
+    hasTimelineChoices: bool,
+    hasTimelineMarkers: bool,
+    hasTimelineFrames: bool,
+    canEditKeyframes: bool,
+    canEditTiming: bool,
+    hasKeyframeAtTime: bool,
+    timelinePlaying: bool,
     showCanvasDrawer: bool,
     showTransportPlay: bool,
+    transportPlaying: bool,
     showTransportReset: bool,
+    showFallbackPin: bool,
     showTelemetry: bool,
     autoKeyActive: bool,
 
@@ -76,6 +150,9 @@ context stageChrome (layer: ui) {
     inkSwatches: ScInkRowView[],
     filmstripFrames: ScFilmstripRowView[],
     playtestPills: ScPlaytestPillRowView[],
+    timelineChoices: ScTimelineChoiceRowView[],
+    timelineMarkers: ScTimelineMarkerRowView[],
+    timelineKeyframes: ScTimelineKeyframeRowView[],
   }
 
   in synced(
@@ -86,19 +163,29 @@ context stageChrome (layer: ui) {
     doodleMode: "off" | "stroke" | "arrow",
     doodleColor: string,
     doodleStrokeCount: u64,
+    hasGesturePath: bool,
     zoom: f64,
     fps: u64,
     dotCount: u64,
     loadingText: string,
     loadingDetail: string,
+    loadingProgress: f64?,
     directPromptTargetLabel: string?,
     directPromptBusy: bool,
     canTogglePlay: bool,
     canResetSim: bool,
+    canCaptureFilmstrip: bool,
+    filmstripLoading: bool,
     canvasTools: CanvasToolSpec[],
     activeCanvasToolId: string?,
     timeline: PlaytestTimelineSnapshot?,
     timelinePlaying: bool,
+    timelineScopeLabel: string,
+    timelineChoices: ScTimelineChoiceRowView[],
+    activeTimelineId: string,
+    editableKeyframes: bool,
+    editableTiming: bool,
+    selectedKeyframeId: string?,
     dockLenses: ControlBarLensSpec[],
     activeDockLens: string?,
     autoKey: bool,
@@ -110,7 +197,10 @@ context stageChrome (layer: ui) {
   in canvasToolClicked(id: string)
   in inkSwatchClicked(id: string)
   in filmstripClicked(timeSecs: f64)
+  in filmstripHovered(timeSecs: f64)
   in playtestPillClicked(id: string)
+  in timelineMarkerClicked(id: string, timeSecs: f64)
+  in timelineKeyframeClicked(id: string, nodeId: string, timeSecs: f64)
   in directDraftChanged(value: string)
   in directSubmitted
   in directSubmitClicked
@@ -124,11 +214,15 @@ context stageChrome (layer: ui) {
   in timelinePlayClicked
   in timelineScrubbed(value: string)
   in timelineAutoKeyClicked
+  in timelineChoiceSelected(value: string)
+  in timelineLoopCycled
+  in timelineKeyframeToggled
   in transportPlayClicked
   in transportResetClicked
   in zoomOutClicked
   in zoomResetClicked
   in zoomInClicked
+  in refreshFilmstripClicked
   in clearFilmstripClicked
 
   pub fact scLensSelected(emitLensId: string?)
@@ -140,12 +234,17 @@ context stageChrome (layer: ui) {
   pub fact scCommentToggled
   pub fact scDirectPromptSubmitted(emitText: string)
   pub fact scTimelinePlayToggled
-  pub fact scTimelineSeekRequested(emitTimeSecs: f64)
+  pub fact scTimelineSeekRequested(emitTimeSecs: f64, emitMarkerId: string?)
   pub fact scTimelineAutoKeyToggled
+  pub fact scTimelineChoiceSelected(emitTimelineId: string)
+  pub fact scTimelineLoopCycled(emitLoopMode: "loop" | "pingpong" | "once")
+  pub fact scTimelineKeyframeToggled(emitHasKeyframe: bool, emitKeyframeId: string?, emitTimeSecs: f64)
+  pub fact scTimelineKeyframeSelected(emitKeyframeId: string, emitNodeId: string, emitTimeSecs: f64)
   pub fact scTransportPlayToggled
   pub fact scTransportResetRequested
   pub fact scZoomAction(emitZoomKind: "in" | "out" | "reset")
   pub fact scFilmstripScrubbed(emitTimeSecs: f64)
+  pub fact scFilmstripRefreshRequested
   pub fact scFilmstripCleared
   pub fact scPlaytestPillSelected(emitPillId: string)
 
@@ -158,19 +257,29 @@ context stageChrome (layer: ui) {
       doodleMode: "off" | "stroke" | "arrow" = "off"
       doodleColor: string = "#85aed1"
       doodleStrokeCount: u64 = 0
+      hasGesturePath: bool = false
       zoom: f64 = 1.0
       fps: u64 = 0
       dotCount: u64 = 0
       loadingText: string = ""
       loadingDetail: string = ""
+      loadingProgress: f64? = null
       directPromptTargetLabel: string? = null
       directPromptBusy: bool = false
       canTogglePlay: bool = false
       canResetSim: bool = false
+      canCaptureFilmstrip: bool = false
+      filmstripLoading: bool = false
       canvasTools: CanvasToolSpec[] = []
       activeCanvasToolId: string? = null
       timeline: PlaytestTimelineSnapshot? = null
       timelinePlaying: bool = false
+      timelineScopeLabel: string = "Scene"
+      timelineChoices: ScTimelineChoiceRowView[] = []
+      activeTimelineId: string = ""
+      editableKeyframes: bool = false
+      editableTiming: bool = false
+      selectedKeyframeId: string? = null
       dockLenses: ControlBarLensSpec[] = []
       activeDockLens: string? = null
       autoKey: bool = false
@@ -185,6 +294,12 @@ context stageChrome (layer: ui) {
       emitDoodleMode: "off" | "stroke" | "arrow" = "off"
       emitText: string = ""
       emitTimeSecs: f64 = 0.0
+      emitMarkerId: string? = null
+      emitTimelineId: string = ""
+      emitLoopMode: "loop" | "pingpong" | "once" = "loop"
+      emitHasKeyframe: bool = false
+      emitKeyframeId: string? = null
+      emitNodeId: string = ""
       emitZoomKind: "in" | "out" | "reset" = "reset"
       emitPillId: string = ""
     }
@@ -196,7 +311,10 @@ context stageChrome (layer: ui) {
         on canvasToolClicked -> stay emit pub scCanvasToolSelected(emitToolId)
         on inkSwatchClicked -> stay emit pub scDoodleColorSelected(emitColor)
         on filmstripClicked -> stay emit pub scFilmstripScrubbed(emitTimeSecs)
+        on filmstripHovered -> stay emit pub scFilmstripScrubbed(emitTimeSecs)
         on playtestPillClicked -> stay emit pub scPlaytestPillSelected(emitPillId)
+        on timelineMarkerClicked -> stay emit pub scTimelineSeekRequested(emitTimeSecs, emitMarkerId)
+        on timelineKeyframeClicked -> stay emit pub scTimelineKeyframeSelected(emitKeyframeId, emitNodeId, emitTimeSecs)
         on directDraftChanged
         on directSubmitted -> stay emit pub scDirectPromptSubmitted(emitText)
         on directSubmitClicked -> stay emit pub scDirectPromptSubmitted(emitText)
@@ -208,13 +326,17 @@ context stageChrome (layer: ui) {
         on doodleArrowClicked -> stay emit pub scDoodleModeSelected(emitDoodleMode)
         on collapseDrawerClicked -> stay emit pub scLensSelected(emitLensId)
         on timelinePlayClicked -> stay emit pub scTimelinePlayToggled
-        on timelineScrubbed -> stay emit pub scTimelineSeekRequested(emitTimeSecs)
+        on timelineScrubbed -> stay emit pub scTimelineSeekRequested(emitTimeSecs, emitMarkerId)
         on timelineAutoKeyClicked -> stay emit pub scTimelineAutoKeyToggled
+        on timelineChoiceSelected -> stay emit pub scTimelineChoiceSelected(emitTimelineId)
+        on timelineLoopCycled -> stay emit pub scTimelineLoopCycled(emitLoopMode)
+        on timelineKeyframeToggled -> stay emit pub scTimelineKeyframeToggled(emitHasKeyframe, emitKeyframeId, emitTimeSecs)
         on transportPlayClicked -> stay emit pub scTransportPlayToggled
         on transportResetClicked -> stay emit pub scTransportResetRequested
         on zoomOutClicked -> stay emit pub scZoomAction(emitZoomKind)
         on zoomResetClicked -> stay emit pub scZoomAction(emitZoomKind)
         on zoomInClicked -> stay emit pub scZoomAction(emitZoomKind)
+        on refreshFilmstripClicked -> stay emit pub scFilmstripRefreshRequested
         on clearFilmstripClicked -> stay emit pub scFilmstripCleared
       }
     }

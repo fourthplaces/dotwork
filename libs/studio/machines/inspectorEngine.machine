@@ -1,0 +1,282 @@
+// Declarative Schema-Driven Inspector Engine (`InspectorEngineView`) `.machine`:
+// Owns section collapse state, optional section add/remove, disclosure groups,
+// linked quad/vec2 state, stylePreset popover/search/create, live slider drag
+// readouts, and typed value dispatch across all 16 control kinds.
+
+context inspectorEngine (layer: ui) {
+  enum InspRowKind {
+    sectionHeader,
+    optionalAdd,
+    disclosure,
+    slider,
+    number,
+    numberPair,
+    vec2,
+    quad,
+    angle,
+    color,
+    segmented,
+    select,
+    toggle,
+    text,
+    image,
+    stylePreset,
+    seed,
+    pills,
+    alignMatrix,
+    action,
+  }
+
+  struct InspTokenOptView {
+    id: string,
+    value: string,
+  }
+
+  struct InspOptionView {
+    id: string,
+    targetId: string?,
+    controlId: string,
+    value: string,
+    label: string,
+    summary: string,
+    title: string,
+    testId: string,
+    active: bool,
+    hasSummary: bool,
+    clearOnActive: bool,
+  }
+
+  struct InspRowView {
+    id: string,
+    rowKind: InspRowKind,
+    sectionId: string,
+    targetId: string?,
+    controlId: string,
+    optionalControlId: string,
+    disclosureKey: string,
+    rowTestId: string,
+    inputTestId: string,
+    label: string,
+    labelTitle: string,
+    valueText: string,
+    sourceTitle: string,
+    sourcePath: string,
+    sourceComponent: string?,
+    resetTestId: string,
+    lockTitle: string,
+    diagMessage: string,
+    isOverride: bool,
+    isToken: bool,
+    hasSourceJump: bool,
+    canReset: bool,
+    showLock: bool,
+    isLocked: bool,
+    hasDiag: bool,
+    diagError: bool,
+    // sectionHeader / disclosure
+    expandedAria: string,
+    firstSection: bool,
+    collapsed: bool,
+    canRemoveOptional: bool,
+    disclosureOpen: bool,
+    // numeric / slider / angle / text / image / seed / select
+    minStr: string,
+    maxStr: string,
+    stepStr: string,
+    valueStr: string,
+    prefix: string,
+    hasPrefix: bool,
+    placeholder: string,
+    listId: string,
+    inputReadOnly: bool,
+    // numberPair
+    controlId1: string,
+    label0: string,
+    prefix0: string,
+    value0Str: string,
+    input0TestId: string,
+    isOverride0: bool,
+    isToken0: bool,
+    label1: string,
+    prefix1: string,
+    value1Str: string,
+    input1TestId: string,
+    isOverride1: bool,
+    isToken1: bool,
+    // vec2
+    axis0Label: string,
+    axis1Label: string,
+    val0Str: string,
+    val1Str: string,
+    isLinkable: bool,
+    isLinked: bool,
+    // quad
+    allStr: string,
+    topStr: string,
+    rightStr: string,
+    bottomStr: string,
+    leftStr: string,
+    // toggle
+    checked: bool,
+    checkedAria: string,
+    // image / stylePreset
+    hasImage: bool,
+    hasSamples: bool,
+    activeLabel: string,
+    filterQuery: string,
+    createDraft: string,
+    createPlaceholder: string,
+    hasActivePreset: bool,
+    menuOpen: bool,
+    allowCreate: bool,
+    // action
+    actionDisabled: bool,
+    isAccent: bool,
+    isActive: bool,
+    isBusy: bool,
+    // options (segmented / select / pills / image samples / stylePreset)
+    options: InspOptionView[],
+    // color leaf extern data
+    colorData: ColorPickerLeafData?,
+    // alignMatrix 3x3
+    a00: bool,
+    a10: bool,
+    a20: bool,
+    a01: bool,
+    a11: bool,
+    a21: bool,
+    a02: bool,
+    a12: bool,
+    a22: bool,
+  }
+
+  struct InspUiView {
+    tokenListId: string,
+    isEmpty: bool,
+    tokenOpts: InspTokenOptView[],
+    rows: InspRowView[],
+  }
+
+  in synced(
+    sections: InspectorSection[],
+    canReset: bool,
+    canToggleLock: bool,
+    canJumpToSource: bool,
+  )
+
+  in sectionToggled(sectionId: string)
+  in optionalAdded(targetId: string?, controlId: string)
+  in optionalRemoved(targetId: string?, controlId: string)
+  in disclosureToggled(key: string)
+  in labelAltClicked(targetId: string?, controlId: string, canReset: bool, altKey: bool)
+  in sourceJumpClicked(sourcePath: string, sourceComponent: string?)
+  in resetClicked(targetId: string?, controlId: string)
+  in lockClicked(targetId: string?, controlId: string, locked: bool)
+
+  in sliderInput(targetId: string?, controlId: string, value: string)
+  in sliderDragStarted(controlId: string)
+  in sliderDragEnded(controlId: string)
+  in numberCommitted(targetId: string?, controlId: string, value: string)
+  in vec2LinkToggled(controlId: string)
+  in vec2Axis0Committed(targetId: string?, controlId: string, value: string)
+  in vec2Axis1Committed(targetId: string?, controlId: string, value: string)
+  in quadLinkToggled(controlId: string)
+  in quadAllCommitted(targetId: string?, controlId: string, value: string)
+  in quadSideCommitted(targetId: string?, controlId: string, side: string, value: string)
+  in angleInput(targetId: string?, controlId: string, value: string)
+  in optionPicked(targetId: string?, controlId: string, value: string, active: bool, clearOnActive: bool)
+  in selectChanged(targetId: string?, controlId: string, value: string)
+  in toggleClicked(targetId: string?, controlId: string, current: bool)
+  in textCommitted(targetId: string?, controlId: string, value: string)
+  in imageCleared(targetId: string?, controlId: string)
+  in presetMenuToggled(controlId: string)
+  in presetDetached(targetId: string?, controlId: string)
+  in presetFilterChanged(value: string)
+  in presetCreateDraftChanged(value: string)
+  in presetCreateSubmitted(targetId: string?, controlId: string)
+  in seedCommitted(targetId: string?, controlId: string, value: string)
+  in seedRandomized(targetId: string?, controlId: string)
+  in alignPicked(targetId: string?, controlId: string, encoded: string)
+  in actionClicked(targetId: string?, controlId: string)
+
+  pub fact ieControlChanged(
+    emitTargetId: string?,
+    emitControlId: string,
+    emitValue: InspectorControlValue?,
+    emitCoalesceKey: string?,
+  )
+  pub fact ieControlReset(emitTargetId: string?, emitControlId: string)
+  pub fact ieControlLockToggled(emitTargetId: string?, emitControlId: string, emitNextLocked: bool)
+  pub fact ieDragStateChanged(emitControlId: string, emitDragging: bool)
+  pub fact ieJumpToSource(emitSourcePath: string, emitSourceComponent: string?)
+
+  machine flow {
+    data {
+      sections: InspectorSection[] = []
+      canReset: bool = false
+      canToggleLock: bool = false
+      canJumpToSource: bool = false
+      collapsedIds: string[] = []
+      expandedIds: string[] = []
+      openDisclosures: string[] = []
+      unlinkedQuads: string[] = []
+      linkedVec2s: string[] = []
+      openPresetId: string? = null
+      presetFilter: string = ""
+      presetCreateDraft: string = ""
+      draggingControlId: string? = null
+      draggingNumValue: f64? = null
+
+      emitTargetId: string? = null
+      emitControlId: string = ""
+      emitValue: InspectorControlValue? = null
+      emitCoalesceKey: string? = null
+      emitNextLocked: bool = false
+      emitDragging: bool = false
+      emitSourcePath: string = ""
+      emitSourceComponent: string? = null
+    }
+
+    states initial ready {
+      ready {
+        on synced
+        on sectionToggled
+        on optionalAdded -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on optionalRemoved -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on disclosureToggled
+        on labelAltClicked -> stay emit pub ieControlReset(emitTargetId, emitControlId)
+        on sourceJumpClicked -> stay emit pub ieJumpToSource(emitSourcePath, emitSourceComponent)
+        on resetClicked -> stay emit pub ieControlReset(emitTargetId, emitControlId)
+        on lockClicked -> stay emit pub ieControlLockToggled(emitTargetId, emitControlId, emitNextLocked)
+
+        on sliderInput -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on sliderDragStarted -> stay emit pub ieDragStateChanged(emitControlId, emitDragging)
+        on sliderDragEnded -> stay emit pub ieDragStateChanged(emitControlId, emitDragging)
+        on numberCommitted -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on vec2LinkToggled
+        on vec2Axis0Committed -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on vec2Axis1Committed -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on quadLinkToggled
+        on quadAllCommitted -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on quadSideCommitted -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on angleInput -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on optionPicked -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on selectChanged -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on toggleClicked -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on textCommitted -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on imageCleared -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on presetMenuToggled
+        on presetDetached -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on presetFilterChanged
+        on presetCreateDraftChanged
+        on presetCreateSubmitted -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on seedCommitted -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on seedRandomized -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on alignPicked -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+        on actionClicked -> stay emit pub ieControlChanged(emitTargetId, emitControlId, emitValue, emitCoalesceKey)
+      }
+    }
+  }
+
+  pub view ui: InspUiView reads flow
+}

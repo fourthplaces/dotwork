@@ -300,6 +300,11 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
         },
         itemActivated(_st, _ev, next, data) {
           const { active } = resolveActiveItem(data);
+          if (!active && data.query.trim()) {
+            data.emitItem = null;
+            data.emitKeepOpen = true;
+            return next.stay();
+          }
           data.emitItem = active;
           data.emitKeepOpen = Boolean(active?.keepOpenOnSelect);
           return next.stay();

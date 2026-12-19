@@ -1,0 +1,535 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+public component StageContextMenuDividerRow {
+  render div root(role: "separator") {
+    style {
+      height: 1px
+      background: theme.border
+      margin: { x: 0, y: 3px }
+    }
+  }
+}
+
+public component StageContextMenuItemRow {
+  prop label: string = "Action"
+  prop shortcut: string = ""
+  prop testId: string = ""
+
+  variant hasShortcut
+  variant danger
+  variant hovered trigger { hover }
+
+  signal clicked
+
+  render button root(type: "button", role: "menuitem", data-testid: testId) {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      width: 100%
+      padding: { x: theme.space03, y: theme.space02 }
+      border: none
+      radius: theme.radiusSm
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      textAlign: left
+      cursor: pointer
+    }
+    style variant hovered {
+      background: theme.tintHover
+    }
+    style variant danger {
+      color: theme.danger
+    }
+    on click -> clicked
+
+    span lbl {
+      text label
+    }
+    span meta {
+      style {
+        display: none
+      }
+      style variant hasShortcut {
+        display: inline-flex
+        alignItems: center
+        padding: { x: 5px, y: 1px }
+        radius: theme.radiusXs
+        background: theme.bgWell
+        border: { width: 1px, style: solid, color: theme.borderHairline }
+        font: { family: theme.fontMono, size: theme.textMicro }
+        color: theme.inkMuted
+        flexShrink: 0
+      }
+      text shortcut
+    }
+  }
+}
+
+public component StageContextMenuView {
+  prop menuX: number = 0
+  prop menuY: number = 0
+
+  variant open
+
+  signal closed
+
+  render div root {
+    style {
+      display: none
+    }
+    style variant open {
+      display: block
+      position: fixed
+      inset: 0
+      zIndex: 59
+      pointerEvents: auto
+    }
+
+    div scrim {
+      style {
+        position: fixed
+        inset: 0
+        zIndex: 59
+      }
+      on click -> closed
+    }
+
+    div menu(
+      role: "menu",
+      tabindex: "-1",
+      data-testid: "canvas-context-menu"
+    ) {
+      on dismiss -> closed
+      style {
+        position: fixed
+        left: calc(menuX * 1px)
+        top: calc(menuY * 1px)
+        width: max-content
+        minWidth: 240px
+        maxWidth: 340px
+        zIndex: 60
+        pointerEvents: auto
+        outline: none
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        radius: theme.radiusMd
+        padding: theme.space01
+        shadow: { x: 0, y: 16px, blur: 40px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        gap: 2px
+      }
+      slot entriesSlot
+    }
+  }
+}
+
+public component StageDockProposalChip {
+  prop label: string = "1. Option"
+  prop titleText: string = ""
+  prop dismissTitle: string = "Dismiss variation"
+  prop dismissAria: string = "Dismiss variation"
+
+  variant active
+  variant hovered trigger { hover }
+
+  signal hoverEntered
+  signal clicked
+  signal dismissed
+
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 2px
+    }
+
+    button chipBtn(type: "button", title: titleText) {
+      style {
+        height: 24px
+        padding: { x: theme.space02, y: 0 }
+        radius: theme.radiusPill
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        color: theme.inkSecondary
+        font: { family: inherit, size: theme.textMicro, weight: 500 }
+        cursor: pointer
+        whiteSpace: nowrap
+      }
+      style variant hovered {
+        color: theme.inkPrimary
+        borderColor: theme.borderStrong
+      }
+      style variant active {
+        background: theme.accentSoft
+        borderColor: theme.accentBorder
+        color: theme.accent
+      }
+      on hover -> hoverEntered
+      on click -> clicked
+      text label
+    }
+
+    button dismissBtn(type: "button", title: dismissTitle, aria-label: dismissAria) {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 18px
+        height: 18px
+        padding: 0
+        border: none
+        radius: theme.radiusPill
+        background: transparent
+        color: theme.inkMuted
+        font: { family: inherit, size: theme.textXs }
+        cursor: pointer
+      }
+      on click -> dismissed
+      text "×"
+    }
+  }
+}
+
+public component StageDockTraysView {
+  prop progressTitle: string = ""
+  prop progressTargetId: string = ""
+  prop progressDetail: string = ""
+  prop progressPct: number = 0
+
+  variant visible
+  variant hasProgress
+  variant hasProgressDetail
+  variant progressDone
+  variant hasProposals
+  variant showKeep
+  variant canDismissAll
+
+  signal progressDismissed
+  signal keepClicked
+  signal dismissAllClicked
+
+  render div stack {
+    style {
+      display: none
+    }
+    style variant visible {
+      display: flex
+      flexDirection: column
+      alignItems: center
+      gap: theme.space02
+      pointerEvents: none
+    }
+
+    div progressTray(role: "status", aria-live: "polite", data-testid: "live-pipeline-progress") {
+      style {
+        display: none
+      }
+      style variant hasProgress {
+        display: flex
+        flexDirection: column
+        gap: theme.space01
+        minWidth: 280px
+        maxWidth: 420px
+        padding: { x: theme.space03, y: theme.space02 }
+        radius: theme.radiusMd
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+        pointerEvents: auto
+      }
+
+      div head {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space02
+        }
+
+        span titleEl {
+          style {
+            font: { size: theme.textXs, weight: 600 }
+            color: theme.inkPrimary
+          }
+          text progressTitle
+        }
+
+        span meta {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space02
+            font: { family: theme.fontMono, size: theme.textMicro }
+            color: theme.inkMuted
+          }
+
+          span targetEl {
+            text progressTargetId
+          }
+
+          button dismissProgBtn(type: "button", aria-label: "Dismiss pipeline progress") {
+            style {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 18px
+              height: 18px
+              border: none
+              radius: theme.radiusPill
+              background: transparent
+              color: theme.inkMuted
+              cursor: pointer
+            }
+            on click -> progressDismissed
+            icons.IconClose(size: "xs")
+          }
+        }
+      }
+
+      div detailEl {
+        style {
+          display: none
+        }
+        style variant hasProgressDetail {
+          display: block
+          font: { size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        text progressDetail
+      }
+
+      div track {
+        style {
+          width: 100%
+          height: 3px
+          radius: theme.radiusPill
+          background: theme.tintSubtle
+          overflow: hidden
+        }
+
+        div fill {
+          style {
+            height: 100%
+            width: calc(progressPct * 1%)
+            background: theme.accent
+            radius: theme.radiusPill
+          }
+          style variant progressDone {
+            background: theme.live
+          }
+        }
+      }
+    }
+
+    div stagingTray(role: "region", aria-label: "AI proposed variations") {
+      style {
+        display: none
+      }
+      style variant hasProposals {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        padding: { x: theme.space03, y: theme.space02 }
+        radius: theme.radiusPill
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+        pointerEvents: auto
+      }
+
+      span stagingLbl {
+        style {
+          font: { size: theme.textMicro, weight: 600 }
+          color: theme.inkMuted
+          whiteSpace: nowrap
+        }
+        text "AI Variations"
+      }
+
+      div chips {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space02
+          flexWrap: wrap
+        }
+        slot proposalsSlot
+      }
+
+      button keepBtn(type: "button") {
+        style {
+          display: none
+        }
+        style variant showKeep {
+          display: inline-flex
+          alignItems: center
+          height: 24px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          border: none
+          background: theme.ivory
+          color: theme.ivoryInk
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        on click -> keepClicked
+        text "Keep"
+      }
+
+      button dismissAllBtn(type: "button", title: "Dismiss proposed variations", aria-label: "Dismiss proposed variations") {
+        style {
+          display: none
+        }
+        style variant canDismissAll {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          border: none
+          radius: theme.radiusPill
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+        }
+        on click -> dismissAllClicked
+        icons.IconClose(size: "xs")
+      }
+    }
+  }
+}
+
+public component PanelRevealRail {
+  prop toggleTitle: string = "Show panel"
+  prop toggleTestId: string = ""
+
+  variant sideRight
+  variant showHome
+  variant iconRight
+
+  signal homeClicked
+  signal toggleClicked
+
+  render div root {
+    style {
+      display: inline-flex
+      flexDirection: row
+      alignItems: center
+      alignSelf: flex-start
+      gap: theme.space02
+      padding: theme.space02
+      radius: theme.radiusPill
+      background: theme.bgPill
+      border: { width: 1px, style: solid, color: theme.border }
+      shadow: { x: 0, y: 8px, blur: 24px, color: theme.shadowPanel }
+      pointerEvents: auto
+    }
+    style variant sideRight {
+      margin: { left: auto }
+    }
+
+    button homeBtn(type: "button", title: "Home", aria-label: "Home") {
+      style {
+        display: none
+      }
+      style variant showHome {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 28px
+        height: 28px
+        padding: 0
+        border: none
+        radius: theme.radiusPill
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+      }
+      style variant hover {
+        background: theme.bgWellHover
+        color: theme.inkPrimary
+      }
+      on click -> homeClicked
+      icons.IconHome(size: "sm")
+    }
+
+    button toggleBtn(type: "button", title: toggleTitle, aria-label: toggleTitle, data-testid: toggleTestId) {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 28px
+        height: 28px
+        padding: 0
+        border: none
+        radius: theme.radiusPill
+        background: transparent
+        color: theme.inkPrimary
+        cursor: pointer
+      }
+      style variant hover {
+        background: theme.bgWellHover
+      }
+      on click -> toggleClicked
+
+      span leftIcon {
+        style {
+          display: inline-flex
+        }
+        style variant iconRight {
+          display: none
+        }
+        icons.IconPanelLeft(size: "sm")
+      }
+      span rightIcon {
+        style {
+          display: none
+        }
+        style variant iconRight {
+          display: inline-flex
+        }
+        icons.IconPanelRight(size: "sm")
+      }
+    }
+  }
+}
+
+public component ViewportDropOverlay {
+  variant active
+
+  render div root(aria-hidden: "true") {
+    style {
+      display: none
+    }
+    style variant active {
+      display: flex
+      alignItems: center
+      justifyContent: center
+      position: fixed
+      inset: 0
+      zIndex: 95
+      background: theme.bgBackdrop
+      pointerEvents: none
+    }
+
+    div pill {
+      style {
+        padding: { x: theme.space05, y: theme.space03 }
+        radius: theme.radiusPill
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+        color: theme.inkPrimary
+        font: { size: theme.textSm, weight: 600 }
+        shadow: { x: 0, y: 16px, blur: 40px, color: theme.shadowOverlay }
+      }
+      text "Drop .dotwork file to import into this project"
+    }
+  }
+}

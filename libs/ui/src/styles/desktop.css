@@ -482,6 +482,19 @@ body,
   outline-offset: -10px;
 }
 
+/* Both columns share one gutter and one header row, so brand/title and nav/grid line up. */
+.desk-sidebar,
+.desk-gallery-main {
+  padding: var(--dw-space05);
+}
+
+/* Fixed, not --dw-controlMd: compact density drops that to 28px, below the 31px gallery controls. */
+.desk-brand,
+.desk-gallery-top {
+  min-height: 32px;
+  margin-bottom: var(--dw-space05);
+}
+
 .desk-sidebar {
   width: 216px;
   flex-shrink: 0;
@@ -489,15 +502,15 @@ body,
   border-right: 1px solid rgba(236, 235, 230, 0.06);
   display: flex;
   flex-direction: column;
-  padding: 18px 12px 14px;
   box-sizing: border-box;
 }
 
+/* 10px inline inset on brand/divider/foot = .desk-nav-item's 1px border + 9px padding. */
 .desk-brand {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 2px 9px 18px;
+  padding: 0 10px;
   color: var(--dw-ink);
 }
 
@@ -557,7 +570,7 @@ body,
 .desk-nav-divider {
   height: 1px;
   background: rgba(236, 235, 230, 0.06);
-  margin: 12px 9px;
+  margin: 12px 10px;
 }
 
 .desk-engine-foot {
@@ -565,7 +578,7 @@ body,
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 8px 9px 2px;
+  padding: 8px 10px 2px;
   font-size: var(--dw-textSmall, 12px);
   color: var(--dw-faint);
   cursor: default;
@@ -589,7 +602,7 @@ body,
 .desk-gallery-main {
   flex: 1;
   min-width: 0;
-  padding: 28px 36px 48px;
+  padding-bottom: 48px;
   overflow-y: auto;
 }
 
@@ -598,11 +611,12 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 24px;
 }
 
 .desk-gallery-title {
+  flex-shrink: 0;
   margin: 0;
+  white-space: nowrap;
   font-family: var(--dw-font-display);
   font-size: var(--dw-textDisplay, 20px);
   font-weight: 600;
@@ -610,16 +624,46 @@ body,
   color: var(--dw-ink);
 }
 
+/* Buttons keep their natural one-line width; search is the only item that gives up space. */
 .desk-gallery-controls {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+
+.desk-gallery-controls > button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .desk-search-wrap {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 0 1 auto;
+  width: 210px;
+  min-width: 0;
+}
+
+.desk-search-wrap .desk-search {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 1060px) {
+  .desk-gallery-top {
+    gap: var(--dw-space03, 8px);
+  }
+
+  .desk-gallery-controls {
+    gap: var(--dw-space3, 6px);
+  }
+
+  .desk-gallery-controls > button {
+    padding-inline: var(--dw-space3, 6px);
+  }
 }
 
 .desk-search-icon {

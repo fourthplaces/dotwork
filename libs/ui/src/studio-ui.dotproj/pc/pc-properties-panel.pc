@@ -1,0 +1,2613 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Declarative Paperclip Properties, Style Mixin & Page Overview Panel
+// ─────────────────────────────────────────────────────────────────────────────
+
+public component PcpTokenOption {
+  prop value = ""
+
+  render option opt(value: value) {}
+}
+
+public component PcpModeOption {
+  prop value = ""
+  prop label = ""
+
+  render option opt(value: value) {
+    text label
+  }
+}
+
+public component PcpTargetSiblingBtn {
+  prop label = ""
+  prop errorText = ""
+  prop testId = ""
+
+  variant active
+  variant hasErrors
+
+  signal clicked
+
+  render button btn(type: "button", data-testid: testId) {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 4px
+      height: 22px
+      padding: { x: 7px, y: 0 }
+      borderRadius: 5px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+    }
+    style variant hover {
+      background: theme.surfaceHover
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+    }
+    on click -> clicked
+
+    span lbl {
+      text label
+    }
+
+    span errBadge {
+      style {
+        display: none
+        padding: { x: 4px, y: 0 }
+        borderRadius: 999px
+        background: theme.dangerSoft
+        color: theme.danger
+        font: { family: theme.fontMono, size: 9px, weight: 700 }
+      }
+      style variant hasErrors {
+        display: inline-flex
+      }
+      text errorText
+    }
+  }
+}
+
+public component PcpActiveModeChip {
+  prop label = ""
+  prop testId = ""
+  prop disabled = false
+
+  signal clicked
+
+  render button chip(type: "button", data-testid: testId, disabled: disabled) {
+    style {
+      height: 22px
+      padding: { x: 7px, y: 0 }
+      borderRadius: 5px
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { family: inherit, size: 11px }
+      cursor: pointer
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component PcpDeclRow {
+  prop property = ""
+  prop displayValue = ""
+  prop originSummary = ""
+  prop pillTestId = ""
+  prop removeTestId = ""
+  prop removeTitle = ""
+  prop wrapTestId = ""
+  prop diagTestId = ""
+  prop diagMessage = ""
+  prop listId = ""
+  prop inputDisabled = false
+
+  variant isOverridden
+  variant isToken
+  variant canRemove
+  variant hasDiag
+  variant diagError
+
+  signal pillClicked
+  signal valueCommitted(value: string)
+  signal removeClicked
+
+  render div wrap(data-testid: wrapTestId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 3px
+    }
+
+    div row {
+      style {
+        display: flex
+        alignItems: center
+        gap: 4px
+      }
+
+      button pill(type: "button", title: originSummary, data-testid: pillTestId) {
+        style {
+          width: 96px
+          flexShrink: 0
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+          border: none
+          borderRadius: 4px
+          padding: { x: 5px, y: 2px }
+          background: theme.bgWell
+          color: theme.inkMuted
+          font: { family: theme.fontMono, size: 11px }
+          cursor: pointer
+          textAlign: left
+        }
+        style variant hover {
+          background: theme.surfaceHover
+          color: theme.inkPrimary
+        }
+        style variant isOverridden {
+          background: theme.propSoft
+          color: theme.prop
+        }
+        style variant isToken {
+          color: theme.live
+        }
+        on click -> pillClicked
+        text property
+      }
+
+      input valIn(
+        type: "text",
+        value: displayValue,
+        list: listId,
+        disabled: inputDisabled,
+      ) {
+        style {
+          flex: 1
+          minWidth: 0
+          height: 22px
+          padding: { x: 6px, y: 0 }
+          borderRadius: 4px
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: theme.fontMono, size: 11px }
+        }
+        on change -> valueCommitted
+        on commit -> valueCommitted
+      }
+
+      button delBtn(
+        type: "button",
+        data-testid: removeTestId,
+        title: removeTitle,
+        aria-label: removeTitle,
+      ) {
+        style {
+          display: none
+          width: 18px
+          height: 18px
+          border: none
+          borderRadius: 4px
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+          flexShrink: 0
+        }
+        style variant canRemove {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+        }
+        style variant hover {
+          color: theme.danger
+          background: theme.dangerSoft
+        }
+        on click -> removeClicked
+        icons.IconClose(size: "xs")
+      }
+    }
+
+    div diagEl(data-testid: diagTestId) {
+      style {
+        display: none
+        font: { size: 10px }
+        color: theme.warnInk
+        padding: { left: 4px }
+      }
+      style variant hasDiag {
+        display: block
+      }
+      style variant diagError {
+        color: theme.danger
+      }
+      text diagMessage
+    }
+  }
+}
+
+public component PcpProvHeaderRow {
+  prop testId = ""
+  prop heading = ""
+  prop renderedText = ""
+  prop clampedText = ""
+  prop ineffectiveText = ""
+  prop summaryText = ""
+
+  variant hasHeading
+  variant hasRendered
+  variant hasClamped
+  variant hasIneffective
+  variant hasSummary
+
+  render div box(data-testid: testId) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 4px
+      padding: { x: 8px, y: 6px }
+      borderRadius: 6px
+      background: theme.bgWell
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      font: { size: 11px }
+    }
+
+    div head {
+      style {
+        display: none
+        color: theme.inkMuted
+      }
+      style variant hasHeading {
+        display: block
+      }
+      text heading
+    }
+
+    div rendered {
+      style {
+        display: none
+        font: { family: theme.fontMono }
+        color: theme.inkPrimary
+      }
+      style variant hasRendered {
+        display: block
+      }
+      text renderedText
+    }
+
+    div clamped {
+      style {
+        display: none
+        color: theme.warnInk
+      }
+      style variant hasClamped {
+        display: block
+      }
+      text clampedText
+    }
+
+    div inef {
+      style {
+        display: none
+        color: theme.warnInk
+      }
+      style variant hasIneffective {
+        display: block
+      }
+      text ineffectiveText
+    }
+
+    div summary {
+      style {
+        display: none
+        color: theme.inkMuted
+      }
+      style variant hasSummary {
+        display: block
+      }
+      text summaryText
+    }
+  }
+}
+
+public component PcpProvLayerRow {
+  prop label = ""
+  prop jumpLabel = ""
+  prop swatchColor = "transparent"
+
+  variant hasSwatch
+  variant active
+  variant overridden
+  variant canJump
+
+  signal jumpClicked
+
+  render div row {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 6px
+      padding: { x: 8px, y: 2px }
+      font: { size: 11px }
+      color: theme.inkPrimary
+      opacity: 0.65
+    }
+    style variant active {
+      opacity: 1
+      font: { weight: 500 }
+    }
+
+    div left {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 5px
+        minWidth: 0
+        flex: 1
+      }
+
+      span statusDot {
+        style {
+          width: 5px
+          height: 5px
+          borderRadius: 999px
+          background: theme.inkMuted
+          flexShrink: 0
+        }
+        style variant active {
+          background: theme.accent
+        }
+      }
+
+      span swatch {
+        style {
+          display: none
+          width: 10px
+          height: 10px
+          borderRadius: 3px
+          border: { width: 1px, style: solid, color: theme.borderStrong }
+          background: swatchColor
+          flexShrink: 0
+        }
+        style variant hasSwatch {
+          display: inline-block
+        }
+      }
+
+      span lbl {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        style variant overridden {
+          textDecoration: line-through
+          color: theme.inkMuted
+        }
+        text label
+      }
+    }
+
+    button jumpBtn(type: "button") {
+      style {
+        display: none
+        alignItems: center
+        gap: 2px
+        border: none
+        background: transparent
+        color: theme.accent
+        cursor: pointer
+        font: { family: inherit, size: 10px }
+        padding: 0
+        flexShrink: 0
+      }
+      style variant canJump {
+        display: inline-flex
+      }
+      on click -> jumpClicked
+      span jLbl {
+        text jumpLabel
+      }
+      icons.IconArrowUpRight(size: "xs")
+    }
+  }
+}
+
+public component PcpProvInactiveRow {
+  prop label = ""
+
+  variant canActivate
+
+  signal activateClicked
+
+  render div row {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 6px
+      padding: { x: 8px, y: 2px }
+      font: { size: 11px }
+      color: theme.inkMuted
+    }
+
+    span lbl {
+      text label
+    }
+
+    button actBtn(type: "button") {
+      style {
+        display: none
+        border: none
+        background: transparent
+        color: theme.accent
+        cursor: pointer
+        font: { family: inherit, size: 10px }
+        padding: 0
+      }
+      style variant canActivate {
+        display: inline-flex
+      }
+      on click -> activateClicked
+      text "Activate"
+    }
+  }
+}
+
+public component PcpGroupHeaderRow {
+  prop label = ""
+  prop testId = ""
+
+  variant warn
+
+  render div head(data-testid: testId) {
+    style {
+      font: { family: theme.fontMono, size: 11px }
+      color: theme.accent
+      padding: { top: 2px }
+    }
+    style variant warn {
+      color: theme.warnInk
+    }
+    text label
+  }
+}
+
+public component PcpKeyValRow {
+  prop name = ""
+  prop nameTitle = ""
+  prop displayValue = ""
+  prop removeTestId = ""
+  prop inputDisabled = false
+
+  variant canRemove
+
+  signal valueCommitted(value: string)
+  signal removeClicked
+
+  render div row {
+    style {
+      display: flex
+      alignItems: center
+      gap: 4px
+    }
+
+    span lbl(title: nameTitle) {
+      style {
+        font: { family: theme.fontMono, size: 11px }
+        color: theme.inkMuted
+        minWidth: 72px
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      text name
+    }
+
+    input valIn(
+      type: "text",
+      value: displayValue,
+      disabled: inputDisabled,
+    ) {
+      style {
+        flex: 1
+        minWidth: 0
+        height: 22px
+        padding: { x: 6px, y: 0 }
+        borderRadius: 4px
+        border: { width: 1px, style: solid, color: theme.borderHairline }
+        background: theme.bgWell
+        color: theme.inkPrimary
+        font: { family: theme.fontMono, size: 11px }
+      }
+      on change -> valueCommitted
+      on commit -> valueCommitted
+    }
+
+    button delBtn(type: "button", aria-label: "Remove", data-testid: removeTestId) {
+      style {
+        display: none
+        width: 18px
+        height: 18px
+        border: none
+        borderRadius: 4px
+        background: transparent
+        color: theme.inkMuted
+        cursor: pointer
+        padding: 0
+        flexShrink: 0
+      }
+      style variant canRemove {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+      }
+      style variant hover {
+        color: theme.danger
+        background: theme.dangerSoft
+      }
+      on click -> removeClicked
+      icons.IconClose(size: "xs")
+    }
+  }
+}
+
+public component PcpUsedByRow {
+  prop label = ""
+
+  signal clicked
+
+  render button btn(type: "button") {
+    style {
+      display: flex
+      justifyContent: space-between
+      width: 100%
+      padding: { x: 6px, y: 4px }
+      borderRadius: 5px
+      border: none
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: inherit, size: 11px }
+      cursor: pointer
+      textAlign: left
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component PcpMixinStateBtn {
+  prop label = ""
+  prop testId = ""
+
+  variant active
+
+  signal clicked
+
+  render button btn(type: "button", data-testid: testId) {
+    style {
+      height: 22px
+      padding: { x: 8px, y: 0 }
+      borderRadius: 6px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: 11px }
+      cursor: pointer
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: theme.accent }
+      background: theme.accentSoft
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component PcpMixinPickBtn {
+  prop label = ""
+  prop testId = ""
+
+  signal clicked
+
+  render button btn(type: "button", data-testid: testId) {
+    style {
+      textAlign: left
+      padding: { x: 8px, y: 4px }
+      borderRadius: 5px
+      border: none
+      background: transparent
+      color: theme.inkPrimary
+      font: { family: inherit, size: 12px }
+      cursor: pointer
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component PcpArtboardRow {
+  prop name = ""
+  prop dimsText = ""
+
+  variant hasDims
+
+  signal clicked
+
+  render button row(type: "button") {
+    style {
+      display: flex
+      justifyContent: space-between
+      alignItems: center
+      width: 100%
+      padding: { x: 8px, y: 5px }
+      borderRadius: 6px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: inherit, size: 12px }
+      cursor: pointer
+    }
+    on click -> clicked
+
+    span nameEl {
+      text name
+    }
+
+    span dimsEl {
+      style {
+        display: none
+        font: { family: theme.fontMono, size: 10px }
+        color: theme.inkMuted
+      }
+      style variant hasDims {
+        display: inline
+      }
+      text dimsText
+    }
+  }
+}
+
+public component PcpSwatchDot {
+  prop swatchColor = "transparent"
+  prop title = ""
+
+  render span dot(title: title) {
+    style {
+      width: 18px
+      height: 18px
+      borderRadius: 4px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: swatchColor
+      display: inline-block
+    }
+  }
+}
+
+public component PcPropertiesView {
+  prop tokenListId = ""
+  prop nodeName = ""
+  prop nodeTag = ""
+  prop identityDisabled: bool = true
+  prop externalText = ""
+  prop slotTitle = ""
+  prop implementsContract = ""
+
+  prop frameX = "0"
+  prop frameY = "0"
+  prop frameW = "0"
+  prop frameH = "0"
+  prop frameBoundsDisabled = true
+
+  prop textValue = ""
+  prop textDisabled = true
+
+  prop stylesHeading = "Style"
+  prop stylesCountText = "0"
+  prop activeVariantLabel = ""
+  prop inheritedToggleLabel = ""
+  prop pseudoHeading = "Pseudo States"
+  prop pseudoCountText = "0"
+  prop globalHeading = "Global Targets"
+  prop globalCountText = "0"
+  prop attrsHeading = "Attributes"
+  prop attrsCountText = "0"
+  prop usedByHeading = "Used By"
+
+  prop addStyleProp = ""
+  prop addStyleVal = ""
+  prop addPseudoSel = ":hover"
+  prop addPseudoProp = ""
+  prop addPseudoVal = ""
+  prop addGlobalTarget = ""
+  prop addGlobalTargetPlaceholder = "a, h1"
+  prop addGlobalProp = ""
+  prop addGlobalVal = ""
+  prop addAttrName = ""
+  prop addAttrVal = ""
+
+  prop mixinName = ""
+  prop mixinBadge = "style"
+  prop mixinTarget = ""
+  prop mixinExtendsText = ""
+  prop mixinFileLabel = ""
+  prop mixinReuseText = ""
+  prop mixinSwatchText = ""
+  prop swatchBg = "transparent"
+  prop swatchColor = "inherit"
+  prop swatchBorder = "none"
+  prop swatchBorderColor = "transparent"
+  prop swatchBorderWidth = "0px"
+  prop swatchBorderStyle = "none"
+  prop swatchRadius = "8px"
+  prop swatchShadow = "none"
+  prop swatchFontSize = "13px"
+  prop swatchFontWeight = "400"
+  prop swatchLetterSpacing = "normal"
+  prop swatchLineHeight = "1.4"
+  prop swatchOpacity = "1"
+  prop swatchPadding = "8px 14px"
+
+  prop overviewFileLabel = ""
+  prop overviewArtboardsLabel = ""
+  prop overviewSwatchesLabel = ""
+
+  variant showMixin
+  variant showEditor
+  variant showOverview
+  variant showIdentity
+  variant hasNodeTag
+  variant hasExternal
+  variant hasSlotBanner
+  variant canOverrideSlot
+  variant canResetSlot
+  variant hasImplements
+  variant hasFrameModes
+  variant hasActiveModes
+  variant canResetModes
+  variant canAddFrameMode
+  variant hasFrameBounds
+  variant frameBoundsOpen
+  variant hasTextEditor
+
+  variant showStylesSection
+  variant canAddStyle
+  variant stylesOpen
+  variant addingStyle
+  variant hasActiveVariantBadge
+  variant hasInherited
+  variant showInherited
+
+  variant showPseudoSection
+  variant canAddPseudo
+  variant pseudoOpen
+  variant addingPseudo
+
+  variant showGlobalSection
+  variant canAddGlobal
+  variant globalOpen
+  variant addingGlobal
+
+  variant showAttrsSection
+  variant canAddAttr
+  variant attrsOpen
+  variant addingAttr
+
+  variant showUsedBySection
+  variant usedByOpen
+
+  variant mixinDefaultActive
+  variant hasMixinTarget
+  variant hasMixinExtends
+  variant mixinReuseWarn
+  variant canAddMixinState
+  variant mixinPickerOpen
+
+  variant hasOverviewArtboards
+  variant hasOverviewSwatches
+
+  signal nodeNameCommitted(value: string)
+  signal overrideSlotClicked
+  signal resetSlotClicked
+  signal resetModesClicked
+  signal frameModeAdded(value: string)
+  signal frameBoundsToggleClicked
+  signal frameXChanged(value: string)
+  signal frameYChanged(value: string)
+  signal frameWChanged(value: string)
+  signal frameHChanged(value: string)
+  signal textValueChanged(value: string)
+  signal cancelAddingClicked
+
+  signal stylesToggleClicked
+  signal stylesAddToggleClicked
+  signal addStylePropInput(value: string)
+  signal addStyleValInput(value: string)
+  signal addStyleSubmitted
+  signal inheritedToggleClicked
+
+  signal pseudoToggleClicked
+  signal pseudoAddToggleClicked
+  signal addPseudoSelChanged(value: string)
+  signal addPseudoPropInput(value: string)
+  signal addPseudoValInput(value: string)
+  signal addPseudoSubmitted
+
+  signal globalToggleClicked
+  signal globalAddToggleClicked
+  signal addGlobalTargetInput(value: string)
+  signal addGlobalPropInput(value: string)
+  signal addGlobalValInput(value: string)
+  signal addGlobalSubmitted
+
+  signal attrsToggleClicked
+  signal attrsAddToggleClicked
+  signal addAttrNameInput(value: string)
+  signal addAttrValInput(value: string)
+  signal addAttrSubmitted
+
+  signal usedByToggleClicked
+
+  signal mixinCloseClicked
+  signal mixinDefaultClicked
+  signal mixinAddStateToggleClicked
+
+  signal fitAllClicked
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      minWidth: 0
+    }
+
+    // ── Style Mixin Inspector Header & State Bar ─────────────────────────
+    div mixinBox(data-testid: "pc-style-mixin-inspector") {
+      style {
+        display: none
+        flexDirection: column
+        gap: 8px
+        padding: { top: theme.space03, right: theme.space04, bottom: 0, left: theme.space04 }
+      }
+      style variant showMixin {
+        display: flex
+      }
+
+      div mixinHead {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: 6px
+        }
+
+        span mixinTitle {
+          style {
+            font: { size: 12px, weight: 600 }
+            color: theme.inkPrimary
+          }
+          text mixinName
+        }
+
+        div mixinHeadRight {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 4px
+          }
+
+          span badgeEl {
+            style {
+              padding: { x: 6px, y: 1px }
+              borderRadius: 999px
+              background: theme.bgWell
+              font: { size: 10px }
+              color: theme.inkMuted
+            }
+            text mixinBadge
+          }
+
+          button closeBtn(
+            type: "button",
+            data-testid: "pc-style-mixin-close",
+            title: "Close style inspector",
+            aria-label: "Close style inspector",
+          ) {
+            style {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 20px
+              height: 20px
+              border: none
+              borderRadius: 4px
+              background: transparent
+              color: theme.inkMuted
+              cursor: pointer
+              padding: 0
+            }
+            style variant hover {
+              color: theme.inkPrimary
+              background: theme.surfaceHover
+            }
+            on click -> mixinCloseClicked
+            icons.IconClose(size: "xs")
+          }
+        }
+      }
+
+      div mixinMeta {
+        style {
+          display: flex
+          flexWrap: wrap
+          alignItems: center
+          gap: 5px
+          font: { size: 11px }
+          color: theme.inkMuted
+        }
+
+        span fileEl {
+          text mixinFileLabel
+        }
+
+        span targetChip {
+          style {
+            display: none
+            padding: { x: 5px, y: 1px }
+            borderRadius: 999px
+            background: theme.bgWell
+            font: { family: theme.fontMono, size: 10px }
+            color: theme.inkMuted
+          }
+          style variant hasMixinTarget {
+            display: inline-flex
+          }
+          text mixinTarget
+        }
+
+        span reuseChip(data-testid: "pc-style-mixin-reuse-chip") {
+          style {
+            padding: { x: 6px, y: 1px }
+            borderRadius: 999px
+            background: theme.bgWell
+            color: theme.inkMuted
+            font: { size: 10px, weight: 500 }
+          }
+          style variant mixinReuseWarn {
+            background: theme.warnSoft
+            color: theme.warnInk
+          }
+          text mixinReuseText
+        }
+
+        span extendsChip {
+          style {
+            display: none
+            font: { family: theme.fontMono, size: 10px }
+            color: theme.accent
+          }
+          style variant hasMixinExtends {
+            display: inline
+          }
+          text mixinExtendsText
+        }
+      }
+
+      div previewStage(data-testid: "pc-style-mixin-preview-stage") {
+        style {
+          padding: 14px
+          borderRadius: 8px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: "repeating-conic-gradient(rgba(255,255,255,0.06) 0% 25%, rgba(0,0,0,0.12) 0% 50%) 50% / 12px 12px"
+          display: flex
+          alignItems: center
+          justifyContent: center
+          minHeight: 72px
+        }
+
+        div previewSwatch(data-testid: "pc-style-mixin-preview-swatch") {
+          style {
+            minWidth: 96px
+            minHeight: 34px
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            background: swatchBg
+            color: swatchColor
+            border: swatchBorder
+            borderColor: swatchBorderColor
+            borderWidth: swatchBorderWidth
+            borderStyle: swatchBorderStyle
+            borderRadius: swatchRadius
+            boxShadow: swatchShadow
+            fontSize: swatchFontSize
+            fontWeight: swatchFontWeight
+            letterSpacing: swatchLetterSpacing
+            lineHeight: swatchLineHeight
+            opacity: swatchOpacity
+            padding: swatchPadding
+          }
+          text mixinSwatchText
+        }
+      }
+
+      div stateBar(data-testid: "pc-style-mixin-state-bar") {
+        style {
+          display: flex
+          flexWrap: wrap
+          gap: 4px
+          position: relative
+        }
+
+        button defaultBtn(type: "button", data-testid: "pc-style-mixin-state-default") {
+          style {
+            height: 22px
+            padding: { x: 8px, y: 0 }
+            borderRadius: 6px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: 11px }
+            cursor: pointer
+          }
+          style variant mixinDefaultActive {
+            border: { width: 1px, style: solid, color: theme.accent }
+            background: theme.accentSoft
+          }
+          on click -> mixinDefaultClicked
+          text "Default"
+        }
+
+        div mixinStatesHost {
+          style {
+            display: contents
+          }
+          slot mixinStatesSlot
+        }
+
+        button addStateBtn(type: "button", data-testid: "pc-style-mixin-add-state-btn") {
+          style {
+            display: none
+            height: 22px
+            padding: { x: 8px, y: 0 }
+            borderRadius: 6px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: 11px }
+            cursor: pointer
+          }
+          style variant canAddMixinState {
+            display: inline-flex
+            alignItems: center
+          }
+          on click -> mixinAddStateToggleClicked
+          text "+ State"
+        }
+
+        div stateMenu(data-testid: "pc-style-mixin-state-menu") {
+          style {
+            display: none
+            position: absolute
+            top: 26px
+            left: 0
+            zIndex: 40
+            minWidth: 156px
+            padding: 4px
+            borderRadius: 8px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgPanel
+            flexDirection: column
+            gap: 2px
+          }
+          style variant mixinPickerOpen {
+            display: flex
+          }
+          slot mixinPickSlot
+        }
+      }
+    }
+
+    // ── Properties & Declarations Editor ─────────────────────────────────
+    div panelRoot(data-testid: "pc-properties-panel") {
+      style {
+        display: none
+        flexDirection: column
+        gap: 8px
+        padding: { x: theme.space04, y: theme.space03 }
+      }
+      style variant showEditor {
+        display: flex
+      }
+
+      datalist tokenList(id: tokenListId) {
+        slot tokenOptsSlot
+      }
+
+      // Node Identity & Rename (Properties tab)
+      div identityRow(data-testid: "pc-node-identity") {
+        style {
+          display: none
+          alignItems: center
+          gap: 6px
+          paddingBottom: 6px
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+        style variant showIdentity {
+          display: flex
+        }
+
+        span idLbl {
+          style {
+            font: { size: 10px, weight: 600 }
+            color: theme.inkMuted
+            flexShrink: 0
+          }
+          text "Id"
+        }
+
+        input idInput(
+          type: "text",
+          value: nodeName,
+          disabled: identityDisabled,
+          placeholder: "Unnamed node",
+          aria-label: "Node name",
+          data-testid: "pc-node-name-input",
+        ) {
+          style {
+            flex: 1
+            minWidth: 0
+            height: 24px
+            padding: { x: 6px, y: 0 }
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: 11px }
+            outline: none
+          }
+          on change -> nodeNameCommitted
+          on commit -> nodeNameCommitted
+        }
+
+        span tagBadge {
+          style {
+            display: none
+            padding: { x: 5px, y: 2px }
+            borderRadius: 4px
+            background: theme.bgWell
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: 10px }
+            flexShrink: 0
+          }
+          style variant hasNodeTag {
+            display: inline-flex
+          }
+          text nodeTag
+        }
+      }
+
+      div extBanner(data-testid: "pc-external-banner") {
+        style {
+          display: none
+          padding: 8px
+          borderRadius: 8px
+          background: theme.bgWell
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          font: { size: 11px }
+          color: theme.inkMuted
+        }
+        style variant hasExternal {
+          display: block
+        }
+        text externalText
+      }
+
+      div slotBanner(data-testid: "pc-slot-banner") {
+        style {
+          display: none
+          flexDirection: column
+          gap: 6px
+          padding: 8px
+          borderRadius: 8px
+          background: theme.bgWell
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          font: { size: 11px }
+        }
+        style variant hasSlotBanner {
+          display: flex
+        }
+
+        div slotBannerTitle {
+          style {
+            font: { weight: 600 }
+            color: theme.inkPrimary
+          }
+          text slotTitle
+        }
+
+        div slotBannerBtns {
+          style {
+            display: flex
+            gap: 6px
+          }
+
+          button overrideBtn(type: "button", data-testid: "pc-override-slot-btn") {
+            style {
+              display: none
+              height: 24px
+              padding: { x: 8px, y: 0 }
+              borderRadius: 6px
+              border: { width: 1px, style: solid, color: theme.accent }
+              background: theme.accentSoft
+              color: theme.inkPrimary
+              font: { family: inherit, size: 11px }
+              cursor: pointer
+            }
+            style variant canOverrideSlot {
+              display: inline-flex
+              alignItems: center
+            }
+            on click -> overrideSlotClicked
+            text "Override Slot"
+          }
+
+          button resetBtn(type: "button", data-testid: "pc-reset-slot-btn") {
+            style {
+              display: none
+              height: 24px
+              padding: { x: 8px, y: 0 }
+              borderRadius: 6px
+              border: { width: 1px, style: solid, color: theme.border }
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: 11px }
+              cursor: pointer
+            }
+            style variant canResetSlot {
+              display: inline-flex
+              alignItems: center
+            }
+            on click -> resetSlotClicked
+            text "Reset to Fallback"
+          }
+        }
+      }
+
+      div implRow(data-testid: "pc-implements-switcher") {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: space-between
+          gap: 6px
+        }
+        style variant hasImplements {
+          display: flex
+        }
+
+        span implLbl {
+          style {
+            font: { size: 11px }
+            color: theme.inkMuted
+          }
+          text implementsContract
+        }
+
+        div implPills {
+          style {
+            display: inline-flex
+            gap: 3px
+          }
+          slot targetSiblingsSlot
+        }
+      }
+
+      div modesWrap(data-testid: "pc-frame-modes") {
+        style {
+          display: none
+          flexDirection: column
+          gap: 6px
+          paddingBottom: 6px
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+        style variant hasFrameModes {
+          display: flex
+        }
+
+        div modesHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: 6px
+          }
+          span modesTitle {
+            style {
+              font: { size: 11px, weight: 600 }
+              color: theme.inkMuted
+            }
+            text "Modes"
+          }
+          span modesAutoBadge {
+            style {
+              padding: { x: 5px, y: 1px }
+              borderRadius: 4px
+              background: theme.bgWell
+              color: theme.inkMuted
+              font: { size: 10px }
+            }
+            style variant hasActiveModes {
+              display: none
+            }
+            text "Auto"
+          }
+          button modesResetBtn(type: "button") {
+            style {
+              display: none
+              border: none
+              background: transparent
+              color: theme.accent
+              font: { family: inherit, size: 10px, weight: 500 }
+              cursor: pointer
+              padding: 0
+            }
+            style variant canResetModes {
+              display: inline
+            }
+            on click -> resetModesClicked
+            text "Reset to Auto"
+          }
+        }
+
+        div activeModesRow {
+          style {
+            display: none
+            flexWrap: wrap
+            gap: 4px
+          }
+          style variant hasActiveModes {
+            display: flex
+          }
+          slot activeModesSlot
+        }
+
+        select modeSelect(data-testid: "pc-frame-mode-select") {
+          style {
+            display: none
+            height: 24px
+            padding: { x: 6px, y: 0 }
+            borderRadius: 6px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: 11px }
+          }
+          style variant canAddFrameMode {
+            display: block
+          }
+          on change -> frameModeAdded
+          slot availableModesSlot
+        }
+      }
+
+      section boundsSec(data-testid: "pc-prop-frame-bounds") {
+        style {
+          display: none
+          flexDirection: column
+          gap: 6px
+          paddingBottom: 6px
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+        style variant hasFrameBounds {
+          display: flex
+        }
+
+        button boundsToggle(type: "button") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 5px
+            border: none
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: 12px, weight: 600 }
+            cursor: pointer
+            padding: 0
+          }
+          on click -> frameBoundsToggleClicked
+
+          span fbChevOpen {
+            style {
+              display: none
+              color: theme.inkMuted
+            }
+            style variant frameBoundsOpen {
+              display: inline-flex
+            }
+            icons.IconChevronDown(size: "xs")
+          }
+          span fbChevClosed {
+            style {
+              display: inline-flex
+              color: theme.inkMuted
+            }
+            style variant frameBoundsOpen {
+              display: none
+            }
+            icons.IconChevronRight(size: "xs")
+          }
+          span fbTitle {
+            text "Frame"
+          }
+        }
+
+        div boundsRow {
+          style {
+            display: none
+            gridTemplateColumns: "repeat(2, minmax(0, 1fr))"
+            gap: 5px
+          }
+          style variant frameBoundsOpen {
+            display: grid
+          }
+
+        label xBox {
+          style {
+            display: flex
+            alignItems: center
+            gap: 3px
+            padding: { x: 5px, y: 0 }
+            height: 24px
+            borderRadius: 5px
+            background: theme.bgWell
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+          }
+          span xLbl {
+            style {
+              font: { size: 10px }
+              color: theme.inkMuted
+            }
+            text "X"
+          }
+          input xIn(type: "number", value: frameX, disabled: frameBoundsDisabled) {
+            style {
+              width: 100%
+              minWidth: 0
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: theme.fontMono, size: 11px }
+              outline: none
+            }
+            on change -> frameXChanged
+            on commit -> frameXChanged
+          }
+        }
+
+        label yBox {
+          style {
+            display: flex
+            alignItems: center
+            gap: 3px
+            padding: { x: 5px, y: 0 }
+            height: 24px
+            borderRadius: 5px
+            background: theme.bgWell
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+          }
+          span yLbl {
+            style {
+              font: { size: 10px }
+              color: theme.inkMuted
+            }
+            text "Y"
+          }
+          input yIn(type: "number", value: frameY, disabled: frameBoundsDisabled) {
+            style {
+              width: 100%
+              minWidth: 0
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: theme.fontMono, size: 11px }
+              outline: none
+            }
+            on change -> frameYChanged
+            on commit -> frameYChanged
+          }
+        }
+
+        label wBox {
+          style {
+            display: flex
+            alignItems: center
+            gap: 3px
+            padding: { x: 5px, y: 0 }
+            height: 24px
+            borderRadius: 5px
+            background: theme.bgWell
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+          }
+          span wLbl {
+            style {
+              font: { size: 10px }
+              color: theme.inkMuted
+            }
+            text "W"
+          }
+          input wIn(type: "number", value: frameW, disabled: frameBoundsDisabled) {
+            style {
+              width: 100%
+              minWidth: 0
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: theme.fontMono, size: 11px }
+              outline: none
+            }
+            on change -> frameWChanged
+            on commit -> frameWChanged
+          }
+        }
+
+        label hBox {
+          style {
+            display: flex
+            alignItems: center
+            gap: 3px
+            padding: { x: 5px, y: 0 }
+            height: 24px
+            borderRadius: 5px
+            background: theme.bgWell
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+          }
+          span hLbl {
+            style {
+              font: { size: 10px }
+              color: theme.inkMuted
+            }
+            text "H"
+          }
+          input hIn(type: "number", value: frameH, disabled: frameBoundsDisabled) {
+            style {
+              width: 100%
+              minWidth: 0
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: theme.fontMono, size: 11px }
+              outline: none
+            }
+            on change -> frameHChanged
+            on commit -> frameHChanged
+          }
+        }
+      }
+      }
+
+      div textSec {
+        style {
+          display: none
+          flexDirection: column
+          gap: 4px
+        }
+        style variant hasTextEditor {
+          display: flex
+        }
+
+        span textLbl {
+          style {
+            font: { size: 11px, weight: 600 }
+            color: theme.inkMuted
+          }
+          text "Text Content"
+        }
+
+        textarea textArea(
+          data-testid: "pc-text-value-input",
+          value: textValue,
+          disabled: textDisabled,
+        ) {
+          style {
+            width: 100%
+            minHeight: 52px
+            padding: { x: 8px, y: 6px }
+            borderRadius: 6px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: 12px }
+            boxSizing: border-box
+          }
+          on change -> textValueChanged
+        }
+      }
+
+      // ── Style Declarations Section ─────────────────────────────────────
+      section stylesSec {
+        style {
+          display: none
+          flexDirection: column
+          gap: 6px
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          padding: { top: theme.space03 }
+        }
+        style variant showStylesSection {
+          display: flex
+        }
+
+        div stylesHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: 6px
+          }
+
+          button stylesToggle(type: "button") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: 5px
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: inherit, size: 12px, weight: 600 }
+              cursor: pointer
+              padding: 0
+            }
+            on click -> stylesToggleClicked
+            span stChevOpen {
+              style {
+                display: none
+                color: theme.inkMuted
+              }
+              style variant stylesOpen { display: inline-flex }
+              icons.IconChevronDown(size: "xs")
+            }
+            span stChevClosed {
+              style {
+                display: inline-flex
+                color: theme.inkMuted
+              }
+              style variant stylesOpen { display: none }
+              icons.IconChevronRight(size: "xs")
+            }
+            span stLbl { text stylesHeading }
+            span stCnt {
+              style {
+                font: { family: theme.fontMono, size: 10px }
+                color: theme.inkMuted
+              }
+              text stylesCountText
+            }
+            span stVarPill {
+              style {
+                display: none
+                padding: { x: 5px, y: 1px }
+                borderRadius: 4px
+                background: theme.propSoft
+                color: theme.prop
+                font: { size: 10px, weight: 600 }
+              }
+              style variant hasActiveVariantBadge {
+                display: inline-flex
+              }
+              text activeVariantLabel
+            }
+          }
+
+          button stylesAddBtn(
+            type: "button",
+            data-testid: "pc-style-add-btn",
+            title: "Add Style",
+            aria-label: "Add Style",
+          ) {
+            style {
+              display: none
+              width: 20px
+              height: 20px
+              borderRadius: 4px
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              cursor: pointer
+              padding: 0
+            }
+            style variant canAddStyle {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+            }
+            style variant hover {
+              background: theme.surfaceHover
+            }
+            on click -> stylesAddToggleClicked
+            icons.IconPlus(size: "xs")
+          }
+        }
+
+        div stylesBody {
+          style {
+            display: none
+            flexDirection: column
+            gap: 4px
+          }
+          style variant stylesOpen {
+            display: flex
+          }
+
+          slot styleRowsSlot
+
+          div addStyleForm {
+            style {
+              display: none
+              gap: 4px
+              padding: { top: 4px }
+            }
+            style variant addingStyle {
+              display: flex
+            }
+
+            input newStyleProp(
+              type: "text",
+              placeholder: "property",
+              data-testid: "pc-style-new-prop",
+              value: addStyleProp,
+            ) {
+              style {
+                flex: 1
+                minWidth: 0
+                height: 24px
+                padding: { x: 6px, y: 0 }
+                borderRadius: 4px
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { size: 11px }
+              }
+              on input -> addStylePropInput
+              on enter -> addStyleSubmitted
+              on cancel -> cancelAddingClicked
+            }
+
+            input newStyleVal(
+              type: "text",
+              placeholder: "value",
+              data-testid: "pc-style-new-val",
+              list: tokenListId,
+              value: addStyleVal,
+            ) {
+              style {
+                flex: 1
+                minWidth: 0
+                height: 24px
+                padding: { x: 6px, y: 0 }
+                borderRadius: 4px
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { size: 11px }
+              }
+              on input -> addStyleValInput
+              on enter -> addStyleSubmitted
+              on cancel -> cancelAddingClicked
+            }
+
+            button addStyleBtn(type: "button", data-testid: "pc-style-new-submit") {
+              style {
+                height: 24px
+                padding: { x: 8px, y: 0 }
+                borderRadius: 4px
+                border: { width: 1px, style: solid, color: theme.accent }
+                background: theme.accentSoft
+                color: theme.inkPrimary
+                font: { family: inherit, size: 11px }
+                cursor: pointer
+              }
+              on click -> addStyleSubmitted
+              text "Add"
+            }
+          }
+
+          div inhWrap(data-testid: "pc-inherited-inactive-section") {
+            style {
+              display: none
+              flexDirection: column
+              gap: 4px
+              margin: { top: 4px }
+            }
+            style variant hasInherited {
+              display: flex
+            }
+
+            button inhToggle(type: "button", data-testid: "pc-inherited-inactive-toggle") {
+              style {
+                display: inline-flex
+                alignItems: center
+                gap: 4px
+                border: none
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: 11px }
+                textAlign: left
+                cursor: pointer
+                padding: { x: 0, y: 2px }
+              }
+              on click -> inheritedToggleClicked
+              span inhChevOpen {
+                style { display: none }
+                style variant showInherited { display: inline-flex }
+                icons.IconChevronDown(size: "xs")
+              }
+              span inhChevClosed {
+                style { display: inline-flex }
+                style variant showInherited { display: none }
+                icons.IconChevronRight(size: "xs")
+              }
+              span inhLbl {
+                text inheritedToggleLabel
+              }
+            }
+
+            div inhBody {
+              style {
+                display: none
+                flexDirection: column
+                gap: 4px
+              }
+              style variant showInherited {
+                display: flex
+              }
+              slot inheritedRowsSlot
+            }
+          }
+        }
+      }
+
+      // ── Pseudo States Section ──────────────────────────────────────────
+      section pseudoSec {
+        style {
+          display: none
+          flexDirection: column
+          gap: 6px
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          padding: { top: theme.space03 }
+        }
+        style variant showPseudoSection {
+          display: flex
+        }
+
+        div pseudoHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: 6px
+          }
+
+          button pseudoToggle(type: "button") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: 5px
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: inherit, size: 12px, weight: 600 }
+              cursor: pointer
+              padding: 0
+            }
+            on click -> pseudoToggleClicked
+            span psChevOpen {
+              style {
+                display: none
+                color: theme.inkMuted
+              }
+              style variant pseudoOpen { display: inline-flex }
+              icons.IconChevronDown(size: "xs")
+            }
+            span psChevClosed {
+              style {
+                display: inline-flex
+                color: theme.inkMuted
+              }
+              style variant pseudoOpen { display: none }
+              icons.IconChevronRight(size: "xs")
+            }
+            span psLbl { text pseudoHeading }
+            span psCnt {
+              style {
+                font: { family: theme.fontMono, size: 10px }
+                color: theme.inkMuted
+              }
+              text pseudoCountText
+            }
+          }
+
+          button pseudoAddBtn(
+            type: "button",
+            data-testid: "pc-pseudo-add-btn",
+            title: "Add Pseudo States",
+            aria-label: "Add Pseudo States",
+          ) {
+            style {
+              display: none
+              width: 20px
+              height: 20px
+              borderRadius: 4px
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              cursor: pointer
+              padding: 0
+            }
+            style variant canAddPseudo {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+            }
+            on click -> pseudoAddToggleClicked
+            icons.IconPlus(size: "xs")
+          }
+        }
+
+        div pseudoBody {
+          style {
+            display: none
+            flexDirection: column
+            gap: 4px
+          }
+          style variant pseudoOpen {
+            display: flex
+          }
+
+          slot pseudoRowsSlot
+
+          div addPseudoForm {
+            style {
+              display: none
+              flexDirection: column
+              gap: 4px
+            }
+            style variant addingPseudo {
+              display: flex
+            }
+
+            select pseudoSel(data-testid: "pc-pseudo-new-selector", value: addPseudoSel) {
+              style {
+                height: 24px
+                borderRadius: 4px
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { size: 11px }
+              }
+              on change -> addPseudoSelChanged
+              option o1(value: ":hover") { text ":hover" }
+              option o2(value: ":focus-visible") { text ":focus-visible" }
+              option o3(value: ":focus") { text ":focus" }
+              option o4(value: ":active") { text ":active" }
+              option o5(value: ":disabled") { text ":disabled" }
+              option o6(value: "::placeholder") { text "::placeholder" }
+              option o7(value: "::before") { text "::before" }
+              option o8(value: "::after") { text "::after" }
+            }
+
+            div addPseudoRow2 {
+              style {
+                display: flex
+                gap: 4px
+              }
+
+              input newPseudoProp(
+                type: "text",
+                placeholder: "property",
+                data-testid: "pc-pseudo-new-prop",
+                value: addPseudoProp,
+              ) {
+                style {
+                  flex: 1
+                  minWidth: 0
+                  height: 24px
+                  padding: { x: 6px, y: 0 }
+                  borderRadius: 4px
+                  border: { width: 1px, style: solid, color: theme.border }
+                  background: theme.bgWell
+                  color: theme.inkPrimary
+                  font: { size: 11px }
+                }
+                on input -> addPseudoPropInput
+                on enter -> addPseudoSubmitted
+                on cancel -> cancelAddingClicked
+              }
+
+              input newPseudoVal(
+                type: "text",
+                placeholder: "value",
+                data-testid: "pc-pseudo-new-val",
+                value: addPseudoVal,
+              ) {
+                style {
+                  flex: 1
+                  minWidth: 0
+                  height: 24px
+                  padding: { x: 6px, y: 0 }
+                  borderRadius: 4px
+                  border: { width: 1px, style: solid, color: theme.border }
+                  background: theme.bgWell
+                  color: theme.inkPrimary
+                  font: { size: 11px }
+                }
+                on input -> addPseudoValInput
+                on enter -> addPseudoSubmitted
+                on cancel -> cancelAddingClicked
+              }
+
+              button addPseudoBtn(type: "button", data-testid: "pc-pseudo-new-submit") {
+                style {
+                  height: 24px
+                  padding: { x: 8px, y: 0 }
+                  borderRadius: 4px
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  background: theme.accentSoft
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: 11px }
+                  cursor: pointer
+                }
+                on click -> addPseudoSubmitted
+                text "Add"
+              }
+            }
+          }
+        }
+      }
+
+      // ── Global Target Styles Section ───────────────────────────────────
+      section globalSec {
+        style {
+          display: none
+          flexDirection: column
+          gap: 6px
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          padding: { top: theme.space03 }
+        }
+        style variant showGlobalSection {
+          display: flex
+        }
+
+        div globalHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: 6px
+          }
+
+          button globalToggle(type: "button") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: 5px
+              border: none
+              background: transparent
+              color: theme.warnInk
+              font: { family: inherit, size: 12px, weight: 600 }
+              cursor: pointer
+              padding: 0
+            }
+            on click -> globalToggleClicked
+            span glChevOpen {
+              style { display: none }
+              style variant globalOpen { display: inline-flex }
+              icons.IconChevronDown(size: "xs")
+            }
+            span glChevClosed {
+              style { display: inline-flex }
+              style variant globalOpen { display: none }
+              icons.IconChevronRight(size: "xs")
+            }
+            span glLbl { text globalHeading }
+            span glCnt {
+              style {
+                font: { family: theme.fontMono, size: 10px }
+                color: theme.inkMuted
+              }
+              text globalCountText
+            }
+          }
+
+          button globalAddBtn(
+            type: "button",
+            data-testid: "pc-global-add-btn",
+            title: "Add Global Targets",
+            aria-label: "Add Global Targets",
+          ) {
+            style {
+              display: none
+              width: 20px
+              height: 20px
+              borderRadius: 4px
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              cursor: pointer
+              padding: 0
+            }
+            style variant canAddGlobal {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+            }
+            on click -> globalAddToggleClicked
+            icons.IconPlus(size: "xs")
+          }
+        }
+
+        div globalBody {
+          style {
+            display: none
+            flexDirection: column
+            gap: 4px
+          }
+          style variant globalOpen {
+            display: flex
+          }
+
+          slot globalRowsSlot
+
+          div addGlobalForm {
+            style {
+              display: none
+              flexDirection: column
+              gap: 4px
+            }
+            style variant addingGlobal {
+              display: flex
+            }
+
+            input newGlobalTarget(
+              type: "text",
+              placeholder: addGlobalTargetPlaceholder,
+              data-testid: "pc-global-new-target",
+              value: addGlobalTarget,
+            ) {
+              style {
+                height: 24px
+                padding: { x: 6px, y: 0 }
+                borderRadius: 4px
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { size: 11px }
+              }
+              on input -> addGlobalTargetInput
+              on enter -> addGlobalSubmitted
+              on cancel -> cancelAddingClicked
+            }
+
+            div addGlobalRow2 {
+              style {
+                display: flex
+                gap: 4px
+              }
+
+              input newGlobalProp(
+                type: "text",
+                placeholder: "property",
+                data-testid: "pc-global-new-prop",
+                value: addGlobalProp,
+              ) {
+                style {
+                  flex: 1
+                  minWidth: 0
+                  height: 24px
+                  padding: { x: 6px, y: 0 }
+                  borderRadius: 4px
+                  border: { width: 1px, style: solid, color: theme.border }
+                  background: theme.bgWell
+                  color: theme.inkPrimary
+                  font: { size: 11px }
+                }
+                on input -> addGlobalPropInput
+                on enter -> addGlobalSubmitted
+                on cancel -> cancelAddingClicked
+              }
+
+              input newGlobalVal(
+                type: "text",
+                placeholder: "value",
+                data-testid: "pc-global-new-val",
+                value: addGlobalVal,
+              ) {
+                style {
+                  flex: 1
+                  minWidth: 0
+                  height: 24px
+                  padding: { x: 6px, y: 0 }
+                  borderRadius: 4px
+                  border: { width: 1px, style: solid, color: theme.border }
+                  background: theme.bgWell
+                  color: theme.inkPrimary
+                  font: { size: 11px }
+                }
+                on input -> addGlobalValInput
+                on enter -> addGlobalSubmitted
+                on cancel -> cancelAddingClicked
+              }
+
+              button addGlobalBtn(type: "button", data-testid: "pc-global-new-submit") {
+                style {
+                  height: 24px
+                  padding: { x: 8px, y: 0 }
+                  borderRadius: 4px
+                  border: { width: 1px, style: solid, color: theme.accent }
+                  background: theme.accentSoft
+                  color: theme.inkPrimary
+                  font: { family: inherit, size: 11px }
+                  cursor: pointer
+                }
+                on click -> addGlobalSubmitted
+                text "Add"
+              }
+            }
+          }
+        }
+      }
+
+      // ── Attributes Section ─────────────────────────────────────────────
+      section attrsSec {
+        style {
+          display: none
+          flexDirection: column
+          gap: 6px
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          padding: { top: theme.space03 }
+        }
+        style variant showAttrsSection {
+          display: flex
+        }
+
+        div attrsHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: 6px
+          }
+
+          button attrsToggle(type: "button") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: 5px
+              border: none
+              background: transparent
+              color: theme.inkPrimary
+              font: { family: inherit, size: 12px, weight: 600 }
+              cursor: pointer
+              padding: 0
+            }
+            on click -> attrsToggleClicked
+            span atChevOpen {
+              style {
+                display: none
+                color: theme.inkMuted
+              }
+              style variant attrsOpen { display: inline-flex }
+              icons.IconChevronDown(size: "xs")
+            }
+            span atChevClosed {
+              style {
+                display: inline-flex
+                color: theme.inkMuted
+              }
+              style variant attrsOpen { display: none }
+              icons.IconChevronRight(size: "xs")
+            }
+            span atLbl { text attrsHeading }
+            span atCnt {
+              style {
+                font: { family: theme.fontMono, size: 10px }
+                color: theme.inkMuted
+              }
+              text attrsCountText
+            }
+          }
+
+          button attrsAddBtn(
+            type: "button",
+            data-testid: "pc-attr-add-btn",
+            title: "Add Attributes",
+            aria-label: "Add Attributes",
+          ) {
+            style {
+              display: none
+              width: 20px
+              height: 20px
+              borderRadius: 4px
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              cursor: pointer
+              padding: 0
+            }
+            style variant canAddAttr {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+            }
+            on click -> attrsAddToggleClicked
+            icons.IconPlus(size: "xs")
+          }
+        }
+
+        div attrsBody {
+          style {
+            display: none
+            flexDirection: column
+            gap: 4px
+          }
+          style variant attrsOpen {
+            display: flex
+          }
+
+          slot attrRowsSlot
+
+          div addAttrForm {
+            style {
+              display: none
+              gap: 4px
+            }
+            style variant addingAttr {
+              display: flex
+            }
+
+            input newAttrName(
+              type: "text",
+              placeholder: "name",
+              data-testid: "pc-attr-new-name",
+              value: addAttrName,
+            ) {
+              style {
+                flex: 1
+                minWidth: 0
+                height: 24px
+                padding: { x: 6px, y: 0 }
+                borderRadius: 4px
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { size: 11px }
+              }
+              on input -> addAttrNameInput
+              on enter -> addAttrSubmitted
+              on cancel -> cancelAddingClicked
+            }
+
+            input newAttrVal(
+              type: "text",
+              placeholder: "value",
+              data-testid: "pc-attr-new-val",
+              value: addAttrVal,
+            ) {
+              style {
+                flex: 1
+                minWidth: 0
+                height: 24px
+                padding: { x: 6px, y: 0 }
+                borderRadius: 4px
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.inkPrimary
+                font: { size: 11px }
+              }
+              on input -> addAttrValInput
+              on enter -> addAttrSubmitted
+              on cancel -> cancelAddingClicked
+            }
+
+            button addAttrBtn(type: "button", data-testid: "pc-attr-new-submit") {
+              style {
+                height: 24px
+                padding: { x: 8px, y: 0 }
+                borderRadius: 4px
+                border: { width: 1px, style: solid, color: theme.accent }
+                background: theme.accentSoft
+                color: theme.inkPrimary
+                font: { family: inherit, size: 11px }
+                cursor: pointer
+              }
+              on click -> addAttrSubmitted
+              text "Add"
+            }
+          }
+        }
+      }
+
+      // ── Used By Section ────────────────────────────────────────────────
+      section usedBySec {
+        style {
+          display: none
+          flexDirection: column
+          gap: 6px
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          padding: { top: theme.space03 }
+        }
+        style variant showUsedBySection {
+          display: flex
+        }
+
+        button usedByToggle(type: "button") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 5px
+            border: none
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: inherit, size: 12px, weight: 600 }
+            cursor: pointer
+            padding: 0
+          }
+          on click -> usedByToggleClicked
+          span ubChevOpen {
+            style {
+              display: none
+              color: theme.inkMuted
+            }
+            style variant usedByOpen { display: inline-flex }
+            icons.IconChevronDown(size: "xs")
+          }
+          span ubChevClosed {
+            style {
+              display: inline-flex
+              color: theme.inkMuted
+            }
+            style variant usedByOpen { display: none }
+            icons.IconChevronRight(size: "xs")
+          }
+          span ubLbl {
+            text usedByHeading
+          }
+        }
+
+        div usedByBody {
+          style {
+            display: none
+            flexDirection: column
+            gap: 4px
+          }
+          style variant usedByOpen {
+            display: flex
+          }
+          slot usedByRowsSlot
+        }
+      }
+    }
+
+    // ── Page Overview ────────────────────────────────────────────────────
+    div overviewRoot(data-testid: "right-page-overview") {
+      style {
+        display: none
+        flexDirection: column
+        gap: 10px
+        padding: { x: theme.space04, y: theme.space03 }
+      }
+      style variant showOverview {
+        display: flex
+      }
+
+      div ovHead {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: 8px
+        }
+
+        div ovTitleWrap {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 2px
+          }
+
+          span ovKicker {
+            style {
+              font: { size: 10px }
+              textTransform: uppercase
+              color: theme.inkMuted
+            }
+            text "Page"
+          }
+
+          span ovFile {
+            style {
+              font: { size: 12px, weight: 600 }
+              color: theme.inkPrimary
+            }
+            text overviewFileLabel
+          }
+        }
+
+        button fitBtn(type: "button", title: "Fit all artboards (⌘0)") {
+          style {
+            height: 22px
+            padding: { x: 8px, y: 0 }
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: 11px }
+            cursor: pointer
+          }
+          on click -> fitAllClicked
+          text "Fit all"
+        }
+      }
+
+      div ovArtboards {
+        style {
+          display: none
+          flexDirection: column
+          gap: 4px
+        }
+        style variant hasOverviewArtboards {
+          display: flex
+        }
+
+        div ovArtLbl {
+          style {
+            font: { size: 11px }
+            color: theme.inkMuted
+          }
+          text overviewArtboardsLabel
+        }
+
+        slot artboardRowsSlot
+      }
+
+      div ovSwatches {
+        style {
+          display: none
+          flexDirection: column
+          gap: 4px
+        }
+        style variant hasOverviewSwatches {
+          display: flex
+        }
+
+        div ovSwLbl {
+          style {
+            font: { size: 11px }
+            color: theme.inkMuted
+          }
+          text overviewSwatchesLabel
+        }
+
+        div ovSwWrap {
+          style {
+            display: flex
+            flexWrap: wrap
+            gap: 5px
+          }
+          slot swatchRowsSlot
+        }
+      }
+    }
+  }
+}

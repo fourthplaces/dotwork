@@ -10,6 +10,7 @@ const COMPONENTS: Readonly<Record<string, PcmDomComponentFactory>> = {
   LsEngineOption: _PcDom.createLsEngineOption,
   LsLayerRow: _PcDom.createLsLayerRow,
   LsMenuOption: _PcDom.createLsMenuOption,
+  LsRenamingLayerRow: _PcDom.createLsRenamingLayerRow,
   LsSectionGroup: _PcDom.createLsSectionGroup,
   LsSectionItemRow: _PcDom.createLsSectionItemRow,
   LsUsedInChip: _PcDom.createLsUsedInChip,

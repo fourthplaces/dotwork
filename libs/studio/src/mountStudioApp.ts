@@ -676,10 +676,11 @@ export function mountDotworkStudio(
       forceNextSync = false;
 
       if (canvasOnly) {
-        // 120Hz camera-only fast path: pan/zoom/resize touches ONLY stage camera, bottom zoom pill, and minimap!
+        // 120Hz camera-only fast path: pan/zoom/resize touches ONLY stage camera, bottom zoom pill, minimap, and active attention beacon!
         stageBinder?.syncCamera();
         bottomDockBinder?.sync();
         rightPanelBinder?.syncMinimap();
+        if (st.session.activeBeacon) overlaysBinder?.sync();
         return;
       }
 

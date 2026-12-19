@@ -2392,11 +2392,20 @@ fn emit_component_class(
                         ""
                     };
                     let ev_arg = if emit_types { "ev: Event" } else { "ev" };
+                    let payload_expr = if matches!(dom_ev, "click" | "dblclick") {
+                        if emit_types {
+                            "{ shiftKey: !!(ev as MouseEvent).shiftKey, metaKey: !!(ev as MouseEvent).metaKey, ctrlKey: !!(ev as MouseEvent).ctrlKey, altKey: !!(ev as MouseEvent).altKey, stack: !!((ev as MouseEvent).metaKey || (ev as MouseEvent).ctrlKey || (ev as MouseEvent).shiftKey) }"
+                        } else {
+                            "{ shiftKey: !!ev.shiftKey, metaKey: !!ev.metaKey, ctrlKey: !!ev.ctrlKey, altKey: !!ev.altKey, stack: !!(ev.metaKey || ev.ctrlKey || ev.shiftKey) }"
+                        }
+                    } else {
+                        "{}"
+                    };
                     out.push_str(&format!(
                         "    if (name === {sname} && !this._sigWired.has({wkey}) && this._se{si}) {{\n\
                          \x20     this._sigWired.add({wkey});\n\
                          \x20     const _el = this._se{si};\n\
-                         \x20     const _l = ({ev_arg}) => {{ {prevent}this._emitSig({sname}, {{}}); }};\n\
+                         \x20     const _l = ({ev_arg}) => {{ {prevent}this._emitSig({sname}, {payload_expr}); }};\n\
                          \x20     _el.addEventListener({}, _l);\n\
                          \x20     this._sigClean.push(() => _el.removeEventListener({}, _l));\n\
                          \x20   }}\n",

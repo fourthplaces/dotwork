@@ -226,7 +226,22 @@ public component StageTopPeerRow {
       }
       on click -> avatarClicked
 
+      span agentGlyph(aria-hidden: "true") {
+        style {
+          display: none
+          alignItems: center
+          justifyContent: center
+        }
+        style variant isAgent {
+          display: inline-flex
+        }
+        icons.IconBot(size: "xs")
+      }
+
       span initialsText {
+        style variant isAgent {
+          display: none
+        }
         text initials
       }
     }
@@ -272,7 +287,15 @@ public component StageTopPeerRow {
             font: { size: theme.textMicro, weight: 650 }
             flexShrink: 0
           }
-          text initials
+          span badgeBotIcon(aria-hidden: "true") {
+            style { display: none; alignItems: center; justifyContent: center }
+            style variant isAgent { display: inline-flex }
+            icons.IconBot(size: "xs")
+          }
+          span badgeInitials {
+            style variant isAgent { display: none }
+            text initials
+          }
         }
 
         div titleWrap(class: "dw-peer-popover-title-wrap") {
@@ -488,10 +511,12 @@ public component StageTopBarView {
         zIndex: 36
         alignItems: center
         gap: theme.space03
-        padding: { x: 10px, y: theme.space02 }
+        height: theme.controlLg
+        padding: { x: theme.space04, y: 0 }
         borderRadius: theme.radiusPill
-        background: theme.bgPanel
+        background: theme.bgPill
         border: { width: 1px, style: solid, color: followAvatarBorder }
+        shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
       }
       style variant showFollow {
         display: inline-flex
@@ -510,7 +535,7 @@ public component StageTopBarView {
           border: { width: 1px, style: solid, color: followAvatarBorder }
           font: { size: theme.textMicro, weight: 700 }
         }
-        text followInitials
+        icons.IconBot(size: "xs")
       }
 
       span followText(class: "dw-follow-banner-text") {
@@ -600,10 +625,12 @@ public component StageTopBarView {
         zIndex: 36
         alignItems: center
         gap: theme.space03
-        padding: { x: 10px, y: theme.space02 }
+        height: theme.controlLg
+        padding: { x: theme.space04, y: 0 }
         borderRadius: theme.radiusPill
-        background: theme.bgPanel
+        background: theme.bgPill
         border: { width: 1px, style: solid, color: theme.border }
+        shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
       }
       style variant showDrill {
         display: inline-flex
@@ -611,6 +638,9 @@ public component StageTopBarView {
 
       button drillExitBtn(type: "button") {
         style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
           height: 24px
           padding: { x: theme.space03, y: 0 }
           borderRadius: theme.radiusPill
@@ -620,8 +650,12 @@ public component StageTopBarView {
           font: { family: inherit, size: theme.textMicro, weight: 600 }
           cursor: pointer
         }
+        style variant hover {
+          background: theme.bgWellHover
+        }
         on click -> drillExitClicked
-        text "← Exit (Esc)"
+        icons.IconArrowLeft(size: "xs")
+        span drillExitLbl { text "Exit (Esc)" }
       }
 
       span drillLbl(class: "dw-follow-banner-text") {
@@ -661,10 +695,12 @@ public component StageTopBarView {
         zIndex: 36
         alignItems: center
         gap: theme.space3
-        padding: { x: 10px, y: theme.space02 }
+        height: theme.controlLg
+        padding: { x: theme.space04, y: 0 }
         borderRadius: theme.radiusPill
-        background: theme.bgPanel
+        background: theme.bgPill
         border: { width: 1px, style: solid, color: theme.accent }
+        shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
       }
       style variant showTour {
         display: inline-flex
@@ -688,6 +724,9 @@ public component StageTopBarView {
 
       button prevBtn(type: "button", data-testid: "attention-tour-prev") {
         style {
+          display: inline-flex
+          alignItems: center
+          gap: 2px
           height: 24px
           padding: { x: theme.space03, y: 0 }
           borderRadius: theme.radiusPill
@@ -697,12 +736,19 @@ public component StageTopBarView {
           font: { family: inherit, size: theme.textMicro, weight: 500 }
           cursor: pointer
         }
+        style variant hover {
+          background: theme.bgWellHover
+        }
         on click -> tourPrevClicked
-        text "‹ Prev"
+        icons.IconChevronLeft(size: "xs")
+        span prevLbl { text "Prev" }
       }
 
       button nextBtn(type: "button", data-testid: "attention-tour-next") {
         style {
+          display: inline-flex
+          alignItems: center
+          gap: 2px
           height: 24px
           padding: { x: theme.space03, y: 0 }
           borderRadius: theme.radiusPill
@@ -712,8 +758,12 @@ public component StageTopBarView {
           font: { family: inherit, size: theme.textMicro, weight: 500 }
           cursor: pointer
         }
+        style variant hover {
+          background: theme.bgWellHover
+        }
         on click -> tourNextClicked
-        text "Next ›"
+        span nextLbl { text "Next" }
+        icons.IconChevronRight(size: "xs")
       }
 
       button doneBtn(type: "button", data-testid: "attention-tour-done") {
@@ -732,7 +782,7 @@ public component StageTopBarView {
       }
     }
 
-    // 5. Default Stage Top Bar
+    // 5. Default Stage Top Bar (unified StageToolbarPill geometry: 40px height, bgPill)
     div defaultPill(role: "toolbar", aria-label: "Stage navigation", data-testid: "stage-top-bar", class: "dw-top-bar-pill") {
       style {
         display: none
@@ -740,11 +790,12 @@ public component StageTopBarView {
         zIndex: 36
         alignItems: center
         gap: theme.space02
-        padding: { x: theme.space3, y: theme.space02 }
+        height: theme.controlLg
+        padding: { x: theme.space03, y: 0 }
         borderRadius: theme.radiusPill
-        background: theme.bgPanel
+        background: theme.bgPill
         border: { width: 1px, style: solid, color: theme.border }
-        shadow: { x: 0, y: 6px, blur: 20px, color: theme.shadowOverlay }
+        shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
       }
       style variant showDefault {
         display: inline-flex
@@ -842,6 +893,20 @@ public component StageTopBarView {
         slot modesSlot
       }
 
+      span sepPlaytest(aria-hidden: "true") {
+        style {
+          display: none
+          width: 1px
+          height: 18px
+          margin: { x: theme.space01, y: 0 }
+          background: theme.border
+          flexShrink: 0
+        }
+        style variant showPlaytest {
+          display: inline-block
+        }
+      }
+
       // Playtest State Trigger + Popover
       div playtestWrap {
         style {
@@ -867,9 +932,17 @@ public component StageTopBarView {
             font: { family: inherit, size: theme.textMicro, weight: 500 }
             cursor: pointer
           }
+          style variant hover {
+            background: theme.bgWellHover
+          }
           style variant playtestOpen {
             background: theme.accentSoft
             border: { width: 1px, style: solid, color: theme.accent }
+          }
+          style variant playtestFlashing {
+            border: { width: 1px, style: solid, color: theme.accent }
+            background: theme.accentSoft
+            color: theme.accent
           }
           on click -> playtestTriggerClicked
 
@@ -887,7 +960,12 @@ public component StageTopBarView {
           }
 
           span caret(class: "dw-top-state-caret", aria-hidden: "true") {
-            text "▾"
+            style {
+              display: inline-flex
+              alignItems: center
+              color: theme.inkMuted
+            }
+            icons.IconChevronDown(size: "xs")
           }
         }
 
@@ -911,6 +989,20 @@ public component StageTopBarView {
             display: flex
           }
           slot playtestSlot
+        }
+      }
+
+      span sepHist(aria-hidden: "true") {
+        style {
+          display: none
+          width: 1px
+          height: 18px
+          margin: { x: theme.space01, y: 0 }
+          background: theme.border
+          flexShrink: 0
+        }
+        style variant showHistory {
+          display: inline-block
         }
       }
 
@@ -1071,13 +1163,22 @@ public component StageTopBarView {
         }
       }
 
+      span sepPresence(aria-hidden: "true") {
+        style {
+          width: 1px
+          height: 18px
+          margin: { x: theme.space01, y: 0 }
+          background: theme.border
+          flexShrink: 0
+        }
+      }
+
       // Presence cluster: Self Avatar + Theme/Density Popover + Peers
       div presenceCluster(data-testid: "presence-cluster", class: "dw-presence-stack") {
         style {
           display: inline-flex
           alignItems: center
           gap: theme.space02
-          paddingLeft: theme.space02
         }
 
         div selfItem(class: "dw-presence-stack-item") {
@@ -1095,15 +1196,18 @@ public component StageTopBarView {
               border: { width: 1.5px, style: solid, color: theme.border }
               background: theme.bgPanelSubtle
               color: theme.inkPrimary
-              font: { family: inherit, size: theme.textMicro, weight: 650 }
               display: inline-flex
               alignItems: center
               justifyContent: center
               cursor: pointer
               padding: 0
             }
+            style variant hover {
+              borderColor: theme.borderStrong
+              background: theme.bgWellHover
+            }
             on click -> selfAvatarClicked
-            text "ME"
+            icons.IconUser(size: "xs")
           }
 
           div selfPopover(class: "dw-peer-popover", role: "dialog", aria-label: "Profile and Studio appearance", data-testid: "presence-popover-self") {
@@ -1143,9 +1247,8 @@ public component StageTopBarView {
                   display: inline-flex
                   alignItems: center
                   justifyContent: center
-                  font: { size: theme.textMicro, weight: 700 }
                 }
-                text "ME"
+                icons.IconUser(size: "xs")
               }
               div selfTitles(class: "dw-peer-popover-title-wrap") {
                 style {

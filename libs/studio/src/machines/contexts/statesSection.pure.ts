@@ -88,6 +88,13 @@ export const statesSectionPure = defineStatesSectionPure({
             const { checkable, activeGroupIds, activeChecked } = partitionVariants(data.variants);
             const variant = checkable.find((v) => v.id === ev.id);
             const active = Boolean(variant?.active);
+            if (ev.stack) {
+              data.emitRowActionKind = 'toggle';
+              data.emitVariantId = ev.id;
+              data.emitVariantActive = !active;
+              data.emitComboIds = [];
+              return next.stay();
+            }
             data.menuOpen = false;
             if (active && activeChecked.length === 1) {
               data.emitRowActionKind = 'reset';
@@ -266,7 +273,22 @@ export const statesSectionPure = defineStatesSectionPure({
       const activeAccentId =
         accentVars.find((a) => activeDocSet.has(a.id))?.id ?? accentVars[0]?.id ?? '';
 
+      const entityUsePills = entityOptions.length <= 3;
+      const entityUseDropdown = entityOptions.length > 3;
+      const showInstanceCard = !isEntityMode && Boolean(d.instanceCompName);
+      const entityHasInstanceBtn = Boolean(d.instanceCompName);
+
       return {
+        entityOnlySecTestId: showEntityOnlyInstance ? 'states-section' : '',
+        entityFormsSecTestId: showEntityForms ? 'states-section' : '',
+        variantBarSecTestId: hasVariantBar ? 'states-section' : '',
+        entityOnlyGoBtnTestId: showEntityOnlyInstance ? 'instance-go-to-component-btn' : '',
+        entityFormsGoBtnTestId:
+          showEntityForms && entityHasInstanceBtn ? 'instance-go-to-component-btn' : '',
+        instCardGoBtnTestId: showInstanceCard ? 'instance-go-to-component-btn' : '',
+        entityPillsTestId: showEntityForms && entityUsePills ? 'entity-states-list' : '',
+        entityMenuTestId: showEntityForms && entityUseDropdown ? 'entity-states-list' : '',
+
         entityTitle: entityStates?.title || 'State',
         entityScopeLabel: entityStates?.scopeLabel ?? '',
         entityCurrentLabel: currentEntity?.label ?? 'Default',

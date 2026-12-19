@@ -4,7 +4,6 @@ mount HistoryReelBarView to historyReelBar.flow {
   beatLabel       <- ui.beatLabel
   authorText      <- ui.authorText
   changedText     <- ui.changedText
-  bookmarkGlyph   <- ui.bookmarkGlyph
   bookmarkTitle   <- ui.bookmarkTitle
   blinkLabel      <- ui.blinkLabel
   prepareLabel    <- ui.prepareLabel
@@ -12,6 +11,14 @@ mount HistoryReelBarView to historyReelBar.flow {
   speedText       <- ui.speedText
   sliderMax       <- ui.sliderMax
   sliderValue     <- ui.sliderValue
+  bookmarkDisabled <- ui.disableBookmark
+  blinkDisabled    <- ui.disableBlink
+  prepareDisabled  <- ui.disablePrepare
+  prevDisabled     <- ui.disablePrev
+  playDisabled     <- ui.disablePlay
+  nextDisabled     <- ui.disableNext
+  speedDisabled    <- ui.disableSpeed
+  sliderDisabled   <- ui.disableSlider
   hasError        <- ui.hasError
   hasActiveBeat   <- ui.hasActiveBeat
   hasChanged      <- ui.hasChanged

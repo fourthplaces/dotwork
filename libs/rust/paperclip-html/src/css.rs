@@ -7266,6 +7266,7 @@ struct ComponentReactMeta {
     signal_forwards: BTreeMap<String, Vec<paperclip::SignalForward>>,
     signal_names: Vec<String>,
     signal_params: BTreeMap<String, Vec<String>>,
+    signal_param_names: BTreeMap<String, Vec<String>>,
 }
 
 /// Deduplicated table mapping `(module_src, export_name, is_default)` to collision-free local JS
@@ -8584,6 +8585,10 @@ pub fn emit_react_tsx_with_options(
                     })
                     .collect();
                 m.signal_params.insert(sig.name.clone(), param_tys);
+                m.signal_param_names.insert(
+                    sig.name.clone(),
+                    sig.params.iter().map(|p| p.name.clone()).collect(),
+                );
             }
             m
         })
@@ -10050,18 +10055,90 @@ fn write_jsx_node(
                     }
                 }
                 if !click_sigs.is_empty() {
+                    let mut needs_ev = false;
                     let calls: Vec<String> = click_sigs
                         .iter()
-                        .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
+                        .map(|(t, p)| {
+                            let args: Vec<&str> = meta
+                                .signal_param_names
+                                .get(t)
+                                .map(|names| {
+                                    names
+                                        .iter()
+                                        .map(|name| match name.as_str() {
+                                            "stack" => {
+                                                needs_ev = true;
+                                                "Boolean(e.shiftKey || e.metaKey || e.ctrlKey)"
+                                            }
+                                            "shiftKey" => {
+                                                needs_ev = true;
+                                                "Boolean(e.shiftKey)"
+                                            }
+                                            "metaKey" => {
+                                                needs_ev = true;
+                                                "Boolean(e.metaKey)"
+                                            }
+                                            "ctrlKey" => {
+                                                needs_ev = true;
+                                                "Boolean(e.ctrlKey)"
+                                            }
+                                            "altKey" => {
+                                                needs_ev = true;
+                                                "Boolean(e.altKey)"
+                                            }
+                                            _ => "undefined as never",
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            format!("if (!props.{t}Disabled) props.on{p}?.({})", args.join(", "))
+                        })
                         .collect();
-                    out.push_str(&format!(" onClick={{() => {{ {}; }}}}", calls.join("; ")));
+                    let ev_param = if needs_ev { "e: React.MouseEvent" } else { "" };
+                    out.push_str(&format!(" onClick={{({ev_param}) => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !dblclick_sigs.is_empty() {
+                    let mut needs_ev = false;
                     let calls: Vec<String> = dblclick_sigs
                         .iter()
-                        .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
+                        .map(|(t, p)| {
+                            let args: Vec<&str> = meta
+                                .signal_param_names
+                                .get(t)
+                                .map(|names| {
+                                    names
+                                        .iter()
+                                        .map(|name| match name.as_str() {
+                                            "stack" => {
+                                                needs_ev = true;
+                                                "Boolean(e.shiftKey || e.metaKey || e.ctrlKey)"
+                                            }
+                                            "shiftKey" => {
+                                                needs_ev = true;
+                                                "Boolean(e.shiftKey)"
+                                            }
+                                            "metaKey" => {
+                                                needs_ev = true;
+                                                "Boolean(e.metaKey)"
+                                            }
+                                            "ctrlKey" => {
+                                                needs_ev = true;
+                                                "Boolean(e.ctrlKey)"
+                                            }
+                                            "altKey" => {
+                                                needs_ev = true;
+                                                "Boolean(e.altKey)"
+                                            }
+                                            _ => "undefined as never",
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            format!("if (!props.{t}Disabled) props.on{p}?.({})", args.join(", "))
+                        })
                         .collect();
-                    out.push_str(&format!(" onDoubleClick={{() => {{ {}; }}}}", calls.join("; ")));
+                    let ev_param = if needs_ev { "e: React.MouseEvent" } else { "" };
+                    out.push_str(&format!(" onDoubleClick={{({ev_param}) => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !change_sigs.is_empty() {
                     let calls: Vec<String> = change_sigs

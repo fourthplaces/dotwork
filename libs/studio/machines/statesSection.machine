@@ -72,6 +72,14 @@ context statesSection (layer: ui) {
   }
 
   struct StatesSectionUiView {
+    entityOnlySecTestId: string,
+    entityFormsSecTestId: string,
+    variantBarSecTestId: string,
+    entityOnlyGoBtnTestId: string,
+    entityFormsGoBtnTestId: string,
+    instCardGoBtnTestId: string,
+    entityPillsTestId: string,
+    entityMenuTestId: string,
     entityTitle: string,
     entityScopeLabel: string,
     entityCurrentLabel: string,
@@ -156,7 +164,7 @@ context statesSection (layer: ui) {
   in variantQueryChanged(value: string)
   in baseRowClicked
   in groupOptionClicked(id: string, groupName: string)
-  in variantRowClicked(id: string)
+  in variantRowClicked(id: string, stack: bool)
   in variantRowDblClicked(id: string)
   in variantRenameChanged(value: string)
   in variantRenameCommitted(id: string)

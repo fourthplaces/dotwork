@@ -68,7 +68,98 @@ void _commitSlotList;
 void _clearSlot;
 void _createVirtualList;
 
-function _bind_RpLiveStepRow_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_RpDiagRow_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("diagRowClicked", { "file": _getPath(_curItem, ["file"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["message"] = _getPath(_curItem, ["message"]);
+    patch["code"] = _getPath(_curItem, ["code"]);
+    patch["fileLabel"] = _getPath(_curItem, ["fileLabel"]);
+    patch["isError"] = _getPath(_curItem, ["isError"]);
+    patch["hasCode"] = _getPath(_curItem, ["hasCode"]);
+    patch["hasFile"] = _getPath(_curItem, ["hasFile"]);
+    patch["clickedDisabled"] = !rt.canAccept("diagRowClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RpStarterBtn_3(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("starterPromptClicked", { "prompt": _getPath(_curItem, ["prompt"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["clickedDisabled"] = !rt.canAccept("starterPromptClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RpLiveStepRow_4(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -96,13 +187,13 @@ void views;
     _curItem = item ?? {};
     const patch: Record<string, unknown> = {};
     patch["label"] = _getPath(_curItem, ["label"]);
-    patch["statusGlyph"] = _getPath(_curItem, ["statusGlyph"]);
+    patch["ok"] = _getPath(_curItem, ["ok"]);
     handle.update(patch);
 };
 return { sync, teardown, dispose };
 }
 
-function _bind_RpSwarmWorkerRow_3(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_RpSwarmWorkerRow_5(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -149,7 +240,7 @@ void views;
 return { sync, teardown, dispose };
 }
 
-function _bind_RpResponderBtn_4(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_RpResponderBtn_6(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -194,7 +285,7 @@ void views;
 return { sync, teardown, dispose };
 }
 
-function _bind_RpQueuedRow_5(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_RpQueuedRow_7(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -219,6 +310,7 @@ if (destroyRootOnDispose) handle.destroy();
 };
   if (handle.onSignal) {
     try {
+      cleanups.push(handle.onSignal("editClicked", () => { const views = rt.getViews(); void views; rt.send("queuedEditClicked", { "id": _getPath(_curItem, ["id"]), "textVal": _getPath(_curItem, ["textVal"]) }); }));
       cleanups.push(handle.onSignal("sendNowClicked", () => { const views = rt.getViews(); void views; rt.send("queuedSendNowClicked", { "id": _getPath(_curItem, ["id"]) }); }));
       cleanups.push(handle.onSignal("removeClicked", () => { const views = rt.getViews(); void views; rt.send("queuedRemoveClicked", { "id": _getPath(_curItem, ["id"]) }); }));
     } catch (_err) {
@@ -235,8 +327,10 @@ void views;
     patch["rowTestId"] = _getPath(_curItem, ["rowTestId"]);
     patch["sendNowTestId"] = _getPath(_curItem, ["sendNowTestId"]);
     patch["hasBadge"] = _getPath(_curItem, ["hasBadge"]);
+    patch["editClickedDisabled"] = !rt.canAccept("queuedEditClicked");
     patch["removeClickedDisabled"] = !rt.canAccept("queuedRemoveClicked");
     patch["sendNowClickedDisabled"] = !rt.canAccept("queuedSendNowClicked");
+    handle.setSignalDisabled?.("editClicked", Boolean(patch["editClickedDisabled"]));
     handle.setSignalDisabled?.("sendNowClicked", Boolean(patch["sendNowClickedDisabled"]));
     handle.setSignalDisabled?.("removeClicked", Boolean(patch["removeClickedDisabled"]));
     handle.update(patch);
@@ -244,7 +338,7 @@ void views;
 return { sync, teardown, dispose };
 }
 
-function _bind_RpModelBtn_6(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_RpSegBtn_8(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -269,7 +363,7 @@ if (destroyRootOnDispose) handle.destroy();
 };
   if (handle.onSignal) {
     try {
-      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("modelClicked", { "id": _getPath(_curItem, ["id"]) }); }));
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("runModeClicked", { "id": _getPath(_curItem, ["id"]) }); }));
     } catch (_err) {
       dispose();
       throw _err;
@@ -282,14 +376,235 @@ void views;
     patch["label"] = _getPath(_curItem, ["label"]);
     patch["testId"] = _getPath(_curItem, ["testId"]);
     patch["active"] = _getPath(_curItem, ["active"]);
-    patch["clickedDisabled"] = !rt.canAccept("modelClicked");
+    patch["clickedDisabled"] = !rt.canAccept("runModeClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
 };
 return { sync, teardown, dispose };
 }
 
-function _bind_RpAttachmentChip_7(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+function _bind_RpSegBtn_9(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("runCountClicked", { "id": _getPath(_curItem, ["id"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["active"] = _getPath(_curItem, ["active"]);
+    patch["clickedDisabled"] = !rt.canAccept("runCountClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RpSegBtn_10(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("runAxisClicked", { "id": _getPath(_curItem, ["id"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["active"] = _getPath(_curItem, ["active"]);
+    patch["clickedDisabled"] = !rt.canAccept("runAxisClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RpModelOption_12(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["value"] = _getPath(_curItem, ["value"]);
+    patch["label"] = _getPath(_curItem, ["label"]);
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RpModelSelectRow_11(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
+sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+teardown(): void;
+dispose(): void;
+} {
+const transforms: PcmTransformRegistry = rt.transforms ?? {};
+void transforms;
+const cleanups: Array<() => void> = [];
+let tornDown = false;
+  let _curItem: Readonly<Record<string, unknown>> = {};
+  void _curItem;
+  const _list_0 = new Map<string, _PcmChildInstance>();
+let _list_0_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_0.values()) {
+entry.dispose();
+}
+_list_0.clear();
+_list_0_mounted = false;
+_clearSlot(handle, "optionsSlot");
+});
+  const teardown = (): void => {
+if (tornDown) return;
+tornDown = true;
+for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+try { cleanups[i](); } catch { /* ensure all cleanups run */ }
+}
+cleanups.length = 0;
+};
+const dispose = (): void => {
+teardown();
+if (destroyRootOnDispose) handle.destroy();
+};
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("changed", (payload) => { const views = rt.getViews(); void views; rt.send("agentModelChanged", { "agentIndex": _getPath(_curItem, ["agentIndex"]), "value": _readPayloadField(payload, "value") }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
+  const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
+void views;
+    _curItem = item ?? {};
+    const patch: Record<string, unknown> = {};
+    patch["label"] = _getPath(_curItem, ["label"]);
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["selectedModelId"] = _getPath(_curItem, ["selectedModelId"]);
+    patch["changedDisabled"] = !rt.canAccept("agentModelChanged");
+    handle.setSignalDisabled?.("changed", Boolean(patch["changedDisabled"]));
+    {
+const _col = _asCollection(_getPath(_curItem, ["options"]), "optionsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "optionsSlot", _seen);
+        let _entry = _list_0.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RpModelOption");
+const _bound = _bind_RpModelOption_12(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RpModelOption", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_0.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_0.delete(_oldKey);
+}
+}
+_list_0_mounted = _commitSlotList(handle, "optionsSlot", _roots, patch, _list_0_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    handle.update(patch);
+};
+return { sync, teardown, dispose };
+}
+
+function _bind_RpAttachmentChip_13(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
 teardown(): void;
 dispose(): void;
@@ -325,6 +640,8 @@ void views;
     _curItem = item ?? {};
     const patch: Record<string, unknown> = {};
     patch["name"] = _getPath(_curItem, ["name"]);
+    patch["thumbUrl"] = _safeUrl(_getPath(_curItem, ["thumbUrl"]));
+    patch["hasThumb"] = _getPath(_curItem, ["hasThumb"]);
     patch["removeClickedDisabled"] = !rt.canAccept("attachmentRemoveClicked");
     handle.setSignalDisabled?.("removeClicked", Boolean(patch["removeClickedDisabled"]));
     handle.update(patch);
@@ -349,7 +666,7 @@ entry.dispose();
 }
 _list_0.clear();
 _list_0_mounted = false;
-_clearSlot(handle, "liveStepsSlot");
+_clearSlot(handle, "diagnosticsSlot");
 });
   const _list_1 = new Map<string, _PcmChildInstance>();
 let _list_1_mounted = false;
@@ -359,7 +676,7 @@ entry.dispose();
 }
 _list_1.clear();
 _list_1_mounted = false;
-_clearSlot(handle, "swarmWorkersSlot");
+_clearSlot(handle, "startersSlot");
 });
   const _list_2 = new Map<string, _PcmChildInstance>();
 let _list_2_mounted = false;
@@ -369,7 +686,7 @@ entry.dispose();
 }
 _list_2.clear();
 _list_2_mounted = false;
-_clearSlot(handle, "responderModesSlot");
+_clearSlot(handle, "liveStepsSlot");
 });
   const _list_3 = new Map<string, _PcmChildInstance>();
 let _list_3_mounted = false;
@@ -379,7 +696,7 @@ entry.dispose();
 }
 _list_3.clear();
 _list_3_mounted = false;
-_clearSlot(handle, "queuedSlot");
+_clearSlot(handle, "swarmWorkersSlot");
 });
   const _list_4 = new Map<string, _PcmChildInstance>();
 let _list_4_mounted = false;
@@ -389,7 +706,7 @@ entry.dispose();
 }
 _list_4.clear();
 _list_4_mounted = false;
-_clearSlot(handle, "modelsSlot");
+_clearSlot(handle, "responderModesSlot");
 });
   const _list_5 = new Map<string, _PcmChildInstance>();
 let _list_5_mounted = false;
@@ -399,6 +716,56 @@ entry.dispose();
 }
 _list_5.clear();
 _list_5_mounted = false;
+_clearSlot(handle, "queuedSlot");
+});
+  const _list_6 = new Map<string, _PcmChildInstance>();
+let _list_6_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_6.values()) {
+entry.dispose();
+}
+_list_6.clear();
+_list_6_mounted = false;
+_clearSlot(handle, "runModesSlot");
+});
+  const _list_7 = new Map<string, _PcmChildInstance>();
+let _list_7_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_7.values()) {
+entry.dispose();
+}
+_list_7.clear();
+_list_7_mounted = false;
+_clearSlot(handle, "runCountsSlot");
+});
+  const _list_8 = new Map<string, _PcmChildInstance>();
+let _list_8_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_8.values()) {
+entry.dispose();
+}
+_list_8.clear();
+_list_8_mounted = false;
+_clearSlot(handle, "runAxesSlot");
+});
+  const _list_9 = new Map<string, _PcmChildInstance>();
+let _list_9_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_9.values()) {
+entry.dispose();
+}
+_list_9.clear();
+_list_9_mounted = false;
+_clearSlot(handle, "agentModelsSlot");
+});
+  const _list_10 = new Map<string, _PcmChildInstance>();
+let _list_10_mounted = false;
+cleanups.push(() => {
+for (const entry of _list_10.values()) {
+entry.dispose();
+}
+_list_10.clear();
+_list_10_mounted = false;
 _clearSlot(handle, "attachmentsSlot");
 });
   let _ext_0: PcmDomExternHandle | null = null;
@@ -560,18 +927,22 @@ if (destroyRootOnDispose) handle.destroy();
       cleanups.push(handle.onSignal("selectChatTab", () => rt.send("selectChatTab")));
       cleanups.push(handle.onSignal("collapseClicked", () => rt.send("collapseClicked")));
       cleanups.push(handle.onSignal("stepBackClicked", () => rt.send("stepBackClicked")));
+      cleanups.push(handle.onSignal("diagToggleClicked", () => rt.send("diagToggleClicked")));
       cleanups.push(handle.onSignal("openPropsFromEmpty", () => rt.send("openPropsFromEmpty")));
       cleanups.push(handle.onSignal("stopTurnClicked", () => rt.send("stopTurnClicked")));
       cleanups.push(handle.onSignal("clearSelectedLayerClicked", () => rt.send("clearSelectedLayerClicked")));
       cleanups.push(handle.onSignal("toggleDoodlesDimmedClicked", () => rt.send("toggleDoodlesDimmedClicked")));
       cleanups.push(handle.onSignal("clearDoodlesClicked", () => rt.send("clearDoodlesClicked")));
       cleanups.push(handle.onSignal("toggleRunSettingsClicked", () => rt.send("toggleRunSettingsClicked")));
+      cleanups.push(handle.onSignal("closeRunSettingsClicked", () => rt.send("closeRunSettingsClicked")));
+      cleanups.push(handle.onSignal("resetWorkerModelsClicked", () => rt.send("resetWorkerModelsClicked")));
       cleanups.push(handle.onSignal("toggleExperimentBoldClicked", () => rt.send("toggleExperimentBoldClicked")));
       cleanups.push(handle.onSignal("toggleFeedbackModeClicked", () => rt.send("toggleFeedbackModeClicked")));
       cleanups.push(handle.onSignal("composerDraftChanged", (payload) => { const views = rt.getViews(); void views; rt.send("composerDraftChanged", { "value": _readPayloadField(payload, "value") }); }));
       cleanups.push(handle.onSignal("composerSubmitted", () => rt.send("composerSubmitted")));
       cleanups.push(handle.onSignal("sendBtnClicked", () => rt.send("sendBtnClicked")));
       cleanups.push(handle.onSignal("closeLightboxClicked", () => rt.send("closeLightboxClicked")));
+      cleanups.push(handle.onSignal("pickLightboxChoiceClicked", () => rt.send("pickLightboxChoiceClicked")));
     } catch (_err) {
       dispose();
       throw _err;
@@ -581,9 +952,12 @@ if (destroyRootOnDispose) handle.destroy();
 void views;
     const patch: Record<string, unknown> = {};
     patch["panelWidth"] = _getPath(views, ["ui", "panelWidth"]);
+    patch["popoverRight"] = _getPath(views, ["ui", "popoverRight"]);
     patch["scopeTitle"] = _getPath(views, ["ui", "scopeTitle"]);
+    patch["diagSummary"] = _getPath(views, ["ui", "diagSummary"]);
     patch["designEmptyTitle"] = _getPath(views, ["ui", "designEmptyTitle"]);
     patch["designEmptyHint"] = _getPath(views, ["ui", "designEmptyHint"]);
+    patch["chatEmptySub"] = _getPath(views, ["ui", "chatEmptySub"]);
     patch["workingTitle"] = _getPath(views, ["ui", "workingTitle"]);
     patch["typingText"] = _getPath(views, ["ui", "typingText"]);
     patch["seenByText"] = _getPath(views, ["ui", "seenByText"]);
@@ -593,15 +967,22 @@ void views;
     patch["doodleDimLabel"] = _getPath(views, ["ui", "doodleDimLabel"]);
     patch["composerDraft"] = _getPath(views, ["ui", "composerDraft"]);
     patch["composerPlaceholder"] = _getPath(views, ["ui", "composerPlaceholder"]);
-    patch["sendBtnLabel"] = _getPath(views, ["ui", "sendBtnLabel"]);
+    patch["runSettingsLabel"] = _getPath(views, ["ui", "runSettingsLabel"]);
+    patch["runCountLabel"] = _getPath(views, ["ui", "runCountLabel"]);
+    patch["sendBtnTitle"] = _getPath(views, ["ui", "sendBtnTitle"]);
+    patch["sendDisabled"] = _getPath(views, ["ui", "sendDisabled"]);
     patch["feedbackNotice"] = _getPath(views, ["ui", "feedbackNotice"]);
     patch["lightboxUrl"] = _safeUrl(_getPath(views, ["ui", "lightboxUrl"]));
     patch["lightboxLabel"] = _getPath(views, ["ui", "lightboxLabel"]);
+    patch["lightboxPickLabel"] = _getPath(views, ["ui", "lightboxPickLabel"]);
     patch["tabDesign"] = _getPath(views, ["ui", "tabDesign"]);
     patch["tabProperties"] = _getPath(views, ["ui", "tabProperties"]);
     patch["tabChat"] = _getPath(views, ["ui", "tabChat"]);
     patch["showChatTab"] = _getPath(views, ["ui", "showChatTab"]);
     patch["canStepBack"] = _getPath(views, ["ui", "canStepBack"]);
+    patch["showDiagnostics"] = _getPath(views, ["ui", "showDiagnostics"]);
+    patch["diagHasErrors"] = _getPath(views, ["ui", "diagHasErrors"]);
+    patch["diagOpen"] = _getPath(views, ["ui", "diagOpen"]);
     patch["hasStatesSection"] = _getPath(views, ["ui", "hasStatesSection"]);
     patch["hasDesignInspector"] = _getPath(views, ["ui", "hasDesignInspector"]);
     patch["showDesignEmpty"] = _getPath(views, ["ui", "showDesignEmpty"]);
@@ -614,6 +995,8 @@ void views;
     patch["showPropsEmpty"] = _getPath(views, ["ui", "showPropsEmpty"]);
     patch["showChatEmpty"] = _getPath(views, ["ui", "showChatEmpty"]);
     patch["hasPinnedThread"] = _getPath(views, ["ui", "hasPinnedThread"]);
+    patch["showChatStream"] = _getPath(views, ["ui", "showChatStream"]);
+    patch["showChatComposer"] = _getPath(views, ["ui", "showChatComposer"]);
     patch["showLiveWorking"] = _getPath(views, ["ui", "showLiveWorking"]);
     patch["hasSwarmWorkers"] = _getPath(views, ["ui", "hasSwarmWorkers"]);
     patch["hasTyping"] = _getPath(views, ["ui", "hasTyping"]);
@@ -625,17 +1008,29 @@ void views;
     patch["hasQueuedMessages"] = _getPath(views, ["ui", "hasQueuedMessages"]);
     patch["hasAttachments"] = _getPath(views, ["ui", "hasAttachments"]);
     patch["runSettingsOpen"] = _getPath(views, ["ui", "runSettingsOpen"]);
+    patch["runSettingsActive"] = _getPath(views, ["ui", "runSettingsActive"]);
+    patch["showRunCount"] = _getPath(views, ["ui", "showRunCount"]);
+    patch["showRunAxis"] = _getPath(views, ["ui", "showRunAxis"]);
+    patch["showRunModels"] = _getPath(views, ["ui", "showRunModels"]);
+    patch["hasCustomModels"] = _getPath(views, ["ui", "hasCustomModels"]);
     patch["experimentBold"] = _getPath(views, ["ui", "experimentBold"]);
     patch["canSendFeedback"] = _getPath(views, ["ui", "canSendFeedback"]);
     patch["showRunSettingsBtn"] = _getPath(views, ["ui", "showRunSettingsBtn"]);
+    patch["canSendNow"] = _getPath(views, ["ui", "canSendNow"]);
     patch["lightboxOpen"] = _getPath(views, ["ui", "lightboxOpen"]);
+    patch["hasLightboxChoice"] = _getPath(views, ["ui", "hasLightboxChoice"]);
+    patch["lightboxPicked"] = _getPath(views, ["ui", "lightboxPicked"]);
     patch["clearDoodlesClickedDisabled"] = !rt.canAccept("clearDoodlesClicked");
     patch["clearSelectedLayerClickedDisabled"] = !rt.canAccept("clearSelectedLayerClicked");
     patch["closeLightboxClickedDisabled"] = !rt.canAccept("closeLightboxClicked");
+    patch["closeRunSettingsClickedDisabled"] = !rt.canAccept("closeRunSettingsClicked");
     patch["collapseClickedDisabled"] = !rt.canAccept("collapseClicked");
     patch["composerDraftChangedDisabled"] = !rt.canAccept("composerDraftChanged");
     patch["composerSubmittedDisabled"] = !rt.canAccept("composerSubmitted");
+    patch["diagToggleClickedDisabled"] = !rt.canAccept("diagToggleClicked");
     patch["openPropsFromEmptyDisabled"] = !rt.canAccept("openPropsFromEmpty");
+    patch["pickLightboxChoiceClickedDisabled"] = !rt.canAccept("pickLightboxChoiceClicked");
+    patch["resetWorkerModelsClickedDisabled"] = !rt.canAccept("resetWorkerModelsClicked");
     patch["selectChatTabDisabled"] = !rt.canAccept("selectChatTab");
     patch["selectDesignTabDisabled"] = !rt.canAccept("selectDesignTab");
     patch["selectPropertiesTabDisabled"] = !rt.canAccept("selectPropertiesTab");
@@ -651,38 +1046,42 @@ void views;
     handle.setSignalDisabled?.("selectChatTab", Boolean(patch["selectChatTabDisabled"]));
     handle.setSignalDisabled?.("collapseClicked", Boolean(patch["collapseClickedDisabled"]));
     handle.setSignalDisabled?.("stepBackClicked", Boolean(patch["stepBackClickedDisabled"]));
+    handle.setSignalDisabled?.("diagToggleClicked", Boolean(patch["diagToggleClickedDisabled"]));
     handle.setSignalDisabled?.("openPropsFromEmpty", Boolean(patch["openPropsFromEmptyDisabled"]));
     handle.setSignalDisabled?.("stopTurnClicked", Boolean(patch["stopTurnClickedDisabled"]));
     handle.setSignalDisabled?.("clearSelectedLayerClicked", Boolean(patch["clearSelectedLayerClickedDisabled"]));
     handle.setSignalDisabled?.("toggleDoodlesDimmedClicked", Boolean(patch["toggleDoodlesDimmedClickedDisabled"]));
     handle.setSignalDisabled?.("clearDoodlesClicked", Boolean(patch["clearDoodlesClickedDisabled"]));
     handle.setSignalDisabled?.("toggleRunSettingsClicked", Boolean(patch["toggleRunSettingsClickedDisabled"]));
+    handle.setSignalDisabled?.("closeRunSettingsClicked", Boolean(patch["closeRunSettingsClickedDisabled"]));
+    handle.setSignalDisabled?.("resetWorkerModelsClicked", Boolean(patch["resetWorkerModelsClickedDisabled"]));
     handle.setSignalDisabled?.("toggleExperimentBoldClicked", Boolean(patch["toggleExperimentBoldClickedDisabled"]));
     handle.setSignalDisabled?.("toggleFeedbackModeClicked", Boolean(patch["toggleFeedbackModeClickedDisabled"]));
     handle.setSignalDisabled?.("composerDraftChanged", Boolean(patch["composerDraftChangedDisabled"]));
     handle.setSignalDisabled?.("composerSubmitted", Boolean(patch["composerSubmittedDisabled"]));
     handle.setSignalDisabled?.("sendBtnClicked", Boolean(patch["sendBtnClickedDisabled"]));
     handle.setSignalDisabled?.("closeLightboxClicked", Boolean(patch["closeLightboxClickedDisabled"]));
+    handle.setSignalDisabled?.("pickLightboxChoiceClicked", Boolean(patch["pickLightboxChoiceClickedDisabled"]));
     {
-const _col = _asCollection(_getPath(views, ["ui", "liveSteps"]), "liveStepsSlot");
+const _col = _asCollection(_getPath(views, ["ui", "diagnostics"]), "diagnosticsSlot");
 const _seen = new Set<string>();
 const _roots: unknown[] = [];
 const _newRoots: unknown[] = [];
 let _scrollRoot: unknown = null;
 for (let _i = 0; _i < _col.length; _i += 1) {
 const _row = _col[_i];
-const _key = _checkedKey(_row, "id", "liveStepsSlot", _seen);
+const _key = _checkedKey(_row, "id", "diagnosticsSlot", _seen);
         let _entry = _list_0.get(_key);
 if (!_entry) {
-const _ch = _createDomComp(rt, "RpLiveStepRow");
-const _bound = _bind_RpLiveStepRow_2(_ch, rt, true);
+const _ch = _createDomComp(rt, "RpDiagRow");
+const _bound = _bind_RpDiagRow_2(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
 _bound.dispose();
 throw _err;
 }
-_entry = { variant: "RpLiveStepRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_entry = { variant: "RpDiagRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 _list_0.set(_key, _entry);
 _newRoots.push(_ch.root);
 if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
@@ -699,32 +1098,32 @@ _oldEntry.dispose();
 _list_0.delete(_oldKey);
 }
 }
-_list_0_mounted = _commitSlotList(handle, "liveStepsSlot", _roots, patch, _list_0_mounted);
+_list_0_mounted = _commitSlotList(handle, "diagnosticsSlot", _roots, patch, _list_0_mounted);
 for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
 if (_focusAutofocus(_newRoots[_ni])) break;
 }
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     {
-const _col = _asCollection(_getPath(views, ["ui", "swarmWorkers"]), "swarmWorkersSlot");
+const _col = _asCollection(_getPath(views, ["ui", "starters"]), "startersSlot");
 const _seen = new Set<string>();
 const _roots: unknown[] = [];
 const _newRoots: unknown[] = [];
 let _scrollRoot: unknown = null;
 for (let _i = 0; _i < _col.length; _i += 1) {
 const _row = _col[_i];
-const _key = _checkedKey(_row, "id", "swarmWorkersSlot", _seen);
+const _key = _checkedKey(_row, "id", "startersSlot", _seen);
         let _entry = _list_1.get(_key);
 if (!_entry) {
-const _ch = _createDomComp(rt, "RpSwarmWorkerRow");
-const _bound = _bind_RpSwarmWorkerRow_3(_ch, rt, true);
+const _ch = _createDomComp(rt, "RpStarterBtn");
+const _bound = _bind_RpStarterBtn_3(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
 _bound.dispose();
 throw _err;
 }
-_entry = { variant: "RpSwarmWorkerRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_entry = { variant: "RpStarterBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 _list_1.set(_key, _entry);
 _newRoots.push(_ch.root);
 if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
@@ -741,32 +1140,32 @@ _oldEntry.dispose();
 _list_1.delete(_oldKey);
 }
 }
-_list_1_mounted = _commitSlotList(handle, "swarmWorkersSlot", _roots, patch, _list_1_mounted);
+_list_1_mounted = _commitSlotList(handle, "startersSlot", _roots, patch, _list_1_mounted);
 for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
 if (_focusAutofocus(_newRoots[_ni])) break;
 }
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     {
-const _col = _asCollection(_getPath(views, ["ui", "responderModes"]), "responderModesSlot");
+const _col = _asCollection(_getPath(views, ["ui", "liveSteps"]), "liveStepsSlot");
 const _seen = new Set<string>();
 const _roots: unknown[] = [];
 const _newRoots: unknown[] = [];
 let _scrollRoot: unknown = null;
 for (let _i = 0; _i < _col.length; _i += 1) {
 const _row = _col[_i];
-const _key = _checkedKey(_row, "id", "responderModesSlot", _seen);
+const _key = _checkedKey(_row, "id", "liveStepsSlot", _seen);
         let _entry = _list_2.get(_key);
 if (!_entry) {
-const _ch = _createDomComp(rt, "RpResponderBtn");
-const _bound = _bind_RpResponderBtn_4(_ch, rt, true);
+const _ch = _createDomComp(rt, "RpLiveStepRow");
+const _bound = _bind_RpLiveStepRow_4(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
 _bound.dispose();
 throw _err;
 }
-_entry = { variant: "RpResponderBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_entry = { variant: "RpLiveStepRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 _list_2.set(_key, _entry);
 _newRoots.push(_ch.root);
 if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
@@ -783,32 +1182,32 @@ _oldEntry.dispose();
 _list_2.delete(_oldKey);
 }
 }
-_list_2_mounted = _commitSlotList(handle, "responderModesSlot", _roots, patch, _list_2_mounted);
+_list_2_mounted = _commitSlotList(handle, "liveStepsSlot", _roots, patch, _list_2_mounted);
 for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
 if (_focusAutofocus(_newRoots[_ni])) break;
 }
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     {
-const _col = _asCollection(_getPath(views, ["ui", "queuedRows"]), "queuedSlot");
+const _col = _asCollection(_getPath(views, ["ui", "swarmWorkers"]), "swarmWorkersSlot");
 const _seen = new Set<string>();
 const _roots: unknown[] = [];
 const _newRoots: unknown[] = [];
 let _scrollRoot: unknown = null;
 for (let _i = 0; _i < _col.length; _i += 1) {
 const _row = _col[_i];
-const _key = _checkedKey(_row, "id", "queuedSlot", _seen);
+const _key = _checkedKey(_row, "id", "swarmWorkersSlot", _seen);
         let _entry = _list_3.get(_key);
 if (!_entry) {
-const _ch = _createDomComp(rt, "RpQueuedRow");
-const _bound = _bind_RpQueuedRow_5(_ch, rt, true);
+const _ch = _createDomComp(rt, "RpSwarmWorkerRow");
+const _bound = _bind_RpSwarmWorkerRow_5(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
 _bound.dispose();
 throw _err;
 }
-_entry = { variant: "RpQueuedRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_entry = { variant: "RpSwarmWorkerRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 _list_3.set(_key, _entry);
 _newRoots.push(_ch.root);
 if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
@@ -825,32 +1224,32 @@ _oldEntry.dispose();
 _list_3.delete(_oldKey);
 }
 }
-_list_3_mounted = _commitSlotList(handle, "queuedSlot", _roots, patch, _list_3_mounted);
+_list_3_mounted = _commitSlotList(handle, "swarmWorkersSlot", _roots, patch, _list_3_mounted);
 for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
 if (_focusAutofocus(_newRoots[_ni])) break;
 }
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     {
-const _col = _asCollection(_getPath(views, ["ui", "models"]), "modelsSlot");
+const _col = _asCollection(_getPath(views, ["ui", "responderModes"]), "responderModesSlot");
 const _seen = new Set<string>();
 const _roots: unknown[] = [];
 const _newRoots: unknown[] = [];
 let _scrollRoot: unknown = null;
 for (let _i = 0; _i < _col.length; _i += 1) {
 const _row = _col[_i];
-const _key = _checkedKey(_row, "id", "modelsSlot", _seen);
+const _key = _checkedKey(_row, "id", "responderModesSlot", _seen);
         let _entry = _list_4.get(_key);
 if (!_entry) {
-const _ch = _createDomComp(rt, "RpModelBtn");
-const _bound = _bind_RpModelBtn_6(_ch, rt, true);
+const _ch = _createDomComp(rt, "RpResponderBtn");
+const _bound = _bind_RpResponderBtn_6(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
 _bound.dispose();
 throw _err;
 }
-_entry = { variant: "RpModelBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_entry = { variant: "RpResponderBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 _list_4.set(_key, _entry);
 _newRoots.push(_ch.root);
 if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
@@ -867,32 +1266,32 @@ _oldEntry.dispose();
 _list_4.delete(_oldKey);
 }
 }
-_list_4_mounted = _commitSlotList(handle, "modelsSlot", _roots, patch, _list_4_mounted);
+_list_4_mounted = _commitSlotList(handle, "responderModesSlot", _roots, patch, _list_4_mounted);
 for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
 if (_focusAutofocus(_newRoots[_ni])) break;
 }
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     {
-const _col = _asCollection(_getPath(views, ["ui", "attachments"]), "attachmentsSlot");
+const _col = _asCollection(_getPath(views, ["ui", "queuedRows"]), "queuedSlot");
 const _seen = new Set<string>();
 const _roots: unknown[] = [];
 const _newRoots: unknown[] = [];
 let _scrollRoot: unknown = null;
 for (let _i = 0; _i < _col.length; _i += 1) {
 const _row = _col[_i];
-const _key = _checkedKey(_row, "id", "attachmentsSlot", _seen);
+const _key = _checkedKey(_row, "id", "queuedSlot", _seen);
         let _entry = _list_5.get(_key);
 if (!_entry) {
-const _ch = _createDomComp(rt, "RpAttachmentChip");
-const _bound = _bind_RpAttachmentChip_7(_ch, rt, true);
+const _ch = _createDomComp(rt, "RpQueuedRow");
+const _bound = _bind_RpQueuedRow_7(_ch, rt, true);
 try {
 _bound.sync(views, _row);
 } catch (_err) {
 _bound.dispose();
 throw _err;
 }
-_entry = { variant: "RpAttachmentChip", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_entry = { variant: "RpQueuedRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 _list_5.set(_key, _entry);
 _newRoots.push(_ch.root);
 if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
@@ -909,7 +1308,217 @@ _oldEntry.dispose();
 _list_5.delete(_oldKey);
 }
 }
-_list_5_mounted = _commitSlotList(handle, "attachmentsSlot", _roots, patch, _list_5_mounted);
+_list_5_mounted = _commitSlotList(handle, "queuedSlot", _roots, patch, _list_5_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
+const _col = _asCollection(_getPath(views, ["ui", "runModes"]), "runModesSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "runModesSlot", _seen);
+        let _entry = _list_6.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RpSegBtn");
+const _bound = _bind_RpSegBtn_8(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RpSegBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_6.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_6.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_6.delete(_oldKey);
+}
+}
+_list_6_mounted = _commitSlotList(handle, "runModesSlot", _roots, patch, _list_6_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
+const _col = _asCollection(_getPath(views, ["ui", "runCounts"]), "runCountsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "runCountsSlot", _seen);
+        let _entry = _list_7.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RpSegBtn");
+const _bound = _bind_RpSegBtn_9(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RpSegBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_7.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_7.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_7.delete(_oldKey);
+}
+}
+_list_7_mounted = _commitSlotList(handle, "runCountsSlot", _roots, patch, _list_7_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
+const _col = _asCollection(_getPath(views, ["ui", "runAxes"]), "runAxesSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "runAxesSlot", _seen);
+        let _entry = _list_8.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RpSegBtn");
+const _bound = _bind_RpSegBtn_10(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RpSegBtn", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_8.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_8.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_8.delete(_oldKey);
+}
+}
+_list_8_mounted = _commitSlotList(handle, "runAxesSlot", _roots, patch, _list_8_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
+const _col = _asCollection(_getPath(views, ["ui", "agentModels"]), "agentModelsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "agentModelsSlot", _seen);
+        let _entry = _list_9.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RpModelSelectRow");
+const _bound = _bind_RpModelSelectRow_11(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RpModelSelectRow", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_9.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_9.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_9.delete(_oldKey);
+}
+}
+_list_9_mounted = _commitSlotList(handle, "agentModelsSlot", _roots, patch, _list_9_mounted);
+for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
+if (_focusAutofocus(_newRoots[_ni])) break;
+}
+if (_scrollRoot) _scrollNearest(_scrollRoot);
+}
+    {
+const _col = _asCollection(_getPath(views, ["ui", "attachments"]), "attachmentsSlot");
+const _seen = new Set<string>();
+const _roots: unknown[] = [];
+const _newRoots: unknown[] = [];
+let _scrollRoot: unknown = null;
+for (let _i = 0; _i < _col.length; _i += 1) {
+const _row = _col[_i];
+const _key = _checkedKey(_row, "id", "attachmentsSlot", _seen);
+        let _entry = _list_10.get(_key);
+if (!_entry) {
+const _ch = _createDomComp(rt, "RpAttachmentChip");
+const _bound = _bind_RpAttachmentChip_13(_ch, rt, true);
+try {
+_bound.sync(views, _row);
+} catch (_err) {
+_bound.dispose();
+throw _err;
+}
+_entry = { variant: "RpAttachmentChip", handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+_list_10.set(_key, _entry);
+_newRoots.push(_ch.root);
+if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
+} else {
+const _wasSel = _isSelected(_entry.handle.root);
+_entry.sync(views, _row);
+if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
+}
+_roots.push(_entry.handle.root);
+      }
+for (const [_oldKey, _oldEntry] of Array.from(_list_10.entries())) {
+if (!_seen.has(_oldKey)) {
+_oldEntry.dispose();
+_list_10.delete(_oldKey);
+}
+}
+_list_10_mounted = _commitSlotList(handle, "attachmentsSlot", _roots, patch, _list_10_mounted);
 for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
 if (_focusAutofocus(_newRoots[_ni])) break;
 }
