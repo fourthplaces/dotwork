@@ -20,7 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ast::{EachBody, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue, Span};
+use crate::ast::{
+    EachBody, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue, Span, SubMountDecl,
+};
+use crate::parser::parse_pcm;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolveDiagnostic {
@@ -441,6 +444,9 @@ pub struct ResolvedMount {
     pub component: String,
     pub machines: Vec<String>,
     pub primary_context: String,
+    /// True when the enclosing root mount tree spans >1 contexts so runtime view/fact keys are
+    /// context-qualified (`<ctx>.<view>` / `<ctx>.<fact>`).
+    pub qualify_runtime: bool,
     pub at_slot: Option<String>,
     pub props: Vec<ResolvedPropBind>,
     pub signals: Vec<ResolvedSignalBind>,
@@ -570,6 +576,20 @@ fn normalize_type(raw: &str) -> String {
         "number" | "int" | "float" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32"
         | "u64" | "f32" | "f64" | "usize" | "isize" => "number".into(),
         _ => t,
+    }
+}
+
+/// Strictly checks non-nullable boolean field types for wildcard `variant` binding (never coerces
+/// strings, numbers, enums, or nullable `bool?` into boolean Paperclip `variant` ports).
+fn is_strict_bool_type(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "bool" | "boolean")
+}
+
+fn wildcard_port_matches(pinfo: &UiPortInfo, field_ty: &str) -> bool {
+    match pinfo.kind.as_str() {
+        "prop" => true,
+        "variant" => is_strict_bool_type(field_ty),
+        _ => false,
     }
 }
 
@@ -704,6 +724,7 @@ fn walk_struct_fields(
 struct RowScope {
     owner_ctx: Option<String>,
     elem_type: Option<String>,
+    row_fields: Option<BTreeMap<String, String>>,
     scope_prefix: String,
 }
 
@@ -1173,25 +1194,647 @@ fn validate_slot_port(
     }
 }
 
-fn collect_subtree_contexts(m: &MountDecl, out: &mut BTreeSet<String>) {
+/// Raw source-backed `.pcm` file (workspace-relative path, optional provenance path, optional
+/// canonical identity, and UTF-8 source text) for multi-file `.pcm` composition without
+/// performing filesystem I/O inside `paperclip-mount`.
+#[derive(Debug, Clone)]
+pub struct PcmSource {
+    /// Workspace-relative POSIX path used for deterministic import resolution (e.g. `"mounts/zen/chat.pcm"`).
+    pub path: String,
+    /// Optional host path recorded in `binding.evidence.v1` `provenance.inputs` (defaults to `path`).
+    pub provenance_path: Option<String>,
+    /// Optional host canonical identity (e.g. canonicalized filesystem path) used for symlink-aliased
+    /// cycle detection without performing I/O inside `paperclip-mount`.
+    pub canonical_id: Option<String>,
+    pub src: String,
+}
+
+impl PcmSource {
+    pub fn new(path: impl Into<String>, src: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            provenance_path: None,
+            canonical_id: None,
+            src: src.into(),
+        }
+    }
+
+    pub fn with_provenance_path(
+        path: impl Into<String>,
+        provenance_path: impl Into<String>,
+        src: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            provenance_path: Some(provenance_path.into()),
+            canonical_id: None,
+            src: src.into(),
+        }
+    }
+
+    pub fn with_provenance_and_canonical(
+        path: impl Into<String>,
+        provenance_path: impl Into<String>,
+        canonical_id: impl Into<String>,
+        src: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            provenance_path: Some(provenance_path.into()),
+            canonical_id: Some(canonical_id.into()),
+            src: src.into(),
+        }
+    }
+
+    pub fn effective_provenance_path(&self) -> &str {
+        self.provenance_path.as_deref().unwrap_or(&self.path)
+    }
+}
+
+/// Pure error returned by a host-supplied `.pcm` import loader callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportLoadError {
+    /// Target file does not exist or cannot be read as UTF-8.
+    NotFound(String),
+    /// Target file escapes the workspace root (e.g. via symlink).
+    Escape(String),
+    /// Target file forms an import cycle.
+    Cycle(String),
+}
+
+/// Normalizes a workspace-relative POSIX `.pcm` path (rejects empty paths, NUL bytes, backslashes,
+/// absolute/drive paths, and `..` traversals escaping the workspace root).
+pub fn normalize_workspace_rel_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty .pcm path".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err(format!("invalid .pcm path '{raw}': contains NUL byte"));
+    }
+    if trimmed.contains('\\') {
+        return Err(format!(
+            "invalid .pcm path '{raw}': backslashes are not allowed; use POSIX '/' separators"
+        ));
+    }
+    if trimmed.starts_with('/')
+        || (trimmed.len() >= 2
+            && trimmed.as_bytes()[1] == b':'
+            && trimmed.as_bytes()[0].is_ascii_alphabetic())
+    {
+        return Err(format!(
+            "invalid .pcm path '{raw}': absolute paths are not allowed"
+        ));
+    }
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                if stack.pop().is_none() {
+                    return Err(format!(
+                        "invalid .pcm path '{raw}': '..' escapes workspace root"
+                    ));
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+    if stack.is_empty() {
+        return Err(format!("invalid .pcm path '{raw}': resolves to empty path"));
+    }
+    Ok(stack.join("/"))
+}
+
+/// Resolves a relative `.pcm` import specifier (`./...` or `../...`) against a workspace-relative
+/// importer path, rejecting absolute paths, backslashes, non-`.pcm` extensions, empty segments,
+/// and `..` traversals escaping the workspace root.
+pub fn resolve_relative_pcm_path(importer_rel: &str, import_spec: &str) -> Result<String, String> {
+    let spec = import_spec.trim();
+    if spec.is_empty() {
+        return Err("import path must not be empty".to_string());
+    }
+    if spec.contains('\0') {
+        return Err(format!("import path '{import_spec}' contains NUL byte"));
+    }
+    if spec.contains('\\') {
+        return Err(format!(
+            "import path '{import_spec}' must use POSIX '/' separators"
+        ));
+    }
+    if spec.starts_with('/')
+        || (spec.len() >= 2
+            && spec.as_bytes()[1] == b':'
+            && spec.as_bytes()[0].is_ascii_alphabetic())
+    {
+        return Err(format!(
+            "import path '{import_spec}' must be a relative path inside the workspace root"
+        ));
+    }
+    if !spec.starts_with("./") && !spec.starts_with("../") {
+        return Err(format!(
+            "import path '{import_spec}' must start with './' or '../'"
+        ));
+    }
+    if !spec.ends_with(".pcm") {
+        return Err(format!("import path '{import_spec}' must end with '.pcm'"));
+    }
+
+    let norm_importer = normalize_workspace_rel_path(importer_rel)?;
+    let mut stack: Vec<&str> = norm_importer.split('/').collect();
+    stack.pop(); // parent directory of importer
+
+    for seg in spec.split('/') {
+        match seg {
+            "" => {
+                return Err(format!(
+                    "import path '{import_spec}' contains empty path segment"
+                ));
+            }
+            "." => continue,
+            ".." => {
+                if stack.pop().is_none() {
+                    return Err(format!(
+                        "import path '{import_spec}' from '{norm_importer}' escapes workspace root"
+                    ));
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+    if stack.is_empty() {
+        return Err(format!(
+            "import path '{import_spec}' from '{norm_importer}' resolves to workspace root"
+        ));
+    }
+    Ok(stack.join("/"))
+}
+
+struct ParsedModule {
+    ast: PcmFile,
+    /// Import alias -> `(target_module_rel_path, target_submount_name)`.
+    alias_targets: BTreeMap<String, (String, String)>,
+    provenance_path: String,
+    raw_bytes: Vec<u8>,
+}
+
+struct ModuleGraph {
+    root_rel: String,
+    modules: BTreeMap<String, ParsedModule>,
+}
+
+impl ModuleGraph {
+    fn single_file(pcm: PcmFile) -> Self {
+        let root_rel = "<root>".to_string();
+        let mut modules = BTreeMap::new();
+        modules.insert(
+            root_rel.clone(),
+            ParsedModule {
+                ast: pcm,
+                alias_targets: BTreeMap::new(),
+                provenance_path: String::new(),
+                raw_bytes: Vec::new(),
+            },
+        );
+        Self { root_rel, modules }
+    }
+
+    fn lookup_submount<'a>(&'a self, cur_mod: &str, name: &str) -> Option<(&'a str, &'a SubMountDecl)> {
+        let (cur_key, cur) = self.modules.get_key_value(cur_mod)?;
+        if let Some((target_mod, sm_name)) = cur.alias_targets.get(name) {
+            let target = self.modules.get(target_mod)?;
+            let sm = target.ast.submounts.iter().find(|s| s.name == *sm_name)?;
+            return Some((target_mod.as_str(), sm));
+        }
+        cur.ast
+            .submounts
+            .iter()
+            .find(|s| s.name == name)
+            .map(|sm| (cur_key.as_str(), sm))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_with_loader<F>(
+        root_rel: String,
+        root_ast: PcmFile,
+        root_prov_path: String,
+        root_canon_id: Option<String>,
+        root_bytes: Vec<u8>,
+        mut load_import: F,
+        diags: &mut Vec<ResolveDiagnostic>,
+    ) -> Self
+    where
+        F: FnMut(&str) -> Result<PcmSource, ImportLoadError>,
+    {
+        let mut graph = Self {
+            root_rel: root_rel.clone(),
+            modules: BTreeMap::new(),
+        };
+        let mut visiting = vec![root_rel.clone()];
+        let mut visiting_canon: Vec<String> = root_canon_id.into_iter().collect();
+        graph.load_module_recursive(
+            root_rel,
+            root_ast,
+            root_prov_path,
+            root_bytes,
+            &mut load_import,
+            &mut visiting,
+            &mut visiting_canon,
+            diags,
+        );
+        graph
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_module_recursive<F>(
+        &mut self,
+        cur_rel: String,
+        cur_ast: PcmFile,
+        cur_prov_path: String,
+        cur_bytes: Vec<u8>,
+        load_import: &mut F,
+        visiting: &mut Vec<String>,
+        visiting_canon: &mut Vec<String>,
+        diags: &mut Vec<ResolveDiagnostic>,
+    ) where
+        F: FnMut(&str) -> Result<PcmSource, ImportLoadError>,
+    {
+        let mut alias_targets = BTreeMap::new();
+        let imports = cur_ast.imports.clone();
+        for imp in &imports {
+            let target_rel = match resolve_relative_pcm_path(&cur_rel, &imp.path) {
+                Ok(p) => p,
+                Err(msg) => {
+                    diags.push(ResolveDiagnostic {
+                        code: "PCM-IMPORT-ESCAPE",
+                        message: msg,
+                        span: imp.span,
+                    });
+                    continue;
+                }
+            };
+            if let Some(cycle_idx) = visiting.iter().position(|p| p == &target_rel) {
+                let mut chain: Vec<&str> = visiting[cycle_idx..].iter().map(String::as_str).collect();
+                chain.push(&target_rel);
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-IMPORT-CYCLE",
+                    message: format!("import cycle detected: {}", chain.join(" -> ")),
+                    span: imp.span,
+                });
+                continue;
+            }
+            if !self.modules.contains_key(&target_rel) {
+                let src = match load_import(&target_rel) {
+                    Ok(s) => s,
+                    Err(ImportLoadError::NotFound(msg)) => {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-IMPORT-NOT-FOUND",
+                            message: msg,
+                            span: imp.span,
+                        });
+                        continue;
+                    }
+                    Err(ImportLoadError::Escape(msg)) => {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-IMPORT-ESCAPE",
+                            message: msg,
+                            span: imp.span,
+                        });
+                        continue;
+                    }
+                    Err(ImportLoadError::Cycle(msg)) => {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-IMPORT-CYCLE",
+                            message: msg,
+                            span: imp.span,
+                        });
+                        continue;
+                    }
+                };
+                if let Some(ref cid) = src.canonical_id {
+                    if visiting_canon.contains(cid) {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-IMPORT-CYCLE",
+                            message: format!(
+                                "import cycle detected via '{}' ('{target_rel}')",
+                                imp.path
+                            ),
+                            span: imp.span,
+                        });
+                        continue;
+                    }
+                }
+                let parsed = match parse_pcm(&src.src) {
+                    Ok(ast) => ast,
+                    Err(e) => {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-IMPORT-PARSE",
+                            message: format!("in imported file '{target_rel}': {e}"),
+                            span: imp.span,
+                        });
+                        continue;
+                    }
+                };
+                if !parsed.mounts.is_empty() {
+                    diags.push(ResolveDiagnostic {
+                        code: "PCM-IMPORT-HAS-MOUNT",
+                        message: format!(
+                            "imported fragment '{}' ('{target_rel}') must declare only `submount` fragments (top-level `mount` is forbidden in imported files)",
+                            imp.path
+                        ),
+                        span: imp.span,
+                    });
+                    continue;
+                }
+                visiting.push(target_rel.clone());
+                let pushed_canon = if let Some(cid) = src.canonical_id.clone() {
+                    visiting_canon.push(cid);
+                    true
+                } else {
+                    false
+                };
+                self.load_module_recursive(
+                    target_rel.clone(),
+                    parsed,
+                    src.effective_provenance_path().to_string(),
+                    src.src.as_bytes().to_vec(),
+                    load_import,
+                    visiting,
+                    visiting_canon,
+                    diags,
+                );
+                if pushed_canon {
+                    visiting_canon.pop();
+                }
+                visiting.pop();
+            }
+            if let Some(target_mod) = self.modules.get(&target_rel) {
+                let sm_name = if target_mod.ast.submounts.iter().any(|s| s.name == imp.alias) {
+                    Some(imp.alias.clone())
+                } else if target_mod.ast.submounts.len() == 1 {
+                    Some(target_mod.ast.submounts[0].name.clone())
+                } else {
+                    None
+                };
+                match sm_name {
+                    Some(resolved_sm) => {
+                        alias_targets.insert(imp.alias.clone(), (target_rel, resolved_sm));
+                    }
+                    None if target_mod.ast.submounts.is_empty() => {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-UNKNOWN-SUBMOUNT",
+                            message: format!(
+                                "imported file '{}' declares no `submount` (expected '{}')",
+                                imp.path, imp.alias
+                            ),
+                            span: imp.span,
+                        });
+                    }
+                    None => {
+                        let available: Vec<&str> = target_mod
+                            .ast
+                            .submounts
+                            .iter()
+                            .map(|s| s.name.as_str())
+                            .collect();
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-UNKNOWN-SUBMOUNT",
+                            message: format!(
+                                "imported file '{}' has no `submount` named '{}' (available: {:?})",
+                                imp.path, imp.alias, available
+                            ),
+                            span: imp.span,
+                        });
+                    }
+                }
+            }
+        }
+        self.modules.insert(
+            cur_rel,
+            ParsedModule {
+                ast: cur_ast,
+                alias_targets,
+                provenance_path: cur_prov_path,
+                raw_bytes: cur_bytes,
+            },
+        );
+    }
+
+    /// Returns deterministically ordered, deduplicated `(provenance_path, raw_bytes)` for every
+    /// transitively imported fragment (excluding the owning root `.pcm` and collapsing duplicate
+    /// canonical provenance paths from same-workspace symlinks).
+    fn imported_module_provenance(&self) -> Vec<(String, Vec<u8>)> {
+        let mut by_prov_path: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let root_prov = self
+            .modules
+            .get(&self.root_rel)
+            .map(|m| m.provenance_path.as_str())
+            .unwrap_or("");
+        for (k, m) in &self.modules {
+            if k.as_str() == self.root_rel.as_str() || m.provenance_path == root_prov {
+                continue;
+            }
+            by_prov_path
+                .entry(m.provenance_path.clone())
+                .or_insert_with(|| m.raw_bytes.clone());
+        }
+        by_prov_path.into_iter().collect()
+    }
+}
+
+fn resolve_submount_machines(
+    submount: &SubMountDecl,
+    enclosing_machines: &[String],
+    index: &ManifestIndex,
+    diags: &mut Vec<ResolveDiagnostic>,
+) -> Vec<String> {
+    if submount.machines.is_empty() {
+        return enclosing_machines.to_vec();
+    }
+    let mut enclosing_by_ctx: BTreeMap<&str, &str> = BTreeMap::new();
+    for mp in enclosing_machines {
+        if let Some(ctx) = mp.split('.').next() {
+            enclosing_by_ctx.entry(ctx).or_insert(mp.as_str());
+        }
+    }
+    let enclosing_ctxs = mounted_contexts(enclosing_machines);
+    let mut seen_ctxs = BTreeSet::new();
+    let mut out = Vec::with_capacity(submount.machines.len());
+    for req in &submount.machines {
+        if req.contains('.') {
+            let segs: Vec<&str> = req.split('.').collect();
+            if segs.len() != 2 || segs[0].is_empty() || segs[1].is_empty() {
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-INVALID-MACHINE",
+                    message: format!(
+                        "submount '{}' machine target '{req}' must be `<context>` or `<context>.<machine>`",
+                        submount.name
+                    ),
+                    span: submount.span,
+                });
+                continue;
+            }
+            let cn = segs[0];
+            if !seen_ctxs.insert(cn.to_string()) {
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-DUPLICATE-CONTEXT",
+                    message: format!(
+                        "context '{cn}' declared more than once on submount '{}'",
+                        submount.name
+                    ),
+                    span: submount.span,
+                });
+                continue;
+            }
+            if !enclosing_machines.iter().any(|em| em == req) {
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-SUBMOUNT-CONTEXT",
+                    message: format!(
+                        "submount '{}' requires machine '{req}' which is not mounted by enclosing mount (enclosing: {:?})",
+                        submount.name, enclosing_machines
+                    ),
+                    span: submount.span,
+                });
+                continue;
+            }
+            if index.has_machine_manifests {
+                validate_machines(std::slice::from_ref(req), index, submount.span, diags);
+            }
+            out.push(req.clone());
+        } else {
+            if !seen_ctxs.insert(req.clone()) {
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-DUPLICATE-CONTEXT",
+                    message: format!(
+                        "context '{req}' declared more than once on submount '{}'",
+                        submount.name
+                    ),
+                    span: submount.span,
+                });
+                continue;
+            }
+            if let Some(full) = enclosing_by_ctx.get(req.as_str()) {
+                out.push((*full).to_string());
+            } else {
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-SUBMOUNT-CONTEXT",
+                    message: format!(
+                        "submount '{}' requires context '{req}' which is not mounted by enclosing mount (enclosing contexts: {:?})",
+                        submount.name, enclosing_ctxs
+                    ),
+                    span: submount.span,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn collect_submount_contexts(
+    target_mod: &str,
+    sm: &SubMountDecl,
+    graph: &ModuleGraph,
+    visited_submounts: &mut BTreeSet<(String, String)>,
+    out: &mut BTreeSet<String>,
+) {
+    let key = (target_mod.to_string(), sm.name.clone());
+    if visited_submounts.insert(key) {
+        for spec in &sm.machines {
+            let ctx = spec.split('.').next().unwrap_or(spec);
+            if !ctx.is_empty() {
+                out.insert(ctx.to_string());
+            }
+        }
+        collect_items_contexts(&sm.items, target_mod, graph, visited_submounts, out);
+    }
+}
+
+fn collect_subtree_contexts(
+    m: &MountDecl,
+    allow_submount_ref: bool,
+    cur_mod: &str,
+    graph: &ModuleGraph,
+    visited_submounts: &mut BTreeSet<(String, String)>,
+    out: &mut BTreeSet<String>,
+) {
     for spec in &m.machines {
         let ctx = spec.split('.').next().unwrap_or(spec);
         if !ctx.is_empty() {
             out.insert(ctx.to_string());
         }
     }
-    collect_items_contexts(&m.items, out);
+    if allow_submount_ref {
+        if let Some((target_mod, sm)) = graph.lookup_submount(cur_mod, &m.component) {
+            collect_submount_contexts(target_mod, sm, graph, visited_submounts, out);
+            return;
+        }
+    }
+    collect_items_contexts(&m.items, cur_mod, graph, visited_submounts, out);
 }
 
-fn collect_items_contexts(items: &[MountItem], out: &mut BTreeSet<String>) {
+fn collect_items_contexts(
+    items: &[MountItem],
+    cur_mod: &str,
+    graph: &ModuleGraph,
+    visited_submounts: &mut BTreeSet<(String, String)>,
+    out: &mut BTreeSet<String>,
+) {
     for item in items {
         match item {
-            MountItem::WhenMount { mount, .. } => collect_subtree_contexts(mount, out),
+            MountItem::SubMount { mount, .. } | MountItem::WhenMount { mount, .. } => {
+                collect_subtree_contexts(mount, true, cur_mod, graph, visited_submounts, out);
+            }
+            MountItem::MatchMount { arms, .. } => {
+                for arm in arms {
+                    collect_subtree_contexts(
+                        &arm.mount,
+                        true,
+                        cur_mod,
+                        graph,
+                        visited_submounts,
+                        out,
+                    );
+                }
+            }
             MountItem::EachBlock { body, .. } => match body {
-                EachBody::Inline { items, .. } => collect_items_contexts(items, out),
+                EachBody::Inline {
+                    component, items, ..
+                } => {
+                    if let Some(rc) = component {
+                        if let Some((target_mod, sm)) = graph.lookup_submount(cur_mod, rc) {
+                            collect_submount_contexts(
+                                target_mod,
+                                sm,
+                                graph,
+                                visited_submounts,
+                                out,
+                            );
+                            continue;
+                        }
+                    }
+                    collect_items_contexts(items, cur_mod, graph, visited_submounts, out);
+                }
                 EachBody::Match { arms, .. } => {
                     for arm in arms {
-                        collect_items_contexts(&arm.items, out);
+                        if let Some((target_mod, sm)) =
+                            graph.lookup_submount(cur_mod, &arm.component)
+                        {
+                            collect_submount_contexts(
+                                target_mod,
+                                sm,
+                                graph,
+                                visited_submounts,
+                                out,
+                            );
+                        } else {
+                            collect_items_contexts(
+                                &arm.items,
+                                cur_mod,
+                                graph,
+                                visited_submounts,
+                                out,
+                            );
+                        }
                     }
                 }
             },
@@ -1200,14 +1843,97 @@ fn collect_items_contexts(items: &[MountItem], out: &mut BTreeSet<String>) {
     }
 }
 
+/// Resolves a single-file `.pcm` AST (including any same-file `submount` declarations).
 pub fn resolve_pcm(
     pcm: &PcmFile,
     index: &ManifestIndex,
 ) -> Result<Vec<ResolvedMount>, Vec<ResolveDiagnostic>> {
+    if !pcm.imports.is_empty() {
+        let mut diags = Vec::new();
+        let graph = ModuleGraph::build_with_loader(
+            "<root>.pcm".to_string(),
+            pcm.clone(),
+            "<root>.pcm".to_string(),
+            None,
+            Vec::new(),
+            |target_rel| {
+                Err(ImportLoadError::NotFound(format!(
+                    "imported .pcm file '{target_rel}' not found"
+                )))
+            },
+            &mut diags,
+        );
+        if !diags.is_empty() {
+            return Err(diags);
+        }
+        return resolve_pcm_graph(&graph, index);
+    }
+    let graph = ModuleGraph::single_file(pcm.clone());
+    resolve_pcm_graph(&graph, index)
+}
+
+pub(crate) struct ResolvedPcmBundle {
+    pub mounts: Vec<ResolvedMount>,
+    pub imported_provenance: Vec<(String, Vec<u8>)>,
+}
+
+/// Resolves a root `.pcm` file using a host-provided pure import loader callback (single-pass
+/// parsing & cycle detection inside `paperclip-mount`, zero I/O), returning resolved root mounts
+/// AND deduplicated `(provenance_path, raw_bytes)` for every transitively imported fragment.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_pcm_with_loader<F>(
+    root_rel: String,
+    root_ast: PcmFile,
+    root_prov_path: String,
+    root_canon_id: Option<String>,
+    root_bytes: Vec<u8>,
+    load_import: F,
+    index: &ManifestIndex,
+) -> Result<ResolvedPcmBundle, Vec<ResolveDiagnostic>>
+where
+    F: FnMut(&str) -> Result<PcmSource, ImportLoadError>,
+{
     let mut diags = Vec::new();
+    let graph = ModuleGraph::build_with_loader(
+        root_rel,
+        root_ast,
+        root_prov_path,
+        root_canon_id,
+        root_bytes,
+        load_import,
+        &mut diags,
+    );
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+    let mounts = resolve_pcm_graph(&graph, index)?;
+    let imported_provenance = graph.imported_module_provenance();
+    Ok(ResolvedPcmBundle {
+        mounts,
+        imported_provenance,
+    })
+}
+
+fn resolve_pcm_graph(
+    graph: &ModuleGraph,
+    index: &ManifestIndex,
+) -> Result<Vec<ResolvedMount>, Vec<ResolveDiagnostic>> {
+    let mut diags = Vec::new();
+    let Some(root_mod) = graph.modules.get(&graph.root_rel) else {
+        return Ok(Vec::new());
+    };
+    if root_mod.ast.mounts.is_empty() && !root_mod.ast.submounts.is_empty() {
+        diags.push(ResolveDiagnostic {
+            code: "PCM-FRAGMENT-ONLY",
+            message: "file declares only `submount` fragments and no top-level `mount`; import it from a root .pcm file".to_string(),
+            span: root_mod.ast.submounts[0].span,
+        });
+        return Err(diags);
+    }
     let mut out = Vec::new();
     let mut seen_root_components = BTreeSet::new();
-    for m in &pcm.mounts {
+    let mut active_submounts = Vec::new();
+    for m in &root_mod.ast.mounts {
         if !seen_root_components.insert(m.component.clone()) {
             diags.push(ResolveDiagnostic {
                 code: "PCM-DUPLICATE-MOUNT",
@@ -1221,15 +1947,27 @@ pub fn resolve_pcm(
         }
         let primary_ctx = primary_context_of(&m.machines);
         let mut all_ctxs = BTreeSet::new();
-        collect_subtree_contexts(m, &mut all_ctxs);
+        let mut visited_submounts = BTreeSet::new();
+        collect_subtree_contexts(
+            m,
+            false,
+            &graph.root_rel,
+            graph,
+            &mut visited_submounts,
+            &mut all_ctxs,
+        );
         let qualify_runtime = all_ctxs.len() > 1;
         let rm = resolve_mount(
             m,
+            false,
             &primary_ctx,
             &m.machines,
             qualify_runtime,
             None,
             &m.component,
+            &graph.root_rel,
+            graph,
+            &mut active_submounts,
             index,
             &mut diags,
         );
@@ -1245,14 +1983,134 @@ pub fn resolve_pcm(
 #[allow(clippy::too_many_arguments)]
 fn resolve_mount(
     m: &MountDecl,
+    allow_submount_ref: bool,
     primary_ctx: &str,
     inherited_machines: &[String],
     qualify_runtime: bool,
     row_scope: Option<&RowScope>,
     instance_path: &str,
+    cur_mod: &str,
+    graph: &ModuleGraph,
+    active_submounts: &mut Vec<(String, String)>,
     index: &ManifestIndex,
     diags: &mut Vec<ResolveDiagnostic>,
 ) -> ResolvedMount {
+    if allow_submount_ref {
+        if let Some((target_mod, sm)) = graph.lookup_submount(cur_mod, &m.component) {
+            if m.has_body {
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-SUBMOUNT-INLINE-BODY",
+                    message: format!(
+                        "submount '{}' cannot specify an inline `{{ ... }}` body at mount site",
+                        m.component
+                    ),
+                    span: m.span,
+                });
+            }
+            let sub_key = (target_mod.to_string(), sm.name.clone());
+            if active_submounts.contains(&sub_key) {
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-IMPORT-CYCLE",
+                    message: format!(
+                        "recursive submount cycle detected for '{}' in '{target_mod}'",
+                        sm.name
+                    ),
+                    span: m.span,
+                });
+                return ResolvedMount {
+                    component: sm.component.clone(),
+                    machines: inherited_machines.to_vec(),
+                    primary_context: primary_ctx.to_string(),
+                    qualify_runtime,
+                    at_slot: m.at_slot.clone(),
+                    props: Vec::new(),
+                    signals: Vec::new(),
+                    sub_mounts: Vec::new(),
+                    when_mounts: Vec::new(),
+                    match_mounts: Vec::new(),
+                    each_blocks: Vec::new(),
+                    extern_slots: Vec::new(),
+                    mounted_instances: Vec::new(),
+                    edges: Vec::new(),
+                    expanded_wildcards: Vec::new(),
+                    manifest_verified: index.has_ui_manifests && index.has_machine_manifests,
+                };
+            }
+            let enclosing_machines = if m.machines.is_empty() {
+                inherited_machines.to_vec()
+            } else {
+                validate_machines(&m.machines, index, m.span, diags);
+                m.machines.clone()
+            };
+            let diag_start = diags.len();
+            let eff_machines = resolve_submount_machines(sm, &enclosing_machines, index, diags);
+            let eff_ctx = if eff_machines.is_empty() {
+                primary_ctx.to_string()
+            } else {
+                primary_context_of(&eff_machines)
+            };
+            let comp_info = index.components.get(&sm.component);
+            if index.has_ui_manifests && comp_info.is_none() {
+                diags.push(ResolveDiagnostic {
+                    code: "PCM-UNKNOWN-COMPONENT",
+                    message: format!("component '{}' not found in ui.manifest.v1", sm.component),
+                    span: sm.span,
+                });
+            }
+            let mut mounted_instances = vec![MountedInstanceEvidence {
+                instance: instance_path.to_string(),
+                component: sm.component.clone(),
+            }];
+            let mut edges = Vec::new();
+            let mut expanded_wildcards = Vec::new();
+            active_submounts.push(sub_key);
+            let resolved = resolve_items(
+                &sm.component,
+                instance_path,
+                comp_info,
+                &eff_ctx,
+                &eff_machines,
+                qualify_runtime,
+                row_scope,
+                &sm.items,
+                target_mod,
+                graph,
+                active_submounts,
+                index,
+                &mut mounted_instances,
+                &mut edges,
+                &mut expanded_wildcards,
+                diags,
+            );
+            active_submounts.pop();
+            if target_mod != graph.root_rel {
+                for d in &mut diags[diag_start..] {
+                    if !d.message.starts_with("in '") {
+                        d.message = format!("in '{target_mod}': {}", d.message);
+                    }
+                }
+            }
+            return ResolvedMount {
+                component: sm.component.clone(),
+                machines: eff_machines,
+                primary_context: eff_ctx,
+                qualify_runtime,
+                at_slot: m.at_slot.clone(),
+                props: resolved.props,
+                signals: resolved.signals,
+                sub_mounts: resolved.sub_mounts,
+                when_mounts: resolved.when_mounts,
+                match_mounts: resolved.match_mounts,
+                each_blocks: resolved.each_blocks,
+                extern_slots: resolved.extern_slots,
+                mounted_instances,
+                edges,
+                expanded_wildcards,
+                manifest_verified: index.has_ui_manifests && index.has_machine_manifests,
+            };
+        }
+    }
+
     let eff_machines = if m.machines.is_empty() {
         inherited_machines.to_vec()
     } else {
@@ -1291,6 +2149,9 @@ fn resolve_mount(
         qualify_runtime,
         row_scope,
         &m.items,
+        cur_mod,
+        graph,
+        active_submounts,
         index,
         &mut mounted_instances,
         &mut edges,
@@ -1302,6 +2163,7 @@ fn resolve_mount(
         component: m.component.clone(),
         machines: eff_machines,
         primary_context: eff_ctx,
+        qualify_runtime,
         at_slot: m.at_slot.clone(),
         props: resolved.props,
         signals: resolved.signals,
@@ -1317,6 +2179,7 @@ fn resolve_mount(
     }
 }
 
+#[derive(Default)]
 struct ResolvedItems {
     props: Vec<ResolvedPropBind>,
     signals: Vec<ResolvedSignalBind>,
@@ -1325,6 +2188,181 @@ struct ResolvedItems {
     match_mounts: Vec<ResolvedMatchMount>,
     each_blocks: Vec<ResolvedEach>,
     extern_slots: Vec<ResolvedExternSlot>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_row_submount_items(
+    sm: &SubMountDecl,
+    target_mod: &str,
+    has_body: bool,
+    ref_name: &str,
+    ref_span: Span,
+    row_inst: &str,
+    primary_ctx: &str,
+    eff_machines: &[String],
+    qualify_runtime: bool,
+    row_scope: &RowScope,
+    graph: &ModuleGraph,
+    active_submounts: &mut Vec<(String, String)>,
+    index: &ManifestIndex,
+    mounted_instances: &mut Vec<MountedInstanceEvidence>,
+    edges: &mut Vec<ResolvedEdge>,
+    expanded_wildcards: &mut Vec<String>,
+    diags: &mut Vec<ResolveDiagnostic>,
+) -> ResolvedItems {
+    if has_body {
+        diags.push(ResolveDiagnostic {
+            code: "PCM-SUBMOUNT-INLINE-BODY",
+            message: format!(
+                "submount '{ref_name}' cannot specify an inline `{{ ... }}` body at `each` row site"
+            ),
+            span: ref_span,
+        });
+    }
+    let sub_key = (target_mod.to_string(), sm.name.clone());
+    if active_submounts.contains(&sub_key) {
+        diags.push(ResolveDiagnostic {
+            code: "PCM-IMPORT-CYCLE",
+            message: format!(
+                "recursive submount cycle detected for '{}' in '{target_mod}'",
+                sm.name
+            ),
+            span: ref_span,
+        });
+        return ResolvedItems::default();
+    }
+    let diag_start = diags.len();
+    let scoped_machines = resolve_submount_machines(sm, eff_machines, index, diags);
+    let scoped_ctx = if scoped_machines.is_empty() {
+        primary_ctx.to_string()
+    } else {
+        primary_context_of(&scoped_machines)
+    };
+    let row_comp_info = index.components.get(&sm.component);
+    if index.has_ui_manifests && row_comp_info.is_none() {
+        diags.push(ResolveDiagnostic {
+            code: "PCM-UNKNOWN-COMPONENT",
+            message: format!("component '{}' not found in ui.manifest.v1", sm.component),
+            span: sm.span,
+        });
+    }
+    mounted_instances.push(MountedInstanceEvidence {
+        instance: row_inst.to_string(),
+        component: sm.component.clone(),
+    });
+    active_submounts.push(sub_key);
+    let r = resolve_items(
+        &sm.component,
+        row_inst,
+        row_comp_info,
+        &scoped_ctx,
+        &scoped_machines,
+        qualify_runtime,
+        Some(row_scope),
+        &sm.items,
+        target_mod,
+        graph,
+        active_submounts,
+        index,
+        mounted_instances,
+        edges,
+        expanded_wildcards,
+        diags,
+    );
+    active_submounts.pop();
+    if target_mod != graph.root_rel {
+        for d in &mut diags[diag_start..] {
+            if !d.message.starts_with("in '") {
+                d.message = format!("in '{target_mod}': {}", d.message);
+            }
+        }
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_wildcard_fields<F>(
+    prefix: &str,
+    component: &str,
+    instance_path: &str,
+    cinfo: &UiComponentInfo,
+    source_fields: &BTreeMap<String, String>,
+    explicit_props: &BTreeSet<String>,
+    bound_props: &mut BTreeSet<String>,
+    generated_keys: &mut BTreeMap<String, &'static str>,
+    props: &mut Vec<ResolvedPropBind>,
+    edges: &mut Vec<ResolvedEdge>,
+    expanded_wildcards: &mut Vec<String>,
+    span: Span,
+    diags: &mut Vec<ResolveDiagnostic>,
+    make_paths: F,
+) where
+    F: Fn(&str) -> (String, String),
+{
+    let pattern = format!("bind {prefix}.*");
+    let mut matched_any = false;
+    for (pname, pinfo) in &cinfo.ports {
+        if explicit_props.contains(pname) {
+            continue;
+        }
+        let Some(field_ty) = source_fields.get(pname) else {
+            continue;
+        };
+        if !wildcard_port_matches(pinfo, field_ty) {
+            continue;
+        }
+        if !bound_props.insert(pname.clone()) {
+            diags.push(ResolveDiagnostic {
+                code: "PCM-DUPLICATE-WILDCARD",
+                message: format!(
+                    "overlapping wildcard `bind {prefix}.*` collides on {} '{pname}' of '{component}'",
+                    pinfo.kind
+                ),
+                span,
+            });
+            continue;
+        }
+        if !reserve_generated_key(generated_keys, pname, "prop", component, span, diags) {
+            continue;
+        }
+        matched_any = true;
+        let (canonical_from, runtime_from) = make_paths(pname);
+        let sink = infer_sink(pname, pinfo.sink.as_deref());
+        let extern_adapter = pinfo
+            .extern_adapter
+            .clone()
+            .or_else(|| cinfo.extern_adapter.clone());
+        props.push(ResolvedPropBind {
+            prop: pname.clone(),
+            from: runtime_from,
+            transforms: Vec::new(),
+            wildcard: true,
+            is_url_sink: sink.as_deref() == Some("url_href"),
+            value_type: Some(field_ty.clone()),
+        });
+        expanded_wildcards.push(format!("{pattern} => {component}.{pname} <- {canonical_from}"));
+        edges.push(ResolvedEdge {
+            instance: instance_path.to_string(),
+            from: canonical_from,
+            to: format!("{component}.{pname}"),
+            kind: "prop".into(),
+            transforms: Vec::new(),
+            extern_adapter,
+            wildcard: true,
+            wildcard_pattern: Some(pattern.clone()),
+            privileged: false,
+            sink,
+        });
+    }
+    if !matched_any {
+        diags.push(ResolveDiagnostic {
+            code: "PCM-WILDCARD-EMPTY",
+            message: format!(
+                "`bind {prefix}.*` matched 0 unbound props or boolean variants on '{component}'"
+            ),
+            span,
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1337,6 +2375,9 @@ fn resolve_items(
     qualify_runtime: bool,
     row_scope: Option<&RowScope>,
     items: &[MountItem],
+    cur_mod: &str,
+    graph: &ModuleGraph,
+    active_submounts: &mut Vec<(String, String)>,
     index: &ManifestIndex,
     mounted_instances: &mut Vec<MountedInstanceEvidence>,
     edges: &mut Vec<ResolvedEdge>,
@@ -1452,7 +2493,19 @@ fn resolve_items(
                 });
             }
             MountItem::WildcardBind { prefix, span } => {
-                if !seen_bind_wildcards.insert(prefix.clone()) {
+                let prefix_segs: Vec<&str> = prefix.split('.').collect();
+                let is_row_prefix = matches!(prefix_segs.first().copied(), Some("row" | "item"));
+                let dedup_key = if prefix == "row" || prefix == "item" {
+                    "__row__".to_string()
+                } else if let Some(rest) = prefix
+                    .strip_prefix("row.")
+                    .or_else(|| prefix.strip_prefix("item."))
+                {
+                    format!("__row__.{rest}")
+                } else {
+                    prefix.clone()
+                };
+                if !seen_bind_wildcards.insert(dedup_key) {
                     diags.push(ResolveDiagnostic {
                         code: "PCM-DUPLICATE-WILDCARD",
                         message: format!("duplicate wildcard `bind {prefix}.*` on '{component}'"),
@@ -1470,7 +2523,60 @@ fn resolve_items(
                     });
                     continue;
                 };
-                let prefix_segs: Vec<&str> = prefix.split('.').collect();
+                if is_row_prefix {
+                    let Some(rs) = row_scope else {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-WILDCARD-UNRESOLVED",
+                            message: format!(
+                                "`bind {prefix}.*` cannot be used outside an `each` collection scope"
+                            ),
+                            span: *span,
+                        });
+                        continue;
+                    };
+                    if prefix_segs.len() == 1 {
+                        let Some(ref row_fields) = rs.row_fields else {
+                            diags.push(ResolveDiagnostic {
+                                code: "PCM-WILDCARD-UNRESOLVED",
+                                message: format!(
+                                    "`bind {prefix}.*` requires typed row struct fields in machine.manifest.v1"
+                                ),
+                                span: *span,
+                            });
+                            continue;
+                        };
+                        expand_wildcard_fields(
+                            prefix,
+                            component,
+                            instance_path,
+                            cinfo,
+                            row_fields,
+                            &explicit_props,
+                            &mut bound_props,
+                            &mut generated_keys,
+                            &mut props,
+                            edges,
+                            expanded_wildcards,
+                            *span,
+                            diags,
+                            |pname| {
+                                (
+                                    format!("{}.{prefix}.{pname}", rs.scope_prefix),
+                                    format!("{prefix}.{pname}"),
+                                )
+                            },
+                        );
+                    } else {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-WILDCARD-UNRESOLVED",
+                            message: format!(
+                                "`bind {prefix}.*` must target `row.*`, `item.*`, `<view>.*`, or `<ctx>.<view>.*`"
+                            ),
+                            span: *span,
+                        });
+                    }
+                    continue;
+                }
                 let resolved_view: Option<(&str, &str, &MachineViewInfo)> = match prefix_segs
                     .as_slice()
                 {
@@ -1524,7 +2630,7 @@ fn resolve_items(
                         diags.push(ResolveDiagnostic {
                             code: "PCM-WILDCARD-UNRESOLVED",
                             message: format!(
-                                "`bind {prefix}.*` must target `<view>.*` or `<ctx>.<view>.*`"
+                                "`bind {prefix}.*` must target `<view>.*`, `<ctx>.<view>.*`, `row.*`, or `item.*`"
                             ),
                             span: *span,
                         });
@@ -1542,79 +2648,30 @@ fn resolve_items(
                     });
                     continue;
                 };
-                let pattern = format!("bind {prefix}.*");
-                let mut matched_any = false;
-                for (pname, pinfo) in &cinfo.ports {
-                    if pinfo.kind != "prop" || explicit_props.contains(pname) {
-                        continue;
-                    }
-                    if vinfo.fields.contains_key(pname) {
-                        if !bound_props.insert(pname.clone()) {
-                            diags.push(ResolveDiagnostic {
-                                code: "PCM-DUPLICATE-WILDCARD",
-                                message: format!(
-                                    "overlapping wildcard `bind {prefix}.*` collides on prop '{pname}' of '{component}'"
-                                ),
-                                span: *span,
-                            });
-                            continue;
-                        }
-                        if !reserve_generated_key(
-                            &mut generated_keys,
-                            pname,
-                            "prop",
-                            component,
-                            *span,
-                            diags,
-                        ) {
-                            continue;
-                        }
-                        matched_any = true;
+                expand_wildcard_fields(
+                    prefix,
+                    component,
+                    instance_path,
+                    cinfo,
+                    &vinfo.fields,
+                    &explicit_props,
+                    &mut bound_props,
+                    &mut generated_keys,
+                    &mut props,
+                    edges,
+                    expanded_wildcards,
+                    *span,
+                    diags,
+                    |pname| {
                         let canonical_from = format!("{resolved_ctx}.{view_name}.{pname}");
                         let runtime_from = if qualify_runtime {
                             canonical_from.clone()
                         } else {
                             format!("{view_name}.{pname}")
                         };
-                        let sink = infer_sink(pname, pinfo.sink.as_deref());
-                        let extern_adapter = pinfo
-                            .extern_adapter
-                            .clone()
-                            .or_else(|| cinfo.extern_adapter.clone());
-                        props.push(ResolvedPropBind {
-                            prop: pname.clone(),
-                            from: runtime_from,
-                            transforms: Vec::new(),
-                            wildcard: true,
-                            is_url_sink: sink.as_deref() == Some("url_href"),
-                            value_type: vinfo.fields.get(pname).cloned(),
-                        });
-                        expanded_wildcards.push(format!(
-                            "{pattern} => {component}.{pname} <- {canonical_from}"
-                        ));
-                        edges.push(ResolvedEdge {
-                            instance: instance_path.to_string(),
-                            from: canonical_from,
-                            to: format!("{component}.{pname}"),
-                            kind: "prop".into(),
-                            transforms: Vec::new(),
-                            extern_adapter,
-                            wildcard: true,
-                            wildcard_pattern: Some(pattern.clone()),
-                            privileged: false,
-                            sink,
-                        });
-                    }
-                }
-                if !matched_any {
-                    diags.push(ResolveDiagnostic {
-                        code: "PCM-WILDCARD-EMPTY",
-                        message: format!(
-                            "`bind {prefix}.*` matched 0 unbound props on '{component}'"
-                        ),
-                        span: *span,
-                    });
-                }
+                        (canonical_from, runtime_from)
+                    },
+                );
             }
             MountItem::SignalBind {
                 signal,
@@ -1995,7 +3052,11 @@ fn resolve_items(
                 }
             }
             MountItem::SubMount { mount, span } => {
-                let slot_name = mount.at_slot.as_deref().unwrap_or(&mount.component);
+                let resolved_comp_name = graph
+                    .lookup_submount(cur_mod, &mount.component)
+                    .map(|(_, sm)| sm.component.as_str())
+                    .unwrap_or(mount.component.as_str());
+                let slot_name = mount.at_slot.as_deref().unwrap_or(resolved_comp_name);
                 validate_slot_port(comp_info, component, slot_name, *span, diags);
                 if !bound_slots.insert(slot_name.to_string()) {
                     diags.push(ResolveDiagnostic {
@@ -2028,14 +3089,18 @@ fn resolve_items(
                     sink: None,
                 });
                 let child_instance =
-                    format!("{instance_path}.mount[{slot_name}].{}", mount.component);
+                    format!("{instance_path}.mount[{slot_name}].{resolved_comp_name}");
                 let sub = resolve_mount(
                     mount,
+                    true,
                     primary_ctx,
                     eff_machines,
                     qualify_runtime,
                     row_scope,
                     &child_instance,
+                    cur_mod,
+                    graph,
+                    active_submounts,
                     index,
                     diags,
                 );
@@ -2056,7 +3121,11 @@ fn resolve_items(
                     *span,
                     diags,
                 );
-                let slot_name = mount.at_slot.as_deref().unwrap_or(&mount.component);
+                let resolved_comp_name = graph
+                    .lookup_submount(cur_mod, &mount.component)
+                    .map(|(_, sm)| sm.component.as_str())
+                    .unwrap_or(mount.component.as_str());
+                let slot_name = mount.at_slot.as_deref().unwrap_or(resolved_comp_name);
                 validate_slot_port(comp_info, component, slot_name, *span, diags);
                 if !bound_slots.insert(slot_name.to_string()) {
                     diags.push(ResolveDiagnostic {
@@ -2089,14 +3158,18 @@ fn resolve_items(
                     sink: None,
                 });
                 let child_instance =
-                    format!("{instance_path}.when[{slot_name}].{}", mount.component);
+                    format!("{instance_path}.when[{slot_name}].{resolved_comp_name}");
                 let sub = resolve_mount(
                     mount,
+                    true,
                     primary_ctx,
                     eff_machines,
                     qualify_runtime,
                     row_scope,
                     &child_instance,
+                    cur_mod,
+                    graph,
+                    active_submounts,
                     index,
                     diags,
                 );
@@ -2192,17 +3265,25 @@ fn resolve_items(
                             });
                         }
                     }
+                    let resolved_arm_comp = graph
+                        .lookup_submount(cur_mod, &arm.mount.component)
+                        .map(|(_, sm)| sm.component.as_str())
+                        .unwrap_or(arm.mount.component.as_str());
                     let arm_inst = format!(
-                        "{instance_path}.match[{slot}][{}].{}",
-                        arm.variant, arm.mount.component
+                        "{instance_path}.match[{slot}][{}].{resolved_arm_comp}",
+                        arm.variant
                     );
                     let sub = resolve_mount(
                         &arm.mount,
+                        true,
                         primary_ctx,
                         eff_machines,
                         qualify_runtime,
                         row_scope,
                         &arm_inst,
+                        cur_mod,
+                        graph,
+                        active_submounts,
                         index,
                         diags,
                     );
@@ -2301,6 +3382,7 @@ fn resolve_items(
                 let child_row_scope = RowScope {
                     owner_ctx: col_src.owner_ctx.clone(),
                     elem_type: elem_type.clone(),
+                    row_fields: elem_struct.cloned(),
                     scope_prefix: col_src.canonical_path.clone(),
                 };
 
@@ -2321,26 +3403,45 @@ fn resolve_items(
                     EachBody::Inline {
                         component: row_comp_opt,
                         items: row_items,
+                        has_body,
                     } => {
-                        if index.has_ui_manifests && row_comp_opt.is_none() {
-                            diags.push(ResolveDiagnostic {
-                                code: "PCM-MISSING-ROW-COMPONENT",
-                                message: format!(
-                                    "`each {slot}` must specify an explicit row component (`=> ComponentName`) when ui.manifest.v1 is provided"
-                                ),
-                                span: *span,
-                            });
-                        }
-                        let target_comp = row_comp_opt
-                            .as_deref()
-                            .map(|c| c.to_string())
-                            .unwrap_or_else(|| format!("{component}.{slot}"));
-                        let row_comp_info = row_comp_opt
-                            .as_deref()
-                            .and_then(|c| index.components.get(c));
-                        if index.has_ui_manifests {
-                            if let Some(rc) = row_comp_opt {
-                                if row_comp_info.is_none() {
+                        if let Some(rc) = row_comp_opt {
+                            if let Some((target_mod, sm)) = graph.lookup_submount(cur_mod, rc) {
+                                let row_inst =
+                                    format!("{instance_path}.each[{slot}].{}", sm.component);
+                                let r = resolve_row_submount_items(
+                                    sm,
+                                    target_mod,
+                                    *has_body,
+                                    rc,
+                                    *span,
+                                    &row_inst,
+                                    primary_ctx,
+                                    eff_machines,
+                                    qualify_runtime,
+                                    &child_row_scope,
+                                    graph,
+                                    active_submounts,
+                                    index,
+                                    mounted_instances,
+                                    edges,
+                                    expanded_wildcards,
+                                    diags,
+                                );
+                                ResolvedEachBody::Inline {
+                                    component: Some(sm.component.clone()),
+                                    props: r.props,
+                                    signals: r.signals,
+                                    sub_mounts: r.sub_mounts,
+                                    when_mounts: r.when_mounts,
+                                    match_mounts: r.match_mounts,
+                                    nested_each: r.each_blocks,
+                                    extern_slots: r.extern_slots,
+                                }
+                            } else {
+                                let target_comp = rc.clone();
+                                let row_comp_info = index.components.get(rc);
+                                if index.has_ui_manifests && row_comp_info.is_none() {
                                     diags.push(ResolveDiagnostic {
                                         code: "PCM-UNKNOWN-COMPONENT",
                                         message: format!(
@@ -2349,39 +3450,80 @@ fn resolve_items(
                                         span: *span,
                                     });
                                 }
+                                let row_inst = format!("{instance_path}.each[{slot}].{target_comp}");
+                                mounted_instances.push(MountedInstanceEvidence {
+                                    instance: row_inst.clone(),
+                                    component: rc.clone(),
+                                });
+                                let r = resolve_items(
+                                    &target_comp,
+                                    &row_inst,
+                                    row_comp_info,
+                                    primary_ctx,
+                                    eff_machines,
+                                    qualify_runtime,
+                                    Some(&child_row_scope),
+                                    row_items,
+                                    cur_mod,
+                                    graph,
+                                    active_submounts,
+                                    index,
+                                    mounted_instances,
+                                    edges,
+                                    expanded_wildcards,
+                                    diags,
+                                );
+                                ResolvedEachBody::Inline {
+                                    component: Some(target_comp),
+                                    props: r.props,
+                                    signals: r.signals,
+                                    sub_mounts: r.sub_mounts,
+                                    when_mounts: r.when_mounts,
+                                    match_mounts: r.match_mounts,
+                                    nested_each: r.each_blocks,
+                                    extern_slots: r.extern_slots,
+                                }
                             }
-                        }
-                        let row_inst = format!("{instance_path}.each[{slot}].{target_comp}");
-                        if let Some(rc) = row_comp_opt {
-                            mounted_instances.push(MountedInstanceEvidence {
-                                instance: row_inst.clone(),
-                                component: rc.clone(),
-                            });
-                        }
-                        let r = resolve_items(
-                            &target_comp,
-                            &row_inst,
-                            row_comp_info,
-                            primary_ctx,
-                            eff_machines,
-                            qualify_runtime,
-                            Some(&child_row_scope),
-                            row_items,
-                            index,
-                            mounted_instances,
-                            edges,
-                            expanded_wildcards,
-                            diags,
-                        );
-                        ResolvedEachBody::Inline {
-                            component: row_comp_opt.clone(),
-                            props: r.props,
-                            signals: r.signals,
-                            sub_mounts: r.sub_mounts,
-                            when_mounts: r.when_mounts,
-                            match_mounts: r.match_mounts,
-                            nested_each: r.each_blocks,
-                            extern_slots: r.extern_slots,
+                        } else {
+                            if index.has_ui_manifests {
+                                diags.push(ResolveDiagnostic {
+                                    code: "PCM-MISSING-ROW-COMPONENT",
+                                    message: format!(
+                                        "`each {slot}` must specify an explicit row component (`=> ComponentName`) when ui.manifest.v1 is provided"
+                                    ),
+                                    span: *span,
+                                });
+                            }
+                            let target_comp = format!("{component}.{slot}");
+                            let row_inst = format!("{instance_path}.each[{slot}].{target_comp}");
+                            let r = resolve_items(
+                                &target_comp,
+                                &row_inst,
+                                None,
+                                primary_ctx,
+                                eff_machines,
+                                qualify_runtime,
+                                Some(&child_row_scope),
+                                row_items,
+                                cur_mod,
+                                graph,
+                                active_submounts,
+                                index,
+                                mounted_instances,
+                                edges,
+                                expanded_wildcards,
+                                diags,
+                            );
+                            ResolvedEachBody::Inline {
+                                component: None,
+                                props: r.props,
+                                signals: r.signals,
+                                sub_mounts: r.sub_mounts,
+                                when_mounts: r.when_mounts,
+                                match_mounts: r.match_mounts,
+                                nested_each: r.each_blocks,
+                                extern_slots: r.extern_slots,
+                            }
                         }
                     }
                     EachBody::Match { discriminant, arms } => {
@@ -2421,51 +3563,93 @@ fn resolve_items(
                                     });
                                 }
                             }
-                            let arm_info = index.components.get(&arm.component);
-                            if index.has_ui_manifests && arm_info.is_none() {
-                                diags.push(ResolveDiagnostic {
-                                    code: "PCM-UNKNOWN-COMPONENT",
-                                    message: format!(
-                                        "match arm component '{}' not found in ui.manifest.v1",
-                                        arm.component
-                                    ),
-                                    span: arm.span,
+                            if let Some((target_mod, sm)) =
+                                graph.lookup_submount(cur_mod, &arm.component)
+                            {
+                                let arm_inst = format!(
+                                    "{instance_path}.each[{slot}].match[{}].{}",
+                                    arm.variant, sm.component
+                                );
+                                let r = resolve_row_submount_items(
+                                    sm,
+                                    target_mod,
+                                    arm.has_body,
+                                    &arm.component,
+                                    arm.span,
+                                    &arm_inst,
+                                    primary_ctx,
+                                    eff_machines,
+                                    qualify_runtime,
+                                    &child_row_scope,
+                                    graph,
+                                    active_submounts,
+                                    index,
+                                    mounted_instances,
+                                    edges,
+                                    expanded_wildcards,
+                                    diags,
+                                );
+                                rarms.push(ResolvedMatchArm {
+                                    variant: arm.variant.clone(),
+                                    component: sm.component.clone(),
+                                    props: r.props,
+                                    signals: r.signals,
+                                    sub_mounts: r.sub_mounts,
+                                    when_mounts: r.when_mounts,
+                                    match_mounts: r.match_mounts,
+                                    nested_each: r.each_blocks,
+                                    extern_slots: r.extern_slots,
+                                });
+                            } else {
+                                let arm_info = index.components.get(&arm.component);
+                                if index.has_ui_manifests && arm_info.is_none() {
+                                    diags.push(ResolveDiagnostic {
+                                        code: "PCM-UNKNOWN-COMPONENT",
+                                        message: format!(
+                                            "match arm component '{}' not found in ui.manifest.v1",
+                                            arm.component
+                                        ),
+                                        span: arm.span,
+                                    });
+                                }
+                                let arm_inst = format!(
+                                    "{instance_path}.each[{slot}].match[{}].{}",
+                                    arm.variant, arm.component
+                                );
+                                mounted_instances.push(MountedInstanceEvidence {
+                                    instance: arm_inst.clone(),
+                                    component: arm.component.clone(),
+                                });
+                                let r = resolve_items(
+                                    &arm.component,
+                                    &arm_inst,
+                                    arm_info,
+                                    primary_ctx,
+                                    eff_machines,
+                                    qualify_runtime,
+                                    Some(&child_row_scope),
+                                    &arm.items,
+                                    cur_mod,
+                                    graph,
+                                    active_submounts,
+                                    index,
+                                    mounted_instances,
+                                    edges,
+                                    expanded_wildcards,
+                                    diags,
+                                );
+                                rarms.push(ResolvedMatchArm {
+                                    variant: arm.variant.clone(),
+                                    component: arm.component.clone(),
+                                    props: r.props,
+                                    signals: r.signals,
+                                    sub_mounts: r.sub_mounts,
+                                    when_mounts: r.when_mounts,
+                                    match_mounts: r.match_mounts,
+                                    nested_each: r.each_blocks,
+                                    extern_slots: r.extern_slots,
                                 });
                             }
-                            let arm_inst = format!(
-                                "{instance_path}.each[{slot}].match[{}].{}",
-                                arm.variant, arm.component
-                            );
-                            mounted_instances.push(MountedInstanceEvidence {
-                                instance: arm_inst.clone(),
-                                component: arm.component.clone(),
-                            });
-                            let r = resolve_items(
-                                &arm.component,
-                                &arm_inst,
-                                arm_info,
-                                primary_ctx,
-                                eff_machines,
-                                qualify_runtime,
-                                Some(&child_row_scope),
-                                &arm.items,
-                                index,
-                                mounted_instances,
-                                edges,
-                                expanded_wildcards,
-                                diags,
-                            );
-                            rarms.push(ResolvedMatchArm {
-                                variant: arm.variant.clone(),
-                                component: arm.component.clone(),
-                                props: r.props,
-                                signals: r.signals,
-                                sub_mounts: r.sub_mounts,
-                                when_mounts: r.when_mounts,
-                                match_mounts: r.match_mounts,
-                                nested_each: r.each_blocks,
-                                extern_slots: r.extern_slots,
-                            });
                         }
                         ResolvedEachBody::Match {
                             discriminant: discriminant.clone(),

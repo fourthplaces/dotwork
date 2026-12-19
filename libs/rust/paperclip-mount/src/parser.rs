@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    EachBody, MatchArm, MatchMountArm, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue,
-    Span,
+    EachBody, ImportDecl, MatchArm, MatchMountArm, MountDecl, MountItem, PcmFile, SignalArg,
+    SignalArgValue, Span, SubMountDecl,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,11 +433,105 @@ impl Parser {
     }
 
     fn parse_file(&mut self) -> Result<PcmFile, ParseError> {
+        let mut imports = Vec::new();
+        let mut seen_aliases = BTreeSet::new();
+        let mut submounts = Vec::new();
+        let mut seen_submounts = BTreeSet::new();
         let mut mounts = Vec::new();
         while self.peek().kind != TokKind::Eof {
-            mounts.push(self.parse_mount(true)?);
+            if self.is_kw("import") {
+                let imp = self.parse_import()?;
+                if !seen_aliases.insert(imp.alias.clone()) {
+                    return Err(ParseError {
+                        message: format!("duplicate import alias '{}'", imp.alias),
+                        span: imp.span,
+                    });
+                }
+                imports.push(imp);
+            } else if self.is_kw("submount") {
+                let sm = self.parse_submount()?;
+                if !seen_submounts.insert(sm.name.clone()) {
+                    return Err(ParseError {
+                        message: format!("duplicate submount declaration '{}'", sm.name),
+                        span: sm.span,
+                    });
+                }
+                submounts.push(sm);
+            } else {
+                mounts.push(self.parse_mount(true)?);
+            }
         }
-        Ok(PcmFile { mounts })
+        for sm in &submounts {
+            if seen_aliases.contains(&sm.name) {
+                return Err(ParseError {
+                    message: format!(
+                        "submount '{}' collides with import alias '{}'",
+                        sm.name, sm.name
+                    ),
+                    span: sm.span,
+                });
+            }
+        }
+        Ok(PcmFile {
+            imports,
+            submounts,
+            mounts,
+        })
+    }
+
+    fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
+        let span = self.expect_kw("import")?;
+        let path = match self.bump() {
+            Tok {
+                kind: TokKind::Str(s),
+                ..
+            } if !s.trim().is_empty() => s,
+            other => {
+                return Err(ParseError {
+                    message: format!(
+                        "expected non-empty import path string literal, got {:?}",
+                        other.kind
+                    ),
+                    span: other.span,
+                });
+            }
+        };
+        self.expect_kw("as")?;
+        let (alias, _) = self.expect_ident("import alias")?;
+        Ok(ImportDecl { path, alias, span })
+    }
+
+    fn parse_submount(&mut self) -> Result<SubMountDecl, ParseError> {
+        let span = self.expect_kw("submount")?;
+        let (name, _) = self.expect_ident("submount name")?;
+        let component = if self.peek().kind == TokKind::Colon {
+            self.bump();
+            let (c, _) = self.expect_ident("component name")?;
+            c
+        } else {
+            name.clone()
+        };
+        let mut machines = Vec::new();
+        if self.is_kw("to") {
+            self.bump();
+            let (first, _) = self.parse_dotted_path()?;
+            machines.push(first);
+            while self.peek().kind == TokKind::Comma {
+                self.bump();
+                let (next, _) = self.parse_dotted_path()?;
+                machines.push(next);
+            }
+        }
+        self.expect_tok(TokKind::LBrace, "'{'")?;
+        let items = self.parse_mount_items()?;
+        self.expect_tok(TokKind::RBrace, "'}'")?;
+        Ok(SubMountDecl {
+            name,
+            component,
+            machines,
+            items,
+            span,
+        })
     }
 
     fn parse_mount(&mut self, require_target: bool) -> Result<MountDecl, ParseError> {
@@ -476,18 +570,18 @@ impl Parser {
             at_slot = Some(slot);
         }
 
-        let items = if self.peek().kind == TokKind::LBrace {
+        let (has_body, items) = if self.peek().kind == TokKind::LBrace {
             self.bump();
             let items = self.parse_mount_items()?;
             self.expect_tok(TokKind::RBrace, "'}'")?;
-            items
+            (true, items)
         } else if require_target {
             return Err(ParseError {
                 message: format!("top-level mount '{component}' must have a '{{ ... }}' body"),
                 span: self.peek().span,
             });
         } else {
-            Vec::new()
+            (false, Vec::new())
         };
 
         Ok(MountDecl {
@@ -495,6 +589,7 @@ impl Parser {
             machines,
             at_slot,
             items,
+            has_body,
             span,
         })
     }
@@ -605,6 +700,7 @@ impl Parser {
                     machines,
                     at_slot: None,
                     items,
+                    has_body: true,
                     span: cspan,
                 }
             };
@@ -819,13 +915,19 @@ impl Parser {
                 }
                 self.expect_tok(TokKind::FatArrow, "'=>'")?;
                 let (component, _) = self.expect_ident("variant component")?;
-                self.expect_tok(TokKind::LBrace, "'{'")?;
-                let items = self.parse_mount_items()?;
-                self.expect_tok(TokKind::RBrace, "'}'")?;
+                let (has_body, items) = if self.peek().kind == TokKind::LBrace {
+                    self.bump();
+                    let items = self.parse_mount_items()?;
+                    self.expect_tok(TokKind::RBrace, "'}'")?;
+                    (true, items)
+                } else {
+                    (false, Vec::new())
+                };
                 arms.push(MatchArm {
                     variant,
                     component,
                     items,
+                    has_body,
                     span: arm_span,
                 });
             }
@@ -845,10 +947,22 @@ impl Parser {
             } else {
                 None
             };
-            self.expect_tok(TokKind::LBrace, "'{'")?;
-            let items = self.parse_mount_items()?;
-            self.expect_tok(TokKind::RBrace, "'}'")?;
-            EachBody::Inline { component, items }
+            let (has_body, items) = if self.peek().kind == TokKind::LBrace {
+                self.bump();
+                let items = self.parse_mount_items()?;
+                self.expect_tok(TokKind::RBrace, "'}'")?;
+                (true, items)
+            } else if component.is_some() {
+                (false, Vec::new())
+            } else {
+                self.expect_tok(TokKind::LBrace, "'{'")?;
+                unreachable!()
+            };
+            EachBody::Inline {
+                component,
+                items,
+                has_body,
+            }
         };
 
         Ok(MountItem::EachBlock {

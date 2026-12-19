@@ -14,7 +14,30 @@ pub struct Span {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportDecl {
+    pub path: String,
+    pub alias: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubMountDecl {
+    pub name: String,
+    pub component: String,
+    /// Optional required contexts (e.g. `["zenShell"]`) or machine targets
+    /// (e.g. `["zenShell.shell"]`) verified as a subset of the enclosing mount's contexts.
+    /// Empty means inherit all enclosing mount contexts.
+    pub machines: Vec<String>,
+    pub items: Vec<MountItem>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PcmFile {
+    #[serde(default)]
+    pub imports: Vec<ImportDecl>,
+    #[serde(default)]
+    pub submounts: Vec<SubMountDecl>,
     pub mounts: Vec<MountDecl>,
 }
 
@@ -27,6 +50,9 @@ pub struct MountDecl {
     /// Optional slot name when mounted inside a parent (`mount CreateBar at createSlot`).
     pub at_slot: Option<String>,
     pub items: Vec<MountItem>,
+    /// True when `{ ... }` was explicitly written on this mount declaration.
+    #[serde(default)]
+    pub has_body: bool,
     pub span: Span,
 }
 
@@ -90,11 +116,13 @@ pub enum MountItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EachBody {
-    /// Nested inline block (optionally specifying a row component, e.g. `=> GroupCard { ... }`
-    /// or inline `{ ... }` for nested editorial collections).
+    /// Nested inline block (optionally specifying a row component, e.g. `=> GroupCard { ... }`,
+    /// a bodyless imported submount reference `=> RowPanel`, or inline `{ ... }`).
     Inline {
         component: Option<String>,
         items: Vec<MountItem>,
+        #[serde(default)]
+        has_body: bool,
     },
     /// Discriminated union match (`match kind { folder => FnFolderRow { ... } }`).
     Match {
@@ -115,6 +143,8 @@ pub struct MatchArm {
     pub variant: String,
     pub component: String,
     pub items: Vec<MountItem>,
+    #[serde(default)]
+    pub has_body: bool,
     pub span: Span,
 }
 

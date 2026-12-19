@@ -25,8 +25,8 @@ pub mod sha256;
 use serde_json::Value;
 
 pub use ast::{
-    EachBody, MatchArm, MatchMountArm, MountDecl, MountItem, PcmFile, SignalArg, SignalArgValue,
-    Span,
+    EachBody, ImportDecl, MatchArm, MatchMountArm, MountDecl, MountItem, PcmFile, SignalArg,
+    SignalArgValue, Span, SubMountDecl,
 };
 pub use codegen::{
     emit_dom_mounts, emit_dom_mounts_with_runtime, emit_react_mounts, TargetKind,
@@ -37,7 +37,8 @@ pub use evidence::{
 };
 pub use parser::{parse_pcm, ParseError};
 pub use resolve::{
-    resolve_pcm, ManifestIndex, MountedInstanceEvidence, ResolveDiagnostic, ResolvedEdge,
+    normalize_workspace_rel_path, resolve_pcm, resolve_relative_pcm_path, ImportLoadError,
+    ManifestIndex, MountedInstanceEvidence, PcmSource, ResolveDiagnostic, ResolvedEdge,
     ResolvedMount,
 };
 
@@ -136,6 +137,33 @@ pub fn compile_pcm_verified_with_runtime(
     target: TargetKind,
     dom_runtime_import: Option<&str>,
 ) -> Result<CompileOutput, CompileError> {
+    let root = PcmSource::new(pcm_path, pcm_src);
+    compile_pcm_verified_with_imports(
+        &root,
+        &[],
+        ui_sources,
+        machine_sources,
+        target,
+        dom_runtime_import,
+    )
+}
+
+/// Compiles a root `.pcm` file using a host-provided pure import loader callback (single-pass
+/// parsing, path boundary validation, and logical + canonical cycle detection all live inside
+/// `paperclip-mount` with zero filesystem I/O). Records the owning root `.pcm` in `source` and
+/// hashes the root `.pcm`, every transitively imported fragment, and every manifest input into
+/// flat `provenance.inputs`.
+pub fn compile_pcm_verified_with_loader<F>(
+    root_pcm: &PcmSource,
+    load_import: F,
+    ui_sources: &[ManifestSource],
+    machine_sources: &[ManifestSource],
+    target: TargetKind,
+    dom_runtime_import: Option<&str>,
+) -> Result<CompileOutput, CompileError>
+where
+    F: FnMut(&str) -> Result<PcmSource, ImportLoadError>,
+{
     let mut ui_manifests = Vec::with_capacity(ui_sources.len());
     let mut machine_manifests = Vec::with_capacity(machine_sources.len());
     let mut extra_provenance = Vec::with_capacity(ui_sources.len() + machine_sources.len());
@@ -154,15 +182,62 @@ pub fn compile_pcm_verified_with_runtime(
     }
 
     compile_pcm_internal(
-        pcm_src,
+        &root_pcm.src,
+        &root_pcm.path,
+        root_pcm.canonical_id.clone(),
+        load_import,
         &ui_manifests,
         &machine_manifests,
         &CompileOptions {
-            pcm_path: pcm_path.to_string(),
+            pcm_path: root_pcm.effective_provenance_path().to_string(),
             target,
             extra_provenance,
         },
         !ui_sources.is_empty() && !machine_sources.is_empty(),
+        dom_runtime_import,
+    )
+}
+
+/// Convenience wrapper around `compile_pcm_verified_with_loader` for callers supplying an
+/// in-memory slice of pre-loaded `.pcm` fragment modules.
+pub fn compile_pcm_verified_with_imports(
+    root_pcm: &PcmSource,
+    imported_pcms: &[PcmSource],
+    ui_sources: &[ManifestSource],
+    machine_sources: &[ManifestSource],
+    target: TargetKind,
+    dom_runtime_import: Option<&str>,
+) -> Result<CompileOutput, CompileError> {
+    let mut by_rel: std::collections::BTreeMap<String, &PcmSource> =
+        std::collections::BTreeMap::new();
+    for src in imported_pcms {
+        let norm = normalize_workspace_rel_path(&src.path).map_err(|msg| {
+            CompileError::Resolve(vec![ResolveDiagnostic {
+                code: "PCM-IMPORT-ESCAPE",
+                message: msg,
+                span: Span::default(),
+            }])
+        })?;
+        if let Some(prev) = by_rel.insert(norm.clone(), src) {
+            if prev.src != src.src {
+                return Err(CompileError::Resolve(vec![ResolveDiagnostic {
+                    code: "PCM-IMPORT-CONFLICT",
+                    message: format!("conflicting module sources supplied for '{norm}'"),
+                    span: Span::default(),
+                }]));
+            }
+        }
+    }
+    compile_pcm_verified_with_loader(
+        root_pcm,
+        |target_rel| {
+            by_rel.get(target_rel).map(|s| (*s).clone()).ok_or_else(|| {
+                ImportLoadError::NotFound(format!("imported .pcm file '{target_rel}' not found"))
+            })
+        },
+        ui_sources,
+        machine_sources,
+        target,
         dom_runtime_import,
     )
 }
@@ -177,26 +252,72 @@ pub fn compile_pcm(
     machine_manifests: &[Value],
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    compile_pcm_internal(pcm_src, ui_manifests, machine_manifests, opts, false, None)
+    compile_pcm_internal(
+        pcm_src,
+        &opts.pcm_path,
+        None,
+        |target_rel| {
+            Err(ImportLoadError::NotFound(format!(
+                "imported .pcm file '{target_rel}' not found"
+            )))
+        },
+        ui_manifests,
+        machine_manifests,
+        opts,
+        false,
+        None,
+    )
 }
 
-fn compile_pcm_internal(
+#[allow(clippy::too_many_arguments)]
+fn compile_pcm_internal<F>(
     pcm_src: &str,
+    root_rel_path: &str,
+    root_canon_id: Option<String>,
+    load_import: F,
     ui_manifests: &[Value],
     machine_manifests: &[Value],
     opts: &CompileOptions,
     manifests_provenance_verified: bool,
     dom_runtime_import: Option<&str>,
-) -> Result<CompileOutput, CompileError> {
+) -> Result<CompileOutput, CompileError>
+where
+    F: FnMut(&str) -> Result<PcmSource, ImportLoadError>,
+{
     let ast = parse_pcm(pcm_src).map_err(CompileError::Parse)?;
     let index = ManifestIndex::from_manifests(ui_manifests, machine_manifests)
         .map_err(CompileError::Manifest)?;
-    let mounts = resolve_pcm(&ast, &index).map_err(CompileError::Resolve)?;
+    let (mounts, imported_prov) = if ast.imports.is_empty() {
+        let mounts = resolve_pcm(&ast, &index).map_err(CompileError::Resolve)?;
+        (mounts, Vec::new())
+    } else {
+        let norm_root = normalize_workspace_rel_path(root_rel_path).map_err(|msg| {
+            CompileError::Resolve(vec![ResolveDiagnostic {
+                code: "PCM-IMPORT-ESCAPE",
+                message: msg,
+                span: Span::default(),
+            }])
+        })?;
+        let bundle = resolve::resolve_pcm_with_loader(
+            norm_root,
+            ast,
+            opts.pcm_path.clone(),
+            root_canon_id,
+            pcm_src.as_bytes().to_vec(),
+            load_import,
+            &index,
+        )
+        .map_err(CompileError::Resolve)?;
+        (bundle.mounts, bundle.imported_provenance)
+    };
 
     let mut prov_inputs = vec![ProvenanceInput::from_bytes(
         &opts.pcm_path,
         pcm_src.as_bytes(),
     )];
+    for (frag_path, frag_bytes) in imported_prov {
+        prov_inputs.push(ProvenanceInput::from_bytes(frag_path, &frag_bytes));
+    }
     prov_inputs.extend(opts.extra_provenance.iter().cloned());
 
     let code = match opts.target {
@@ -217,6 +338,7 @@ fn compile_pcm_internal(
         .iter()
         .map(|m| {
             evidence::emit_binding_evidence_v1(
+                &opts.pcm_path,
                 m,
                 opts.target.as_str(),
                 pcm_components.clone(),

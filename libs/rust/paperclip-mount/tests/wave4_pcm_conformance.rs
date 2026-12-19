@@ -25,8 +25,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use paperclip_mount::{
-    compile_pcm, compile_pcm_verified, render_binding_evidence_json, CompileError, CompileOptions,
-    ManifestSource, TargetKind,
+    compile_pcm, compile_pcm_verified, compile_pcm_verified_with_imports,
+    compile_pcm_verified_with_loader, render_binding_evidence_json, CompileError, CompileOptions,
+    ImportLoadError, ManifestSource, PcmSource, TargetKind,
 };
 use serde_json::json;
 
@@ -2107,4 +2108,1215 @@ mount ChatShell to chat.flow, composer.flow {
         "expected manifest-typed props and hybrid snapshot+subscribe useSyncExternalStore:\n{}",
         compiled.code
     );
+}
+
+#[test]
+fn wave42_row_wildcards_boolean_variants_and_airail_taint_checks() {
+    let ui_manifest = json!({
+        "schema": "ui.manifest.v1",
+        "components": {
+            "TrayPopover": {
+                "ports": {
+                    "hasHubs": { "kind": "variant" },
+                    "nonBoolFlag": { "kind": "variant" },
+                    "nullableFlag": { "kind": "variant" },
+                    "emptyLabel": { "kind": "prop" },
+                    "hubs": { "kind": "slot" },
+                    "dismissed": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "TrayHubRow": {
+                "ports": {
+                    "name": { "kind": "prop" },
+                    "subtitle": { "kind": "prop" },
+                    "docLink": { "kind": "prop", "sink": "url_href" },
+                    "active": { "kind": "variant" },
+                    "statusWorking": { "kind": "variant" },
+                    "stringAsVariant": { "kind": "variant" },
+                    "numAsVariant": { "kind": "variant" },
+                    "nullableAsVariant": { "kind": "variant" },
+                    "selected": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "MatchGroupRow": {
+                "ports": {
+                    "name": { "kind": "prop" },
+                    "active": { "kind": "variant" },
+                    "selected": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "VariantOnlyView": {
+                "ports": {
+                    "hasHubs": { "kind": "variant" },
+                    "nonBoolFlag": { "kind": "variant" }
+                }
+            }
+        }
+    });
+
+    let machine_manifest = json!({
+        "schema": "machine.manifest.v1",
+        "context": "tray",
+        "machines": { "popover": { "states": ["ready"] } },
+        "types": {
+            "RowKind": { "kind": "enum", "variants": ["hub", "group"] },
+            "HubRow": {
+                "kind": "struct",
+                "fields": {
+                    "hubId": "string",
+                    "kind": "RowKind",
+                    "name": "string",
+                    "subtitle": "string",
+                    "customSubtitle": "string",
+                    "docLink": "string",
+                    "active": "bool",
+                    "statusWorking": "boolean",
+                    "stringAsVariant": "string",
+                    "numAsVariant": "int",
+                    "nullableAsVariant": "bool?"
+                }
+            }
+        },
+        "views": {
+            "ui": {
+                "fields": {
+                    "hasHubs": "bool",
+                    "nonBoolFlag": "string",
+                    "nullableFlag": "bool?",
+                    "emptyLabel": "string",
+                    "rows": "HubRow[]"
+                }
+            }
+        },
+        "in_facts": [
+            { "name": "dismissed", "fields": {}, "privileged": false },
+            { "name": "hubSelected", "fields": { "hubId": "string" }, "privileged": false }
+        ]
+    });
+
+    let ui_bytes = serde_json::to_vec_pretty(&ui_manifest).unwrap();
+    let mach_bytes = serde_json::to_vec_pretty(&machine_manifest).unwrap();
+    let ui_src = ManifestSource::new("ui.manifest.v1.json", ui_bytes.clone());
+    let mach_src = ManifestSource::new("machine.manifest.v1.json", mach_bytes.clone());
+
+    // 1. Positive: `bind ui.*` expands both `prop` and strict `bool` `variant` (skipping string/bool? variants),
+    //    `bind row.*` expands unbound row props & strict `bool` variants while explicit `subtitle <- row.customSubtitle` wins!
+    let pcm_row = r#"
+mount TrayPopover to tray.popover {
+  bind ui.*
+  on * -> *
+
+  each hubs <- ui.rows (key: hubId) => TrayHubRow {
+    subtitle <- row.customSubtitle
+    bind row.*
+    on selected -> hubSelected(hubId: row.hubId)
+  }
+}
+"#;
+    let dom_out = compile_pcm_verified(
+        pcm_row,
+        "tray.pcm",
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+    )
+    .expect("dom compile with bind ui.* + bind row.* + boolean variants");
+    let react_out = compile_pcm_verified(
+        pcm_row,
+        "tray.pcm",
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::React,
+    )
+    .expect("react compile with bind ui.* + bind row.* + boolean variants");
+
+    // Verify Direct-DOM codegen binds boolean variants & row fields, wraps URL sink, and never coerces non-bool variants.
+    assert!(
+        dom_out.code.contains("patch[\"hasHubs\"] = _getPath(views, [\"ui\", \"hasHubs\"]);")
+            && dom_out.code.contains("patch[\"emptyLabel\"] = _getPath(views, [\"ui\", \"emptyLabel\"]);")
+            && dom_out.code.contains("patch[\"subtitle\"] = _getPath(_curItem, [\"customSubtitle\"]);")
+            && dom_out.code.contains("patch[\"name\"] = _getPath(_curItem, [\"name\"]);")
+            && dom_out.code.contains("patch[\"active\"] = _getPath(_curItem, [\"active\"]);")
+            && dom_out.code.contains("patch[\"statusWorking\"] = _getPath(_curItem, [\"statusWorking\"]);")
+            && dom_out.code.contains("patch[\"docLink\"] = _safeUrl(_getPath(_curItem, [\"docLink\"]));"),
+        "missing expected DOM wildcard bindings:\n{}",
+        dom_out.code
+    );
+    for forbidden in ["nonBoolFlag", "nullableFlag", "stringAsVariant", "numAsVariant", "nullableAsVariant"] {
+        assert!(
+            !dom_out.code.contains(forbidden) && !react_out.code.contains(forbidden),
+            "non-bool source field '{forbidden}' must NEVER be coerced into a variant port!"
+        );
+    }
+
+    // Verify React TSX typed contract & codegen.
+    assert!(
+        react_out.code.contains("readonly hasHubs: boolean")
+            && react_out.code.contains("readonly active: boolean")
+            && react_out.code.contains("readonly statusWorking: boolean")
+            && react_out.code.contains("readonly docLink: string")
+            && react_out.code.contains("active: _getPath(_item_0_0, [\"active\"])")
+            && react_out.code.contains("docLink: _safeUrl(_getPath(_item_0_0, [\"docLink\"]))"),
+        "missing expected React wildcard bindings/types:\n{}",
+        react_out.code
+    );
+
+    // Verify `binding.evidence.v1` edges & `expanded_wildcards`.
+    let m = &dom_out.mounts[0];
+    assert!(
+        m.expanded_wildcards
+            .contains(&"bind ui.* => TrayPopover.hasHubs <- tray.ui.hasHubs".to_string()),
+        "{:?}",
+        m.expanded_wildcards
+    );
+    assert!(
+        m.expanded_wildcards
+            .contains(&"bind row.* => TrayHubRow.active <- tray.ui.rows.row.active".to_string()),
+        "{:?}",
+        m.expanded_wildcards
+    );
+    assert!(
+        m.expanded_wildcards
+            .contains(&"bind row.* => TrayHubRow.docLink <- tray.ui.rows.row.docLink".to_string()),
+        "{:?}",
+        m.expanded_wildcards
+    );
+    let ev = &dom_out.evidences[0];
+    let has_edge = |from: &str, to: &str, wc: bool, pat: Option<&str>, sink: Option<&str>| {
+        ev.edges.iter().any(|e| {
+            e.kind == "prop"
+                && e.from == from
+                && e.to == to
+                && e.wildcard == wc
+                && e.wildcard_pattern.as_deref() == pat
+                && e.sink.as_deref() == sink
+        })
+    };
+    assert!(has_edge("tray.ui.hasHubs", "TrayPopover.hasHubs", true, Some("bind ui.*"), None));
+    assert!(has_edge("tray.ui.emptyLabel", "TrayPopover.emptyLabel", true, Some("bind ui.*"), None));
+    assert!(has_edge("tray.ui.rows.row.customSubtitle", "TrayHubRow.subtitle", false, None, None));
+    assert!(has_edge("tray.ui.rows.row.name", "TrayHubRow.name", true, Some("bind row.*"), None));
+    assert!(has_edge("tray.ui.rows.row.active", "TrayHubRow.active", true, Some("bind row.*"), None));
+    assert!(has_edge("tray.ui.rows.row.statusWorking", "TrayHubRow.statusWorking", true, Some("bind row.*"), None));
+    assert!(has_edge("tray.ui.rows.row.docLink", "TrayHubRow.docLink", true, Some("bind row.*"), Some("url_href")));
+
+    // 2. Positive: `bind item.*` inside `each ... match` + variant-only `bind ui.*` does NOT trigger `PCM-WILDCARD-EMPTY`!
+    let pcm_item_match = r#"
+mount TrayPopover to tray.popover {
+  bind ui.*
+  on * -> *
+  each hubs <- ui.rows (key: hubId) match kind {
+    hub => TrayHubRow {
+      bind item.*
+      on selected -> hubSelected(hubId: item.hubId)
+    }
+    group => MatchGroupRow {
+      bind item.*
+      on selected -> hubSelected(hubId: item.hubId)
+    }
+  }
+}
+
+mount VariantOnlyView to tray.popover {
+  bind ui.*
+}
+"#;
+    let item_out = compile_pcm_verified(
+        pcm_item_match,
+        "tray_match.pcm",
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+    )
+    .expect("bind item.* inside match + variant-only bind ui.* should compile");
+    assert!(
+        item_out.evidences[0].edges.iter().any(|e| {
+            e.from == "tray.ui.rows.item.active"
+                && e.to == "MatchGroupRow.active"
+                && e.wildcard
+                && e.wildcard_pattern.as_deref() == Some("bind item.*")
+        }),
+        "{:?}",
+        item_out.evidences[0].edges
+    );
+    assert!(
+        item_out.evidences[1].edges.len() == 1
+            && item_out.evidences[1].edges[0].to == "VariantOnlyView.hasHubs"
+            && item_out.evidences[1].edges[0].wildcard,
+        "{:?}",
+        item_out.evidences[1].edges
+    );
+
+    // 3. Negative checks:
+    //    a) `bind row.*` / `bind item.*` outside `each` -> `PCM-WILDCARD-UNRESOLVED`
+    //    b) `bind row.*` with 0 unbound matches -> `PCM-WILDCARD-EMPTY`
+    //    c) `bind ui.*` matching ONLY non-bool variants -> `PCM-WILDCARD-EMPTY`
+    //    d) `bind row.*` + `bind item.*` in same block -> `PCM-DUPLICATE-WILDCARD`
+    let neg_cases: &[(&str, &str)] = &[
+        (
+            "mount TrayPopover to tray.popover { bind row.* on * -> * }",
+            "PCM-WILDCARD-UNRESOLVED",
+        ),
+        (
+            "mount TrayPopover to tray.popover { bind item.* on * -> * }",
+            "PCM-WILDCARD-UNRESOLVED",
+        ),
+        (
+            r#"mount TrayPopover to tray.popover {
+                 on * -> *
+                 each hubs <- ui.rows (key: hubId) => MatchGroupRow {
+                   name <- row.name
+                   active <- row.active
+                   bind row.*
+                   on selected -> hubSelected(hubId: row.hubId)
+                 }
+               }"#,
+            "PCM-WILDCARD-EMPTY",
+        ),
+        (
+            r#"mount VariantOnlyView to tray.popover {
+                 hasHubs <- ui.hasHubs
+                 bind ui.*
+               }"#,
+            "PCM-WILDCARD-EMPTY",
+        ),
+        (
+            r#"mount TrayPopover to tray.popover {
+                 on * -> *
+                 each hubs <- ui.rows (key: hubId) => MatchGroupRow {
+                   bind row.*
+                   bind item.*
+                   on selected -> hubSelected(hubId: row.hubId)
+                 }
+               }"#,
+            "PCM-DUPLICATE-WILDCARD",
+        ),
+    ];
+    for (src, expected_code) in neg_cases {
+        let err = compile_pcm_verified(
+            src,
+            "neg.pcm",
+            std::slice::from_ref(&ui_src),
+            std::slice::from_ref(&mach_src),
+            TargetKind::Dom,
+        )
+        .expect_err("expected negative wildcard diagnostic");
+        match err {
+            CompileError::Resolve(ds) => assert!(
+                ds.iter().any(|d| d.code == *expected_code),
+                "expected {expected_code}, got {ds:?} for:\n{src}"
+            ),
+            other => panic!("expected Resolve({expected_code}), got {other:?}"),
+        }
+    }
+
+    // 4. Real Air Rail end-to-end verification on wildcard-expanded `bind row.*` + boolean `variant` bindings:
+    //    clean PASS, untrusted `docLink` -> FAIL `RAIL-TAINT-UI-SINK`, secret `hasHubs` -> FAIL `RAIL-SECRET-UI`!
+    let airail_release =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../airail/target/release/rail");
+    let airail_debug =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../airail/target/debug/rail");
+    let airail_bin = if airail_release.exists() {
+        Some(airail_release)
+    } else if airail_debug.exists() {
+        Some(airail_debug)
+    } else {
+        None
+    };
+    if let Some(airail_bin) = airail_bin {
+        let dir = std::env::temp_dir().join(format!("pcm_wave42_row_airail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ui_path = dir.join("ui.manifest.v1.json");
+        let mach_path = dir.join("machine.manifest.v1.json");
+        let pcm_path = dir.join("tray.pcm");
+        let ev_path = dir.join("TrayPopover.dom.binding.evidence.v1.json");
+        std::fs::write(&ui_path, &ui_bytes).unwrap();
+        std::fs::write(&mach_path, &mach_bytes).unwrap();
+        std::fs::write(&pcm_path, pcm_row).unwrap();
+        std::fs::write(&ev_path, render_binding_evidence_json(&dom_out.evidences[0]).unwrap())
+            .unwrap();
+
+        // 4a. Clean policy -> PASS
+        let clean_rail = dir.join("clean.rail");
+        std::fs::write(
+            &clean_rail,
+            "rail tray_clean (version: v1, host: \"mothership/v1\", mode: closed) {}\n",
+        )
+        .unwrap();
+        let pass_out = Command::new(&airail_bin)
+            .args([
+                "check",
+                clean_rail.to_str().unwrap(),
+                "--ui",
+                ui_path.to_str().unwrap(),
+                "--machine",
+                mach_path.to_str().unwrap(),
+                "--binding",
+                ev_path.to_str().unwrap(),
+                "--require-binding-evidence",
+            ])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            pass_out.status.success(),
+            "clean bind ui.* + bind row.* evidence should PASS Air Rail:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&pass_out.stdout),
+            String::from_utf8_lossy(&pass_out.stderr)
+        );
+
+        // 4b. Tainted row `docLink` (expanded via `bind row.*`) + classified secret `hasHubs` (expanded via `bind ui.*` variant) -> FAIL BOTH!
+        let taint_rail = dir.join("taint.rail");
+        std::fs::write(
+            &taint_rail,
+            r#"rail tray_taint (version: v1, host: "mothership/v1", mode: closed) {
+  cap {
+    taint untrusted: [tray.ui.rows.row.docLink]
+    classify secret: [tray.ui.hasHubs]
+  }
+}
+"#,
+        )
+        .unwrap();
+        let fail_out = Command::new(&airail_bin)
+            .args([
+                "check",
+                taint_rail.to_str().unwrap(),
+                "--ui",
+                ui_path.to_str().unwrap(),
+                "--machine",
+                mach_path.to_str().unwrap(),
+                "--binding",
+                ev_path.to_str().unwrap(),
+                "--require-binding-evidence",
+            ])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(!fail_out.status.success());
+        let fail_text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&fail_out.stdout),
+            String::from_utf8_lossy(&fail_out.stderr)
+        );
+        assert!(
+            fail_text.contains("RAIL-TAINT-UI-SINK") && fail_text.contains("RAIL-SECRET-UI"),
+            "expected RAIL-TAINT-UI-SINK (bind row.*) AND RAIL-SECRET-UI (bind ui.* variant), got:\n{fail_text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn wave42_composable_multifile_submounts_provenance_and_security_rejection() {
+    let ui_manifest = json!({
+        "schema": "ui.manifest.v1",
+        "components": {
+            "ZenWindow": {
+                "ports": {
+                    "showPreview": { "kind": "variant" },
+                    "title": { "kind": "prop" },
+                    "chatSlot": { "kind": "slot" },
+                    "previewSlot": { "kind": "slot" },
+                    "overlaysSlot": { "kind": "slot" }
+                }
+            },
+            "ZenChatColumn": {
+                "ports": {
+                    "chatTitle": { "kind": "prop" },
+                    "isWorking": { "kind": "variant" },
+                    "badgeSlot": { "kind": "slot" },
+                    "sendClicked": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "ZenPreviewPane": {
+                "ports": {
+                    "previewLabel": { "kind": "prop" },
+                    "badgeSlot": { "kind": "slot" }
+                }
+            },
+            "ZenOverlays": {
+                "ports": {
+                    "modalOpen": { "kind": "variant" },
+                    "dismiss": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "StatusChip": {
+                "ports": {
+                    "statusText": { "kind": "prop" }
+                }
+            }
+        }
+    });
+
+    let shell_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "zenShell",
+        "machines": { "shell": {} },
+        "views": {
+            "ui": {
+                "fields": {
+                    "title": "string",
+                    "showPreview": "bool",
+                    "chatTitle": "string",
+                    "isWorking": "bool",
+                    "previewLabel": "string",
+                    "statusText": "string"
+                }
+            }
+        },
+        "in_facts": [
+            { "name": "composerSubmitted", "fields": {}, "privileged": false }
+        ]
+    });
+    let workspace_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "zen",
+        "machines": { "workspace": {} },
+        "views": {},
+        "in_facts": []
+    });
+    let overlay_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "overlay",
+        "machines": { "modal": {} },
+        "views": {
+            "ui": { "fields": { "modalOpen": "bool" } }
+        },
+        "in_facts": [
+            { "name": "dismissOverlay", "fields": {}, "privileged": false }
+        ]
+    });
+
+    let ui_src = ManifestSource::new("ui.json", serde_json::to_vec(&ui_manifest).unwrap());
+    let mach_srcs = vec![
+        ManifestSource::new("zenShell.json", serde_json::to_vec(&shell_mach).unwrap()),
+        ManifestSource::new("zen.json", serde_json::to_vec(&workspace_mach).unwrap()),
+        ManifestSource::new("overlay.json", serde_json::to_vec(&overlay_mach).unwrap()),
+    ];
+
+    let root_src = r#"
+import "./zen/chat.pcm" as ChatPanel
+import "./zen/preview.pcm" as PreviewPanel
+import "./zen/overlays.pcm" as OverlaysPanel
+
+mount ZenWindow to zenShell.shell, zen.workspace, overlay.modal {
+  bind zenShell.ui.*
+  mount ChatPanel at chatSlot
+  when zenShell.ui.showPreview mount PreviewPanel at previewSlot
+  mount OverlaysPanel at overlaysSlot
+}
+"#;
+    // Declares explicit `<ctx>.<machine>` subset AND transitively imports `./shared/badge.pcm`.
+    let chat_src = r#"
+import "./shared/badge.pcm" as StatusBadge
+
+submount ChatPanel: ZenChatColumn to zenShell.shell, zen.workspace {
+  bind zenShell.ui.*
+  on sendClicked -> zenShell.composerSubmitted
+  mount StatusBadge at badgeSlot
+}
+"#;
+    // Declares bare `<ctx>` subset (`to zenShell`) AND shares `./shared/badge.pcm` (diamond DAG).
+    let preview_src = r#"
+import "./shared/badge.pcm" as StatusBadge
+
+submount PreviewPanel: ZenPreviewPane to zenShell {
+  previewLabel <- zenShell.ui.previewLabel
+  mount StatusBadge at badgeSlot
+}
+"#;
+    // Inherits all parent contexts (no `to` clause).
+    let overlays_src = r#"
+submount OverlaysPanel: ZenOverlays {
+  bind overlay.ui.*
+  on dismiss -> overlay.dismissOverlay
+}
+"#;
+    let badge_src = r#"
+submount StatusBadge: StatusChip {
+  statusText <- zenShell.ui.statusText
+}
+"#;
+
+    let root_pcm = PcmSource::new("mounts/zen.pcm", root_src);
+    let imports = vec![
+        PcmSource::new("mounts/zen/chat.pcm", chat_src),
+        PcmSource::new("mounts/zen/preview.pcm", preview_src),
+        PcmSource::new("mounts/zen/overlays.pcm", overlays_src),
+        PcmSource::new("mounts/zen/shared/badge.pcm", badge_src),
+    ];
+
+    let dom_out = compile_pcm_verified_with_imports(
+        &root_pcm,
+        &imports,
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+        Some("@dotwork/pc-dom"),
+    )
+    .expect("multi-file DOM compile should succeed");
+    let react_out = compile_pcm_verified_with_imports(
+        &root_pcm,
+        &imports,
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::React,
+        None,
+    )
+    .expect("multi-file React compile should succeed");
+
+    // 1. Real UI component names emitted (NEVER alias names like ChatPanel/StatusBadge),
+    //    context-qualified views subscribed properly even on single-context subset submounts!
+    for code in [&dom_out.code, &react_out.code] {
+        assert!(!code.contains("ChatPanel"), "alias leaked into codegen:\n{code}");
+        assert!(!code.contains("PreviewPanel"), "alias leaked into codegen:\n{code}");
+        assert!(!code.contains("OverlaysPanel"), "alias leaked into codegen:\n{code}");
+        assert!(!code.contains("StatusBadge"), "alias leaked into codegen:\n{code}");
+        assert!(code.contains("ZenChatColumn") && code.contains("ZenPreviewPane") && code.contains("ZenOverlays") && code.contains("StatusChip"));
+    }
+    assert!(
+        dom_out
+            .code
+            .contains("const _viewNames: readonly string[] = [\"overlay.ui\", \"zenShell.ui\"];"),
+        "expected fully qualified view subscriptions across multi-file submounts:\n{}",
+        dom_out.code
+    );
+
+    // 2. `binding.evidence.v1` declares owning `source` AND cryptographically binds root `.pcm`
+    //    plus ALL 4 imported `.pcm` fragments in pure flat `provenance.inputs`!
+    let ev = &dom_out.evidences[0];
+    assert!(ev.complete);
+    assert_eq!(ev.source, "mounts/zen.pcm");
+    let pcm_inputs: Vec<(&str, &str)> = ev
+        .provenance
+        .inputs
+        .iter()
+        .filter(|i| i.path.ends_with(".pcm"))
+        .map(|i| (i.path.as_str(), i.sha256.as_str()))
+        .collect();
+    assert_eq!(pcm_inputs.len(), 5, "expected root + 4 imported .pcm fragments: {pcm_inputs:?}");
+    assert_eq!(pcm_inputs[0].0, "mounts/zen.pcm");
+    let frag_paths: Vec<&str> = pcm_inputs[1..].iter().map(|(p, _)| *p).collect();
+    assert_eq!(
+        frag_paths,
+        vec![
+            "mounts/zen/chat.pcm",
+            "mounts/zen/overlays.pcm",
+            "mounts/zen/preview.pcm",
+            "mounts/zen/shared/badge.pcm",
+        ]
+    );
+    assert!(pcm_inputs.iter().all(|(_, sha)| sha.starts_with("sha256:")));
+
+    // Mutating 1 byte in a transitive fragment changes its SHA-256 in provenance!
+    let mut modified_imports = imports.clone();
+    modified_imports[3].src.push_str("\n// edited\n");
+    let dom_out_mod = compile_pcm_verified_with_imports(
+        &root_pcm,
+        &modified_imports,
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+        None,
+    )
+    .expect("modified fragment compile");
+    let old_badge_sha = ev
+        .provenance
+        .inputs
+        .iter()
+        .find(|i| i.path == "mounts/zen/shared/badge.pcm")
+        .unwrap()
+        .sha256
+        .clone();
+    let new_badge_sha = dom_out_mod.evidences[0]
+        .provenance
+        .inputs
+        .iter()
+        .find(|i| i.path == "mounts/zen/shared/badge.pcm")
+        .unwrap()
+        .sha256
+        .clone();
+    assert_ne!(old_badge_sha, new_badge_sha);
+
+    // Mounted instances cover all expanded fragments (including shared diamond StatusChip mounted twice!).
+    let insts: Vec<(&str, &str)> = ev
+        .mounted_instances
+        .iter()
+        .map(|i| (i.instance.as_str(), i.component.as_str()))
+        .collect();
+    assert!(insts.contains(&("ZenWindow.mount[chatSlot].ZenChatColumn", "ZenChatColumn")));
+    assert!(insts.contains(&(
+        "ZenWindow.mount[chatSlot].ZenChatColumn.mount[badgeSlot].StatusChip",
+        "StatusChip"
+    )));
+    assert!(insts.contains(&("ZenWindow.when[previewSlot].ZenPreviewPane", "ZenPreviewPane")));
+    assert!(insts.contains(&(
+        "ZenWindow.when[previewSlot].ZenPreviewPane.mount[badgeSlot].StatusChip",
+        "StatusChip"
+    )));
+    assert!(insts.contains(&("ZenWindow.mount[overlaysSlot].ZenOverlays", "ZenOverlays")));
+
+    // 3. Negative security & validation tests:
+    //    a) `..` escaping workspace root, absolute path, backslash, non-relative, non-.pcm -> `PCM-IMPORT-ESCAPE`
+    for bad_spec in [
+        "../../escape.pcm",
+        "/etc/passwd.pcm",
+        ".\\\\zen\\\\chat.pcm",
+        "zen/chat.pcm",
+        "./zen/chat.txt",
+    ] {
+        let bad_root = PcmSource::new(
+            "mounts/zen.pcm",
+            format!("import \"{bad_spec}\" as X\nmount ZenWindow to zenShell.shell {{ mount X at chatSlot }}"),
+        );
+        let err = compile_pcm_verified_with_imports(
+            &bad_root,
+            &[],
+            std::slice::from_ref(&ui_src),
+            &mach_srcs,
+            TargetKind::Dom,
+            None,
+        )
+        .expect_err("bad import path must fail");
+        assert!(
+            err.to_string().contains("PCM-IMPORT-ESCAPE"),
+            "expected PCM-IMPORT-ESCAPE for '{bad_spec}', got: {err}"
+        );
+    }
+
+    //    b) Direct self-import cycle & mutual 2-file cycle -> `PCM-IMPORT-CYCLE`
+    let self_cycle = PcmSource::new(
+        "mounts/a.pcm",
+        "import \"./a.pcm\" as SelfRef\nmount ZenWindow to zenShell.shell { mount SelfRef at chatSlot }",
+    );
+    let self_err = compile_pcm_verified_with_imports(
+        &self_cycle,
+        &[],
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+        None,
+    )
+    .expect_err("self-import cycle must fail");
+    assert!(self_err.to_string().contains("PCM-IMPORT-CYCLE"), "{self_err}");
+
+    let cyc_root = PcmSource::new(
+        "mounts/a.pcm",
+        "import \"./b.pcm\" as B\nmount ZenWindow to zenShell.shell { mount B at chatSlot }",
+    );
+    let cyc_b = PcmSource::new(
+        "mounts/b.pcm",
+        "import \"./a.pcm\" as A\nsubmount B: ZenChatColumn { mount A at badgeSlot }",
+    );
+    let cyc_err = compile_pcm_verified_with_imports(
+        &cyc_root,
+        &[cyc_b],
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+        None,
+    )
+    .expect_err("2-file import cycle must fail");
+    assert!(cyc_err.to_string().contains("PCM-IMPORT-CYCLE"), "{cyc_err}");
+
+    //    c) Submount requiring unmounted context -> `PCM-SUBMOUNT-CONTEXT`
+    let bad_ctx_root = PcmSource::new(
+        "mounts/zen.pcm",
+        "import \"./zen/bad.pcm\" as BadPanel\nmount ZenWindow to zenShell.shell { mount BadPanel at overlaysSlot }",
+    );
+    let bad_ctx_frag = PcmSource::new(
+        "mounts/zen/bad.pcm",
+        "submount BadPanel: ZenOverlays to overlay.modal { bind overlay.ui.* }",
+    );
+    let bad_ctx_err = compile_pcm_verified_with_imports(
+        &bad_ctx_root,
+        &[bad_ctx_frag],
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+        None,
+    )
+    .expect_err("submount requiring unmounted context must fail");
+    assert!(
+        bad_ctx_err.to_string().contains("PCM-SUBMOUNT-CONTEXT"),
+        "{bad_ctx_err}"
+    );
+
+    //    d) Submount restricted to `to zenShell` cannot reach parent's `overlay` context!
+    let scope_leak_root = PcmSource::new(
+        "mounts/zen.pcm",
+        "import \"./zen/leak.pcm\" as LeakPanel\nmount ZenWindow to zenShell.shell, overlay.modal { mount LeakPanel at overlaysSlot }",
+    );
+    let scope_leak_frag = PcmSource::new(
+        "mounts/zen/leak.pcm",
+        "submount LeakPanel: ZenOverlays to zenShell { modalOpen <- overlay.ui.modalOpen }",
+    );
+    let leak_err = compile_pcm_verified_with_imports(
+        &scope_leak_root,
+        &[scope_leak_frag],
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+        None,
+    )
+    .expect_err("submount scoped to zenShell must not access overlay");
+    assert!(
+        leak_err.to_string().contains("PCM-UNKNOWN-VIEW"),
+        "{leak_err}"
+    );
+
+    //    e) Inline `{ ... }` body at submount mount site -> `PCM-SUBMOUNT-INLINE-BODY`
+    let inline_body_root = PcmSource::new(
+        "mounts/zen.pcm",
+        "import \"./zen/overlays.pcm\" as OverlaysPanel\nmount ZenWindow to zenShell.shell, overlay.modal { mount OverlaysPanel at overlaysSlot {} }",
+    );
+    let inline_body_err = compile_pcm_verified_with_imports(
+        &inline_body_root,
+        &[PcmSource::new("mounts/zen/overlays.pcm", overlays_src)],
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+        None,
+    )
+    .expect_err("inline body on submount reference must fail");
+    assert!(
+        inline_body_err.to_string().contains("PCM-SUBMOUNT-INLINE-BODY"),
+        "{inline_body_err}"
+    );
+
+    //    f) Fragment-only file compiled as root -> `PCM-FRAGMENT-ONLY`
+    let frag_only_err = compile_pcm_verified(
+        overlays_src,
+        "mounts/zen/overlays.pcm",
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+    )
+    .expect_err("fragment-only file compiled as root must fail");
+    assert!(
+        frag_only_err.to_string().contains("PCM-FRAGMENT-ONLY"),
+        "{frag_only_err}"
+    );
+
+    //    g) Hybrid imported file declaring top-level `mount` alongside `submount` -> `PCM-IMPORT-HAS-MOUNT`
+    let hybrid_root = PcmSource::new(
+        "mounts/zen.pcm",
+        "import \"./zen/hybrid.pcm\" as OverlaysPanel\nmount ZenWindow to zenShell.shell, overlay.modal { mount OverlaysPanel at overlaysSlot }",
+    );
+    let hybrid_frag = PcmSource::new(
+        "mounts/zen/hybrid.pcm",
+        "submount OverlaysPanel: ZenOverlays { bind overlay.ui.* }\nmount ZenWindow to zenShell.shell { title <- zenShell.ui.title }",
+    );
+    let hybrid_err = compile_pcm_verified_with_imports(
+        &hybrid_root,
+        &[hybrid_frag],
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+        None,
+    )
+    .expect_err("imported fragment containing top-level mount must fail");
+    assert!(
+        hybrid_err.to_string().contains("PCM-IMPORT-HAS-MOUNT"),
+        "{hybrid_err}"
+    );
+}
+
+#[test]
+fn wave42_multi_context_wildcard_signal_qualifies_send_and_can_accept() {
+    let ui_manifest = json!({
+        "schema": "ui.manifest.v1",
+        "components": {
+            "MultiShell": {
+                "ports": {
+                    "title": { "kind": "prop" },
+                    "saveAlpha": {
+                        "kind": "signal",
+                        "params": { "text": "string" },
+                        "param_order": ["text"],
+                        "required": true
+                    },
+                    "closeBeta": { "kind": "signal", "params": {}, "required": true },
+                    "syncBeta": { "kind": "signal", "params": {}, "required": false },
+                    "childSlot": { "kind": "slot" }
+                }
+            },
+            "NestedChild": {
+                "ports": {
+                    "pingGamma": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "PrivShell": {
+                "ports": {
+                    "nukeAll": { "kind": "signal", "params": {}, "required": true }
+                }
+            }
+        }
+    });
+    let alpha_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "alpha",
+        "machines": { "flow": {} },
+        "views": { "ui": { "fields": { "title": "string" } } },
+        "in_facts": [
+            { "name": "saveAlpha", "fields": { "text": "string" }, "privileged": false }
+        ]
+    });
+    let beta_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "beta",
+        "machines": { "flow": {} },
+        "views": {},
+        "in_facts": [
+            { "name": "closeBeta", "fields": {}, "privileged": false },
+            { "name": "syncBeta", "fields": { "reason": "string?" }, "privileged": false },
+            { "name": "nukeAll", "fields": {}, "privileged": true }
+        ]
+    });
+    let gamma_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "gamma",
+        "machines": { "flow": {} },
+        "views": {},
+        "in_facts": [
+            { "name": "pingGamma", "fields": {}, "privileged": false }
+        ]
+    });
+
+    let ui_src = ManifestSource::new("ui.json", serde_json::to_vec(&ui_manifest).unwrap());
+    let mach_srcs = vec![
+        ManifestSource::new("alpha.json", serde_json::to_vec(&alpha_mach).unwrap()),
+        ManifestSource::new("beta.json", serde_json::to_vec(&beta_mach).unwrap()),
+        ManifestSource::new("gamma.json", serde_json::to_vec(&gamma_mach).unwrap()),
+    ];
+
+    let pcm = r#"
+mount MultiShell to alpha.flow, beta.flow {
+  title <- alpha.ui.title
+  on * -> *
+  mount NestedChild to gamma.flow at childSlot {
+    on * -> *
+  }
+}
+"#;
+    let dom_out = compile_pcm_verified(
+        pcm,
+        "MultiShell.pcm",
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+    )
+    .expect("multi-context DOM wildcard signal compile");
+    let react_out = compile_pcm_verified(
+        pcm,
+        "MultiShell.pcm",
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::React,
+    )
+    .expect("multi-context React wildcard signal compile");
+
+    // Direct-DOM: EVERY wildcard signal emits context-qualified `rt.send("<ctx>.<fact>")` & `rt.canAccept("<ctx>.<fact>")`!
+    assert!(
+        dom_out.code.contains("rt.send(\"alpha.saveAlpha\", { \"text\": _readPayloadField(payload, \"text\") })")
+            && dom_out.code.contains("rt.canAccept(\"alpha.saveAlpha\")")
+            && dom_out.code.contains("rt.send(\"beta.closeBeta\")")
+            && dom_out.code.contains("rt.canAccept(\"beta.closeBeta\")")
+            && dom_out.code.contains("rt.send(\"beta.syncBeta\", { \"reason\": null })")
+            && dom_out.code.contains("rt.canAccept(\"beta.syncBeta\")")
+            && dom_out.code.contains("rt.send(\"gamma.pingGamma\")")
+            && dom_out.code.contains("rt.canAccept(\"gamma.pingGamma\")"),
+        "multi-context `on * -> *` DOM codegen must emit context-qualified send/canAccept:\n{}",
+        dom_out.code
+    );
+    // NEVER unqualified `rt.send("<fact>")` or `rt.canAccept("<fact>")`!
+    for unqualified in ["\"saveAlpha\"", "\"closeBeta\"", "\"syncBeta\"", "\"pingGamma\""] {
+        assert!(
+            !dom_out.code.contains(&format!("rt.send({unqualified}"))
+                && !dom_out.code.contains(&format!("rt.canAccept({unqualified}")),
+            "found unqualified multi-context DOM dispatch for {unqualified}:\n{}",
+            dom_out.code
+        );
+    }
+
+    // React: EVERY wildcard signal emits context-qualified `send("<ctx>.<fact>")` & `canAccept("<ctx>.<fact>")`!
+    assert!(
+        react_out.code.contains("send(\"alpha.saveAlpha\", { \"text\": _p0 })")
+            && react_out.code.contains("!canAccept(\"alpha.saveAlpha\")")
+            && react_out.code.contains("send(\"beta.closeBeta\")")
+            && react_out.code.contains("!canAccept(\"beta.closeBeta\")")
+            && react_out.code.contains("send(\"gamma.pingGamma\")")
+            && react_out.code.contains("!canAccept(\"gamma.pingGamma\")"),
+        "multi-context `on * -> *` React codegen must emit context-qualified send/canAccept:\n{}",
+        react_out.code
+    );
+
+    // Single-context root with a nested `SubMount` introducing a 2nd context ALSO qualifies runtime!
+    let nested_ctx_pcm = r#"
+mount MultiShell to alpha.flow {
+  title <- alpha.ui.title
+  on * -> *
+  mount NestedChild to gamma.flow at childSlot {
+    on * -> *
+  }
+}
+"#;
+    let nested_dom = compile_pcm_verified(
+        nested_ctx_pcm,
+        "NestedMulti.pcm",
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+    )
+    .expect("root + nested SubMount introducing 2nd context");
+    assert!(
+        nested_dom.code.contains("rt.send(\"alpha.saveAlpha\"")
+            && nested_dom.code.contains("rt.canAccept(\"alpha.saveAlpha\")")
+            && nested_dom.code.contains("rt.send(\"gamma.pingGamma\")")
+            && nested_dom.code.contains("rt.canAccept(\"gamma.pingGamma\")"),
+        "nested SubMount introducing a second context must qualify runtime:\n{}",
+        nested_dom.code
+    );
+
+    // Verify `on * -> *` STILL marks privileged facts `privileged: true` + `wildcard: true` for Air Rail!
+    let priv_pcm = r#"
+mount PrivShell to alpha.flow, beta.flow {
+  on * -> *
+}
+"#;
+    let priv_out = compile_pcm_verified(
+        priv_pcm,
+        "PrivShell.pcm",
+        std::slice::from_ref(&ui_src),
+        &mach_srcs,
+        TargetKind::Dom,
+    )
+    .expect("compiler emits factual privileged wildcard edge for Air Rail to reject");
+    assert!(
+        priv_out.evidences[0].edges.iter().any(|e| {
+            e.kind == "signal"
+                && e.to == "beta.nukeAll"
+                && e.wildcard
+                && e.wildcard_pattern.as_deref() == Some("on * -> *")
+                && e.privileged
+        }),
+        "expected privileged: true wildcard edge for Air Rail:\n{:?}",
+        priv_out.evidences[0].edges
+    );
+}
+
+#[test]
+fn wave42_each_row_submounts_single_pass_loader_and_root_mount_non_collision() {
+    let ui_manifest = json!({
+        "schema": "ui.manifest.v1",
+        "components": {
+            "ChatScreen": {
+                "ports": {
+                    "title": { "kind": "prop" },
+                    "messagesSlot": { "kind": "slot" },
+                    "treeSlot": { "kind": "slot" }
+                }
+            },
+            "ChatMessageRow": {
+                "ports": {
+                    "body": { "kind": "prop" },
+                    "mine": { "kind": "variant" },
+                    "copy": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "FolderRow": {
+                "ports": {
+                    "name": { "kind": "prop" },
+                    "expanded": { "kind": "variant" },
+                    "toggle": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "FileRow": {
+                "ports": {
+                    "name": { "kind": "prop" },
+                    "selected": { "kind": "variant" },
+                    "open": { "kind": "signal", "params": {}, "required": true }
+                }
+            }
+        }
+    });
+    let mach_manifest = json!({
+        "schema": "machine.manifest.v1",
+        "context": "chat",
+        "machines": { "flow": {} },
+        "types": {
+            "Msg": {
+                "kind": "struct",
+                "fields": { "id": "string", "body": "string", "mine": "bool" }
+            },
+            "NodeKind": { "kind": "enum", "variants": ["folder", "file"] },
+            "TreeNode": {
+                "kind": "struct",
+                "fields": {
+                    "id": "string",
+                    "kind": "NodeKind",
+                    "name": "string",
+                    "expanded": "bool",
+                    "selected": "bool"
+                }
+            }
+        },
+        "views": {
+            "ui": {
+                "fields": {
+                    "title": "string",
+                    "messages": "Msg[]",
+                    "nodes": "TreeNode[]"
+                }
+            }
+        },
+        "in_facts": [
+            { "name": "copyMsg", "fields": { "id": "string" }, "privileged": false },
+            { "name": "toggleFolder", "fields": { "id": "string" }, "privileged": false },
+            { "name": "openFile", "fields": { "id": "string" }, "privileged": false }
+        ]
+    });
+
+    let ui_src = ManifestSource::new("ui.json", serde_json::to_vec(&ui_manifest).unwrap());
+    let mach_src = ManifestSource::new("chat.json", serde_json::to_vec(&mach_manifest).unwrap());
+
+    // 1. Orthogonal `submount` in BOTH inline `each => RowPanel` AND `each ... match { v => ArmPanel }`
+    //    PLUS single-pass loader verification (each fragment loaded strictly once even on shared import!).
+    let root_pcm = PcmSource::new(
+        "mounts/chat.pcm",
+        r#"
+import "./chat/msg-row.pcm" as MsgRowPanel
+import "./chat/tree-rows.pcm" as FolderRowPanel
+import "./chat/tree-rows.pcm" as FileRowPanel
+
+mount ChatScreen to chat.flow {
+  title <- ui.title
+  each messagesSlot <- ui.messages (key: id) => MsgRowPanel
+  each treeSlot <- ui.nodes (key: id) match kind {
+    folder => FolderRowPanel
+    file => FileRowPanel
+  }
+}
+"#,
+    );
+    let msg_row_src = r#"
+submount MsgRowPanel: ChatMessageRow to chat.flow {
+  bind row.*
+  on copy -> copyMsg(id: row.id)
+}
+"#;
+    let tree_rows_src = r#"
+submount FolderRowPanel: FolderRow {
+  bind item.*
+  on toggle -> toggleFolder(id: item.id)
+}
+
+submount FileRowPanel: FileRow {
+  bind item.*
+  on open -> openFile(id: item.id)
+}
+"#;
+
+    let mut load_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let dom_out = compile_pcm_verified_with_loader(
+        &root_pcm,
+        |rel| {
+            *load_counts.entry(rel.to_string()).or_insert(0) += 1;
+            match rel {
+                "mounts/chat/msg-row.pcm" => Ok(PcmSource::new(rel, msg_row_src)),
+                "mounts/chat/tree-rows.pcm" => Ok(PcmSource::new(rel, tree_rows_src)),
+                other => Err(ImportLoadError::NotFound(format!("missing {other}"))),
+            }
+        },
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+        Some("@dotwork/pc-dom"),
+    )
+    .expect("each-row submounts with single-pass loader should compile");
+
+    // `tree-rows.pcm` was imported twice (for FolderRowPanel and FileRowPanel) but loaded strictly ONCE!
+    assert_eq!(load_counts.get("mounts/chat/msg-row.pcm"), Some(&1));
+    assert_eq!(load_counts.get("mounts/chat/tree-rows.pcm"), Some(&1));
+
+    // Real component names emitted (NEVER alias names), with row wildcard & boolean variant expansion!
+    assert!(
+        dom_out.code.contains("\"ChatMessageRow\"")
+            && dom_out.code.contains("\"FolderRow\"")
+            && dom_out.code.contains("\"FileRow\"")
+            && dom_out.code.contains("patch[\"mine\"] = _getPath(_curItem, [\"mine\"]);")
+            && dom_out.code.contains("patch[\"expanded\"] = _getPath(_curItem, [\"expanded\"]);")
+            && dom_out.code.contains("patch[\"selected\"] = _getPath(_curItem, [\"selected\"]);")
+            && !dom_out.code.contains("MsgRowPanel")
+            && !dom_out.code.contains("FolderRowPanel")
+            && !dom_out.code.contains("FileRowPanel"),
+        "unexpected each-row submount DOM codegen:\n{}",
+        dom_out.code
+    );
+
+    let ev = &dom_out.evidences[0];
+    let insts: Vec<(&str, &str)> = ev
+        .mounted_instances
+        .iter()
+        .map(|i| (i.instance.as_str(), i.component.as_str()))
+        .collect();
+    assert!(insts.contains(&("ChatScreen.each[messagesSlot].ChatMessageRow", "ChatMessageRow")));
+    assert!(insts.contains(&("ChatScreen.each[treeSlot].match[folder].FolderRow", "FolderRow")));
+    assert!(insts.contains(&("ChatScreen.each[treeSlot].match[file].FileRow", "FileRow")));
+
+    // 2. Inline `{ ... }` body on an `each` row submount reference -> `PCM-SUBMOUNT-INLINE-BODY`!
+    let bad_row_body = PcmSource::new(
+        "mounts/chat.pcm",
+        r#"
+import "./chat/msg-row.pcm" as MsgRowPanel
+mount ChatScreen to chat.flow {
+  each messagesSlot <- ui.messages (key: id) => MsgRowPanel {
+    body <- row.body
+  }
+}
+"#,
+    );
+    let body_err = compile_pcm_verified_with_imports(
+        &bad_row_body,
+        &[PcmSource::new("mounts/chat/msg-row.pcm", msg_row_src)],
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+        None,
+    )
+    .expect_err("inline body on each row submount must fail");
+    assert!(
+        body_err.to_string().contains("PCM-SUBMOUNT-INLINE-BODY"),
+        "{body_err}"
+    );
+
+    // 3. Top-level `mount ChatScreen to ...` MUST NOT collide with a same-named `submount` or import alias!
+    let root_non_collide = PcmSource::new(
+        "mounts/root_same_name.pcm",
+        r#"
+submount ChatScreen: ChatMessageRow {
+  bind row.*
+  on copy -> copyMsg(id: row.id)
+}
+
+mount ChatScreen to chat.flow {
+  title <- ui.title
+  each messagesSlot <- ui.messages (key: id) => ChatScreen
+}
+"#,
+    );
+    let non_collide_out = compile_pcm_verified_with_imports(
+        &root_non_collide,
+        &[],
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::React,
+        None,
+    )
+    .expect("top-level mount must never collide with same-named submount");
+    assert_eq!(non_collide_out.mounts[0].component, "ChatScreen");
+    assert!(non_collide_out.code.contains("\"ChatMessageRow\""));
 }

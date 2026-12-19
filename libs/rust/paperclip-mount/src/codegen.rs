@@ -1322,7 +1322,7 @@ fn mounts_have_dom_children(mounts: &[ResolvedMount]) -> bool {
 }
 
 fn collect_mount_views(m: &ResolvedMount, out: &mut BTreeSet<String>) {
-    let is_multi = m.machines.len() > 1;
+    let is_multi = m.qualify_runtime || m.machines.len() > 1;
     let record_path = |p: &str, out: &mut BTreeSet<String>| {
         let clean = p.trim_start_matches('!');
         if clean.starts_with("row.") || clean.starts_with("item.") {

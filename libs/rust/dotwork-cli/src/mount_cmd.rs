@@ -8,23 +8,25 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use paperclip_mount::{
-    compile_pcm_verified_with_runtime, render_binding_evidence_json, ManifestSource, TargetKind,
+    compile_pcm_verified_with_loader, render_binding_evidence_json, ImportLoadError,
+    ManifestSource, PcmSource, TargetKind,
 };
 
 use crate::exit;
 
 const MOUNT_USAGE: &str = "\
 Usage:
-  dotwork mount <file.pcm> [--ui <ui.manifest.v1.json>]* [--machine <machine.manifest.v1.json>]* [--target react|dom] [--dom-runtime-import <spec>] [--out <dir>]
+  dotwork mount <file.pcm> [--ui <ui.manifest.v1.json>]* [--machine <machine.manifest.v1.json>]* [--target react|dom] [--dom-runtime-import <spec>] [--workspace-root <dir>] [--out <dir>]
 
 Options:
   --ui <path>                  Path to a ui.manifest.v1 JSON file (repeatable)
   --machine <path>             Path to a machine.manifest.v1 JSON file (repeatable)
   --target <kind>              Output target: react (default) | dom
   --dom-runtime-import <spec>  Import shared DOM runtime helpers from <spec> (for --target dom)
+  --workspace-root <dir>       Workspace root boundary for relative .pcm imports (default: cwd or root .pcm parent)
   --out <dir>                  Output directory for generated mounts & binding.evidence.v1 JSON (default: .)
 ";
 
@@ -128,6 +130,69 @@ fn commit_files_batch(files: &[(PathBuf, String)]) -> Result<(), String> {
     Ok(())
 }
 
+fn path_to_posix_rel(rel: &Path) -> Result<String, String> {
+    let mut segs = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(os) => {
+                let s = os
+                    .to_str()
+                    .ok_or_else(|| format!("non-UTF-8 path segment in '{}'", rel.display()))?;
+                segs.push(s);
+            }
+            std::path::Component::CurDir => {}
+            _ => {
+                return Err(format!(
+                    "unexpected non-relative component in '{}'",
+                    rel.display()
+                ));
+            }
+        }
+    }
+    if segs.is_empty() {
+        return Err(format!("empty relative path '{}'", rel.display()));
+    }
+    Ok(segs.join("/"))
+}
+
+fn load_pcm_import_confined(
+    target_rel: &str,
+    canon_ws_root: &Path,
+    use_abs_provenance: bool,
+) -> Result<PcmSource, ImportLoadError> {
+    let candidate = canon_ws_root.join(target_rel);
+    let canon_target = fs::canonicalize(&candidate).map_err(|e| {
+        ImportLoadError::NotFound(format!("failed to resolve import '{target_rel}': {e}"))
+    })?;
+    if !canon_target.starts_with(canon_ws_root) {
+        return Err(ImportLoadError::Escape(format!(
+            "import '{target_rel}' escapes workspace root '{}' via symlink ('{}')",
+            canon_ws_root.display(),
+            canon_target.display()
+        )));
+    }
+    if !canon_target.is_file() {
+        return Err(ImportLoadError::NotFound(format!(
+            "import '{target_rel}' is not a regular file"
+        )));
+    }
+    let bytes = fs::read(&canon_target).map_err(|e| {
+        ImportLoadError::NotFound(format!("failed to read import '{target_rel}': {e}"))
+    })?;
+    let src = String::from_utf8(bytes).map_err(|e| {
+        ImportLoadError::NotFound(format!("import '{target_rel}' is not valid UTF-8: {e}"))
+    })?;
+    let canon_id = canon_target.to_string_lossy().into_owned();
+    let prov_path = if use_abs_provenance {
+        canon_id.clone()
+    } else {
+        target_rel.to_string()
+    };
+    Ok(PcmSource::with_provenance_and_canonical(
+        target_rel, prov_path, canon_id, src,
+    ))
+}
+
 pub fn run_mount_cli(args: &[String]) -> u8 {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{MOUNT_USAGE}");
@@ -139,6 +204,7 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
     let mut machine_paths: Vec<PathBuf> = Vec::new();
     let mut target = TargetKind::React;
     let mut dom_runtime_import: Option<String> = None;
+    let mut workspace_root_arg: Option<PathBuf> = None;
     let mut out_dir = PathBuf::from(".");
 
     let mut i = 0usize;
@@ -183,6 +249,14 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
                     return exit::USAGE;
                 };
                 dom_runtime_import = Some(spec.clone());
+                i += 2;
+            }
+            "--workspace-root" => {
+                let Some(d) = args.get(i + 1) else {
+                    eprintln!("dotwork mount: --workspace-root requires a directory");
+                    return exit::USAGE;
+                };
+                workspace_root_arg = Some(PathBuf::from(d));
                 i += 2;
             }
             "--out" => {
@@ -261,9 +335,73 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
         machine_sources.push(ManifestSource::new(p.to_string_lossy().into_owned(), bytes));
     }
 
-    let mut compiled = match compile_pcm_verified_with_runtime(
-        &pcm_src,
-        &pcm_path.to_string_lossy(),
+    let canon_root_pcm = match fs::canonicalize(&pcm_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "dotwork mount: failed to canonicalize '{}': {e}",
+                pcm_path.display()
+            );
+            return exit::COMMAND_ERROR;
+        }
+    };
+    let canon_ws_root = if let Some(ref ws_dir) = workspace_root_arg {
+        match fs::canonicalize(ws_dir) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "dotwork mount: failed to resolve --workspace-root '{}': {e}",
+                    ws_dir.display()
+                );
+                return exit::USAGE;
+            }
+        }
+    } else {
+        let cwd_canon = std::env::current_dir().and_then(fs::canonicalize).ok();
+        if let Some(cwd) = cwd_canon.filter(|c| canon_root_pcm.starts_with(c)) {
+            cwd
+        } else {
+            match canon_root_pcm.parent() {
+                Some(parent) => parent.to_path_buf(),
+                None => {
+                    eprintln!(
+                        "dotwork mount: cannot determine workspace root for '{}'",
+                        pcm_path.display()
+                    );
+                    return exit::COMMAND_ERROR;
+                }
+            }
+        }
+    };
+    if !canon_root_pcm.starts_with(&canon_ws_root) {
+        eprintln!(
+            "dotwork mount: [PCM-IMPORT-ESCAPE] root .pcm '{}' is outside workspace root '{}'",
+            canon_root_pcm.display(),
+            canon_ws_root.display()
+        );
+        return exit::COMMAND_ERROR;
+    }
+    let root_rel = match canon_root_pcm
+        .strip_prefix(&canon_ws_root)
+        .map_err(|e| e.to_string())
+        .and_then(path_to_posix_rel)
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("dotwork mount: failed to normalize root .pcm path: {e}");
+            return exit::COMMAND_ERROR;
+        }
+    };
+    let root_source = PcmSource::with_provenance_and_canonical(
+        root_rel,
+        pcm_path.to_string_lossy().into_owned(),
+        canon_root_pcm.to_string_lossy().into_owned(),
+        pcm_src,
+    );
+    let use_abs_provenance = pcm_path.is_absolute();
+    let mut compiled = match compile_pcm_verified_with_loader(
+        &root_source,
+        |target_rel| load_pcm_import_confined(target_rel, &canon_ws_root, use_abs_provenance),
         &ui_sources,
         &machine_sources,
         target,
@@ -317,4 +455,278 @@ pub fn run_mount_cli(args: &[String]) -> u8 {
         out_dir.display()
     );
     exit::DONE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cli_multifile_submount_emits_provenance_and_blocks_symlink_and_parent_escapes() {
+        let base = std::env::temp_dir().join(format!(
+            "dotwork_mount_cli_multifile_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        let outside = base.join("outside");
+        let out_dir = base.join("out");
+        fs::create_dir_all(ws.join("mounts/zen")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&out_dir).unwrap();
+
+        let ui_path = ws.join("ui.manifest.v1.json");
+        let mach_path = ws.join("shell.manifest.v1.json");
+        fs::write(
+            &ui_path,
+            serde_json::to_vec_pretty(&json!({
+                "schema": "ui.manifest.v1",
+                "components": {
+                    "ZenWindow": {
+                        "ports": {
+                            "title": { "kind": "prop" },
+                            "chatSlot": { "kind": "slot" }
+                        }
+                    },
+                    "ZenChatColumn": {
+                        "ports": {
+                            "isWorking": { "kind": "variant" },
+                            "sendClicked": { "kind": "signal", "params": {}, "required": true }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            &mach_path,
+            serde_json::to_vec_pretty(&json!({
+                "schema": "machine.manifest.v1",
+                "context": "zenShell",
+                "machines": { "shell": {} },
+                "views": { "ui": { "fields": { "title": "string", "isWorking": "bool" } } },
+                "in_facts": [{ "name": "composerSubmitted", "fields": {}, "privileged": false }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let root_pcm = ws.join("mounts/zen.pcm");
+        let chat_pcm = ws.join("mounts/zen/chat.pcm");
+        fs::write(
+            &root_pcm,
+            "import \"./zen/chat.pcm\" as ChatPanel\n\
+             mount ZenWindow to zenShell.shell {\n\
+               bind zenShell.ui.*\n\
+               mount ChatPanel at chatSlot\n\
+             }\n",
+        )
+        .unwrap();
+        fs::write(
+            &chat_pcm,
+            "submount ChatPanel: ZenChatColumn {\n\
+               bind zenShell.ui.*\n\
+               on sendClicked -> zenShell.composerSubmitted\n\
+             }\n",
+        )
+        .unwrap();
+
+        // 1. Valid multi-file compile succeeds and hashes BOTH root and imported fragment!
+        let rc = run_mount_cli(&[
+            root_pcm.to_string_lossy().into_owned(),
+            "--ui".into(),
+            ui_path.to_string_lossy().into_owned(),
+            "--machine".into(),
+            mach_path.to_string_lossy().into_owned(),
+            "--target".into(),
+            "dom".into(),
+            "--workspace-root".into(),
+            ws.to_string_lossy().into_owned(),
+            "--out".into(),
+            out_dir.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(rc, exit::DONE);
+        let ev_text = fs::read_to_string(out_dir.join("ZenWindow.dom.binding.evidence.v1.json"))
+            .expect("evidence written");
+        let ev: serde_json::Value = serde_json::from_str(&ev_text).unwrap();
+        assert!(
+            ev["source"]
+                .as_str()
+                .map(|s| s.ends_with("mounts/zen.pcm"))
+                .unwrap_or(false),
+            "expected owning `source` ending in mounts/zen.pcm: {ev_text}"
+        );
+        let inputs = ev["provenance"]["inputs"].as_array().unwrap();
+        let has_chat_import = inputs.iter().any(|inp| {
+            inp["path"]
+                .as_str()
+                .map(|p| p.ends_with("mounts/zen/chat.pcm"))
+                .unwrap_or(false)
+                && inp.get("role").is_none()
+                && inp["sha256"]
+                    .as_str()
+                    .map(|s| s.starts_with("sha256:"))
+                    .unwrap_or(false)
+        });
+        assert!(has_chat_import, "missing imported chat.pcm provenance: {ev_text}");
+
+        // 2. `..` traversal escaping workspace root -> rejected!
+        let escape_pcm = ws.join("mounts/escape.pcm");
+        fs::write(outside.join("secret.pcm"), "submount Secret: ZenChatColumn { bind zenShell.ui.* }\n")
+            .unwrap();
+        fs::write(
+            &escape_pcm,
+            "import \"../../outside/secret.pcm\" as Secret\n\
+             mount ZenWindow to zenShell.shell { mount Secret at chatSlot }\n",
+        )
+        .unwrap();
+        let rc_escape = run_mount_cli(&[
+            escape_pcm.to_string_lossy().into_owned(),
+            "--ui".into(),
+            ui_path.to_string_lossy().into_owned(),
+            "--machine".into(),
+            mach_path.to_string_lossy().into_owned(),
+            "--target".into(),
+            "dom".into(),
+            "--workspace-root".into(),
+            ws.to_string_lossy().into_owned(),
+            "--out".into(),
+            out_dir.to_string_lossy().into_owned(),
+        ]);
+        assert_ne!(rc_escape, exit::DONE, ".. escape must fail");
+
+        // 3. Symlink escape pointing outside workspace root -> rejected!
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_file = ws.join("mounts/zen/evil_sym.pcm");
+            symlink(outside.join("secret.pcm"), &sym_file).unwrap();
+            let sym_root = ws.join("mounts/sym_root.pcm");
+            fs::write(
+                &sym_root,
+                "import \"./zen/evil_sym.pcm\" as Secret\n\
+                 mount ZenWindow to zenShell.shell { mount Secret at chatSlot }\n",
+            )
+            .unwrap();
+            let rc_sym = run_mount_cli(&[
+                sym_root.to_string_lossy().into_owned(),
+                "--ui".into(),
+                ui_path.to_string_lossy().into_owned(),
+                "--machine".into(),
+                mach_path.to_string_lossy().into_owned(),
+                "--target".into(),
+                "dom".into(),
+                "--workspace-root".into(),
+                ws.to_string_lossy().into_owned(),
+                "--out".into(),
+                out_dir.to_string_lossy().into_owned(),
+            ]);
+            assert_ne!(rc_sym, exit::DONE, "symlink file escape must fail");
+
+            let sym_dir = ws.join("mounts/zen/evil_dir");
+            symlink(&outside, &sym_dir).unwrap();
+            let sym_dir_root = ws.join("mounts/sym_dir_root.pcm");
+            fs::write(
+                &sym_dir_root,
+                "import \"./zen/evil_dir/secret.pcm\" as Secret\n\
+                 mount ZenWindow to zenShell.shell { mount Secret at chatSlot }\n",
+            )
+            .unwrap();
+            let rc_sym_dir = run_mount_cli(&[
+                sym_dir_root.to_string_lossy().into_owned(),
+                "--ui".into(),
+                ui_path.to_string_lossy().into_owned(),
+                "--machine".into(),
+                mach_path.to_string_lossy().into_owned(),
+                "--target".into(),
+                "dom".into(),
+                "--workspace-root".into(),
+                ws.to_string_lossy().into_owned(),
+                "--out".into(),
+                out_dir.to_string_lossy().into_owned(),
+            ]);
+            assert_ne!(rc_sym_dir, exit::DONE, "symlink directory escape must fail");
+
+            // Symlink-aliased cycle inside workspace root -> rejected!
+            let cyc_a = ws.join("mounts/zen/cyc_a.pcm");
+            let cyc_link = ws.join("mounts/zen/cyc_alias.pcm");
+            symlink(&cyc_a, &cyc_link).unwrap();
+            fs::write(
+                &cyc_a,
+                "import \"./cyc_alias.pcm\" as Alias\n\
+                 mount ZenWindow to zenShell.shell { mount Alias at chatSlot }\n",
+            )
+            .unwrap();
+            let rc_cyc = run_mount_cli(&[
+                cyc_a.to_string_lossy().into_owned(),
+                "--ui".into(),
+                ui_path.to_string_lossy().into_owned(),
+                "--machine".into(),
+                mach_path.to_string_lossy().into_owned(),
+                "--target".into(),
+                "dom".into(),
+                "--workspace-root".into(),
+                ws.to_string_lossy().into_owned(),
+                "--out".into(),
+                out_dir.to_string_lossy().into_owned(),
+            ]);
+            assert_ne!(rc_cyc, exit::DONE, "symlink-aliased cycle must fail");
+
+            // Same-workspace symlink alias pointing to already-imported chat.pcm deduplicates
+            // canonical provenance path (no duplicate `provenance.inputs` entries)!
+            let chat_alias = ws.join("mounts/zen/chat_alias.pcm");
+            symlink(&chat_pcm, &chat_alias).unwrap();
+            let dedup_root = ws.join("mounts/dedup_root.pcm");
+            fs::write(
+                &dedup_root,
+                "import \"./zen/chat.pcm\" as ChatPanel\n\
+                 import \"./zen/chat_alias.pcm\" as ChatPanelAlias\n\
+                 mount ZenWindow to zenShell.shell {\n\
+                   bind zenShell.ui.*\n\
+                   mount ChatPanel at chatSlot\n\
+                 }\n",
+            )
+            .unwrap();
+            let dedup_out = base.join("out_dedup");
+            fs::create_dir_all(&dedup_out).unwrap();
+            let rc_dedup = run_mount_cli(&[
+                dedup_root.to_string_lossy().into_owned(),
+                "--ui".into(),
+                ui_path.to_string_lossy().into_owned(),
+                "--machine".into(),
+                mach_path.to_string_lossy().into_owned(),
+                "--target".into(),
+                "dom".into(),
+                "--workspace-root".into(),
+                ws.to_string_lossy().into_owned(),
+                "--out".into(),
+                dedup_out.to_string_lossy().into_owned(),
+            ]);
+            assert_eq!(rc_dedup, exit::DONE, "same-workspace symlink alias should compile");
+            let dedup_ev_text =
+                fs::read_to_string(dedup_out.join("ZenWindow.dom.binding.evidence.v1.json"))
+                    .unwrap();
+            let dedup_ev: serde_json::Value = serde_json::from_str(&dedup_ev_text).unwrap();
+            let chat_entries: Vec<&serde_json::Value> = dedup_ev["provenance"]["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|inp| {
+                    inp["path"]
+                        .as_str()
+                        .map(|p| p.ends_with("mounts/zen/chat.pcm"))
+                        .unwrap_or(false)
+                })
+                .collect();
+            assert_eq!(
+                chat_entries.len(),
+                1,
+                "duplicate canonical provenance entry for symlinked fragment:\n{dedup_ev_text}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

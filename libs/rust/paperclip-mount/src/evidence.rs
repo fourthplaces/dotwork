@@ -25,6 +25,10 @@ pub struct ProvenanceBlock {
 pub struct BindingEvidenceV1 {
     pub schema: String,
     pub producer: String,
+    /// Owning root `.pcm` path (also hashed inside `provenance.inputs`), matching `ui.manifest.v1`'s
+    /// `source` field so `provenance.inputs` stays a pure flat `{ path, sha256 }` list across all schemas.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     pub component: String,
     pub target: String,
     pub complete: bool,
@@ -48,6 +52,7 @@ impl ProvenanceInput {
 /// `pub(crate)` so external callers cannot forge `complete: true` without hashing raw bytes via
 /// `compile_pcm_verified`.
 pub(crate) fn emit_binding_evidence_v1(
+    source: impl Into<String>,
     mount: &ResolvedMount,
     target: &str,
     pcm_components: Vec<String>,
@@ -57,6 +62,7 @@ pub(crate) fn emit_binding_evidence_v1(
     BindingEvidenceV1 {
         schema: BINDING_EVIDENCE_SCHEMA.to_string(),
         producer: BINDING_EVIDENCE_PRODUCER.to_string(),
+        source: source.into(),
         component: mount.component.clone(),
         target: target.to_string(),
         complete: mount.manifest_verified && manifests_provenance_complete,
