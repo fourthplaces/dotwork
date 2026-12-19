@@ -135,16 +135,28 @@ test('studio.actions.changeInspectorControl dispatches through top-level host.se
     setControl(controlId, value, opts) {
       calls.push({ id: controlId, value, opts });
     },
+    dispose() {},
   };
 
   const rt = createStudioRuntime({
-    seedCatalog: false,
     getStageHost: () => fakeHost,
   });
   rt.startHostEffects();
   rt.actions.appOpened({
     projectId: 'wgsl-test',
-    projects: [{ id: 'wgsl-test', title: 'Currents WGSL', engine: 'render-module', renderModuleId: 'currents-wgsl' }],
+    projects: [
+      {
+        id: 'wgsl-test',
+        title: 'Currents WGSL',
+        collectionTitle: 'Test',
+        bookId: 'wgsl-test',
+        sceneIndex: 0,
+        defaultLook: '',
+        pipeline: {},
+        engine: 'render-module',
+        renderModuleId: 'currents-wgsl',
+      },
+    ],
   });
 
   rt.actions.changeInspectorControl({
@@ -160,10 +172,22 @@ test('studio.actions.changeInspectorControl dispatches through top-level host.se
 });
 
 test('studioRuntime 120Hz pan/zoom across 500 canvases mutates ONLY st.canvas while preserving === on all other slices', () => {
-  const rt = createStudioRuntime({ seedCatalog: false });
+  const rt = createStudioRuntime();
   rt.actions.appOpened({
     projectId: 'stress-500',
-    projects: [{ id: 'stress-500', title: 'Stress 500', engine: 'html', targetId: 'html' }],
+    projects: [
+      {
+        id: 'stress-500',
+        title: 'Stress 500',
+        collectionTitle: 'Test',
+        bookId: 'stress-500',
+        sceneIndex: 0,
+        defaultLook: '',
+        pipeline: {},
+        engine: 'html',
+        targetId: 'html',
+      },
+    ],
   });
 
   const rects: Record<string, { x: number; y: number; width: number; height: number }> = {};

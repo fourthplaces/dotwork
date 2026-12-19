@@ -561,8 +561,9 @@ function renderControl(
     }
 
     case 'seed': {
-      let curSeed = ctl.value;
-      const isNumericSeed = typeof ctl.value === 'number';
+      const seedId = ctl.id;
+      let curSeed: string | number = ctl.value;
+      const isNumericSeed = typeof (ctl.value as unknown) === 'number';
       row.appendChild(buildLabelRow(targetId, ctl, cbs));
       const box = el('div', { display: 'flex', gap: '4px' });
       const inp = el(
@@ -582,17 +583,17 @@ function renderControl(
         {
           type: isNumericSeed ? 'number' : 'text',
           'aria-label': ctl.label,
-          'data-testid': `insp-seed-${ctl.id}`,
+          'data-testid': `insp-seed-${seedId}`,
         },
       );
       inp.value = String(ctl.value);
       const commitSeed = () => {
         if (isNumericSeed) {
           const n = Number(inp.value);
-          if (Number.isFinite(n)) cbs.onChange(targetId, ctl.id, n);
+          if (Number.isFinite(n)) cbs.onChange(targetId, seedId, n);
         } else {
           const s = inp.value.trim();
-          if (s) cbs.onChange(targetId, ctl.id, s);
+          if (s) cbs.onChange(targetId, seedId, s);
         }
       };
       inp.addEventListener('keydown', (e) => {
