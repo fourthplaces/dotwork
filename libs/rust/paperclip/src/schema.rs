@@ -2875,6 +2875,18 @@ fn validate_expr_refs(
                 validate_expr_refs(graph, file, &a.value, span, known_prefixes, used_imports, diags);
             }
         }
+        Expr::Raw(raw) => {
+            crate::raw_expr::visit_raw_var_refs(raw, &mut |target| {
+                if let Some(path) = crate::raw_expr::parse_raw_ref_path(target) {
+                    if let Some(first) = path.segments.first() {
+                        used_imports.insert(first.clone());
+                    }
+                    if graph.resolve_token(file, &path).is_none() {
+                        diags.push(build_unknown_token_diag(graph, file, &path, true, None, span));
+                    }
+                }
+            });
+        }
         _ => {}
     }
 }

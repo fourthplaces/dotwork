@@ -4525,147 +4525,61 @@ impl<'a> CssLowerCtx<'a> {
         guard_triggers: Option<&[Vec<TriggerAtom>]>,
         depth: usize,
     ) -> String {
-        if depth > 12 || !raw.contains("var(") && !raw.contains("VAR(") && !raw.contains("Var(") {
-            return raw.to_string();
-        }
-        let mut out = String::with_capacity(raw.len() + 32);
-        let bytes = raw.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            // Skip CSS comments `/* ... */`
-            if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-                let start = i;
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-                out.push_str(&raw[start..i]);
-                continue;
+        paperclip::rewrite_raw_var_refs(raw, depth, &mut |target, rewritten_fb| {
+            if target.starts_with("--") {
+                let normalized = normalize_raw_css_custom_prop(target);
+                return Some(match rewritten_fb {
+                    Some(fb) => format!("var({normalized}, {fb})"),
+                    None => format!("var({normalized})"),
+                });
             }
-            // Skip string literals `"..."` and `'...'`
-            if bytes[i] == b'"' || bytes[i] == b'\'' {
-                let quote = bytes[i];
-                let start = i;
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                out.push_str(&raw[start..i]);
-                continue;
-            }
-            // Match `var(` at word boundary (case-insensitive)
-            let prev_is_ident = i > 0
-                && (bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == b'_'
-                    || bytes[i - 1] == b'-');
-            if !prev_is_ident
-                && i + 4 <= bytes.len()
-                && raw[i..i + 4].eq_ignore_ascii_case("var(")
+            let path = paperclip::parse_raw_ref_path(target)?;
+            if let Some((tok_owner, canonical_var, _)) =
+                self.graph.resolve_token_canonical(from_file, &path)
             {
-                if let Some(close_idx) = find_matching_paren(raw, i + 3) {
-                    let inner = &raw[i + 4..close_idx];
-                    let (target_raw, explicit_fb) = split_top_level_comma(inner);
-                    let target = target_raw.trim();
-                    let rewritten_fb = explicit_fb.map(|fb| {
-                        self.rewrite_raw_css_vars(
+                let css_var = self.token_css_var(&tok_owner, &canonical_var);
+                let fb = if let Some(explicit) = rewritten_fb {
+                    explicit
+                } else {
+                    let resolved = self.graph.resolve_expr(from_file, &Expr::Var(path.clone()));
+                    let resolved_css =
+                        self.resolve_token_expr_for_css(&tok_owner, &resolved, depth + 1);
+                    format_css_value(&resolved_css)
+                };
+                return Some(format_css_var_with_fallback(&css_var, &fb));
+            }
+            if let Some(comp) = owner_comp {
+                if let Some((prop_name, sub_path)) =
+                    match_component_prop_path(comp, &Expr::Var(path))
+                {
+                    if let Some(explicit) = rewritten_fb {
+                        let css_var = self.register_dynamic_prop_path(
                             from_file,
-                            owner_comp,
-                            fb.trim(),
+                            comp,
+                            &prop_name,
+                            &sub_path,
                             guard_triggers,
-                            depth + 1,
-                        )
-                    });
-                    if target.starts_with("--") {
-                        let normalized = normalize_raw_css_custom_prop(target);
-                        if let Some(fb) = rewritten_fb {
-                            out.push_str(&format!("var({normalized}, {fb})"));
-                        } else {
-                            out.push_str(&format!("var({normalized})"));
-                        }
-                        i = close_idx + 1;
-                        continue;
+                        );
+                        return Some(format_css_var_with_fallback(&css_var, &explicit));
                     }
-                    if let Some(path) = parse_raw_ref_path(target) {
-                        if let Some((tok_owner, canonical_var, _)) =
-                            self.graph.resolve_token_canonical(from_file, &path)
-                        {
-                            let css_var = self.token_css_var(&tok_owner, &canonical_var);
-                            let fb = if let Some(explicit) = rewritten_fb {
-                                explicit
-                            } else {
-                                let resolved =
-                                    self.graph.resolve_expr(from_file, &Expr::Var(path.clone()));
-                                let resolved_css =
-                                    self.resolve_token_expr_for_css(&tok_owner, &resolved, depth + 1);
-                                format_css_value(&resolved_css)
-                            };
-                            if fb.trim().is_empty() {
-                                out.push_str(&format!("var(--{css_var})"));
-                            } else {
-                                out.push_str(&format!("var(--{css_var}, {fb})"));
-                            }
-                            i = close_idx + 1;
-                            continue;
-                        }
-                        if let Some(comp) = owner_comp {
-                            if let Some((prop_name, sub_path)) =
-                                match_component_prop_path(comp, &Expr::Var(path.clone()))
-                            {
-                                if let Some(explicit) = rewritten_fb {
-                                    let css_var = self.register_dynamic_prop_path(
-                                        from_file,
-                                        comp,
-                                        &prop_name,
-                                        &sub_path,
-                                        guard_triggers,
-                                    );
-                                    out.push_str(&format!("var(--{css_var}, {explicit})"));
-                                    i = close_idx + 1;
-                                    continue;
-                                } else if let Expr::Raw(v) = self.prop_path_css_var_expr(
-                                    from_file,
-                                    comp,
-                                    &prop_name,
-                                    &sub_path,
-                                    guard_triggers,
-                                ) {
-                                    out.push_str(&v);
-                                    i = close_idx + 1;
-                                    continue;
-                                }
-                            }
-                        }
+                    if let Expr::Raw(v) = self.prop_path_css_var_expr(
+                        from_file,
+                        comp,
+                        &prop_name,
+                        &sub_path,
+                        guard_triggers,
+                    ) {
+                        return Some(v);
                     }
-                    // Unresolved non-`--` var(): keep intact (with any fallback rewritten) so
-                    // post-emit `validate_emitted_css_vars` flags it cleanly instead of silently
-                    // dropping declarations in browsers.
-                    if let Some(fb) = rewritten_fb {
-                        out.push_str(&format!("var({target}, {fb})"));
-                    } else {
-                        out.push_str(&format!("var({target})"));
-                    }
-                    i = close_idx + 1;
-                    continue;
                 }
             }
-            let ch = raw[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-        out
+            None
+        })
     }
 
-    /// Replace bare component prop identifiers (e.g. `depth`) inside raw CSS math
-    /// expressions with `var(--pc-<prop>, <default>)` while registering dynamic CSS vars.
+    /// Replace bare component prop identifiers (e.g. `depth`) AND bare dotted token references
+    /// (e.g. `t.spacing05`) inside raw CSS math expressions (`calc`/`clamp`/`min`/`max`) with
+    /// valid CSS custom properties (`var(--pc-<prop>, <default>)` / `var(--<canonical>, <fallback>)`).
     fn resolve_props_in_raw_css(
         &mut self,
         from_file: &str,
@@ -4678,13 +4592,23 @@ impl<'a> CssLowerCtx<'a> {
             .into_iter()
             .map(|(_, p)| p.name.clone())
             .collect();
-        if prop_names.is_empty() {
+        if prop_names.is_empty() && !raw.contains('.') {
             return raw.to_string();
         }
         let mut out = String::with_capacity(raw.len() + 16);
         let bytes = raw.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
+            if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                let start = i;
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push_str(&raw[start..i]);
+                continue;
+            }
             if bytes[i] == b'"' || bytes[i] == b'\'' {
                 let quote = bytes[i];
                 let start = i;
@@ -4711,10 +4635,49 @@ impl<'a> CssLowerCtx<'a> {
                 {
                     i += 1;
                 }
-                let word = &raw[start..i];
                 let prev_is_dash_dot_or_digit = start > 0
                     && (matches!(bytes[start - 1], b'-' | b'.')
                         || bytes[start - 1].is_ascii_digit());
+                // Check for bare dotted token reference like `t.spacing05` or `theme.space.md`
+                if !prev_is_dash_dot_or_digit && i < bytes.len() && bytes[i] == b'.' {
+                    let mut end = i;
+                    while end < bytes.len()
+                        && bytes[end] == b'.'
+                        && end + 1 < bytes.len()
+                        && (bytes[end + 1].is_ascii_alphabetic() || bytes[end + 1] == b'_')
+                    {
+                        end += 1;
+                        while end < bytes.len()
+                            && (bytes[end].is_ascii_alphanumeric()
+                                || bytes[end] == b'_'
+                                || bytes[end] == b'-')
+                        {
+                            end += 1;
+                        }
+                    }
+                    let dotted = &raw[start..end];
+                    let next_is_paren = end < bytes.len() && bytes[end] == b'(';
+                    if !next_is_paren {
+                        if let Some(path) = paperclip::parse_raw_ref_path(dotted) {
+                            if let Some((tok_owner, canonical_var, _)) =
+                                self.graph.resolve_token_canonical(from_file, &path)
+                            {
+                                let css_var = self.token_css_var(&tok_owner, &canonical_var);
+                                let resolved =
+                                    self.graph.resolve_expr(from_file, &Expr::Reference(path));
+                                let resolved_css =
+                                    self.resolve_token_expr_for_css(&tok_owner, &resolved, 1);
+                                out.push_str(&format_css_var_with_fallback(
+                                    &css_var,
+                                    &format_css_value(&resolved_css),
+                                ));
+                                i = end;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let word = &raw[start..i];
                 let next_is_paren = i < bytes.len() && bytes[i] == b'(';
                 if !prev_is_dash_dot_or_digit && !next_is_paren && prop_names.contains(word) {
                     if let Expr::Raw(v) =
@@ -6998,110 +6961,6 @@ fn normalize_raw_css_custom_prop(raw: &str) -> String {
     format!("--{stem}")
 }
 
-fn parse_raw_ref_path(target: &str) -> Option<RefPath> {
-    let trimmed = target.trim();
-    if trimmed.is_empty() || trimmed.starts_with("--") {
-        return None;
-    }
-    let mut segments = Vec::new();
-    for seg in trimmed.split('.') {
-        let s = seg.trim();
-        if s.is_empty()
-            || !s
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
-            return None;
-        }
-        segments.push(s.to_string());
-    }
-    if segments.is_empty() {
-        None
-    } else {
-        Some(RefPath { segments })
-    }
-}
-
-fn find_matching_paren(s: &str, open_paren_idx: usize) -> Option<usize> {
-    let bytes = s.as_bytes();
-    if bytes.get(open_paren_idx) != Some(&b'(') {
-        return None;
-    }
-    let mut depth = 0usize;
-    let mut i = open_paren_idx;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            let quote = b;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        if b == b'(' {
-            depth += 1;
-        } else if b == b')' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i);
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-fn split_top_level_comma(s: &str) -> (&str, Option<&str>) {
-    let bytes = s.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            let quote = b;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'(' {
-            depth += 1;
-        } else if b == b')' {
-            depth = depth.saturating_sub(1);
-        } else if b == b',' && depth == 0 {
-            return (&s[..i], Some(&s[i + 1..]));
-        }
-        i += 1;
-    }
-    (s, None)
-}
-
 fn rewrite_raw_css_vars_static(
     graph: &PcGraph,
     from_file: &str,
@@ -7109,82 +6968,23 @@ fn rewrite_raw_css_vars_static(
     token_prefix: Option<&str>,
     depth: usize,
 ) -> String {
-    if depth > 12 || !raw.contains("var(") && !raw.contains("VAR(") && !raw.contains("Var(") {
-        return raw.to_string();
-    }
-    let mut out = String::with_capacity(raw.len() + 32);
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let quote = bytes[i];
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            out.push_str(&raw[start..i]);
-            continue;
+    paperclip::rewrite_raw_var_refs(raw, depth, &mut |target, rewritten_fb| {
+        if target.starts_with("--") {
+            let normalized = normalize_raw_css_custom_prop(target);
+            return Some(match rewritten_fb {
+                Some(fb) => format!("var({normalized}, {fb})"),
+                None => format!("var({normalized})"),
+            });
         }
-        let prev_is_ident = i > 0
-            && (bytes[i - 1].is_ascii_alphanumeric()
-                || bytes[i - 1] == b'_'
-                || bytes[i - 1] == b'-');
-        if !prev_is_ident && i + 4 <= bytes.len() && raw[i..i + 4].eq_ignore_ascii_case("var(") {
-            if let Some(close_idx) = find_matching_paren(raw, i + 3) {
-                let inner = &raw[i + 4..close_idx];
-                let (target_raw, explicit_fb) = split_top_level_comma(inner);
-                let target = target_raw.trim();
-                let rewritten_fb = explicit_fb.map(|fb| {
-                    rewrite_raw_css_vars_static(graph, from_file, fb.trim(), token_prefix, depth + 1)
-                });
-                if target.starts_with("--") {
-                    let normalized = normalize_raw_css_custom_prop(target);
-                    if let Some(fb) = rewritten_fb {
-                        out.push_str(&format!("var({normalized}, {fb})"));
-                    } else {
-                        out.push_str(&format!("var({normalized})"));
-                    }
-                    i = close_idx + 1;
-                    continue;
-                }
-                if let Some(path) = parse_raw_ref_path(target) {
-                    if let Some((tok_owner, canonical_var, _)) =
-                        graph.resolve_token_canonical(from_file, &path)
-                    {
-                        let eff_prefix = graph.effective_token_prefix(&tok_owner, token_prefix);
-                        let css_var = format_token_css_var(eff_prefix, &canonical_var);
-                        if let Some(fb) = rewritten_fb {
-                            out.push_str(&format!("var(--{css_var}, {fb})"));
-                        } else {
-                            out.push_str(&format!("var(--{css_var})"));
-                        }
-                        i = close_idx + 1;
-                        continue;
-                    }
-                }
-                if let Some(fb) = rewritten_fb {
-                    out.push_str(&format!("var({target}, {fb})"));
-                } else {
-                    out.push_str(&format!("var({target})"));
-                }
-                i = close_idx + 1;
-                continue;
-            }
-        }
-        let ch = raw[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
+        let path = paperclip::parse_raw_ref_path(target)?;
+        let (tok_owner, canonical_var, _) = graph.resolve_token_canonical(from_file, &path)?;
+        let eff_prefix = graph.effective_token_prefix(&tok_owner, token_prefix);
+        let css_var = format_token_css_var(eff_prefix, &canonical_var);
+        Some(match rewritten_fb {
+            Some(fb) => format_css_var_with_fallback(&css_var, &fb),
+            None => format!("var(--{css_var})"),
+        })
+    })
 }
 
 /// Mechanical post-emit CSS `var(...)` invariant: rejects any `var(` whose first argument does
@@ -7226,7 +7026,7 @@ pub fn validate_emitted_css_vars(css: &str) -> Result<(), String> {
                 || bytes[i - 1] == b'-');
         // Skip `url(...)` payloads (e.g. data URIs)
         if !prev_is_ident && i + 4 <= bytes.len() && css[i..i + 4].eq_ignore_ascii_case("url(") {
-            if let Some(close_idx) = find_matching_paren(css, i + 3) {
+            if let Some(close_idx) = paperclip::find_matching_paren(css, i + 3) {
                 i = close_idx + 1;
                 continue;
             }
@@ -7234,9 +7034,9 @@ pub fn validate_emitted_css_vars(css: &str) -> Result<(), String> {
         // Check `var(`
         if !prev_is_ident && i + 4 <= bytes.len() && css[i..i + 4].eq_ignore_ascii_case("var(") {
             let arg_start = i + 4;
-            let end_idx = find_matching_paren(css, i + 3).unwrap_or(bytes.len());
+            let end_idx = paperclip::find_matching_paren(css, i + 3).unwrap_or(bytes.len());
             let inner = &css[arg_start..end_idx];
-            let (first_arg_raw, _) = split_top_level_comma(inner);
+            let (first_arg_raw, _) = paperclip::split_top_level_comma(inner);
             let first_arg = first_arg_raw.trim();
             if !first_arg.starts_with("--") || first_arg.len() <= 2 {
                 return Err(format!(

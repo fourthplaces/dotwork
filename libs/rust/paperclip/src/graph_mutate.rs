@@ -3982,6 +3982,31 @@ fn rewrite_token_refs_in_doc(
                     detail: format!("Renamed token `{old_name}` -> `{new_name}`"),
                 });
             }
+        } else if let Expr::Raw(raw) = expr {
+            let rewritten = crate::raw_expr::rewrite_raw_var_refs(raw, 0, &mut |target, fb| {
+                let mut path = crate::raw_expr::parse_raw_ref_path(target)?;
+                if !token_ref_matches(before, cur_file, &path, target_file, target_ns, old_name) {
+                    return None;
+                }
+                if let Some(last) = path.segments.last_mut() {
+                    *last = new_name.to_string();
+                }
+                let updated = path.display();
+                impact.sites.push(ImpactSite {
+                    file: cur_file.to_string(),
+                    component: None,
+                    node_id: updated.clone(),
+                    kind: "tokenRef".to_string(),
+                    detail: format!("Renamed token `{old_name}` -> `{new_name}`"),
+                });
+                Some(match fb {
+                    Some(f) => format!("var({updated}, {f})"),
+                    None => format!("var({updated})"),
+                })
+            });
+            if rewritten != *raw {
+                *raw = rewritten;
+            }
         }
     });
     fn walk_tv(
@@ -4054,6 +4079,20 @@ fn collect_token_usages(
                         detail: format!("References token `{}`", join_ns(target_ns, name)),
                     });
                 }
+            } else if let Expr::Raw(raw) = expr {
+                crate::raw_expr::visit_raw_var_refs(raw, &mut |target| {
+                    if let Some(path) = crate::raw_expr::parse_raw_ref_path(target) {
+                        if token_ref_matches(graph, cur_file, &path, target_file, target_ns, name) {
+                            sites.push(ImpactSite {
+                                file: cur_file.clone(),
+                                component: None,
+                                node_id: path.display(),
+                                kind: "tokenRef".to_string(),
+                                detail: format!("References token `{}`", join_ns(target_ns, name)),
+                            });
+                        }
+                    }
+                });
             }
         });
     }
@@ -4073,6 +4112,19 @@ fn inline_token_in_doc(
         if let Expr::Var(path) | Expr::Reference(path) = expr {
             if token_ref_matches(snap, cur_file, path, target_file, target_ns, name) {
                 *expr = resolved_value.clone();
+            }
+        } else if let Expr::Raw(raw) = expr {
+            let replacement = crate::serialize::format_expr(resolved_value);
+            let rewritten = crate::raw_expr::rewrite_raw_var_refs(raw, 0, &mut |target, _| {
+                let path = crate::raw_expr::parse_raw_ref_path(target)?;
+                if token_ref_matches(snap, cur_file, &path, target_file, target_ns, name) {
+                    Some(replacement.clone())
+                } else {
+                    None
+                }
+            });
+            if rewritten != *raw {
+                *raw = rewritten;
             }
         }
     });
@@ -4562,6 +4614,14 @@ fn collect_used_import_aliases(doc: &Document) -> BTreeSet<String> {
             if rp.segments.len() >= 2 && import_set.contains(&rp.segments[0]) {
                 used.insert(rp.segments[0].clone());
             }
+        } else if let Expr::Raw(raw) = expr {
+            crate::raw_expr::visit_raw_var_refs(raw, &mut |target| {
+                if let Some(rp) = crate::raw_expr::parse_raw_ref_path(target) {
+                    if rp.segments.len() >= 2 && import_set.contains(&rp.segments[0]) {
+                        used.insert(rp.segments[0].clone());
+                    }
+                }
+            });
         }
     });
     visit_all_type_exprs_mut(&mut cloned, &mut |te| {

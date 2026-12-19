@@ -1,6 +1,9 @@
+use paperclip::graph_mutate::{apply_graph_op, GraphMutationOp};
+use paperclip::schema::{validate_graph, TargetSchemaRegistry};
 use paperclip::semantic::{MemoryFileLoader, PcGraph};
 use paperclip_html::{
-    lower_html_css, lower_html_css_with_options, validate_emitted_css_vars, HtmlLowerOptions,
+    html_target_schema, lower_html_css, lower_html_css_with_options, validate_emitted_css_vars,
+    HtmlLowerOptions,
 };
 
 #[test]
@@ -262,3 +265,109 @@ public component BrokenStandalone {
     let err2 = lower_html_css(&graph2).expect_err("must reject standalone unresolved var(t.doesNotExist)");
     assert!(err2.contains("t.doesNotExist"), "{err2}");
 }
+
+#[test]
+fn raw_calc_integrates_with_graph_validation_unused_imports_token_rename_and_bare_refs() {
+    let tokens = "target html\npublic token spacing05 = 16px\npublic token spacing10 = 64px\n";
+    let only_calc = r#"
+target html
+import "./tokens.pc" as t
+
+public component CalcOnly {
+  render div {
+    style {
+      --localInset: 8px
+      width: calc(100% - var(t.spacing05) - var(--localInset))
+      maxWidth: calc(100% - t.spacing10)
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("calc_only.pc", only_calc);
+    let mut graph = PcGraph::load("calc_only.pc", &loader).expect("load");
+
+    // 1. Bare dotted token ref `t.spacing10` inside calc() lowers identically to `var(t.spacing10)`
+    let lowered = lower_html_css(&graph).expect("lower calc_only");
+    assert!(
+        lowered
+            .css
+            .contains("width: calc(100% - var(--spacing05, 16px) - var(--localInset));"),
+        "{}",
+        lowered.css
+    );
+    assert!(
+        lowered
+            .css
+            .contains("max-width: calc(100% - var(--spacing10, 64px));"),
+        "{}",
+        lowered.css
+    );
+
+    // 2. validate_graph tracks `t` as used inside Expr::Raw (no false unused-import warning)
+    //    and accepts genuine local `var(--localInset)` without false pc.unknown_token error.
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register(html_target_schema());
+    let diags = validate_graph(&graph, &reg);
+    let errors_or_unused: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code == "pc.unknown_token" || d.code == "pc.unused_import")
+        .collect();
+    assert!(
+        errors_or_unused.is_empty(),
+        "expected zero unknown_token/unused_import diagnostics, got: {errors_or_unused:#?}"
+    );
+
+    // 3. Typo inside calc(var(t.spcing05)) surfaces actionable `pc.unknown_token` at validate stage
+    let typo_src = r#"
+target html
+import "./tokens.pc" as t
+public component Typo {
+  render div {
+    style {
+      width: calc(100% - var(t.spcing05))
+    }
+  }
+}
+"#;
+    let typo_loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("typo.pc", typo_src);
+    let typo_graph = PcGraph::load("typo.pc", &typo_loader).expect("load typo");
+    let typo_diags = validate_graph(&typo_graph, &reg);
+    assert!(
+        typo_diags
+            .iter()
+            .any(|d| d.code == "pc.unknown_token" && d.message.contains("var(t.spacing05)")),
+        "expected actionable pc.unknown_token suggestion inside calc(), got: {typo_diags:#?}"
+    );
+
+    // 4. Token rename refactor updates `var(t.spacing05)` inside `calc(...)` and keeps import `t`
+    let outcome = apply_graph_op(
+        &mut graph,
+        &GraphMutationOp::RenameToken {
+            file: "tokens.pc".to_string(),
+            namespace_path: Vec::new(),
+            old_name: "spacing05".to_string(),
+            new_name: "gutter".to_string(),
+        },
+    )
+    .expect("rename token");
+    assert!(
+        outcome.changed_files.iter().any(|f| f == "calc_only.pc"),
+        "calc_only.pc should be in changed_files: {:?}",
+        outcome.changed_files
+    );
+    let updated_calc = paperclip::serialize_document(
+        graph
+            .documents
+            .get("calc_only.pc")
+            .expect("calc_only.pc doc"),
+    );
+    assert!(
+        updated_calc.contains("var(t.gutter)") && updated_calc.contains("import \"./tokens.pc\" as t"),
+        "expected RenameToken to rewrite calc(var(t.spacing05)) -> calc(var(t.gutter)) and keep import:\n{updated_calc}"
+    );
+}
+

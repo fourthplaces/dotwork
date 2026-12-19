@@ -33,6 +33,7 @@ pub mod outline;
 pub mod overrides;
 pub mod parser;
 pub mod provenance;
+pub mod raw_expr;
 pub mod resolver;
 pub mod schema;
 pub mod semantic;
@@ -153,6 +154,10 @@ pub use inspect::{
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, MutationOp};
 pub use outline::{outline_graph, AstOutline, OutlineOptions};
 pub use parser::{parse_document, parse_document_streaming, ParseError};
+pub use raw_expr::{
+    find_matching_paren, parse_raw_ref_path, rewrite_raw_var_refs, split_top_level_comma,
+    visit_raw_var_refs,
+};
 pub use resolver::{
     is_bare_specifier, split_package_specifier, validate_package_exports, PackageAccess,
     PackageFileLoader, PackageMeta, ResolvedImportTarget,
