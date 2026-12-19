@@ -347,6 +347,7 @@ pub enum ResolvedPayloadValue {
     StringLit(String),
     BoolLit(bool),
     IntLit(i64),
+    NullLit,
     SignalParam(String),
 }
 
@@ -1782,6 +1783,16 @@ fn resolve_items(
                         *span,
                         diags,
                     );
+                    // Fill omitted nullable (`T?`) fields with explicit `null` to match
+                    // Tinkertank's `{ readonly field: T | null }` runtime payload contract.
+                    for (expected_k, expected_ty) in &finfo.fields {
+                        if expected_ty.trim().ends_with('?') && !seen_payload_keys.contains(expected_k) {
+                            payload_fields.push(ResolvedPayloadField {
+                                key: expected_k.clone(),
+                                value: ResolvedPayloadValue::NullLit,
+                            });
+                        }
+                    }
                 }
 
                 let runtime_send = if qualify_runtime && !fact_ctx.is_empty() {
@@ -1898,7 +1909,7 @@ fn resolve_items(
                             *span,
                             diags,
                         );
-                        let payload_fields = pinfo
+                        let mut payload_fields: Vec<ResolvedPayloadField> = pinfo
                             .params
                             .iter()
                             .map(|p| ResolvedPayloadField {
@@ -1906,6 +1917,14 @@ fn resolve_items(
                                 value: ResolvedPayloadValue::SignalParam(p.clone()),
                             })
                             .collect();
+                        for (expected_k, expected_ty) in &finfo.fields {
+                            if expected_ty.trim().ends_with('?') && !wc_provided.contains_key(expected_k) {
+                                payload_fields.push(ResolvedPayloadField {
+                                    key: expected_k.clone(),
+                                    value: ResolvedPayloadValue::NullLit,
+                                });
+                            }
+                        }
                         let runtime_send = if qualify_runtime && !fact_ctx.is_empty() {
                             qualified_send.clone()
                         } else {

@@ -1736,13 +1736,13 @@ mount ChatShell to chat.flow, composer.flow {
         "nested child context `tools` must be collected, subscribed, AND qualified at runtime:\n{}",
         compiled.code
     );
-    // 3. Concrete manifest prop types (`string`, NOT `never`) + store-backed `getSnapshot`!
+    // 3. Concrete manifest prop types (`string`, NOT `never`) + hybrid snapshot+subscribe useSyncExternalStore!
     assert!(
         compiled.code.contains("readonly title: string")
             && compiled.code.contains("readonly activeTool: string")
             && compiled.code.contains("readonly getSnapshot: () => unknown;")
-            && compiled.code.contains("React.useSyncExternalStore(machine.subscribe, machine.getSnapshot, machine.getSnapshot);"),
-        "expected manifest-typed props and store-backed useSyncExternalStore:\n{}",
+            && compiled.code.contains("React.useSyncExternalStore(sub, getToken, getToken);"),
+        "expected manifest-typed props and hybrid snapshot+subscribe useSyncExternalStore:\n{}",
         compiled.code
     );
 }

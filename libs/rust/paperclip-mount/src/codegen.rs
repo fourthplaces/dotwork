@@ -116,6 +116,7 @@ fn payload_object_expr(
                     }
                 }
                 ResolvedPayloadValue::IntLit(n) => n.to_string(),
+                ResolvedPayloadValue::NullLit => "null".into(),
                 ResolvedPayloadValue::SignalParam(name) => {
                     if let Some(pv) = dom_payload_var {
                         format!("_readPayloadField({pv}, {})", js_str(name))
@@ -194,20 +195,45 @@ function _checkedKey(item: Readonly<Record<string, unknown>>, keyField: string, 
 }
 
 fn gate_expr(sends: &[String], can_accept_fn: &str) -> String {
-    gate_expr_with_key(sends, can_accept_fn, None)
+    let entries: Vec<(String, Option<String>)> = sends.iter().map(|s| (s.clone(), None)).collect();
+    gate_expr_with_keys(&entries, can_accept_fn)
 }
 
-fn gate_expr_with_key(sends: &[String], can_accept_fn: &str, key_var: Option<&str>) -> String {
-    let call_one = |s: &str| match key_var {
-        Some(kv) => format!("{can_accept_fn}({}, {kv})", js_str(s)),
+fn gate_expr_with_keys(entries: &[(String, Option<String>)], can_accept_fn: &str) -> String {
+    let call_one = |(s, key_expr): &(String, Option<String>)| match key_expr {
+        Some(ke) => format!("{can_accept_fn}({}, {ke})", js_str(s)),
         None => format!("{can_accept_fn}({})", js_str(s)),
     };
-    if sends.len() == 1 {
-        format!("!{}", call_one(&sends[0]))
+    if entries.len() == 1 {
+        format!("!{}", call_one(&entries[0]))
     } else {
-        let ors: Vec<String> = sends.iter().map(|s| call_one(s)).collect();
+        let ors: Vec<String> = entries.iter().map(call_one).collect();
         format!("!({})", ors.join(" || "))
     }
+}
+
+fn signal_accept_key_expr(
+    s: &ResolvedSignalBind,
+    scope_var: Option<&str>,
+    row_key_var: Option<&str>,
+) -> Option<String> {
+    // Prefer an explicit identity argument on the dispatched fact (e.g. `closeItem(id: row.itemId)`
+    // or `cancelJob(jobId: ui.activeJobId)`) over the collection reconciliation key!
+    let is_id_key = |k: &str| k == "id" || k == "key" || k.ends_with("Id") || k.ends_with("_id");
+    for pf in &s.payload_fields {
+        if !is_id_key(&pf.key) {
+            continue;
+        }
+        match &pf.value {
+            ResolvedPayloadValue::Path(p) => {
+                return Some(format!("_asAcceptKey({})", view_path_expr(p, scope_var)));
+            }
+            ResolvedPayloadValue::StringLit(lit) => return Some(js_str(lit)),
+            ResolvedPayloadValue::IntLit(n) => return Some(n.to_string()),
+            _ => {}
+        }
+    }
+    row_key_var.map(str::to_string)
 }
 
 // ── React TSX Codegen ────────────────────────────────────────────────────────
@@ -640,8 +666,30 @@ function _dispatchMachine(\n\
     (fn as () => void)();\n\
   }\n\
 }\n\n\
+function _asAcceptKey(raw: unknown): string | number | undefined {\n\
+  return typeof raw === \"string\" || typeof raw === \"number\" ? raw : undefined;\n\
+}\n\n\
 function _usePcmSub(machine: { readonly subscribe: (listener: () => void) => () => void; readonly getSnapshot: () => unknown }): void {\n\
-  React.useSyncExternalStore(machine.subscribe, machine.getSnapshot, machine.getSnapshot);\n\
+  const verRef = React.useRef(0);\n\
+  const snapRef = React.useRef<unknown>(undefined);\n\
+  const tokenRef = React.useRef(0);\n\
+  const sub = React.useCallback(\n\
+    (onStoreChange: () => void) =>\n\
+      machine.subscribe(() => {\n\
+        verRef.current += 1;\n\
+        onStoreChange();\n\
+      }),\n\
+    [machine],\n\
+  );\n\
+  const getToken = (): number => {\n\
+    const snap = machine.getSnapshot();\n\
+    if (snap !== snapRef.current) {\n\
+      snapRef.current = snap;\n\
+      tokenRef.current += 1;\n\
+    }\n\
+    return tokenRef.current + verRef.current;\n\
+  };\n\
+  React.useSyncExternalStore(sub, getToken, getToken);\n\
 }\n\n\
 void _getPath;\n\
 void _applyTransforms;\n\
@@ -652,6 +700,7 @@ void _renderComp;\n\
 void _renderExtern;\n\
 void _readMachineViews;\n\
 void _dispatchMachine;\n\
+void _asAcceptKey;\n\
 void _usePcmSub;\n\n",
     );
 
@@ -913,13 +962,15 @@ fn emit_react_props_object(
     indent: &str,
     depth: usize,
 ) -> String {
-    let mut gate_by_disabled_prop: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut gate_by_disabled_prop: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
     for s in signals {
         if s.auto_disable {
             let key = format!("{}Disabled", s.signal);
+            let accept_key = signal_accept_key_expr(s, scope_var, row_key_var);
+            let pair = (s.send.clone(), accept_key);
             let entry = gate_by_disabled_prop.entry(key).or_default();
-            if !entry.iter().any(|x| x == &s.send) {
-                entry.push(s.send.clone());
+            if !entry.iter().any(|x| x == &pair) {
+                entry.push(pair);
             }
         }
     }
@@ -932,7 +983,7 @@ fn emit_react_props_object(
         let base_expr = prop_value_expr(p, scope_var);
         if let Some(sends) = gate_by_disabled_prop.get(&p.prop) {
             merged_disabled.insert(p.prop.clone());
-            let gate = gate_expr_with_key(sends, "canAccept", row_key_var);
+            let gate = gate_expr_with_keys(sends, "canAccept");
             lines.push(format!(
                 "{inner}{}: Boolean({base_expr}) || ({gate}),",
                 p.prop
@@ -968,7 +1019,7 @@ fn emit_react_props_object(
 
     for (disabled_prop, sends) in &gate_by_disabled_prop {
         if !merged_disabled.contains(disabled_prop) {
-            let gate = gate_expr_with_key(sends, "canAccept", row_key_var);
+            let gate = gate_expr_with_keys(sends, "canAccept");
             lines.push(format!("{inner}{disabled_prop}: {gate},"));
         }
     }
