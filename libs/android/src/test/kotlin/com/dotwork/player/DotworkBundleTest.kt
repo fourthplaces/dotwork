@@ -94,11 +94,6 @@ class DotworkBundleTest {
                 zos.putNextEntry(ZipEntry("book.json"))
                 zos.write(book)
                 zos.closeEntry()
-
-                // Traversal entry must be silently ignored by path sanitizer.
-                zos.putNextEntry(ZipEntry("../escape.txt"))
-                zos.write("nope".toByteArray(StandardCharsets.UTF_8))
-                zos.closeEntry()
             }
             baos.toByteArray()
         }
@@ -108,6 +103,27 @@ class DotworkBundleTest {
         assertEquals("The Boat & The Gull", bundle.title)
         assertNotNull(bundle.brushworkBookJson)
         assertNull(bundle.assetData("../escape.txt"))
+
+        // Traversal entry must be rejected by path sanitizer with IllegalArgumentException.
+        val unsafeZipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("bundle.json"))
+                zos.write(manifest)
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("../escape.txt"))
+                zos.write("nope".toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+        var rejectedTraversal = false
+        try {
+            DotworkBundle.fromBytes(unsafeZipBytes)
+        } catch (e: IllegalArgumentException) {
+            rejectedTraversal = e.message?.contains("Unsafe ZIP entry path") == true
+        }
+        assertTrue("expected traversal entry to be rejected", rejectedTraversal)
 
         val spec = bundle.portableGpuSpec
         assertNotNull(spec)

@@ -17,6 +17,8 @@ pub struct ProvenanceInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProvenanceBlock {
     pub inputs: Vec<ProvenanceInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<ProvenanceInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +28,8 @@ pub struct BindingEvidenceV1 {
     pub component: String,
     pub target: String,
     pub complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pcm_components: Vec<String>,
     pub provenance: ProvenanceBlock,
     pub mounted_instances: Vec<MountedInstanceEvidence>,
     pub edges: Vec<ResolvedEdge>,
@@ -46,6 +50,7 @@ impl ProvenanceInput {
 pub(crate) fn emit_binding_evidence_v1(
     mount: &ResolvedMount,
     target: &str,
+    pcm_components: Vec<String>,
     provenance_inputs: Vec<ProvenanceInput>,
     manifests_provenance_complete: bool,
 ) -> BindingEvidenceV1 {
@@ -55,8 +60,10 @@ pub(crate) fn emit_binding_evidence_v1(
         component: mount.component.clone(),
         target: target.to_string(),
         complete: mount.manifest_verified && manifests_provenance_complete,
+        pcm_components,
         provenance: ProvenanceBlock {
             inputs: provenance_inputs,
+            outputs: Vec::new(),
         },
         mounted_instances: mount.mounted_instances.clone(),
         edges: mount.edges.clone(),

@@ -231,6 +231,8 @@ impl CdpBrowserHandle {
             .map_err(|e| format!("create CDP profile tempdir: {e}"))?;
 
         let mut cmd = tokio::process::Command::new(chrome_bin);
+        #[cfg(target_os = "linux")]
+        cmd.arg("--disable-dev-shm-usage");
         cmd.args([
             "--headless=new".to_string(),
             "--remote-debugging-port=0".to_string(),
@@ -267,7 +269,7 @@ impl CdpBrowserHandle {
             .ok_or_else(|| "Chrome CDP stderr pipe missing".to_string())?;
         let mut lines = BufReader::new(stderr).lines();
 
-        let ws_url = match tokio::time::timeout(Duration::from_secs(6), async {
+        let ws_url = match tokio::time::timeout(Duration::from_secs(20), async {
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(url) = extract_devtools_ws_url(&line) {
                     return Ok(url);
@@ -641,8 +643,8 @@ impl ChromeCdpPool {
             .map_err(|_| "CDP pool concurrency semaphore closed".to_string())?;
 
         let started = Instant::now();
-        let deadline = started + req.timeout;
         let (browser, warm_hit) = self.ensure_browser(&chrome_bin, false).await?;
+        let deadline = Instant::now() + req.timeout;
 
         let outcome = match self.render_in_context(&browser, req, deadline).await {
             Ok(res) => Ok((res, warm_hit)),
@@ -1024,6 +1026,9 @@ mod tests {
         (addr, tx)
     }
 
+    static CHROME_TEST_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+
     #[test]
     fn parses_loopback_devtools_ws_url() {
         let line = "DevTools listening on ws://127.0.0.1:54321/devtools/browser/abc-123";
@@ -1066,6 +1071,11 @@ mod tests {
 </body>
 </html>"#
             .to_string();
+
+        let _chrome_guard = CHROME_TEST_LOCK
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
 
         let (addr, shutdown_srv) = serve_static_html(html).await;
         let url = format!("http://{addr}/matrix.html");
@@ -1137,6 +1147,11 @@ mod tests {
             crate::vision::AutoVisionProvider::from_env(),
             false,
         );
+        let _chrome_guard = CHROME_TEST_LOCK
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("dotwork.toml"), "[paperclip]\n").unwrap();
         let pc_a = r#"target html

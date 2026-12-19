@@ -645,27 +645,152 @@ public component SettingsForm {
     let tsx = emit_react_tsx_with_options(&bundle, "./screen.pc.css", &ReactCodegenOptions::default());
 
     assert!(
-        tsx.contains("onPress={() => { props.onSaveClicked?.(); }}"),
-        "external Prism Button must emit zero-arg onPress forwarding:\n{tsx}"
+        tsx.contains("onPress={() => { if (!props.saveClickedDisabled) props.onSaveClicked?.(); }}"),
+        "external Prism Button must emit per-target disabled-guarded zero-arg onPress forwarding:\n{tsx}"
     );
     assert!(
         tsx.contains("isDisabled={Boolean(props.saveClickedDisabled)}"),
         "external Prism Button with declared isDisabled must auto-wire signal disabled prop:\n{tsx}"
     );
     assert!(
-        tsx.contains("onChange={(_a0) => { if (_a0 != null) props.onNameChanged?.(String(_a0)); }}")
-            && tsx.contains("onCommit={(_a0) => { if (_a0 != null) props.onNameCommitted?.(String(_a0)); }}")
+        tsx.contains("onChange={(_a0) => { if (!props.nameChangedDisabled && _a0 != null) props.onNameChanged?.(String(_a0)); }}")
+            && tsx.contains("onCommit={(_a0) => { if (!props.nameCommittedDisabled && _a0 != null) props.onNameCommitted?.(String(_a0)); }}")
             && tsx.contains("isDisabled={Boolean(props.nameChangedDisabled && props.nameCommittedDisabled)}"),
-        "external Prism TextField with multiple signals must coerce args and AND disabled flags so one disabled action does not lock the field:\n{tsx}"
+        "external Prism TextField with multiple signals must independently guard callbacks and AND disabled flags so one disabled action neither locks the field nor fires:\n{tsx}"
     );
     assert!(
-        tsx.contains("onSelectionChange={(_a0) => { if (_a0 != null) props.onAccessChanged?.(String(_a0)); }}"),
-        "external Prism Select must safely coerce Key | null -> string onSelectionChange:\n{tsx}"
+        tsx.contains("onSelectionChange={(_a0) => { if (!props.accessChangedDisabled && _a0 != null) props.onAccessChanged?.(String(_a0)); }}"),
+        "external Prism Select must safely coerce Key | null -> string and guard onSelectionChange:\n{tsx}"
     );
     assert!(
-        tsx.contains("onSaveClicked={() => { props.onSubmitted?.(); }}")
+        tsx.contains("onSaveClicked={() => { if (!props.submittedDisabled) props.onSubmitted?.(); }}")
             && tsx.contains("saveClickedDisabled={Boolean(props.submittedDisabled)}"),
-        "internal Paperclip child component must forward both callback and disabled signal prop:\n{tsx}"
+        "internal Paperclip child component must forward both guarded callback and disabled signal prop:\n{tsx}"
+    );
+}
+
+#[test]
+fn or_merges_explicit_disabled_guards_banner_action_and_emits_plain_string_text_slots() {
+    let decls = r#"
+target html
+
+public component Button {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Button", styleMode: "wrapper")
+  prop label: string
+  prop isDisabled?: bool
+  signal press
+}
+
+public component Banner {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Banner", styleMode: "wrapper")
+  prop title: string
+  prop actionLabel?: string
+  signal action
+  signal dismiss
+}
+
+public component Item {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Item", styleMode: "wrapper")
+  prop label?: slot
+  prop description?: slot
+  prop startContent?: slot
+  prop endContent?: slot
+}
+"#;
+    let screen = r#"
+target html
+import "./decls.pc" as prism
+
+public component ChildBar {
+  prop saveDisabled?: bool
+  signal save
+  render prism.Button(label: "Inner", isDisabled: saveDisabled) {
+    on press -> save
+  }
+}
+
+public component WorkbenchCard {
+  prop isLocked: bool = false
+  prop itemTitle: string = ""
+  prop leadSlot?: slot
+  signal approve
+  signal retry
+  signal closeBanner
+  signal submitted
+  signal nativeClick
+
+  render div root {
+    prism.Button(label: "Approve", isDisabled: isLocked) {
+      on press -> approve
+    }
+    prism.Banner(title: "Sync failed", actionLabel: "Retry") {
+      on action -> retry
+      on dismiss -> closeBanner
+    }
+    prism.Item {
+      insert label { text itemTitle }
+      insert description { text "Static subtitle" }
+      insert startContent { slot leadSlot }
+      insert endContent {
+        prism.Button(label: "Edit")
+      }
+    }
+    ChildBar(saveDisabled: isLocked) {
+      on save -> submitted
+    }
+    button(disabled: isLocked) {
+      on click -> nativeClick
+      text "Native"
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("decls.pc", decls)
+        .with_file("screen.pc", screen);
+    let graph = PcGraph::load("screen.pc", &loader).expect("load graph");
+    let bundle = lower_html_css(&graph).expect("compile");
+    let tsx = emit_react_tsx_with_options(&bundle, "./screen.pc.css", &ReactCodegenOptions::default());
+
+    // 1. External component with explicit `isDisabled` OR-merges signal `*Disabled` (no duplicate prop).
+    assert!(
+        tsx.contains("isDisabled={Boolean(props.isLocked ?? false) || Boolean(props.approveDisabled)}"),
+        "external Button must OR-merge explicit isDisabled with signal approveDisabled:\n{tsx}"
+    );
+    assert!(
+        !tsx.contains("isDisabled={Boolean(props.approveDisabled)}"),
+        "must not emit duplicate unmerged isDisabled:\n{tsx}"
+    );
+
+    // 2. External component WITHOUT `isDisabled` (`Banner`) guards callbacks with `!props.<sig>Disabled`.
+    assert!(
+        tsx.contains("onAction={() => { if (!props.retryDisabled) props.onRetry?.(); }}")
+            && tsx.contains("onDismiss={() => { if (!props.closeBannerDisabled) props.onCloseBanner?.(); }}"),
+        "Banner without isDisabled must guard onAction/onDismiss with retryDisabled/closeBannerDisabled:\n{tsx}"
+    );
+
+    // 3. Text-only & single-slot named slots emit plain expressions (preserving typeof === "string").
+    assert!(
+        tsx.contains("label={props.itemTitle ?? \"\"}")
+            && tsx.contains("description={\"Static subtitle\"}")
+            && tsx.contains("startContent={props.leadSlot}"),
+        "text-only and forwarded single named slots must emit direct expressions without Fragment wrappers:\n{tsx}"
+    );
+    assert!(
+        tsx.contains("endContent={<><Button"),
+        "element-containing named slots must retain JSX Fragment wrapper:\n{tsx}"
+    );
+
+    // 4. Internal child component OR-merges explicit `<event>Disabled` with forwarded signal disabled.
+    assert!(
+        tsx.contains("saveDisabled={Boolean(props.isLocked ?? false) || Boolean(props.submittedDisabled)}"),
+        "internal ChildBar must OR-merge explicit saveDisabled with forwarded submittedDisabled:\n{tsx}"
+    );
+
+    // 5. Native interactive element OR-merges explicit `disabled` with forwarded signal disabled.
+    assert!(
+        tsx.contains("disabled={Boolean(props.isLocked ?? false) || Boolean(props.nativeClickDisabled)}"),
+        "native <button> must OR-merge explicit disabled with forwarded nativeClickDisabled:\n{tsx}"
     );
 }
 

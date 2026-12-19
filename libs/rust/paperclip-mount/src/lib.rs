@@ -67,6 +67,19 @@ pub struct CompileOutput {
     pub evidences: Vec<BindingEvidenceV1>,
 }
 
+impl CompileOutput {
+    /// Records the exact SHA-256 of the compiler-emitted `self.code` at `output_path` in every
+    /// `binding.evidence.v1` document's `provenance.outputs`. Hashing `self.code` directly inside
+    /// `paperclip-mount` guarantees output provenance matches emitted bytes without performing I/O.
+    pub fn record_output_provenance(&mut self, output_path: impl Into<String>) {
+        let artifact = ProvenanceInput::from_bytes(output_path, self.code.as_bytes());
+        for ev in &mut self.evidences {
+            ev.provenance.outputs.retain(|o| o.path != artifact.path);
+            ev.provenance.outputs.push(artifact.clone());
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum CompileError {
     Parse(ParseError),
@@ -169,12 +182,23 @@ fn compile_pcm_internal(
         TargetKind::React => emit_react_mounts(&mounts),
         TargetKind::Dom => emit_dom_mounts(&mounts),
     };
+    let pcm_components: Vec<String> = {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ordered = Vec::with_capacity(mounts.len());
+        for m in &mounts {
+            if seen.insert(m.component.clone()) {
+                ordered.push(m.component.clone());
+            }
+        }
+        ordered
+    };
     let evidences = mounts
         .iter()
         .map(|m| {
             evidence::emit_binding_evidence_v1(
                 m,
                 opts.target.as_str(),
+                pcm_components.clone(),
                 prov_inputs.clone(),
                 manifests_provenance_verified,
             )

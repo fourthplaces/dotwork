@@ -132,6 +132,13 @@ async function flush(ms = 25) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
+async function waitFor(predicate: () => boolean, timeoutMs = 1500): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await flush(15);
+  }
+}
+
 describe('Studio <-> Exported @dotwork/player Brushwork parity (JS & GPU routes)', () => {
   it('routes brushwork-js (density/paint) through real createJsEngine + .dwpt hydration and matches Studio JS host rects & controls', async () => {
     const boatPainting = makeSampledPainting(['#ff0000', '#aa2200'], 50, 50);
@@ -283,6 +290,7 @@ describe('Studio <-> Exported @dotwork/player Brushwork parity (JS & GPU routes)
       const session = await engine.createSession({ offscreen: false });
       const frameSize = { width: 640, height: 480, dpr: 1, mmPerPx: null };
       session.frame(frameSize, makeClock(0));
+      await waitFor(() => playerEvents.some((e) => e.type === 'parts'));
       await flush(30);
 
       const getPlayerRects = () => {
@@ -310,12 +318,19 @@ describe('Studio <-> Exported @dotwork/player Brushwork parity (JS & GPU routes)
       assert.equal(session.partAt?.(boatCx0, boatCy0), 'boat', 'player partAt must hit boat in Scene 0');
 
       // 4. Switch BOTH Studio and Exported Player to Scene 1 (`Seagull`) and assert non-vacuous movement + parity!
+      const partsBeforeS1 = playerEvents.filter((e) => e.type === 'parts').length;
+      const studioBeforeS1 = studioFacts.filter((f) => f.kind === 'rectsUpdated').length;
       studioHost.send({ kind: 'goToScene', sceneIndex: 1, durationSecs: 0 });
       session.apply(
         { kind: 'scene', id: 'Seagull', transition: null, brushwork: { kind: 'cut' } },
         makeClock(1),
       );
       session.frame(frameSize, makeClock(1));
+      await waitFor(
+        () =>
+          playerEvents.filter((e) => e.type === 'parts').length > partsBeforeS1 &&
+          studioFacts.filter((f) => f.kind === 'rectsUpdated').length > studioBeforeS1,
+      );
       await flush(30);
 
       const studioS1 = getStudioRects();
@@ -341,9 +356,16 @@ describe('Studio <-> Exported @dotwork/player Brushwork parity (JS & GPU routes)
 
       // 5. Observable control parity on BOTH Studio and Exported Player:
       //    (a) `cue` control fires matching cue ID AND transitions both Studio & Player back to Scene 0
+      const partsBeforeCue = playerEvents.filter((e) => e.type === 'parts').length;
       studioHost.send({ kind: 'fireCue', cueId: 'returnBoat' });
       session.apply({ kind: 'cue', id: 'returnBoat', source: 'host' }, makeClock(1.2));
       session.frame(frameSize, makeClock(1.2));
+      await waitFor(
+        () =>
+          playerEvents.some((e) => e.type === 'cue') &&
+          studioFacts.some((f) => f.kind === 'cueFired') &&
+          playerEvents.filter((e) => e.type === 'parts').length > partsBeforeCue,
+      );
       await flush(30);
       const studioCue = [...studioFacts].reverse().find((f) => f.kind === 'cueFired');
       const playerCue = [...playerEvents].reverse().find((e) => e.type === 'cue');

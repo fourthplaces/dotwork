@@ -2447,6 +2447,21 @@ impl Session {
                     .any(|c| matches!(c, std::path::Component::ParentDir))
         };
 
+        let write_atomic = |dst: &Path, bytes: &[u8]| {
+            static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if let Some(parent) = dst.parent() {
+                let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let tmp = parent.join(format!(".dotwork-tmp-{}-{seq}", std::process::id()));
+                if std::fs::write(&tmp, bytes).is_ok() {
+                    if std::fs::rename(&tmp, dst).is_ok() {
+                        return;
+                    }
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+            let _ = std::fs::write(dst, bytes);
+        };
+
         if sp.is_dir() {
             let base = if sp.join("project.json").is_file() || sp.join("pc").is_dir() {
                 sp.join("pc")
@@ -2470,7 +2485,7 @@ impl Session {
                 if !path_allowed(&dst) {
                     continue;
                 }
-                let _ = std::fs::write(&dst, content.as_bytes());
+                write_atomic(&dst, content.as_bytes());
             }
             for clean in removed {
                 if !is_safe_rel(clean) {
@@ -2490,7 +2505,7 @@ impl Session {
                 if clean == target_name
                     || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
                 {
-                    let _ = std::fs::write(sp, content.as_bytes());
+                    write_atomic(sp, content.as_bytes());
                 }
             }
         }
