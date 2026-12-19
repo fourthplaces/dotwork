@@ -633,7 +633,7 @@ export function mountDotworkStudio(
     machine.group.batch(() => {
       const st = machine.getState();
       const shell = machine.contexts.studioShell.views.ui();
-      const showHome = shell.screen === 'home' && !true; // DotworkStudio runs with hideHome=true
+      const showHome = shell.screen === 'home' && !env.getHideHome();
       homeHostEl.style.display = showHome ? '' : 'none';
       (ws.root as HTMLElement).style.display = showHome ? 'none' : '';
       ws.update({ previewMode: st.workspace.previewMode });
@@ -1215,6 +1215,16 @@ export function mountDotworkStudio(
   // Initial synchronous render!
   syncAllBinders();
 
+  // Track last applied dynamic props so parent React re-renders (e.g. DotworkStudio.tsx)
+  // never clobber user-toggled panels, right-panel tabs, or active `.pc` page selection!
+  let prevEnableSelfHostHmr = Boolean(props.enableSelfHostHmr);
+  let prevIsActive = props.isActive ?? true;
+  let prevPcPath = props.project.pcPath;
+  let prevInitialRightTab = props.initialRightTab;
+  let prevHideChat = Boolean(props.hideChat);
+  let prevLayout = props.layout ?? 'full';
+  let prevActiveTrigger = props.activeTrigger;
+
   const applyPropUpdates = (next: Partial<DotworkStudioProps>) => {
     props = { ...props, ...next };
     projectRef.current = props.project;
@@ -1231,43 +1241,69 @@ export function mountDotworkStudio(
     onFollowChangeRef.current = props.onFollowChange;
     env.onBackHome = props.onBackHome;
 
-    if ('enableSelfHostHmr' in next) {
-      syncSelfHostHmr(Boolean(props.enableSelfHostHmr));
+    const nextEnableSelfHostHmr = Boolean(props.enableSelfHostHmr);
+    if (nextEnableSelfHostHmr !== prevEnableSelfHostHmr) {
+      prevEnableSelfHostHmr = nextEnableSelfHostHmr;
+      syncSelfHostHmr(nextEnableSelfHostHmr);
     }
-    if ('isActive' in next && hostRef.current) {
-      const desiredPlaying =
-        (props.isActive ?? true) ? (machine.getState().stage.playing ?? true) : false;
-      hostRef.current.send({ kind: 'setPlaying', playing: desiredPlaying });
+
+    const nextIsActive = props.isActive ?? true;
+    if (nextIsActive !== prevIsActive) {
+      prevIsActive = nextIsActive;
+      if (hostRef.current) {
+        const desiredPlaying = nextIsActive ? (machine.getState().stage.playing ?? true) : false;
+        hostRef.current.send({ kind: 'setPlaying', playing: desiredPlaying });
+      }
     }
 
     const s = machine.getState();
-    if (props.project.pcPath && props.project.pcPath !== s.session.activePcPath) {
-      machine.actions.setActivePcPath(props.project.pcPath);
+    const nextPcPath = props.project.pcPath;
+    if (nextPcPath !== prevPcPath) {
+      prevPcPath = nextPcPath;
+      if (nextPcPath && nextPcPath !== s.session.activePcPath) {
+        machine.actions.setActivePcPath(nextPcPath);
+      }
     }
-    const targetTab =
-      props.hideChat && props.initialRightTab === 'chat' ? 'design' : props.initialRightTab;
-    if (targetTab && s.workspace.rightPanelTab !== targetTab) {
-      machine.contexts.studioShell.in.rightTabSelected({ tab: targetTab });
-    } else if (props.hideChat && s.workspace.rightPanelTab === 'chat') {
-      machine.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+
+    const nextInitialRightTab = props.initialRightTab;
+    const nextHideChat = Boolean(props.hideChat);
+    if (nextInitialRightTab !== prevInitialRightTab || nextHideChat !== prevHideChat) {
+      prevInitialRightTab = nextInitialRightTab;
+      prevHideChat = nextHideChat;
+      const targetTab =
+        nextHideChat && nextInitialRightTab === 'chat' ? 'design' : nextInitialRightTab;
+      if (targetTab && s.workspace.rightPanelTab !== targetTab) {
+        machine.contexts.studioShell.in.rightTabSelected({ tab: targetTab });
+      } else if (nextHideChat && s.workspace.rightPanelTab === 'chat') {
+        machine.contexts.studioShell.in.rightTabSelected({ tab: 'design' });
+      }
     }
-    const layout = props.layout ?? 'full';
-    const wantLeft = layout === 'full';
-    const wantRight = layout !== 'canvas';
-    if (s.workspace.leftPanelOpen !== wantLeft) {
-      machine.contexts.studioShell.in.panelToggled({ side: 'left' });
+
+    const nextLayout = props.layout ?? 'full';
+    if (nextLayout !== prevLayout) {
+      prevLayout = nextLayout;
+      const wantLeft = nextLayout === 'full';
+      const wantRight = nextLayout !== 'canvas';
+      if (s.workspace.leftPanelOpen !== wantLeft) {
+        machine.contexts.studioShell.in.panelToggled({ side: 'left' });
+      }
+      if (s.workspace.rightPanelOpen !== wantRight) {
+        machine.contexts.studioShell.in.panelToggled({ side: 'right' });
+      }
     }
-    if (s.workspace.rightPanelOpen !== wantRight) {
-      machine.contexts.studioShell.in.panelToggled({ side: 'right' });
-    }
-    if (props.activeTrigger) {
-      if (
-        s.stage.canvases.some((c) => c.id === props.activeTrigger) &&
-        s.stage.activeCanvasId !== props.activeTrigger
-      ) {
-        machine.actions.selectCanvas(props.activeTrigger);
-      } else if (s.stage.playtest?.cues.some((c) => c.id === props.activeTrigger)) {
-        machine.actions.fireCue(props.activeTrigger);
+
+    const nextActiveTrigger = props.activeTrigger;
+    if (nextActiveTrigger !== prevActiveTrigger) {
+      prevActiveTrigger = nextActiveTrigger;
+      if (nextActiveTrigger) {
+        if (
+          s.stage.canvases.some((c) => c.id === nextActiveTrigger) &&
+          s.stage.activeCanvasId !== nextActiveTrigger
+        ) {
+          machine.actions.selectCanvas(nextActiveTrigger);
+        } else if (s.stage.playtest?.cues.some((c) => c.id === nextActiveTrigger)) {
+          machine.actions.fireCue(nextActiveTrigger);
+        }
       }
     }
     scheduleSync();
