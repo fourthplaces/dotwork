@@ -10068,14 +10068,14 @@ fn write_jsx_node(
                         .iter()
                         .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.(e.currentTarget.value)"))
                         .collect();
-                    out.push_str(&format!(" onChange={{(e) => {{ {}; }}}}", calls.join("; ")));
+                    out.push_str(&format!(" onChange={{(e: React.ChangeEvent<HTMLInputElement>) => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !submit_sigs.is_empty() {
                     let calls: Vec<String> = submit_sigs
                         .iter()
                         .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
                         .collect();
-                    out.push_str(&format!(" onSubmit={{(e) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
+                    out.push_str(&format!(" onSubmit={{(e: React.FormEvent<HTMLFormElement>) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
                 }
                 if !commit_sigs.is_empty() || !cancel_sigs.is_empty() {
                     let mut branches = Vec::new();
@@ -10099,7 +10099,7 @@ fn write_jsx_node(
                             .iter()
                             .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.(e.currentTarget.value)"))
                             .collect();
-                        out.push_str(&format!(" onBlur={{(e) => {{ {}; }}}}", calls.join("; ")));
+                        out.push_str(&format!(" onBlur={{(e: React.FocusEvent<HTMLInputElement>) => {{ {}; }}}}", calls.join("; ")));
                     }
                 }
                 if !dis_props.is_empty()
